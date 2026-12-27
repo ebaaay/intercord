@@ -27,6 +27,8 @@ defmodule Intercord.Gateway.Member.MessageWatchTest do
     result =
       receive do
         {:client, text} -> ChannelLiveSocket.handle_in({text, opcode: :text}, state)
+        # Much else to do, or a client that no longer reads.
+        {:hold, ref} -> receive do: ({:go, ^ref} -> {:ok, state})
         message -> ChannelLiveSocket.handle_info(message, state)
       end
 
@@ -191,11 +193,20 @@ defmodule Intercord.Gateway.Member.MessageWatchTest do
     for _ <- 1..12, do: watching(session)
     Process.sleep(600)
     publish("general", :create)
-    times = checks(900, %{})
+
+    times =
+      for _ <- 1..12 do
+        assert_receive {:"$gen_call", from, {_, bytes, _}}, 5_000
+        assert Jason.decode!(bytes)["op"] == "channel_read"
+        respond(from, %{})
+        System.monotonic_time(:millisecond)
+      end
+
+    refute_receive {:"$gen_call", _, _}, 200
     # One after the other with a pause, and none twice before all had one.
     assert length(times) == 12
     assert Enum.all?(gaps(times), &(&1 >= 24)), inspect(gaps(times))
-    for _ <- 1..12, do: assert_receive({:frames, _, [%{"op" => "message"}]}, 100)
+    for _ <- 1..12, do: assert_receive({:frames, _, [%{"op" => "message"}]}, 5_000)
   end
 
   test "a busy worker is asked less and less often" do
@@ -272,39 +283,111 @@ defmodule Intercord.Gateway.Member.MessageWatchTest do
     end
   end
 
-  test "a socket that closes gives its turn to the next" do
+  # A process of its own instead of the gateway's, and plain processes instead
+  # of sockets. Each asks for a channel that names it.
+  defp turns do
     {:ok, turns} = GenServer.start_link(NoticeTurns, nil)
-    parent = self()
+    turns
+  end
 
-    waiter = fn name, kind, act ->
-      spawn(fn ->
-        GenServer.cast(turns, {:ask, kind, self()})
-        send(parent, :asked)
-        receive do: (:notice_turn -> send(parent, {:turn, name}))
-        act.()
-      end)
+  defp asker(turns, kind, channel) do
+    pid = spawn(fn -> Process.sleep(:infinity) end)
+    on_exit(fn -> Process.exit(pid, :kill) end)
+    GenServer.cast(turns, {:ask, kind, pid, {"session", channel}})
+    pid
+  end
 
-      assert_receive :asked
+  defp checked_next(reply \\ %{}) do
+    assert_receive {:"$gen_call", from, {_, bytes, _}}, 5_000
+    respond(from, reply)
+    Jason.decode!(bytes)["channel"]
+  end
+
+  test "turns go in order, new answers first but only every second time, and a closed socket has none" do
+    turns = turns()
+    asker(turns, :notice, "first")
+    assert_receive {:"$gen_call", from, _}, 5_000
+    [_, closed, _] = for n <- 1..3, do: asker(turns, :notice, "notice-#{n}")
+    for n <- 1..2, do: asker(turns, :answer, "answer-#{n}")
+    Process.exit(closed, :kill)
+    # One check at a time.
+    refute_receive {:"$gen_call", _, _}, 60
+    respond(from, %{})
+    assert for(_ <- 1..4, do: checked_next()) == ["answer-1", "notice-1", "answer-2", "notice-3"]
+    refute_receive {:"$gen_call", _, _}, 60
+  end
+
+  test "a turn that nobody needs any more costs no pause" do
+    turns = turns()
+    asker(turns, :notice, "first")
+    assert_receive {:"$gen_call", from, _}, 5_000
+
+    for _ <- 1..200 do
+      pid = asker(turns, :notice, "left")
+      GenServer.cast(turns, {:change, pid, nil})
     end
 
-    done = fn used? -> fn -> GenServer.cast(turns, {:done, self(), used?}) end end
-    hold = fn -> receive do: (:go -> :ok) end
-    waiter.(:first, :notice, hold)
-    assert_receive {:turn, :first}
-    for n <- 1..3, do: waiter.({:notice, n}, :notice, done.(true))
-    for n <- 1..2, do: waiter.({:answer, n}, :answer, done.(false))
-    refute_receive {:turn, _}, 60
-    %{turn: {first, _}} = :sys.get_state(turns)
-    Process.exit(first, :kill)
+    changed = asker(turns, :notice, "old")
+    GenServer.cast(turns, {:change, changed, "last"})
+    started = System.monotonic_time(:millisecond)
+    respond(from, %{})
+    assert checked_next() == "last"
+    # With a pause after each of the 200 it would be more than five seconds.
+    assert System.monotonic_time(:millisecond) - started < 4_000
+  end
 
-    # New answers go first, but only every second time.
-    order =
-      for _ <- 1..5 do
-        assert_receive {:turn, name}, 200
-        name
+  test "a socket that is busy or stuck holds up nobody else" do
+    [stuck, other] = for _ <- 1..2, do: (session = sha(random()); {watching(session), session})
+    Process.sleep(600)
+    ref = make_ref()
+    {pid, session} = stuck
+    # It has asked for its check and then does nothing more.
+    publish("general", :create)
+    assert_receive {:"$gen_call", first, _}, 5_000
+    Process.sleep(50)
+    send(pid, {:hold, ref})
+    respond(first, %{})
+    assert_receive {:"$gen_call", second, _}, 5_000
+    respond(second, %{})
+    {free, _} = other
+    assert_receive {:frames, ^free, [%{"op" => "message"}]}, 5_000
+
+    for _ <- 1..3 do
+      Process.sleep(600)
+      publish("general", :update)
+      check(elem(other, 1), "general", %{})
+      assert_receive {:frames, ^free, [%{"op" => "message", "kind" => "update"}]}, 5_000
+    end
+
+    # It catches up with one more check of its own.
+    send(pid, {:go, ref})
+    check(session, "general", %{})
+    assert_receive {:frames, ^pid, _}, 5_000
+  end
+
+  test "whoever has just opened a channel is answered before the waiting notices" do
+    waiting = for _ <- 1..5, do: (session = sha(random()); watching(session); session)
+    new = sha(random())
+    pid = socket(new)
+    Process.sleep(600)
+    publish("general", :create)
+    assert_receive {:"$gen_call", from, _}, 5_000
+    # The other four wait by now.
+    Process.sleep(50)
+    say(pid, %{op: "watch", channel: "general"})
+    Process.sleep(50)
+    respond(from, %{})
+    check(new, "general", %{})
+    assert_receive {:frames, ^pid, [%{"op" => "watching"}]}, 5_000
+
+    rest =
+      for _ <- 1..4 do
+        assert_receive {:"$gen_call", from, {_, bytes, _}}, 5_000
+        respond(from, %{})
+        Jason.decode!(bytes)["session"]
       end
 
-    assert order == [{:answer, 1}, {:notice, 1}, {:answer, 2}, {:notice, 2}, {:notice, 3}]
+    assert rest -- waiting == []
   end
 
   test "a client from before this version never gets a frame it does not know" do

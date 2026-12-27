@@ -68,10 +68,11 @@ defmodule Intercord.Gateway.ChannelLiveSocket do
 
   def handle_info({:session_ended, session}, %{session: session} = state), do: {:stop, :normal, 1008, state}
 
-  def handle_info(:ask_notice_turn, state), do: {:ok, %{state | watch: MessageWatch.ask(state.watch)}}
+  def handle_info(:ask_notice_turn, state),
+    do: {:ok, %{state | watch: MessageWatch.ask(state.watch, state.session)}}
 
-  def handle_info(:notice_turn, state) do
-    case MessageWatch.turn(state.watch, state.session) do
+  def handle_info({:notice_checked, channel, result}, state) do
+    case MessageWatch.checked(state.watch, channel, result) do
       {:ok, [], watch} -> {:ok, %{state | watch: watch}}
       {:ok, frames, watch} -> {:push, Enum.map(frames, &encode/1), %{state | watch: watch}}
       :revoked -> {:stop, :normal, 1008, state}
