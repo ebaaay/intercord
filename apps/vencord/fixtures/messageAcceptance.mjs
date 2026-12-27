@@ -184,12 +184,19 @@ export async function createMessageAcceptance({ gatewayCA, gatewayPort, issuer, 
             assert.ok(b.find(question.id).editedAt);
             assert.equal(b.polling(), false);
 
+            // A refusal seen by Bob could also be a saved change with a bad answer,
+            // so look at what the host has now.
+            async function unchanged(message, content) {
+                const page = await alice.native.history(alice.event, address, origin, id, channel, alice.visit);
+                assert.equal(page.messages.find(item => item.id === message)?.content, content);
+            }
+
             // Bob may change only what Bob wrote, and a refusal keeps the visit.
             assert.equal(b.view().canManage, false);
             await assert.rejects(b.view().edit(b.find(question.id), "forged"));
             await assert.rejects(b.view().remove(b.find(question.id)));
             assert.equal((await bob.status()).state, "active");
-            assert.equal(b.find(question.id).content, "better question");
+            await unchanged(question.id, "better question");
 
             // Alice makes Bob a moderator. Bob's controls follow without a new
             // message, and Bob removes a message of Alice's.
@@ -199,6 +206,7 @@ export async function createMessageAcceptance({ gatewayCA, gatewayPort, issuer, 
             await until("the moderator's controls", () => b.view().canManage);
             const removed = b.text("remove me");
             await assert.rejects(b.view().edit(removed, "forged"));
+            await unchanged(removed.id, "remove me");
             await b.view().remove(removed);
             assert.ok(await a.sees("a deletion", () => !a.find(removed.id)) < LIVE_MS);
 
