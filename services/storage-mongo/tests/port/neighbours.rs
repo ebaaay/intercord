@@ -152,12 +152,13 @@ fn no_command_reads_the_rows_of_other_communities() {
         replace_channels("a", 3, channels),
         proof(&id('f'), "f", Some(0)),
         proof(&id('b'), "b-2", None),
+        json!({"op":"renew","session":hash("b-2"),"next":hash("b-3")}),
         apply_timeout("a", &id('c'), 1, 60, "timeout-2"),
         kick("a", &id('e'), 1, "kick-1"),
         consent,
         transfer,
         by("leave", "a"),
-        by("revoke", "b-2"),
+        by("revoke", "b-3"),
     ];
     let mut listed: Vec<_> = requests.iter().map(|r| r["op"].as_str().unwrap()).collect();
     listed.sort_unstable();
