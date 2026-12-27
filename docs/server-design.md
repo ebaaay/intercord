@@ -132,7 +132,9 @@ or members every socket that watches a channel does.
 Turns go in rounds. In one round each channel gets at most one turn, and so does
 each member, however many sockets and channels they have. What is left over waits
 for the next round, and nobody is passed over for good. A client that has just
-named a channel goes ahead, but at most every second time.
+named a channel goes ahead, but at most every second time. Measured with 60 members
+in one channel and one member who watches 20 busy ones: the last of the 60 heard of
+a message after 3.8 seconds, and after 1.9 without that member.
 
 **What still shows between channels.** A notice waits for about one check, a
 thirtieth of a second, for each other channel in which someone waits at that
@@ -140,7 +142,7 @@ moment, and for as many again while clients open channels. That includes channel
 that the member may not see. Someone who measures the delay of many notices can
 therefore learn that something happens elsewhere on the host, but not where, what,
 or how many people watch. Measured with one hidden busy channel and 40 watchers:
-usually 94 instead of 33 milliseconds, and 128 at most. Requests that share the
+usually 72 instead of 36 milliseconds, and 103 at most. Requests that share the
 storage worker show the same.
 
 A member can have 20 live sockets, all sign-ins together. One more is closed with
