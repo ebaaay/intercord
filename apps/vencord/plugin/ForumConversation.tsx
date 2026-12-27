@@ -192,7 +192,7 @@ export function ForumConversation({ room, expanded, toggle, restoreAdmissionFocu
                     </div>
                     <textarea aria-label="Starter message" placeholder="Write the first post…" value={content} rows={3}
                         maxLength={2000} disabled={busy} onChange={event => setContent(event.target.value)} />
-                    <InviteWarning text={content} />
+                    <InviteWarning text={title + "\n" + content} />
                     <RateLimitNotice limit={limited} seconds={waitSeconds} />
                     <Button size="small" disabled={busy || waitSeconds > 0} type="submit">Create post</Button>
                 </form>}

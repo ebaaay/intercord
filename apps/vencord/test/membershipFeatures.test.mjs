@@ -374,7 +374,8 @@ const inviteCode = "c".repeat(42) + "A", inviteId = "inv-" + "a".repeat(32);
 const made = changes => ({ id: inviteId, inviter: alice, created: 1, expires: 2, remaining: 1, max_uses: 1, ...changes });
 const madeHere = { id: inviteId, inviter: alice, created: 1, expires: 2, remaining: 1, maxUses: 1 };
 
-test("invites are listed, created and revoked with exact requests", async () => {
+test("invites are listed, created and revoked with exact requests", async t => {
+    const logs = ["log", "info", "warn", "error", "debug"].map(name => t.mock.method(console, name, () => {}));
     const { requests, call } = await signedIn(({ method, path }) => method === "GET" ? { all: true, invites: [made()] }
         : path.endsWith("/revoke") ? { id: inviteId, retry: false } : { invite: made(), code: inviteCode, retry: false });
     assert.deepEqual(await call("invites"), { state: "listed", all: true, invites: [madeHere] });
@@ -390,6 +391,7 @@ test("invites are listed, created and revoked with exact requests", async () => 
         await assert.rejects(call(name, ...values), /Invalid invite request/);
     }
     assert.equal(requests.length, 3);
+    assert.ok(logs.every(log => log.mock.callCount() === 0), "nothing is logged");
 });
 
 test("a repeated invite request without a code means that it was used", async () => {
@@ -399,7 +401,8 @@ test("a repeated invite request without a code means that it was used", async ()
     }
 });
 
-test("an invite answer that does not fit the request is unclear and leaks nothing", async () => {
+test("an invite answer that does not fit the request is unclear and leaks nothing", async t => {
+    const logs = ["log", "info", "warn", "error", "debug"].map(name => t.mock.method(console, name, () => {}));
     for (const doc of [
         { invite: made({ inviter: bob }), code: inviteCode, retry: false }, { invite: made({ max_uses: 2 }), code: inviteCode, retry: false },
         { invite: null, code: inviteCode, retry: true }, { invite: made(), code: null, retry: false }, { invite: made(), code: "short", retry: false },
@@ -417,9 +420,11 @@ test("an invite answer that does not fit the request is unclear and leaks nothin
     }
     const { call } = await signedIn(() => ({ id: "inv-" + "b".repeat(32), retry: false }));
     assert.deepEqual(await call("revokeInvite", inviteId, "r"), { state: "unknown" });
+    assert.ok(logs.every(log => log.mock.callCount() === 0), "nothing is logged");
 });
 
-test("refusals, limits and lost answers to invite requests stay apart, and only a 401 ends the session", async () => {
+test("refusals, limits and lost answers to invite requests stay apart, and only a 401 ends the session", async t => {
+    const logs = ["log", "info", "warn", "error", "debug"].map(name => t.mock.method(console, name, () => {}));
     for (const [error, created, listed, revoked] of [
         [new ForbiddenResponse(), "denied", "denied", "denied"], [new NotFoundResponse(), "refused", "unavailable", "gone"],
         [new InvalidResponse(), "refused", "unavailable", "refused"], [new NonceConflict(), "refused", "unavailable", "refused"],
@@ -441,5 +446,6 @@ test("refusals, limits and lost answers to invite requests stay apart, and only 
         assert.equal(state(), "disconnected");
         await assert.rejects(call("invites"), /No member session/);
     }
+    assert.ok(logs.every(log => log.mock.callCount() === 0), "nothing is logged");
 });
 

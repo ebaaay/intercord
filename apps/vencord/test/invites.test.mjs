@@ -20,6 +20,18 @@ test("a pasted invite is split from its address, and only a whole code counts", 
     }
 });
 
+test("a pasted code is dropped after the seven days that an invite can last", t => {
+    t.mock.timers.enable({ apis: ["Date"], now: 1_800_000_000_000 });
+    rememberInvite(pin.address, code);
+    t.mock.timers.tick(7 * 86_400_000 - 1);
+    assert.equal(waitingInvite(pin.address), code);
+    t.mock.timers.tick(1);
+    assert.equal(waitingInvite(pin.address), undefined);
+    // The other way round it would come back when the clock is set back.
+    t.mock.timers.setTime(1_800_000_000_000);
+    assert.equal(waitingInvite(pin.address), undefined);
+});
+
 test("a pasted code waits for its own address, and old ones are dropped", () => {
     rememberInvite(pin.address, code);
     assert.equal(waitingInvite(pin.address), code);
@@ -54,7 +66,7 @@ test("every message box warns about an invite before it is sent", () => {
     assert.doesNotMatch(ui.text(), /contains an invite/);
     show("games.example/retro#" + code);
     assert.match(ui.text(), /contains an invite/);
-    for (const [file, text] of [["ForumConversation.tsx", "content"], ["ForumThreadView.tsx", "reply"]]) {
+    for (const [file, text] of [["ForumConversation.tsx", 'title + "\\n" + content'], ["ForumThreadView.tsx", "reply"]]) {
         assert.ok(readFileSync(new URL("../plugin/" + file, import.meta.url), "utf8").includes(`<InviteWarning text={${text}} />`), file);
     }
 });

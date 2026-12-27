@@ -245,9 +245,9 @@ test("a member manages invites over the member route, and answers keep their mea
     const { requests, metadata, sessions } = fixture(t, { invites: () => answer });
     const e = { sender: new EventEmitter() };
     assert.deepEqual(await native.observe(e, aliceVisit, "101", address), first, "an old host names no invites");
-    for (const bad of [{ version: 2 }, { version: 1, extra: 1 }, true, null]) {
-        metadata.invites = bad;
-        assert.deepEqual(await native.observe(e, aliceVisit, "101", address), { state: "failed" });
+    for (const unknown of [{ version: 2 }, { version: 1, extra: 1 }, true, null]) {
+        metadata.invites = unknown;
+        assert.deepEqual(await native.observe(e, aliceVisit, "101", address), first, "the community still opens");
     }
     metadata.invites = { version: 1 };
     assert.deepEqual(await native.observe(e, aliceVisit, "101", address), { ...first, invites: true });

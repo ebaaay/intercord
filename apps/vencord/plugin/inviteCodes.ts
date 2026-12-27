@@ -18,17 +18,25 @@ export function splitInvite(input: string): { address: string; code?: string | n
     return { address: input.slice(0, at), code: validInviteCode(code) ? code : null };
 }
 
+// No invite lasts longer, so an older code is of no use.
+const LONGEST_MS = 7 * 24 * 3_600_000;
 // Codes that were pasted with an address, until the join that uses them.
-const waiting = new Map<string, string>();
+const waiting = new Map<string, { code: string; until: number; }>();
+
+function dropOld() {
+    for (const [address, { until }] of waiting) if (until <= Date.now()) waiting.delete(address);
+}
 
 export function rememberInvite(address: string, code: string) {
+    dropOld();
     waiting.delete(address);
-    waiting.set(address, code);
+    waiting.set(address, { code, until: Date.now() + LONGEST_MS });
     if (waiting.size > 32) waiting.delete(waiting.keys().next().value!);
 }
 
 export function waitingInvite(address: string) {
-    return waiting.get(address);
+    dropOld();
+    return waiting.get(address)?.code;
 }
 
 export function forgetInvite(address: string) {
