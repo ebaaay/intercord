@@ -8,7 +8,6 @@ use super::{
     wire::{request, Digest},
     Failure, Reply,
 };
-use intercord_storage::roles::Action;
 use mongodb::{bson::Document, error::Result as MongoResult};
 use serde::Deserialize;
 
@@ -57,7 +56,7 @@ pub(super) const FEATURE: Feature = Feature {
     ],
 };
 
-/// Send in the channel that the upload is for.
+/// Post in the channel that the upload is for.
 pub(super) struct UploadChannel(String);
 
 impl Policy for UploadChannel {
@@ -65,7 +64,7 @@ impl Policy for UploadChannel {
     type Granted = ();
 
     fn check(&self, ctx: &mut Context<'_>) -> MongoResult<Result<(), Failure>> {
-        Ok(if attachment::channel_access(ctx, &self.0, Action::Send)? {
+        Ok(if attachment::can_upload(ctx, &self.0)? {
             Ok(())
         } else {
             Err(Failure::Denied)
@@ -89,7 +88,7 @@ impl Policy for StoredAttachment {
             return Ok(Err(Failure::Denied));
         }
         let channel = row.get_str("channel").map_err(|_| corrupt())?;
-        if !attachment::channel_access(ctx, channel, Action::History)? {
+        if !attachment::can_read(ctx, channel)? {
             return Ok(Err(Failure::Denied));
         }
         Ok(Ok(row))

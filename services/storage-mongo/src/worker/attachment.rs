@@ -190,11 +190,23 @@ pub(super) fn nonce_receipt(row: &Document) -> super::MongoResult<(String, Strin
     Ok((attachment.to_owned(), hash.to_owned()))
 }
 
-pub(super) fn channel_access(
-    ctx: &mut Context<'_>,
-    channel: &str,
-    action: intercord_storage::roles::Action,
-) -> super::MongoResult<bool> {
+/// Uploading needs the same right as posting in the channel.
+pub(super) fn can_upload(ctx: &mut Context<'_>, channel: &str) -> super::MongoResult<bool> {
+    let config = ctx.store.roles(ctx.session)?;
+    let owner = ctx.store.ownership_state(ctx.session)?.owner;
+    if !config.channels.iter().any(|entry| entry.id == channel) {
+        return Ok(false);
+    }
+    intercord_storage::roles::can_post(
+        &config,
+        Some((&ctx.actor.member, ctx.actor.revision)),
+        Some(&owner),
+        channel,
+    )
+    .map_err(|_| corrupt())
+}
+
+pub(super) fn can_read(ctx: &mut Context<'_>, channel: &str) -> super::MongoResult<bool> {
     let grant = ctx.actor;
     let config = ctx.store.roles(ctx.session)?;
     let owner = ctx.store.ownership_state(ctx.session)?.owner;
@@ -209,19 +221,11 @@ pub(super) fn channel_access(
         Some((&grant.member, grant.revision)),
         Some(&owner),
         channel,
-        action,
+        intercord_storage::roles::Action::History,
     )
     .map_err(|_| super::corrupt())?;
-    let required = match action {
-        intercord_storage::roles::Action::Send => {
-            intercord_storage::roles::VIEW_CHANNEL
-                | intercord_storage::roles::READ_MESSAGE_HISTORY
-                | intercord_storage::roles::SEND_MESSAGES
-        }
-        _ => {
-            intercord_storage::roles::VIEW_CHANNEL | intercord_storage::roles::READ_MESSAGE_HISTORY
-        }
-    };
+    let required =
+        intercord_storage::roles::VIEW_CHANNEL | intercord_storage::roles::READ_MESSAGE_HISTORY;
     Ok(permissions & required == required)
 }
 
@@ -273,7 +277,7 @@ impl Upload {
     }
 }
 
-/// Store the file. The caller may send in the channel.
+/// Store the file. The caller may post in the channel.
 pub(super) fn upload(ctx: &mut Context<'_>, upload: &Upload) -> MongoResult<Reply> {
     let Upload {
         request:

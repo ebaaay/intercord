@@ -333,7 +333,7 @@ pub(in crate::worker) fn channel_tombstones(
 
 pub(in crate::worker) fn chat_counters(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
     exact(row, &rows::key(survey.store.scope))?;
-    survey.counter = Some(chat::counter_value(row)?);
+    survey.counter = Some(chat::counter_values(row)?.0);
     Ok(())
 }
 

@@ -121,7 +121,7 @@ fn visible_id(config: &Config, grant: &Grant, owner: &str, channel: &str) -> boo
 
 /// Whether the directory lists a channel. Voice has no history to read, so
 /// seeing the channel is enough.
-fn listed(config: &Config, grant: &Grant, owner: &str, channel: &Channel) -> bool {
+pub(super) fn listed(config: &Config, grant: &Grant, owner: &str, channel: &Channel) -> bool {
     if channel.kind != "voice" {
         return visible_id(config, grant, owner, &channel.id);
     }
@@ -135,7 +135,8 @@ fn listed(config: &Config, grant: &Grant, owner: &str, channel: &Channel) -> boo
     .is_ok_and(|bits| bits & roles::VIEW_CHANNEL != 0)
 }
 
-fn can_send(config: &Config, grant: &Grant, owner: &str, channel: &str) -> bool {
+/// Whether a member may write in a forum.
+pub(super) fn can_post_forum(config: &Config, grant: &Grant, owner: &str, channel: &str) -> bool {
     roles::permissions(
         config,
         Some((&grant.member, grant.revision)),
@@ -147,6 +148,38 @@ fn can_send(config: &Config, grant: &Grant, owner: &str, channel: &str) -> bool 
         bits & (roles::VIEW_CHANNEL | roles::READ_MESSAGE_HISTORY | roles::SEND_MESSAGES)
             == (roles::VIEW_CHANNEL | roles::READ_MESSAGE_HISTORY | roles::SEND_MESSAGES)
     })
+}
+
+/// Whether a member may post messages in a channel. Both directories use this,
+/// and it must say what the `post` command does.
+pub(super) fn posts(config: &Config, grant: &Grant, owner: &str, channel: &Channel) -> bool {
+    let member = Some((&*grant.member, grant.revision));
+    roles::can_post(config, member, Some(owner), &channel.id).unwrap_or(false)
+}
+
+/// Whether a voice seat may listen, and whether it may also speak.
+pub(super) fn voice_seats(
+    config: &Config,
+    grant: &Grant,
+    owner: &str,
+    channel: &str,
+) -> Option<(bool, bool)> {
+    let allowed = |seat, required| {
+        roles::voice_permissions(
+            config,
+            Some((&grant.member, grant.revision)),
+            Some(owner),
+            channel,
+            seat,
+        )
+        .ok()
+        .map(|bits| bits & required == required)
+    };
+    let connect = roles::VIEW_CHANNEL | roles::CONNECT;
+    Some((
+        allowed(roles::VoiceSeat::Listen, connect)?,
+        allowed(roles::VoiceSeat::Publish, connect | roles::SPEAK)?,
+    ))
 }
 
 pub(super) fn forum_from_wire(input: ForumInput) -> ForumConfig {
@@ -284,12 +317,12 @@ impl MemberCommand for ReplaceChannels {
 fn channels_response(ctx: &mut Context<'_>) -> MongoResult<Value> {
     let grant = ctx.actor;
     let config = ctx.store.roles(ctx.session)?;
-    let ownership = ctx.store.ownership_state(ctx.session)?;
-    let owner = ownership.owner.as_str();
+    let (owner, owner_generation) = ctx.store.ownership_binding(ctx.session)?;
+    let owner = owner.as_str();
     let can_moderate = roles::can_moderate(
         &config,
         Some((&grant.member, grant.revision)),
-        Some((&ownership.owner, ownership.owner_generation)),
+        Some((owner, owner_generation)),
     );
     let visible = config
         .channels
@@ -314,38 +347,18 @@ fn channels_response(ctx: &mut Context<'_>) -> MongoResult<Value> {
                 "position": channel.position,
                 "topic": channel.topic,
                 "slowmode": channel.slowmode_seconds,
-                "canSend": channel.kind == "text" && can_send(&config, grant, owner, &channel.id)
+                "canSend": posts(&config, grant, owner, channel)
             });
             if channel.kind == "voice" {
-                let connect = roles::voice_permissions(
-                    &config,
-                    Some((&grant.member, grant.revision)),
-                    Some(owner),
-                    &channel.id,
-                    roles::VoiceSeat::Listen,
-                )
-                .map_err(|_| corrupt())?;
-                let speak = roles::voice_permissions(
-                    &config,
-                    Some((&grant.member, grant.revision)),
-                    Some(owner),
-                    &channel.id,
-                    roles::VoiceSeat::Publish,
-                )
-                .map_err(|_| corrupt())?;
-                value["canConnect"] = json!(
-                    connect & (roles::VIEW_CHANNEL | roles::CONNECT)
-                        == (roles::VIEW_CHANNEL | roles::CONNECT)
-                );
-                value["canSpeak"] = json!(
-                    speak & (roles::VIEW_CHANNEL | roles::CONNECT | roles::SPEAK)
-                        == (roles::VIEW_CHANNEL | roles::CONNECT | roles::SPEAK)
-                );
+                let (connect, speak) =
+                    voice_seats(&config, grant, owner, &channel.id).ok_or_else(corrupt)?;
+                value["canConnect"] = json!(connect);
+                value["canSpeak"] = json!(speak);
             } else if channel.kind != "forum" {
                 value["latestMessageId"] =
                     json!(ctx.store.latest_message_id(ctx.session, &channel.id)?);
             } else {
-                value["canPost"] = json!(can_send(&config, grant, owner, &channel.id));
+                value["canPost"] = json!(can_post_forum(&config, grant, owner, &channel.id));
                 value["canModerate"] = json!(can_moderate);
             }
             if let Some(forum) = &channel.forum {
@@ -357,7 +370,8 @@ fn channels_response(ctx: &mut Context<'_>) -> MongoResult<Value> {
     Ok(json!({
         "ok": true,
         "revision": config.revision,
-        "members": ctx.store.members_for_channels(ctx.session, &visible)?,
+        // Departed authors come with the history page that shows them.
+        "members": ctx.store.active_members(ctx.session)?,
         "channels": channel_values
     }))
 }
