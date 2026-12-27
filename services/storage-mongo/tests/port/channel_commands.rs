@@ -580,8 +580,9 @@ fn a_hidden_category_that_is_listed_is_not_the_managers_to_change() {
         mut two,
     } = host();
     let staff = done(one.send(create("ann", "Staff", "category", None)));
-    let desk = done(one.send(create("ann", "desk", "text", Some(&staff))));
+    // The hidden one is above, where the place of `desk` could give it away.
     let plans = done(one.send(create("ann", "plans", "text", Some(&staff))));
+    let desk = done(one.send(create("ann", "desk", "text", Some(&staff))));
     let open = done(one.send(create("ann", "open", "text", None)));
     // `desk` has its own rule that shows it.
     let show = json!([{"type":"role","id":"lead","generation":null,"allow":"1024","deny":"0"}]);
