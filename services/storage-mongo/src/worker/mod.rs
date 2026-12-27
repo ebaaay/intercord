@@ -21,6 +21,8 @@ mod grants;
 mod host;
 mod init;
 mod invites;
+mod message_actions;
+mod message_changes;
 mod moderation;
 mod moderation_commands;
 mod owner_invite;
@@ -142,6 +144,7 @@ const FEATURES: &[Feature] = &[
     forum_commands::FEATURE,
     host::FEATURE,
     invites::FEATURE,
+    message_actions::FEATURE,
     moderation_commands::FEATURE,
     ownership::FEATURE,
     roles_ops::FEATURE,

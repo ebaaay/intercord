@@ -117,6 +117,7 @@ pub struct Config {
 pub enum Action {
     History,
     Send,
+    ManageMessages,
     Connect,
     Speak,
 }
@@ -373,6 +374,7 @@ pub fn permissions(
         Action::Send => POST,
         Action::Connect => VIEW_CHANNEL | CONNECT,
         Action::Speak => VIEW_CHANNEL | CONNECT | SPEAK,
+        Action::ManageMessages => VIEW_CHANNEL | READ_MESSAGE_HISTORY | MANAGE_MESSAGES,
     };
     Ok(channel_bits(config, member, owner, channel)? & required)
 }
@@ -750,6 +752,7 @@ mod tests {
         for action in [
             Action::History,
             Action::Send,
+            Action::ManageMessages,
             Action::Connect,
             Action::Speak,
         ] {
@@ -763,6 +766,34 @@ mod tests {
                 decide_member_action(&config, action, actor, ("m_other", 1), ("m_owner", 1)),
                 MemberDecision::Denied
             );
+        }
+    }
+
+    #[test]
+    fn managing_messages_follows_the_channel() {
+        let read = VIEW_CHANNEL | READ_MESSAGE_HISTORY;
+        let manage = read | MANAGE_MESSAGES;
+        let mut config = config();
+        for (role, overwrite, expected) in [
+            (SEND_MESSAGES, None, read),
+            (MANAGE_MESSAGES, None, manage),
+            (ADMINISTRATOR, None, manage),
+            (0, Some((MANAGE_MESSAGES, 0)), manage),
+            (MANAGE_MESSAGES, Some((0, MANAGE_MESSAGES)), read),
+        ] {
+            config.roles[0].permissions = read;
+            config.roles[1].permissions = role;
+            config.channels[0].overwrites = overwrite
+                .map(|(allow, deny)| role_overwrite("member", allow, deny))
+                .into_iter()
+                .collect();
+            let bits = |member, owner| {
+                permissions(&config, member, owner, "general", Action::ManageMessages)
+            };
+            assert_eq!(bits(Some((MEMBER, 1)), None), Ok(expected), "{role}");
+            // The role belongs to one exact membership. The owner needs none.
+            assert_eq!(bits(Some((MEMBER, 2)), None), Ok(read), "{role}");
+            assert_eq!(bits(Some((MEMBER, 2)), Some(MEMBER)), Ok(manage), "{role}");
         }
     }
 

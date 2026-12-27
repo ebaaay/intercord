@@ -2,15 +2,15 @@
 //!
 //! Each feature lists its own. Startup, `--check` and each ping refuse a
 //! database that lacks a required entry, and `--init` creates every entry.
-use super::{corrupt, rows, FEATURES};
+use super::{chat_commands::LIVE_MESSAGES, corrupt, rows, FEATURES};
 use crate::Store;
 use mongodb::{
-    bson::{doc, Bson, Document},
+    bson::{doc, from_document, Bson, Document},
     error::{Error, Result as MongoResult},
     options::IndexOptions,
     IndexModel,
 };
-use std::time::Duration;
+use std::{sync::atomic::Ordering::Relaxed, time::Duration};
 
 pub struct Collection {
     pub name: &'static str,
@@ -43,6 +43,8 @@ pub enum Kind {
     Expiry,
     /// Unique over the rows in which this field is a string.
     UniqueString(&'static str),
+    /// Holds only the rows that have this field. A query must ask for it too.
+    Present(&'static str),
 }
 
 pub(super) const fn collection(name: &'static str) -> Collection {
@@ -54,6 +56,15 @@ pub(super) const fn indexed(name: &'static str, indexes: &'static [Index]) -> Co
         name,
         required: true,
         indexes,
+    }
+}
+
+/// A collection that MongoDB creates with its first row.
+pub(super) const fn optional(name: &'static str) -> Collection {
+    Collection {
+        name,
+        required: false,
+        indexes: &[],
     }
 }
 
@@ -88,6 +99,11 @@ impl Index {
                     .partial_filter_expression(doc! { field: { "$type": "string" } })
                     .build(),
             ),
+            Kind::Present(field) => Some(
+                IndexOptions::builder()
+                    .partial_filter_expression(doc! { field: { "$exists": true } })
+                    .build(),
+            ),
         };
         IndexModel::builder()
             .keys(self.key_document())
@@ -104,6 +120,7 @@ impl Index {
                 Kind::Plain => plain(found),
                 Kind::Expiry => expiry(found),
                 Kind::UniqueString(field) => unique_string(found, field),
+                Kind::Present(field) => present(found, field),
             }
     }
 
@@ -136,14 +153,25 @@ impl Index {
 // A partial, sparse, hidden or collated index cannot serve every query, a
 // unique one would refuse writes and a TTL one would delete rows.
 fn plain(index: &IndexModel) -> bool {
-    index.options.as_ref().is_none_or(|options| {
-        options.partial_filter_expression.is_none()
-            && options.sparse != Some(true)
-            && options.hidden != Some(true)
-            && options.unique != Some(true)
-            && options.collation.is_none()
-            && options.expire_after.is_none()
+    index
+        .options
+        .as_ref()
+        .is_none_or(|options| options.partial_filter_expression.is_none() && harmless(options))
+}
+
+fn present(index: &IndexModel, field: &str) -> bool {
+    index.options.as_ref().is_some_and(|options| {
+        options.partial_filter_expression.as_ref() == Some(&doc! { field: { "$exists": true } })
+            && harmless(options)
     })
+}
+
+fn harmless(options: &IndexOptions) -> bool {
+    options.sparse != Some(true)
+        && options.hidden != Some(true)
+        && options.unique != Some(true)
+        && options.collation.is_none()
+        && options.expire_after.is_none()
 }
 
 fn expiry(index: &IndexModel) -> bool {
@@ -197,6 +225,9 @@ impl Store<'_> {
             .ok_or_else(corrupt)?;
         rows::settings(self.scope, &settings).map_err(Error::custom)?;
         self.counter(&mut session)?;
+        // Each ping looks again, so a new index is used without a restart.
+        let live = self.index_state("messages", &LIVE_MESSAGES)?;
+        self.live_index.store(live == IndexState::Accepted, Relaxed);
         Ok(policy.allow_direct)
     }
 
@@ -244,12 +275,20 @@ impl Store<'_> {
     }
 
     pub(super) fn index_state(&self, collection: &str, index: &Index) -> MongoResult<IndexState> {
-        let found = self
+        // Plain `listIndexes` names an index as soon as its build starts, and
+        // queries cannot use it before the end. Asked for the builds, the
+        // server lists those without `key` at the top level.
+        let entries = self
             .db
-            .collection::<Document>(collection)
-            .list_indexes()
-            .run()?
-            .collect::<MongoResult<Vec<_>>>()?;
+            .run_cursor_command(doc! {"listIndexes": collection, "includeBuildUUIDs": true})
+            .run()?;
+        let mut found = Vec::new();
+        for entry in entries {
+            let entry = entry?;
+            if entry.contains_key("key") {
+                found.push(from_document(entry).map_err(|_| corrupt())?);
+            }
+        }
         Ok(index.state(&found))
     }
 }

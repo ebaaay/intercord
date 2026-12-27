@@ -319,7 +319,7 @@ impl Store<'_> {
             let seq = match cache.latest.get(&channel.id) {
                 Some(seq) => *seq,
                 None => {
-                    let seq = self.channel_latest(session, &channel.id)?;
+                    let seq = self.newest_existing(session, &channel.id)?;
                     cache.latest.insert(channel.id.clone(), seq);
                     seq
                 }

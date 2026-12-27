@@ -33,7 +33,7 @@ pub const WORKER_RIGHTS: &[&str] = &[
 
 /// Everything a community stores. The second community must have a row in each,
 /// or an unchanged snapshot would say nothing about that collection.
-const COLLECTIONS: [&str; 21] = [
+const COLLECTIONS: [&str; 23] = [
     "attachment_nonces",
     "attachments",
     "audit",
@@ -47,6 +47,8 @@ const COLLECTIONS: [&str; 21] = [
     "invites",
     "member_timeouts",
     "members",
+    "message_changes",
+    "message_limits",
     "messages",
     "nonces",
     "outbox",
@@ -212,6 +214,15 @@ fn say(seed: &str, channel: &str, nonce: &str, content: &str) -> Value {
     body
 }
 
+fn change(op: &str, seed: &str, channel: &str, message: &str, nonce: &str) -> Value {
+    let mut body = json!({"op":op,"session":hash(seed),"channel":channel,"message":message,
+        "nonce":nonce});
+    if op == "message_edit" {
+        body["content"] = json!("edited");
+    }
+    body
+}
+
 fn read(seed: &str, channel: &str) -> Value {
     json!({"op":"history","session":hash(seed),"channel":channel})
 }
@@ -308,6 +319,8 @@ fn foreign_session(port: &mut Port, seed: &str) {
     for request in [
         read(seed, "general"),
         say(seed, "general", &test_nonce(), "foreign"),
+        change("message_edit", seed, "general", "msg-1", &test_nonce()),
+        change("message_delete", seed, "general", "msg-1", &test_nonce()),
         owned("auth", seed),
         owned("channels", seed),
         owned("ownership", seed),
@@ -511,13 +524,18 @@ fn communities_sharing_a_database_stay_separate() {
     );
     posted(&mut two, say("bob-2", "news", &n2, "no burst"), "msg-2");
 
-    // The same upload gets the same file ID in both.
+    // The same upload gets its own file ID in each.
     let upload = |seed, nonce, data| {
         attachment_upload(seed, "general", nonce, "hello.txt", "text/plain", data)
     };
     let shared_file = one.send(upload("ann-1", &f1, "aGVsbG8="));
+    let other_file = two.send(upload("ann-2", &f1, "aGVsbG8="));
     assert_eq!(
-        two.send(upload("ann-2", &f1, "aGVsbG8="))["attachment"]["id"],
+        (&shared_file["ok"], &other_file["ok"]),
+        (&json!(true), &json!(true))
+    );
+    assert_ne!(
+        other_file["attachment"]["id"],
         shared_file["attachment"]["id"]
     );
     let only_one = one.send(upload("ann-1", &f2, "b25lIG9ubHk="))["attachment"]["id"]
@@ -551,6 +569,11 @@ fn communities_sharing_a_database_stay_separate() {
     for seed in ["bob-2", "cara-2"] {
         assert_eq!(two.send(consent(seed, 0))["ok"], true);
     }
+
+    // Bob changes messages of the same channel, number and nonce in both.
+    let [edit, delete, last]: [String; 3] = std::array::from_fn(|_| test_nonce());
+    let edited = change("message_edit", "bob-2", "news", "msg-2", &edit);
+    assert_eq!(two.send(edited)["ok"], true);
 
     keep_proofs(&db);
     let second = snapshot(&fixture, &db, SECOND);
@@ -588,6 +611,18 @@ fn communities_sharing_a_database_stay_separate() {
         moderated(&mut two, "ann-2"),
         [everyone.to_vec(), vec![dan.clone()]]
     );
+
+    for (op, message, nonce) in [
+        ("message_edit", "msg-2", &edit),
+        ("message_delete", "msg-2", &delete),
+        ("message_delete", "msg-10", &last),
+    ] {
+        let reply = one.send(change(op, "bob-1", "news", message, nonce));
+        assert_eq!(
+            (&reply["ok"], &reply["replay"]),
+            (&json!(true), &json!(false))
+        );
+    }
 
     // Ownership of the first community moves from Ann to Bob.
     assert_eq!(one.send(consent("cara-1", 0))["ok"], true);
@@ -694,6 +729,8 @@ fn communities_sharing_a_database_stay_separate() {
     let first = snapshot(&fixture, &db, COMMUNITY);
     posted(&mut two, say("ann-4", "slow", &s3, "owner"), "msg-2");
     posted(&mut two, say("cara-4", "general", &c1, "two c"), "msg-3");
+    let deleted = change("message_delete", "ann-4", "general", "msg-3", &delete);
+    assert_eq!(two.send(deleted)["ok"], true);
     assert_eq!(
         two.send(role_replace("ann-4", 2, json!([]), json!([]))),
         json!({"ok":true,"revision":3})

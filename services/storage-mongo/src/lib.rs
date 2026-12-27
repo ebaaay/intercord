@@ -25,7 +25,11 @@ use mongodb::{
     results::UpdateResult,
     sync::{Client, ClientSession, Database},
 };
-use std::{thread, time::Duration};
+use std::{
+    sync::{atomic::AtomicBool, Arc},
+    thread,
+    time::Duration,
+};
 
 /// How long a caller without its own deadline waits, retries included.
 const DEFAULT_TIME: Duration = Duration::from_secs(120);
@@ -59,6 +63,9 @@ pub struct Store<'a> {
     client: Client,
     db: Database,
     scope: Scope<'a>,
+    /// Whether the index over messages that still exist was there at the last
+    /// readiness check.
+    live_index: Arc<AtomicBool>,
     /// The deadline of the command that uses this store.
     attempt: Option<Attempt>,
 }
@@ -224,6 +231,7 @@ impl<'a> Store<'a> {
             client: client.clone(),
             db: client.database(database),
             scope,
+            live_index: Default::default(),
             attempt: None,
         }
     }
@@ -234,6 +242,7 @@ impl<'a> Store<'a> {
             client: self.client.clone(),
             db: self.db.clone(),
             scope: self.scope,
+            live_index: self.live_index.clone(),
             attempt: Some(attempt.clone()),
         }
     }
