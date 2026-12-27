@@ -3,10 +3,10 @@ use super::{
     access::{AnyMember, OwnerOnly},
     corrupt,
     dispatch::{member, Context, Feature, MemberCommand},
+    grants::Grant,
     roles_ops::{decimal, OverwriteInput},
     rows,
     schema::collection,
-    session::Grant,
     wire::{request, Digest},
     Failure, Reply,
 };
@@ -262,6 +262,8 @@ pub(super) const FEATURE: Feature = Feature {
 impl MemberCommand for Channels {
     type Input = Self;
     type Policy = AnyMember;
+    const NEEDS_SETTLED: bool = false;
+    const MAY_TAKE_RIGHTS: bool = false;
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {
         Ok((self.session, self))
@@ -279,6 +281,7 @@ impl MemberCommand for Channels {
 impl MemberCommand for ReplaceChannels {
     type Input = Self;
     type Policy = OwnerOnly;
+    const NEEDS_SETTLED: bool = false;
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {
         if !(0..=roles::MAX_REVISION).contains(&self.revision)

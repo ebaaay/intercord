@@ -9,7 +9,7 @@ import { native, address, alice, aliceVisit, origin, id, base, fixture } from ".
 
 const { requestJson } = await import("../plugin/hostTransport.ts");
 const { FullResponse } = await import("../plugin/chat.ts");
-const { RateLimitedResponse } = await import("../plugin/rateLimit.ts");
+const { RateLimitedResponse, UntimedLimitResponse } = await import("../plugin/rateLimit.ts");
 
 const body = (retryAfterMs, reason = "slowmode") => ({ error: "Too Many Requests", retryAfterMs, reason });
 
@@ -37,13 +37,17 @@ test("the desktop bridge returns the host's wait as data and keeps the session",
         () => native.forumPost(event, address, origin, id, "help", post, aliceVisit),
         () => native.forumReply(event, address, origin, id, "help", "thread-1", { nonce: "n", content: "c" }, aliceVisit)
     ];
-    for (const write of writes) {
+    const reads = [
+        () => native.forumList(event, address, origin, id, "help", aliceVisit),
+        () => native.forumThread(event, address, origin, id, "help", "thread-1", aliceVisit)
+    ];
+    for (const write of [...writes, ...reads]) {
         // Electron copies the result, so it must be plain data.
         assert.deepEqual(structuredClone(await write()), { rateLimited: { retryAfterMs: 4_321, slowmode: true } });
     }
     for (const bad of [{ error: "Too Many Requests" }, body(-1), { ...body(5), pad: "x".repeat(2_000) }]) {
         answer = [429, bad];
-        for (const write of writes) await assert.rejects(write(), /Member request failed/);
+        for (const write of [...writes, ...reads]) await assert.rejects(write(), /Member request failed/);
     }
     assert.deepEqual(await native.status(event, aliceVisit), { state: "active", memberId: alice });
     answer = undefined;
@@ -73,11 +77,13 @@ test("a refusal without any wait means that the host is full", async t => {
     };
     const full = { error: "Too Many Requests" };
     assert.ok(await ask(full) instanceof FullResponse);
+    // The invite screens only ask whether a wait was named.
+    assert.ok(await ask(full) instanceof UntimedLimitResponse);
     assert.ok(await ask(body(5)) instanceof RateLimitedResponse);
     assert.ok(await ask(full, { "retry-after": "3" }) instanceof RateLimitedResponse);
     // Damaged answers say nothing about either.
     for (const [bad, headers] of [["", {}], [body(-1), {}], [full, { "retry-after": "soon" }]]) {
         const error = await ask(bad, headers);
-        assert.ok(!(error instanceof FullResponse) && !(error instanceof RateLimitedResponse) && /429/.test(error.message), JSON.stringify(bad));
+        assert.ok(error instanceof UntimedLimitResponse && !(error instanceof FullResponse) && !(error instanceof RateLimitedResponse) && /429/.test(error.message), JSON.stringify(bad));
     }
 });

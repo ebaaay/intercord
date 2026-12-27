@@ -16,6 +16,7 @@ pub const MAX_REVISION: i64 = (1_i64 << 53) - 1;
 // they grant nothing. Naming a bit does not change that.
 pub const CREATE_INSTANT_INVITE: u64 = 1 << 0;
 pub const KICK_MEMBERS: u64 = 1 << 1;
+pub const BAN_MEMBERS: u64 = 1 << 2;
 pub const ADMINISTRATOR: u64 = 1 << 3;
 pub const MANAGE_CHANNELS: u64 = 1 << 4;
 pub const MANAGE_GUILD: u64 = 1 << 5;
@@ -33,7 +34,6 @@ pub const MODERATE_MEMBERS: u64 = 1 << 40;
 pub const BYPASS_SLOWMODE: u64 = 1 << 52;
 
 // Named for later features. Nothing checks these yet.
-pub const BAN_MEMBERS: u64 = 1 << 2;
 pub const ADD_REACTIONS: u64 = 1 << 6;
 pub const VIEW_AUDIT_LOG: u64 = 1 << 7;
 pub const STREAM: u64 = 1 << 9;
@@ -119,6 +119,7 @@ pub struct Config {
 pub enum Action {
     History,
     Send,
+    ManageMessages,
     Connect,
     Speak,
 }
@@ -394,6 +395,7 @@ pub fn permissions(
         Action::Send => POST,
         Action::Connect => VIEW_CHANNEL | CONNECT,
         Action::Speak => VIEW_CHANNEL | CONNECT | SPEAK,
+        Action::ManageMessages => VIEW_CHANNEL | READ_MESSAGE_HISTORY | MANAGE_MESSAGES,
     };
     Ok(channel_bits(config, member, owner, channel)? & required)
 }
@@ -538,11 +540,19 @@ fn highest_role_position(config: &Config, member: (&str, i64)) -> u16 {
         .unwrap_or(0)
 }
 
+/// Whether an exact-generation member may see and lift bans. A banned person is
+/// no member, so there is no rank to compare. Use [`decide_member_action`] to
+/// ban someone.
+pub fn can_manage_bans(config: &Config, member: (&str, i64), owner: (&str, i64)) -> bool {
+    member == owner || assigned_role_bits(config, Some(member)) & (ADMINISTRATOR | BAN_MEMBERS) != 0
+}
+
 /// What one member can do to another.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MemberAction {
     Kick,
     TimeOut,
+    Ban,
 }
 
 impl MemberAction {
@@ -550,6 +560,7 @@ impl MemberAction {
         match self {
             Self::Kick => KICK_MEMBERS,
             Self::TimeOut => MODERATE_MEMBERS,
+            Self::Ban => BAN_MEMBERS,
         }
     }
 }
@@ -611,7 +622,7 @@ pub fn decide_member_action(
         MemberAction::TimeOut if administrator(config, Some(target)) => {
             MemberDecision::OnlyShortenTimeout
         }
-        MemberAction::Kick | MemberAction::TimeOut => MemberDecision::Allowed,
+        MemberAction::Kick | MemberAction::TimeOut | MemberAction::Ban => MemberDecision::Allowed,
     }
 }
 
@@ -740,6 +751,7 @@ mod tests {
     #[test]
     fn bits_that_nothing_checks_are_accepted_and_grant_nothing() {
         let checked = KICK_MEMBERS
+            | BAN_MEMBERS
             | ADMINISTRATOR
             | VIEW_CHANNEL
             | SEND_MESSAGES
@@ -762,6 +774,7 @@ mod tests {
         for action in [
             Action::History,
             Action::Send,
+            Action::ManageMessages,
             Action::Connect,
             Action::Speak,
         ] {
@@ -769,11 +782,40 @@ mod tests {
         }
         assert!(!administrator(&config, member));
         assert!(!can_moderate(&config, member, None));
-        for action in [MemberAction::Kick, MemberAction::TimeOut] {
+        assert!(!can_manage_bans(&config, actor, ("m_owner", 1)));
+        for action in [MemberAction::Kick, MemberAction::TimeOut, MemberAction::Ban] {
             assert_eq!(
                 decide_member_action(&config, action, actor, ("m_other", 1), ("m_owner", 1)),
                 MemberDecision::Denied
             );
+        }
+    }
+
+    #[test]
+    fn managing_messages_follows_the_channel() {
+        let read = VIEW_CHANNEL | READ_MESSAGE_HISTORY;
+        let manage = read | MANAGE_MESSAGES;
+        let mut config = config();
+        for (role, overwrite, expected) in [
+            (SEND_MESSAGES, None, read),
+            (MANAGE_MESSAGES, None, manage),
+            (ADMINISTRATOR, None, manage),
+            (0, Some((MANAGE_MESSAGES, 0)), manage),
+            (MANAGE_MESSAGES, Some((0, MANAGE_MESSAGES)), read),
+        ] {
+            config.roles[0].permissions = read;
+            config.roles[1].permissions = role;
+            config.channels[0].overwrites = overwrite
+                .map(|(allow, deny)| role_overwrite("member", allow, deny))
+                .into_iter()
+                .collect();
+            let bits = |member, owner| {
+                permissions(&config, member, owner, "general", Action::ManageMessages)
+            };
+            assert_eq!(bits(Some((MEMBER, 1)), None), Ok(expected), "{role}");
+            // The role belongs to one exact membership. The owner needs none.
+            assert_eq!(bits(Some((MEMBER, 2)), None), Ok(read), "{role}");
+            assert_eq!(bits(Some((MEMBER, 2)), Some(MEMBER)), Ok(manage), "{role}");
         }
     }
 
@@ -1414,6 +1456,11 @@ mod tests {
         for (action, permission, other) in [
             (MemberAction::Kick, KICK_MEMBERS, MODERATE_MEMBERS),
             (MemberAction::TimeOut, MODERATE_MEMBERS, KICK_MEMBERS),
+            (
+                MemberAction::Ban,
+                BAN_MEMBERS,
+                KICK_MEMBERS | MODERATE_MEMBERS,
+            ),
         ] {
             let decide = |config: &Config, actor, target| {
                 decide_member_action(config, action, actor, target, owner)
@@ -1496,7 +1543,7 @@ mod tests {
             position: 2,
             color: None,
             hoist: false,
-            permissions: KICK_MEMBERS | MODERATE_MEMBERS,
+            permissions: KICK_MEMBERS | MODERATE_MEMBERS | BAN_MEMBERS,
         });
         config.assignments[0].role_ids = vec!["above".into()];
         config.assignments.push(Assignment {
@@ -1509,6 +1556,7 @@ mod tests {
         };
         for actor in [(MEMBER, 1), owner] {
             assert_eq!(decide(&config, MemberAction::Kick, actor), Allowed);
+            assert_eq!(decide(&config, MemberAction::Ban, actor), Allowed);
             assert_eq!(
                 decide(&config, MemberAction::TimeOut, actor),
                 OnlyShortenTimeout
@@ -1546,6 +1594,25 @@ mod tests {
             decide(&config, MemberAction::TimeOut, owner),
             OnlyShortenTimeout
         );
+    }
+
+    #[test]
+    fn bans_are_seen_and_lifted_with_the_permission_alone() {
+        let owner = ("m_owner", 1);
+        let member = (MEMBER, 1);
+        let mut config = config();
+        for (bits, expected) in [
+            (0, false),
+            (KICK_MEMBERS | MODERATE_MEMBERS, false),
+            (BAN_MEMBERS, true),
+            (ADMINISTRATOR, true),
+        ] {
+            config.roles[1].permissions = bits;
+            assert_eq!(can_manage_bans(&config, member, owner), expected);
+            assert!(!can_manage_bans(&config, (MEMBER, 2), owner));
+            assert!(can_manage_bans(&config, owner, owner));
+            assert!(!can_manage_bans(&config, ("m_owner", 2), owner));
+        }
     }
 
     #[test]

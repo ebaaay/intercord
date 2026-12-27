@@ -8,6 +8,10 @@ import {
     type KickResult, type TimeoutResult, type TimeoutState
 } from "./api";
 import { captureAdmissionFocus, type AdmissionFocus } from "./admissionFocus";
+import { dropDrafts } from "./draftStore";
+import { type InviteActions, inviteActions } from "./inviteActions";
+import { forgetInvite, waitingInvite } from "./inviteCodes";
+import { pastedInvite } from "./inviteTarget";
 import { failureText } from "./signInFailure";
 import { record } from "./validation";
 import type { EditableChannel, OwnerChannelSnapshot } from "./channelCatalog";
@@ -15,7 +19,7 @@ import type { ChannelPermissions } from "./channelRules";
 import type { ChannelAction, ChannelResult, StoredChannel } from "./membershipChannelEditor";
 import type { CommunitySettings, SettingsResult, SettingsValues } from "./membershipSettings";
 
-type Destination = Extract<MembershipObservation, { state: "ready"; }>;
+type Destination = Omit<Extract<MembershipObservation, { state: "ready"; }>, "state">;
 type CommunityLocation = Pick<Destination, "name" | "domain" | "origin" | "id"> & { issuer?: string; };
 type Bridge = NonNullable<typeof membership>;
 
@@ -119,6 +123,8 @@ export interface MemberVisit {
     changeChannel: (action: ChannelAction, requestId: string) => Promise<ChannelResult>;
     readSettings: () => Promise<CommunitySettings | undefined>;
     saveSettings: (before: CommunitySettings, values: SettingsValues, requestId: string) => Promise<SettingsResult>;
+    // Unset if the host has no invites that members can manage.
+    invites?: InviteActions;
     ownerChannels: () => Promise<OwnerChannelSnapshot | undefined>;
     replaceChannels: (revision: number, edits: EditableChannel[]) => Promise<{ state: "saved" | "conflict" | "denied" | "invalid" | "unauthorized" | "unavailable" | "indeterminate"; revision?: number; }>;
 }
@@ -128,7 +134,9 @@ interface Prompt {
     destination?: CommunityLocation;
     title: string;
     detail: string;
-    action?: { label: string; invite?: boolean; run: (invite?: string) => void; };
+    action?: { label: string; invite?: boolean; code?: string; run: (invite?: string) => void; };
+    // Why the last try sent nothing. The prompt stays open.
+    problem?: string;
     dismiss: () => void;
     cancel: boolean;
 }
@@ -162,13 +170,16 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
         display(next);
     }
 
-    function close() {
+    // Leaving the view keeps a working session for the next visit. Anything
+    // else ends it.
+    function close(leaving = false) {
+        const keep = leaving && current?.state === "active";
         admissionFocus?.cancel();
         current = undefined;
         clearTimeout(timer);
         if (retired) return;
         retired = true;
-        bridge.close(visit).catch(() => {});
+        (keep ? bridge.hide(visit) : bridge.close(visit)).catch(() => {});
     }
 
     function prompt(title: string, detail: string, action?: Prompt["action"], cancel = false): View {
@@ -233,16 +244,29 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
         }
         if (status.state === "inactive") {
             admissionFocus?.cancel();
+            const code = waitingInvite(address);
             const screen = prompt("You're not a member yet",
                 host.direct
                     ? "Join to appear in the member list and read and post messages as " + memberLabel + "."
-                    : "Enter an invite code to join and post as " + memberLabel + ".",
+                    : (code ? "The invite you pasted is filled in. Join" : "Enter an invite code to join") + " and post as " + memberLabel + ".",
                 host.direct ? { label: "Join community", run: () => exchange(host, memberId) }
-                    : { label: "Join with invite", invite: true, run: code => exchange(host, memberId, code) }, true);
+                    : { label: "Join with invite", invite: true, code, run: input => {
+                        const pasted = pastedInvite(input ?? "", address);
+                        if ("refused" in pasted) return display({ ...screen as Prompt, problem: pasted.refused });
+                        // It works once at most, whatever the answer is.
+                        forgetInvite(address);
+                        void exchange(host, memberId, pasted.code);
+                    } }, true);
             watch(screen, 5000, verify);
             return;
         }
+        // A member needs no invite.
+        forgetInvite(address);
 
+        const dropHere = () => {
+            dropDrafts(place => place.accountId === accountId && place.origin === host.origin && place.id === host.id);
+            forgetInvite(address);
+        };
         admissionFocus?.approve();
         try { onJoined?.(host); } catch { /* Bookmark persistence must not block the host session. */ }
         let confirmation: Prompt | undefined;
@@ -316,6 +340,7 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
                 if (current !== screen) return;
                 const waiting = prompt("Signing out", "Disconnecting this device.");
                 const confirmed = await bridge.signOut(visit).catch(() => false);
+                dropHere();
                 if (current !== waiting) return;
                 if (confirmed) ended("Signed out on this device", "Your membership and other devices are unchanged.");
                 else disconnected();
@@ -336,6 +361,7 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
                         const waiting = prompt("Leaving community", "Closing now won't undo a completed departure.");
                         const left = await bridge.leave(visit).catch(() => false);
                         if (left === true) {
+                            dropHere();
                             try { onLeft?.({ ...host, name: destination?.name ?? host.name }); } catch { /* Bookmark persistence must not block departure. */ }
                             if (current !== waiting) return;
                             ended("Left community", "Your sidebar shortcut is still available.");
@@ -440,6 +466,7 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
                 if (result.state === "unauthorized") check();
                 return result;
             },
+            ...host.invites && { invites: inviteActions(bridge, visit, memberId, () => current === screen) },
             ownerChannels() {
                 if (current !== screen) return Promise.reject(new Error("No member session"));
                 return bridge.ownerChannels(visit);
@@ -466,6 +493,8 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
             if ((status.state === "active" || status.state === "inactive") && /^m_[A-Za-z0-9_-]{43}$/.test(status.memberId) &&
                 (!joining || status.state === "active" && status.memberId === joining)) {
                 ready(host, status);
+            } else if (joining && status.state === "failed" && status.reason === "invite") {
+                ended(...failureText.invite);
             } else if (joining) {
                 ended("Couldn't confirm your join", "Sign in again to check whether you joined before trying again.");
             } else if (status.state === "failed" && status.reason) {
@@ -498,6 +527,11 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
             destination = host;
             return ended("Can't sign in here", "This community doesn't name the sign-in service that this version of Intercord uses. Update Intercord, or ask the community's operator. Nothing was sent to a sign-in service.");
         }
+        if (host?.state === "active") {
+            required.current = true;
+            destination = host;
+            return ready(host, { state: "active", memberId: host.memberId });
+        }
         if (host?.state !== "ready") {
             return ended("Couldn't verify this community", "Check the address or try again.");
         }
@@ -513,7 +547,7 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
                 "member ID and can read ordinary messages. " + joining,
             { label: host.direct ? "Sign in to join" : "Sign in", run: () => exchange(host) }, true);
     });
-    return close;
+    return () => close(true);
 }
 
 function MembershipPrompt({ screen, bindRegion }: { screen: Prompt; bindRegion?: (node: HTMLElement | null) => void; }) {
@@ -536,9 +570,11 @@ function MembershipPrompt({ screen, bindRegion }: { screen: Prompt; bindRegion?:
             </dl>}
             <div role="status"><Paragraph>{screen.detail}</Paragraph></div>
             {screen.action?.invite && <label>Invite code
-                <input ref={code} type="password" autoComplete="off" required pattern="[A-Za-z0-9_\-]{42}[AEIMQUYcgkosw048]"
-                    title="Enter the 43-character invite code from the community operator." />
+                <input ref={code} type="password" autoComplete="off" required defaultValue={screen.action.code}
+                    pattern="(?:.*#)?[A-Za-z0-9_\-]{42}[AEIMQUYcgkosw048]\s*"
+                    title="Paste the invite, or its 43-character code." />
             </label>}
+            <div role="alert">{screen.problem && <Paragraph>{screen.problem}</Paragraph>}</div>
             <div className="ic-membership-buttons">
                 {screen.action && <Button onClick={() => {
                     if (screen.action?.invite && !code.current?.reportValidity()) return;

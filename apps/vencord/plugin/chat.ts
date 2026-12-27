@@ -5,6 +5,7 @@ import {
 import { resolveCommunity } from "./discover";
 import { type Category, DIRECTORY_LIMIT, type DirectoryRights, type DirectoryState, readMemberDirectory } from "./memberDirectory";
 import { parseAddress } from "./protocol";
+import { RateLimitedResponse, UntimedLimitResponse } from "./rateLimit";
 import { maxSequence, parseSequenceCursor } from "./sequenceCursor";
 import { normalizeSnapshot } from "./snapshot";
 import { color, identifier, label, nameColor, record, snowflake } from "./validation";
@@ -506,7 +507,7 @@ export class InvalidResponse extends Error {}
 export class NotFoundResponse extends Error {}
 export class TooLargeResponse extends Error {}
 // The host has as many as it can hold. Waiting does not help.
-export class FullResponse extends Error {}
+export class FullResponse extends UntimedLimitResponse {}
 export class BadRequestResponse extends Error {}
 export class NonceConflict extends Error {}
 // No answer, or one that says to try later. It decides nothing.
@@ -823,6 +824,8 @@ export function createChat(connect: (address: string) => Connection) {
                 if (error instanceof ForbiddenResponse || error instanceof UnauthorizedResponse) {
                     return "revoked" as const;
                 }
+                // The view waits as long as this says.
+                if (error instanceof RateLimitedResponse) throw error;
                 const detail = error instanceof Error ? error.message : String(error);
                 throw new Error(errorLabel + ": " + detail, { cause: error });
             }

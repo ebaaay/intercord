@@ -22,13 +22,33 @@ defmodule Intercord.Gateway.Application do
             {Intercord.Gateway.VoiceLeases, []},
             {Intercord.Gateway.UploadSlots, []},
             LiveFeed,
-            Endpoint
+            Endpoint,
+            # Last, so that its end takes nothing else down.
+            {Intercord.Gateway.Thumbnails,
+             address: config.media_socket && {:local, config.media_socket}, port: 0}
           ]
       end
 
     # A store restart can straddle a durable write and its notification.
     # Start fresh stream epochs and disconnect existing sockets in that case.
-    Supervisor.start_link(children, strategy: :rest_for_one, name: Intercord.Gateway.Supervisor)
+    with {:ok, pid} <-
+           Supervisor.start_link(children,
+             strategy: :rest_for_one,
+             name: Intercord.Gateway.Supervisor
+           ) do
+      open_socket(Application.fetch_env!(:gateway, Endpoint))
+      {:ok, pid}
+    end
+  end
+
+  # For the web server, whose user is in the group of the gateway's user. If the
+  # endpoint fails later, the old socket is in its way, so the whole gateway ends
+  # and starts again.
+  defp open_socket(config) do
+    case config[:server] && config[:http][:ip] do
+      {:local, path} -> File.chmod!(path, 0o660)
+      _ -> :ok
+    end
   end
 
   defp demo_children do

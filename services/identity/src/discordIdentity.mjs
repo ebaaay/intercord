@@ -66,7 +66,9 @@ const enterCode = "<h1>Sign in with Intercord ID</h1>" + codeAdvice +
 // requires a separate native verifier, pairing handle and destination consent.
 // Every session belongs to one destination from its first page. Pass either one
 // `destination` or a list of `destinations`.
-export function createDiscordIdentity({ issuer, destination, destinations, clientId, signingSeed, memberKey, sessionKey, clock, proofFormat = "icp2" }) {
+export function createDiscordIdentity({ issuer, destination, destinations, clientId, signingSeed, memberKey, sessionKey, clock, proofFormat = "icp2", unixSocket = false }) {
+    // A Unix socket has no addresses. Any other connection without them is broken.
+    const peer = unixSocket ? undefined : "127.0.0.1";
     const key = createSecretKey(sessionKey);
     const sessions = new Map();
     const revoker = createRevoker(clientId);
@@ -189,7 +191,7 @@ export function createDiscordIdentity({ issuer, destination, destinations, clien
             const socket = req.socket;
             if (!(socket instanceof TLSSocket) || !socket.encrypted || socket.getProtocol() !== "TLSv1.3" ||
                 (socket.alpnProtocol !== false && socket.alpnProtocol !== "http/1.1") || req.httpVersion !== "1.1" ||
-                socket.localAddress !== "127.0.0.1" || socket.remoteAddress !== "127.0.0.1" ||
+                socket.localAddress !== peer || socket.remoteAddress !== peer ||
                 socket.servername !== issuer.slice(8) || single(headers, "host") !== socket.servername ||
                 headers.authorization || headers.expect || headers.upgrade || headers["transfer-encoding"] ||
                 headers["content-encoding"]) return reply(403, "Sign-in unavailable.");

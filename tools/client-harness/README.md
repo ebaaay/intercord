@@ -18,13 +18,13 @@ You need Node.js 24, Elixir 1.18 with OTP 27, Git and OpenSSL. Downloads, builds
 - The repository's real gateway, once per host, with its own store and guest token.
 - The plugin's own `chat.ts` and `liveBridge.ts` in Node, in place of the desktop app's IPC. One scenario also covers Vencord Web, where the browser contacts the operator itself over TLS.
 
-It does not cover `native.ts`, Electron, Vesktop, member sessions or a real account's data.
+It does not cover `native.ts`, Electron, Vesktop, real member sessions or a real account's data. The lab gateway has no members or forums, so `forum-scroll` answers those calls itself, from [member.mjs](lib/member.mjs). It covers the plugin's views in Discord's layout, not a server.
 
 ## Network rules
 
 Node downloads the app page and files under `https://discord.com/assets/` for Chromium, without cookies, headers or a token. REST and Gateway calls are answered locally, as are the few background requests listed in [network.mjs](lib/network.mjs). Any other request is blocked and fails the scenario.
 
-Chromium's own connections, such as a WebSocket in a worker, a request in a shared worker or WebTransport, end at a listener on this machine that records them. WebRTC is refused in the page. `network-guard` tries each of these on every run and fails if one leaves no trace.
+Chromium's own connections, such as a WebSocket in a worker, a request in a shared worker or WebTransport, end at a listener on this machine that records them with their address. One picture of Discord's loading screen may ask there while a scenario's page is being left, see `expectedWhileLeaving` in [session.mjs](lib/session.mjs). WebRTC is refused in the page. Chromium's mDNS responder, which would listen on UDP 5353 on every address and make Windows Firewall ask, is switched off, and every start checks that. `network-guard` tries each of these on every run and fails if one leaves no trace.
 
 After each scenario the page gets five more seconds, which covers the plugin's four-second poll, and the browser closes. A leak on a longer timer can be missed. The harness then searches the recorded traffic for Discord credentials at the operator, and for operator data in anything meant for Discord: every ID of the community and its channels, categories, roles and members, all names except role names, all topics, and every message. It reads plain, JSON, URL-encoded and base64 text, not compressed or encrypted copies.
 
@@ -58,7 +58,7 @@ export async function run({client, operators: [operator]}) {
 }
 ```
 
-`run` also receives `openSecond()` for another desktop client of the same operators, and `openWeb()` for Vencord Web. Optional exports are `hosts` for more than one operator, `start` (`"channel"` or `"friends"`), `limit` in milliseconds for a scenario that needs more than three minutes, and `holdModule`, which delays the Discord script containing a text. Wait for conditions and never for a fixed time. Check the effect of an action, not only that a control exists, and try the scenario on a plugin you broke on purpose. [client.mjs](lib/client.mjs) has the shared actions.
+`run` also receives `openSecond()` for another desktop client of the same operators, and `openWeb()` for Vencord Web. Optional exports are `hosts` for more than one operator, `extend`, which adds or replaces methods of the desktop bridge, `start` (`"channel"` or `"friends"`), `limit` in milliseconds for a scenario that needs more than three minutes, and `holdModule`, which delays the Discord script containing a text. Wait for conditions and never for a fixed time. Check the effect of an action, not only that a control exists, and try the scenario on a plugin you broke on purpose. [client.mjs](lib/client.mjs) has the shared actions.
 
 ## When it fails without a change here
 

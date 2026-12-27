@@ -8,10 +8,10 @@ Copy the contents of [plugin](plugin) into a Vencord source checkout under `src/
 
 ## Add a server
 
-1. Open Intercord's plugin settings and choose **Add a server**. Enter a name and a domain with an optional lowercase slug. `games.example/retro` is a placeholder. Use the [Debian lab](../../deploy/README.md) to try `intercord.test/retro`.
+1. Open Intercord's plugin settings and choose **Add a server**. Once a server is in your sidebar, its right-click menu has **Add another Intercord server** too. Don't paste an Intercord invite in Discord's own **Join a Server**, because that sends it to Discord. Enter a name and a domain with an optional lowercase slug. `games.example/retro` is a placeholder. Use the [Debian lab](../../deploy/README.md) to try `intercord.test/retro`.
 2. Choose how many Discord servers or folders appear above your server. Zero places it at the top. Each folder counts once. Intercord servers keep their positions when Discord servers move, keep creation order for ties and appear at the end if the position exceeds the list length.
 3. Optionally choose **Look up server** to see the advertised name, domain and operator origin. Lookup contacts the domain and its operator. They can see your IP address. Matching community IDs do not establish trust.
-4. Choose **Add to sidebar**, then click the icon with the external arrow to open the community. Press Escape or select a Discord server to return. Right-click the server or open its header menu to edit it, move it or choose **Remove from sidebar**. The invite action copies the address and grants no membership or posting rights.
+4. Choose **Add to sidebar**, then click the icon with the external arrow to open the community. Press Escape or select a Discord server to return. Right-click the server or open its header menu to edit it, move it or choose **Remove from sidebar**. **Invite to Server** creates an invite if you are signed in as a member and the host supports invites. Otherwise it copies the address, which grants no membership or posting rights.
 
 Adding a server to the sidebar saves its address without contacting the host. Joining as a member is a separate step. The client keeps joined-community bookmarks per Discord account and can sync them through the strict account-directory transport described in the [account directory contract](../../docs/account-directory.md). The directory never stores host credentials or grants membership. Opening a community fetches its directory and recent history.
 
@@ -53,7 +53,11 @@ Connections go to port 443 with ordinary public certificate checks. If any addre
 
 After a restart the client still has your sidebar servers, joined-community bookmarks and local read state. The community's credential, the pairing verifier and the proof are kept only in the memory of the native process. The one-time code is also shown in the dialog and copied to the clipboard. When pairing ends, the client clears the clipboard if it still holds the code. A clipboard history or an app that quits during pairing can keep it, but the code works once and for two minutes at most.
 
-**Known limit:** you have to sign in through the browser again after 15 minutes, after leaving the community view, after reloading or restarting Discord, and after the community's server restarts. You do not join again. Session renewal and keeping a session while you visit other servers are planned.
+The client [renews the session](../../docs/host-membership-increment.md#session-renewal) before its 15 minutes are over, for up to seven days. Going to a Discord server or another community and back needs no new sign-in. The session ends here and at the community when you sign out, leave, remove the community from the sidebar, change or log out of the Discord account, reload Discord or close its window. If the community cannot be told, for example because Discord quit, its session ends within 15 minutes.
+
+Unsent text stays in memory when a session ends or you leave the view, and comes back for the same Discord account and community. Attached files and reply targets do not. Signing out, leaving, removing the community and changing the account delete it.
+
+**Known limit:** you have to sign in through the browser again after seven days, after reloading or restarting Discord, and after the community's server restarts. You do not join again.
 
 To test a sign-in service before that, run `npm run build:test-client -- https://sign-in.example "$HOME/intercord-test-client"`, with the absolute path of a new folder outside the repository. It builds the committed plugin for Vesktop with that address in a copy, and refuses to run if the repository has one. It also makes an ordinary build and checks that it has no address and that everything in Discord's page is identical. The folder gets the files and `build.json` with the commits and SHA-256 sums. Nothing is installed. Each run downloads the pinned Vencord, its locked dependencies and `ws` into a temporary folder and checks their hashes, so a changed copy on this computer does not end up in the build.
 
@@ -82,7 +86,12 @@ Discord updates can break the plugin's component bindings. Run `npm run check:si
 | [ForumConversation.tsx](plugin/ForumConversation.tsx) | Thread list and new threads |
 | [ForumThreadView.tsx](plugin/ForumThreadView.tsx) | One open thread |
 | [rateLimit.ts](plugin/rateLimit.ts), [RateLimitNotice.tsx](plugin/RateLimitNotice.tsx) | Reading and showing the wait after a refused message |
+| [LoadOlder.tsx](plugin/LoadOlder.tsx) | The button for older rows and its messages |
 | [forumThreadPages.ts](plugin/forumThreadPages.ts) | Joining the pages of a thread |
+| [Invites.tsx](plugin/Invites.tsx), [inviteActions.ts](plugin/inviteActions.ts) | Creating, listing and revoking invites |
+| [membershipInvites.ts](plugin/membershipInvites.ts) | The host's invite requests and answers |
+| [inviteCodes.ts](plugin/inviteCodes.ts), [inviteTarget.ts](plugin/inviteTarget.ts) | Pasted invites, whose codes wait in memory until the join and go only to their own community |
+| [InviteWarning.tsx](plugin/InviteWarning.tsx) | The warning when a message contains an invite |
 | [forumList.ts](plugin/forumList.ts) | Loading the thread list |
 | [VoiceConversation.tsx](plugin/VoiceConversation.tsx) | Voice rooms |
 

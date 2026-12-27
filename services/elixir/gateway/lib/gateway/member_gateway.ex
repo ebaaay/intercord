@@ -22,6 +22,7 @@ defmodule Intercord.Gateway.MemberGateway do
        rights from a member, otherwise `:keeps_voice`. This file then ends voice
        seats and tells connected clients to reload. A `:keeps_voice` route can
        tell them itself with `LiveFeed.publish_catalog/2`, which ends no seat.
+       That notice reaches every member, so use it only for what all may know.
        Add the route to the tables in `test/member/changes_test.exs`.
     5. Add the first path segment to `feature/1` below.
        Add the module to the `alias` list above it. Keep the routes below the
@@ -49,6 +50,7 @@ defmodule Intercord.Gateway.MemberGateway do
 
   alias Intercord.Gateway.Member.{
     Attachments,
+    Bans,
     ChannelChange,
     ChannelPermissions,
     ChannelSettings,
@@ -87,6 +89,8 @@ defmodule Intercord.Gateway.MemberGateway do
   @max_revision Fields.max_revision()
   @max_body 262_144
   @max_attachment_body 12 * 1024 * 1024
+  # 8 MiB as base64 at 2 Mbit/s.
+  @max_attachment_ms 45_000
 
   # Errors that mean nothing changed. `:not_sent` never reached the worker, and
   # `:not_committed` means that the worker gave up before its commit. The caller
@@ -101,6 +105,7 @@ defmodule Intercord.Gateway.MemberGateway do
     415,
     422,
     429,
+    :banned,
     :bad_request,
     :not_sent,
     :not_committed
@@ -152,6 +157,11 @@ defmodule Intercord.Gateway.MemberGateway do
               reason: if(slowmode, do: "slowmode", else: "burst")
             })
 
+          # Only after a verified sign-in. A client that does not know the code
+          # sees an ordinary refusal.
+          {:error, :banned} ->
+            conn |> put_status(403) |> json(%{error: "Forbidden", code: "banned"})
+
           {:error, code} ->
             code = normalize_error_code(code)
             conn |> put_status(code) |> json(%{error: Plug.Conn.Status.reason_phrase(code)})
@@ -194,6 +204,7 @@ defmodule Intercord.Gateway.MemberGateway do
       ["", name | _] when name in ["forums", "threads"] -> {:ok, Forum}
       ["", "invites" | _] -> {:ok, Invites}
       ["", "moderation" | _] -> {:ok, Moderation}
+      ["", "bans" | _] -> {:ok, Bans}
       ["", "roles" | _] -> {:ok, Roles}
       ["", "settings" | _] -> {:ok, Settings}
       ["", "voice" | _] -> {:ok, Voice}
@@ -283,6 +294,7 @@ defmodule Intercord.Gateway.MemberGateway do
       {"POST", {:community, "/membership/resume"}, :keeps_voice},
       {"POST", {:community, "/membership/join"}, :keeps_voice},
       {"DELETE", {:community, "/membership/session"}, :keeps_voice},
+      {"POST", {:community, "/membership/session/renew"}, :keeps_voice},
       {"DELETE", {:community, "/membership"}, :ends_voice}
     ]
   end
@@ -353,6 +365,47 @@ defmodule Intercord.Gateway.MemberGateway do
     end
   end
 
+  # The rules are in docs/host-membership-increment.md, "Session renewal". The
+  # answer holds no bearer: the client has made the next one itself.
+  defp dispatch(conn, config, "POST", {:community, "/membership/session/renew"}) do
+    scope = {config.origin, config.community}
+
+    with {:ok, session} <- bearer(conn),
+         {:ok, %{"next" => next} = fields} when map_size(fields) == 1 <- body(conn),
+         true <- digest?(next) do
+      case MemberStore.request(%{op: "renew", session: session, next: next}) do
+        {:ok, %{"member" => member, "active" => true, "expires" => expires}} ->
+          # Voice leases follow first. If they cannot, the client repeats the
+          # same request, and the worker answers it again.
+          with true <- MemberProof.member?(member),
+               {:ok, metadata} <- metadata(config, member, expires),
+               :ok <- VoiceLeases.follow(scope, session, next) do
+            {:ok, %{metadata: metadata}}
+          else
+            _ -> {:error, 503}
+          end
+
+        # Two parties used this bearer, and that ended the sign-in. Any other
+        # 401 can come from a bearer that was forgotten long ago, and may not end
+        # the call of whoever holds the sign-in now.
+        {:error, :reused} ->
+          with :ok <- VoiceLeases.revoke_session(scope, session), do: {:error, 401}
+
+        {:error, 401} = error ->
+          with :ok <- VoiceLeases.revoke_unknown(scope, session), do: error
+
+        {:error, _} = error ->
+          error
+
+        _ ->
+          {:error, 503}
+      end
+    else
+      {:error, _} = error -> error
+      _ -> {:error, 422}
+    end
+  end
+
   defp dispatch(conn, config, "DELETE", path)
        when path in [{:community, "/membership/session"}, {:community, "/membership"}] do
     op = if path == {:community, "/membership"}, do: "leave", else: "revoke"
@@ -360,12 +413,18 @@ defmodule Intercord.Gateway.MemberGateway do
     with {:ok, session} <- bearer(conn) do
       result = MemberStore.request(%{op: op, session: session})
 
-      # A refusal keeps the session and its seats. Anything else ends the
-      # seats of this bearer, even if the worker did not get to answer.
+      scope = {config.origin, config.community}
+
+      # A refusal keeps the session and its seats. Anything else ends the seats
+      # of this bearer, even if the worker did not get to answer. See
+      # `VoiceLeases.revoke_unknown/2` for one that the worker does not know.
       revoked =
-        if result == {:error, 403},
-          do: :ok,
-          else: VoiceLeases.revoke_session({config.origin, config.community}, session)
+        case {op, result} do
+          {_, {:error, 403}} -> :ok
+          {_, {:error, 401}} -> VoiceLeases.revoke_unknown(scope, session)
+          {"revoke", {:ok, reply}} when reply == %{} -> VoiceLeases.revoke_unknown(scope, session)
+          _ -> VoiceLeases.revoke_session(scope, session)
+        end
 
       case result do
         # Leaving ends every seat in the community, so `serve/5` reports a
@@ -373,7 +432,7 @@ defmodule Intercord.Gateway.MemberGateway do
         {:ok, response} when map_size(response) == 0 and op == "leave" ->
           {:ok, :empty}
 
-        {:ok, response} when map_size(response) == 0 ->
+        {:ok, response} when response in [%{}, %{"ended" => true}] and op == "revoke" ->
           with :ok <- revoked, do: {:ok, :empty}
 
         {:error, _} = error ->
@@ -424,21 +483,9 @@ defmodule Intercord.Gateway.MemberGateway do
     case MemberStore.request(request) do
       {:ok, %{"member" => ^member, "active" => true, "revision" => rev, "expires" => expires}}
       when rev in 1..@max_revision and is_integer(expires) ->
-        remaining = expires - System.system_time(:millisecond) - 1
-
-        if remaining in 1..900_000 do
+        with {:ok, metadata} <- metadata(config, member, expires) do
           if command.op == "join", do: LiveFeed.publish_catalog(config.origin, config.community)
-
-          metadata = %{
-            origin: config.origin,
-            community_id: config.community,
-            member_id: member,
-            remaining_ms: remaining
-          }
-
           {:ok, %{metadata: metadata, credential: credential}}
-        else
-          {:error, 503}
         end
 
       {:ok, %{"member" => ^member, "active" => false, "revision" => revision}}
@@ -465,6 +512,26 @@ defmodule Intercord.Gateway.MemberGateway do
         {:error, 503}
     end
   end
+
+  # A session as its owner sees it, without any credential.
+  defp metadata(config, member, expires) when is_integer(expires) do
+    remaining = expires - System.system_time(:millisecond) - 1
+
+    if remaining in 1..900_000,
+      do:
+        {:ok,
+         %{
+           origin: config.origin,
+           community_id: config.community,
+           member_id: member,
+           remaining_ms: remaining
+         }},
+      else: {:error, 503}
+  end
+
+  defp metadata(_, _, _), do: {:error, 503}
+
+  defp digest?(value), do: is_binary(value) and Regex.match?(~r/\A[0-9a-f]{64}\z/, value)
 
   defp proof_fields(%{format: :icp1_unbound, jti: jti}, op) do
     %{proof: MemberProof.digest([op, 0, jti])}
@@ -500,18 +567,21 @@ defmodule Intercord.Gateway.MemberGateway do
 
   @doc "The JSON body as a map without duplicate keys. The limit is 256 KiB."
   def body(conn) do
-    read(conn, @max_body)
+    read(conn, &RequestBody.read(&1, @max_body))
   end
 
-  @doc "As `body/1`, with the 12 MiB limit for an upload."
+  @doc "How long the body of an upload may take."
+  def attachment_ms, do: @max_attachment_ms
+
+  @doc "As `body/1`, with the limits for an upload: 12 MiB, and time for a slow line."
   def attachment_body(conn) do
-    read(conn, @max_attachment_body)
+    read(conn, &RequestBody.read_slowly(&1, @max_attachment_body, @max_attachment_ms))
   end
 
-  defp read(conn, max_body) do
+  defp read(conn, read_body) do
     with [type] <- get_req_header(conn, "content-type"),
          {:ok, "application", "json", _} <- Plug.Conn.Utils.media_type(type) do
-      case RequestBody.read(conn, max_body) do
+      case read_body.(conn) do
         {:ok, data} -> decode(data)
         :error -> {:error, 400}
         :too_large -> {:error, 413}

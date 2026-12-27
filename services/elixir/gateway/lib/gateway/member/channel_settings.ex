@@ -51,15 +51,15 @@ defmodule Intercord.Gateway.Member.ChannelSettings do
   @impl true
   def query?(_, _), do: false
 
-  # Deleting a voice channel must end its calls. No other change takes a right
-  # from anyone: a moved channel keeps its permissions, and so do the channels of
-  # a deleted category.
+  # The answer names the calls that must end. For a changed or moved channel it
+  # names none today, but an unclear answer ends them all: the worker counts these
+  # commands among those that can take a right away. A new channel takes none.
   @impl true
   def changes do
     [
       {"POST", {:community, @prefix}, :keeps_voice},
-      {"PATCH", {:community, @prefix <> "/:id"}, :keeps_voice},
-      {"POST", {:community, @prefix <> "/:id/move"}, :keeps_voice},
+      {"PATCH", {:community, @prefix <> "/:id"}, :channels},
+      {"POST", {:community, @prefix <> "/:id/move"}, :channels},
       {"POST", {:community, @prefix <> "/:id/delete"}, :channels}
     ]
   end
@@ -82,8 +82,8 @@ defmodule Intercord.Gateway.Member.ChannelSettings do
   # and something may have.
   defp answer(config, op, id, result) do
     case ChannelChange.read(result, id) do
-      # MemberGateway announces a deletion itself, after it has ended the calls.
-      answer when op == "delete_channel" ->
+      # MemberGateway announces the others itself, after it has ended the calls.
+      answer when op != "create_channel" ->
         answer
 
       {:ok, %{"changed" => changed} = answer} ->

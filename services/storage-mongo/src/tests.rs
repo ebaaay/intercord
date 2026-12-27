@@ -574,6 +574,11 @@ fn member_timeout_rows_round_trip_and_reject_malformed_state() {
     let mut extra = row.clone();
     extra.insert("extra", true);
     malformed.push(extra);
+    for bad in [Bson::Null, Bson::Int32(1), Bson::String("a\nb".into())] {
+        let mut doc = row.clone();
+        doc.insert("reason", bad);
+        malformed.push(doc);
+    }
     let mut wrong_member = row.clone();
     wrong_member.insert(
         "_id",
@@ -601,9 +606,21 @@ fn timeout_receipts_round_trip_and_reject_malformed_state() {
         duration_seconds: 60,
         until: 1_800_000_000_000,
         revision: 0,
+        reason: None,
         request_id: "req-1".into(),
     };
     let row = rows::timeout_receipt_row(scope, &receipt);
+    assert_eq!(row.len(), 9);
+    let explained = rows::TimeoutReceipt {
+        reason: Some("spam".into()),
+        ..receipt.clone()
+    };
+    let explained_row = rows::timeout_receipt_row(scope, &explained);
+    assert_eq!(explained_row.len(), 10);
+    assert_eq!(
+        rows::timeout_receipt(scope, "req-1", &explained_row).unwrap(),
+        explained
+    );
     assert_eq!(
         rows::timeout_receipt(scope, "req-1", &row).unwrap(),
         receipt
@@ -646,6 +663,11 @@ fn timeout_receipts_round_trip_and_reject_malformed_state() {
     let mut extra = row.clone();
     extra.insert("extra", true);
     malformed.push(extra);
+    for bad in [Bson::Null, Bson::Int32(1), Bson::String("a\nb".into())] {
+        let mut doc = row.clone();
+        doc.insert("reason", bad);
+        malformed.push(doc);
+    }
     let mut missing = row.clone();
     missing.remove("revision");
     malformed.push(missing);
@@ -669,17 +691,40 @@ fn kick_receipts_round_trip_and_reject_malformed_state() {
     let scope = ALICE.scope;
     let actor = "m_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     let target = "m_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
-    let receipt = rows::KickReceipt {
+    let kicked = rows::ActionEvent::Kicked;
+    let receipt = rows::ActionReceipt {
+        event: kicked,
         actor: actor.into(),
         actor_generation: 3,
         target: target.into(),
         target_generation: 4,
         revision: 5,
+        reason: None,
         request_id: "req-1".into(),
     };
-    let row = rows::kick_receipt_row(scope, &receipt);
+    let row = rows::action_receipt_row(scope, &receipt);
     assert_eq!(row.len(), 7);
-    assert_eq!(rows::kick_receipt(scope, "req-1", &row).unwrap(), receipt);
+    let explained = rows::ActionReceipt {
+        reason: Some("spam".into()),
+        ..receipt.clone()
+    };
+    // A removed timeout has the same shape, but its revision counts changes
+    // of the timeout and it never stands in for a kick.
+    let removed = rows::ActionReceipt {
+        event: rows::ActionEvent::TimeoutRemoved,
+        revision: 1,
+        ..receipt.clone()
+    };
+    for receipt in [&receipt, &explained, &removed] {
+        let row = rows::action_receipt_row(scope, receipt);
+        assert_eq!(
+            &rows::action_receipt(scope, receipt.event, "req-1", &row).unwrap(),
+            receipt
+        );
+    }
+    let mut unchanged = rows::action_receipt_row(scope, &removed);
+    unchanged.insert("revision", 0_i64);
+    assert!(rows::action_receipt(scope, removed.event, "req-1", &unchanged).is_err());
 
     let mut reversed = row.clone();
     reversed.insert(
@@ -691,7 +736,11 @@ fn kick_receipts_round_trip_and_reject_malformed_state() {
     );
     let mut timeout_key = row.clone();
     timeout_key.insert("_id", rows::timeout_receipt_key(scope, "req-1"));
-    let mut malformed = vec![reversed, timeout_key];
+    let mut malformed = vec![
+        reversed,
+        timeout_key,
+        rows::action_receipt_row(scope, &removed),
+    ];
     for (field, bad) in [
         ("event", Bson::String("timeout_applied".into())),
         ("actor", Bson::String("bad".into())),
@@ -713,20 +762,72 @@ fn kick_receipts_round_trip_and_reject_malformed_state() {
     let mut extra = row.clone();
     extra.insert("extra", true);
     malformed.push(extra);
+    for bad in [Bson::Null, Bson::Int32(1), Bson::String("a\nb".into())] {
+        let mut doc = row.clone();
+        doc.insert("reason", bad);
+        malformed.push(doc);
+    }
     let mut missing = row.clone();
     missing.remove("revision");
     malformed.push(missing);
     for (index, bad) in malformed.into_iter().enumerate() {
         assert!(
             matches!(
-                rows::kick_receipt(scope, "req-1", &bad),
+                rows::action_receipt(scope, kicked, "req-1", &bad),
                 Err(StoreError::Corrupt)
             ),
             "accepted malformed kick receipt case {index}"
         );
     }
     assert!(matches!(
-        rows::kick_receipt(scope, "req-2", &row),
+        rows::action_receipt(scope, kicked, "req-2", &row),
         Err(StoreError::Corrupt)
     ));
+}
+
+#[test]
+fn bans_round_trip_and_reject_malformed_state() {
+    let scope = ALICE.scope;
+    let member = "m_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let actor = "m_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    let full = rows::Ban {
+        member: member.into(),
+        discord_id: Some("175928847299117063".into()),
+        actor: actor.into(),
+        created_at: 1_800_000_000_000,
+        reason: Some("spam".into()),
+    };
+    let bare = rows::Ban {
+        discord_id: None,
+        reason: None,
+        ..full.clone()
+    };
+    for (ban, fields) in [(&full, 5), (&bare, 3)] {
+        let row = rows::ban_row(scope, ban);
+        assert_eq!(row.len(), fields);
+        assert_eq!(&rows::ban(scope, &row).unwrap(), ban);
+    }
+    let row = rows::ban_row(scope, &full);
+    for (field, bad) in [
+        ("_id", Bson::String("x".into())),
+        ("actor", Bson::String(member.into())),
+        ("actor", Bson::String("guest".into())),
+        ("createdAt", Bson::Int32(1)),
+        ("createdAt", Bson::Int64(0)),
+        ("discord_id", Bson::Null),
+        ("discord_id", Bson::String("0".into())),
+        ("discord_id", Bson::Int64(5)),
+        ("reason", Bson::Null),
+        ("reason", Bson::String("a\nb".into())),
+        ("extra", Bson::Boolean(true)),
+    ] {
+        let mut doc = row.clone();
+        doc.insert(field, bad);
+        assert!(rows::ban(scope, &doc).is_err(), "accepted a bad {field}");
+    }
+    for field in ["actor", "createdAt"] {
+        let mut doc = row.clone();
+        doc.remove(field);
+        assert!(rows::ban(scope, &doc).is_err(), "accepted no {field}");
+    }
 }

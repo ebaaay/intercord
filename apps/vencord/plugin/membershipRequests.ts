@@ -2,19 +2,21 @@ import { attachmentRequests, chatRequests, forumRequests } from "./membershipCha
 import { channelEditorRequests } from "./membershipChannelEditor";
 import { channelRequests } from "./membershipChannels";
 import type { MemberRequest, RequestRule } from "./membershipFeature";
+import { inviteRequests } from "./membershipInvites";
 import { moderationRequests } from "./membershipModeration";
 import { ownershipRequests } from "./membershipOwnership";
 import { settingsRequests } from "./membershipSettings";
 import { voiceRequests } from "./membershipVoice";
 
 // Every request that can carry a member's bearer, by feature. The core adds
-// only sign-out, leave and the live socket. A feature can send its own row only.
+// only sign-out, leave, session renewal and the live socket. A feature can send its own row only.
 export const memberRequests = Object.freeze({
     attachments: attachmentRequests,
     channelEditor: channelEditorRequests,
     channels: channelRequests,
     chat: chatRequests,
     forum: forumRequests,
+    invites: inviteRequests,
     moderation: moderationRequests,
     ownership: ownershipRequests,
     settings: settingsRequests,

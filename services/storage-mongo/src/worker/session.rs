@@ -1,12 +1,14 @@
 //! Sessions: sign-in with a proof, the grants it creates and the check that
-//! every command makes against durable state. Grants live only in memory.
+//! every command makes against durable state. grants.rs holds the live ones.
 use super::{
     access::AnyMember,
     denied,
     dispatch::{
-        member, proof, sign_out, Context, Feature, MemberCommand, ProofCommand, SignOutCommand,
+        member, proof, renewal, sign_out, Context, Feature, MemberCommand, ProofCommand,
+        SignOutCommand,
     },
-    now, pairwise, rows,
+    grants::{Deadline, Grants},
+    pairwise, rows,
     schema::{collection, indexed, Index, Kind, PROOFS},
     wire::{request, Digest},
     Failure, Reply, MAX_GENERATION, MAX_MEMBERS,
@@ -18,15 +20,9 @@ use mongodb::{
     error::{ErrorKind, Result as MongoResult, WriteFailure},
 };
 use serde::{de::Error as _, Deserialize, Deserializer};
-use serde_json::{json, Value};
-use std::{
-    collections::HashMap,
-    sync::Mutex,
-    time::{Duration, Instant},
-};
+use serde_json::json;
+use std::sync::Mutex;
 
-const MAX_SESSIONS: usize = 4096;
-const SESSION_MS: i64 = 900_000;
 const MAX_PROOF_MS: i64 = 120_000;
 
 #[derive(Deserialize)]
@@ -97,6 +93,21 @@ request!(
     example: { "session": "b".repeat(64) }
 );
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Renew {
+    pub session: Digest,
+    /// The digest of the bearer that the client has made to replace this one.
+    pub next: Digest,
+}
+
+request!(
+    Renew,
+    "renew",
+    optional: [],
+    example: { "session": "b".repeat(64), "next": "d".repeat(64) }
+);
+
 // Absence requests direct admission. In particular, null is not direct.
 fn direct() -> Method {
     Method::Direct
@@ -116,45 +127,6 @@ fn optional_canonical_discord_id<'de, D: Deserializer<'de>>(
         Ok(Some(raw))
     } else {
         Err(D::Error::custom("invalid canonical discord id"))
-    }
-}
-
-#[derive(Clone)]
-pub(super) struct Deadline {
-    pub(super) expires: i64,
-    until: Instant,
-}
-
-impl Deadline {
-    pub(super) fn new(expires: i64, max_ms: i64) -> Result<Self, Failure> {
-        let start = Instant::now();
-        let ms = expires.checked_sub(now()).ok_or(Failure::Denied)?;
-        if !(1..=max_ms).contains(&ms) {
-            return Err(Failure::Denied);
-        }
-        Ok(Self {
-            expires,
-            until: start + Duration::from_millis(ms as u64),
-        })
-    }
-
-    pub(super) fn live(&self) -> bool {
-        Instant::now() < self.until && now() < self.expires
-    }
-}
-
-#[derive(Clone)]
-pub(super) struct Grant {
-    pub(super) member: String,
-    pub(super) discord_id: Option<String>,
-    pub(super) revision: i64,
-    pub(super) deadline: Deadline,
-}
-
-impl Grant {
-    fn response(&self) -> Value {
-        json!({"ok":true, "member":self.member, "active":true,
-            "revision":self.revision, "expires":self.deadline.expires})
     }
 }
 
@@ -187,6 +159,7 @@ pub(super) const FEATURE: Feature = Feature {
     commands: &[
         member::<Auth>(),
         proof::<Join>(),
+        renewal(),
         proof::<Resume>(),
         sign_out::<Revoke>(),
     ],
@@ -228,8 +201,6 @@ pub(super) const FEATURE: Feature = Feature {
         ),
     ],
 };
-
-pub(super) type Grants = HashMap<[u8; 32], Grant>;
 
 /// A verified identity proof and what to do with it.
 pub(super) struct Admit {
@@ -283,6 +254,8 @@ impl SignOutCommand for Revoke {
 impl MemberCommand for Auth {
     type Input = Self;
     type Policy = AnyMember;
+    const NEEDS_SETTLED: bool = false;
+    const MAY_TAKE_RIGHTS: bool = false;
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {
         Ok((self.session, self))
@@ -293,7 +266,7 @@ impl MemberCommand for Auth {
     }
 
     fn run(_: &Self, ctx: &mut Context<'_>, (): ()) -> MongoResult<Reply> {
-        Ok(Ok(ctx.actor.response()))
+        Ok(Ok(ctx.actor.identified()))
     }
 }
 
@@ -321,12 +294,8 @@ pub(super) fn establish(store: &Store<'_>, grants: &Mutex<Grants>, request: Admi
     };
     let deadline = Deadline::new(expires, MAX_PROOF_MS)?;
     store.consume(proof, &deadline)?;
-    {
-        let mut grants = grants.lock().unwrap();
-        grants.retain(|_, grant| grant.deadline.live());
-        if grants.contains_key(&session.0) || grants.len() >= MAX_SESSIONS {
-            return Err(Failure::Denied);
-        }
+    if !grants.lock().unwrap().accepts(&session.0, &id) {
+        return Err(Failure::Denied);
     }
     let status = if let Some((previous_generation, method)) = join {
         let request = Request {
@@ -362,15 +331,10 @@ pub(super) fn establish(store: &Store<'_>, grants: &Mutex<Grants>, request: Admi
         State::Active(revision) if revision < MAX_GENERATION => revision,
         _ => return Err(Failure::Unavailable),
     };
-    let grant = Grant {
-        member: id,
-        discord_id,
-        revision,
-        deadline: Deadline::new(now() + SESSION_MS, SESSION_MS)?,
-    };
-    let reply = grant.response();
-    grants.lock().unwrap().insert(session.0, grant);
-    Ok(reply)
+    // Another command may have taken the bearer or the last place meanwhile.
+    let mut grants = grants.lock().unwrap();
+    let grant = grants.insert(session.0, id, discord_id, revision);
+    Ok(grant.ok_or(Failure::Denied)?.response())
 }
 
 #[cfg(test)]
@@ -378,23 +342,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn scoped_identity_and_proof_bounds() {
+    fn scoped_identity() {
         assert!(pairwise(&format!("m_{}", "a".repeat(43))));
         for bad in ["guest", "m_a", &format!("m_{}", "a".repeat(44))] {
             assert!(!pairwise(bad));
         }
-        for bad in [now() - 1, now() + MAX_PROOF_MS + 10_000, i64::MIN, i64::MAX] {
-            assert!(Deadline::new(bad, MAX_PROOF_MS).is_err());
-        }
-        assert!(!Deadline {
-            expires: now() + 1000,
-            until: Instant::now()
-        }
-        .live());
-        assert!(!Deadline {
-            expires: now() - 1,
-            until: Instant::now() + Duration::from_secs(1)
-        }
-        .live());
     }
 }

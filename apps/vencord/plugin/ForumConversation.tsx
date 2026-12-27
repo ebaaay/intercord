@@ -1,6 +1,6 @@
 import { Button } from "@components/Button";
 import { classes } from "@utils/misc";
-import { useEffect, useLayoutEffect, useRef, useState } from "@webpack/common";
+import { ScrollerAuto, useEffect, useLayoutEffect, useRef, useState } from "@webpack/common";
 import type { ReactNode } from "react";
 
 import { ChannelView, useChannelRecord } from "./ChannelView";
@@ -10,6 +10,7 @@ import type { ForumThread, ForumVisibility } from "./forum";
 import { UnauthorizedResponse } from "./chat";
 import { Header, TextIcon, MembersIcon, chat, search } from "./discordParts";
 import { limitRules, RateLimitedResponse, unlessLimited, type ActiveLimit } from "./rateLimit";
+import { InviteWarning } from "./InviteWarning";
 import { RateLimitNotice, useSecondsLeft } from "./RateLimitNotice";
 import type { Room } from "./room";
 import { forumMemberName, useForum } from "./forumList";
@@ -45,7 +46,7 @@ export function ForumConversation({ room, expanded, toggle, restoreAdmissionFocu
     // Kept here, so that going back to the thread list loses no reply.
     const [replies, setReplies] = useState<Record<string, ReplyDraft>>({});
     const postAttempt = useRef<{ key: string; nonce: string } | undefined>(undefined);
-    const threadReload = useRef<(failedOnly?: boolean) => void>(() => {});
+    const threadReload = useRef<(idle?: boolean) => void>(() => {});
     const config = channel.forum;
     const available = !!session && !!ForumApi;
     const canPost = available && server.canSend === true && channel.canPost === true;
@@ -80,12 +81,13 @@ export function ForumConversation({ room, expanded, toggle, restoreAdmissionFocu
     }, [config, canModerate]);
     useEffect(() => {
         if (!room.forumRefresh) return;
-        room.forumRefresh.current = failedOnly => {
-            reloadRef.current.current(failedOnly);
-            threadReload.current(failedOnly);
+        room.forumRefresh.current = idle => {
+            // Going back from a thread reads the list anyway.
+            if (!idle || !openThread) reloadRef.current.current(idle);
+            threadReload.current(idle);
         };
         return () => { if (room.forumRefresh) room.forumRefresh.current = () => {}; };
-    }, [room.forumRefresh]);
+    }, [room.forumRefresh, !openThread]);
     const required = config?.tags.filter(item => item.required).map(item => item.id) ?? [];
     const missingRequired = required.filter(id => !tags.includes(id));
     function toggleTag(id: string) {
@@ -168,6 +170,7 @@ export function ForumConversation({ room, expanded, toggle, restoreAdmissionFocu
     return <ChannelView record={record} header={header}
         members={expanded && <MemberList channel={record} ids={ids} find={() => {}} people={people} />}
         chat={<main className={chat.chatContent} aria-label={channel.name + " (forum)"}>
+            <ScrollerAuto className="ic-forum-scroller">
             <div className="ic-forum">
                 {config?.guidelines && <p className="ic-forum-guidelines">{config.guidelines}</p>}
                 {!available && <div className="ic-status">Sign in as a member to view forum threads.</div>}
@@ -190,6 +193,7 @@ export function ForumConversation({ room, expanded, toggle, restoreAdmissionFocu
                     </div>
                     <textarea aria-label="Starter message" placeholder="Write the first post…" value={content} rows={3}
                         maxLength={2000} disabled={busy} onChange={event => setContent(event.target.value)} />
+                    <InviteWarning text={title + "\n" + content} />
                     <RateLimitNotice limit={limited} seconds={waitSeconds} />
                     <Button size="small" disabled={busy || waitSeconds > 0} type="submit">Create post</Button>
                 </form>}
@@ -221,5 +225,6 @@ export function ForumConversation({ room, expanded, toggle, restoreAdmissionFocu
                         onClick={() => void forum.loadMore()}>{forum.loadingMore ? "Loading…" : "Load more threads"}</Button>}
                 </> : null}
             </div>
+            </ScrollerAuto>
         </main>} />;
 }

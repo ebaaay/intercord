@@ -11,10 +11,9 @@ use super::{
     corrupt,
     directory::shown,
     dispatch::{member, Context, Feature, MemberCommand},
+    grants::Grant,
     moderation::duplicate_key,
-    rows,
-    session::Grant,
-    valid_id,
+    rows, valid_id,
     wire::{optional_non_null, request, Digest},
     Failure, Reply,
 };
@@ -528,6 +527,7 @@ impl MemberCommand for ChannelSettings {
     type Input = Self;
     type Policy = ManageChannels;
     const NEEDS_SETTLED: bool = false;
+    const MAY_TAKE_RIGHTS: bool = false;
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {
         if !valid_id(&self.channel) {
@@ -563,6 +563,7 @@ impl MemberCommand for CreateChannel {
     type Input = Self;
     type Policy = ManageChannels;
     const NEEDS_SETTLED: bool = false;
+    const MAY_TAKE_RIGHTS: bool = false;
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {
         let forum = self.forum.clone().map(forum_from_wire);

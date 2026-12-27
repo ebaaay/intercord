@@ -28,6 +28,16 @@ export function parseAddress(address: string) {
     return { domain: domainName(host), slug };
 }
 
+// As it is saved and shown. Empty if it is no address. Look-alike letters show as "xn--".
+export function canonicalAddress(input: string) {
+    try {
+        const { domain, slug } = parseAddress(input.trim());
+        return slug ? `${domain}/${slug}` : domain;
+    } catch {
+        return "";
+    }
+}
+
 function record(value: unknown): value is Record<string, unknown> {
     return value !== null && typeof value === "object" && !Array.isArray(value);
 }
