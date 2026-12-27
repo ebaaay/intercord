@@ -8,6 +8,17 @@ export function quickDelete(key: Key, target: Pick<Element, "matches">, editing:
         target.matches('[role="article"]:focus');
 }
 
+const letters: Record<string, "edit" | "reply" | "remove"> = { e: "edit", r: "reply", Backspace: "remove" };
+
+// Discord's own keys for a focused message, without any modifier. Its handler
+// is off in these rows, because it would act on a message that it does not have.
+export function messageAction(key: Key, target: Pick<Element, "matches">, editing: boolean) {
+    if (editing || key.shiftKey || key.repeat || key.isComposing || key.altKey || key.ctrlKey || key.metaKey ||
+        !target.matches('[role="article"]:focus')) return;
+    // Caps Lock changes the letter but not the key.
+    return letters[key.key.length === 1 ? key.key.toLowerCase() : key.key];
+}
+
 type TextKeyEvent = Pick<KeyboardEvent, "key" | "preventDefault"> & {
     nativeEvent: Pick<KeyboardEvent, "isComposing">;
 };
@@ -67,7 +78,10 @@ function swallowHeldEscape(window: Window) {
 
 // Enter and Space can move focus while they are down, for example from a channel
 // into its message box. Their repeats belong to the control that was pressed:
-// anywhere else they would send a saved draft or confirm a new dialog.
+// anywhere else they would send a saved draft or confirm a new dialog. E and R
+// move it from a message into a text field, which they would fill with letters.
+const moving = new Set(["Enter", " ", "e", "E", "r", "R"]);
+
 export function guardHeldKeys(window: Window) {
     const { document } = window;
     // The key that opened the community may still be down.
@@ -75,8 +89,8 @@ export function guardHeldKeys(window: Window) {
     const keydown = (e: KeyboardEvent) => {
         // An input method reports its first Space as "Process" and the repeats as spaces.
         // Never do the same for Enter: the one that confirms a word must not go on to send.
-        if (!e.repeat && (e.key === "Enter" || e.key === " " || e.code === "Space")) pressed = e.target;
-        else if ((e.key === "Enter" || e.key === " ") && e.target !== pressed) consume(e);
+        if (!e.repeat && (moving.has(e.key) || e.code === "Space")) pressed = e.target;
+        else if (moving.has(e.key) && e.target !== pressed) consume(e);
     };
     window.addEventListener("keydown", keydown, true);
     return () => window.removeEventListener("keydown", keydown, true);

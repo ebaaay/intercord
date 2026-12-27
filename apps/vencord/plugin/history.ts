@@ -1,16 +1,16 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "@webpack/common";
 
-import { api as Native, attachmentApi, live } from "./api";
+import { api as Native, attachmentApi, live, messageLive } from "./api";
 import type { Message } from "./chat";
 import { readAttachmentFile, uploadName } from "./attachment";
 import { uploadDraftAttachments, type Draft } from "./draft";
-import { createHistorySync, guardHistoryWrite, memberHistoryRefreshHasGap, mergeHistoryPages, refreshHistory } from "./historySync";
+import { applyHistoryChanges, createHistorySync, guardHistoryWrite, memberHistoryRefreshHasGap, mergeHistoryPages, refreshHistory } from "./historySync";
 import { unlessLimited } from "./rateLimit";
 import type { Room } from "./room";
 import { refreshWhenShown } from "./shownRefresh";
 
-export function useHistory({ address, server: { origin, id, liveDelivery, members }, session, channel, revoked, refreshDirectory,
-    attachmentReceipts, beginDelete }: Room) {
+export function useHistory({ address, server: { origin, id, liveDelivery, memberMessageActions, members }, session, channel, revoked, refreshDirectory,
+    attachmentReceipts, beginDelete, liveKey, messageRefresh }: Room) {
     const [messages, setMessages] = useState<Message[]>();
     const [offline, setOffline] = useState(false);
     const [older, setOlder] = useState<"idle" | "loading" | "failed" | "restarted" | "end">("idle");
@@ -22,6 +22,9 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
     const pollNow = useRef<() => void>(() => {});
     const memberMode = useRef(false);
     const pageCursor = useRef<string | null | undefined>(undefined);
+    const lastChange = useRef<string | undefined>(undefined);
+    const announced = useRef(false);
+    const [canManage, setCanManage] = useState(false);
     const people = useRef(members);
     people.current = members;
     const loaded = useRef<Message[] | undefined>(undefined);
@@ -98,7 +101,11 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
             let success = false;
             try {
                 const accept = sync.beginRead();
-                const result = await Native.history(address, origin, id, channel.id, session?.visit);
+                // Name the last known change once messages are loaded, and the
+                // host tells what became of those outside the newest page.
+                const since = loaded.current ? lastChange.current : undefined;
+                const result = await (since === undefined ? Native.history(address, origin, id, channel.id, session?.visit)
+                    : Native.history(address, origin, id, channel.id, session?.visit, undefined, since));
                 if (stopped) return;
                 if (result === "revoked") return revoke();
                 if (result === "expired") throw new Error("Unexpected history response");
@@ -121,7 +128,7 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
                     // A complete page, or a refreshed page beyond the cached sequence
                     // frontier, cannot be merged without hiding an unrecoverable gap.
                     // Reset to the refreshed page and keep its cursor usable.
-                    resetMemberHistory = result.nextCursor === null ||
+                    resetMemberHistory = result.nextCursor === null || !!result.changes?.reset ||
                         memberHistoryRefreshHasGap(loaded.current ?? [], page);
                     if (!expanded.current || resetMemberHistory) {
                         pageCursor.current = result.nextCursor;
@@ -131,7 +138,12 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
                 // The server returns a complete recent page, including edits and deletions.
                 const keepOlder = expanded.current && !resetMemberHistory &&
                     (Array.isArray(result) || result.nextCursor !== null);
-                setMessages(old => refreshHistory(old, page, keepOlder));
+                const changes = Array.isArray(result) ? undefined : result.changes;
+                if (changes) {
+                    lastChange.current = changes.latest;
+                    setCanManage(changes.canManage);
+                }
+                setMessages(old => refreshHistory(changes ? applyHistoryChanges(old, changes) : old, page, keepOlder));
                 setOffline(false);
                 success = true;
             } catch {
@@ -141,7 +153,10 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
                 }
             } finally {
                 busy = false;
-                if (!stopped && (queued || !streaming || !success)) timer = setTimeout(poll, queued ? 50 : 4000);
+                // A member's host may lose a notice, or have a second gateway that
+                // knows nothing of this one's, so still look once a minute.
+                const wait = queued ? 50 : announced.current && success ? 60_000 : 4000;
+                if (!stopped && (queued || !streaming || !success)) timer = setTimeout(poll, wait);
             }
         }
         let loading = false;
@@ -160,7 +175,7 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
                 setOlder(status => !replaced ? "failed" : status === "loading" ? "idle" : status);
             };
             try {
-                const result = await Native.history(address, origin, id, channel.id, session?.visit, cursor);
+                let result = await Native.history(address, origin, id, channel.id, session?.visit, cursor);
                 if (stopped || !viewOpen.current) return;
                 if (result === "revoked") return revoke();
                 if (result === "expired") {
@@ -172,13 +187,30 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
                     poll();
                     return;
                 }
+                let accepted = accept();
+                // In a busy channel, newer reads finish all the time. This page is
+                // still good unless a message was edited or deleted after it was
+                // read, or the loaded range has started again.
+                for (let tries = 0; !accepted && tries < 3 && pageCursor.current === cursor; tries++) {
+                    if (Array.isArray(result) || !result.changes) break;
+                    if (result.changes.latest === lastChange.current) {
+                        // The next read brings any later change to these rows.
+                        accepted = true;
+                        break;
+                    }
+                    const again = await Native.history(address, origin, id, channel.id, session?.visit, cursor);
+                    if (stopped || !viewOpen.current) return;
+                    if (again === "revoked") return revoke();
+                    if (again === "expired") break;
+                    result = again;
+                }
                 const page = Array.isArray(result) ? result : result.messages;
                 if (session && Array.isArray(result) && page.some(m => !people.current.some(person => person.id === m.authorId))) {
                     refreshDirectory.current();
                     failOlder();
                     return;
                 }
-                if (!accept()) {
+                if (!accepted) {
                     failOlder();
                     return;
                 }
@@ -212,6 +244,48 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
         };
     }, [address, origin, id, channel.id, sync, liveDelivery?.version, refreshDirectory, session]);
 
+    // A member's live socket belongs to the directory. While it announces this
+    // channel's changes, one read a minute is enough. Otherwise the four-second
+    // poll goes on.
+    useEffect(() => {
+        const watch = messageLive;
+        if (!watch || !session || !memberMessageActions || !liveKey) return;
+        let stopped = false;
+        function set(value: boolean) {
+            if (announced.current === value) return;
+            announced.current = value;
+            pollNow.current();
+        }
+        async function follow() {
+            try {
+                let notice = await watch!.watchMessages(liveKey!, channel.id);
+                while (!stopped && notice !== "closed") {
+                    if (notice === "refresh") {
+                        announced.current = true;
+                        pollNow.current();
+                    } else if (notice === "offline") set(false);
+                    notice = await watch!.nextMessages(liveKey!, channel.id);
+                }
+            } catch {
+                // Polling goes on without the native bridge.
+            }
+            if (!stopped) set(false);
+        }
+        void follow();
+        return () => {
+            stopped = true;
+            set(false);
+            watch.unwatchMessages(liveKey, channel.id).catch(() => {});
+        };
+    }, [liveKey, channel.id, session, memberMessageActions?.version]);
+
+    // A role change can add or remove the controls without any new message.
+    useEffect(() => {
+        if (!messageRefresh || !memberMessageActions) return;
+        messageRefresh.current = () => pollNow.current();
+        return () => { messageRefresh.current = () => {}; };
+    }, [messageRefresh, memberMessageActions?.version]);
+
     const before = channel.discordId && messages?.[0]?.discordId;
     const frontier = pageCursor.current;
     const memberEnd = frontier === null && expanded.current && older === "end";
@@ -243,7 +317,7 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
                         return uploaded.id;
                     });
                     saved = unlessLimited(await api.send(address, origin, id, channel.id, text.trim() ? text : "", nonce,
-                        undefined, undefined, session.visit, files));
+                        reply?.id, undefined, session.visit, files));
                 } else {
                     saved = unlessLimited(await Native.send(address, origin, id, channel.id, text, nonce, reply?.id, reply?.discordId, session?.visit));
                 }
@@ -269,9 +343,32 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
             throw error;
         });
     }
+    // The same action tried again after a lost answer keeps its nonce, so the
+    // host can tell that it is the same one. An edit of a newer version is another.
+    const attempts = useRef(new Map<string, string>());
+    async function attempt<T>(action: [kind: string, message: string, ...what: unknown[]], run: (nonce: string) => Promise<T>) {
+        const key = JSON.stringify(action);
+        const nonce = attempts.current.get(key) ?? crypto.randomUUID();
+        attempts.current.set(key, nonce);
+        try {
+            const result = await run(nonce);
+            // The message has moved on. An older unanswered edit that is made again
+            // is a new one, and with its old nonce the host would not apply it.
+            for (const other of attempts.current.keys()) {
+                const [kind, message] = JSON.parse(other);
+                if (kind === action[0] && message === action[1]) attempts.current.delete(other);
+            }
+            return result;
+        } catch (error) {
+            session?.check();
+            throw error;
+        }
+    }
     function edit(message: Message, content: string) {
         return sync.write(
-            () => Native.edit(address, origin, id, channel.id, message.id, content, message.discordId, session?.visit),
+            () => session ? attempt(["edit", message.id, content, message.editedAt], nonce =>
+                Native.edit(address, origin, id, channel.id, message.id, content, undefined, session.visit, nonce))
+                : Native.edit(address, origin, id, channel.id, message.id, content, message.discordId),
             saved => setMessages(old => old?.map(m => m.id === saved.id ? { ...saved, discordId: m.discordId } : m)),
             refresh
         );
@@ -279,7 +376,9 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
     async function remove(message: Message) {
         const confirmDeleted = beginDelete(channel.id, message.id);
         await sync.write(
-            () => Native.remove(address, origin, id, channel.id, message.id, message.discordId, session?.visit),
+            () => session ? attempt(["remove", message.id], nonce =>
+                Native.remove(address, origin, id, channel.id, message.id, undefined, session.visit, nonce))
+                : Native.remove(address, origin, id, channel.id, message.id, message.discordId),
             deleted => setMessages(old => old?.filter(m => m.id !== deleted.id).map(m =>
                 m.replyTo === deleted.id ? { ...m, parentDeleted: true } : m)),
             refresh
@@ -288,7 +387,7 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
         confirmDeleted();
     }
     return {
-        messages, offline, refresh, older, loadOlder, authors: pageAuthors,
+        messages, offline, refresh, older, loadOlder, authors: pageAuthors, canManage,
         send: guardHistoryWrite(viewOpen, send),
         edit: guardHistoryWrite(viewOpen, edit),
         remove: guardHistoryWrite(viewOpen, remove)
