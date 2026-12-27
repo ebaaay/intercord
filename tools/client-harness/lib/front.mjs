@@ -1,5 +1,7 @@
 // Plays the rest of the world for an app inside the fence: Discord by the rules of network.mjs and
-// discord.mjs, and each operator by passing requests on to its gateway. Everything is recorded.
+// discord.mjs, and each operator by passing requests on to its gateway. Every request is recorded as it
+// came, with all header lines and its body, and of a WebSocket every message, ping, pong and close reason. What cannot
+// be read as HTTP or WebSocket is a violation. Of files, repeated header lines are recorded once.
 // Only files under https://discord.com/assets/ are really fetched, and the app chooses which. So a file name
 // is the one thing it can send to the internet.
 import {once} from "node:events";
@@ -8,6 +10,7 @@ import {createSecureContext} from "node:tls";
 import {buffer} from "node:stream/consumers";
 import {WebSocketServer} from "ws";
 import {account, answerApi, isGateway, serveGateway} from "./discord.mjs";
+import {headerPairs} from "./operator.mjs";
 import {appDocument, buildNumber, classify, isDiscord} from "./network.mjs";
 
 // Vesktop looks for its own updates on every start, and Electron for a spelling dictionary. Our certificate
@@ -39,15 +42,25 @@ function crossOrigin(headers) {
   } : {};
 }
 
+// What a client sends besides messages, and what ws refuses to read.
+function record(client, frames, violation) {
+  const add = data => { if (data.length) frames.push(data.toString()); };
+  client.on("ping", add);
+  client.on("pong", add);
+  client.on("close", (_code, reason) => add(reason));
+  client.on("error", error => violation("Unreadable WebSocket frame: " + error.message));
+}
+
 export async function openFront({path, tls, assets, operators, faults, via, session, violation, activity, holdModule, released}) {
   const operatorOf = host => operators.find(operator => operator.host === host);
   const context = createSecureContext(tls);
   const sockets = new WebSocketServer({noServer: true, perMessageDeflate: false});
+  const seen = new Set();
 
   async function toOperator(operator, incoming, outgoing) {
     const body = await buffer(incoming);
     const response = await operator.request(via, incoming.url, {
-      method: incoming.method, headers: forwarded(Object.entries(incoming.headers)), body: body.length ? body : undefined
+      method: incoming.method, headers: forwarded(Object.entries(incoming.headers)), raw: headerPairs(incoming), body: body.length ? body : undefined
     });
     const answer = Buffer.from(await response.arrayBuffer());
     // The operator has stored the message. Only its answer is lost.
@@ -59,20 +72,25 @@ export async function openFront({path, tls, assets, operators, faults, via, sess
   }
 
   async function toDiscord(address, incoming, outgoing) {
+    const body = (await buffer(incoming)).toString();
+    const raw = headerPairs(incoming);
     // Chromium asks first before some requests to another of Discord's hosts.
     const asked = incoming.method === "OPTIONS" && incoming.headers["access-control-request-method"];
     const kind = classify(asked || incoming.method, address, incoming.headers["sec-fetch-dest"] === "document" ? "document" : "other");
     const reply = ({status, contentType, body}, headers) =>
       outgoing.writeHead(status, {...contentType && {"content-type": contentType}, ...crossOrigin(incoming.headers), ...headers}).end(body);
-    if (asked && kind === "local") return reply({status: 204});
     if (kind === "local") {
-      session.answered.push({method: incoming.method, url: address, headers: incoming.headers, body: (await buffer(incoming)).toString()});
+      session.answered.push({method: incoming.method, url: address, headers: incoming.headers, raw, body});
+      if (asked) return reply({status: 204});
       return reply(answerApi(incoming.method, new URL(address).pathname));
     }
     if (kind !== "document" && kind !== "asset") {
       violation(`${incoming.method} ${address.slice(0, 200)}`);
       return reply({status: 404});
     }
+    // Thousands of files carry the same headers, so only new ones are kept for the search.
+    const fresh = raw.filter(pair => !seen.has(pair.join()) && seen.add(pair.join()));
+    if (fresh.length || body) session.answered.push({method: incoming.method, url: address, headers: {}, raw: fresh, body});
     session.loading.add(address);
     const file = await assets.get(kind === "document" ? appDocument : address).finally(() => session.loading.delete(address));
     if (kind === "document") {
@@ -104,15 +122,27 @@ export async function openFront({path, tls, assets, operators, faults, via, sess
     }
   });
 
+  // Other codes are connections that ended early.
+  server.on("clientError", (error, socket) => {
+    if (error.code?.startsWith("HPE_")) violation("Unreadable request: " + error.message);
+    socket.destroy();
+  });
+  server.on("connect", (incoming, socket) => {
+    violation("CONNECT " + incoming.url.slice(0, 200));
+    socket.destroy();
+  });
+
   server.on("upgrade", (incoming, socket, head) => {
     activity();
     const {host} = incoming.headers;
     const operator = operatorOf(host);
     const accept = use => sockets.handleUpgrade(incoming, socket, head, use);
     if (operator) {
-      const upstream = operator.socket(incoming.url, {via, headers: incoming.headers});
+      const messages = [];
+      const upstream = operator.socket(incoming.url, {via, raw: headerPairs(incoming), messages});
       upstream.onerror = () => socket.end("HTTP/1.1 502 Bad Gateway\r\n\r\n");
       upstream.onopen = () => accept(client => {
+        record(client, messages, violation);
         upstream.onmessage = ({data}) => client.send(data);
         upstream.onerror = () => client.terminate();
         upstream.onclose = () => client.terminate();
@@ -126,9 +156,13 @@ export async function openFront({path, tls, assets, operators, faults, via, sess
       violation("WebSocket " + address.slice(0, 200));
       return socket.destroy();
     }
-    accept(client => serveGateway({
-      url: () => address, send: data => client.send(data), close: () => client.close(), onMessage: use => client.on("message", (data, binary) => use(binary ? data : data.toString()))
-    }, session.frames, violation, activity));
+    session.answered.push({method: "WebSocket", url: address, headers: {}, raw: headerPairs(incoming), body: ""});
+    accept(client => {
+      record(client, session.frames, violation);
+      serveGateway({
+        url: () => address, send: data => client.send(data), close: () => client.close(), onMessage: use => client.on("message", (data, binary) => use(binary ? data : data.toString()))
+      }, session.frames, violation, activity);
+    });
   });
 
   server.listen(path);

@@ -17,18 +17,24 @@ export async function run({client, session, operators: [operator]}) {
 
   const requests = operator.received.filter(({via}) => via === "desktop");
   assert.ok(requests.length >= 4 && requests.some(({method}) => method === "POST"), "Operator traffic must be recorded");
-  for (const {method, path, headers} of requests) {
-    const allowed = ["accept", ...method === "GET" ? [] : ["authorization", "content-type"]];
-    assert.deepEqual(Object.keys(headers).filter(name => !allowed.includes(name)), [], `${method} ${path} carried more headers`);
-    if (method !== "GET") assert.equal(headers.authorization, "Bearer " + operator.token);
+  // As they came, so a second header of the same name counts too. Node adds host and connection, and the length of a body.
+  const names = raw => raw.map(([name]) => name).sort();
+  for (const {method, path, raw, body} of requests) {
+    const expected = ["accept", "connection", "host", ...method === "GET" ? [] : ["authorization"], ...body ? ["content-length", "content-type"] : []].sort();
+    assert.deepEqual(names(raw), expected, `${method} ${path} carried other headers`);
+    const sent = Object.fromEntries(raw);
+    assert.equal(sent.host, operator.host);
+    if (method !== "GET") assert.equal(sent.authorization, "Bearer " + operator.token);
   }
   // The live connection has no credential at all. A subprotocol would be a header of its own.
   const live = operator.connections.filter(({via}) => via === "desktop");
   assert.ok(live.length, "The live connection must be recorded");
-  for (const {path, headers} of live) {
+  for (const {path, raw, messages} of live) {
     assert.match(path, LIVE_PATH);
-    assert.deepEqual(Object.keys(headers).sort(), ["connection", "host", "sec-websocket-key", "sec-websocket-version", "upgrade"], "The live connection carried other headers");
-    assert.equal(headers.host, operator.host);
+    assert.deepEqual(names(raw), ["connection", "host", "sec-websocket-key", "sec-websocket-version", "upgrade"], "The live connection carried other headers");
+    assert.equal(Object.fromEntries(raw).host, operator.host);
+    // Nothing but the plugin's own heartbeat.
+    assert.deepEqual(messages.filter(message => message !== '{"op":"ping"}'), [], "The live connection carried other messages");
   }
   // Discord's side is recorded too, so an empty result of the search for leaks means something.
   assert.ok(session.frames.some(frame => frame.includes(account.token)), "Gateway traffic must be recorded");

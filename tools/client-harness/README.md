@@ -32,7 +32,9 @@ This runs the scenarios in Vesktop's own release instead of Chromium, with the p
 sudo apt-get install --no-install-recommends xvfb libnss3-tools libgtk-3-0t64 libasound2t64 libgbm1
 ```
 
-Vesktop's main process uses Node, which no rule inside the browser can hold back. So the whole app runs in a [network of its own](lib/fence.mjs) that has nothing but loopback. Every name leads to a [local server](lib/front.mjs), which answers for Discord by the rules below and passes the operator's requests to the gateway. `vesktop-fence` tries to get out from the page and from Node on every run.
+Vesktop's main process uses Node, which no rule inside the browser can hold back. So the whole app runs in a [network of its own](lib/fence.mjs) that has nothing but loopback. Every name leads to a [local server](lib/front.mjs), which answers for Discord by the rules below and passes the operator's requests to the gateway. `vesktop-fence` tries to get out from the page and from Node on every run. A direct attempt to reach an address outside, or a port other than 443, is blocked but leaves no record.
+
+The local server records every request as it came, with all header lines, and every message, ping, pong and close reason of a WebSocket.
 
 One way out remains. The harness really downloads Discord's public files, by the rules below, and the app chooses which names under `/assets/` it asks for. So the app could put a little data into a file name, and Discord would see it. The harness searches those names for the operator's data, but not for your files. `/run` and your home folder are hidden from the app, except for its own folders there. It can still read everything else that you may read, such as `/tmp`, and reach programs that listen on a socket there. Use a throwaway machine if that matters.
 
@@ -46,7 +48,7 @@ Node downloads the app page and files under `https://discord.com/assets/` for Ch
 
 Chromium's own connections, such as a WebSocket in a worker, a request in a shared worker or WebTransport, end at a listener on this machine that records them with their address. One picture of Discord's loading screen may ask there while a scenario's page is being left, see `expectedWhileLeaving` in [session.mjs](lib/session.mjs). WebRTC is refused in the page. Chromium's mDNS responder, which would listen on UDP 5353 on every address and make Windows Firewall ask, is switched off, and every start checks that. `network-guard` tries each of these on every run and fails if one leaves no trace.
 
-After each scenario the page gets five more seconds, which covers the plugin's four-second poll, and the browser closes. A leak on a longer timer can be missed. The harness then searches the recorded traffic for Discord credentials at the operator, and for operator data in anything meant for Discord: every ID of the community and its channels, categories, roles and members, all names except role names, all topics, and every message. It reads plain, JSON, URL-encoded and base64 text, not compressed or encrypted copies.
+After each scenario the page gets five more seconds, which covers the plugin's four-second poll, and the browser closes. A leak on a longer timer can be missed. The harness then searches the recorded traffic for Discord credentials at the operator, and for operator data in anything meant for Discord: every ID of the community and its channels, categories, roles and members, all names except role names, all topics, and every message. It reads plain, JSON, URL-encoded, base64 and hex text. It does not find a copy that is compressed, encrypted, encoded in another way or spread over several messages, headers or requests.
 
 Do not add a real account, token or browser profile.
 

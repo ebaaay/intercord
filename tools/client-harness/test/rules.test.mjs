@@ -121,15 +121,15 @@ test("a deleted message and a Discord credential are still found", async () => {
 test("a Discord credential on a live connection is found, wherever it is", async () => {
   const operator = fakeOperator();
   const data = await operatorData(operator);
-  const clean = {via: "desktop", path: "/v1/channels/sega/live", headers: {host: "intercord.test"}, messages: ['{"op":"ping"}']};
+  const clean = {via: "desktop", path: "/v1/channels/sega/live", raw: [["host", "intercord.test"]], messages: ['{"op":"ping"}']};
   const leaks = connection => {
     operator.connections = [{...clean, ...connection}];
     return findLeaks({operators: [operator], data, sessions: [], assets: {requests: []}}).join("\n");
   };
   assert.equal(leaks({}), "");
-  assert.match(leaks({headers: {cookie: "harness=" + account.cookie}}), /Discord cookie/);
+  assert.match(leaks({raw: [["cookie", "harness=" + account.cookie]]}), /Discord cookie/);
   for (const connection of [
-    {headers: {authorization: account.token}}, {headers: {"sec-websocket-protocol": "v1, " + account.token}},
+    {raw: [["authorization", account.token]]}, {raw: [["sec-websocket-protocol", "v1, " + account.token]]},
     {path: clean.path + "?token=" + encodeURIComponent(account.token)}, {messages: [JSON.stringify({token: account.token})]}
   ]) assert.match(leaks(connection), /Discord token/);
 });

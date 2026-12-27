@@ -236,8 +236,10 @@ export async function checkFence({assets, build, operators, onSession}) {
     };
   });
   for (const [route, result] of Object.entries(outcome)) want(result === "TypeError", `The page's ${route} request was ${result}`);
-  for (const trace of ["guard-node.example", "guard-page.example", "guard-socket.example", "discord.com/guard/page"]) {
-    want([...session.violations].some(line => line.includes(trace)), "No record of " + trace);
+  const names = ["guard-node.example", "guard-page.example", "guard-socket.example"];
+  // The lookup and the connection are recorded in different places, so both must have worked.
+  for (const trace of [...names.flatMap(name => ["Lookup of " + name, "Connection to " + name]), "GET https://discord.com/guard/page"]) {
+    want(session.violations.has(trace), "No record of " + trace);
   }
   const others = [...session.violations].filter(line => !line.includes("guard"));
   problems.push(...others.map(line => "Unexpected network use: " + line));
