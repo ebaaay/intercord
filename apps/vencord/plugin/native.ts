@@ -109,6 +109,10 @@ export async function forget({ sender }: Event, address: string) {
     membership.forget(sender, address);
 }
 
+export async function signedIn({ sender }: Event) {
+    return membership.signedIn(sender);
+}
+
 export async function ownership({ sender }: Event, visit: string) {
     return membership.ownership(sender, visit);
 }

@@ -213,7 +213,7 @@ test("member rows and role pills keep hoists, colors and IDs local to each snaps
     const host = {
         findComponentByCodeLazy: key => key, findByCodeLazy: () => () => ({}), findCssClassesLazy: () => ({}),
         classes: () => "", useMemo: make => make(), useCallback: fn => fn, useRef: () => ({}), useStateFromStores: () => false,
-        useCanModerate: () => false
+        useCanModerate: () => false, canChangeOwnership: () => false
     };
     const React = { createElement: (type, props, ...children) => ({ type, ...props, children }) };
     function load(file, modules = {}) {

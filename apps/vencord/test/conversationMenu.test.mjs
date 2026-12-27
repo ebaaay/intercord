@@ -85,8 +85,12 @@ function fixture(messages, requestAnimationFrame = assert.fail, attachmentLimits
 test("the desktop file picker honors the host's byte and count limits", async () => {
     const render = fixture([], assert.fail, { maxFileBytes: 3, maxFilesPerMessage: 1 });
     let draft = { text: "" };
-    const controls = () => render([], draft, change => { draft = change(draft); })
-        .composer().children.find(child => child?.className === "ic-attachment-controls");
+    const composer = () => render([], draft, change => { draft = change(draft); }).composer();
+    const controls = () => composer().children.find(child => child?.className === "ic-attachment-controls");
+    // The plus inside the message box, which Discord's editor asks for.
+    function plus(node = composer()) {
+        return node?.attach?.() ?? node?.children?.flat().map(child => plus(child ?? {})).find(Boolean);
+    }
     const picker = () => controls().children.find(child => child?.type === "input");
     function select(files, input = picker()) {
         const currentTarget = { files, value: "selection" };
@@ -94,6 +98,7 @@ test("the desktop file picker honors the host's byte and count limits", async ()
         assert.equal(currentTarget.value, "");
         return added;
     }
+    assert.deepEqual([plus()["aria-label"], plus()["aria-disabled"]], ["Attach files", false]);
     const within = new File(["bye"], "bye.txt");
     await select([new File(["hello"], "hello.txt")]);
     assert.equal(draft.attachments, undefined);
@@ -105,7 +110,7 @@ test("the desktop file picker honors the host's byte and count limits", async ()
     await Promise.all([select([within], input), select([within], input)]);
     assert.equal(draft.attachments.length, 1);
     assert.equal(draft.attachments[0].file, within);
-    assert.equal(controls().children.find(child => child?.children?.[0] === "Attach files").disabled, true);
+    assert.equal(plus()["aria-disabled"], true);
 });
 
 test("a chosen photo loses its metadata, and the sender hears about a file that keeps it", async () => {

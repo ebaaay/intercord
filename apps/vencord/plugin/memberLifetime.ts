@@ -10,8 +10,10 @@ export function keepOnlyAccount(accountId?: string) {
     keepInvitesOf(accountId);
 }
 
-export function forgetCommunity(address: string) {
-    membership?.forget(address).catch(() => {});
+// Ends the sign-in on this device, if there is one.
+export async function forgetCommunity(address: string) {
+    const told = membership?.forget(address).catch(() => {});
     dropDrafts(place => place.address === address);
     forgetInvite(address);
+    await told;
 }

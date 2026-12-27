@@ -381,7 +381,7 @@ async function menu(person, { timeouts = [], server = directory, ended = false, 
 
 test("the menu offers only what the host would accept for this member", async () => {
     const plain = await menu(target);
-    assert.deepEqual(plain.labels(), ["Time out", "Kick", "Ban"].map(label => label + " Member BBBBBBBB"));
+    assert.deepEqual(plain.labels(), ["Timeout", "Kick", "Ban"].map(label => label + " Member BBBBBBBB"));
     plain.ui.button("Ban Member BBBBBBBB").props.onClick();
     // What the menu was opened from closes first. Behind the dialog it would take
     // the first Escape.

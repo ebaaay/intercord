@@ -171,46 +171,62 @@
     overflow-wrap: anywhere;
 }
 
-.ic-consent,
-.ic-transfer {
+.ic-attach {
+    display: flex;
+    align-items: center;
+    color: var(--interactive-text-default);
+    cursor: pointer;
+}
+
+.ic-attach:hover {
+    color: var(--interactive-text-hover);
+}
+
+.ic-attach[aria-disabled="true"] {
+    cursor: not-allowed;
+    opacity: .5;
+}
+
+.ic-ownership,
+.ic-accounts {
+    display: grid;
+    gap: 12px;
+    color: var(--text-default);
+}
+
+.ic-ownership label {
+    display: flex;
+    gap: 8px;
+}
+
+.ic-accounts ul {
     display: grid;
     gap: 8px;
-    margin: 0 8px 8px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.ic-accounts li {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    justify-content: space-between;
     padding: 12px;
     border: 1px solid var(--border-subtle);
     border-radius: var(--radius-md, 8px);
-    background: var(--background-surface-higher);
-    font-size: 14px;
+    overflow-wrap: anywhere;
 }
 
-.ic-consent p,
-.ic-transfer p {
-    margin: 0;
-}
-
-.ic-consent [role="alert"],
-.ic-transfer [role="alert"] {
-    color: var(--text-feedback-critical);
-}
-
-.ic-consent-buttons,
-.ic-transfer-buttons {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
-}
-
-.ic-transfer label {
+.ic-accounts li div {
     display: grid;
     gap: 4px;
+    min-width: 0;
 }
 
-.ic-transfer select {
-    padding: 8px;
-    border: 1px solid var(--border-subtle);
-    border-radius: var(--radius-sm, 4px);
-    background: var(--background-base-lowest);
-    color: var(--text-default);
+.ic-accounts li span {
+    color: var(--text-muted);
+    font-size: 12px;
 }
 
 .ic-loading,

@@ -14,7 +14,7 @@ function plugin(pins = []) {
     const memberVisits = new Map();
     const element = (type, props, ...children) => ({ type, key: props?.key, props: { ...props, children } });
     const exports = ui.load("index.tsx", "Editor, Rail, serverMenu, invite, unpin", {
-        __esModule: true, default: value => value, definePluginSettings: () => definition, OptionType: {}, configured: true,
+        __esModule: true, default: Object.assign(value => value, { customEntries: [] }), definePluginSettings: () => definition, OptionType: {}, configured: true,
         api: { discover: async address => { looked.push(address); return { name: "Retro", domain: "games.example", origin: "https://games.example" }; } },
         Modal: props => [props.title, props.notice?.message, ...(props.actions ?? []).map(({ text, onClick, disabled }) => element("button", { key: text, onClick, disabled }, text)), props.children],
         Flex: ({ children }) => children, openModal: render => opened.push(render), getIntlMessageFromHash: () => "Invite to Server", copyWithToast() {},

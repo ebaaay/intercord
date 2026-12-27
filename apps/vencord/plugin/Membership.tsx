@@ -1,6 +1,6 @@
 import { Button } from "@components/Button";
 import { Paragraph } from "@components/Paragraph";
-import { useCallback, useLayoutEffect, useRef, useState } from "@webpack/common";
+import { closeModal, Modal, openModal, useCallback, useLayoutEffect, useRef, useState } from "@webpack/common";
 import type { ReactNode } from "react";
 
 import {
@@ -8,6 +8,7 @@ import {
     type TimeoutState
 } from "./api";
 import { captureAdmissionFocus, type AdmissionFocus } from "./admissionFocus";
+import { cancel, discordText, leaveServer } from "./discordText";
 import { dropDrafts } from "./draftStore";
 import { type InviteActions, inviteActions } from "./inviteActions";
 import { forgetInvite, waitingInvite } from "./inviteCodes";
@@ -89,8 +90,9 @@ export interface MemberVisit {
     admissionFocus?: AdmissionFocus;
     check: () => void;
     disconnect: () => void;
-    signOut: () => void;
-    leave: () => void;
+    signOut: () => Promise<void>;
+    // Runs after the question has closed without leaving.
+    leave: (restoreFocus?: () => void) => void;
     ownership: (background?: boolean) => Promise<OwnershipState | undefined>;
     consentOwnership: () => Promise<OwnershipConsent>;
     transfer: (target: string) => Promise<OwnershipTransfer>;
@@ -122,7 +124,9 @@ interface Prompt {
     cancel: boolean;
 }
 
-type View = Prompt | { state: "public"; } | { state: "active"; session: MemberVisit; confirmation?: Prompt; };
+interface LeaveQuestion { name: string; direct: boolean; run: () => void; dismiss: () => void; }
+
+type View = Prompt | { state: "public"; } | { state: "active"; session: MemberVisit; confirmation?: LeaveQuestion; };
 
 interface Props {
     accountId: string;
@@ -250,7 +254,7 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
         };
         admissionFocus?.approve();
         try { onJoined?.(host); } catch { /* Bookmark persistence must not block the host session. */ }
-        let confirmation: Prompt | undefined;
+        let confirmation: LeaveQuestion | undefined;
         let ownershipRequest: Promise<OwnershipState | undefined> | undefined;
         async function readOwnership() {
             const state = await bridge.ownership(visit);
@@ -306,18 +310,18 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
                 if (confirmed) ended("Signed out on this device", "Your membership and other devices are unchanged.");
                 else disconnected();
             },
-            leave() {
+            leave(restoreFocus) {
                 if (current !== screen) return;
                 if (confirmation) return;
-                const dialog: Prompt = {
-                    state: "prompt", destination, title: "Leave community?", cancel: true,
-                    detail: "Leaving as " + memberLabel + " ends your membership on all devices. You may need an invite to rejoin.",
+                const dialog: LeaveQuestion = {
+                    name: destination?.name ?? host.name, direct: host.direct,
                     dismiss() {
                         if (current !== screen || confirmation !== dialog) return;
                         confirmation = undefined;
                         display(screen);
+                        restoreFocus?.();
                     },
-                    action: { label: "Confirm leave", async run() {
+                    async run() {
                         if (current !== screen || confirmation !== dialog) return;
                         const waiting = prompt("Leaving community", "Closing now won't undo a completed departure.");
                         const left = await bridge.leave(visit).catch(() => false);
@@ -328,7 +332,7 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
                             ended("Left community", "Your sidebar shortcut is still available.");
                         }
                         else if (current === waiting) ended("Couldn't confirm whether you left", "Sign in again to check your membership.");
-                    } }
+                    }
                 };
                 confirmation = dialog;
                 display({ ...screen, confirmation });
@@ -556,17 +560,20 @@ function MembershipPrompt({ screen, bindRegion }: { screen: Prompt; bindRegion?:
     </main>;
 }
 
-function LeaveDialog({ screen }: { screen: Prompt; }) {
-    const ref = useRef<HTMLDialogElement>(null);
+// Discord's own question, in the app's language.
+function LeaveDialog({ question }: { question: LeaveQuestion; }) {
     useLayoutEffect(() => {
-        const dialog = ref.current!;
-        dialog.showModal();
-        return () => dialog.close();
-    }, []);
-    return <dialog ref={ref} role="alertdialog" aria-label={screen.title}
-        onCancel={event => { event.preventDefault(); screen.dismiss(); }}>
-        <MembershipPrompt screen={screen} />
-    </dialog>;
+        const { name, direct, run, dismiss } = question;
+        const key = openModal(modal => <Modal {...modal} role="alertdialog" title={discordText("1GX6P/", `Leave '${name}'`, { name })}
+            subtitle={direct ? discordText("ZHTXVD", `Are you sure you want to leave ${name}?`, { name })
+                : discordText("ZEXC0r", `Are you sure you want to leave ${name}? You won’t be able to re-join this server unless you are re-invited.`, { name })}
+            actions={[
+                { text: cancel(), variant: "secondary", onClick: modal.onClose },
+                { text: leaveServer(), variant: "critical-primary", onClick: run }
+            ]} />, { onCloseCallback: dismiss });
+        return () => closeModal(key);
+    }, [question]);
+    return null;
 }
 
 export function Membership({ address, accountId, onClose, onJoined, onLeft, children }: Props) {
@@ -598,7 +605,7 @@ export function Membership({ address, accountId, onClose, onJoined, onLeft, chil
     if (!membership || view?.state === "public") return children();
     if (view?.state === "active") return <>
         {children(view.session)}
-        {view.confirmation && <LeaveDialog screen={view.confirmation} />}
+        {view.confirmation && <LeaveDialog question={view.confirmation} />}
     </>;
     return view ? <MembershipPrompt screen={view} bindRegion={bindRegion} /> : null;
 }

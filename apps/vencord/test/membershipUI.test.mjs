@@ -10,6 +10,7 @@ import { address, alice, base, bob, first as destination, fixture as hostFixture
 import { forgetInvite, keepInvitesOf, rememberInvite, splitInvite, waitingInvite } from "../plugin/inviteCodes.ts";
 import { createLoader } from "./pluginLoader.mjs";
 
+const { createRuntime } = await import("./componentRuntime.mjs");
 const { canAttach, canPost } = await import("../plugin/chat.ts");
 const attachments = await import("../plugin/attachment.ts");
 const active = { state: "active", memberId: alice };
@@ -116,6 +117,7 @@ function fixture(overrides = {}, api = {}, accountId = "123", room = {}) {
         },
         input() { return find(MembershipPrompt({ screen }), item => item?.type === "input"); },
         action(label, value) {
+            if (screen.run) return { "Confirm leave": screen.run, Cancel: screen.dismiss }[label];
             const view = MembershipPrompt({ screen });
             const input = find(view, item => item?.type === "input");
             if (input) input.ref.current = { value, reportValidity: () => !!value && new RegExp("^" + input.pattern + "$", "v").test(value) };
@@ -146,51 +148,38 @@ function fixture(overrides = {}, api = {}, accountId = "123", room = {}) {
             }
             const { footer } = render();
             const editor = find(footer, item => item?.type?.name === "DiscordComposer");
-            const exit = find(footer, item => item?.type === "button" && item.children[0] === "Sign out");
-            const leave = find(footer, item => item?.type === "button" && item.children[0] === "Leave community");
-            const consent = () => find(render().footer, item => item?.type === "button" && item.children[0] === "Consent to ownership");
-            const consentDialog = () => {
-                const current = find(render().footer, item => item?.type === "div" && item.role === "dialog" &&
-                    item["aria-label"] === "Ownership consent");
-                if (!current) return undefined;
-                const record = find(current, item => item?.type === "button" &&
-                    ["Record consent", "Recording consent"].includes(item.children[0]));
-                const close = find(current, item => item?.type === "button" && ["Cancel", "Close"].includes(item.children[0]));
-                const alert = find(current, item => item?.type === "p" && item.role === "alert");
-                const status = find(current, item => item?.type === "p" && item.role === "status");
-                return { node: current, record, close, alert, status };
+            // The menu of a member and its dialogs, which open outside the conversation.
+            const dialogs = createRuntime(), ids = {};
+            let shown;
+            const { offerOwnership, ownershipItem } = dialogs.load("Ownership.tsx", "", {
+                Menu: { MenuGroup: "group", MenuItem: "item" },
+                Modal: ({ title, notice, actions, children }) => [title, notice && dialogs.element("p", { role: "alert" }, notice.message), children,
+                    ...actions.map(({ text, ...props }) => dialogs.element("button", props, text))],
+                openModal: (render, options) => { shown = { render, options }; }
+            });
+            offerOwnership(ids, {
+                source: { session, ended: () => screen?.state !== "active", current: () => server, refresh() {} },
+                current: () => room.ownership, changed() {}, agreed: { current: -1 }
+            });
+            const item = (id, member) => {
+                const entry = ownershipItem(ids, { id: member, name: "Member" }, {})?.props.children[0].props;
+                return entry?.id === id ? entry : undefined;
             };
-            const transfer = () => find(render().footer, item => item?.type === "button" && item.children[0] === "Transfer ownership");
-            const transferDialog = () => {
-                const current = find(render().footer, item => item?.type === "div" && item.role === "dialog" &&
-                    item["aria-label"] === "Transfer ownership");
-                if (!current) return undefined;
-                const select = find(current, item => item?.type === "select");
-                const options = [];
-                (function collect(node) {
-                    if (node?.type === "option") options.push(node);
-                    for (const child of node?.children ?? []) {
-                        if (Array.isArray(child)) child.forEach(collect);
-                        else collect(child);
-                    }
-                })(select);
-                const confirm = find(current, item => item?.type === "button" &&
-                    ["Confirm transfer", "Transferring"].includes(item.children[0]));
-                const close = find(current, item => item?.type === "button" && ["Cancel", "Close"].includes(item.children[0]));
-                const alert = find(current, item => item?.type === "p" && item.role === "alert");
-                return { node: current, select, options, confirm, close, alert };
+            const consent = () => item("intercord-agree", bob), transfer = () => item("intercord-transfer", bob);
+            const Shown = () => shown ? shown.render({ onClose() { shown = undefined; } }) : null;
+            const dialog = () => {
+                dialogs.render(Shown, {});
+                if (!shown) return undefined;
+                const one = match => dialogs.all(match)[0];
+                const button = (...labels) => labels.map(dialogs.button).find(Boolean)?.props;
+                return {
+                    text: dialogs.text(), confirm: button("Agree", "Confirm transfer"), close: button("Cancel", "Close"),
+                    sure: one(({ props }) => props.type === "checkbox")?.props,
+                    alert: dialogs.text(one(({ props }) => props.role === "alert")?.children ?? ""), escape: () => shown.options.onCloseRequest()
+                };
             };
-            const result = { editor: editor.type(editor), signOut: exit.onClick, leave: leave.onClick,
-                consent: () => consent(), consentDialog,
-                openConsent: () => consent()?.onClick(),
-                recordConsent: () => consentDialog()?.record?.onClick(),
-                closeConsent: () => consentDialog()?.close?.onClick(),
-                transfer: () => transfer(), transferDialog,
-                openTransfer: () => transfer()?.onClick(),
-                chooseTransfer: id => transferDialog()?.select?.onChange({ target: { value: id } }),
-                confirmTransfer: () => transferDialog()?.confirm?.onClick(),
-                closeTransfer: () => transferDialog()?.close?.onClick(),
-                draft: () => draftState, render };
+            const result = { editor: editor.type(editor), signOut: session.signOut, leave: session.leave, footer,
+                consent, transfer, dialog, draft: () => draftState, render };
             const effects = cleanup.splice(firstEffect);
             unmountConversation = () => { effects.forEach(fn => fn?.()); draftState = undefined; };
             return result;
@@ -697,7 +686,7 @@ test("leaving is confirmed, cancellable, and ignores stale completion", async ()
     ui.action("Join community")();
     await setImmediate();
     ui.screen.session.leave();
-    assert.equal(ui.screen.title, "Leave community?");
+    assert.equal(ui.screen.name, destination.name);
     const stale = ui.action("Confirm leave");
     ui.action("Cancel")();
     stale();
@@ -725,11 +714,11 @@ test("a new name reaches the leave dialog and the screen after signing out", asy
     await setImmediate();
     const { session } = ui.screen;
     session.leave();
-    assert.equal(ui.screen.destination.name, destination.name);
+    assert.equal(ui.screen.name, destination.name);
     ui.action("Cancel")();
     session.renamed("Arcade");
     session.leave();
-    assert.deepEqual({ ...ui.screen.destination }, { ...destination, name: "Arcade" });
+    assert.equal(ui.screen.name, "Arcade");
     ui.action("Cancel")();
     session.signOut();
     await setImmediate();
@@ -743,7 +732,7 @@ test("a new name reaches the leave dialog and the screen after signing out", asy
 });
 
 for (const failed of [false, true]) {
-    test("member footer requires confirmation and reports " + (failed ? "uncertain departure" : "success"), async t => {
+    test("leaving a community requires confirmation and reports " + (failed ? "uncertain departure" : "success"), async t => {
         const lab = hostFixture(t, { leaveStatus: failed ? 503 : undefined });
         lab.members.add(alice);
         const ui = desktop("101");
@@ -753,8 +742,7 @@ for (const failed of [false, true]) {
         const chat = ui.conversation(await ui.directory(), "unsent draft");
         await setImmediate();
         chat.leave();
-        assert.equal(ui.screen.destination.id, destination.id);
-        assert.match(ui.screen.detail, /all devices/);
+        assert.deepEqual([ui.screen.name, ui.screen.direct], [destination.name, true]);
         assert.ok(!lab.requests.some(r => r.method === "DELETE"));
         ui.action("Cancel")();
         assert.equal(ui.screen.state, "active");
@@ -807,12 +795,12 @@ for (const scenario of [
         const button = chat.consent();
         if (scenario.name === "non-owner") {
             assert.ok(button);
-            assert.equal(chat.consentDialog(), undefined);
-            chat.openConsent();
-            assert.ok(chat.consentDialog());
+            assert.equal(chat.dialog(), undefined);
+            chat.consent().action();
+            assert.ok(chat.dialog());
         } else {
             assert.equal(button, undefined);
-            assert.equal(chat.consentDialog(), undefined);
+            assert.equal(chat.dialog(), undefined);
         }
         assert.ok(!ui.calls.some(([key]) => key === "consentOwnership"));
         ui.close();
@@ -822,31 +810,32 @@ for (const scenario of [
 test("recipient consent requires confirmation and shares one submission across double clicks", async t => {
     const options = { delay: consentPath, ownershipRevision: 3 };
     const { lab, ui, chat } = await activeMemberChat(t, bob, { ownership: { owner: bob, revision: 3 } }, options);
-    chat.openConsent();
-    assert.ok(chat.consentDialog()?.record, "consent has no native request before confirmation");
-    chat.closeConsent();
-    assert.equal(chat.consentDialog(), undefined);
+    chat.consent().action();
+    assert.ok(chat.dialog()?.confirm, "consent has no native request before confirmation");
+    chat.dialog().close.onClick();
+    assert.equal(chat.dialog(), undefined);
     assert.equal(lab.requests.filter(request => request.path === consentPath).length, 0);
 
-    chat.openConsent();
-    chat.recordConsent();
-    chat.recordConsent();
+    chat.consent().action();
+    chat.dialog().confirm.onClick();
+    chat.dialog().confirm.onClick();
     await setImmediate();
-    assert.equal(chat.consentDialog().record.disabled, true);
-    assert.equal(chat.consentDialog().record.children[0], "Recording consent");
+    assert.equal(chat.dialog().confirm.disabled, true);
+    chat.dialog().escape();
+    assert.ok(chat.dialog(), "Escape waits for the answer");
     assert.equal(lab.requests.filter(request => request.path === consentPath).length, 1);
     options.release();
     for (let i = 0; i < 5; i++) await setImmediate();
 
-    const accepted = chat.consentDialog();
-    assert.match(accepted.status.children[0], /Ownership consent recorded/);
+    const accepted = chat.dialog();
+    assert.match(accepted.text, /You agreed\. The owner can now transfer/);
     assert.equal(chat.consent(), undefined, "a recorded consent does not invite a duplicate");
     assert.deepEqual(lab.consents.get(alice), { targetGeneration: 1, revision: 3 });
     assert.equal(lab.ownershipOwner, bob);
     assert.ok(!lab.requests.some(request => request.path.endsWith("/ownership/transfer")));
     assert.equal(lab.requests.filter(request => request.path === consentPath).length, 1);
-    chat.closeConsent();
-    assert.equal(chat.consentDialog(), undefined);
+    chat.dialog().close.onClick();
+    assert.equal(chat.dialog(), undefined);
     assert.equal(chat.consent(), undefined);
     ui.close();
 });
@@ -857,18 +846,18 @@ for (const failure of [
 ]) {
     test("recipient consent reports a " + failure.name + " response without retrying", async t => {
         const { lab, ui, chat } = await activeMemberChat(t, bob, { ownership: { owner: bob, revision: 3 } }, failure.options);
-        chat.openConsent();
-        chat.recordConsent();
+        chat.consent().action();
+        chat.dialog().confirm.onClick();
         for (let i = 0; i < 2; i++) await setImmediate();
 
         assert.equal(ui.screen.state, "active");
-        const dialog = chat.consentDialog();
-        assert.match(dialog.alert.children[0], /No automatic retry was made/);
+        const dialog = chat.dialog();
+        assert.match(dialog.alert, /It was not tried again/);
         assert.equal(lab.requests.filter(request => request.path === consentPath).length, 1);
         await setImmediate();
         assert.equal(lab.requests.filter(request => request.path === consentPath).length, 1);
         assert.equal(lab.consents.size, 0);
-        chat.closeConsent();
+        chat.dialog().close.onClick();
         ui.close();
     });
 }
@@ -876,8 +865,8 @@ for (const failure of [
 test("recipient consent retires a revoked visit without retrying", async t => {
     const { lab, ui, chat } = await activeMemberChat(t, bob, { ownership: { owner: bob, revision: 3 } },
         { ownershipRevision: 3, consentStatus: 401 });
-    chat.openConsent();
-    chat.recordConsent();
+    chat.consent().action();
+    chat.dialog().confirm.onClick();
     for (let i = 0; i < 3; i++) await setImmediate();
 
     assert.equal(ui.screen.state, "prompt");
@@ -906,19 +895,18 @@ test("ownership UI exposes candidate targets only to the current owner", () => {
 
 for (const scenario of [
     { name: "recipient", owner: bob, state: { owner: bob, revision: 2, targets: [{ member: alice, generation: 1 }] }, visible: false },
-    { name: "owner without authoritative targets", owner: alice, state: { owner: alice, revision: 2, targets: [] }, visible: true, disabled: true },
-    { name: "owner with an authoritative target", owner: alice, state: transferProof, visible: true, disabled: false }
+    { name: "owner without authoritative targets", owner: alice, state: { owner: alice, revision: 2, targets: [] }, visible: false },
+    { name: "owner with an authoritative target", owner: alice, state: transferProof, visible: true }
 ]) {
     test("transfer control is owner-only and candidate lists stay hidden for " + scenario.name, async t => {
         const { ui, chat } = await activeMemberChat(t, scenario.owner, { ownership: scenario.state });
         const button = chat.transfer();
         if (!scenario.visible) {
             assert.equal(button, undefined);
-            assert.equal(chat.transferDialog(), undefined);
+            assert.equal(chat.dialog(), undefined);
         } else {
             assert.ok(button);
-            assert.equal(button.disabled, !!scenario.disabled);
-            assert.equal(chat.transferDialog(), undefined);
+            assert.equal(chat.dialog(), undefined);
         }
         ui.close();
     });
@@ -935,26 +923,27 @@ test("owner transfer requires an explicit target and confirmation, preserves the
     await settle(ui);
     const chat = ui.conversation(await ui.directory(), "unsent draft");
     await setImmediate();
-    assert.equal(chat.transfer().disabled, false);
-    chat.openTransfer();
-    assert.ok(chat.transferDialog());
-    assert.equal(chat.transferDialog().select.value, "");
-    assert.equal(chat.transferDialog().confirm.disabled, true);
-    assert.deepEqual(chat.transferDialog().options.map(option => option.value), ["", bob]);
-    chat.chooseTransfer(bob);
-    assert.equal(chat.transferDialog().confirm.disabled, false);
-    chat.closeTransfer();
-    assert.equal(chat.transferDialog(), undefined);
+    assert.equal(chat.transfer().color, "danger");
+    chat.transfer().action();
+    assert.ok(chat.dialog());
+    assert.match(chat.dialog().text, /Transfer ownership of .* to Member\? This takes effect immediately/);
+    assert.equal(chat.dialog().sure.checked, false);
+    chat.dialog().confirm.onClick();
+    assert.equal(chat.dialog().confirm.disabled, true);
+    chat.dialog().sure.onChange({ currentTarget: { checked: true } });
+    assert.equal(chat.dialog().confirm.disabled, false);
+    chat.dialog().close.onClick();
+    assert.equal(chat.dialog(), undefined);
     assert.ok(!lab.requests.some(request => request.path === transferPath));
 
-    chat.openTransfer();
-    chat.chooseTransfer(bob);
-    chat.confirmTransfer();
-    chat.confirmTransfer();
+    chat.transfer().action();
+    chat.dialog().sure.onChange({ currentTarget: { checked: true } });
+    chat.dialog().confirm.onClick();
+    chat.dialog().confirm.onClick();
     await setImmediate();
     assert.deepEqual(lab.requests.filter(request => request.method === "POST" && request.path === transferPath)
         .map(request => request.body), [{ target: bob, target_generation: 1, revision: 0 }]);
-    assert.equal(chat.transferDialog(), undefined);
+    assert.equal(chat.dialog(), undefined);
     assert.equal(chat.draft().text, "unsent draft");
     assert.equal(lab.ownershipOwner, bob);
     ui.close();
@@ -972,17 +961,17 @@ for (const status of [403, 409]) {
         await settle(ui);
         const chat = ui.conversation(await ui.directory(), "unsent draft");
         await setImmediate();
-        chat.openTransfer();
-        chat.chooseTransfer(bob);
-        chat.confirmTransfer();
+        chat.transfer().action();
+        chat.dialog().sure.onChange({ currentTarget: { checked: true } });
+        chat.dialog().confirm.onClick();
         for (let i = 0; i < 2; i++) await setImmediate();
         assert.equal(ui.screen.state, "active");
-        const dialog = chat.transferDialog();
+        const dialog = chat.dialog();
         assert.ok(dialog);
-        assert.match(dialog.alert.children[0], /No automatic retry was made/);
+        assert.match(dialog.alert, /It was not tried again/);
         assert.equal(dialog.confirm, undefined);
         assert.equal(lab.requests.filter(request => request.path === transferPath).length, 1);
-        chat.closeTransfer();
+        chat.dialog().close.onClick();
         await setImmediate();
         assert.equal(lab.requests.filter(request => request.path === transferPath).length, 1);
         assert.equal(chat.draft().text, "unsent draft");
@@ -1002,19 +991,19 @@ test("a double-clicked transfer confirmation keeps one mutation in flight and ig
     await settle(ui);
     const chat = ui.conversation(await ui.directory(), "unsent draft");
     await setImmediate();
-    chat.openTransfer();
-    chat.chooseTransfer(bob);
-    chat.confirmTransfer();
-    chat.confirmTransfer();
+    chat.transfer().action();
+    chat.dialog().sure.onChange({ currentTarget: { checked: true } });
+    chat.dialog().confirm.onClick();
+    chat.dialog().confirm.onClick();
     await setImmediate();
     assert.equal(lab.requests.filter(request => request.path === transferPath).length, 1);
-    assert.equal(chat.transferDialog().confirm.disabled, true);
-    assert.equal(chat.transferDialog().confirm.children[0], "Transferring");
-    chat.closeTransfer();
-    assert.ok(chat.transferDialog(), "cancel is ignored while the mutation is in flight");
+    assert.equal(chat.dialog().confirm.disabled, true);
+    chat.dialog().escape();
+    chat.dialog().close.onClick();
+    assert.ok(chat.dialog(), "cancel is ignored while the mutation is in flight");
     options.release();
     for (let i = 0; i < 3; i++) await setImmediate();
-    assert.equal(chat.transferDialog(), undefined);
+    assert.equal(chat.dialog(), undefined);
     assert.equal(chat.draft().text, "unsent draft");
     assert.equal(lab.ownershipOwner, bob);
     assert.equal(lab.requests.filter(request => request.path === transferPath).length, 1);
@@ -1032,9 +1021,9 @@ test("a revoked transfer response retires the visit instead of leaving owner con
     await settle(ui);
     const chat = ui.conversation(await ui.directory(), "unsent draft");
     await setImmediate();
-    chat.openTransfer();
-    chat.chooseTransfer(bob);
-    chat.confirmTransfer();
+    chat.transfer().action();
+    chat.dialog().sure.onChange({ currentTarget: { checked: true } });
+    chat.dialog().confirm.onClick();
     for (let i = 0; i < 4; i++) await setImmediate();
     assert.equal(ui.screen.state, "prompt");
     assert.equal(ui.screen.title, "Disconnected on this device");

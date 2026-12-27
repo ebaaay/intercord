@@ -43,7 +43,8 @@ function fixture(preferences = {}) {
         runInNewContext(outputText, { exports, React, clearTimeout, require: name => modules[name] ?? host });
         return exports;
     }
-    const admin = load("ChannelAdminMenu.tsx");
+    const text = load("discordText.tsx");
+    const admin = load("ChannelAdminMenu.tsx", { "./discordText": text });
     const menuModule = load("ChannelMenu.tsx", { "./menuLoader": load("menuLoader.ts"), "./ChannelAdminMenu": admin });
     menuModule.bindChannelMenu(groups => groups["mark-as-read-or-favorite"]);
     const list = load("GuildChannels.tsx", { "./listNavigator": { useRowNavigator: () => ({ containerProps: { ref: {} } }), useKeptFocus: stub }, "./ChannelMenu": menuModule, "./ChannelAdminMenu": admin, "./viewIds": load("viewIds.ts") });
@@ -82,7 +83,7 @@ function fixture(preferences = {}) {
             section: view.renderSection, category: section => items(() => view.renderSection({ section }).onContextMenuCapture(event))
         };
     }
-    const guild = load("GuildMenu.tsx", { "./menuLoader": load("menuLoader.ts") });
+    const guild = load("GuildMenu.tsx", { "./discordText": text, "./menuLoader": load("menuLoader.ts") });
     async function toggles(read, ids) {
         if (ids) {
             const items = ids.map(id => ({ props: { id, action: assert.fail } }));

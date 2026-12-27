@@ -9,8 +9,7 @@ export type Directory = Awaited<ReturnType<typeof Native.community>>;
 export type OwnershipSummary = Pick<OwnershipState, "owner" | "revision">;
 export type OwnershipView = OwnershipSummary & { targets?: OwnershipState["targets"]; };
 export type Room = {
-    ids: ViewIds; address: string; server: Directory; channel: Channel; session?: MemberVisit; ownership?: OwnershipView;
-    ownershipChanged?: () => void;
+    ids: ViewIds; address: string; server: Directory; channel: Channel; session?: MemberVisit;
     revoked: () => void; refreshDirectory: React.MutableRefObject<() => void>;
     forumRefresh?: React.MutableRefObject<(idle?: boolean) => void>;
     attachmentReceipts?: WeakMap<DraftAttachment, string>;

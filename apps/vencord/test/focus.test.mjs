@@ -237,29 +237,6 @@ test("loading older messages keeps focus on its button", () => {
     assert.equal(button.getAttribute("aria-disabled"), "true");
 });
 
-test("the ownership panels take focus and give it back", async () => {
-    for (const [owner, open, first, act] of [[bob, "Consent to ownership", "Record consent", "Cancel"], [alice, "Transfer ownership", "select", "Cancel"]]) {
-        const view = mount("Composer.tsx", "Composer");
-        const button = name => view.dom.document.querySelectorAll("button").find(node => view.ui.button(name)?.props === node.props);
-        view.ui.render(view.Composer, {
-            people, draft: { text: "" }, update() {}, send() {}, sent() {},
-            room: {
-                channel: channel("general"), ownership: { owner, revision: 3, targets: [{ member: bob }] },
-                server: { name: "Retro", members: people, canSend: true }, session: { memberId: alice, transfer() {}, consentOwnership() {} }
-            }
-        });
-        const opener = button(open);
-        opener.focus();
-        opener.props.onClick();
-        await view.ui.settle();
-        same(view.dom.focused, first === "select" ? view.dom.document.querySelector("select") : button(first));
-        button(act).focus();
-        button(act).props.onClick();
-        await view.ui.settle();
-        same(view.dom.focused, button(open));
-    }
-});
-
 test("a forum reply returns to its box, and Down on the last post goes there", async () => {
     const thread = {
         id: "thread-1", channelId: "help", title: "Thread", authorId: alice, tags: [], starterId: "fmsg-1",
