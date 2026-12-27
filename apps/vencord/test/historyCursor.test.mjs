@@ -33,14 +33,14 @@ async function openChannel(read) {
         refreshDirectory: { current: stub }, beginDelete: () => stub, attachmentReceipts: new WeakMap() };
     ui.render(function Channel() {
         const { messages, older, loadOlder } = useHistory(room);
-        return messages ? { type: Transcript, props: { ids: {}, record: {}, messages, channel, people: [], filter: "", find: stub, markRead: stub, older, loadOlder } } : null;
+        return messages ? { type: Transcript, props: { ids: { message: (_channel, id) => id }, record: {}, messages, channel, people: [], filter: "", find: stub, markRead: stub, older, loadOlder } } : null;
     }, {});
     await ui.settle();
     const button = () => ui.all(({ type, props }) => type === "button" && props.onClick)[0];
     return {
         reads, ui,
         shown: () => { const ids = ui.text().match(/msg-\d+/g).map(id => Number(id.slice(4))); return [ids[0], ids.at(-1), ids.length]; },
-        disabled: () => button().props.disabled,
+        disabled: () => button().props["aria-disabled"],
         status: () => ui.text(ui.all(({ props }) => props.role === "status")[0]),
         async click() { button().props.onClick(); await ui.settle(); },
         async poll() { const due = [...timers.values()]; timers.clear(); for (const run of due) run(); await ui.settle(); }
