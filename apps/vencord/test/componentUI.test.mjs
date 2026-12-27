@@ -21,9 +21,10 @@ const page = (...numbers) => ({
     threads: numbers.map(number => ({ thread: thread(number), starter: message(number * 10) })), nextCursor: null
 });
 const detail = (number, changes, ...replies) => ({ thread: thread(number, changes), messages: [message(number * 10), ...replies] });
+const threadPage = (replies, nextCursor) => ({ thread: thread(1), starter: message(10), messages: replies.map(number => message(number, "Message " + number)), nextCursor });
 const event = { preventDefault() {} };
 
-function setup() {
+function setup(globals) {
     const ended = [];
     const session = { visit: "visit", memberId: alice, id: "retro", origin: "https://host.test", domain: "host.test",
         disconnect: () => ended.push("disconnected"), check() {} };
@@ -34,11 +35,11 @@ function setup() {
     const refresh = { current() {} };
     const room = channel => ({ ids: {}, address: "host.test", server: directory(channel), channel, session,
         revoked: session.disconnect, refreshDirectory: { current() {} }, forumRefresh: refresh });
-    return { ended, session, directory, room, refresh, ui: createRuntime() };
+    return { ended, session, directory, room, refresh, ui: createRuntime({ globals }) };
 }
 
-async function openForum(forum) {
-    const view = setup();
+async function openForum(forum, globals) {
+    const view = setup(globals);
     const { ui, room } = view;
     const { ForumConversation } = ui.load("ForumConversation.tsx", "ForumConversation", { forum });
     const show = channel => ui.render(ForumConversation, { room: room(channel), expanded: false, toggle() {} });
@@ -101,7 +102,7 @@ test("an unauthorized forum write still ends the session", async () => {
     assert.deepEqual(forum.ended, ["disconnected"]);
 });
 
-test("an idle notice reads nothing and a background refresh keeps the thread list", async () => {
+test("an open forum looks for new threads when nothing else happens, and a refresh keeps the list", async () => {
     const notices = [];
     const notice = () => new Promise(resolve => notices.push(resolve));
     let lists = 0, directories = 0, result = async () => ({ ...page(1), nextCursor: "vfc1.aa" });
@@ -117,7 +118,8 @@ test("an idle notice reads nothing and a background refresh keeps the thread lis
     const before = [lists, directories];
     notices.shift()("idle");
     await ui.settle();
-    assert.deepEqual([lists, directories], before);
+    assert.deepEqual([lists, directories], [before[0] + 1, before[1]], "only the forum is read");
+    before[0]++;
 
     const pending = Promise.withResolvers();
     result = () => pending.promise;
@@ -141,26 +143,251 @@ test("an idle notice reads nothing and a background refresh keeps the thread lis
     assert.doesNotMatch(ui.text(), /Can’t refresh forum threads/);
 });
 
-test("an idle notice rereads the open thread only after a failure", async () => {
-    let reads = 0, offline = false;
+test("the community passes an idle notice on as idle, not as a change", async () => {
+    const notices = [], notice = () => new Promise(resolve => notices.push(resolve));
+    let lists = 0;
+    const { ui, session, directory } = setup();
+    const { Session } = ui.load("Community.tsx", "Session", {
+        api: { community: async () => directory(forumChannel()) },
+        forum: { forumList: async (...args) => { lists++; return args[5].cursor ? page(2) : { ...page(1), nextCursor: "vfc1.aa" }; } },
+        directoryLive: { watchDirectory: notice, nextDirectoryUpdate: notice, unwatchDirectory() {} }
+    });
+    ui.render(Session, { reads: new Map(), address: "host.test", accountId: "1", session, sidebar: {} });
+    await ui.settle();
+    const shown = () => ui.all(({ props }) => props.className === "ic-forum-thread").length;
+    ui.button("Load more threads").props.onClick();
+    await ui.settle();
+    const before = lists;
+    // A change starts the list again. Quiet seconds leave a longer one alone.
+    notices.shift()("idle");
+    await ui.settle();
+    assert.deepEqual([lists, shown()], [before, 2]);
+    notices.shift()("refresh");
+    await ui.settle();
+    assert.deepEqual([lists, shown()], [before + 1, 1]);
+});
+
+test("a quiet check never drops loaded threads or runs in a hidden window", async () => {
+    let lists = 0, more = async () => page(2);
+    const document = { hidden: false };
     const forum = await openForum({
-        forumList: async () => page(1),
+        forumList: (...args) => { lists++; return args[5].cursor ? more() : Promise.resolve({ ...page(1), nextCursor: "vfc1.aa" }); }
+    }, { document });
+    const { ui, refresh } = forum;
+    const quiet = async () => { refresh.current(true); await ui.settle(); return lists; };
+    assert.equal(await quiet(), 2);
+    document.hidden = true;
+    assert.equal(await quiet(), 2);
+    document.hidden = false;
+
+    const pending = Promise.withResolvers();
+    more = () => pending.promise;
+    ui.button("Load more threads").props.onClick();
+    await ui.settle();
+    assert.equal(await quiet(), 3, "a check would cancel the page that is loading");
+    pending.resolve(page(2));
+    await ui.settle();
+    assert.equal(forum.threads().length, 2);
+    assert.equal(await quiet(), 3);
+    assert.equal(forum.threads().length, 2);
+
+    // A notice still starts at the first page, and checks go on after it.
+    refresh.current(false);
+    await ui.settle();
+    assert.equal(forum.threads().length, 1);
+    assert.equal(await quiet(), 5);
+});
+
+test("nothing shows a quiet read, and a page that is asked for meanwhile wins", async () => {
+    let quiet;
+    const forum = await openForum({
+        forumList: (...args) => args[5].cursor ? Promise.resolve(page(2)) : quiet ? quiet.promise : Promise.resolve({ ...page(1), nextCursor: "vfc1.aa" })
+    });
+    const { ui, refresh } = forum, more = () => ui.button("Load more threads");
+    quiet = Promise.withResolvers();
+    refresh.current(true);
+    await ui.settle();
+    // A disabled button would lose the keyboard focus.
+    assert.equal(more().props.disabled, false);
+    more().props.onClick();
+    await ui.settle();
+    assert.equal(forum.threads().length, 2);
+    quiet.resolve(page(1));
+    await ui.settle();
+    assert.equal(forum.threads().length, 2);
+});
+
+test("a failed list is tried again quietly, also in a hidden window or behind more threads", async () => {
+    let lists = 0, offline = false;
+    const document = { hidden: true };
+    const forum = await openForum({ forumList: async (...args) => {
+        lists++;
+        if (offline) throw new Error("offline");
+        return args[5].cursor ? { ...page(2), nextCursor: "vfc1.bb" } : { ...page(1), nextCursor: "vfc1.aa" };
+    } }, { document });
+    const { ui, refresh } = forum;
+    offline = true;
+    refresh.current(false);
+    await ui.settle();
+    assert.match(ui.text(), /Can’t refresh forum threads/);
+    const before = lists;
+    refresh.current(true);
+    await ui.settle();
+    assert.equal(lists, before + 1);
+    assert.match(ui.text(), /Can’t refresh forum threads/);
+    offline = false;
+    refresh.current(true);
+    await ui.settle();
+    assert.equal(lists, before + 2);
+    assert.doesNotMatch(ui.text(), /Can’t refresh forum threads/);
+});
+
+test("quiet reads wait as long as the host says", async t => {
+    let now = 1000;
+    t.mock.method(performance, "now", () => now);
+    let limited = false, lists = 0, threadReads = 0;
+    const refusal = { rateLimited: { retryAfterMs: 45_000, slowmode: false } };
+    const forum = await openForum({
+        forumList: async () => { lists++; return limited ? refusal : page(1); },
+        forumThread: async () => { threadReads++; return limited ? refusal : detail(1); }
+    });
+    const { ui, refresh } = forum;
+    const quiet = async () => { refresh.current(true); await ui.settle(); };
+    async function check(count) {
+        limited = true;
+        await quiet();
+        const refused = count();
+        now += 44_999;
+        await quiet();
+        assert.equal(count(), refused);
+        // Whoever asks for it may always try.
+        refresh.current(false);
+        await ui.settle();
+        assert.equal(count(), refused + 1);
+        now += 44_999;
+        await quiet();
+        assert.equal(count(), refused + 1, "the new refusal counts");
+        limited = false;
+        now += 1;
+        await quiet();
+        assert.equal(count(), refused + 2);
+        assert.doesNotMatch(ui.text(), /Can’t refresh/);
+    }
+    await check(() => lists);
+    await forum.press(forum.threads()[0]);
+    await check(() => threadReads);
+});
+
+// The longest wait that a host may name.
+const hours = { rateLimited: { retryAfterMs: 21_600_000, slowmode: false } };
+
+test("a refused page of older threads or replies also makes quiet reads wait", async () => {
+    let limited = false, reads = 0;
+    const answer = value => { reads++; return limited ? hours : value; };
+    const forum = await openForum({
+        forumList: async (...args) => answer(args[5].cursor ? page(2) : { ...page(1), nextCursor: "vfc1.aa" }),
+        forumThread: async (...args) => answer(threadPage(args[6] ? [11, 12] : [13, 14], args[6] ? null : "older"))
+    });
+    const { ui, refresh } = forum;
+    const quiet = async () => { const before = reads; refresh.current(true); await ui.settle(); return reads - before; };
+    async function check(label) {
+        assert.equal(await quiet(), 1);
+        limited = true;
+        await forum.press(ui.button(label));
+        limited = false;
+        assert.equal(await quiet(), 0);
+    }
+    await check("Load more threads");
+    // The button is still there, and what it brings ends the wait.
+    await forum.press(ui.button("Load more threads"));
+    assert.equal(forum.threads().length, 2);
+    refresh.current(false);
+    await ui.settle();
+    assert.equal(await quiet(), 1);
+
+    await forum.press(forum.threads()[0]);
+    await check("Load older replies");
+    await forum.press(ui.all(({ type }) => type === "button").find(button => /older replies|Retry/i.test(ui.text(button))));
+    assert.match(ui.text(), /Message 11/);
+    assert.equal(await quiet(), 1);
+});
+
+test("an answer ends the wait, so an open forum does not stay without quiet reads", async () => {
+    let answer, reads = 0;
+    const read = usual => async (...args) => { reads++; return answer ? answer() : usual(...args); };
+    const forum = await openForum({ forumList: read(() => ({ ...page(1), nextCursor: "vfc1.aa" })), forumThread: read(() => detail(1)) });
+    const { ui, refresh } = forum;
+    const reload = async idle => { const before = reads; refresh.current(idle); await ui.settle(); return reads - before; };
+    // A notice reads the list behind an open thread as well.
+    async function check(perNotice) {
+        answer = () => hours;
+        assert.equal(await reload(false), perNotice);
+        assert.equal(await reload(true), 0);
+        answer = undefined;
+        // The reader presses Retry, or something else happens.
+        assert.equal(await reload(false), perNotice);
+        assert.equal(await reload(true), 1);
+    }
+    await check(1);
+    // The same when it is more threads that arrive. The next failure is retried.
+    answer = () => hours;
+    await forum.press(ui.button("Load more threads"));
+    answer = () => page(2);
+    await forum.press(ui.button("Load more threads"));
+    assert.equal(forum.threads().length, 2);
+    answer = () => { throw new Error("offline"); };
+    assert.equal(await reload(false), 1);
+    answer = undefined;
+    assert.equal(await reload(true), 1);
+
+    await forum.press(forum.threads()[0]);
+    await check(2);
+});
+
+test("a quiet retry of a thread leaves the message and its button in place", async () => {
+    let answer = async () => detail(1);
+    const forum = await openForum({ forumList: async () => page(1), forumThread: () => answer() });
+    const { ui, refresh } = forum;
+    await forum.press(forum.threads()[0]);
+    answer = async () => { throw new Error("offline"); };
+    refresh.current(false);
+    await ui.settle();
+    assert.match(ui.text(), /Can’t refresh this thread/);
+    const pending = Promise.withResolvers();
+    answer = () => pending.promise;
+    refresh.current(true);
+    await ui.settle();
+    assert.match(ui.text(), /Can’t refresh this thread/);
+    assert.ok(ui.button("Retry"));
+    pending.resolve(detail(1));
+    await ui.settle();
+    assert.doesNotMatch(ui.text(), /Can’t refresh this thread/);
+});
+
+test("an open thread is read again when nothing else happens, and after a failure", async () => {
+    let reads = 0, lists = 0, offline = false;
+    const document = { hidden: false };
+    const forum = await openForum({
+        forumList: async () => { lists++; return page(1); },
         forumThread: async () => {
             reads++;
             if (offline) throw new Error("offline");
             return detail(1);
         }
-    });
+    }, { document });
     const { ui, refresh } = forum;
     await forum.press(forum.threads()[0]);
-    const settle = async failedOnly => { refresh.current(failedOnly); await ui.settle(); return reads; };
-    const before = reads;
-    assert.equal(await settle(true), before);
+    const settle = async idle => { refresh.current(idle); await ui.settle(); return reads; };
+    const before = reads, listed = lists;
+    assert.equal(await settle(true), before + 1);
+    assert.equal(lists, listed, "the list behind the thread waits");
+    document.hidden = true;
+    assert.equal(await settle(true), before + 1);
     offline = true;
-    assert.equal(await settle(false), before + 1);
+    assert.equal(await settle(false), before + 2);
     assert.match(ui.text(), /Can’t refresh this thread/);
     offline = false;
-    assert.equal(await settle(true), before + 2);
+    assert.equal(await settle(true), before + 3);
     assert.doesNotMatch(ui.text(), /Can’t refresh this thread/);
 });
 

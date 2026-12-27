@@ -113,7 +113,7 @@ defmodule Intercord.Gateway.Member.MessagesTest do
     refute_received {:"$gen_call", _, _}
     pending = Task.async(fn -> post(auth(token), path, Jason.encode!(upload_body)) end)
     answer(%{"op" => "auth", "session" => session}, active(author))
-    upload_command = Map.merge(upload_body, %{"op" => "attachment_upload", "session" => session})
+    upload_command = Map.merge(upload_body, %{"op" => "attachment_upload", "session" => sha(author)})
     upload_response = Map.merge(meta, %{
       "data" => "aGVsbG8=", "channelId" => "general",
       "createdAt" => "2026-01-02T03:04:05.000Z"

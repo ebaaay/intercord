@@ -2,13 +2,17 @@
 // docs/host-membership-increment.md, "Session renewal". Native process only.
 import { createHash, randomBytes } from "node:crypto";
 
-import { BadRequestResponse, ForbiddenResponse, InvalidResponse, NotFoundResponse, UnauthorizedResponse } from "./chat";
+import { BadRequestResponse, ForbiddenResponse, InvalidResponse, NotFoundResponse, UnauthorizedResponse, UnavailableResponse } from "./chat";
 import { RateLimitedResponse } from "./rateLimit";
+import { UPLOAD_MAX_MS } from "./uploads";
 
 const MINUTE = 60_000;
 // The host accepts a replaced bearer for 30 seconds and then takes it for
 // theft. Stop using one well before that while an answer is missing.
 const DOUBT_MS = 20_000;
+// An upload keeps its bearer until its end, and the host may see it only then,
+// when a server in front has collected the file. So no renewal may come before.
+const HOLD_MS = UPLOAD_MAX_MS + 2 * MINUTE;
 // The host's own refusals, which change nothing.
 const refusals = [BadRequestResponse, InvalidResponse, NotFoundResponse];
 
@@ -31,6 +35,21 @@ export function createRenewal(remaining: number, { send, install, ended, signal 
     let doubt: { wall: number; monotonic: number; } | undefined;
     let tries = 0;
     let sending = false;
+    let end = { wall: 0, monotonic: 0 };
+    // Whether the host renews at all, and this sign-in can still get longer.
+    let renewable = false;
+    // Uploads that are running, and whether a renewal waits for them.
+    let holds = 0, due = false;
+    const waiting = new Set<() => void>();
+
+    function wake() {
+        for (const go of waiting) go();
+        waiting.clear();
+    }
+
+    function tooShort() {
+        return renewable && Math.min(end.wall - Date.now(), end.monotonic - performance.now()) < HOLD_MS;
+    }
 
     function later(ms: number) {
         clearTimeout(timer);
@@ -42,11 +61,17 @@ export function createRenewal(remaining: number, { send, install, ended, signal 
     // Five to six minutes early, so that not every client asks at once. Less than
     // ten minutes means that the sign-in reaches its seven days, or an old host.
     function schedule(left: number) {
-        if (left >= 10 * MINUTE) later(left - 5 * MINUTE - Math.random() * MINUTE);
+        end = { wall: Date.now() + left, monotonic: performance.now() + left };
+        renewable = left >= 10 * MINUTE;
+        if (renewable) later(left - 5 * MINUTE - Math.random() * MINUTE);
     }
 
     async function attempt() {
         if (sending || signal.aborted) return;
+        if (holds) {
+            due = true;
+            return;
+        }
         sending = true;
         const sent = { wall: Date.now(), monotonic: performance.now() };
         const first = !doubt;
@@ -69,6 +94,7 @@ export function createRenewal(remaining: number, { send, install, ended, signal 
                 doubt = undefined;
                 // A host that does not know renewal ends the session at its time.
                 if (wait) later(wait);
+                else renewable = false;
                 return;
             }
             // Anything else decides nothing, and a refusal now says nothing about
@@ -78,10 +104,14 @@ export function createRenewal(remaining: number, { send, install, ended, signal 
             later(Math.max(wait, Math.min(1000 * 2 ** tries, 30_000)));
         } finally {
             sending = false;
+            wake();
         }
     }
 
-    signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
+    signal.addEventListener("abort", () => {
+        clearTimeout(timer);
+        wake();
+    }, { once: true });
     schedule(remaining);
 
     return {
@@ -90,6 +120,32 @@ export function createRenewal(remaining: number, { send, install, ended, signal 
             if (!doubt || Date.now() - doubt.wall < DOUBT_MS && performance.now() - doubt.monotonic < DOUBT_MS) return true;
             if (!sending) later(0);
             return false;
+        },
+        // Keep the bearer for a request that can take UPLOAD_MAX_MS. Renews first if
+        // the session may be too short for it. Call the result when it is over.
+        async hold() {
+            let tried = false;
+            for (;;) {
+                if (signal.aborted) throw new Error("No member session");
+                if (sending || holds && tooShort()) {
+                    // Other uploads end in time for the renewal that this one needs.
+                    await new Promise<void>(resolve => waiting.add(resolve));
+                } else if (doubt || tooShort()) {
+                    if (tried) throw new UnavailableResponse("Waiting for the session to be renewed");
+                    tried = true;
+                    await attempt();
+                } else break;
+            }
+            holds++;
+            let held = true;
+            return () => {
+                if (!held) return;
+                held = false;
+                if (--holds) return;
+                if (due) later(0);
+                due = false;
+                wake();
+            };
         }
     };
 }

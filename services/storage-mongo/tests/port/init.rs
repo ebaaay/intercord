@@ -2,7 +2,8 @@
 //! refuses, and what is left when it is stopped or runs twice.
 use super::fixture::OnTerminal;
 use super::{
-    check, history, post, proof, two_communities::WORKER_RIGHTS, Checked, Fixture, Port, COMMUNITY,
+    advice, check, history, post, proof, two_communities::WORKER_RIGHTS, Checked, Fixture, Port,
+    COMMUNITY,
 };
 use intercord_storage_mongo::schema::collections;
 use mongodb::{
@@ -29,12 +30,16 @@ const SEEDED: [&str; 4] = [
 /// Every collection and index that a community needs, by the server's names.
 /// Written out by hand on purpose. The table in schema.rs drives `--init`, the
 /// checks and the other tests, so an entry lost there would go unnoticed.
-const EXPECTED: [(&str, &[&str]); 20] = [
+const EXPECTED: [(&str, &[&str]); 23] = [
     ("attachment_nonces", &[]),
     ("attachments", &[]),
     (
         "audit",
         &["_id.origin_1__id.community_1_channel_1_actor_1_event_1_createdAt_-1"],
+    ),
+    (
+        "bans",
+        &["_id.origin_1__id.community_1_discord_id_1 unique partial"],
     ),
     ("channel_tombstones", &[]),
     ("chat_counters", &[]),
@@ -48,14 +53,21 @@ const EXPECTED: [(&str, &[&str]); 20] = [
         "members",
         &["_id.origin_1__id.community_1_discord_id_1 unique partial"],
     ),
+    ("message_changes", &[]),
+    ("message_limits", &[]),
     (
         "messages",
         &[
+            "_id.origin_1__id.community_1__id.channel_1__id.seq_-1 partial",
+            "_id.origin_1__id.community_1__id.channel_1_attachments.id_1 partial",
             "_id.origin_1__id.community_1__id.channel_1_author_1_createdAt_-1",
             "_id.origin_1__id.community_1__id.channel_1_bucket_1_messageId_-1",
         ],
     ),
-    ("nonces", &[]),
+    (
+        "nonces",
+        &["_id.origin_1__id.community_1__id.channel_1__id.author_1_seq_1"],
+    ),
     ("outbox", &[]),
     ("ownership", &[]),
     ("ownership_consents", &[]),
@@ -351,15 +363,17 @@ fn creates_what_the_worker_needs() {
 
 #[test]
 #[ignore = "supply a pinned local mongod for the private temporary server"]
-fn the_worker_requires_all_but_three_entries() {
+fn the_worker_requires_all_but_five_entries() {
     let fixture = Fixture::create();
     let db = fixture.database();
     for (name, indexes) in EXPECTED {
-        // The first join creates the ownership collection.
+        // The first join creates the ownership collection, the first ban its own,
+        // and the first edit or deletion the two about messages.
+        let later = ["bans", "message_changes", "message_limits", "ownership"];
         fixture.rename(name, "elsewhere");
-        check(&fixture, name == "ownership");
+        check(&fixture, later.contains(&name));
         fixture.rename("elsewhere", name);
-        // Without the two on messages, queries are only slower.
+        // Without those on messages, their receipts and bans, queries are only slower.
         for index in indexes {
             let index = index.split(' ').next().unwrap();
             let rows = db.collection::<Document>(name);
@@ -371,7 +385,32 @@ fn the_worker_requires_all_but_three_entries() {
                 .find(|found| found.options.as_ref().unwrap().name.as_deref() == Some(index))
                 .unwrap();
             rows.drop_index(index).run().checked();
-            check(&fixture, name == "messages");
+            if ["messages", "nonces", "bans"].contains(&name) {
+                let advice = advice(&fixture);
+                assert_eq!(advice.lines().count(), 1, "{advice}");
+                // The printed command makes the index that was missing.
+                let keys = model.keys.iter();
+                let keys = keys.map(|(field, order)| format!("\"{field}\": {order}"));
+                let keys = keys.collect::<Vec<_>>().join(", ");
+                let command = format!("db.{name}.createIndex({{ {keys} }}");
+                let (_, options) = advice.split_once(&command).expect(&advice);
+                let wanted = model.options.as_ref().unwrap();
+                let partial = wanted.partial_filter_expression.as_ref();
+                let partial = partial.map(|filter| {
+                    let (field, rule) = filter.iter().next().unwrap();
+                    let (rule, value) = rule.as_document().unwrap().iter().next().unwrap();
+                    format!("partialFilterExpression: {{ \"{field}\": {{ {rule}: {value} }} }}")
+                });
+                let options_wanted = match (wanted.unique, partial) {
+                    (Some(true), Some(partial)) => format!(", {{ unique: true, {partial} }})\n"),
+                    (None, Some(partial)) => format!(", {{ {partial} }})\n"),
+                    (None, None) => ")\n".to_owned(),
+                    other => panic!("{other:?}"),
+                };
+                assert_eq!(options, options_wanted, "{advice}");
+            } else {
+                check(&fixture, false);
+            }
             rows.create_index(model).run().checked();
         }
     }
@@ -463,7 +502,10 @@ fn refuses_collections_the_worker_cannot_use() {
     let before = contents(&db)["messages"].clone();
     assert!(fixture.init(COMMUNITY, "A").status.success());
     assert_eq!(contents(&db)["messages"], before);
-    check(&fixture, true);
+    // The operator is told how to add the four that `messages` lacks.
+    let advice = advice(&fixture);
+    let commands = advice.matches("db.messages.createIndex(").count();
+    assert_eq!((commands, advice.lines().count()), (4, 4), "{advice}");
 }
 
 /// Hold the matching commands at the server after letting `skip` pass.

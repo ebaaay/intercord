@@ -137,7 +137,7 @@ async function members({ network, traffic, services }) {
         const { native, seen } = await releaseDesktop(issuer, (code, url) =>
             approve({ peer, ca, port }, actor, code, url, codeFirst));
         const person = await visitor(native, accounts[actor]);
-        assert.deepEqual(person.observed, { state: "ready", domain, origin, id, name: "Retro Games", direct: true, issuer });
+        assert.deepEqual(person.observed, { state: "ready", domain, origin, id, name: "Retro Games", direct: true, issuer, invites: true });
         const status = await person.signIn();
         assert.deepEqual(seen.opened, [issuer + "/pair"]);
         return { ...person, first: status };
