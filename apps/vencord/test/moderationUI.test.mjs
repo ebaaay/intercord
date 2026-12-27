@@ -17,7 +17,7 @@ const target = { id: bob, name: "Member BBBBBBBB" };
 const host = {
     Modal: ({ title, notice, actions, children }) => [
         { type: "h1", props: { children: title } }, notice && { type: "p", props: { role: "alert", children: notice.message } }, children,
-        ...actions.map(({ text, onClick, disabled }) => ({ type: "button", key: text, props: { onClick, disabled, children: text } }))
+        ...actions.map(({ text, onClick, disabled, variant }) => ({ type: "button", key: text, props: { onClick, disabled, variant, children: text } }))
     ]
 };
 
@@ -106,6 +106,11 @@ test("a kick and a ban say what happens, and leave out a reason that was not giv
         const screen = await dialog(kind, { moderate: { state: "done" } });
         assert.match(screen.ui.text(), says);
         assert.equal(screen.ui.all(({ props }) => props.type === "radio").length, 0);
+        assert.equal(screen.ui.button(button).props.variant, kind === "kick" || kind === "ban" ? "critical-primary" : "primary");
+        // Counted in characters, as the host does.
+        await screen.reason("\u{1f3ae}!");
+        assert.match(screen.ui.text(), /2 of 512 characters/);
+        await screen.reason("");
         await screen.press(button);
         assert.deepEqual({ ...screen.calls[0][1] }, action, kind);
     }
@@ -374,7 +379,7 @@ test("the bans page loads every page, searches and removes a ban", async () => {
     assert.equal(screen.count(), "101 bans");
     assert.match(screen.rows()[0], /Discord ID 1000No reason givenBanned .* by Member AAAAAAAA/);
     assert.match(screen.rows()[100], /Discord ID unknownReason: Sold fake keys.* by Member EEEEEEEE/);
-    for (const [text, found] of [["1007", 1], ["FAKE", 1], ["member 0000", 101], ["nobody", 0]]) {
+    for (const [text, found] of [["1007", 1], ["FAKE", 1], [" fake ", 1], ["member 0000", 101], ["nobody", 0]]) {
         await screen.search(text);
         assert.equal(screen.rows().length, found, text);
     }
@@ -390,6 +395,17 @@ test("the bans page loads every page, searches and removes a ban", async () => {
     assert.deepEqual(screen.rows(), []);
     await screen.search("");
     assert.equal(screen.rows().length, 100);
+});
+
+test("a very long list stops after ten pages and continues on request", async () => {
+    const screen = await bansPage(after => {
+        const start = after ? Number(after.slice(2)) + 1 : 0;
+        return { bans: Array.from({ length: 100 }, (_, n) => ban(start + n)), more: start < 1100 };
+    });
+    assert.deepEqual([screen.calls.length, screen.count()], [10, "1000 loaded bans"]);
+    screen.ui.button("Load more").props.onClick();
+    await screen.ui.settle();
+    assert.deepEqual([screen.calls.length, screen.count()], [12, "1200 bans"]);
 });
 
 test("a ban that is removed while later pages load stays away", async () => {
