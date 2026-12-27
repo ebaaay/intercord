@@ -30,7 +30,7 @@ function mount(file, names, overrides = {}) {
         findComponentByCodeLazy: code => code === "editorClassName" ? "textarea" : () => null,
         ScrollerAuto({ ref, onScroll, children }) {
             scroll.run = onScroll;
-            ref.current = { scrollToBottom() {}, getDistanceFromBottom: () => scroll.distance };
+            if (ref) ref.current = { scrollToBottom() {}, getDistanceFromBottom: () => scroll.distance };
             return children;
         },
         LocaleStore: { locale: "en" }, AccessibilityStore: {}, useStateFromStores: () => 16, observeReadTail() {},
