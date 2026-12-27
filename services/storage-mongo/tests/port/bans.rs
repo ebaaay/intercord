@@ -678,3 +678,31 @@ fn an_unban_finds_a_ban_whose_commit_is_still_open() {
     // Both made it into the record, in this order for each person.
     check(&fixture, true);
 }
+
+#[test]
+#[ignore = "requires pinned MongoDB"]
+fn a_ban_finds_an_unban_whose_commit_is_still_open() {
+    let fixture = Fixture::create();
+    let mut left = start(&fixture, &["owner", "same", "other"]);
+    let mut right = Port::start(&fixture);
+    assert_eq!(
+        right.send(proof(&member("owner"), "owner-2", None))["active"],
+        true
+    );
+    for (name, seed) in [("same", "owner"), ("other", "owner-2")] {
+        let target = member(name);
+        assert_eq!(left.send(ban("owner", &target, name)), done(&target, false));
+        let lift = unban("owner", &target, &format!("undo-{name}"));
+        undecided(&fixture, &mut left, lift);
+        let port = if name == "same" {
+            &mut left
+        } else {
+            &mut right
+        };
+        let (reply, _) = within(port, 5_000, ban(seed, &target, &format!("again-{name}")));
+        assert_eq!(reply, done(&target, false), "{name}");
+        port.reject(proof(&target, &test_nonce(), Some(2)), "banned");
+    }
+    assert_eq!(count(&fixture.database(), "bans", doc! {}), 2);
+    check(&fixture, true);
+}

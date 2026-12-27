@@ -217,6 +217,9 @@ impl Store<'_> {
         let Some(row) = self.read(session, "members", rows::member_key(member))? else {
             return Ok(ActionOutcome::Denied);
         };
+        // Before looking for a ban: an unban whose commit is still open has not
+        // removed it yet, and would leave nobody banned after "already banned".
+        self.departure_fence(session)?;
         if self.ban(session, request.target)?.is_some() {
             return Ok(ActionOutcome::Conflict);
         }
@@ -224,13 +227,12 @@ impl Store<'_> {
             match rows::membership(member, Some(&row)).map_err(Error::custom)? {
                 Membership::Active { generation, .. } => (
                     generation,
-                    self.depart(session, member, generation, "banned")?,
+                    self.depart_after_fence(session, member, generation, "banned")?,
                 ),
                 Membership::Inactive { generation, .. } => {
                     // They ended with the membership, unless an older worker
                     // handled that.
                     self.end_invites_of(session, request.target)?;
-                    self.departure_fence(session)?;
                     (generation, generation)
                 }
             };
@@ -402,8 +404,9 @@ fn answer(target: &str, outcome: ActionOutcome) -> Reply {
 impl MemberCommand for Ban {
     type Input = Self;
     type Policy = ActOnMember;
-    /// It writes the counter that role changes, kicks and timeouts write too, so
-    /// it waits for an open commit.
+    /// It writes the counter that unbans, role changes and kicks write too, before
+    /// it looks for a ban. So it waits for an open commit, also when it then
+    /// answers that the person is already banned.
     const NEEDS_SETTLED: bool = false;
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {
