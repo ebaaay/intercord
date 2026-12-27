@@ -187,13 +187,16 @@ fn run_transaction<T>(
                     Ok(()) => return Ok(value),
                     Err(error) if error.contains_label(UNKNOWN_TRANSACTION_COMMIT_RESULT) => {
                         uncertain = true;
-                        deadline.commit_unclear();
                         if !deadline.live() {
                             return Err(error);
                         }
                     }
                     Err(error) if error.contains_label(TRANSIENT_TRANSACTION_ERROR) => {
-                        if !uncertain {
+                        // The transaction runs again. Only now can it find what
+                        // an unclear commit has saved, and refuse its own change.
+                        if uncertain {
+                            deadline.commit_unclear();
+                        } else {
                             deadline.commit_failed();
                         }
                         break error;

@@ -355,6 +355,28 @@ fn a_refusal_after_an_unclear_commit_is_unknown() {
     }
 }
 
+/// A refusal commits too, but it changes nothing. If the repeated commit gets its
+/// answer, the refusal is certain, and nobody loses a seat for it.
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn a_refusal_whose_repeated_commit_is_answered_stays_a_refusal() {
+    let fixture = Fixture::create();
+    let mut port = start(&fixture);
+    open_voice(&mut port);
+    let only_general = json!([{"id":"general","name":"general","type":"text","position":0}]);
+    fixture.fail_commands(
+        doc! {"times": 1},
+        doc! {
+            "failCommands": ["commitTransaction"],
+            "writeConcernError": {"code": 64, "errmsg": "waiting for replication timed out"}
+        },
+    );
+    let reply = port.send(replace_channels("member", 2, only_general));
+    fixture.fail_commands("off", doc! {});
+    assert_eq!(reply, refused("denied"));
+    assert_eq!(port.send(seat("owner"))["ok"], true);
+}
+
 /// The last write of the transaction is the slow one, so only the commit is
 /// left when the server answers.
 #[test]
