@@ -3,10 +3,11 @@
 // agreeing, and the host has no way to tell a member that they are being asked.
 import { Paragraph } from "@components/Paragraph";
 import type { RenderModalProps } from "@vencord/discord-types";
-import { Menu, Modal, openModal, useRef, useState } from "@webpack/common";
+import { Menu, Modal, openModal, useEffect, useRef, useState } from "@webpack/common";
 
 import { cancel, discordText } from "./discordText";
 import type { MenuOrigin } from "./ModerationMenu";
+import { pressGuard } from "./pressGuard";
 import type { OwnershipView } from "./room";
 import type { SettingsSource } from "./SettingsScreen";
 import type { ViewIds } from "./viewIds";
@@ -72,6 +73,11 @@ export function OwnershipDialog({ modal, offer, target, kind, onLeave }: Props) 
     const [state, setState] = useState<"confirm" | "submitting" | "failed" | "agreed">("confirm");
     const [sure, setSure] = useState(false);
     const busy = useRef(false);
+    const guard = useRef<ReturnType<typeof pressGuard> | undefined>(undefined);
+    useEffect(() => {
+        const { stop } = guard.current = pressGuard();
+        return stop;
+    }, []);
     const { session, current } = offer.source;
     const transfer = kind === "transfer";
     const community = <bdi>{current().name}</bdi>;
@@ -85,7 +91,7 @@ export function OwnershipDialog({ modal, offer, target, kind, onLeave }: Props) 
 
     async function confirm() {
         // The ref blocks a second click before React publishes the busy state.
-        if (busy.current || state !== "confirm" || transfer && !sure) return;
+        if (busy.current || !guard.current?.ready() || state !== "confirm" || transfer && !sure) return;
         // The owner may have changed since the menu was open.
         if (offered(offer, target.id) !== kind) return setState("failed");
         busy.current = true;

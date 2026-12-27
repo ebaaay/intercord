@@ -11,6 +11,7 @@ import { captureAdmissionFocus, type AdmissionFocus } from "./admissionFocus";
 import { cancel, discordText, leaveServer } from "./discordText";
 import { dropDrafts } from "./draftStore";
 import { type InviteActions, inviteActions } from "./inviteActions";
+import { pressGuard } from "./pressGuard";
 import { forgetInvite, waitingInvite } from "./inviteCodes";
 import { pastedInvite } from "./inviteTarget";
 import { failureText } from "./signInFailure";
@@ -564,14 +565,18 @@ function MembershipPrompt({ screen, bindRegion }: { screen: Prompt; bindRegion?:
 function LeaveDialog({ question }: { question: LeaveQuestion; }) {
     useLayoutEffect(() => {
         const { name, direct, run, dismiss } = question;
+        const guard = pressGuard();
         const key = openModal(modal => <Modal {...modal} role="alertdialog" title={discordText("1GX6P/", `Leave '${name}'`, { name })}
             subtitle={direct ? discordText("ZHTXVD", `Are you sure you want to leave ${name}?`, { name })
                 : discordText("ZEXC0r", `Are you sure you want to leave ${name}? You won’t be able to re-join this server unless you are re-invited.`, { name })}
             actions={[
                 { text: cancel(), variant: "secondary", onClick: modal.onClose },
-                { text: leaveServer(), variant: "critical-primary", onClick: run }
+                { text: leaveServer(), variant: "critical-primary", onClick: () => { if (guard.ready()) run(); } }
             ]} />, { onCloseCallback: dismiss });
-        return () => closeModal(key);
+        return () => {
+            guard.stop();
+            closeModal(key);
+        };
     }, [question]);
     return null;
 }
