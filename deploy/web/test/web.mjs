@@ -205,14 +205,12 @@ const steps = {
         const s = await standIns();
         const first = await passed(20, () => comeBack("2001:db8:2:1::1"));
         assert.equal(first, 10, "returns from one /64");
-        // Stop at fourteen accepted returns so the shared burst has one place
-        // for another /48. The following request must take that place, and the
-        // next one must be refused. This avoids relying on a refill race.
-        const rest = await passed(4, () => comeBack("2001:db8:2:2::1"));
-        assert.equal(first + rest, 14, "returns from one /48");
-        assert.equal((await comeBack()).status, 200, "one /48 used up the limit for everybody");
-        assert.equal((await comeBack()).status, 200, "the shared return burst has one place");
-        assert.equal((await comeBack()).status, 429, "the shared return limit is full");
+        const rest = await passed(10, () => comeBack("2001:db8:2:2::1"));
+        assert.equal(first + rest, 15, "returns from one /48");
+        await delay(3000);
+        const refill = await passed(5, () => comeBack("2001:db8:2:2::1"));
+        assert.ok(refill <= 1, "the /48 return limit refilled too far: " + refill);
+        assert.equal((await comeBack()).status, 200, "another /48 can still return");
         await s.close();
     },
 
