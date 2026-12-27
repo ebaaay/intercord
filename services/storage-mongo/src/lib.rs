@@ -26,7 +26,11 @@ use mongodb::{
     results::UpdateResult,
     sync::{Client, ClientSession, Database},
 };
-use std::{thread, time::Duration};
+use std::{
+    sync::{atomic::AtomicBool, Arc},
+    thread,
+    time::Duration,
+};
 
 /// How long a caller without its own deadline waits, retries included.
 const DEFAULT_TIME: Duration = Duration::from_secs(120);
@@ -60,6 +64,9 @@ pub struct Store<'a> {
     client: Client,
     db: Database,
     scope: Scope<'a>,
+    /// Whether the index over messages that still exist was there at the last
+    /// readiness check.
+    live_index: Arc<AtomicBool>,
     /// The deadline of the command that uses this store.
     attempt: Option<Attempt>,
 }
@@ -141,7 +148,7 @@ fn changed(result: UpdateResult) -> MongoResult<()> {
 }
 
 // Driver errors can contain command and key material. Keep labels intact until
-// the driver has handled retries, then expose only the outcome category.
+// `run_transaction` has handled retries, then expose only the outcome category.
 fn classify(error: Error) -> StoreError {
     if error.contains_label(UNKNOWN_TRANSACTION_COMMIT_RESULT) {
         StoreError::CommitUnknown
@@ -225,6 +232,7 @@ impl<'a> Store<'a> {
             client: client.clone(),
             db: client.database(database),
             scope,
+            live_index: Default::default(),
             attempt: None,
         }
     }
@@ -235,6 +243,7 @@ impl<'a> Store<'a> {
             client: self.client.clone(),
             db: self.db.clone(),
             scope: self.scope,
+            live_index: self.live_index.clone(),
             attempt: Some(attempt.clone()),
         }
     }
@@ -448,14 +457,12 @@ impl<'a> Store<'a> {
             .read(session, "ownership", rows::key(self.scope))?
             .ok_or_else(|| Error::custom(StoreError::Denied))?;
         let owner = rows::ownership(self.scope, &owner_row).map_err(Error::custom)?;
+        let mut active = rows::of_community(self.scope);
+        active.insert("active", true);
         let mut cursor = self
             .db
             .collection::<Document>("members")
-            .find(doc! {
-                "_id.origin": self.scope.origin,
-                "_id.community": self.scope.community_id,
-                "active": true
-            })
+            .find(active)
             .limit(257)
             .session(&mut *session)
             .run()?;

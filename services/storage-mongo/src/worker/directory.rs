@@ -319,7 +319,7 @@ impl Store<'_> {
             let seq = match cache.latest.get(&channel.id) {
                 Some(seq) => *seq,
                 None => {
-                    let seq = self.channel_latest(session, &channel.id)?;
+                    let seq = self.newest_existing(session, &channel.id)?;
                     cache.latest.insert(channel.id.clone(), seq);
                     seq
                 }
@@ -330,6 +330,18 @@ impl Store<'_> {
         }
         Ok(latest)
     }
+}
+
+/// Whether the directory gives a channel or category to this viewer.
+pub(super) fn shown(config: &Config, grant: &Grant, owner: (&str, i64), channel: &Channel) -> bool {
+    if channel.kind != "category" {
+        return listed(config, grant, owner.0, channel);
+    }
+    sees_empty(config, grant, owner, channel)
+        || config.channels.iter().any(|child| {
+            child.parent_id.as_deref() == Some(channel.id.as_str())
+                && listed(config, grant, owner.0, child)
+        })
 }
 
 /// Whether a viewer sees a category that shows them no channel. Discord does
@@ -360,6 +372,8 @@ pub(super) const FEATURE: Feature = Feature {
 impl MemberCommand for Directory {
     type Input = Self;
     type Policy = AnyMember;
+    const NEEDS_SETTLED: bool = false;
+    const MAY_TAKE_RIGHTS: bool = false;
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {
         Ok((self.session, self))
@@ -395,23 +409,14 @@ fn directory_response(ctx: &mut Context<'_>, known: &str, cache: &mut Cache) -> 
     // Nobody can time out an administrator. A moderator sees which roles make
     // one, so that their client does not offer what would be refused.
     let acts = moderate || kick || ban;
-    // The worker accepts role and channel changes from the owner only. Widen
-    // these two together with that rule, never before it.
+    // The worker accepts role changes from the owner only. Widen this together
+    // with that rule, never before it.
     let owns = viewer == Some(bound);
 
     let mut channels = config
         .channels
         .iter()
-        .filter(|channel| {
-            if channel.kind != "category" {
-                return listed(&config, grant, &owner, channel);
-            }
-            sees_empty(&config, grant, bound, channel)
-                || config.channels.iter().any(|child| {
-                    child.parent_id.as_deref() == Some(channel.id.as_str())
-                        && listed(&config, grant, &owner, child)
-                })
-        })
+        .filter(|channel| shown(&config, grant, bound, channel))
         .collect::<Vec<_>>();
     // The order is all a viewer needs. Positions would show the gaps that
     // hidden channels leave.
@@ -419,7 +424,9 @@ fn directory_response(ctx: &mut Context<'_>, known: &str, cache: &mut Cache) -> 
     let mut head = json!({
         "owner": owner,
         "can": {"manageCommunity": holds(roles::MANAGE_GUILD), "manageRoles": owns,
-            "manageChannels": owns, "moderate": moderate, "kick": kick, "ban": ban},
+            "manageChannels": holds(roles::MANAGE_CHANNELS),
+            "managePermissions": holds(roles::MANAGE_CHANNELS) && holds(roles::MANAGE_ROLES),
+            "moderate": moderate, "kick": kick, "ban": ban},
         "roles": config.roles.iter().map(|role| {
             let mut value = json!({"id": role.id, "name": role.name, "position": role.position,
                 "color": role.color, "hoist": role.hoist});
@@ -436,7 +443,7 @@ fn directory_response(ctx: &mut Context<'_>, known: &str, cache: &mut Cache) -> 
             .collect::<MongoResult<Vec<_>>>()?,
     });
     if owns {
-        // Needed to save a change. For others it would reveal hidden changes.
+        // Needed to save roles. For others it would reveal hidden changes.
         head["revision"] = json!(config.revision);
     }
     let latest = store.latest_messages(session, cache, messages, &channels)?;

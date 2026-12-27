@@ -15,6 +15,12 @@ defmodule Intercord.Gateway.Member.ChangesTest do
     {"PUT", {:community, "/channels"}, :ends_voice},
     {"PUT", {:community, "/roles"}, :ends_voice},
     {"PUT", {:community, "/settings"}, :keeps_voice},
+    {"POST", {:community, "/channel-settings"}, :keeps_voice},
+    {"PATCH", {:community, "/channel-settings/:id"}, :channels},
+    {"POST", {:community, "/channel-settings/:id/move"}, :channels},
+    {"POST", {:community, "/channel-settings/:id/delete"}, :channels},
+    {"PATCH", {:community, "/channel-permissions/:id"}, :channels},
+    {"POST", {:community, "/channel-permissions/:id/sync"}, :channels},
     {"POST", {:community, "/moderation/timeouts"}, :ends_voice},
     {"POST", {:community, "/moderation/timeout-removals"}, :keeps_voice},
     {"POST", {:community, "/moderation/kicks"}, :ends_voice},
@@ -93,7 +99,24 @@ defmodule Intercord.Gateway.Member.ChangesTest do
        %{member: target, generation: 3, revision: 4, retry: false}},
       {"POST", {:community, "/bans"}, %{target: target, request_id: "b"}, %{member: target, retry: false}},
       {"POST", {:community, "/ownership/transfer"}, %{target: target, target_generation: 3, revision: 1},
-       %{member: target, revision: 2, retry: false}}
+       %{member: target, revision: 2, retry: false}},
+      {"PATCH", {:community, "/channel-settings/:id"},
+       %{changes: %{name: %{from: "News", to: "Old news"}}, request_id: "u"},
+       %{channel: "thread-1", retry: false, changed: true, voice: ["voice"]}},
+      {"POST", {:community, "/channel-settings/:id/move"},
+       %{from: %{parent: nil, after: nil}, to: %{parent: "top", after: nil}, request_id: "m"},
+       %{channel: "thread-1", retry: false, changed: true, voice: ["voice"]}},
+      {"POST", {:community, "/channel-settings/:id/delete"}, %{name: "General", request_id: "d"},
+       %{channel: "thread-1", retry: false, changed: true, voice: ["voice"]}},
+      {"PATCH", {:community, "/channel-permissions/:id"},
+       %{
+         changes: [
+           %{type: "role", id: "everyone", from: %{allow: "0", deny: "0"}, to: %{allow: "0", deny: "1048576"}}
+         ],
+         request_id: "p"
+       }, %{channel: "thread-1", retry: false, changed: true, voice: ["voice"]}},
+      {"POST", {:community, "/channel-permissions/:id/sync"}, %{from: [], request_id: "s"},
+       %{channel: "thread-1", retry: false, changed: true, voice: ["voice"]}}
     ]
   end
 
@@ -154,6 +177,8 @@ defmodule Intercord.Gateway.Member.ChangesTest do
          request_id: "r"
        }, [%{revision: 2, retry: false}],
        :told},
+      {"POST", {:community, "/channel-settings"}, %{name: "News", type: "text", parent: nil, request_id: "c"},
+       [%{channel: "c-1", retry: false, changed: true, voice: []}], :told},
       {"POST", {:community, "/moderation/timeout-removals"}, %{target: me, target_generation: 3, request_id: "u"},
        [%{member: me, generation: 3, revision: 2, retry: false}], :told},
       {"POST", {:community, "/bans/removals"}, %{target: me, request_id: "u"}, [%{member: me, retry: false}], :not_told},
@@ -165,10 +190,11 @@ defmodule Intercord.Gateway.Member.ChangesTest do
       {"POST", "/v1/channels/:id/messages", %{nonce: "n", content: "Hi"}, asked ++ [%{message: text, replay: false}],
        :not_told},
       {"POST", {:community, "/forums/:id/threads"}, %{nonce: "n", title: "A bug", tags: [], content: "Hi"},
-       asked ++ [%{thread: thread, starter: starter, replay: false}], :told},
+       asked ++ [%{thread: thread, starter: starter, replay: false}], :not_told},
       {"POST", {:community, "/threads/:id/messages"}, %{nonce: "n", content: "Hi"},
-       asked ++ [%{thread: thread, message: %{text | id: "fmsg-3"}, replay: false}], :told},
-      {"PATCH", {:community, "/threads/:id"}, %{nonce: "n", pinned: true}, [%{thread: thread, replay: false}], :told}
+       asked ++ [%{thread: thread, message: %{text | id: "fmsg-3"}, replay: false}], :not_told},
+      {"PATCH", {:community, "/threads/:id"}, %{nonce: "n", pinned: true}, [%{thread: thread, replay: false}],
+       :not_told}
     ]
   end
 
@@ -219,8 +245,12 @@ defmodule Intercord.Gateway.Member.ChangesTest do
     assert Enum.sort(ends) == Enum.sort(for {method, route, _, _} <- samples(), do: {method, route})
     {:ok, _, _} = LiveFeed.subscribe_catalog("https://intercord.test", id(), nil)
 
+    # A channel that may be gone is worth a reload.
+    lost = for {method, route, :channels} <- listed(), do: {method, route}
+
     for {method, route, body, reply} <- samples() do
       label = "#{method} #{inspect(route)}"
+      told = if {method, route} in lost, do: :told, else: :not_told
 
       # Saved: seats end and connected clients are told.
       status = if method == "DELETE", do: 204, else: 200
@@ -228,8 +258,24 @@ defmodule Intercord.Gateway.Member.ChangesTest do
 
       # Unclear: no answer, an unknown error, or a success that makes no sense.
       for unclear <- [nil, %{ok: false, error: "unknown"}, %{ok: true, odd: 1}] do
-        assert outcome(method, route, body, [unclear]) == {503, 0, :not_told}, "#{label} #{inspect(unclear)}"
+        assert outcome(method, route, body, [unclear]) == {503, 0, told}, "#{label} #{inspect(unclear)}"
       end
+    end
+  end
+
+  test "a changed channel ends only the calls that the answer names, and a repeat ends none" do
+    {:ok, _, _} = LiveFeed.subscribe_catalog("https://intercord.test", id(), nil)
+    named = for {method, route, :channels} <- listed(), do: {method, route}
+    assert named != []
+
+    for {method, route, body, reply} <- samples(), {method, route} in named do
+      label = "#{method} #{inspect(route)}"
+      assert outcome(method, route, body, %{reply | voice: ["another"]}) == {200, 1, :told}, label
+      assert outcome(method, route, body, %{reply | voice: []}) == {200, 1, :told}, label
+      same = %{reply | changed: false, voice: []}
+      # Anyone with the right can send these as often as they like.
+      assert outcome(method, route, body, same) == {200, 1, :not_told}, label
+      assert outcome(method, route, body, %{same | retry: true}) == {200, 1, :not_told}, label
     end
   end
 

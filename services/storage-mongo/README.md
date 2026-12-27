@@ -322,6 +322,70 @@ to one was lost. If a save commits only after the gateway has stopped waiting fo
 it, they can miss it until their next read, at most a minute later. Their
 sessions and calls continue. Audit rows are never deleted. The icon cannot be changed yet, and no client shows it.
 
+### Changing channels
+
+The owner, and a member with `ADMINISTRATOR` or `MANAGE_CHANNELS`, can change
+single channels and categories. They need to see the channel too: a hidden one
+answers 404, as one that does not exist.
+
+| Request below `/v1/communities/{id}/channel-settings` | What it does |
+| --- | --- |
+| `GET /{channel}` | The stored values of one channel |
+| `POST` with `name`, `type`, `parent` and, for a forum, `forum` | Creates it as the last one in the category `parent`, or without one for null. The host chooses the ID. With `private: true`, which also needs `MANAGE_ROLES`, only its maker, the owner and administrators see it |
+| `PATCH /{channel}` with `changes` | Changes any of `name`, `topic`, `slowmode`, `guidelines`, `tags` and `type`. The type can only change between text and announcement |
+| `POST /{channel}/move` with `from` and `to` | Puts it below `after` in the category `parent`. Null for `after` is the first place |
+| `POST /{channel}/delete` with `name` | Deletes it. `general` cannot be deleted |
+
+- **Conflicts.** Each change says what the member saw: `{"from": …, "to": …}` for
+  a value, the old place for a move, the name for a deletion. It is refused with
+  409 only if exactly that has changed since. Two people can therefore work on
+  different channels, or on different values of one, at the same time.
+- **Permissions stay.** A channel that leaves its category takes a copy of the
+  category's overwrites with it, unless the new category has the same ones. The
+  channels of a deleted category stay, without a category. So neither a move nor
+  a deletion shows a private channel to anyone.
+- **Deleting.** The messages stay in the database, but nobody can reach them, and
+  the ID is never used again. Calls in a deleted voice channel end, and no others.
+- **Announcements.** Turning an announcement channel into a text channel also needs
+  `MANAGE_MESSAGES` there, because everyone could post in it afterwards.
+- **Hidden categories.** A category that a member may not view is listed if they see
+  a channel in it. They cannot change it or put anything into it.
+- **Size.** At most 200 channels and categories, and 2,000 overwrites in all of them
+  together, because the owner reads them in one answer. A change beyond that gets
+  429 without a wait, for example the deletion of a category with many overwrites and channels.
+- **Retries and limit.** Each request has a `request_id`. Its audit row,
+  `channel_changed`, holds the member, the time and the channel before and after,
+  and answers the same request again. For a deleted category it also lists the
+  channels that were in it (`released`). Ten changes in ten seconds for each
+  member. A repeated request and one that changes nothing do not count, and they
+  neither end calls nor tell anyone to read again.
+
+`PUT /v1/communities/{id}/channels` still replaces the whole list and is for the
+owner only.
+
+### Changing who can use a channel
+
+This needs `MANAGE_ROLES` as well as `MANAGE_CHANNELS`, or `ADMINISTRATOR`, or
+the owner. A hidden channel answers 404 here too.
+
+| Request below `/v1/communities/{id}/channel-permissions` | What it does |
+| --- | --- |
+| `GET /{channel}` | The rules for roles and members that apply, whether they come from the category (`synced`), what each role may do in the community, and what the reader may do here (`own`) |
+| `PATCH /{channel}` with `changes` | Changes up to 50 rules. Each names a role or member by `type` and `id`, and the bits `from` and `to`. No bits at all is no rule |
+| `POST /{channel}/sync` with `from` | Drops the channel's own rules and uses those of its category again. `from` lists every rule that gets lost |
+
+- **Only what you have.** A member can change a permission only if they have it
+  in that channel themselves, whether they allow it, deny it or remove a rule.
+- **Not for a channel.** `ADMINISTRATOR`, `MANAGE_CHANNELS` and `MANAGE_ROLES`
+  count for the whole community, so no rule can get them. An older rule that has
+  them can stay or go.
+- **Synchronized channels.** The first change of a synchronized channel copies the
+  category's rules into it. After that the category no longer decides about it.
+- **Conflicts, retries and limit** work as for the other channel changes, and
+  share their audit event and their limit. A rule that someone else changed in
+  the meantime gives 409, and then nothing of the request is saved.
+- **Calls.** A call ends only in the voice channels whose rules changed.
+
 Message parity fields (`messageId`, `bucket`) and nonce parity fields are an
 explicit operator backfill for existing databases. Derive `messageId` from the
 canonical message sequence and `bucket` from `createdAt` in UTC. Verify every
@@ -329,7 +393,36 @@ message and nonce reference before enabling a future ScyllaDB dual-write. The
 worker accepts legacy rows during the transition, but new writes include both
 fields and malformed parity fields fail closed.
 
-This increment stores a bounded ordered channel set in the durable role aggregate with categories, text and announcement records. Member history and post commands can route to durable text and announcement channels. Posting in either needs `VIEW_CHANNEL`, `READ_MESSAGE_HISTORY` and `SEND_MESSAGES` in that channel. An announcement channel also needs `MANAGE_MESSAGES`, so on existing hosts only the owner and administrators can post there until a role or a channel overwrite grants it, unless a role already has that bit (13). Uploading a file to a channel needs the same rights as posting in it. `MANAGE_MESSAGES` is also Discord's permission to delete other people's messages, which this port does not support yet. Allowing it with an overwrite in the announcement channel, instead of in a role, keeps that right to the one channel. Both kinds share the nonce, burst and slowmode rules, and the directory reports each member's answer as `canSend`. The legacy `general` route remains available. It supports up to 200 channel records, 256 distinct members including retained departures, 4,096 live grants, and the latest 50 messages in order. Channel replacement is owner-only and revisioned. Removing a channel writes a scoped tombstone in `channel_tombstones` in the same transaction, and a removed identifier cannot be reused. Tombstones retain only the identifier and removal revision, so they do not disclose channel metadata to members. Existing deployments must create the empty `channel_tombstones` collection before upgrading, because readiness fails closed when the collection is absent. Operators must backfill tombstones for historical channel IDs that are absent from the active catalog before enabling reuse fencing. It permits ten fresh posts per member in ten seconds. Identical retries return the original message; changed content under the same nonce conflicts. Keep a consistent backup of all collections. Only expired proof rows are garbage-collected. There is no automatic history pruning, message editing, deletion or backup repair in this port.
+This increment stores a bounded ordered channel set in the durable role aggregate with categories, text and announcement records. Member history and post commands can route to durable text and announcement channels. Posting in either needs `VIEW_CHANNEL`, `READ_MESSAGE_HISTORY` and `SEND_MESSAGES` in that channel. An announcement channel also needs `MANAGE_MESSAGES`, so on existing hosts only the owner and administrators can post there until a role or a channel overwrite grants it, unless a role already has that bit (13). Uploading a file to a channel needs the same rights as posting in it. **As in Discord, `MANAGE_MESSAGES` also lets a member delete the messages of others.** Before this version it did not. So look at who has it before the upgrade, also through a role that was only meant for announcements. Allowing it with an overwrite in the announcement channel, instead of in a role, keeps both rights to the one channel. Both kinds share the nonce, burst and slowmode rules, and the directory reports each member's answer as `canSend`. The legacy `general` route remains available. It supports up to 200 channel records, 256 distinct members including retained departures, 4,096 live grants, and the latest 50 messages in order. Channel replacement is owner-only and revisioned. Removing a channel writes a scoped tombstone in `channel_tombstones` in the same transaction, and a removed identifier cannot be reused. Tombstones retain only the identifier and removal revision, so they do not disclose channel metadata to members. Existing deployments must create the empty `channel_tombstones` collection before upgrading, because readiness fails closed when the collection is absent. Operators must backfill tombstones for historical channel IDs that are absent from the active catalog before enabling reuse fencing. It permits ten fresh posts per member in ten seconds. Identical retries return the original message; changed content under the same nonce conflicts. Keep a consistent backup of all collections. Only expired proof rows are garbage-collected. There is no automatic history pruning or backup repair in this port.
+
+A post can name an earlier message of the same channel in `replyTo`. The author can change the text with `message_edit` and remove the message with `message_delete`, as long as they can read the channel, even if they may no longer post there. `MANAGE_MESSAGES`, `ADMINISTRATOR` and the owner can delete the messages of others, whatever their rank, and nobody can edit them. These are Discord's rules. Each edit and deletion carries a nonce, and an exact retry returns the current state without writing.
+
+A deleted message keeps only its `_id` and `deletedAt`, so its sequence is never used again. Text, author, reply and file references leave the row in the same transaction, the content hashes leave the author's nonce receipts, and its files are withdrawn unless another message of the author still shows them. Nobody can read a withdrawn file, and its bytes in MongoDB, name, type and upload receipt are erased.
+
+What stays after a deletion:
+
+- The author's nonce receipts name the author, the nonce and the sequence, without a hash. A moderator's deletion also writes one `message_deleted` audit row with the actor, the author and the sequence.
+- For a file in object storage: the object itself, and an `attachments` row with author, channel, size, SHA-256 and upload time, so that a later clean-up can find the object. Nothing removes such objects yet. A file that was stored in MongoDB leaves only its ID. For new uploads the ID says nothing about the file. For one that was uploaded without `scoped` before this version, it is the SHA-256 of the bytes, so whoever has the same file can recognize it.
+- Everything in older backups.
+
+ A reply whose parent was deleted is returned with `parentDeleted`, and a new reply to it is refused with `not_found`.
+
+Two collections belong to this. MongoDB creates them with the first edit or deletion, so an upgrade needs no preparation:
+
+- `message_changes` has one row for each edit and deletion, numbered per channel, without content or author. `message_page` returns a marker of the last change, and with that marker in `since` also what became of every message that changed after it. A client that was away learns of edits and deletions in pages it scrolled back to. The marker has a random part, so after a restore a change with the same number does not pass for the one the client knew. After more than 100 changes, more than 256 KiB of changed messages or an unknown marker, the answer says `reset`, and the client starts again from the newest page. A restore that also undid posts is noticed only if the client knew a change that is gone. Sessions end with the worker, so stop it for a restore. The rows are never pruned.
+- `message_limits` has one row per member and channel. It allows ten edits and deletions in ten seconds and remembers when deleted posts were written, so that deleting a message does not end slowmode or free a place in the burst limit. Edits and deletions neither wait for slowmode nor start it. A refused one says how long to wait, as for posts.
+
+Deleted rows are never removed, so pages and the channel directory skip them through an index. Two more indexes keep the cost of a deletion apart from how much its author has written. The worker runs without all three, only slower. `--init` creates them. On an existing database, run this in `mongosh`, connected to the `intercord` database. Older workers can keep running meanwhile. Do it at a quiet time: each build reads the whole collection, which slows everything else down while it lasts.
+
+```js
+db.messages.createIndex({ "_id.origin": 1, "_id.community": 1, "_id.channel": 1, "_id.seq": -1 }, { partialFilterExpression: { author: { $exists: true } } })
+db.messages.createIndex({ "_id.origin": 1, "_id.community": 1, "_id.channel": 1, "attachments.id": 1 }, { partialFilterExpression: { attachments: { $exists: true } } })
+db.nonces.createIndex({ "_id.origin": 1, "_id.community": 1, "_id.channel": 1, "_id.author": 1, "seq": 1 })
+```
+
+The worker starts to use the first one at the next readiness check after its build has ended, without a restart. An index that is still being built counts as missing, also a required one. Without them, reading a channel behind a million deleted messages took about a second and the channel list 1.5 seconds, and deleting a message of someone with a million receipts 1.4 seconds, each while everyone else waits. With them, a page took 13 ms, the channel list 22 ms and a deletion under 20 ms, as with 100,000 rows.
+
+The older `history` and `history_page` commands keep their exact answers for older gateways. They leave out deleted messages and do not mention replies or edits. **Replace every worker of a community before anyone replies, edits or deletes.** After the first of these, a worker from before this version answers `unavailable` for every page of messages in that channel that would show a reply, an edited or a deleted message. Its channel list still works, but can name a deleted message as the newest. For the same reason, do not go back to one later. The same holds for a file: an upload without `scoped` that this version stored has an ID of its own, and an older worker that gets the same request again answers `unavailable`. A post repeated by an older gateway after an edit is answered with the text it sent.
 
 The `directory` command returns the owner, roles, channels and active members as one viewer may see them, in sections with digests. See [the member directory](../../docs/member-directory.md). It reads no messages apart from the newest ID of each visible channel, and it needs no collection or index of its own. The older `channels` command lists active members only: authors who left come with the history page that shows them.
 
@@ -427,29 +520,30 @@ Creating and revoking each write one `audit` row, `invite_created` and `invite_r
 
 ## Deadlines and lost answers
 
-The gateway waits at most five seconds for a command, including its time in the queue. One command is with the worker at a time and at most 32 wait; more are refused at once. A worker that reports `deadlines: 1` in its ping receives the time that is left, as `{"within_ms":4200,"command":{...}}`.
+The gateway gives a command five seconds, including its time in the queue. It allows two more for the worker's answer before it gives up the worker, which ends every session. One command is with the worker at a time and at most 32 wait; more are refused at once. A worker that reports `deadlines: 1` in its ping receives the time that is left, as `{"within_ms":4200,"command":{...}}`.
 
 The worker answers by that deadline, even if MongoDB does not. It keeps running, so nobody is signed out. Retries of a transaction stop at the same deadline. There are three outcomes without a result, which clients all see as 503:
 
 | Outcome | Meaning |
 | --- | --- |
 | not sent | The worker never received the command. |
-| `unavailable` | The worker gave up before the commit. Nothing was changed, and nothing will be. |
+| `unavailable` | The worker gave up before the commit. Nothing was changed, and nothing will be. The one exception is a sign-in: its proof is spent, so it needs a new one. |
 | `unknown` | The commit was under way. Repeat the exact request to learn the result. |
 
 A command past its deadline may still wait for the server, but it can no longer commit. While four such commands wait, new ones answer `unavailable`. Signing out still works then.
 
-After an `unknown` answer, that commit may stay open for a while. Until it ends, the worker admits nobody to a voice channel, because the open commit may be a kick or timeout of the same member. A call that is already running keeps its lease until it has to be renewed.
+After an `unknown` answer, that commit may stay open for a while. If it belongs to a kick, a timeout, a departure, an ownership transfer or a change of roles or channels, it may take a right away. The gateway then ends every running call. The worker gives and renews no seat until that commit has ended, or for 60 seconds if it never learns the result. After that time MongoDB gives up a transaction by default (`transactionLifetimeLimitSeconds`). Any other command, such as a post, blocks no seat, and running calls go on.
 
 ## Changing the worker
 
 Each feature has its own file in [`src/worker`](src/worker). The commands of the larger features are in a `*_commands.rs` file next to the rules and queries. A feature describes itself in one `FEATURE` constant, which lists its commands and collections. A new feature file needs its `mod` line and its entry in `FEATURES`, both in [`mod.rs`](src/worker/mod.rs).
 
-- **Command.** Add a struct with `#[serde(deny_unknown_fields)]`, name it with `request!` together with an example, implement `MemberCommand` and list it in the feature's `commands`. Tests take every command from that list and check that it refuses unknown, repeated and missing fields and callers without access.
+- **Command.** Add a struct with `#[serde(deny_unknown_fields)]`, name it with `request!` together with an example, implement `MemberCommand` and list it in the feature's `commands`. Set `NEEDS_SETTLED` to `true` only if the answer stays valid after the check, as a voice seat does. Set `MAY_TAKE_RIGHTS` to `false` if the command cannot take a right away from anybody. Tests take every command from that list and check that it refuses unknown, repeated and missing fields and callers without access.
 - **Access.** `MemberCommand` does not compile without a policy. [Dispatch](src/worker/dispatch.rs) checks the session and then the policy inside the command's transaction, and only then calls the handler. The handler reaches the database through the context that it receives and gets what the policy read as its last argument. Use a policy from [`access.rs`](src/worker/access.rs) or write one next to the feature. `AnyMember` checks no permission, so a test names the commands that use it.
+- **Queries.** Read by whole key where you can. For all rows of the community use `rows::of_community`, never a filter on `_id.origin` and `_id.community` alone: no index serves that filter, so it reads every other community too. A row whose key was edited by hand into another field order lies outside the range. Lists ignore it, as reads by key do. They no longer stop with an error. A test runs each command beside 150 other communities and counts the rows it reads. It fails until a new command has a line in [`neighbours.rs`](tests/port/neighbours.rs).
 - **Fence.** A command that writes must also write a row that role changes, kicks and timeouts write, usually with `departure_fence`. Without it, a member can lose a right between the check and the commit and the write still goes through. The access tests cannot see a missing fence. Test it by holding the command while another worker takes the right away, as [`invites.rs`](tests/port/invites.rs) does.
-- **Effects outside the database.** The driver may run a handler again. Set `ctx.after` to end sessions once the transaction has committed.
-- **Collection or index.** Add it to the feature's `collections` and describe it below. Startup, `--check`, each ping and `--init` read all of these lists, and the test fixture runs `--init`. Existing databases need a new required entry before the upgrade, so document the command that creates it.
+- **Effects outside the database.** A transaction that has to start over runs its handler again. Set `ctx.after` to end sessions once the transaction has committed.
+- **Collection or index.** Add it to the feature's `collections` and describe it below. Startup, `--check`, each ping and `--init` read all of these lists, and the test fixture runs `--init`. Existing databases need a new required entry before the upgrade, so document the command that creates it. `--check` still passes without an optional index, and prints the command that creates it on stderr. Without the one on the authors of `messages`, each post reads the messages of every community.
 - **Test with a real server.** Add an ignored test to the feature's file in [`tests/port`](tests/port), with shared helpers in [`support.rs`](tests/port/support.rs). The integration workflow finds it by itself. The workflow fails when a test from the base branch is gone, unless [`removed.txt`](tests/port/removed.txt) names it.
 
 ## Private data contract
@@ -468,17 +562,19 @@ Use a complete, validated database on a replica set. `--init` creates one. The a
 | channel_tombstones | origin, community, channel | Nonnegative removal revision; retained to fence identifier reuse |
 | invites | origin, community, digest | Boolean revoked; int32 remaining (0 to 1000); int64 expires (Unix milliseconds). Rows from the invite commands also have id, inviter, maxUses (int32) and BSON datetime createdAt |
 | bans | origin, community, member | Pairwise actor, int64 createdAt (Unix ms), optional discord_id and reason; unique per Discord ID in a community; deleted when the ban is lifted |
-| audit | member (full member key), generation (int64), scoped transfer revision, scoped transfer, timeout, timeout removal, kick, ban, unban, invite or settings request, or scoped forum event key | event: joined, left, kicked, banned, invite_created, invite_revoked, ownership_transferred, ownership_transfer_receipt, timeout_applied, timeout_removed, member_kicked, member_banned, member_unbanned, settings_changed, forum_post_created, forum_reply_created or forum_thread_updated; forum events include actor, actorGeneration, channel, thread and event-specific starterId, visibility, messageId or lifecycle booleans |
+| audit | member (full member key), generation (int64), scoped transfer revision, scoped transfer, timeout, timeout removal, kick, ban, unban, invite, settings or channel request, or scoped forum event key | event: joined, left, kicked, banned, invite_created, invite_revoked, ownership_transferred, ownership_transfer_receipt, timeout_applied, timeout_removed, member_kicked, member_banned, member_unbanned, settings_changed, channel_changed, forum_post_created, forum_reply_created, forum_thread_updated or message_deleted (with actor, actorGeneration, channel, seq, the author as target and createdAt); forum events include actor, actorGeneration, channel, thread and event-specific starterId, visibility, messageId or lifecycle booleans |
 | proofs | origin, community, proof (lowercase SHA-256 hex) | BSON datetime expires, TTL index with expireAfterSeconds 0 |
 | chat_counters | origin, community | int64 next, initially 0; optional int64 departures fence |
-| messages | origin, community, channel, seq (int64) | author, content, BSON datetime createdAt, logical `messageId` decimal string and UTC `bucket` (legacy rows derive these from seq) |
-| nonces | origin, community, channel, author, nonce | seq (int64), hash (SHA-256 hex of UTF-8 content), logical `messageId` and `bucket` for adapter parity |
+| messages | origin, community, channel, seq (int64) | author, content, BSON datetime createdAt, logical `messageId` decimal string and UTC `bucket` (legacy rows derive these from seq); optional attachments, replyTo (an earlier seq, int64) and BSON datetime editedAt, not before createdAt. A deleted message has only BSON datetime deletedAt |
+| nonces | origin, community, channel, author, nonce | For a post: seq (int64), hash (SHA-256 hex of the content, or of content, files and parent), logical `messageId` and `bucket` for adapter parity. For an edit or deletion: seq, `kind` (`edit` or `delete`) and, for an edit, hash. The hash goes when the message is deleted |
+| message_changes | origin, community, channel, change (int64 from 1, without gaps) | seq (int64) of the message, kind (`update` or `delete`), ObjectId mark, BSON datetime createdAt; never pruned |
+| message_limits | origin, community, channel, member | changes and posts, each at most ten BSON datetimes |
 | forum_threads | origin, community, thread | channel, required visibility (`public` or `private`; legacy rows without it read as public), validated title, author, unique tags (at most 20), starterSeq, pinned/locked/archived booleans, createdOrder/activityOrder, BSON datetime createdAt/activityAt, nonnegative revision |
 | forum_messages | origin, community, thread, seq (int64) | pairwise author, validated content, BSON datetime createdAt and starter boolean; the starter must match the thread author and createdAt |
 | forum_nonces | origin, community, operation, target, author, nonce | lowercase SHA-256 request hash and canonical JSON response receipt; exact retries only |
 | outbox | origin, community, event, thread, plus message or revision where applicable | type, ordering, actor/actorGeneration, channel/thread, BSON datetime createdAt and event details; written in the same transaction as the matching audit row |
-| attachments | origin, community, attachment (`att-` plus lowercase SHA-256 hex) | channel, nonce, author, validated filename and content type, positive size, lowercase SHA-256 hex, either base64 data or `storage: object-v1`, BSON datetime createdAt and revoked boolean |
-| attachment_nonces | origin, community, member, nonce | request hash and the content-addressed attachment ID; exact retries only |
+| attachments | origin, community, attachment (`att-` plus lowercase SHA-256 hex) | channel, nonce, author, validated filename and content type, positive size, lowercase SHA-256 hex, either base64 data or `storage: object-v1`, BSON datetime createdAt and revoked boolean. A withdrawn file lacks nonce, filename, content type and data, and without object storage has only revoked |
+| attachment_nonces | origin, community, member, nonce | request hash and the attachment ID; exact retries only. The ID is a hash of the scope, member, nonce and request. Uploads from before this rule without `scoped` keep an ID made from their bytes |
 
 An active receipt contains the previous int64 generation and either `direct: true` or the digest. Retain inactive rows after departure so the canonical mapping remains reserved. A restore must never roll generations back. The adapter alone cannot distinguish a missing member after an incomplete restore from a first join.
 

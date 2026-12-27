@@ -9,6 +9,8 @@ mod attachment_commands;
 mod attachment_objects;
 mod bans;
 mod catalog;
+mod channel_commands;
+mod channel_permissions;
 mod chat;
 mod chat_commands;
 mod community_settings;
@@ -22,6 +24,8 @@ mod grants;
 mod host;
 mod init;
 mod invites;
+mod message_actions;
+mod message_changes;
 mod moderation;
 mod moderation_commands;
 mod owner_invite;
@@ -137,6 +141,8 @@ const FEATURES: &[Feature] = &[
     attachment_commands::FEATURE,
     bans::FEATURE,
     catalog::FEATURE,
+    channel_commands::FEATURE,
+    channel_permissions::FEATURE,
     chat_commands::FEATURE,
     community_settings::FEATURE,
     departure::FEATURE,
@@ -144,6 +150,7 @@ const FEATURES: &[Feature] = &[
     forum_commands::FEATURE,
     host::FEATURE,
     invites::FEATURE,
+    message_actions::FEATURE,
     moderation_commands::FEATURE,
     ownership::FEATURE,
     roles_ops::FEATURE,
@@ -153,14 +160,31 @@ const FEATURES: &[Feature] = &[
 
 /// Entry point for the gateway's local subprocess, never a network listener.
 /// Returning false is fatal. Startup and --check never create missing data.
-pub fn run_port(check: bool, input: impl io::Read, output: impl io::Write) -> bool {
+/// `advice` gets what `--check` recommends when nothing is wrong.
+pub fn run_port(
+    check: bool,
+    input: impl io::Read,
+    output: impl io::Write,
+    mut advice: impl io::Write,
+) -> bool {
     configured(|host| {
         let worker = Worker::new(host.store, host.attachment_limits, host.attachment_objects);
         if !worker.ready() {
             return false;
         }
         if check {
-            return worker.sound();
+            if !worker.sound() || !worker.bans_are_kept() {
+                return false;
+            }
+            for command in worker.slow_without() {
+                let _ = writeln!(
+                    advice,
+                    "An index is missing. Everything works without it, but some commands read many \
+                     more rows, also those of other communities. Create it in the MongoDB shell: \
+                     {command}"
+                );
+            }
+            return true;
         }
         let runner = Runner::new(worker);
         wire::serve(input, output, |within, op, body| {

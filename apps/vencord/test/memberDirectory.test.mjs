@@ -127,7 +127,7 @@ test("rejects every malformed or repeated part", async () => {
         "a bad colour": head({ roles: [everyone, { ...red, color: "red" }] }),
         "text direction characters": head({ roles: [everyone, { ...red, name: "a\u202eb" }] }),
         "a role manager without permissions": head({ can: { ...rights, manageRoles: true }, revision: 3 }),
-        "a manager without a revision": head({ can: { ...rights, manageChannels: true } }),
+        "a manager without a revision": head({ can: { ...rights, manageRoles: true }, roles: [{ ...everyone, permissions: "0" }] }),
         "a missing right": head({ can: { manageRoles: false } }), "a missing category": channel({ categoryId: "hidden" }),
         "a missing right to send": head({ channels: [silent] }),
         "a right that is not a boolean": head({ can: { ...rights, kick: "yes" } }), "a repeated channel": head({ channels: [text("general"), text("general")] }),
@@ -214,16 +214,18 @@ test("spaces around a name do not count towards its limit", async () => {
     await assert.rejects(read(), /text/);
 });
 
-test("only an exact true offers the community's settings, and an older host offers none", async () => {
+test("only an exact true offers a right, and an older host offers none", async () => {
     const { host, read } = sample();
-    for (const [sent, expected] of [[true, true], [false, false], [undefined, false]]) {
-        host.head.can = { ...rights, manageCommunity: sent };
-        if (sent === undefined) delete host.head.can.manageCommunity;
-        assert.equal((await read()).directory.can.manageCommunity, expected);
-    }
-    for (const wrong of [1, "true", null, {}]) {
-        host.head.can = { ...rights, manageCommunity: wrong };
-        await assert.rejects(read(), /Invalid member directory/);
+    for (const right of ["manageCommunity", "managePermissions"]) {
+        for (const [sent, expected] of [[true, true], [false, false], [undefined, false]]) {
+            host.head.can = { ...rights, [right]: sent };
+            if (sent === undefined) delete host.head.can[right];
+            assert.equal((await read()).directory.can[right], expected);
+        }
+        for (const wrong of [1, "true", null, {}]) {
+            host.head.can = { ...rights, [right]: wrong };
+            await assert.rejects(read(), /Invalid member directory/);
+        }
     }
 });
 

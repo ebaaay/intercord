@@ -34,6 +34,7 @@ defmodule Intercord.Gateway.Member.MemberDirectoryTest do
         "manageCommunity" => false,
         "manageRoles" => false,
         "manageChannels" => false,
+        "managePermissions" => false,
         "moderate" => false,
         "kick" => false,
         "ban" => false
@@ -141,6 +142,7 @@ defmodule Intercord.Gateway.Member.MemberDirectoryTest do
       "manageCommunity" => true,
       "manageRoles" => true,
       "manageChannels" => true,
+      "managePermissions" => true,
       "moderate" => true,
       "kick" => true,
       "ban" => true
@@ -216,6 +218,8 @@ defmodule Intercord.Gateway.Member.MemberDirectoryTest do
       with_head.(%{"owner" => "guest"}),
       with_head.(%{"extra" => 1}),
       with_head.(%{"can" => Map.delete(head["can"], "kick")}),
+      with_head.(%{"can" => Map.delete(head["can"], "managePermissions")}),
+      with_head.(%{"can" => %{head["can"] | "managePermissions" => 1}}),
       with_head.(%{"can" => Map.delete(head["can"], "ban")}),
       with_head.(%{"can" => Map.delete(head["can"], "manageCommunity")}),
       with_head.(%{"can" => Map.put(head["can"], "manageCommunity", 1)}),

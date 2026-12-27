@@ -229,7 +229,7 @@ fn forum_from_row(value: &Bson) -> Result<ForumConfig, StoreError> {
     Ok(config)
 }
 
-fn channel_doc(channel: &Channel) -> Document {
+pub(super) fn channel_doc(channel: &Channel) -> Document {
     let mut row = doc! {
         "id": &channel.id,
         "name": &channel.name,
@@ -435,6 +435,23 @@ fn binary(digest: InviteDigest) -> Binary {
 
 pub(super) fn key(scope: Scope) -> Document {
     doc! { "origin": scope.origin, "community": scope.community_id }
+}
+
+/// The keys that start with this community, from the first one up to but not
+/// including the second. MaxKey sorts after every other value.
+pub(super) fn key_bounds(scope: Scope) -> [Document; 2] {
+    let first = key(scope);
+    let mut last = first.clone();
+    last.insert("", Bson::MaxKey);
+    [first, last]
+}
+
+/// Selects the rows of one community. Always use this when nothing narrower is
+/// known. The range uses the index on `_id`. A filter on `_id.origin` and
+/// `_id.community` cannot, and reads the rows of every other community too.
+pub(super) fn of_community(scope: Scope) -> Document {
+    let [first, last] = key_bounds(scope);
+    doc! { "_id": { "$gte": first, "$lt": last } }
 }
 
 pub(super) fn member_key(member: Member) -> Document {

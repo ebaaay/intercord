@@ -62,7 +62,8 @@ async function client(native, slot, expectedMember, name = "Retro Games") {
     }
     const directory = () => native.community(event, address, visit);
     try {
-        const result = await native.observe(event, visit, accountId, address);
+        const { invites, ...result } = await native.observe(event, visit, accountId, address);
+        assert.ok(invites === undefined || invites === true);
         assert.deepEqual(result, { state: "ready", domain: "intercord.test", origin, id, name, direct: true });
         assert.equal((await native.signIn(event, visit, origin, id)).state, "pending");
         let session = await settle();
@@ -110,6 +111,9 @@ async function client(native, slot, expectedMember, name = "Retro Games") {
             status: () => native.status(event, visit),
             settings: () => native.readSettings(event, visit),
             save: (...change) => native.saveSettings(event, visit, ...change),
+            channel: name => native.readChannel(event, visit, name),
+            permissions: name => native.readChannelPermissions(event, visit, name),
+            change: (action, request = randomUUID()) => native.changeChannel(event, visit, action, request),
             moderate: (action, requestId) => native.moderate(event, visit, action, requestId),
             timeouts: () => native.timeouts(event, visit),
             bans: () => native.bans(event, visit),
@@ -239,6 +243,37 @@ export async function createDesktopAcceptance({ gatewayCA, gatewayPort, network,
             for (const [slot, c] of clients.entries()) {
                 assert.deepEqual(await c.status(), { state: "active", memberId: members[slot] });
             }
+
+            // The owner makes, changes and deletes a channel. The other member
+            // sees each step over the live socket, and may do none of it.
+            const create = { action: "create", channel: { name: "news", type: "text", parent: null } };
+            assert.deepEqual(await member.change(create), { state: "denied" });
+            const listed = name => ({ channels }) => channels.some(entry => entry.name === name);
+            const news = member.watch(listed("news"));
+            const made = await owner.change(create);
+            assert.equal(made.state, "saved");
+            await news;
+            assert.equal(await member.channel(made.channel), undefined);
+            const rename = { action: "update", id: made.channel, changes: { name: { from: "news", to: "updates" } } };
+            const renamed = member.watch(listed("updates"));
+            assert.equal((await owner.change(rename)).state, "saved");
+            await renamed;
+            assert.deepEqual(await owner.change({ ...rename, changes: { name: { from: "news", to: "late" } } }), { state: "conflict" });
+            // Hidden from everyone, then shown to Bob again.
+            const [none, view] = [{ allow: "0", deny: "0" }, "1024"];
+            const permit = (type, id, to) => owner.change({ action: "permissions", id: made.channel, changes: [{ type, id, from: none, to }] });
+            assert.equal(await member.permissions(made.channel), undefined);
+            const hidden = member.watch(seen => !listed("updates")(seen));
+            assert.equal((await permit("role", "everyone", { allow: "0", deny: view })).state, "saved");
+            await hidden;
+            const shown = member.watch(listed("updates"));
+            assert.equal((await permit("member", members[1], { allow: view, deny: "0" })).state, "saved");
+            await shown;
+            const { rules, synced } = await owner.permissions(made.channel);
+            assert.deepEqual([synced, rules], [false, [{ type: "member", id: members[1], allow: view, deny: "0" }, { type: "role", id: "everyone", allow: "0", deny: view }]]);
+            const gone = member.watch(seen => !listed("updates")(seen));
+            assert.equal((await owner.change({ action: "delete", id: made.channel, name: "updates" })).state, "saved");
+            await gone;
             await checkHistories();
             assert.equal(await clients[0].signOut(), true);
             await checkSessions();

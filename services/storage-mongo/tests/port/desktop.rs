@@ -208,8 +208,8 @@ fn phase_at(host: &Fixture, desktop: &mut Service, name: &str, origin: &str, iss
     gateway.finish();
 }
 
-/// The one rename in the second phase, saved with the member who made it. The
-/// counts that follow are about joins and messages, so take its row away.
+/// What the owner changed in the second phase, saved with their name. The counts
+/// that follow are about joins and messages, so take these rows away.
 fn renamed(db: &Database) {
     let settings = db
         .collection::<Document>("community_settings")
@@ -232,6 +232,12 @@ fn renamed(db: &Database) {
         .checked()
         .unwrap();
     assert_eq!(row.get_str("actor"), owner.get_str("member"));
+    // One channel, created, renamed, hidden, shown to one member and deleted. Each
+    // step has a row with the member and one for the new revision.
+    let changes = doc! {"event":{"$in":["channel_changed","roles"]}};
+    let actor = doc! {"event":"channel_changed","actor":owner.get_str("member").unwrap()};
+    assert_eq!(audit.count_documents(actor).run().checked(), 5);
+    assert_eq!(audit.delete_many(changes).run().checked().deleted_count, 10);
 }
 
 #[test]

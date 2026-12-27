@@ -17,7 +17,10 @@ interface Actions {
     invite: () => void;
     // Only for a member who may change the community's settings.
     settings?: () => void;
+    // Set while a member is signed in to a host with invites.
+    invites?: () => void;
     edit: () => void;
+    add: () => void;
     move: (position: number) => void;
     unpin: () => void;
 }
@@ -31,10 +34,11 @@ export function bindGuildMenu(render: typeof guildMenu) {
 const loadGuildMenu = menuLoader(() => !!guildMenu, () => extractAndLoadChunks(["guildHeaderDropdownButtonRef"],
     /handleHeaderContextMenu=.{0,240}?Promise\.all\(\[([^\]]+)\]\)\.then\(\i\.bind\(\i,(\d+)\)\)/));
 
-function Management({ settings, edit, move, unpin }: Actions) {
+function Management({ settings, edit, add, move, unpin, invites }: Actions) {
     return <>
         <Menu.MenuGroup>
             {settings && <Menu.MenuItem id="intercord-settings" label={label("154/bL")} action={settings} />}
+            {invites && <Menu.MenuItem id="intercord-invites" label="Invites" action={invites} />}
             <Menu.MenuItem id="intercord-edit" label="Edit sidebar shortcut" action={edit} />
             <Menu.MenuItem id="intercord-move" label={label("A95Fzm")}>
                 <Menu.MenuItem id="intercord-first" label={label("IMqgs9")} action={() => move(0)} />
@@ -42,6 +46,7 @@ function Management({ settings, edit, move, unpin }: Actions) {
             </Menu.MenuItem>
         </Menu.MenuGroup>
         <Menu.MenuGroup>
+            <Menu.MenuItem id="intercord-add" label="Add another Intercord server" action={add} />
             <Menu.MenuItem id="intercord-unpin" label="Remove from sidebar" color="danger" action={unpin} />
         </Menu.MenuGroup>
     </>;

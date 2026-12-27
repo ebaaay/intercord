@@ -306,12 +306,9 @@ fn served(community: &str) -> bool {
 }
 
 /// Rows of one community. A key holds its scope directly, or one level down in
-/// the audit log. Ranges over the whole key use the index on `_id`, so this
-/// stays fast beside a large community. MaxKey sorts after every other value.
+/// the audit log.
 fn owned_by(scope: Scope) -> Document {
-    let first = rows::key(scope);
-    let mut last = first.clone();
-    last.insert("", Bson::MaxKey);
+    let [first, last] = rows::key_bounds(scope);
     let nested = |field: &str| {
         doc! { "_id": {
             "$gte": { field: &first },
@@ -319,7 +316,7 @@ fn owned_by(scope: Scope) -> Document {
         }}
     };
     doc! { "$or": [
-        { "_id": { "$gte": &first, "$lt": &last } },
+        rows::of_community(scope),
         nested("scope"),
         nested("member"),
     ]}

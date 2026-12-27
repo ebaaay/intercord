@@ -22,7 +22,10 @@ function fixture(preferences = {}) {
         Menu: { MenuItem: "item", MenuCheckboxItem: "checkbox" },
         findByPropsLazy: () => ({ dangerouslyConstructGuildRecordFromUntypedObject: value => value }),
         extractAndLoadChunks: async () => { throw new Error("Offline"); },
-        ContextMenuApi: { openContextMenuLazy(event, load) { menu = load().then(render => render()); } }
+        ContextMenuApi: {
+            openContextMenuLazy(event, load) { menu = load().then(render => render()); },
+            openContextMenu(event, render) { menu = render(); }
+        }
     };
     const React = {
         createElement: (type, props, ...children) => ({ ...props, type, children }),
@@ -40,9 +43,10 @@ function fixture(preferences = {}) {
         runInNewContext(outputText, { exports, React, clearTimeout, require: name => modules[name] ?? host });
         return exports;
     }
-    const menuModule = load("ChannelMenu.tsx", { "./menuLoader": load("menuLoader.ts") });
+    const admin = load("ChannelAdminMenu.tsx");
+    const menuModule = load("ChannelMenu.tsx", { "./menuLoader": load("menuLoader.ts"), "./ChannelAdminMenu": admin });
     menuModule.bindChannelMenu(groups => groups["mark-as-read-or-favorite"]);
-    const list = load("GuildChannels.tsx", { "./listNavigator": { useRowNavigator: () => ({ containerProps: { ref: {} } }), useKeptFocus: stub }, "./ChannelMenu": menuModule, "./viewIds": load("viewIds.ts") });
+    const list = load("GuildChannels.tsx", { "./listNavigator": { useRowNavigator: () => ({ containerProps: { ref: {} } }), useKeptFocus: stub }, "./ChannelMenu": menuModule, "./ChannelAdminMenu": admin, "./viewIds": load("viewIds.ts") });
     list.bindList(function () { return row => this.renderRow({ section: 0, row }); });
     const ids = { category: stub };
     async function open(read, channels, index) {
@@ -50,6 +54,33 @@ function fixture(preferences = {}) {
         row.onContextMenu({ preventDefault: stub, stopPropagation: stub });
         const [child] = (await menu).children;
         return { row, item: child.type(child) };
+    }
+    // What the menu of a channel, or of the first category, offers to a manager.
+    async function managed(props) {
+        menuModule.bindChannelMenu(groups => groups["developer-actions"]);
+        const targets = [], manage = target => targets.push({ ...target });
+        list.bindList(function () { return this; });
+        const view = list.GuildChannels({ ids: { guild: "1", category: key => key }, read: { hideMuted: false, muted: new Set(), pinned: new Set(), unread: new Set() }, selected: "", manage, ...props }).children[0];
+        const event = { preventDefault: stub, stopPropagation: stub };
+        async function items(open) {
+            menu = undefined;
+            open();
+            const found = [];
+            const visit = node => {
+                if (Array.isArray(node)) node.forEach(visit);
+                else if (typeof node?.type === "function") visit(node.type(node));
+                else if (node?.type === "item") found.push(node);
+                else node?.children?.forEach(visit);
+            };
+            visit(await menu);
+            for (const item of found) item.action();
+            const labels = found.map(item => item.label);
+            return [labels, targets.splice(0)];
+        }
+        return {
+            row: (section, row) => items(() => view.renderRow({ section, row }).onContextMenu(event)),
+            section: view.renderSection, category: section => items(() => view.renderSection({ section }).onContextMenuCapture(event))
+        };
     }
     const guild = load("GuildMenu.tsx", { "./menuLoader": load("menuLoader.ts") });
     async function toggles(read, ids) {
@@ -80,7 +111,7 @@ function fixture(preferences = {}) {
         visit(await menu);
         return found;
     }
-    return { createReadTracker, observeReadTail, open, saves, toggles, entries, channels: props => list.GuildChannels({ ...props, ids }).children[0] };
+    return { createReadTracker, observeReadTail, open, saves, toggles, entries, managed, channels: props => list.GuildChannels({ ...props, ids }).children[0] };
 }
 
 test("the server menu offers the community's settings only to who may change them", async () => {
@@ -154,4 +185,23 @@ test("the server menu can restore hidden channels even without the native mute t
         // An unopened server has no read tracker to change.
         assert.deepEqual(await toggles(undefined), []);
     }
+});
+
+test("the menus of channels and categories offer changes only to who may make them", async () => {
+    const { managed } = fixture();
+    const channels = [{ id: "general", name: "general", type: "text" }, { id: "chess", name: "chess", type: "text", categoryId: "games" }];
+    const categories = [{ id: "games", name: "Games" }];
+    const menus = await managed({ channels, categories });
+    assert.deepEqual(await menus.row(1, 0), [["Edit Channel", "Create Channel", "Delete Channel"],
+        [{ action: "edit", id: "chess" }, { action: "create", id: "games" }, { action: "delete", id: "chess" }]]);
+    // Nobody can delete this one, and it is in no category.
+    assert.deepEqual(await menus.row(0, 0), [["Edit Channel", "Create Channel"], [{ action: "edit", id: "general" }, { action: "create", id: undefined }]]);
+    assert.deepEqual(await menus.category(1), [["Create Channel", "Edit Category", "Delete Category"],
+        [{ action: "create", id: "games" }, { action: "edit", id: "games" }, { action: "delete", id: "games" }]]);
+    // The group of channels without a category is no category.
+    assert.equal(menus.section({ section: 0 }).onContextMenuCapture, undefined);
+
+    const member = await managed({ channels, categories, manage: undefined });
+    assert.deepEqual(await member.row(1, 0), [[], []]);
+    assert.equal(member.section({ section: 1 }).onContextMenuCapture, undefined);
 });

@@ -13,6 +13,7 @@ import { Modal, openModal, useEffect, useMemo, useRef, useState } from "@webpack
 
 import type { MemberVisit } from "./Membership";
 import type { Directory } from "./room";
+import type { SettingsTarget } from "./SettingsParts";
 import { settingsSections } from "./settingsSections";
 
 // One open community. The window lives outside its view, so it listens here.
@@ -68,14 +69,17 @@ interface ScreenProps {
     modal: RenderModalProps;
     source: SettingsSource;
     section?: string;
+    target?: SettingsTarget;
     // Tells the caller how to answer Escape and a click outside.
     onLeave: (leave: () => void) => void;
 }
 
-export function SettingsScreen({ modal, source, section, onLeave }: ScreenProps) {
+export function SettingsScreen({ modal, source, section, target, onLeave }: ScreenProps) {
     const [server, setServer] = useState(source.current);
     const [ended, setEnded] = useState(source.ended);
     const [selected, select] = useState(() => section ?? sectionsFor(source.current())[0]?.id);
+    // Only for the first visit. Someone who comes back starts at the beginning.
+    const [goal, setGoal] = useState(target);
     const [held, setHeld] = useState(0);
     const state = useRef({ dirty: false, busy: false, stay: false });
     useEffect(() => {
@@ -93,13 +97,13 @@ export function SettingsScreen({ modal, source, section, onLeave }: ScreenProps)
     const open = settingsSections.find(entry => entry.id === selected && (sections.includes(entry) || kept)) ?? sections[0];
     const guard = useMemo(() => ({
         report: (dirty: boolean, busy = false, stay = false) => { state.current = { dirty, busy, stay }; },
-        release: () => setHeld(0)
-    }), []);
-
-    function leave(go: () => void) {
-        if (!source.ended() && (state.current.dirty || state.current.busy)) return setHeld(count => count + 1);
-        go();
-    }
+        release: () => setHeld(0),
+        leave(go: () => void) {
+            if (!source.ended() && (state.current.dirty || state.current.busy)) return setHeld(count => count + 1);
+            go();
+        }
+    }), [source]);
+    const { leave } = guard;
     const close = () => leave(modal.onClose);
     onLeave(close);
 
@@ -113,17 +117,19 @@ export function SettingsScreen({ modal, source, section, onLeave }: ScreenProps)
                 {sections.map(({ id, label }) => <button key={id} type="button" aria-current={id === open.id ? "page" : undefined}
                     onClick={() => id !== open.id && leave(() => {
                         setHeld(0);
+                        setGoal(undefined);
                         select(id);
                     })}>{label}</button>)}
             </nav>}
-            <Page key={open.id} session={source.session} source={source} server={server} guard={{ ...guard, held, ended }} onSaved={source.refresh} />
+            <Page key={open.id} session={source.session} source={source} server={server} guard={{ ...guard, held, ended }} onSaved={source.refresh}
+                target={open.id === section ? goal : undefined} />
         </div> : <Paragraph role="status">You can no longer change these settings.</Paragraph>}
     </Modal>;
 }
 
-export function openSettings(source: SettingsSource, section?: string) {
+export function openSettings(source: SettingsSource, section?: string, target?: SettingsTarget) {
     let leave = () => {};
-    openModal(modal => <SettingsScreen modal={modal} source={source} section={section} onLeave={next => { leave = next; }} />,
+    openModal(modal => <SettingsScreen modal={modal} source={source} section={section} target={target} onLeave={next => { leave = next; }} />,
         // Escape and a click outside. Without this, they would drop the changes.
         { onCloseRequest: () => leave() });
 }

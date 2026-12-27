@@ -32,7 +32,7 @@ use std::{
         Arc, Mutex, Weak,
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 /// What one feature adds to the worker.
@@ -49,8 +49,10 @@ pub struct Command {
     pub example: fn() -> Value,
     /// The fields that may be left out, such as `channels.forum`.
     pub optional: &'static [&'static str],
-    /// Refuse while an earlier commit has no known outcome.
+    /// Refuse while an earlier change of rights has no known outcome.
     settled: bool,
+    /// Its commit can take a right away from somebody.
+    takes_rights: bool,
     run: fn(&Worker<'_>, &Store<'_>, &[u8]) -> Reply,
     #[cfg(test)]
     pub(super) accepts: fn(&[u8]) -> bool,
@@ -81,10 +83,16 @@ pub(super) trait MemberCommand: Request {
     /// The request after `prepare`.
     type Input;
     type Policy: Policy;
-    /// Refuse the command while an earlier commit is still open. Set this for
-    /// an answer that outlives the check, such as a seat in a call: the open
-    /// commit may be a kick or timeout of this member.
-    const NEEDS_SETTLED: bool = false;
+    /// Refuse the command while an earlier change of rights is still open. This
+    /// must be `true` if the answer outlives the check, such as a seat in a
+    /// call: the open commit may be a kick or timeout of this member.
+    const NEEDS_SETTLED: bool;
+    /// Whether the command can take a right away from somebody. While the result
+    /// of such a one is unknown, nobody gets or renews a seat in a call. The
+    /// gateway ends all calls then, so it must also list the route as one that
+    /// ends voice. Only `false` needs a decision: a command that forgets this
+    /// blocks too much, never too little, and a test names it.
+    const MAY_TAKE_RIGHTS: bool = true;
 
     /// Check the shape of the request. This runs before anything else and has
     /// no access to the database.
@@ -92,8 +100,9 @@ pub(super) trait MemberCommand: Request {
 
     fn policy(input: &Self::Input) -> Self::Policy;
 
-    /// Runs once the session and the policy have passed. The driver may run it
-    /// again, so anything outside the database belongs in `ctx.after`.
+    /// Runs once the session and the policy have passed. A transaction that
+    /// has to start over runs it again, so anything outside the database
+    /// belongs in `ctx.after`.
     fn run(
         input: &Self::Input,
         ctx: &mut Context<'_>,
@@ -141,6 +150,7 @@ pub(super) const fn member<C: MemberCommand>() -> Command {
         Ok(reply)
     });
     registered.settled = C::NEEDS_SETTLED;
+    registered.takes_rights = C::MAY_TAKE_RIGHTS;
     registered
 }
 
@@ -196,6 +206,7 @@ const fn command<C: Request>(
         example: C::example,
         optional: C::OPTIONAL,
         settled: false,
+        takes_rights: false,
         run,
         #[cfg(test)]
         accepts: |body| C::parse(body).is_some(),
@@ -289,10 +300,18 @@ impl Worker<'_> {
         self.store.ready().is_ok()
     }
 
-    /// For `--check` only: what a worker runs without, but the operator must
-    /// repair. It reads every ban and its receipts.
     pub(super) fn sound(&self) -> bool {
-        self.store.settings_are_sound() && self.store.bans_are_kept().unwrap_or(false)
+        self.store.settings_are_sound()
+    }
+
+    /// For `--check` only: it reads every ban and its receipts.
+    pub(super) fn bans_are_kept(&self) -> bool {
+        self.store.bans_are_kept().unwrap_or(false)
+    }
+
+    /// Commands that create the optional indexes that are missing.
+    pub(super) fn slow_without(&self) -> Vec<String> {
+        self.store.slow_without().unwrap_or_default()
     }
 
     pub(super) fn dispatch(&self, attempt: &Attempt, op: &str, body: &[u8]) -> Reply {
@@ -418,8 +437,32 @@ pub(super) const MAX_RUNNING: usize = 4;
 pub(super) struct Runner {
     worker: Arc<Worker<'static>>,
     running: Arc<AtomicUsize>,
+    undecided: Arc<Mutex<Undecided>>,
+}
+
+/// MongoDB gives up a transaction after this time, unless its operator changed
+/// `transactionLifetimeLimitSeconds`. A lease for a call lasts as long.
+const OPEN_COMMIT: Duration = Duration::from_secs(60);
+
+/// Changes of rights that may still take effect although nobody waits for them.
+#[derive(Default)]
+struct Undecided {
     /// Commands that were answered with `Unknown` and have not ended yet.
-    undecided: Mutex<Vec<Weak<Running>>>,
+    running: Vec<Weak<Running>>,
+    /// Set when a command ended without learning the result. The server may
+    /// still finish what the driver has given up.
+    until: Option<Instant>,
+}
+
+impl Undecided {
+    fn any(&mut self, now: Instant) -> bool {
+        self.running.retain(|earlier| earlier.strong_count() > 0);
+        !self.running.is_empty() || self.until.is_some_and(|until| now < until)
+    }
+
+    fn never_learned(&mut self, now: Instant) {
+        self.until = Some(now + OPEN_COMMIT);
+    }
 }
 
 /// Held by a command's thread until it ends.
@@ -436,7 +479,7 @@ impl Runner {
         Self {
             worker: Arc::new(worker),
             running: Arc::default(),
-            undecided: Mutex::default(),
+            undecided: Arc::default(),
         }
     }
 
@@ -449,12 +492,8 @@ impl Runner {
         if command.access == Access::SignOut {
             return self.worker.dispatch(&Attempt::within(within), op, body);
         }
-        if command.settled {
-            let mut undecided = self.undecided.lock().unwrap();
-            undecided.retain(|earlier| earlier.strong_count() > 0);
-            if !undecided.is_empty() {
-                return Err(Failure::Unavailable);
-            }
+        if command.settled && self.undecided.lock().unwrap().any(Instant::now()) {
+            return Err(Failure::Unavailable);
         }
         if self.running.load(SeqCst) >= MAX_RUNNING {
             return Err(Failure::Unavailable);
@@ -465,17 +504,27 @@ impl Runner {
         let attempt = Attempt::within(within);
         let (sender, answer) = sync_channel(1);
         let (worker, shared) = (self.worker.clone(), attempt.clone());
+        let undecided = self.undecided.clone();
+        // Any other command, such as a post, changes nobody's seat.
+        let takes_rights = command.takes_rights;
         let (op, body) = (op.to_owned(), body.to_owned());
         thread::spawn(move || {
             let _running = running;
+            let reply = worker.dispatch(&shared, &op, &body);
+            // Before the answer, so that the next command finds it.
+            if takes_rights && matches!(reply, Err(Failure::Unknown)) {
+                undecided.lock().unwrap().never_learned(Instant::now());
+            }
             // Nobody listens after the deadline.
-            let _ = sender.send(worker.dispatch(&shared, &op, &body));
+            let _ = sender.send(reply);
         });
         match answer.recv_timeout(attempt.remaining()) {
             Ok(reply) => reply,
             Err(RecvTimeoutError::Timeout) if attempt.abandon() => Err(Failure::Unavailable),
             Err(RecvTimeoutError::Timeout) => {
-                self.undecided.lock().unwrap().push(ours);
+                if takes_rights {
+                    self.undecided.lock().unwrap().running.push(ours);
+                }
                 Err(Failure::Unknown)
             }
             // The command panicked. End the process, as a panic always has.
@@ -550,6 +599,63 @@ mod tests {
         });
     }
 
+    #[test]
+    fn a_commit_without_a_known_result_counts_as_open_for_a_minute() {
+        let now = Instant::now();
+        let mut undecided = Undecided::default();
+        assert!(!undecided.any(now));
+
+        let running = Arc::new(Running(Arc::new(AtomicUsize::new(1))));
+        undecided.running.push(Arc::downgrade(&running));
+        assert!(undecided.any(now + 2 * OPEN_COMMIT), "still running");
+        drop(running);
+        assert!(!undecided.any(now), "it ended and knows its result");
+
+        undecided.never_learned(now);
+        undecided.never_learned(now + Duration::from_secs(5));
+        assert!(undecided.any(now + Duration::from_secs(64)));
+        assert!(!undecided.any(now + Duration::from_secs(65)));
+    }
+
+    /// Their answer outlives the check, so they wait for open commits.
+    #[test]
+    fn only_a_seat_in_a_call_needs_every_commit_settled() {
+        let settled = commands()
+            .filter(|command| command.settled)
+            .map(|command| command.op)
+            .collect::<Vec<_>>();
+        assert_eq!(settled, ["voice_admit"]);
+    }
+
+    /// Everything that can take a right away. The gateway ends all calls for
+    /// exactly these. A new command that cannot do that sets `MAY_TAKE_RIGHTS`
+    /// to `false`, so that its lost result does not end calls.
+    #[test]
+    fn only_these_commands_can_take_rights_away() {
+        let mut found = commands()
+            .filter(|command| command.takes_rights)
+            .map(|command| command.op)
+            .collect::<Vec<_>>();
+        found.sort_unstable();
+        assert_eq!(
+            found,
+            [
+                "apply_timeout",
+                "ban",
+                "delete_channel",
+                "kick",
+                "leave",
+                "move_channel",
+                "replace_channels",
+                "replace_roles",
+                "sync_channel_permissions",
+                "transfer_ownership",
+                "update_channel",
+                "update_channel_permissions"
+            ]
+        );
+    }
+
     /// These need no permission. Adding one here is a decision: any member can
     /// then use it, so it must act on themselves or filter its own answer.
     #[test]
@@ -596,6 +702,10 @@ mod tests {
                 "attachment_upload",
                 "ban",
                 "bans",
+                "channel_permissions",
+                "channel_settings",
+                "create_channel",
+                "delete_channel",
                 "editable_settings",
                 "forum_list",
                 "forum_post",
@@ -609,10 +719,17 @@ mod tests {
                 "invite_revoke",
                 "invites",
                 "kick",
+                "message_delete",
+                "message_edit",
+                "message_page",
+                "move_channel",
                 "post",
                 "remove_timeout",
+                "sync_channel_permissions",
                 "timeouts",
                 "unban",
+                "update_channel",
+                "update_channel_permissions",
                 "update_settings",
                 "voice_admit"
             ]

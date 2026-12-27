@@ -9,7 +9,7 @@ const hooks = registerHooks({
     }
 });
 export const modules = {};
-for (const name of ["attachment", "chat", "directoryRefresh", "draft", "forum", "forumThreadPages", "historySync", "messageKeys", "rateLimit", "validation", "viewIds"]) {
+for (const name of ["attachment", "chat", "directoryRefresh", "draft", "forum", "forumThreadPages", "historySync", "inviteActions", "inviteCodes", "messageKeys", "rateLimit", "validation", "viewIds"]) {
     modules["./" + name] = await import("../plugin/" + name + ".ts");
 }
 hooks.deregister();
@@ -145,7 +145,7 @@ export function createRuntime({ commit = () => {}, globals: extra } = {}) {
             };
             const document = { hidden: false, addEventListener: stub, removeEventListener: stub, getElementById: empty };
             const globals = {
-                document, crypto, Error, window: { innerWidth: 500, document, addEventListener: stub, removeEventListener: stub },
+                document, crypto, performance, URL, Error, window: { innerWidth: 500, document, addEventListener: stub, removeEventListener: stub },
                 requestAnimationFrame: stub, cancelAnimationFrame: stub,
                 setInterval: stub, clearInterval: stub, setTimeout: stub, clearTimeout: stub,
                 React: { createElement, Fragment: children }, ...extra

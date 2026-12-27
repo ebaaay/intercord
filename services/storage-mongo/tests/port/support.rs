@@ -28,6 +28,13 @@ pub fn check(host: &Fixture, expected: bool) {
     assert!(output.stderr.is_empty() && output.stdout.is_empty());
 }
 
+/// What `--check` recommends for a database that passes.
+pub fn advice(host: &Fixture) -> String {
+    let output = command(host).arg("--check").output().unwrap();
+    assert!(output.status.success() && output.stdout.is_empty());
+    String::from_utf8(output.stderr).unwrap()
+}
+
 impl Port {
     pub fn start(host: &Fixture) -> Self {
         Self::start_configured(command(host), 8_388_608, 4)
@@ -50,7 +57,7 @@ impl Port {
                 == json!({
                     "ok":true,"origin":ORIGIN,"communityId":COMMUNITY,"direct":true,
                     "historyPagination":1, "deadlines":1, "invites":1, "messageAttachments":1,
-                    "forumPagination":1, "memberDirectory":1,
+                    "forumPagination":1, "memberDirectory":1, "messageActions":1,
                     "attachmentLimits":{"version":1,"maxFileBytes":max_file_bytes,"maxFilesPerMessage":max_files}
                 })
         );

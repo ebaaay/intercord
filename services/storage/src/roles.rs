@@ -7,6 +7,8 @@
 pub const MAX_ROLES: usize = 250;
 pub const MAX_ASSIGNMENTS: usize = 256;
 pub const MAX_OVERWRITES: usize = 1000;
+/// In all channels together. The owner reads them in one answer of at most 1 MiB.
+pub const MAX_ALL_OVERWRITES: usize = 2000;
 pub const MAX_REVISION: i64 = (1_i64 << 53) - 1;
 
 // Permission bits, with Discord's names and values. A stored role may hold any
@@ -24,6 +26,7 @@ pub const MANAGE_MESSAGES: u64 = 1 << 13;
 pub const READ_MESSAGE_HISTORY: u64 = 1 << 16;
 pub const CONNECT: u64 = 1 << 20;
 pub const SPEAK: u64 = 1 << 21;
+pub const MANAGE_ROLES: u64 = 1 << 28;
 pub const MODERATE_MEMBERS: u64 = 1 << 40;
 // Its own permission since 23 February 2026. On that day `MANAGE_MESSAGES`,
 // `MANAGE_CHANNELS` and `MANAGE_THREADS` stopped skipping slowmode in Discord.
@@ -39,7 +42,6 @@ pub const ATTACH_FILES: u64 = 1 << 15;
 pub const MENTION_EVERYONE: u64 = 1 << 17;
 pub const MUTE_MEMBERS: u64 = 1 << 22;
 pub const MOVE_MEMBERS: u64 = 1 << 24;
-pub const MANAGE_ROLES: u64 = 1 << 28;
 pub const MANAGE_WEBHOOKS: u64 = 1 << 29;
 pub const MANAGE_GUILD_EXPRESSIONS: u64 = 1 << 30;
 pub const USE_APPLICATION_COMMANDS: u64 = 1 << 31;
@@ -117,6 +119,7 @@ pub struct Config {
 pub enum Action {
     History,
     Send,
+    ManageMessages,
     Connect,
     Speak,
 }
@@ -258,6 +261,18 @@ pub fn validate(
     Ok(())
 }
 
+/// Whether a change adds overwrites beyond the limit for all channels together.
+/// A community that already has more can still change everything else.
+pub fn too_many_overwrites(before: &Config, after: &Config) -> bool {
+    let count = |config: &Config| {
+        let channels = config.channels.iter();
+        channels
+            .map(|channel| channel.overwrites.len())
+            .sum::<usize>()
+    };
+    count(after) > MAX_ALL_OVERWRITES.max(count(before))
+}
+
 /// Remove every role assignment and member overwrite for one member.
 ///
 /// The caller must persist the updated aggregate atomically with the member
@@ -278,6 +293,27 @@ pub fn remove_member(config: &mut Config, member: &str) -> bool {
     changed
 }
 
+/// The overwrites that decide about a channel: its own, or those of the category
+/// that it is synchronized with.
+pub fn channel_overwrites<'a>(
+    config: &'a Config,
+    channel: &'a Channel,
+) -> Result<&'a [Overwrite], &'static str> {
+    if channel.permissions_mode != "category" {
+        return Ok(&channel.overwrites);
+    }
+    let parent = channel
+        .parent_id
+        .as_deref()
+        .ok_or("missing channel category")?;
+    config
+        .channels
+        .iter()
+        .find(|entry| entry.id == parent && entry.kind == "category")
+        .map(|entry| entry.overwrites.as_slice())
+        .ok_or("unknown channel category")
+}
+
 /// Resolve every permission bit a member holds in one channel. The owner and
 /// administrators hold all of them.
 ///
@@ -287,7 +323,7 @@ pub fn remove_member(config: &mut Config, member: &str) -> bool {
 /// assigned-role overwrite tier, and finally the exact-generation member
 /// overwrite. All assigned roles form one tier; an allow wins over a deny
 /// regardless of role position or input order.
-fn channel_bits(
+pub fn channel_bits(
     config: &Config,
     member: Option<(&str, i64)>,
     owner: Option<&str>,
@@ -298,21 +334,7 @@ fn channel_bits(
         .iter()
         .find(|entry| entry.id == channel)
         .ok_or("unknown channel")?;
-    let overwrites = if channel.permissions_mode == "category" {
-        let parent = channel
-            .parent_id
-            .as_deref()
-            .ok_or("missing channel category")?;
-        config
-            .channels
-            .iter()
-            .find(|entry| entry.id == parent && entry.kind == "category")
-            .ok_or("unknown channel category")?
-            .overwrites
-            .as_slice()
-    } else {
-        channel.overwrites.as_slice()
-    };
+    let overwrites = channel_overwrites(config, channel)?;
     let assigned = member
         .and_then(|(id, generation)| {
             config
@@ -373,6 +395,7 @@ pub fn permissions(
         Action::Send => POST,
         Action::Connect => VIEW_CHANNEL | CONNECT,
         Action::Speak => VIEW_CHANNEL | CONNECT | SPEAK,
+        Action::ManageMessages => VIEW_CHANNEL | READ_MESSAGE_HISTORY | MANAGE_MESSAGES,
     };
     Ok(channel_bits(config, member, owner, channel)? & required)
 }
@@ -751,6 +774,7 @@ mod tests {
         for action in [
             Action::History,
             Action::Send,
+            Action::ManageMessages,
             Action::Connect,
             Action::Speak,
         ] {
@@ -764,6 +788,34 @@ mod tests {
                 decide_member_action(&config, action, actor, ("m_other", 1), ("m_owner", 1)),
                 MemberDecision::Denied
             );
+        }
+    }
+
+    #[test]
+    fn managing_messages_follows_the_channel() {
+        let read = VIEW_CHANNEL | READ_MESSAGE_HISTORY;
+        let manage = read | MANAGE_MESSAGES;
+        let mut config = config();
+        for (role, overwrite, expected) in [
+            (SEND_MESSAGES, None, read),
+            (MANAGE_MESSAGES, None, manage),
+            (ADMINISTRATOR, None, manage),
+            (0, Some((MANAGE_MESSAGES, 0)), manage),
+            (MANAGE_MESSAGES, Some((0, MANAGE_MESSAGES)), read),
+        ] {
+            config.roles[0].permissions = read;
+            config.roles[1].permissions = role;
+            config.channels[0].overwrites = overwrite
+                .map(|(allow, deny)| role_overwrite("member", allow, deny))
+                .into_iter()
+                .collect();
+            let bits = |member, owner| {
+                permissions(&config, member, owner, "general", Action::ManageMessages)
+            };
+            assert_eq!(bits(Some((MEMBER, 1)), None), Ok(expected), "{role}");
+            // The role belongs to one exact membership. The owner needs none.
+            assert_eq!(bits(Some((MEMBER, 2)), None), Ok(read), "{role}");
+            assert_eq!(bits(Some((MEMBER, 2)), Some(MEMBER)), Ok(manage), "{role}");
         }
     }
 

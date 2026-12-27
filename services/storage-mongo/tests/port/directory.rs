@@ -362,15 +362,17 @@ fn each_viewer_receives_only_what_they_may_see() {
     assert_eq!(a.member(&member).unwrap()["generation"], 1);
     assert_eq!(
         a.head["can"],
-        json!({"manageCommunity":true,"manageRoles":true,"manageChannels":true,"moderate":true,"kick":true,"ban":true})
+        json!({"manageCommunity":true,"manageRoles":true,"manageChannels":true,"managePermissions":true,"moderate":true,"kick":true,"ban":true})
     );
 
     // Managing channels shows an empty category, but not a hidden one.
     assert_eq!(c.channels(), ["general", "empty", "mixed"]);
     assert_eq!(b.channels(), ["general"]);
-    let none = json!({"manageCommunity":false,"manageRoles":false,"manageChannels":false,"moderate":false,"kick":false,"ban":false});
-    for view in [&b, &c] {
-        assert_eq!(view.head["can"], none);
+    let none = json!({"manageCommunity":false,"manageRoles":false,"manageChannels":false,"managePermissions":false,"moderate":false,"kick":false,"ban":false});
+    let mut channels = none.clone();
+    channels["manageChannels"] = json!(true);
+    for (view, can) in [(&b, none), (&c, channels)] {
+        assert_eq!(view.head["can"], can);
         assert_eq!(view.latest, json!({}));
         assert_eq!(view.members().len(), 3);
         for word in [
@@ -611,6 +613,9 @@ fn members_who_may_act_on_others_receive_generations() {
         ("4", false, false, false, true),
         ("16", false, false, false, false),
         ("32", false, false, false, false),
+        // Manage roles, alone and with manage channels.
+        ("268435456", false, false, false, false),
+        ("268435472", false, false, false, false),
         ("8192", false, false, false, false),
     ];
     for (revision, (bits, generations, moderate, kick, ban)) in (0..).zip(cases) {
@@ -626,9 +631,11 @@ fn members_who_may_act_on_others_receive_generations() {
         view.sync(&mut port);
         // The community's settings need one of these two.
         let community = ["8", "32"].contains(&bits);
+        let channels = ["8", "16", "268435472"].contains(&bits);
+        let permissions = ["8", "268435472"].contains(&bits);
         assert_eq!(
             view.head["can"],
-            json!({"manageCommunity":community,"manageRoles":false,"manageChannels":false,"moderate":moderate,"kick":kick,"ban":ban}),
+            json!({"manageCommunity":community,"manageRoles":false,"manageChannels":channels,"managePermissions":permissions,"moderate":moderate,"kick":kick,"ban":ban}),
             "{bits}"
         );
         for person in view.members() {

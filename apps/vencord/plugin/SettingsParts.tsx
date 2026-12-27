@@ -15,6 +15,8 @@ export interface SettingsGuard {
     // Counts the attempts to leave that were stopped. Zero after release().
     held: number;
     release: () => void;
+    // Run this once nothing is unsaved, for a page with steps of its own.
+    leave: (go: () => void) => void;
     // The member has signed out or left, or the community view has closed.
     // Nothing can be saved any more, and nothing stops the window from closing.
     ended: boolean;
@@ -30,7 +32,11 @@ export interface SettingsPageProps {
     guard: SettingsGuard;
     // Ask the host for the directory now instead of waiting for its notice.
     onSaved: () => void;
+    // What the window was opened for, if a menu asked for something specific.
+    target?: SettingsTarget;
 }
+
+export interface SettingsTarget { action: "create" | "edit" | "delete"; id?: string; }
 
 export interface SettingsSection {
     id: string;
@@ -55,11 +61,22 @@ export function useSettingsStatus() {
 
 // Always rendered, also when empty: a screen reader announces only what changes
 // in a region that it already knows, and only a visible element takes the focus.
-function StatusBox({ text, urgent, focus, node }: Status & { node: RefObject<HTMLDivElement | null>; }) {
+export function StatusBox({ text, urgent, focus, node }: Status & { node?: RefObject<HTMLDivElement | null>; }) {
+    const own = useRef<HTMLDivElement>(null);
+    const box = node ?? own;
     useEffect(() => {
-        if (focus && !document.activeElement?.matches("input, textarea, select, [contenteditable]")) node.current?.focus();
+        if (focus && !document.activeElement?.matches("input, textarea, select, [contenteditable]")) box.current?.focus();
     }, [focus]);
-    return <div ref={node} tabIndex={-1} className="ic-settings-status" data-urgent={urgent || undefined} role="status">{text}</div>;
+    return <div ref={box} tabIndex={-1} className="ic-settings-status" data-urgent={urgent || undefined} role="status">{text}</div>;
+}
+
+// Tells the window whether this page may be left. A page that goes away leaves
+// nothing behind that could hold the window. A <SettingsForm> does this itself.
+export function useReport(guard: SettingsGuard, dirty: boolean, busy: boolean, stay?: boolean) {
+    useLayoutEffect(() => {
+        guard.report(dirty, busy, stay);
+        return () => guard.report(false);
+    }, [dirty, busy, stay]);
 }
 
 interface FormProps {
@@ -70,6 +87,7 @@ interface FormProps {
     // Whether the changes cannot be saved as they are.
     blocked?: boolean;
     stay?: boolean;
+    saveLabel?: string;
     onSave: () => void;
     onReset: () => void;
     children?: ReactNode;
@@ -77,13 +95,9 @@ interface FormProps {
 
 // A page's form. Its content scrolls between the status and the save bar, which
 // both stay in view. Enter in a text field saves.
-export function SettingsForm({ guard, status, dirty, saving, blocked, stay, onSave, onReset, children }: FormProps) {
+export function SettingsForm({ guard, status, dirty, saving, blocked, stay, saveLabel = "Save changes", onSave, onReset, children }: FormProps) {
     const result = useRef<HTMLDivElement>(null);
-    // A page that goes away leaves nothing behind that could hold the window.
-    useLayoutEffect(() => {
-        guard.report(dirty, saving, stay);
-        return () => guard.report(false);
-    }, [dirty, saving, stay]);
+    useReport(guard, dirty, saving, stay);
     const held = guard.held > 0;
     function submit(event: FormEvent) {
         event.preventDefault();
@@ -107,7 +121,7 @@ export function SettingsForm({ guard, status, dirty, saving, blocked, stay, onSa
                 guard.release();
                 onReset();
             }}>Reset</Button>
-            <Button type="submit" disabled={saving || blocked}>{saving ? "Saving…" : "Save changes"}</Button>
+            <Button type="submit" disabled={saving || blocked}>{saving ? "Saving…" : saveLabel}</Button>
         </div>}
     </form>;
 }

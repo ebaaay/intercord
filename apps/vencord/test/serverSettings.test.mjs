@@ -503,6 +503,24 @@ test("another section opens only after unsaved changes are saved or reset", asyn
     assert.equal(screen.closed.length, 1);
 });
 
+test("a page that a menu asked for opens once, not again on the way back", async () => {
+    const ui = createRuntime(), asked = [];
+    let modal;
+    const { openSettings, createSettingsSource } = ui.load("SettingsScreen.tsx", "", {
+        Modal: ({ children }) => children, openModal: render => { modal = render; },
+        settingsSections: ["one", "two"].map(id => ({ id, label: id, offered: () => true, page: ({ target }) => { asked.push([id, target?.action]); return null; } }))
+    });
+    openSettings(createSettingsSource({}, { name: "Retro" }, () => {}), "two", { action: "delete", id: "chess" });
+    ui.render(() => modal({ onClose() {} }), {});
+    await ui.settle();
+    assert.deepEqual(asked.at(-1), ["two", "delete"]);
+    for (const [section, action] of [["one", undefined], ["two", undefined]]) {
+        ui.button(section).props.onClick();
+        await ui.settle();
+        assert.deepEqual(asked.at(-1), [section, action]);
+    }
+});
+
 test("unsaved changes keep the section, also when its right has gone", async () => {
     const screen = await open();
     await screen.type(NAME, "Mine");
@@ -514,13 +532,13 @@ test("unsaved changes keep the section, also when its right has gone", async () 
 });
 
 test("only a member who may change the settings is offered them, until that or the visit ends", async () => {
-    let allowed = true, name = "Retro Games";
-    const notices = [], renamed = [], opened = [];
+    let allowed = true, channels = false, name = "Retro Games";
+    const notices = [], renamed = [], opened = [], managed = [];
     const notice = () => new Promise(resolve => notices.push(resolve));
     const directory = async () => ({
         id, origin, name, domain: first.domain, memberId: alice, catalogRevision: 1, membership: { version: 1, direct: true },
         channels: [{ id: "general", name: "general", category: "Text", topic: "", type: "text" }],
-        members: [{ id: alice, name: "Member", role: "Members", color: "#C0C5CE" }], can: { manageCommunity: allowed }
+        members: [{ id: alice, name: "Member", role: "Members", color: "#C0C5CE" }], can: { manageCommunity: allowed, manageChannels: channels }
     });
     const ui = createRuntime();
     const settings = ui.load("SettingsScreen.tsx", "", { openModal: render => opened.push(render) });
@@ -528,6 +546,7 @@ test("only a member who may change the settings is offered them, until that or t
         api: { community: directory, history: async () => [] },
         directoryLive: { watchDirectory: notice, nextDirectoryUpdate: notice, unwatchDirectory() {} },
         createSettingsSource: settings.createSettingsSource, offerSettings: settings.offerSettings,
+        GuildSidebar: ({ list }) => list ?? null, GuildChannels: ({ manage }) => { managed.push(!!manage); return null; },
         Conversation: () => null
     });
     const session = {
@@ -546,9 +565,12 @@ test("only a member who may change the settings is offered them, until that or t
     await ui.settle();
     assert.equal(settings.settingsFor(address), undefined);
     assert.deepEqual(renamed, ["Retro Games", "Arcade"]);
-    allowed = true;
+    assert.deepEqual([...new Set(managed)], [false]);
+    allowed = channels = true;
     notices.pop()("refresh");
     await ui.settle();
+    // The channel menus have a right of their own.
+    assert.equal(managed.at(-1), true);
     assert.ok(settings.settingsFor(address));
     assert.equal(source.ended(), false);
     ui.render(() => null, {});
@@ -576,6 +598,10 @@ test("the desktop client reads and saves through its own session", async t => {
     await native.join(event, aliceVisit, origin, id);
     await settled();
 
+    // A channel that is gone is an answer, not a broken connection.
+    assert.equal(await native.readChannel(event, aliceVisit, "nowhere"), undefined);
+    const renamed = { action: "update", id: "nowhere", changes: { name: { from: "a", to: "b" } } };
+    assert.deepEqual(await native.changeChannel(event, aliceVisit, renamed, "r"), { state: "missing" });
     const read = await native.readSettings(event, aliceVisit);
     assert.deepEqual(read, { revision: 0, name: first.name, description: state.metadata.branding.description, direct: true });
     const change = { name: "Arcade", description: null, direct: false };

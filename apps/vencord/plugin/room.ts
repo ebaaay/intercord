@@ -12,7 +12,7 @@ export type Room = {
     ids: ViewIds; address: string; server: Directory; channel: Channel; session?: MemberVisit; ownership?: OwnershipView;
     ownershipChanged?: () => void;
     revoked: () => void; refreshDirectory: React.MutableRefObject<() => void>;
-    forumRefresh?: React.MutableRefObject<(failedOnly?: boolean) => void>;
+    forumRefresh?: React.MutableRefObject<(idle?: boolean) => void>;
     attachmentReceipts?: WeakMap<DraftAttachment, string>;
     beginDelete: ReturnType<typeof useReadState>["beginDelete"];
 };
