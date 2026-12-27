@@ -143,6 +143,30 @@ test("an open forum looks for new threads when nothing else happens, and a refre
     assert.doesNotMatch(ui.text(), /Can’t refresh forum threads/);
 });
 
+test("the community passes an idle notice on as idle, not as a change", async () => {
+    const notices = [], notice = () => new Promise(resolve => notices.push(resolve));
+    let lists = 0;
+    const { ui, session, directory } = setup();
+    const { Session } = ui.load("Community.tsx", "Session", {
+        api: { community: async () => directory(forumChannel()) },
+        forum: { forumList: async (...args) => { lists++; return args[5].cursor ? page(2) : { ...page(1), nextCursor: "vfc1.aa" }; } },
+        directoryLive: { watchDirectory: notice, nextDirectoryUpdate: notice, unwatchDirectory() {} }
+    });
+    ui.render(Session, { reads: new Map(), address: "host.test", accountId: "1", session, sidebar: {} });
+    await ui.settle();
+    const shown = () => ui.all(({ props }) => props.className === "ic-forum-thread").length;
+    ui.button("Load more threads").props.onClick();
+    await ui.settle();
+    const before = lists;
+    // A change starts the list again. Quiet seconds leave a longer one alone.
+    notices.shift()("idle");
+    await ui.settle();
+    assert.deepEqual([lists, shown()], [before, 2]);
+    notices.shift()("refresh");
+    await ui.settle();
+    assert.deepEqual([lists, shown()], [before + 1, 1]);
+});
+
 test("a quiet check never drops loaded threads or runs in a hidden window", async () => {
     let lists = 0, more = async () => page(2);
     const document = { hidden: false };

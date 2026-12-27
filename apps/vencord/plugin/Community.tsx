@@ -153,7 +153,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
                             refreshDirectory.current();
                         });
                     }
-                    // An idle notice comes after 20 quiet seconds.
+                    // An idle notice comes after about 20 quiet seconds.
                     forumRefresh.current(notice === "idle");
                     notice = await live.nextDirectoryUpdate(key);
                 }
