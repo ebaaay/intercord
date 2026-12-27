@@ -3,13 +3,15 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { chmod, mkdtemp, rmdir, unlink, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, rmdir, stat, unlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
+import { startIdentity } from "../../src/startIdentity.mjs";
 import { local, materials } from "../../test/productPeer.mjs";
 
 const totals = "intercord-id: Discord token revocations since start: 0 failed, 0 unknown, 0 succeeded\n";
@@ -113,4 +115,18 @@ test("standalone provider startup: pinned TLS entry, no output except totals and
     await chmod(join(directory, "session-key"), 0o400);
     await chmod(directory, 0o700);
     await run({}, false);
+});
+
+test("a Unix socket takes the place of the port", async t => {
+    const folder = await mkdtemp(join(tmpdir(), "identity-"));
+    t.after(() => rmdir(folder));
+    const { config: { port, ...config }, keys, ca } = materials();
+    const socket = join(folder, "web.sock");
+    const app = await startIdentity({ ...config, socket }, keys);
+    t.after(app.close);
+    assert.equal((await stat(socket)).mode & 0o777, 0o660);
+    assert.equal((await local({ ca, socketPath: socket }, "/pair")).status, 200);
+    app.close();
+    await app.closed;
+    await assert.rejects(stat(socket), { code: "ENOENT" });
 });

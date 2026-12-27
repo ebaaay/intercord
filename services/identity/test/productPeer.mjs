@@ -30,9 +30,9 @@ export function materials() {
     return { config, keys: { signingSeed, memberKey: randomBytes(32), sessionKey: randomBytes(32), cert, key }, ca, publicKey };
 }
 
-export async function local({ ca, port, servername = host }, path, headers = {}, body = "", signal) {
+export async function local({ ca, port, socketPath, servername = host }, path, headers = {}, body = "", signal) {
     const req = request({
-        host: "127.0.0.1", servername, port, ca, path, method: body ? "POST" : "GET",
+        host: "127.0.0.1", servername, port, socketPath, ca, path, method: body ? "POST" : "GET",
         headers: { host: servername, ...headers, "content-length": Buffer.byteLength(body) },
         signal: signal ?? AbortSignal.timeout(5000), agent: false
     });
