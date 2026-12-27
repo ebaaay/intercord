@@ -164,14 +164,22 @@ async function compare(target, {expected, lost, save}) {
 
     // Walking back in small steps must give the same page.
     const walked = [];
+    let shortPage = false;
     for (let step = 0, last = ""; step < 60; step++) {
       const part = await request(target, `${v10(channel.discordId)}?limit=4${last && "&before=" + last}`);
       assert.ok(Array.isArray(part));
       if (!part.length) break;
+      assert.ok(part.length <= 4, `#${channel.id} returned ${part.length} rows for limit=4`);
+      assert.ok(!shortPage, `#${channel.id} returned rows after a short page`);
       walked.push(...part);
       last = part.at(-1).id;
+      shortPage = part.length < 4;
     }
     assert.deepEqual(walked, page, `#${channel.id} read in steps`);
+    if (page.length) {
+      const withoutLimit = await request(target, `${v10(channel.discordId)}?before=${page[0].id}`);
+      assert.deepEqual(withoutLimit, page.slice(1), `#${channel.id} before without limit`);
+    }
     if (save) await keep(`${save}-${channel.id}`, page);
     history[channel.id] = page;
   }
