@@ -45,6 +45,8 @@ test("web links reach Discord's parser, and no other address does", () => {
 });
 
 test("Discord's own objects stay text, and only an https invite is a link", () => {
+    // An address in angle brackets becomes a mail link even without a scheme.
+    for (const text of ["<mailto:ada@example.org>", "<ada@example.org>", "<sms:123>"]) assert.ok(row(text).records[0].startsWith("<" + gap), text);
     for (const text of ["<@123>", "<#123>", "<:smile:123>", "<a:smile:123>", "discord.gg/abc"])
         assert.ok(row(text).records[0].includes(gap), text);
     for (const link of ["https://discord.com/channels/1/2", "https://ptb.discord.com/channels/1/2/3", "http://discordapp.com/channels/@me/2"])
