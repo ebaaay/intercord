@@ -150,14 +150,10 @@ pub(super) fn exact_key(row: &Document, key: Document) -> MongoResult<()> {
 }
 
 impl Store<'_> {
-    fn scope_filter(&self) -> Document {
-        doc! {"_id.origin":self.scope.origin, "_id.community":self.scope.community_id}
-    }
-
     pub(super) fn member_count(&self, session: &mut ClientSession) -> MongoResult<u64> {
         self.db
             .collection::<Document>("members")
-            .count_documents(self.scope_filter())
+            .count_documents(rows::of_community(self.scope))
             .limit(MAX_MEMBERS + 1)
             .session(session)
             .run()
@@ -185,7 +181,7 @@ impl Store<'_> {
         let mut cursor = self
             .db
             .collection::<Document>("members")
-            .find(self.scope_filter())
+            .find(rows::of_community(self.scope))
             .limit(MAX_MEMBERS as i64 + 1)
             .session(&mut *session)
             .run()?;
@@ -538,9 +534,13 @@ impl Store<'_> {
             return Ok(Err(Failure::Invalid));
         }
         let now = DateTime::now();
-        let mut written = self.scope_filter();
-        written.insert("_id.channel", channel);
-        written.insert("author", author);
+        // The fields of the index that serves the write limits.
+        let written = doc! {
+            "_id.origin": self.scope.origin,
+            "_id.community": self.scope.community_id,
+            "_id.channel": channel,
+            "author": author
+        };
         let slowmode_seconds = if bypass_slowmode { 0 } else { slowmode_seconds };
         if let Some(limit) =
             self.write_limited(session, "messages", &written, slowmode_seconds, now)?

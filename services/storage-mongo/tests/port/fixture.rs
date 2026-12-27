@@ -371,20 +371,31 @@ impl Fixture {
         client(&fs::read_to_string(self.dir.join("uri")).unwrap()).database("admin")
     }
 
-    /// The reads of one collection that `work` causes, as MongoDB's profiler
-    /// records them.
-    pub fn profiled_reads(&self, collection: &str, work: impl FnOnce()) -> Vec<Document> {
+    /// Everything that `work` makes the server do, as MongoDB's profiler
+    /// records it.
+    pub fn profiled(&self, work: impl FnOnce()) -> Vec<Document> {
         let db =
             client(&fs::read_to_string(self.dir.join("watcher")).unwrap()).database("intercord");
+        let entries = db.collection::<Document>("system.profile");
+        entries.drop().run().checked();
         db.run_command(doc! {"profile": 2}).run().checked();
         work();
         db.run_command(doc! {"profile": 0}).run().checked();
-        db.collection::<Document>("system.profile")
-            .find(doc! {"op": "query", "ns": format!("intercord.{collection}")})
+        entries
+            .find(doc! {"ns": {"$ne": "intercord.system.profile"}})
             .run()
             .checked()
             .map(|entry| entry.checked())
             .collect()
+    }
+
+    /// The reads of one collection that `work` causes.
+    pub fn profiled_reads(&self, collection: &str, work: impl FnOnce()) -> Vec<Document> {
+        let ns = format!("intercord.{collection}");
+        let mut entries = self.profiled(work);
+        entries
+            .retain(|entry| entry.get_str("op") == Ok("query") && entry.get_str("ns") == Ok(&ns));
+        entries
     }
 
     /// Rename a collection, which keeps its rows and indexes.

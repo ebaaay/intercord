@@ -18,6 +18,7 @@ mod hierarchy;
 mod init;
 mod messages;
 mod moderation;
+mod neighbours;
 mod owner_invite;
 mod rate_limit_wait;
 mod roles;

@@ -1,0 +1,168 @@
+//! Commands read their own community, however many others share the database.
+use super::*;
+use intercord_storage_mongo::{commands, schema::collections};
+
+/// Communities with a copy of every row, sorted before and after ours.
+const NEIGHBOURS: usize = 150;
+/// More than any command here needs, and less than one row per neighbour.
+const MOST: i64 = 50;
+
+fn id(ch: char) -> String {
+    format!("m_{}", ch.to_string().repeat(43))
+}
+
+/// Name another community in a key. Audit keys can nest it one level down.
+fn moved(row: &Document, community: &str) -> Document {
+    let mut row = row.clone();
+    let mut key = row.get_document("_id").unwrap().clone();
+    if key.contains_key("community") {
+        key.insert("community", community);
+    } else {
+        let field = ["scope", "member"]
+            .into_iter()
+            .find(|field| key.contains_key(field))
+            .expect("row without a community");
+        let mut scope = key.get_document(field).unwrap().clone();
+        assert!(scope.insert("community", community).is_some());
+        key.insert(field, scope);
+    }
+    row.insert("_id", key);
+    row
+}
+
+fn add_neighbours(db: &Database) {
+    for collection in collections() {
+        let rows = db.collection::<Document>(collection.name);
+        let ours: Vec<_> = rows
+            .find(doc! {})
+            .run()
+            .checked()
+            .map(Checked::checked)
+            .collect();
+        let copies: Vec<_> = (0..NEIGHBOURS)
+            .flat_map(|n| {
+                let side = if n % 2 == 0 { "35" } else { "37" };
+                let community = format!("0194ad{side}-298f-7b7a-aee5-{n:012x}");
+                ours.iter()
+                    .map(|row| moved(row, &community))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        if !copies.is_empty() {
+            rows.insert_many(copies).run().checked();
+        }
+    }
+}
+
+fn number(entry: &Document, field: &str) -> i64 {
+    entry.get(field).map_or(0, |value| {
+        value
+            .as_i64()
+            .or_else(|| value.as_i32().map(i64::from))
+            .unwrap()
+    })
+}
+
+#[test]
+#[ignore = "requires pinned MongoDB"]
+fn no_command_reads_the_rows_of_other_communities() {
+    let fixture = Fixture::create();
+    let db = fixture.database();
+    let mut port = Port::start(&fixture);
+    let mut channels = forum_channels("Read first.", forum_tags(&[("bug", "Bug", false, false)]));
+    channels
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"talk","name":"talk","type":"voice",
+        "parentId":null,"position":2,"topic":null,"slowmode":0,"overwrites":[]}));
+    // Ann owns the community. Every collection that a command reads gets rows.
+    for ch in ['a', 'b', 'c', 'd', 'e'] {
+        let joined = port.send(proof(&id(ch), &ch.to_string(), Some(0)));
+        assert_eq!(joined["revision"], 1, "{joined}");
+    }
+    let mut ok = |request: Value| {
+        let reply = port.send(request.clone());
+        assert_eq!(reply["ok"], true, "{request}: {reply}");
+        reply
+    };
+    ok(replace_channels("a", 0, channels.clone()));
+    let upload = |nonce: &str, data: &str| {
+        attachment_upload("b", "general", nonce, "a.txt", "text/plain", data)
+    };
+    let file = ok(upload("file-1", "YQ=="))["attachment"]["id"].clone();
+    let thread = ok(forum_post("b", "help", "t-1", "Title", &["bug"], "Text"));
+    let thread = thread["thread"]["id"].as_str().unwrap().to_owned();
+    ok(forum_reply("b", &thread, "r-1", "Reply"));
+    ok(post("b", "Hello"));
+    ok(apply_timeout("a", &id('d'), 1, 600, "timeout-1"));
+    ok(json!({"op":"consent_ownership","session":hash("c"),"revision":0}));
+    add_neighbours(&db);
+
+    let by = |op: &str, seed: &str| json!({"op":op,"session":hash(seed)});
+    let mut again = post("b", "Again");
+    again["nonce"] = json!("again");
+    let mut admit = by("voice_admit", "a");
+    admit["channel"] = json!("talk");
+    admit["seat"] = json!("listen");
+    let mut consent = by("consent_ownership", "b");
+    consent["revision"] = json!(0);
+    let mut transfer = by("transfer_ownership", "a");
+    transfer["target"] = json!(id('b'));
+    transfer["target_generation"] = json!(1);
+    transfer["revision"] = json!(0);
+    let requests = [
+        json!({"op":"ping"}),
+        json!({"op":"settings"}),
+        by("auth", "b"),
+        by("channels", "b"),
+        by("directory", "b"),
+        by("ownership", "a"),
+        by("roles", "a"),
+        history("b"),
+        history_page("b", None),
+        again,
+        upload("file-2", "Yg=="),
+        attachment_get("b", file.as_str().unwrap()),
+        forum_list("b", "help"),
+        forum_post("b", "help", "t-2", "Other", &["bug"], "Text"),
+        forum_reply("b", &thread, "r-2", "Reply"),
+        forum_thread("b", &thread),
+        forum_thread_page("b", &thread, None),
+        forum_update("a", &thread, "u-1", Some(true), None, None),
+        observe_timeouts("a"),
+        admit,
+        role_replace("a", 1, json!([]), json!([])),
+        replace_channels("a", 2, channels),
+        proof(&id('f'), "f", Some(0)),
+        proof(&id('b'), "b-2", None),
+        apply_timeout("a", &id('c'), 1, 60, "timeout-2"),
+        kick("a", &id('e'), 1, "kick-1"),
+        consent,
+        transfer,
+        by("leave", "a"),
+        by("revoke", "b-2"),
+    ];
+    // A new command needs a line above.
+    let mut listed: Vec<_> = requests.iter().map(|r| r["op"].as_str().unwrap()).collect();
+    listed.sort_unstable();
+    let mut every: Vec<_> = commands().map(|command| command.op).collect();
+    every.sort_unstable();
+    assert_eq!(listed, every);
+
+    let mut wide = vec![];
+    for request in requests {
+        let op = request["op"].clone();
+        let entries = fixture.profiled(|| {
+            ok(request);
+        });
+        for entry in &entries {
+            let read = (number(entry, "docsExamined"), number(entry, "keysExamined"));
+            if read.0 > MOST || read.1 > MOST {
+                let plan = entry.get_str("planSummary").unwrap_or_default();
+                let ns = entry.get_str("ns").unwrap();
+                wide.push(format!("{op} {ns} {plan}: {read:?} rows and keys"));
+            }
+        }
+    }
+    assert!(wide.is_empty(), "{wide:#?}");
+}

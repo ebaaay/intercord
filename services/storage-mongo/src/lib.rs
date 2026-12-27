@@ -348,14 +348,12 @@ impl<'a> Store<'a> {
             .read(session, "ownership", rows::key(self.scope))?
             .ok_or_else(|| Error::custom(StoreError::Denied))?;
         let owner = rows::ownership(self.scope, &owner_row).map_err(Error::custom)?;
+        let mut active = rows::of_community(self.scope);
+        active.insert("active", true);
         let mut cursor = self
             .db
             .collection::<Document>("members")
-            .find(doc! {
-                "_id.origin": self.scope.origin,
-                "_id.community": self.scope.community_id,
-                "active": true
-            })
+            .find(active)
             .limit(257)
             .session(&mut *session)
             .run()?;
