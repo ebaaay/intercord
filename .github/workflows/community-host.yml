@@ -1,0 +1,82 @@
+name: Community host units
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/community-host.yml
+      - deploy/host/**
+      - deploy/lib/**
+      - deploy/intercord-db.service
+      - deploy/intercord-host.service
+      - config/**
+      - mix.exs
+      - mix.lock
+      - services/elixir/gateway/lib/**
+      - services/storage-mongo/Cargo.lock
+      - services/storage-mongo/src/**
+      - services/storage/src/**
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/community-host.yml
+      - deploy/host/**
+      - deploy/lib/**
+      - deploy/intercord-db.service
+      - deploy/intercord-host.service
+      - config/**
+      - mix.exs
+      - mix.lock
+      - services/elixir/gateway/lib/**
+      - services/storage-mongo/Cargo.lock
+      - services/storage-mongo/src/**
+      - services/storage/src/**
+
+permissions:
+  contents: read
+
+jobs:
+  community-host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      RUSTUP_TOOLCHAIN: '1.96.0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
+        with:
+          otp-version: '27'
+          elixir-version: '1.18'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Get the pinned MongoDB and its shell
+        run: |
+          fetch() {
+            curl --fail --silent --show-error --retry 5 --max-time 180 "$1" --output "$RUNNER_TEMP/$3.tgz"
+            echo "$2  $RUNNER_TEMP/$3.tgz" | sha256sum --check
+            mkdir "$RUNNER_TEMP/$3"
+            tar -xzf "$RUNNER_TEMP/$3.tgz" -C "$RUNNER_TEMP/$3" --strip-components=2 --wildcards "*/bin/$3"
+          }
+          # The same archive as in tools/run-mongo-it.sh.
+          fetch https://fastdl.mongodb.org/linux/mongodb-linux-x86_64-ubuntu2404-8.0.40.tgz \
+            edaa3ca6b02ee9f48b980fbd435b463701dc24a881bd071739241d4aadafa9fa mongod
+          fetch https://downloads.mongodb.com/compass/mongosh-2.5.10-linux-x64.tgz b9c003d80dbf20d2bb2ad097abe7997a5e2a6a349af96b8510c741570116fc79 mongosh
+      - name: Build as a normal user
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+          deploy/host/build.sh "$RUNNER_TEMP/build"
+      - name: Set up, use, break, update and remove a host
+        run: >-
+          sudo env "RUNNER_ENVIRONMENT=$RUNNER_ENVIRONMENT" "PATH=$RUNNER_TEMP/mongosh:$PATH"
+          deploy/host/test/units.sh "$RUNNER_TEMP/build" "$RUNNER_TEMP/mongod/mongod" "$(command -v node)"
+      # As in a Proxmox container with nesting, where some limits cannot work.
+      - name: The same in a container
+        run: |
+          node=$(dirname "$(dirname "$(command -v node)")")
+          CONTAINER_FOLDERS=$RUNNER_TEMP/build:$RUNNER_TEMP/mongod:$RUNNER_TEMP/mongosh:$node \
+            CONTAINER_PATH=$RUNNER_TEMP/mongosh:$node/bin \
+            deploy/lib/test/container.sh deploy/host/test/units.sh "$RUNNER_TEMP/build" "$RUNNER_TEMP/mongod/mongod" "$node/bin/node"

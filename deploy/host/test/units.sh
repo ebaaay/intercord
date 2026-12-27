@@ -1,0 +1,371 @@
+#!/usr/bin/env bash
+# Sets up a community host as deploy/host/README.md describes and checks it. It
+# changes the system, so it only runs on a disposable hosted runner.
+#   sudo deploy/host/test/units.sh BUILD MONGOD NODE
+set -euo pipefail
+
+if [[ ${RUNNER_ENVIRONMENT:-} != github-hosted || $EUID != 0 ]]; then
+    echo 'Run this as root on a hosted runner. It installs services.' >&2
+    exit 1
+fi
+
+build=${1:?usage: units.sh BUILD MONGOD NODE}
+mongod=${2:?usage: units.sh BUILD MONGOD NODE}
+node=${3:?usage: units.sh BUILD MONGOD NODE}
+here=$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")
+root=$(readlink -f -- "$here/../../..")
+work=$(mktemp -d)
+tool=("$root/deploy/host/intercord-host.sh")
+etc=/etc/intercord-host
+socket=/run/intercord-gateway/web.sock
+origin=https://community.unregisteredzone
+report() {
+    systemctl --no-pager -l status intercord-db intercord-host
+    journalctl --no-pager -n 30 -u intercord-host | cut -c1-400
+    # MongoDB writes a lot. Only warnings and errors.
+    journalctl --no-pager -o cat -n 400 -u intercord-db | grep -vE '"s":"[ID]' | tail -20 | cut -c1-400
+}
+trap 'status=$?; if ((status)); then report || true; fi; exit $status' EXIT
+fail() { echo "FAILED: $*" >&2; exit 1; }
+# The command must fail and say this.
+refused() {
+    local text=$1
+    shift
+    if "$@" >"$work/refused" 2>&1; then fail "not refused: $*"; fi
+    grep -qF -- "$text" "$work/refused" || fail "another reason: $(cat "$work/refused")"
+}
+show() { systemctl show -p "$2" --value "$1"; }
+settle() { for _ in {1..600}; do if "$@" >/dev/null 2>&1; then return; fi; sleep 0.1; done; return 1; }
+healthy() { [[ $(curl -fsS --max-time 5 --unix-socket $socket http://localhost/health) == *'"storage":"mongo"'* ]]; }
+person() { "$node" "$here/people.mjs" "$work/id-key" $etc/host.env "$work/person" "$@"; }
+secrets() { (cd $etc && sha256sum db-keyfile db-password member-key mongo-uri host.env); }
+current() { readlink -f /opt/intercord-host/current; }
+# Both services run the programs of the current version.
+runs_current() {
+    [[ $(readlink "/proc/$(show intercord-db MainPID)/exe") == "$(current)/mongod" ]] || return 1
+    # The start script of the gateway replaces itself with the Erlang machine.
+    [[ $(readlink "/proc/$(show intercord-host MainPID)/exe") == "$(current)/gateway/"*beam.smp ]]
+}
+# An unprivileged container may not filter addresses, and shares some settings
+# of the kernel with its host.
+container=$(systemd-detect-virt --container || true)
+
+echo '== install and set up'
+openssl genpkey -algorithm ed25519 -out "$work/id-key"
+openssl pkey -in "$work/id-key" -pubout -outform DER | tail -c 32 >"$work/id-public"
+refused 'install first' "${tool[@]}" setup $origin https://id.unregisteredzone "$work/id-public"
+chmod 755 "$work"
+cp -r "$root/deploy" "$work/deploy"
+refused 'as root' runuser -u nobody -- "$work/deploy/host/intercord-host.sh" remove
+refused 'MongoDB 8.0 is needed' "${tool[@]}" install "$build" /bin/true
+# Under another file name, as people may save it.
+cp "$mongod" "$work/mongod-8"
+"${tool[@]}" install "$build" "$work/mongod-8"
+systemd-analyze verify /etc/systemd/system/intercord-{db,host}.service
+refused 'setup first' "${tool[@]}" mongo --check
+refused 'different addresses' "${tool[@]}" setup $origin $origin "$work/id-public"
+[[ ! -e $etc ]] || fail 'a refused setup left something behind'
+# A setup that stops before its end. The database runs then, without any user.
+mkdir "$work/bin"
+printf '#!/bin/sh\nexit 1\n' >"$work/bin/mongosh"
+# Nobody may read a secret, not even while it is written.
+cat >"$work/bin/openssl" <<SHIM
+#!/bin/bash
+folder=\$(dirname "\$(readlink /proc/\$\$/fd/1)")
+[[ \$folder == /etc/intercord-host/* ]] && stat -c '%a %U' "\$folder" >>$work/folders
+exec $(command -v openssl) "\$@"
+SHIM
+chmod 755 "$work"/bin/*
+refused 'Run setup again' env "PATH=$work/bin:$PATH" "${tool[@]}" setup $origin https://id.unregisteredzone "$work/id-public"
+[[ ! -e $etc/host.env ]] || fail 'an unfinished setup looks finished'
+refused 'setup first' "${tool[@]}" mongo --check
+# No other user of this machine can take the empty database.
+install -m 755 "$(readlink -f "$(command -v mongosh)")" "$work/mongosh"
+stranger() { runuser -u nobody -- env HOME=/tmp "$work/mongosh" --quiet --port 27018 --eval "$1" >"$work/stranger" 2>&1; }
+if stranger 'db.getSiblingDB("admin").createUser({ user: "me", pwd: "me", roles: ["root"] })'; then fail 'a stranger made the first user'; fi
+grep -i 'requires authentication' "$work/stranger" >/dev/null || fail "another reason: $(cat "$work/stranger")"
+if stranger 'rs.initiate()'; then fail 'a stranger started the replica set'; fi
+# Undo works from here too, together with settings from systemctl edit.
+mkdir -p /etc/systemd/system/intercord-db.service.d
+"${tool[@]}" remove
+"${tool[@]}" delete-data $origin
+[[ -z $(find /etc /opt /var/lib /run -name '*intercord-host*' -o -name '*intercord-db*' 2>/dev/null) ]] || fail 'undo of an unfinished setup left something'
+"${tool[@]}" install "$build" "$mongod"
+env "PATH=$work/bin:$PATH" "${tool[@]}" setup $origin https://id.unregisteredzone "$work/id-public" >/dev/null 2>&1 || true
+secret_files() { (cd $etc && sha256sum db-keyfile db-password member-key); }
+secret_files >"$work/first-secrets"
+# This one finishes, with the same secrets.
+"${tool[@]}" setup $origin https://id.unregisteredzone "$work/id-public"
+secret_files | cmp - "$work/first-secrets" || fail 'a repeated setup changed a key'
+[[ $(sort -u "$work/folders") == '700 root' ]] || fail "somebody could read a secret: $(sort -u "$work/folders")"
+secrets >"$work/secrets"
+refused 'already set up' "${tool[@]}" setup $origin https://id.unregisteredzone "$work/id-public"
+secrets | cmp - "$work/secrets" || fail 'a refused setup changed something'
+[[ $(stat -c '%a %U' /var/lib/intercord-host) == '700 intercord-host' ]] || fail 'the data folder is open'
+[[ -z $(find $etc -type f -perm /o+r ! -name '*.env' ! -name signing-public-key ! -name .lock) ]] || fail 'a secret is readable'
+refused 'only on a terminal' "${tool[@]}" mongo --init --name 'Retro Games' --join open
+script -qec "'${tool[0]}' mongo --init --name 'Retro Games' --join open" /dev/null | tr -d '\r' >"$work/said"
+code=$(sed -nE 's/^    ([A-Za-z0-9_-]{43})$/\1/p' "$work/said")
+[[ -n $code ]] || fail 'no owner invite'
+"${tool[@]}" mongo --check
+# The service's user owns the data folder. What it puts there must not make a
+# command that runs as root touch anything else.
+mkdir -m 755 "$work/victim"
+runuser -u intercord-host -- sh -c "cd /var/lib/intercord-host && rmdir objects && ln -s '$work/victim' objects"
+"${tool[@]}" mongo --check >/dev/null 2>&1 || true
+[[ $(stat -c '%a %U' "$work/victim") == '755 root' ]] || fail 'a link in the data folder changed another folder'
+runuser -u intercord-host -- rm /var/lib/intercord-host/objects
+# intercord-mongo itself never runs as root.
+mv "$(current)/intercord-mongo" "$work/real-mongo"
+printf '#!/bin/sh\nid -un\n' >"$(current)/intercord-mongo"
+chmod 755 "$(current)/intercord-mongo"
+[[ $("${tool[@]}" mongo --check) == intercord-host ]] || fail 'intercord-mongo runs as another user'
+mv "$work/real-mongo" "$(current)/intercord-mongo"
+
+echo '== the first message'
+systemctl start intercord-host
+settle healthy || fail 'the host does not answer'
+person join "$code"
+person post 'before the restart'
+for unit in intercord-db intercord-host; do
+    pid=$(show $unit MainPID)
+    [[ $(ps -o user:20= -p "$pid" | tr -d ' ') == intercord-host ]] || fail "$unit has the wrong user"
+    grep -qE '^CapEff:\s+0+$' "/proc/$pid/status" || fail "$unit has capabilities"
+done
+# Nothing listens to the network, and other users cannot reach the database.
+runs_current || fail 'other programs run'
+for unit in intercord-db intercord-host; do
+    for setting in StartLimitIntervalUSec=0 RestartUSec=5s Restart=always MemoryMax=1073741824 LimitCORE=1; do
+        [[ $(show $unit "${setting%%=*}") == "${setting#*=}" ]] || fail "not in force for $unit: $setting"
+    done
+    calls=" $(show $unit SystemCallFilter) "
+    [[ $calls == *' socket '* && $calls != *io_uring* && $calls != *' mount '* ]] || fail "$unit may use other system calls"
+    systemd-analyze security --no-pager --threshold=25 $unit >/dev/null || fail "the sandbox of $unit is weaker than it was"
+    systemctl enable $unit 2>/dev/null
+    [[ $(systemctl is-enabled $unit) == enabled ]] || fail "$unit cannot be enabled"
+    systemctl disable $unit 2>/dev/null
+done
+# Only the database has a port, so no remote control of Erlang either.
+[[ $(ss -Hltnp | grep -E 'mongod|beam.smp|epmd' | awk '{print $4}' | sort | tr '\n' ' ') == '127.0.0.1:27018 ' ]] ||
+    fail "it listens elsewhere: $(ss -Hltnp | grep -E 'mongod|beam.smp|epmd')"
+
+echo '== nobody else can take their places'
+answers() { # USER GROUP: whether this user reaches the gateway
+    setpriv --reuid="$1" --regid="$2" --clear-groups curl -fsS --max-time 5 -o /dev/null --unix-socket $socket http://localhost/health 2>/dev/null
+}
+[[ $(stat -c '%a %U %G' /run/intercord-gateway $socket) == $'750 intercord-host intercord-host\n660 intercord-host intercord-host' ]] || fail 'wrong rights'
+# The web server is in the group.
+answers nobody intercord-host || fail 'the web server cannot reach the gateway'
+if answers nobody nogroup; then fail 'another user reaches the gateway'; fi
+if setpriv --reuid=nobody --regid=intercord-host --clear-groups touch /run/intercord-gateway/x 2>/dev/null; then fail 'the web server can put something in its folder'; fi
+# What else that group may read: only what the gateway writes for itself, and nothing in there.
+others=$(find /etc/intercord-host /var/lib/intercord-host /run/intercord-host /run/intercord-gateway -group intercord-host -perm /g+rwx ! -path /run/intercord-gateway ! -path $socket)
+[[ -z $others ]] || fail "the group can use: $others"
+systemctl stop intercord-host intercord-db
+for folder in /run/intercord-gateway /run/intercord-host; do
+    [[ ! -e $folder ]] || fail "$folder is left"
+    if runuser -u nobody -- mkdir $folder 2>/dev/null; then fail "another user can take $folder"; fi
+done
+# The port of MongoDB can be taken. Then the database does not start, and nobody connects.
+runuser -u nobody -- python3 -c '
+import socket
+server = socket.create_server(("127.0.0.1", 27018))
+print("ready", flush=True)
+while True:
+    print("somebody connected", server.accept()[1], flush=True)' >"$work/taken" 2>&1 &
+settle grep -x ready "$work/taken" || fail 'the port could not be taken'
+systemctl start intercord-host
+sleep 15
+[[ $(<"$work/taken") == ready ]] || fail "it connected to another program: $(cat "$work/taken")"
+if healthy; then fail 'the host works without its database'; fi
+pkill -u nobody -f create_server
+settle healthy || fail 'the host did not recover'
+person resume
+person read 'before the restart'
+if runuser -u nobody -- test -e /run/intercord-host/mongodb-27018.sock; then fail 'another user sees the socket'; fi
+# A worker that runs as another user than the database says so, whether the
+# folder of the socket is closed or only the socket.
+chmod 711 "$work"
+install -o nobody -m 400 $etc/mongo-uri "$work/other-uri"
+as_other() {
+    script -qec "runuser -u nobody -- env -i INTERCORD_ORIGIN=$origin INTERCORD_COMMUNITY_ID=0194ad36-298f-7b7a-aee5-a860e50fef24 \
+        INTERCORD_MONGO_URI_FILE=$work/other-uri /opt/intercord-host/current/intercord-mongo --init --name Other --join open" /dev/null
+}
+refused 'runs as another system user' as_other
+chmod 711 /run/intercord-host
+refused 'runs as another system user' as_other
+chmod 700 /run/intercord-host
+
+echo '== the sandboxes'
+mkdir -p /home/probe /opt/intercord-host/probe-folder
+chown intercord-host /opt/intercord-host/probe-folder
+install -m 644 "$here/probe.py" /opt/intercord-host/probe.py
+runuser -u intercord-host -- sh -c 'cd /var/lib/intercord-host && printf "#!/bin/sh\nexit 0\n" >probe-program && chmod 700 probe-program'
+[[ $container != none ]] || sysctl -q -w kernel.io_uring_disabled=0
+ip address add 169.254.7.7/32 dev lo
+python3 -c 'import socket, time; s = socket.create_server(("169.254.7.7", 4445)); time.sleep(600)' &
+listener=$!
+sleep 1
+runuser -u intercord-host -- python3 -I /opt/intercord-host/probe.py 2>&1 | sed 's/^probe //' >"$work/outside"
+systemctl stop intercord-host intercord-db
+for unit in intercord-db intercord-host; do
+    mkdir -p /etc/systemd/system/$unit.service.d
+    printf '[Service]\nExecStart=\nExecStart=/usr/bin/python3 -I /opt/intercord-host/probe.py\nExecPaths=/usr/bin\nRestart=no\n' \
+        >/etc/systemd/system/$unit.service.d/probe.conf
+    systemctl daemon-reload
+    systemctl start $unit || true
+    probed() { journalctl --no-pager -o cat _SYSTEMD_UNIT=$unit.service | sed -n 's/^probe //p' | grep .; }
+    settle probed || fail "the probe in $unit did not run"
+    probed >"$work/inside"
+    python3 - "$work" "$container" <<'PY' || fail "the sandbox of $unit lets it do more"
+import json, sys
+outside, inside = (json.load(open(f"{sys.argv[1]}/{name}")) for name in ("outside", "inside"))
+print("outside", outside, "\ninside ", inside)
+filtered = sys.argv[2] == "none"
+if filtered:
+    assert len(outside["works"]) == 13
+unfiltered = [] if filtered else ["reach the internet", "reach a link-local address"]
+assert inside == {"works": [*unfiltered, "write its data"], "NoNewPrivs": "1", "Seccomp": "2", "CapBnd": "0000000000000000", "dump": 0}
+PY
+    rm -r "/etc/systemd/system/${unit:?}.service.d"
+done
+kill "$listener"
+rm -r /opt/intercord-host/probe-folder /opt/intercord-host/probe.py /var/lib/intercord-host/probe-program
+systemctl daemon-reload
+systemctl reset-failed intercord-db intercord-host 2>/dev/null || true
+systemctl start intercord-db intercord-host
+settle healthy || fail 'no answer after the probes'
+
+if [[ $container == none ]]; then
+echo '== a crash leaves no key and no message on the disk'
+# Take the dump as apport and systemd-coredump do, through a pipe.
+printf '#!/bin/sh\ncat >%s/core\nmv %s/core %s/core-done\n' "$work" "$work" "$work" >"$work/save-core"
+chmod 755 "$work/save-core"
+pattern=$(cat /proc/sys/kernel/core_pattern)
+crash() { # UNIT: end it as a program error would, with a message in memory
+    rm -f "$work/core-done"
+    person resume
+    person post 'a message in memory'
+    person read 'a message in memory'
+    echo "|$work/save-core" >/proc/sys/kernel/core_pattern
+    kill -ABRT "$(show "$1" MainPID)"
+    for _ in {1..50}; do [[ ! -s $work/core-done ]] || break; sleep 0.1; done
+    echo "$pattern" >/proc/sys/kernel/core_pattern
+    settle healthy || fail "no answer after $1 crashed"
+}
+in_dump() { # what it holds
+    python3 - "$work/core-done" <<'PY'
+import mmap, sys
+with open(sys.argv[1], "rb") as file, mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as core:
+    secrets = {name: open("/etc/intercord-host/" + name, "rb").read() for name in ("db-keyfile", "db-password", "member-key")}
+    secrets["message"] = b"a message in memory"
+    print(",".join(name for name, value in secrets.items() if core.find(value) >= 0))
+PY
+}
+for unit in intercord-db intercord-host; do
+    crash $unit
+    [[ ! -e $work/core && ! -e $work/core-done ]] || fail "a crash of $unit writes a dump to disk"
+    # With the usual settings the same crash writes the message down.
+    mkdir -p /etc/systemd/system/$unit.service.d
+    printf '[Service]\nLimitCORE=0\nCoredumpFilter=default\n' >/etc/systemd/system/$unit.service.d/dump.conf
+    systemctl daemon-reload
+    systemctl restart $unit
+    settle healthy || fail 'no answer after a restart'
+    crash $unit
+    [[ $(in_dump) == *message* ]] || fail "no message in a dump of $unit with other settings either"
+    rm -r "/etc/systemd/system/${unit:?}.service.d"
+    systemctl daemon-reload
+    systemctl restart $unit
+    settle healthy || fail 'no answer after a restart'
+done
+fi
+person resume
+
+echo '== everything restarts'
+systemctl stop intercord-host intercord-db
+systemctl start intercord-host
+settle healthy || fail 'no answer after a restart'
+person resume
+person read 'before the restart'
+
+# returned UNIT PID: a new process runs, and the host answers by itself.
+echo '== the database is killed'
+gateway=$(show intercord-host MainPID)
+returned() { [[ $(show intercord-db MainPID) != "$1" && $(show intercord-db ActiveState) == active ]] && healthy; }
+pid=$(show intercord-db MainPID)
+kill -KILL "$pid"
+settle returned "$pid" || fail 'the host did not recover'
+# The same session goes on, because the gateway never stopped.
+person post 'after a crash'
+person read 'before the restart'
+[[ $(show intercord-host MainPID) == "$gateway" ]] || fail 'the gateway was restarted'
+
+echo '== the database uses too much memory'
+systemctl set-property --runtime intercord-db MemoryMax=120M MemorySwapMax=0
+pid=$(show intercord-db MainPID)
+INTERCORD_URI=$(<$etc/mongo-uri) mongosh --quiet --nodb --norc --eval '
+    const db = new Mongo(process.env.INTERCORD_URI).getDB("intercord");
+    for (let i = 0; i < 400; i++) db.memory_test.insertMany(Array.from({ length: 20 }, () => ({ text: "x".repeat(100000) + Math.random() })));
+' >/dev/null 2>&1 || true
+# Without -q: grep would stop reading early, and the pipe would count as failed.
+out_of_memory() { journalctl --no-pager -o cat -u intercord-db | grep "result 'oom-kill'" >/dev/null; }
+settle out_of_memory || fail 'it was not ended for its memory use'
+systemctl revert intercord-db
+settle returned "$pid" || fail 'the host did not recover'
+person post 'after too much memory'
+person read 'after a crash'
+[[ $(show intercord-host MainPID) == "$gateway" ]] || fail 'the gateway was restarted'
+
+echo '== update and go back'
+before=$(readlink /opt/intercord-host/current)
+"${tool[@]}" install "$build" "$mongod"
+[[ $(readlink /opt/intercord-host/current) != "$before" ]] || fail 'no new version'
+runs_current || fail 'an old program still runs after an update'
+good=$(current)
+person resume
+person read 'after a crash'
+cp -a "$build" "$work/broken"
+printf '#!/bin/sh\nexit 1\n' >"$work/broken/gateway/bin/intercord_host"
+# Twice, so that a second failure does not push out the last good version.
+for _ in 1 2; do refused 'does not work' "${tool[@]}" install "$work/broken" "$mongod"; done
+"${tool[@]}" rollback
+[[ $(current) == "$good" ]] || fail 'not the last good version'
+runs_current || fail 'going back did not start the good version'
+person resume
+person read 'after a crash'
+secrets | cmp - "$work/secrets" || fail 'an update changed a key'
+
+echo '== the journal'
+# MongoDB would write a slow change into its log, with the new content.
+INTERCORD_URI=$(<$etc/mongo-uri) mongosh --quiet --nodb --norc --eval '
+    const db = new Mongo(process.env.INTERCORD_URI).getDB("intercord");
+    for (let i = 0; i < 20; i++) db.slow_test.insertMany(Array.from({ length: 5000 }, () => ({ content: "short" })));
+    const began = Date.now();
+    db.slow_test.updateMany({}, { $set: { content: "a slow message" } });
+    if (Date.now() - began < 200) throw new Error("too fast");
+    if (db.slow_test.findOne().content !== "a slow message") throw new Error("not changed");
+    db.slow_test.drop();
+' >/dev/null || fail 'the slow change did not work'
+journalctl --no-pager -o cat -u intercord-db -u intercord-host >"$work/journal"
+for secret in "$(<$etc/db-password)" "$(<$etc/db-keyfile)" "$code" "$(xxd -p -c 64 $etc/member-key)" 'before the restart' 'a slow message' 'a message in memory'; do
+    if grep -qF -- "$secret" "$work/journal"; then fail 'the journal holds a secret or a message'; fi
+done
+
+echo '== remove, install again, then delete'
+refused 'remove first' "${tool[@]}" delete-data $origin
+"${tool[@]}" remove
+secrets | cmp - "$work/secrets" || fail 'remove changed a key'
+"${tool[@]}" install "$build" "$mongod"
+systemctl start intercord-host
+settle healthy || fail 'no answer after installing again'
+person resume
+person read 'before the restart'
+"${tool[@]}" remove
+refused 'another address' "${tool[@]}" delete-data https://other.unregisteredzone
+[[ -d /var/lib/intercord-host/db ]] || fail 'a refused delete removed data'
+"${tool[@]}" delete-data $origin
+[[ -z $(find /etc /opt /var/lib /run -name '*intercord*' 2>/dev/null) ]] || fail 'something is left'
+[[ -z $(pgrep -u intercord-host 2>/dev/null) ]] || fail 'something still runs'
+if getent passwd intercord-host >/dev/null; then fail 'the user is left'; fi
+rm -rf -- "${work:?}"
+echo 'All checks passed.'
