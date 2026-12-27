@@ -154,6 +154,7 @@ export async function openDiscord({assets, build, start = "channel", operators =
         return await route.fulfill(answerApi(request.method(), new URL(address).pathname));
       }
       if (kind === "document" || kind === "asset") {
+        session.answered.push({method: request.method(), url: address, headers: request.headers(), body: request.postData() ?? ""});
         session.loading.add(address);
         const {contentType, ...reply} = await assets.get(kind === "document" ? appDocument : address).finally(() => session.loading.delete(address));
         if (kind === "document") assets.discordBuild ??= buildNumber(reply.body);

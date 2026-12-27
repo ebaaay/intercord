@@ -1,7 +1,7 @@
 // Plays the rest of the world for an app inside the fence: Discord by the rules of network.mjs and
 // discord.mjs, and each operator by passing requests on to its gateway. Every request is recorded as it
 // came, with all header lines and its body, and of a WebSocket every message, ping, pong and close reason. What cannot
-// be read as HTTP or WebSocket is a violation. Of files, repeated header lines are recorded once.
+// be read as HTTP or WebSocket is a violation.
 // Only files under https://discord.com/assets/ are really fetched, and the app chooses which. So a file name
 // is the one thing it can send to the internet.
 import {once} from "node:events";
@@ -55,7 +55,6 @@ export async function openFront({path, tls, assets, operators, faults, via, sess
   const operatorOf = host => operators.find(operator => operator.host === host);
   const context = createSecureContext(tls);
   const sockets = new WebSocketServer({noServer: true, perMessageDeflate: false});
-  const seen = new Set();
 
   async function toOperator(operator, incoming, outgoing) {
     const body = await buffer(incoming);
@@ -88,9 +87,7 @@ export async function openFront({path, tls, assets, operators, faults, via, sess
       violation(`${incoming.method} ${address.slice(0, 200)}`);
       return reply({status: 404});
     }
-    // Thousands of files carry the same headers, so only new ones are kept for the search.
-    const fresh = raw.filter(pair => !seen.has(pair.join()) && seen.add(pair.join()));
-    if (fresh.length || body) session.answered.push({method: incoming.method, url: address, headers: {}, raw: fresh, body});
+    session.answered.push({method: incoming.method, url: address, headers: {}, raw, body});
     session.loading.add(address);
     const file = await assets.get(kind === "document" ? appDocument : address).finally(() => session.loading.delete(address));
     if (kind === "document") {
@@ -140,6 +137,9 @@ export async function openFront({path, tls, assets, operators, faults, via, sess
     if (operator) {
       const messages = [];
       const upstream = operator.socket(incoming.url, {via, raw: headerPairs(incoming), messages});
+      // Whatever ends the client's side, also before it got through, ends the operator's.
+      socket.on("error", () => {});
+      socket.on("close", () => upstream.close());
       upstream.onerror = () => socket.end("HTTP/1.1 502 Bad Gateway\r\n\r\n");
       upstream.onopen = () => accept(client => {
         record(client, messages, violation);
@@ -147,7 +147,6 @@ export async function openFront({path, tls, assets, operators, faults, via, sess
         upstream.onerror = () => client.terminate();
         upstream.onclose = () => client.terminate();
         client.on("message", data => upstream.send(data.toString()));
-        client.on("close", () => upstream.close());
       });
       return;
     }

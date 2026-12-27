@@ -34,7 +34,7 @@ sudo apt-get install --no-install-recommends xvfb libnss3-tools libgtk-3-0t64 li
 
 Vesktop's main process uses Node, which no rule inside the browser can hold back. So the whole app runs in a [network of its own](lib/fence.mjs) that has nothing but loopback. Every name leads to a [local server](lib/front.mjs), which answers for Discord by the rules below and passes the operator's requests to the gateway. `vesktop-fence` tries to get out from the page and from Node on every run. A direct attempt to reach an address outside, or a port other than 443, is blocked but leaves no record.
 
-The local server records every request as it came, with all header lines, and every message, ping, pong and close reason of a WebSocket.
+The local server records every request as it came, with all header lines, and every message, ping, pong and close reason of a WebSocket. The web client records less: of a WebSocket only the messages, so pings and close reasons are not searched there, and of headers what Chromium shows the harness for a request.
 
 One way out remains. The harness really downloads Discord's public files, by the rules below, and the app chooses which names under `/assets/` it asks for. So the app could put a little data into a file name, and Discord would see it. The harness searches those names for the operator's data, but not for your files. `/run` and your home folder are hidden from the app, except for its own folders there. It can still read everything else that you may read, such as `/tmp`, and reach programs that listen on a socket there. Use a throwaway machine if that matters.
 

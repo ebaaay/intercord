@@ -13,7 +13,10 @@ export async function run({client, session, operators: [operator]}) {
   await client.open();
   await client.write("Private to the operator");
   await client.row("Private to the operator").waitFor();
-  await client.eventually(() => operator.events.some(({op}) => op === "ready"), true, "The live connection must open");
+  // The plugin sends its first heartbeat 15 seconds after it gets ready, so this shows that the handshake and ready
+  // reached the client. The gateway's ready shows only that the harness reached the gateway.
+  await client.eventually(() => operator.connections.some(({via, messages}) => via === "desktop" && messages.includes('{"op":"ping"}')), true,
+    "The live connection must open", 40_000);
 
   const requests = operator.received.filter(({via}) => via === "desktop");
   assert.ok(requests.length >= 4 && requests.some(({method}) => method === "POST"), "Operator traffic must be recorded");

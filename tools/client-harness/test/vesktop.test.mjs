@@ -9,6 +9,7 @@ import {join} from "node:path";
 import test from "node:test";
 import {connect as connectTls} from "node:tls";
 import WebSocket, {WebSocketServer} from "ws";
+import {Client} from "../lib/client.mjs";
 import {account} from "../lib/discord.mjs";
 import {answerName, interfaces} from "../lib/fence.mjs";
 import {expected, openFront, signedIn} from "../lib/front.mjs";
@@ -17,6 +18,7 @@ import {openLine} from "../lib/operator.mjs";
 import {trapIdentity} from "../lib/trap.mjs";
 import {required} from "../scenarios/index.mjs";
 import {leftOut, shared} from "../vesktop/index.mjs";
+import {run as nativeTransport} from "../vesktop/native-transport.mjs";
 
 test("the fence sees every network interface", () => {
   const header = "Inter-|   Receive  |  Transmit\n face |bytes packets|bytes packets\n";
@@ -57,29 +59,43 @@ test("Vesktop runs every web scenario that is not left out by name", () => {
   assert.deepEqual([...shared, ...Object.keys(leftOut)].sort(), [...required].sort());
 });
 
-// The real front and records with a gateway that accepts everything. use gets a client's three ways to send.
+// The real front and records with a gateway that accepts everything. use gets a client's ways to send.
 async function throughFront(use) {
   const gateway = createServer((incoming, outgoing) => incoming.resume().on("end", () => outgoing.end("{}")));
   const live = new WebSocketServer({server: gateway});
-  await once(gateway.listen(0, "127.0.0.1"), "listening");
-  const directory = await mkdtemp(join(tmpdir(), "intercord-front-"));
-  const path = process.platform === "win32" ? "\\\\.\\pipe\\" + directory.replace(/\W/g, "-") : join(directory, "front");
-  const operator = {host: "intercord.test", ...openLine(gateway.address().port)};
+  live.on("connection", socket => socket.send('{"op":"ready"}'));
+  // Set up first, so that a failure on the way, such as a missing OpenSSL, ends the test.
+  const cleanup = [() => {
+    for (const client of live.clients) client.terminate();
+    gateway.closeAllConnections();
+    gateway.close();
+  }];
   const session = {answered: [], frames: [], held: [], loading: new Set()}, violations = [];
-  const front = await openFront({
-    path, tls: await trapIdentity(), assets: {get: async () => ({status: 200, body: Buffer.from("file")})}, operators: [operator],
-    faults: {dropAcknowledgements: 0}, via: "desktop", session, violation: text => violations.push(text), activity() {}
-  });
-  const secure = servername => () => connectTls({socket: connect(path), servername, rejectUnauthorized: false});
+  let operator;
   try {
+    await once(gateway.listen(0, "127.0.0.1"), "listening");
+    const directory = await mkdtemp(join(tmpdir(), "intercord-front-"));
+    cleanup.push(() => rm(directory, {recursive: true, force: true}));
+    const path = process.platform === "win32" ? "\\\\.\\pipe\\" + directory.replace(/\W/g, "-") : join(directory, "front");
+    operator = {host: "intercord.test", ...openLine(gateway.address().port)};
+    const front = await openFront({
+      path, tls: await trapIdentity(), assets: {get: async () => ({status: 200, body: Buffer.from("file")})}, operators: [operator],
+      faults: {dropAcknowledgements: 0}, via: "desktop", session, violation: text => violations.push(text), activity() {}
+    });
+    cleanup.push(() => front.close());
+    const secure = servername => () => connectTls({socket: connect(path), servername, rejectUnauthorized: false});
     await use({
+      operator,
+      gatewaySockets: live.clients,
       async send(host, url, headers, method = "GET") {
         const sent = request({host, path: url, method, headers, defaultPort: 443, createConnection: secure(host)}).end();
         const [answer] = await once(sent, "response");
         await once(answer.resume(), "end");
+        return answer.statusCode;
       },
       async open(headers) {
-        const socket = new WebSocket("wss://intercord.test/v1/channels/sega/live", {headers, createConnection: secure("intercord.test")});
+        const socket = new WebSocket("wss://intercord.test/v1/channels/sega/live",
+          {headers, perMessageDeflate: false, createConnection: secure("intercord.test")});
         await once(socket, "open");
         return socket;
       },
@@ -93,15 +109,55 @@ async function throughFront(use) {
     // A closing socket reaches the front a little later than the client's own event.
     await new Promise(resolve => setTimeout(resolve, 50));
   } finally {
-    await front.close();
-    for (const client of live.clients) client.terminate();
-    gateway.closeAllConnections();
-    gateway.close();
-    await rm(directory, {recursive: true, force: true});
+    for (let step = cleanup.pop(); step; step = cleanup.pop()) await step();
   }
   const data = [["message", "Private to the operator"]];
   return {leaks: findLeaks({operators: [operator], data, sessions: [session], assets: {requests: []}}).join("\n"), violations};
 }
+
+// A handshake with the plugin's own header names and a key that the front answers with 400.
+const badHandshake = send => send("intercord.test", "/v1/channels/sega/live",
+  {connection: "Upgrade", upgrade: "websocket", "sec-websocket-key": "bad", "sec-websocket-version": "13"});
+
+test("a client that does not get through leaves no connection to the gateway open", async () => {
+  await throughFront(async ({send, gatewaySockets}) => {
+    assert.equal(await badHandshake(send), 400);
+    for (const deadline = Date.now() + 2000; gatewaySockets.size && Date.now() < deadline;) await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal(gatewaySockets.size, 0);
+  });
+});
+
+// The scenario itself, with the real front and records and a stand-in for the app.
+async function transportScenario(operator) {
+  operator.token = "guest";
+  operator.received.push(...["GET", "GET", "GET", "POST"].map(method => ({
+    via: "desktop", method, path: "/", raw: [["accept", "*/*"], ["connection", "close"], ["host", operator.host],
+      ...method === "GET" ? [] : [["authorization", "Bearer guest"]]]
+  })));
+  const done = async () => {};
+  await nativeTransport({
+    operators: [operator],
+    client: {
+      discordChannel: done, open: done, write: done, row: () => ({waitFor: done}), page: {evaluate: async () => ["object", "function"]},
+      eventually: (read, expected, label) => Client.prototype.eventually(read, expected, label, 500)
+    },
+    session: {frames: [account.token], answered: [{headers: {authorization: account.token, cookie: account.cookie}}]}
+  });
+}
+
+test("native-transport fails when only the gateway's side of the live connection opened", async () => {
+  await throughFront(async ({send, operator}) => {
+    await badHandshake(send);
+    await assert.rejects(transportScenario(operator), /The live connection must open/);
+    assert.ok(operator.events.some(({op}) => op === "ready"), "The gateway's side did open");
+  });
+  await throughFront(async ({open, operator}) => {
+    const socket = await open();
+    socket.send('{"op":"ping"}');
+    await transportScenario(operator);
+    socket.terminate();
+  });
+});
 
 const token = account.token;
 const rest = "/v1/channels/sega/messages";
