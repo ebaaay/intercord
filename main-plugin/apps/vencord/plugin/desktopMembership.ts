@@ -1,0 +1,702 @@
+import { type Connection, BadRequestResponse, createChat, ForbiddenResponse, NonceConflict, type Removal, UnauthorizedResponse, UnavailableResponse } from "./chat";
+import { createHostSessionCoordinator } from "./hostSessionCoordinator";
+import { parseOffer, type WireFormat } from "./identityWire";
+import type { MemberRoute } from "./memberRoute";
+import { parseAddress } from "./protocol";
+import { RateLimitedResponse } from "./rateLimit";
+import { record, snowflake } from "./validation";
+import type { EditableChannel } from "./channelCatalog";
+import { parseMemberForumRequest } from "./forum";
+import { type ChannelAction, createChannelEditor } from "./membershipChannelEditor";
+import { createChannels } from "./membershipChannels";
+import type { FeatureRequest, FeatureSession } from "./membershipFeature";
+import { validInviteCode } from "./inviteCodes";
+import { createInvites } from "./membershipInvites";
+import { createModeration, type ModerationAction } from "./membershipModeration";
+import { createOwnership } from "./membershipOwnership";
+import { createRenewal } from "./membershipRenewal";
+import { allowedLivePath, allowedMemberRequest, allowedRequest, memberRequests } from "./membershipRequests";
+import { type CommunitySettings, createSettings, type SettingsValues } from "./membershipSettings";
+import { type FailureReason, SignInFailure } from "./signInFailure";
+import { createVoice, type VoiceLease } from "./membershipVoice";
+import { createUploads } from "./uploads";
+
+type CommunityLocation = { domain: string; origin: string; id: string; name: string; };
+// `issuer` is the sign-in service the person will use. The lab has none to name.
+// `invites` is set if members can make and manage invites here.
+type Destination = CommunityLocation & { direct: boolean; issuer?: string; invites?: true; aliases?: string[]; };
+export type MembershipObservation =
+    | ({ state: "ready"; } & Destination)
+    // Still signed in from an earlier visit.
+    | ({ state: "active"; memberId: string; } & Destination)
+    | ({ state: "unavailable" | "untrusted"; } & CommunityLocation)
+    | { state: "unsupported" | "failed"; };
+export type MembershipStatus = { state: "active" | "inactive"; memberId: string; } |
+    { state: "pending" | "expired"; } | { state: "disconnected"; reason?: Removal; } | { state: "failed"; reason?: FailureReason; };
+
+// The page behind a visit is gone: its window closed, it reloaded or went to
+// another document, or its process crashed. Discord's own routing stays in one
+// document and fires none of these.
+const pageEnds = ["destroyed", "did-navigate", "render-process-gone"] as const;
+type PageEnd = typeof pageEnds[number];
+
+export interface Sender {
+    once(event: PageEnd, listener: () => void): void;
+    removeListener(event: PageEnd, listener: () => void): void;
+}
+
+type Chat = ReturnType<typeof createChat>;
+// `sender` comes from Electron's IPC event, never from a renderer's arguments.
+type Owner = { sender: Sender; accountId: string; address: string; visit: string; controller: AbortController; };
+
+export interface MemberLiveHandlers {
+    message(text: string): void;
+    close(code?: number): void;
+}
+
+export interface MemberLiveSocket {
+    send(text: string): void;
+    close(): void;
+}
+
+interface Driver extends MemberRoute {
+    anonymous: Chat;
+    connect: (address: string) => Connection;
+}
+
+function admission(doc: Record<string, unknown>, memberId: string, wall: number, started: number,
+    expectedFormat: WireFormat, expectedDiscordId?: string) {
+    const { admission, revision, remaining_ms: remaining } = doc;
+    if (Object.keys(doc).length !== 5 || doc.member_id !== memberId ||
+        typeof admission !== "string" || typeof revision !== "number" ||
+        !Number.isSafeInteger(revision) || revision < 0 ||
+        typeof remaining !== "number" || !Number.isSafeInteger(remaining) || remaining < 1 || remaining > 120_000) {
+        throw new Error("Invalid offer");
+    }
+    parseOffer(admission, memberId, revision, expectedFormat, expectedDiscordId);
+    // Don't give time back to the client if the machine slept during the request.
+    const valid = () => Date.now() < wall + remaining && performance.now() < started + remaining;
+    return { memberId, valid, body: { admission, revision } };
+}
+
+function session(route: Driver, owner: Owner, target: Destination) {
+    const { domain, origin, id, name, direct } = target;
+    const { controller, address, accountId, sender } = owner;
+    const { signal } = controller;
+    const base = "/v1/communities/" + id;
+    const host = new URL(origin).hostname;
+    let state: MembershipStatus | undefined;
+    // Every request of this session goes through here, so that none can lose
+    // what the host said about its end.
+    let removal: Removal | undefined;
+    const driver: Driver = {
+        ...route,
+        request: (to, request) => route.request(to, request).catch(error => {
+            if (error instanceof UnauthorizedResponse) removal = error.removal;
+            throw error;
+        })
+    };
+    let offer: ReturnType<typeof admission> | undefined;
+    const liveSockets = new Set<MemberLiveSocket>();
+    const uploads = createUploads();
+    let active: {
+        member: string; chat: Chat; logout: () => void; use: (run?: (token: string) => undefined) => boolean;
+        renewal: ReturnType<typeof createRenewal>;
+    } | undefined;
+
+    function stop(reason: "expired" | "failed" | "disconnected", why?: FailureReason) {
+        for (const socket of liveSockets) socket.close();
+        liveSockets.clear();
+        active?.logout();
+        active = undefined;
+        offer = undefined;
+        // Only the public route explains itself. The lab has its own operator.
+        state = reason === "failed" && why && (driver.issuer || why === "invite" || why === "banned") ? { state: reason, reason: why }
+            : reason === "disconnected" && removal ? { state: reason, reason: removal } : { state: reason };
+        controller.abort();
+    }
+
+    function status(): MembershipStatus {
+        if (offer && !offer.valid() || active && !active.use()) stop("expired");
+        return state ?? { state: "disconnected" };
+    }
+
+    // Run one request with the bearer. While a renewal has had no answer for too
+    // long, the bearer may be a replaced one, and using it would end the sign-in.
+    function withBearer(run: (token: string) => undefined) {
+        if (active && !active.renewal.safe()) throw new UnavailableResponse("Waiting for the session to be renewed");
+        return !!active?.use(run);
+    }
+
+    // For a request that takes minutes. Call the result once it is over.
+    function holdBearer() {
+        if (!active) throw new Error("No member session");
+        return active.renewal.hold();
+    }
+
+    // This client and its directory cache belong to a single visit. Discovery
+    // stays anonymous. Only the approved v1 member routes can receive a bearer.
+    function client(memberId: string) {
+        return createChat(key => {
+            const anonymous = driver.connect(key);
+            const deadline = AbortSignal.any([signal, AbortSignal.timeout(5000)]);
+            return {
+                member: {
+                    domain, origin, id, memberId,
+                    current: () => !signal.aborted && status().state === "active",
+                    invalidate: () => stop("disconnected"),
+                    trusts: issuer => driver.trusts(origin, issuer)
+                },
+                canSend: true,
+                async request(hostname, path, limit, write) {
+                    deadline.throwIfAborted();
+                    if (!write && ((hostname === domain && path === "/.well-known/communities") ||
+                        (hostname === host && path === base))) {
+                        try {
+                            return await anonymous.request(hostname, path, limit);
+                        } catch (error) {
+                            if (error instanceof ForbiddenResponse || error instanceof UnauthorizedResponse) stop("disconnected");
+                            throw error;
+                        }
+                    }
+                    // Validate the complete route, query and body before any credential is consumed.
+                    if (hostname !== host || !allowedMemberRequest(id, write?.method ?? "GET", path, write?.body)) {
+                        stop("disconnected");
+                        throw new Error("Unsupported member request");
+                    }
+                    const request = { path, method: write?.method ?? "GET" as const, body: write?.body, limit };
+                    function start(send: (credential: string) => Promise<unknown>) {
+                        let response: Promise<unknown> | undefined;
+                        if (!withBearer(credential => { response = send(credential); }) || !response) {
+                            stop("expired");
+                            throw new Error("No member session");
+                        }
+                        return response;
+                    }
+                    const response = path === base + "/attachments" && write?.body && "data" in write.body
+                        ? uploads.run(write.body.nonce, holdBearer, upload =>
+                            start(credential => driver.request(origin, { ...request, credential, signal, upload })))
+                        : start(credential => driver.request(origin, { ...request, credential, signal: deadline }));
+                    try {
+                        const result = await response;
+                        if (status().state !== "active") throw new Error();
+                        return result;
+                    } catch (error) {
+                        if (error instanceof Error && error.message === "Upload stopped") throw error;
+                        // Attachment denial can mean a missing file or a channel
+                        // permission change. A message or forum write can race
+                        // with a lock or a role change, and one channel can be
+                        // hidden. Session failures use HTTP 401.
+                        if (error instanceof ForbiddenResponse &&
+                            (path.startsWith(base + "/channels/") || path === base + "/attachments" || path.startsWith(base + "/attachments/") ||
+                                write && (/^\/v1\/channels\/[^/]+\/messages$/.test(path) ||
+                                    parseMemberForumRequest(id, write.method, path, write.body)))) throw error;
+                        if (error instanceof ForbiddenResponse || error instanceof UnauthorizedResponse) {
+                            stop("disconnected");
+                            throw new ForbiddenResponse("Member access revoked");
+                        }
+                        if (error instanceof NonceConflict || error instanceof BadRequestResponse ||
+                            error instanceof RateLimitedResponse) throw error;
+                    }
+                    throw new Error("Member request failed");
+                }
+            };
+        });
+    }
+
+    async function exchange(memberId: string, action: "resume" | "join", body: object | undefined,
+        valid?: (current: Awaited<ReturnType<Chat["discover"]>>) => boolean,
+        expectedFormat?: WireFormat, expectedDiscordId?: string) {
+        // Recheck after external browser consent and again at the Join click.
+        const current = await driver.anonymous.discover(address);
+        signal.throwIfAborted();
+        if (valid && !valid(current)) return stop("expired");
+        if (current.domain !== domain || current.origin !== origin || current.id !== id ||
+            current.name !== name || current.membership?.direct !== direct ||
+            !driver.trusts(origin, current.signIn?.issuer)) throw new Error("Destination changed");
+
+        const scope = { accountId, domain, origin, communityId: id, memberId };
+        let next: ReturnType<typeof admission> | undefined;
+        let refused: "invite" | "banned" | undefined;
+        const coordinator = createHostSessionCoordinator({
+            now: () => performance.now(),
+            operate: () => undefined,
+            async exchange() {
+                const wall = Date.now(), at = performance.now();
+                const request = driver.request(origin, { path: base + "/membership/" + action, method: "POST", body, signal });
+                const withInvite = !!body && "invite" in body;
+                body = undefined;
+                const result = await request.catch(error => {
+                    // The host answers the same for every code that does not work.
+                    if (error instanceof ForbiddenResponse) refused = error.removal === "banned" ? "banned" : withInvite ? "invite" : undefined;
+                    throw error;
+                });
+                signal.throwIfAborted();
+                if (record(result) && result.state === "inactive" && action === "resume") {
+                    if (!expectedFormat) throw new Error("Invalid offer");
+                    next = admission(result, memberId, wall, at, expectedFormat, expectedDiscordId);
+                    return;
+                }
+                if (!record(result) || Object.keys(result).length !== 2 || !record(result.metadata) ||
+                    Object.keys(result.metadata).length !== 4) throw new Error("Invalid grant");
+                return result;
+            }
+        });
+        const installed = await coordinator.begin(scope).approve(scope);
+        if (signal.aborted) return coordinator.logout();
+        if (installed) {
+            active = {
+                member: memberId,
+                chat: client(memberId), logout: coordinator.logout,
+                use: run => coordinator.use(scope, run && ((_destination, credential) => run(credential))),
+                renewal: createRenewal(coordinator.left(), {
+                    signal, ended: () => stop("disconnected"),
+                    install: (result, bearer, sent) => coordinator.replace(scope, result, bearer, sent),
+                    async send(next) {
+                        let response: Promise<unknown> | undefined;
+                        if (!active?.use(credential => {
+                            response = driver.request(origin, {
+                                path: base + "/membership/session/renew", method: "POST", body: { next }, credential,
+                                signal: AbortSignal.any([signal, AbortSignal.timeout(5000)])
+                            });
+                        }) || !response) {
+                            stop("expired");
+                            throw new Error("No member session");
+                        }
+                        return response;
+                    }
+                })
+            };
+            state = { state: "active", memberId };
+        } else if (next) {
+            offer = next;
+            state = { state: "inactive", memberId };
+        } else stop("failed", refused ?? "community");
+    }
+
+    function start(action: "resume" | "join", approvedOrigin: string, approvedId: string, invite?: string, alias?: string): MembershipStatus {
+        if (signal.aborted || approvedOrigin !== origin || approvedId !== id) return { state: "failed" };
+        if (action === "join" && (direct ? invite !== undefined : !validInviteCode(invite))) return { state: "failed" };
+        if (action === "resume" ? !!state : status().state !== "inactive" || !offer) return { state: "failed" };
+        const selected = offer;
+        offer = undefined;
+        state = { state: "pending" };
+        const work = selected ? exchange(selected.memberId, "join", invite ? { ...selected.body, invite } : selected.body, current => {
+            if (alias !== undefined && !current.aliases?.includes(alias)) throw new SignInFailure("invite");
+            return selected.valid();
+        }) :
+            driver.identify(target, signal, { sender, accountId }).then(({ memberId, proof, format, discordId }) => {
+                signal.throwIfAborted();
+                // From here on the community decides, not the sign-in service.
+                return exchange(memberId, "resume", { proof }, undefined, format, discordId)
+                    .catch(() => { throw new SignInFailure("community"); });
+            });
+        void work.catch(error => { if (!signal.aborted) stop("failed", error instanceof SignInFailure ? error.reason : undefined); });
+        return state;
+    }
+
+    function revoke(scope: "device" | "membership") {
+        let response: Promise<unknown> | undefined;
+        // Signing out works with a replaced bearer too. Leaving does not.
+        if (scope === "membership" && active && !active.renewal.safe()) return undefined;
+        active?.use(credential => {
+            response = driver.request(origin, {
+                path: base + (scope === "device" ? "/membership/session" : "/membership"),
+                method: "DELETE", credential, signal: AbortSignal.timeout(5000)
+            });
+        });
+        return response;
+    }
+
+    function currentMember(memberId: string): boolean {
+        if (!active || status().state !== "active" || active.member !== memberId) {
+            stop("expired");
+            return false;
+        }
+        return true;
+    }
+
+    function watch(path: string, handlers: MemberLiveHandlers): MemberLiveSocket {
+        if (!allowedLivePath(id, path)) throw new Error("Unsupported live path");
+        let socket: MemberLiveSocket | undefined;
+        if (!withBearer(credential => {
+            // The native transport owns its handshake timeout. The session signal
+            // must remain usable for the entire socket lifetime so it only closes
+            // when the visit is actually retired.
+            socket = driver.watch(origin, path, credential, signal, handlers);
+        }) || !socket) {
+            stop("expired");
+            throw new Error("No member session");
+        }
+        const liveSocket = socket;
+        liveSockets.add(liveSocket);
+        return {
+            send: text => liveSocket.send(text),
+            close: () => {
+                liveSockets.delete(liveSocket);
+                liveSocket.close();
+            }
+        };
+    }
+
+    // All a feature file gets. It names a request from its own row of
+    // memberRequests; the bearer, origin and deadline are added here only.
+    function feature(name: keyof typeof memberRequests): FeatureSession {
+        function send(request: FeatureRequest) {
+            const { path, method, body, limit } = request;
+            if (!allowedRequest(memberRequests[name], id, method, path, body)) {
+                stop("disconnected");
+                throw new Error("Unsupported member request");
+            }
+            const deadline = AbortSignal.any([signal, AbortSignal.timeout(5000)]);
+            let response: Promise<unknown> | undefined;
+            if (!withBearer(credential => {
+                response = driver.request(origin, { path, method, body, limit, credential, signal: deadline });
+            })) return undefined;
+            return response;
+        }
+        return { id, origin, base, status, stop, currentMember, send };
+    }
+
+    return {
+        ...createChannelEditor(feature("channelEditor")),
+        ...createChannels(feature("channels")),
+        ...createInvites(feature("invites")),
+        ...createModeration(feature("moderation")),
+        ...createOwnership(feature("ownership")),
+        ...createSettings(feature("settings")),
+        ...createVoice(feature("voice")),
+        target, start, status, stop, revoke, watch, uploads, chat: () => {
+            const current = status();
+            return current.state === "active" ? active?.chat : undefined;
+        }
+    };
+}
+
+// Communities that stay signed in while another view is open, per window.
+const maxKept = 16;
+
+function onPageEnd(sender: Sender, run: () => void) {
+    for (const event of pageEnds) sender.once(event, run);
+    return () => { for (const event of pageEnds) sender.removeListener(event, run); };
+}
+
+// No global "current user": IPC sender + visit lifetime is the local owner.
+// A visit ID is not a credential and cannot be used by another webContents.
+export function createDesktopMembership(driver: Driver) {
+    type Session = ReturnType<typeof session>;
+    // `release` gives up the visit without ending its session.
+    type Slot = Owner & { release: () => void; close: (told?: boolean) => void; session?: Session; };
+    type Kept = { accountId: string; address: string; session: Session; };
+    const owners = new WeakMap<Sender, Slot>();
+    const kept = new WeakMap<Sender, { entries: Map<string, Kept>; stopWatching: () => void; }>();
+    const keptKey = (accountId: string, { domain, origin, id }: CommunityLocation) => JSON.stringify([accountId, domain, origin, id]);
+
+    // The end of a sign-in on this device. The host hears of it once, if it can.
+    // Otherwise its session ends within 15 minutes, because nobody renews it.
+    function finish(session: Session | undefined, told = false) {
+        if (!told) void session?.revoke("device")?.catch(() => {});
+        session?.stop("disconnected");
+    }
+
+    // Takes a kept session out of the list, without ending it.
+    function take(sender: Sender, key: string) {
+        const mine = kept.get(sender);
+        const entry = mine?.entries.get(key);
+        if (mine?.entries.delete(key) && !mine.entries.size) {
+            mine.stopWatching();
+            kept.delete(sender);
+        }
+        return entry;
+    }
+
+    function endKept(sender: Sender, match: (entry: Kept, key: string) => boolean) {
+        for (const [key, entry] of [...kept.get(sender)?.entries ?? []]) if (match(entry, key)) {
+            take(sender, key);
+            finish(entry.session);
+        }
+    }
+
+    // Leave the view but stay signed in.
+    function hide(sender: Sender, visit: string) {
+        const owner = find(sender, visit);
+        const { session, accountId, address } = owner ?? {};
+        if (!owner || !session || session.status().state !== "active") return owner?.close();
+        owner.release();
+        const key = keptKey(accountId!, session.target);
+        finish(take(sender, key)?.session);
+        // The first one was left the longest ago. Only that one makes room.
+        const [oldest] = kept.get(sender)?.entries.keys() ?? [];
+        if ((kept.get(sender)?.entries.size ?? 0) >= maxKept) finish(take(sender, oldest)?.session);
+        let mine = kept.get(sender);
+        // One set of listeners for all of them.
+        if (!mine) kept.set(sender, mine = { entries: new Map(), stopWatching: onPageEnd(sender, () => endKept(sender, () => true)) });
+        mine.entries.set(key, { accountId: accountId!, address: address!, session });
+    }
+
+    function find(sender: Sender, visit: string) {
+        const owner = owners.get(sender);
+        if (owner && owner.visit === visit) return owner;
+    }
+
+    async function end(sender: Sender, visit: string, scope: "device" | "membership") {
+        const owner = find(sender, visit);
+        if (scope === "membership" && owner?.session?.status().state !== "active") return false;
+        // Retire local access before awaiting the host. A lost response can hide a committed leave.
+        const response = owner?.session?.revoke(scope);
+        owner?.close(!!response);
+        if (!response) return false;
+        try {
+            return await response === undefined;
+        } catch {
+            return false;
+        }
+    }
+
+    async function observe({ sender }: { sender: Sender; }, visit: string, accountId: string, address: string): Promise<MembershipObservation> {
+        const previous = owners.get(sender);
+        if (previous) hide(sender, previous.visit);
+        const controller = new AbortController();
+        let stopWatching = () => {};
+        function release() {
+            if (owners.get(sender) === owner) owners.delete(sender);
+            stopWatching();
+        }
+        // `told` if the host already has the request that ends the session.
+        function close(told = false) {
+            if (owners.get(sender) !== owner) return;
+            release();
+            finish(owner.session, told);
+            controller.abort();
+        }
+        const owner: Slot = { sender, visit, accountId, address, controller, release, close };
+        try {
+            if (typeof visit !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(visit)) {
+                throw new Error("Invalid visit");
+            }
+            snowflake(accountId);
+            const { domain } = parseAddress(address);
+            owners.set(sender, owner);
+            stopWatching = onPageEnd(sender, () => close());
+            // Another Discord account never meets this one's sessions.
+            endKept(sender, entry => entry.accountId !== accountId);
+            const { origin, id, name, membership, signIn, invites, aliases } = await driver.anonymous.discover(address);
+            controller.signal.throwIfAborted();
+            const location = { domain, origin, id, name };
+            // A community that moved is another one and needs a new approval.
+            const key = keptKey(accountId, location);
+            endKept(sender, (entry, other) => entry.address === address && other !== key);
+            const configured = driver.configured(domain);
+            // The public route also opens communities without members. The lab doesn't.
+            if (!configured || !membership && driver.issuer) {
+                close();
+                return membership ? { state: "unavailable", ...location } : { state: "unsupported" };
+            }
+            if (!membership) throw new Error("Membership unavailable");
+            // Refuse before anything reaches a sign-in service.
+            if (!driver.trusts(origin, signIn?.issuer)) {
+                endKept(sender, (_entry, other) => other === key);
+                close();
+                return { state: "untrusted", ...location };
+            }
+            const destination = { ...location, direct: membership.direct, ...driver.issuer && { issuer: driver.issuer },
+                ...invites && { invites: true as const }, ...aliases && { aliases } };
+            const earlier = take(sender, key);
+            const status = earlier?.session.status();
+            if (earlier && status?.state === "active") {
+                owner.session = earlier.session;
+                return { state: "active", memberId: status.memberId, ...destination };
+            }
+            owner.session = session(driver, owner, destination);
+            return { state: "ready", ...destination };
+        } catch {
+            close();
+            return { state: "failed" };
+        }
+    }
+
+    return {
+        observe,
+        action(sender: Sender, visit: string, action: "resume" | "join", origin: string, id: string, invite?: string, alias?: string): MembershipStatus {
+            return find(sender, visit)?.session?.start(action, origin, id, invite, alias) ?? { state: "failed" };
+        },
+        status(sender: Sender, visit: string): MembershipStatus {
+            return find(sender, visit)?.session?.status() ?? { state: "disconnected" };
+        },
+        close(sender: Sender, visit: string, pendingOnly = false) {
+            const owner = find(sender, visit);
+            if (!pendingOnly || owner?.session?.status().state !== "active") owner?.close();
+        },
+        hide,
+        // The app now uses this Discord account, or none.
+        account(sender: Sender, accountId?: string) {
+            const owner = owners.get(sender);
+            if (owner && owner.accountId !== accountId) owner.close();
+            endKept(sender, entry => entry.accountId !== accountId);
+        },
+        // The person removed this community from the sidebar.
+        forget(sender: Sender, address: string) {
+            const owner = owners.get(sender);
+            if (owner?.address === address) owner.close();
+            endKept(sender, entry => entry.address === address);
+        },
+        // Where this device is signed in, open or not. No credentials.
+        signedIn(sender: Sender) {
+            const owner = owners.get(sender);
+            const open = owner?.session ? [{ address: owner.address!, session: owner.session }] : [];
+            return [...open, ...kept.get(sender)?.entries.values() ?? []].flatMap(({ address, session }) => {
+                const status = session.status();
+                return status.state === "active"
+                    ? [{ address, memberId: status.memberId, name: session.target.name, origin: session.target.origin }] : [];
+            });
+        },
+        signOut: (sender: Sender, visit: string) => end(sender, visit, "device"),
+        leave: (sender: Sender, visit: string) => end(sender, visit, "membership"),
+        ownership(sender: Sender, visit: string) {
+            const owner = find(sender, visit);
+            const session = owner?.session;
+            const status = session?.status();
+            if (!session || status?.state !== "active") return Promise.reject(new Error("No member session"));
+            return session.ownership(status.memberId);
+        },
+        consent(sender: Sender, visit: string, origin: string, id: string) {
+            const owner = find(sender, visit);
+            const session = owner?.session;
+            const status = session?.status();
+            if (!session || status?.state !== "active") return Promise.reject(new Error("No member session"));
+            return session.consent(status.memberId, origin, id);
+        },
+        transfer(sender: Sender, visit: string, target: string) {
+            const owner = find(sender, visit);
+            const session = owner?.session;
+            const status = session?.status();
+            if (!session || status?.state !== "active") return Promise.reject(new Error("No member session"));
+            return session.transfer(status.memberId, target);
+        },
+        timeouts(sender: Sender, visit: string) {
+            const owner = find(sender, visit);
+            const session = owner?.session;
+            const status = session?.status();
+            if (!session || status?.state !== "active") return Promise.reject(new Error("No member session"));
+            return session.timeouts(status.memberId);
+        },
+        invites(sender: Sender, visit: string) {
+            const session = find(sender, visit)?.session;
+            const status = session?.status();
+            if (!session || status?.state !== "active") return Promise.reject(new Error("No member session"));
+            return session.invites(status.memberId);
+        },
+        createInvite(sender: Sender, visit: string, maxAge: number, maxUses: number, requestId: string) {
+            const session = find(sender, visit)?.session;
+            const status = session?.status();
+            if (!session || status?.state !== "active") return Promise.reject(new Error("No member session"));
+            return session.createInvite(status.memberId, maxAge, maxUses, requestId);
+        },
+        revokeInvite(sender: Sender, visit: string, id: string, requestId: string) {
+            const session = find(sender, visit)?.session;
+            const status = session?.status();
+            if (!session || status?.state !== "active") return Promise.reject(new Error("No member session"));
+            return session.revokeInvite(status.memberId, id, requestId);
+        },
+        moderate(sender: Sender, visit: string, action: ModerationAction, requestId: string) {
+            const session = find(sender, visit)?.session;
+            const status = session?.status();
+            if (!session || status?.state !== "active") return Promise.resolve({ state: "unauthorized" } as const);
+            return session.moderate(status.memberId, action, requestId);
+        },
+        bans(sender: Sender, visit: string, after?: string) {
+            const session = find(sender, visit)?.session;
+            const status = session?.status();
+            if (!session || status?.state !== "active") return Promise.reject(new Error("No member session"));
+            return session.bans(status.memberId, after);
+        },
+        voiceAdmit(sender: Sender, visit: string, channelId: string, seat: "listen" | "publish") {
+            const owner = find(sender, visit);
+            const session = owner?.session;
+            const status = session?.status();
+            if (!session || status?.state !== "active") return Promise.reject(new Error("No member session"));
+            return session.voiceAdmit(status.memberId, channelId, seat);
+        },
+        voiceRenew(sender: Sender, visit: string, lease: VoiceLease) {
+            const owner = find(sender, visit);
+            const session = owner?.session;
+            const status = session?.status();
+            if (!session || status?.state !== "active") return Promise.reject(new Error("No member session"));
+            return session.voiceRenew(status.memberId, lease);
+        },
+        voiceGrant(sender: Sender, visit: string, lease: VoiceLease) {
+            const owner = find(sender, visit);
+            const session = owner?.session;
+            const status = session?.status();
+            if (!session || status?.state !== "active") return Promise.reject(new Error("No member session"));
+            return session.voiceGrant(status.memberId, lease);
+        },
+        voiceLeave(sender: Sender, visit: string, lease: VoiceLease) {
+            const owner = find(sender, visit);
+            const session = owner?.session;
+            const status = session?.status();
+            if (!session || status?.state !== "active") return Promise.reject(new Error("No member session"));
+            return session.voiceLeave(status.memberId, lease);
+        },
+        watch(sender: Sender, visit: string, path: string, handlers: MemberLiveHandlers) {
+            const owner = find(sender, visit);
+            const session = owner?.session;
+            const status = session?.status();
+            if (!session || status?.state !== "active") throw new Error("No member session");
+            return session.watch(path, handlers);
+        },
+        ownerChannels(sender: Sender, visit: string) {
+            const owner = find(sender, visit);
+            const session = owner?.session;
+            const status = session?.status();
+            if (!session || status?.state !== "active") return Promise.reject(new Error("No member session"));
+            return session.ownerCatalog(status.memberId).then(result => result?.snapshot);
+        },
+        replaceChannels(sender: Sender, visit: string, expectedRevision: number, edits: EditableChannel[]) {
+            const owner = find(sender, visit);
+            const session = owner?.session;
+            const status = session?.status();
+            if (!session || status?.state !== "active") return Promise.resolve({ state: "unauthorized" } as const);
+            return session.replaceChannels(status.memberId, expectedRevision, edits);
+        },
+        readChannel(sender: Sender, visit: string, id: string) {
+            const session = find(sender, visit)?.session;
+            const status = session?.status();
+            if (!session || status?.state !== "active") return Promise.reject(new Error("No member session"));
+            return session.readChannel(status.memberId, id);
+        },
+        readChannelPermissions(sender: Sender, visit: string, id: string) {
+            const session = find(sender, visit)?.session;
+            const status = session?.status();
+            if (!session || status?.state !== "active") return Promise.reject(new Error("No member session"));
+            return session.readChannelPermissions(status.memberId, id);
+        },
+        changeChannel(sender: Sender, visit: string, action: ChannelAction, requestId: string) {
+            const session = find(sender, visit)?.session;
+            const status = session?.status();
+            if (!session || status?.state !== "active") return Promise.resolve({ state: "unauthorized" } as const);
+            return session.changeChannel(status.memberId, action, requestId);
+        },
+        readSettings(sender: Sender, visit: string) {
+            const session = find(sender, visit)?.session;
+            const status = session?.status();
+            if (!session || status?.state !== "active") return Promise.reject(new Error("No member session"));
+            return session.readSettings(status.memberId);
+        },
+        saveSettings(sender: Sender, visit: string, before: CommunitySettings, values: SettingsValues, requestId: string) {
+            const session = find(sender, visit)?.session;
+            const status = session?.status();
+            if (!session || status?.state !== "active") return Promise.resolve({ state: "unauthorized" } as const);
+            return session.saveSettings(status.memberId, before, values, requestId);
+        },
+        uploads(sender: Sender, visit: string) {
+            return find(sender, visit)?.session?.uploads;
+        },
+        chat(sender: Sender, visit: string, address: string) {
+            const owner = find(sender, visit);
+            const chat = owner?.session?.chat();
+            if (!chat || owner?.address !== address) throw new Error("No member session");
+            return chat;
+        }
+    };
+}

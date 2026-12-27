@@ -1,4 +1,4 @@
-/* global document, MutationObserver -- evaluated in the page */
+/* global document, MutationObserver, Node -- evaluated in the page */
 import assert from "node:assert/strict";
 
 export const title = "Switch text channels without stale rows or a misplaced composer";
@@ -56,6 +56,14 @@ export async function run({client, operators: [operator]}) {
   const selected = () => page.locator('.ic-channel[class*="modeSelected"]').allInnerTexts();
   const composer = page.locator(".ic-composer").getByRole("textbox");
   const draft = () => composer.evaluate(element => (element.value ?? element.innerText).trim());
+  // The draft with every space and line break. An emoji is a picture in Discord's editor.
+  const exact = () => composer.evaluate(box => {
+    const read = node => node.nodeType === Node.TEXT_NODE ? node.data.replaceAll("\uFEFF", "")
+      : node.dataset.slateVoid ? node.querySelector("img").alt : [...node.childNodes].map(read).join("");
+    return [...box.querySelectorAll(':scope > [data-slate-node="element"]')].map(read).join("\n");
+  });
+  const kept = "  Draft for general, @everyone 🎉\nsecond line  ";
+  const shown = text => text.replace("🎉", ":tada:");
   const rowIds = () => page.locator(".ic-rows > li").evaluateAll(rows => rows.map(row => row.id));
   const text = value => value.replace(/\p{Extended_Pictographic}/gu, "").trim();
   const verifyComposer = async name =>
@@ -83,8 +91,11 @@ export async function run({client, operators: [operator]}) {
   assert.match(await orphan.innerText(), /original message was deleted|message deleted/i, "The reply must show a deleted parent");
   assert.equal(await client.row(parent.content).count(), 0);
   await composer.click();
-  await page.keyboard.type("Draft for general");
-  await client.eventually(draft, "Draft for general", "The typed draft must be visible before leaving #general");
+  const [first, second] = kept.split("\n");
+  await page.keyboard.type(first);
+  await page.keyboard.press("Shift+Enter");
+  await page.keyboard.type(second);
+  await client.eventually(exact, shown(kept), "The typed draft must be visible before leaving #general");
 
   // A final snapshot can miss a stale flash. Audit every committed DOM update
   // through the switch and the release, using the channel title as the scope.
@@ -112,6 +123,7 @@ export async function run({client, operators: [operator]}) {
 
     await client.openRoom("sega");
     await verify("sega");
+    assert.equal(await draft(), "", "#sega must not show the draft of #general");
     gate.resolve();
     // A new exchange and render in #sega follow delivery of the held answer.
     const sent = "A new Sega message after releasing Nintendo";
@@ -129,8 +141,51 @@ export async function run({client, operators: [operator]}) {
 
     await client.openRoom("nintendo");
     await verify("nintendo");
+    assert.equal(await draft(), "", "#nintendo must not show the draft of #general");
     await client.openRoom("general");
     await verify("general");
+    await client.eventually(exact, shown(kept), "#general must show its kept draft again, unchanged");
+
+    // Typing into the restored draft, also with an input method, must not move the cursor or repeat text.
+    await composer.click();
+    await page.keyboard.press("Control+End");
+    await page.keyboard.press("ArrowLeft");
+    await page.keyboard.press("ArrowLeft");
+    await page.keyboard.type("XY");
+    const ime = await page.context().newCDPSession(page);
+    await ime.send("Input.imeSetComposition", {text: "にほ", selectionStart: 2, selectionEnd: 2});
+    await ime.send("Input.insertText", {text: "日本"});
+    await ime.detach();
+    const edited = kept.replace("line", "lineXY日本");
+    await client.eventually(exact, shown(edited), "Text must go in once, where the cursor is");
+
+    // Hold each send, leave and return, then answer: first with a failure, then for real.
+    const passThrough = operator.request;
+    for (const fails of [true, false]) {
+      const answer = Promise.withResolvers();
+      let sending = false;
+      operator.request = async (via, path, options) => {
+        if (sending || options.method !== "POST" || !path.endsWith(`${rooms.general.id}/messages`)) return passThrough(via, path, options);
+        sending = true;
+        await answer.promise;
+        return fails ? new Response("{}", {status: 500}) : passThrough(via, path, options);
+      };
+      await composer.click();
+      await page.keyboard.press("Enter");
+      await client.eventually(() => sending, true, "Enter must send the draft");
+      await client.openRoom("sega");
+      await client.openRoom("general");
+      await client.eventually(exact, shown(edited), "A draft on its way must still show");
+      answer.resolve();
+      if (fails) await page.getByText("Couldn’t confirm delivery.").waitFor();
+      await client.eventually(exact, fails ? shown(edited) : "", fails ? "A failed send must keep the text" : "A sent draft must leave the box empty");
+    }
+    await client.openRoom("sega");
+    await client.openRoom("general");
+    assert.equal(await exact(), "", "A sent draft must stay gone after a switch");
+    // The gateway trims the ends of a message. Everything between them must arrive as typed.
+    const posted = (await operator.history(rooms.general.id)).map(message => message.content);
+    assert.equal(posted.filter(content => content.trim() === edited.trim()).length, 1, "The draft must be sent once, as typed");
   } finally {
     gate.resolve();
     await mismatches.evaluate(({observer}) => observer.disconnect());

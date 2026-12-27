@@ -1,0 +1,113 @@
+import { Button } from "@components/Button";
+import { classes } from "@utils/misc";
+import { findExportedComponentLazy } from "@webpack";
+import { useLayoutEffect, useMemo, useRef, useState } from "@webpack/common";
+
+import { ChannelView, useChannelRecord } from "./ChannelView";
+import type { useReadState } from "./readState";
+import { MemberList } from "./MemberList";
+import type { MessageQuery } from "./MemberRoles";
+import { attachmentApi } from "./api";
+import { canPost, type Message } from "./chat";
+import type { LoadAttachment } from "./picture";
+import { handleSearchKey } from "./messageKeys";
+import { changeDraft, hasReplyTarget, type Draft, type DraftChange } from "./draft";
+import { Header, TextIcon, MembersIcon, chat, search } from "./discordParts";
+import type { Room } from "./room";
+import { useHistory } from "./history";
+import { Announcements } from "./Announcements";
+import { focusHeading } from "./rowFocus";
+import { Transcript } from "./Transcript";
+import { Composer } from "./Composer";
+
+const AnnouncementsIcon = findExportedComponentLazy("AnnouncementsIcon");
+const SearchIcon = findExportedComponentLazy("MagnifyingGlassIcon");
+
+export function Conversation({ markRead, room, draft, update, expanded, toggle, restoreAdmissionFocus }: {
+    markRead: ReturnType<typeof useReadState>["markRead"];
+    room: Room; draft: Draft; update: (change: DraftChange) => void; expanded: boolean; toggle: () => void;
+    restoreAdmissionFocus?: (title: HTMLElement | null) => void;
+}) {
+    const { channel, server, ids } = room;
+    const record = useChannelRecord(channel, ids);
+    const { messages, offline, send, refresh, edit, remove, older, loadOlder, authors = [], canManage } = useHistory(room);
+    const titleText = useRef<HTMLElement>(null);
+    useLayoutEffect(() => { restoreAdmissionFocus?.(titleText.current); }, [restoreAdmissionFocus]);
+    const historyAlert = useRef<HTMLDivElement | null>(null);
+    const retryFocusScope = useRef<string | undefined>(undefined);
+    const scope = JSON.stringify([room.address, server.origin, server.id, channel.id, channel.discordId,
+        room.session?.visit, room.session?.memberId]);
+    const attachments = attachmentApi;
+    const loadAttachment: LoadAttachment | undefined = room.session && server.messageAttachments && attachments ? async id => {
+        try {
+            const result = await attachments.attachmentGet(room.address, server.origin, server.id, id, room.session?.visit);
+            if (result.channelId !== channel.id) throw new Error("Attachment is in a different channel");
+            return result;
+        } catch (error) {
+            room.session?.check();
+            throw error;
+        }
+    } : undefined;
+    const bindHistoryAlert = useMemo(() => (node: HTMLDivElement | null) => {
+        // Capture ownership while the old Retry is still attached.
+        retryFocusScope.current = !node && historyAlert.current?.contains(document.activeElement) ? scope : undefined;
+        historyAlert.current = node;
+    }, [scope]);
+    // Departed authors appear only for rendering this page, never in the roster.
+    const people = useMemo(() => {
+        const known = new Set(server.members.map(member => member.id));
+        const departed = authors.filter(id => !known.has(id)).map(id => ({
+            id, name: "Member " + id.slice(2, 10), role: "Members", color: ""
+        }));
+        return departed.length ? [...server.members, ...departed] : server.members;
+    }, [server.members, authors]);
+    useLayoutEffect(() => {
+        const restore = retryFocusScope.current === scope;
+        retryFocusScope.current = undefined;
+        const title = titleText.current;
+        if (!restore || offline || !messages || !title || document.activeElement !== document.body) return;
+        focusHeading(title);
+    }, [scope, offline, messages]);
+    const reply = server.canSend && canPost(channel) ? (message: Message) => {
+        // A context menu can stay open while delivery settles.
+        update(current => changeDraft(current, current.text, message));
+    } : undefined;
+    // Members may correct and remove their messages where they may no longer post.
+    // Someone who is timed out may only remove them, as in Discord.
+    const actions = room.session ? server.memberMessageActions && {
+        edit: server.timedOutUntil === undefined ? edit : undefined, remove, reply, self: room.session.memberId, removeOthers: canManage
+    } : reply && { edit, remove, reply };
+    const [query, setFilter] = useState<MessageQuery>("");
+    // A member action selects an identity. Only typing starts a free-text search.
+    const filter = typeof query === "string" ? query : people.find(m => m.id === query.authorId)?.name ?? "Unknown member";
+    const Icon = channel.type === "announcement" ? AnnouncementsIcon : TextIcon;
+    const header = <Header className={chat.title} aria-label={channel.name} toolbar={<>
+            <Header.Icon icon={MembersIcon} selected={expanded} onClick={toggle}
+                aria-expanded={expanded} tooltip={expanded ? "Hide Member List" : "Show Member List"} />
+            <label className={classes(search.searchBar, "ic-search")}>
+                <input type="search" aria-label="Search recent messages" placeholder={`Search #${channel.name}`}
+                    value={filter} onChange={e => setFilter(e.target.value)}
+                    onKeyDown={e => handleSearchKey(e, filter, setFilter)} />
+                <SearchIcon size="custom" width={16} height={16} color="currentColor" aria-hidden />
+            </label>
+        </>}>
+            <Header.ChannelIcon icon={Icon} />
+            <Header.Title wrapperClassName="ic-channel-title"><bdi ref={titleText} className="ic-ellipsis">{channel.name}</bdi></Header.Title>
+            {channel.topic && <bdi className="ic-topic ic-ellipsis" title={channel.topic}>{channel.topic}</bdi>}
+        </Header>;
+    return <ChannelView record={record} header={header} members={expanded && <MemberList channel={record} ids={ids} find={setFilter} people={server.members} />}
+        chat={<main className={chat.chatContent} aria-label={channel.name + " (channel)"}>
+                {offline && <div ref={bindHistoryAlert} className="ic-status" role="alert">
+                    Can’t refresh messages. <Button size="small" onClick={refresh}>Retry</Button>
+                </div>}
+                {messages ? <Transcript ids={ids} markRead={markRead} record={record} find={setFilter} actions={actions} messages={messages} channel={channel}
+                    people={people} filter={filter} authorId={typeof query === "string" ? undefined : query.authorId}
+                    older={older} loadOlder={loadOlder} loadAttachment={loadAttachment} />
+                    : <div className="ic-loading" role="status">{!offline && "Loading messages…"}</div>}
+                <Composer room={room} people={people} draft={draft} update={update} send={send}
+                    clearSearch={hasReplyTarget(draft, messages) ? () => setFilter("") : undefined}
+                    sent={() => setFilter("")} />
+                {/* Lab clients share one guest, so another client's posts count as the reader's own. */}
+                <Announcements messages={messages} people={people} own={room.session?.memberId ?? "guest"} />
+            </main>} />;
+}

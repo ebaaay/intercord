@@ -1,0 +1,82 @@
+.ic-preview:not(:empty) {
+    padding: 12px;
+    background: var(--background-surface-higher, #34363c);
+    border-radius: var(--radius-md, 8px);
+    overflow-wrap: anywhere;
+}
+
+.ic-rail-item {
+    display: flex;
+    justify-content: center;
+    width: var(--guildbar-width, 72px);
+}
+
+.ic-rail-icon {
+    position: relative;
+    display: grid;
+    place-items: center;
+    width: var(--guildbar-avatar-size, 40px);
+    aspect-ratio: 1;
+    padding: 0;
+    border-radius: var(--radius-lg, 12px);
+    background: var(--background-surface-higher, #34363c);
+    color: var(--text-default, white);
+    font: 600 15px var(--font-display);
+    cursor: pointer;
+}
+
+.ic-rail-icon:is(:hover, :focus-visible, [aria-pressed=true]) {
+    background: var(--brand-500, #5865f2);
+    color: white;
+}
+
+.ic-rail-icon[aria-pressed=true]::before {
+    content: "";
+    position: absolute;
+    left: calc((100% - var(--guildbar-width, 72px)) / 2);
+    height: 100%;
+    width: 4px;
+    border-radius: 0 4px 4px 0;
+    background: var(--text-default);
+}
+
+:has(> .ic-window-title) > :not(.ic-window-title) {
+    visibility: hidden;
+}
+
+.ic-window-title {
+    color: var(--text-strong);
+    position: absolute;
+    white-space: nowrap;
+    overflow: hidden;
+    max-width: 50vw;
+    font: 600 14px var(--font-display);
+    text-overflow: ellipsis;
+}
+
+.ic-message img[class^="avatar_"]:not([src]) {
+    content: var(--ic-avatar);
+}
+
+.ic-message-fallback {
+    padding: 6px 16px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+.ic-rail-icon:focus-visible {
+    outline: 2px solid var(--focus-primary, #7acaff);
+    outline-offset: 2px;
+}
+
+.ic-rail-icon svg {
+    position: absolute;
+    bottom: -2px;
+    right: -2px;
+    width: 14px;
+    height: 14px;
+    color: white;
+    background: #16665d;
+    border: 2px solid var(--background-base-lowest, #1e1f22);
+    border-radius: 50%;
+}

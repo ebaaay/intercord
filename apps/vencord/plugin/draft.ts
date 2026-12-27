@@ -27,6 +27,11 @@ export interface Draft {
 export type DraftChange = Draft | ((current: Draft) => Draft);
 export type SendDraft = (draft: Draft, nonce: string) => Promise<void>;
 
+// Discord's editor draws this and only reports the plain text back.
+export function richValue(text: string) {
+    return text.split("\n").map(line => ({ type: "line", children: [{ text: line }] }));
+}
+
 // A directory refresh can reuse a local ID for a different wire channel.
 // Use the same identity for stored drafts and the mounted conversation.
 export function channelDraftKey(channel: Channel) {

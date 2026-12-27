@@ -3,6 +3,7 @@
 export const required = [
   "open-community",
   "switch-channels",
+  "enter-probe",
   "native-rows",
   "name-colors",
   "hover-and-menus",

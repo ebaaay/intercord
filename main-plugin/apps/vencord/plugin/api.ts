@@ -1,0 +1,34 @@
+import type { PluginNative } from "@utils/types";
+
+import { createWebClient } from "./webClient";
+import { webHost } from "./webHost";
+
+type Desktop = PluginNative<typeof import("./native")>;
+const desktop = VencordNative.pluginHelpers?.Intercord as Desktop | undefined;
+function browserApi() {
+    const client = createWebClient(webHost);
+    return {
+        ...client,
+        // Reserve the desktop visit argument so both transports receive the same cursor.
+        history(address: string, origin: string, id: string, channel: string, _visit?: string, cursor?: string) {
+            return client.history(address, origin, id, channel, cursor);
+        }
+    };
+}
+export const api = desktop?.community ? desktop : browserApi();
+export const configured = !!desktop?.community || !!webHost;
+
+// Browser WebSockets can attach ambient cookies. Keep the browser on
+// credential-free fetch until it has a suitably isolated transport.
+export const live = desktop?.watch ? desktop : undefined;
+export const directoryLive = desktop?.watchDirectory ? desktop : undefined;
+export const messageLive = desktop?.watchMessages ? desktop : undefined;
+// Forum routes require a member visit; the credential-free browser client stays read-only.
+export const forum = desktop?.forumList ? desktop : undefined;
+export const attachmentApi = desktop?.attachmentUpload ? desktop : undefined;
+
+export const membership = desktop?.observe ? desktop : undefined;
+export type { MembershipObservation, MembershipStatus } from "./desktopMembership";
+export type { OwnershipConsent, OwnershipState, OwnershipTransfer } from "./membershipOwnership";
+export type { Invite, InviteCreated, InviteList, InviteRevoked } from "./membershipInvites";
+export type { TimeoutEntry, TimeoutState } from "./membershipModeration";

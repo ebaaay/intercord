@@ -12,7 +12,7 @@ import { DEFAULT_ATTACHMENT_LIMITS } from "./attachment";
 import { authorColor } from "./nameColor";
 import { ReplyBar } from "./replyBar";
 import { escapeFirst, handleSubmitKey } from "./messageKeys";
-import { changeDraft, changeDraftAttachments, deliverDraft, type Draft, type DraftChange, type SendDraft, type Unsent } from "./draft";
+import { changeDraft, changeDraftAttachments, deliverDraft, richValue, type Draft, type DraftChange, type SendDraft, type Unsent } from "./draft";
 import { draftAttachment } from "./imageMetadata";
 import { limitRules } from "./rateLimit";
 import { InviteWarning } from "./InviteWarning";
@@ -46,11 +46,20 @@ function DiscordComposer({ name, audience, draft, change, submit, attach }: {
         submit: { clearOnSubmit: true, useDisabledStylesOnSubmit: true },
         disableAutoFocus: true
     }), []);
+    // While someone types, the editor's own nodes go back to it. A draft changed elsewhere, as after a
+    // switch or a send, is built from its text.
+    const built = useMemo(() => richValue(draft.text), [draft.text]);
+    const [typed, setTyped] = useState<{ text: string; value: unknown }>();
     return <TextArea className="ic-native-editor" channel={channel} type={type}
         placeholder={`Message #${name}`} accessibilityLabel={`Message #${name} ${audience}`}
         renderAttachButton={attach && ((_replying: boolean, className?: string) => attach(className))}
         maxCharacterCount={2000} textValue={draft.text}
-        onChange={(_rich: unknown, text: string) => { if (typeof text === "string" && !draft.sending) change(text); }}
+        richValue={typed?.text === draft.text ? typed.value : built}
+        onChange={(_event: unknown, text: string, value: unknown) => {
+            if (typeof text !== "string" || draft.sending) return;
+            setTyped(value === undefined ? undefined : { text, value });
+            change(text);
+        }}
         onSubmit={async () => ({ shouldClear: await submit(), shouldRefocus: true })} />;
 }
 
