@@ -66,11 +66,18 @@ export async function resolveCommunity(address: string, getJson: GetJson) {
         }
         forumPagination = { version: 1 };
     }
+    // An unknown version hides the invite screens. The rest still works.
+    let invites: { version: 1; } | undefined;
+    if (record(metadata) && record(metadata.invites) && metadata.invites.version === 1 &&
+        Object.keys(metadata.invites).length === 1 && membership) {
+        invites = { version: 1 };
+    }
     return {
         domain, origin, id, name, ...branding && { branding }, ...membership && { membership }, ...signIn && { signIn }, ...guildSnapshot && { guildSnapshot },
         ...messageActions && { messageActions }, ...liveDelivery && { liveDelivery },
         ...historyPagination && { historyPagination }, ...messageAttachments && { messageAttachments },
         ...forumPagination && { forumPagination },
+        ...invites && { invites },
         ...memberDirectory && { memberDirectory }, ...voiceChat && { voiceChat },
         ...attachmentLimits && { attachmentLimits }
     };

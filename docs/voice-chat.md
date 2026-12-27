@@ -270,7 +270,7 @@ A kick, timeout, role, channel, ownership or leave request ends every voice leas
 
 This is why a slow or dead lease process cannot keep a seat open after rights were taken away:
 
-- **Slow:** the request waits up to five seconds, then fails with 503. The revocation stays queued, and the process handles it before any later admission, grant or renewal. Until then a seat can stay open, but nothing can extend it, so it ends with its last grant within 60 seconds.
+- **Slow:** the request waits up to five seconds for the lease process, then fails with 503. The revocation stays queued, and the process handles it before any later admission, grant or renewal. Until then a seat can stay open, but nothing can extend it, so it ends with its last grant within 60 seconds.
 - **Dead:** leases and pending admissions exist only in the memory of that process. It starts again without any. The gateway then refuses every older lease, and an admission that was still waiting for the worker gets 409. The SFU must close every seat when it sees the process stop, as described above. An SFU that misses this still closes each seat when its last grant expires, within 60 seconds.
 
 An admission reserves its place before the worker is asked. A revocation that happens before the lease is recorded removes the reservation, and the request fails with 409. The place is given back as soon as the worker refuses. One session can wait for four admissions and the gateway for 256. Any more get 429.
@@ -280,7 +280,7 @@ These parts are still open:
 - No SFU exists, so nothing consumes the events yet. The gateway queues a cancellation but has no acknowledgement that the SFU closed the seat. The SFU connection must add that before a kick or timeout can report success under the rule above.
 - A community event is broader than needed. A kick or a role change ends the calls of members it does not affect. This must be narrowed to the affected members before real calls use it.
 - A session can hold any number of leases, and a room any number of seats. A cap per session and per room is still needed (15A and 15E).
-- A worker that commits a change after the gateway's five-second limit does so after the seats were ended. A seat admitted in between is noticed only at its next renewal.
+- A worker can commit a change after the gateway's five-second limit, when the seats were already ended. While such a change is open, a worker that knows deadlines gives and renews no seat, or for 60 seconds if it never learns the result. A seat can still slip in through a second worker, after a worker restart, or if MongoDB is stuck for longer than that. It is then noticed only at its next renewal, within one minute.
 - A change made without this gateway, such as by a second gateway or directly in the database, is noticed at the next renewal, within one minute.
 
 ## Failure and recovery

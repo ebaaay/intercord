@@ -7,6 +7,7 @@ mod access;
 mod attachment;
 mod attachment_commands;
 mod attachment_objects;
+mod bans;
 mod catalog;
 mod chat;
 mod chat_commands;
@@ -20,6 +21,8 @@ mod grants;
 mod host;
 mod init;
 mod invites;
+mod message_actions;
+mod message_changes;
 mod moderation;
 mod moderation_commands;
 mod owner_invite;
@@ -55,6 +58,7 @@ const MAX_MEMBERS: u64 = 256;
 #[serde(rename_all = "snake_case")]
 enum Failure {
     Denied,
+    Banned,
     NotFound,
     Unauthorized,
     /// Only for a renewal: it ended a sign-in that two parties used.
@@ -88,6 +92,7 @@ impl From<StoreError> for Failure {
     fn from(error: StoreError) -> Self {
         match error {
             StoreError::Denied => Self::Denied,
+            StoreError::Banned => Self::Banned,
             StoreError::Conflict => Self::Conflict,
             StoreError::Invalid => Self::Invalid,
             StoreError::CommitUnknown => Self::Unknown,
@@ -131,6 +136,7 @@ fn corrupt() -> Error {
 /// here; the compiler reports the module as unused without this line.
 const FEATURES: &[Feature] = &[
     attachment_commands::FEATURE,
+    bans::FEATURE,
     catalog::FEATURE,
     chat_commands::FEATURE,
     departure::FEATURE,
@@ -138,6 +144,7 @@ const FEATURES: &[Feature] = &[
     forum_commands::FEATURE,
     host::FEATURE,
     invites::FEATURE,
+    message_actions::FEATURE,
     moderation_commands::FEATURE,
     ownership::FEATURE,
     roles_ops::FEATURE,
@@ -147,18 +154,37 @@ const FEATURES: &[Feature] = &[
 
 /// Entry point for the gateway's local subprocess, never a network listener.
 /// Returning false is fatal. Startup and --check never create missing data.
-pub fn run_port(check: bool, input: impl io::Read, output: impl io::Write) -> bool {
+/// `advice` gets what `--check` recommends when nothing is wrong.
+pub fn run_port(
+    check: bool,
+    input: impl io::Read,
+    output: impl io::Write,
+    mut advice: impl io::Write,
+) -> bool {
     configured(|host| {
         let worker = Worker::new(host.store, host.attachment_limits, host.attachment_objects);
         if !worker.ready() {
             return false;
         }
+        if check {
+            if !worker.bans_are_kept() {
+                return false;
+            }
+            for command in worker.slow_without() {
+                let _ = writeln!(
+                    advice,
+                    "An index is missing. Everything works without it, but some commands read many \
+                     more rows, also those of other communities. Create it in the MongoDB shell: \
+                     {command}"
+                );
+            }
+            return true;
+        }
         let runner = Runner::new(worker);
-        check
-            || wire::serve(input, output, |within, op, body| {
-                runner.run(within, op, body)
-            })
-            .is_ok()
+        wire::serve(input, output, |within, op, body| {
+            runner.run(within, op, body)
+        })
+        .is_ok()
     })
     .unwrap_or(false)
 }

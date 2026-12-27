@@ -15,7 +15,10 @@ defmodule Intercord.Gateway.Member.ChangesTest do
     {"PUT", {:community, "/channels"}, :ends_voice},
     {"PUT", {:community, "/roles"}, :ends_voice},
     {"POST", {:community, "/moderation/timeouts"}, :ends_voice},
+    {"POST", {:community, "/moderation/timeout-removals"}, :keeps_voice},
     {"POST", {:community, "/moderation/kicks"}, :ends_voice},
+    {"POST", {:community, "/bans"}, :ends_voice},
+    {"POST", {:community, "/bans/removals"}, :keeps_voice},
     {"POST", {:community, "/ownership/transfer"}, :transfers},
     {"POST", {:community, "/ownership/consent"}, :keeps_voice},
     {"POST", {:community, "/invites"}, :keeps_voice},
@@ -87,6 +90,7 @@ defmodule Intercord.Gateway.Member.ChangesTest do
        %{member: target, generation: 3, until: 1_800_000_000_000, revision: 1, retry: false}},
       {"POST", {:community, "/moderation/kicks"}, %{target: target, target_generation: 3, request_id: "k"},
        %{member: target, generation: 3, revision: 4, retry: false}},
+      {"POST", {:community, "/bans"}, %{target: target, request_id: "b"}, %{member: target, retry: false}},
       {"POST", {:community, "/ownership/transfer"}, %{target: target, target_generation: 3, revision: 1},
        %{member: target, revision: 2, retry: false}}
     ]
@@ -139,6 +143,9 @@ defmodule Intercord.Gateway.Member.ChangesTest do
       {"POST", {:community, "/membership/session/renew"}, %{next: sha("next")}, asked, :not_told},
       {"POST", {:community, "/ownership/consent"}, %{revision: 1}, [%{member: me, generation: 1, revision: 1}],
        :not_told},
+      {"POST", {:community, "/moderation/timeout-removals"}, %{target: me, target_generation: 3, request_id: "u"},
+       [%{member: me, generation: 3, revision: 2, retry: false}], :told},
+      {"POST", {:community, "/bans/removals"}, %{target: me, request_id: "u"}, [%{member: me, retry: false}], :not_told},
       {"POST", {:community, "/invites"}, %{max_age: 60, max_uses: 1, request_id: "r"},
        [%{retry: false, code: true, invite: made}], :not_told},
       {"POST", {:community, "/invites/revoke"}, %{id: invite, request_id: "r"}, [%{invite: invite, retry: false}],
@@ -147,10 +154,11 @@ defmodule Intercord.Gateway.Member.ChangesTest do
       {"POST", "/v1/channels/:id/messages", %{nonce: "n", content: "Hi"}, asked ++ [%{message: text, replay: false}],
        :not_told},
       {"POST", {:community, "/forums/:id/threads"}, %{nonce: "n", title: "A bug", tags: [], content: "Hi"},
-       asked ++ [%{thread: thread, starter: starter, replay: false}], :told},
+       asked ++ [%{thread: thread, starter: starter, replay: false}], :not_told},
       {"POST", {:community, "/threads/:id/messages"}, %{nonce: "n", content: "Hi"},
-       asked ++ [%{thread: thread, message: %{text | id: "fmsg-3"}, replay: false}], :told},
-      {"PATCH", {:community, "/threads/:id"}, %{nonce: "n", pinned: true}, [%{thread: thread, replay: false}], :told}
+       asked ++ [%{thread: thread, message: %{text | id: "fmsg-3"}, replay: false}], :not_told},
+      {"PATCH", {:community, "/threads/:id"}, %{nonce: "n", pinned: true}, [%{thread: thread, replay: false}],
+       :not_told}
     ]
   end
 

@@ -116,6 +116,9 @@ awk '$5 == "/" {print $6}' "/proc/$pid/mountinfo" | grep '^ro' >/dev/null || fai
 
 step paths
 step clients
+step returns
+step places
+step networks
 step bytes
 step useless
 step lockout

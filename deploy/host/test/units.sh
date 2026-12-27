@@ -81,9 +81,13 @@ refused 'Run setup again' env "PATH=$work/bin:$PATH" "${tool[@]}" setup $origin 
 refused 'setup first' "${tool[@]}" mongo --check
 # No other user of this machine can take the empty database.
 install -m 755 "$(readlink -f "$(command -v mongosh)")" "$work/mongosh"
-stranger() { runuser -u nobody -- env HOME=/tmp "$work/mongosh" --quiet --port 27018 --eval "$1" >"$work/stranger" 2>&1; }
+stranger() { runuser -u nobody -- env HOME=/tmp "$work/mongosh" --quiet "mongodb://127.0.0.1:27018/?directConnection=true&serverSelectionTimeoutMS=4000" --eval "$1" >"$work/stranger" 2>&1; }
 if stranger 'db.getSiblingDB("admin").createUser({ user: "me", pwd: "me", roles: ["root"] })'; then fail 'a stranger made the first user'; fi
-grep -i 'requires authentication' "$work/stranger" >/dev/null || fail "another reason: $(cat "$work/stranger")"
+# Nobody gets as far as the port. In a container, where addresses cannot be
+# filtered, the database itself refuses.
+reason='requires authentication'
+[[ $container != none ]] || reason='timed out'
+grep -i "$reason" "$work/stranger" >/dev/null || fail "another reason: $(cat "$work/stranger")"
 if stranger 'rs.initiate()'; then fail 'a stranger started the replica set'; fi
 # Undo works from here too, together with settings from systemctl edit.
 mkdir -p /etc/systemd/system/intercord-db.service.d

@@ -22,6 +22,7 @@ defmodule Intercord.Gateway.MemberGateway do
        rights from a member, otherwise `:keeps_voice`. This file then ends voice
        seats and tells connected clients to reload. A `:keeps_voice` route can
        tell them itself with `LiveFeed.publish_catalog/2`, which ends no seat.
+       That notice reaches every member, so use it only for what all may know.
        Add the route to the tables in `test/member/changes_test.exs`.
     5. Add the first path segment to `feature/1` below.
        Add the module to the `alias` list above it. Keep the routes below the
@@ -49,6 +50,7 @@ defmodule Intercord.Gateway.MemberGateway do
 
   alias Intercord.Gateway.Member.{
     Attachments,
+    Bans,
     Directory,
     Fields,
     Forum,
@@ -82,6 +84,8 @@ defmodule Intercord.Gateway.MemberGateway do
   @max_revision Fields.max_revision()
   @max_body 262_144
   @max_attachment_body 12 * 1024 * 1024
+  # 8 MiB as base64 at 2 Mbit/s.
+  @max_attachment_ms 45_000
 
   # Errors that mean nothing changed. `:not_sent` never reached the worker, and
   # `:not_committed` means that the worker gave up before its commit. The caller
@@ -96,6 +100,7 @@ defmodule Intercord.Gateway.MemberGateway do
     415,
     422,
     429,
+    :banned,
     :bad_request,
     :not_sent,
     :not_committed
@@ -147,6 +152,11 @@ defmodule Intercord.Gateway.MemberGateway do
               reason: if(slowmode, do: "slowmode", else: "burst")
             })
 
+          # Only after a verified sign-in. A client that does not know the code
+          # sees an ordinary refusal.
+          {:error, :banned} ->
+            conn |> put_status(403) |> json(%{error: "Forbidden", code: "banned"})
+
           {:error, code} ->
             code = normalize_error_code(code)
             conn |> put_status(code) |> json(%{error: Plug.Conn.Status.reason_phrase(code)})
@@ -187,6 +197,7 @@ defmodule Intercord.Gateway.MemberGateway do
       ["", name | _] when name in ["forums", "threads"] -> {:ok, Forum}
       ["", "invites" | _] -> {:ok, Invites}
       ["", "moderation" | _] -> {:ok, Moderation}
+      ["", "bans" | _] -> {:ok, Bans}
       ["", "roles" | _] -> {:ok, Roles}
       ["", "voice" | _] -> {:ok, Voice}
       ["", "attachments" | _] -> {:ok, Attachments}
@@ -538,18 +549,21 @@ defmodule Intercord.Gateway.MemberGateway do
 
   @doc "The JSON body as a map without duplicate keys. The limit is 256 KiB."
   def body(conn) do
-    read(conn, @max_body)
+    read(conn, &RequestBody.read(&1, @max_body))
   end
 
-  @doc "As `body/1`, with the 12 MiB limit for an upload."
+  @doc "How long the body of an upload may take."
+  def attachment_ms, do: @max_attachment_ms
+
+  @doc "As `body/1`, with the limits for an upload: 12 MiB, and time for a slow line."
   def attachment_body(conn) do
-    read(conn, @max_attachment_body)
+    read(conn, &RequestBody.read_slowly(&1, @max_attachment_body, @max_attachment_ms))
   end
 
-  defp read(conn, max_body) do
+  defp read(conn, read_body) do
     with [type] <- get_req_header(conn, "content-type"),
          {:ok, "application", "json", _} <- Plug.Conn.Utils.media_type(type) do
-      case RequestBody.read(conn, max_body) do
+      case read_body.(conn) do
         {:ok, data} -> decode(data)
         :error -> {:error, 400}
         :too_large -> {:error, 413}

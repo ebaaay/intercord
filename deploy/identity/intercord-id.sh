@@ -25,7 +25,12 @@ usage() {
 
 state() { systemctl show -p "$1" --value intercord-id; }
 stopped() { [[ $(state ActiveState) == inactive ]]; }
-works() { [[ $(state ActiveState) == active && $(state NRestarts) == 0 ]]; }
+# One that ends right after each start is active for a moment again and again. One
+# that crashed once and has run for half a minute since is not like that.
+works() {
+    [[ $(state ActiveState) == active ]] || return 1
+    [[ $(state NRestarts) == 0 ]] || (($(date +%s) - $(date -d "$(state ActiveEnterTimestamp)" +%s) >= 30))
+}
 restart() {
     # Stop first. A restart would keep counting the failures of the old version.
     systemctl stop intercord-id

@@ -94,6 +94,8 @@ impl Policy for StoredAttachment {
 impl MemberCommand for AttachmentUpload {
     type Input = attachment::Upload;
     type Policy = UploadChannel;
+    const NEEDS_SETTLED: bool = false;
+    const MAY_TAKE_RIGHTS: bool = false;
 
     fn prepare(self) -> Result<(Digest, attachment::Upload), Failure> {
         let upload = attachment::Upload::new(attachment::UploadRequest {
@@ -119,6 +121,8 @@ impl MemberCommand for AttachmentUpload {
 impl MemberCommand for AttachmentGet {
     type Input = Self;
     type Policy = StoredAttachment;
+    const NEEDS_SETTLED: bool = false;
+    const MAY_TAKE_RIGHTS: bool = false;
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {
         if !attachment::attachment_id(&self.attachment) {
