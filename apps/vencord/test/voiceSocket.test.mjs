@@ -11,6 +11,7 @@ const hooks = registerHooks({
 });
 const { voiceSocket } = await import("../plugin/hostTransport.ts");
 const { createVoiceBridge, MAX_VOICE_FRAME } = await import("../plugin/voiceBridge.ts");
+const { createMemberRoute, noMemberRoute } = await import("../plugin/memberRoute.ts");
 hooks.deregister();
 
 // A host on this machine only. `answer` replaces the upgrade.
@@ -21,7 +22,11 @@ async function host(t, { answer } = {}) {
     const seen = [];
     server.on("upgrade", (request, socket, head) => {
         seen.push(request.headers);
-        if (answer) return socket.end(`HTTP/1.1 ${answer} No\r\nConnection: close\r\n\r\n`);
+        // A redirect leads back here, where a second upgrade would be seen.
+        if (answer === "never") return void t.after(() => socket.destroy());
+        if (answer) {
+            return socket.end(`HTTP/1.1 ${answer} No\r\nLocation: ws://127.0.0.1:${server.address().port}/elsewhere\r\nConnection: close\r\n\r\n`);
+        }
         sockets.handleUpgrade(request, socket, head, live.resolve);
     });
     server.listen(0, "127.0.0.1");
@@ -55,11 +60,12 @@ test("frames sent before the upgrade is done arrive in order, and a last one bef
     assert.equal(h.seen[0]["sec-websocket-extensions"], undefined);
 });
 
-for (const [status, expected] of [[401, 401], [403, 403], [503, 503], [302, 302]]) {
+for (const [status, expected] of [[401, 401], [403, 403], [503, 503], [301, 301], [302, 302], [307, 307], [308, 308]]) {
     test(`an upgrade refused with ${status} says so`, async t => {
         const h = await host(t, { answer: status });
         assert.equal(await h.closed, expected);
-        assert.equal(h.seen.length, 1);
+        await delay(50);
+        assert.equal(h.seen.length, 1, "A redirect must not be followed");
     });
 }
 
@@ -76,6 +82,61 @@ test("the largest message passes, and one byte more or binary data ends the sock
     (await binary.live).send(Buffer.from("{}"));
     assert.equal(await binary.closed, "lost");
     assert.deepEqual(binary.got, []);
+});
+
+test("a frame that repeats the bearer never reaches the page, however it is written", async t => {
+    const escaped = "secret".replace("s", "\\u0073").replace("e", "\\u0065");
+    for (const text of ['{"type":"Bearer secret"}', `{"type":"${escaped}"}`, `{"type":"${escaped}","type":"x"}`, `{"${escaped}":1}`,
+        'secret', "[\"\\u0073ECRET\"]".replace("ECRET", "ecret")]) {
+        const h = await host(t);
+        const live = await h.live;
+        live.send('{"type":"speaking"}');
+        live.send(text);
+        assert.equal(await h.closed, "lost", text);
+        assert.deepEqual(h.got, ['{"type":"speaking"}']);
+    }
+});
+
+test("a host that stops reading cannot fill the memory", async t => {
+    const text = "x".repeat(60_000);
+    const slow = await host(t);
+    const live = await slow.live;
+    live.pause();
+    let over = false;
+    slow.closed.then(() => { over = true; });
+    // The system's own buffers take some first, but far less than this.
+    let sent = 0;
+    for (; !over && sent < 400; sent += 1) {
+        slow.socket.send(text);
+        await setImmediate();
+    }
+    assert.ok(sent < 400, "24 MB were accepted");
+
+    // Before the upgrade is done, too.
+    const never = await host(t, { answer: "never" });
+    const small = "x".repeat(1024);
+    for (let i = 0; i < 1024; i += 1) never.socket.send(small);
+    over = false;
+    never.closed.then(() => { over = true; });
+    await delay(20);
+    assert.equal(over, false, "1 MiB may wait");
+    never.socket.send("x");
+    await setImmediate();
+    assert.equal(over, true, "One byte more must end the socket at once");
+});
+
+test("many early messages arrive in order without a listener for each", async t => {
+    const warnings = [];
+    const warn = warning => warnings.push(warning.name);
+    process.on("warning", warn);
+    t.after(() => process.off("warning", warn));
+    const h = await host(t);
+    const texts = [];
+    void h.live.then(live => live.on("message", data => texts.push(data.toString())));
+    for (let i = 0; i < 50; i += 1) h.socket.send(String(i));
+    while (texts.length < 50) await delay(2);
+    assert.deepEqual(texts, Array.from({ length: 50 }, (_, i) => String(i)));
+    assert.deepEqual(warnings, []);
 });
 
 test("the end of the member session ends the socket at once", async t => {
@@ -187,4 +248,14 @@ test("a flood and a message that is too large end the bridge instead of filling 
 test("a socket that cannot be opened counts as lost", async () => {
     const made = createVoiceBridge(() => { throw new Error("no"); });
     assert.deepEqual(await made.next(), { frames: [], closed: true });
+});
+
+test("the sign-in service is never a voice host, and no route means no socket", () => {
+    const issuer = "https://signin.example";
+    const route = createMemberRoute(issuer, {});
+    const open = (which, origin) => which.voice(origin, "/v1/communities/retro/voice/live", "secret", new AbortController().signal, { message() {}, close() {} });
+    assert.throws(() => open(route, issuer), /No member route/);
+    assert.throws(() => open(noMemberRoute, "https://host.example"), /No member route/);
+    // Another host gets as far as a socket, which this test closes before it connects.
+    open(route, "https://host.invalid").close();
 });

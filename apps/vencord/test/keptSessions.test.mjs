@@ -12,7 +12,7 @@ const { createChat, UnavailableResponse } = await import("../plugin/chat.ts");
 const member = "m_" + "a".repeat(43);
 
 function setup() {
-    const hosts = new Map(), log = [];
+    const hosts = new Map(), log = [], voice = [];
     const state = { renewal: undefined };
     let serial = 0;
     const connect = () => ({
@@ -35,7 +35,11 @@ function setup() {
                 credential: String(++serial).padStart(43, "A")
             };
         },
-        watch() {}
+        watch() {},
+        voice(origin) {
+            voice.push(origin);
+            return { send() {}, close() {} };
+        }
     });
     const sender = new EventEmitter();
     // Opens a community, signs in when needed, and says which it was.
@@ -51,7 +55,7 @@ function setup() {
         return { visit, state: seen.state };
     }
     const ended = () => log.filter(({ method }) => method === "DELETE").map(({ host }) => host);
-    return { membership, sender, hosts, log, state, open, ended };
+    return { membership, sender, hosts, log, voice, state, open, ended };
 }
 
 test("a 17th kept community ends only the one that was left the longest ago", async () => {
@@ -85,6 +89,24 @@ test("a 17th kept community ends only the one that was left the longest ago", as
     assert.equal(new Set(s.ended()).size, 19);
     assert.equal(s.ended().length, 19);
     assert.equal(s.sender.listenerCount("destroyed"), 0);
+});
+
+test("a community with a running call never makes room for another one", async () => {
+    const s = setup();
+    const host = n => `c${n}.example`;
+    const handlers = { message() {}, close() {} };
+    // The call is in the very first community, so it is always the oldest.
+    const { visit } = await s.open(host(0));
+    s.membership.startCall(s.sender, visit, "call");
+    for (let n = 1; n < 20; n++) await s.open(host(n));
+    assert.deepEqual(s.ended(), [host(1), host(2), host(3)]);
+    s.membership.connectCall(s.sender, "call", handlers);
+    assert.deepEqual(s.voice, ["https://" + host(0)]);
+    // After the call it is the oldest again.
+    s.membership.endCall(s.sender, "call");
+    await s.open(host(20));
+    assert.deepEqual(s.ended(), [host(1), host(2), host(3), host(0)]);
+    assert.throws(() => s.membership.connectCall(s.sender, "call", handlers), /No voice call/);
 });
 
 test("a kept session belongs to one Discord account and one address", async () => {

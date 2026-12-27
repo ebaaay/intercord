@@ -134,10 +134,20 @@ type SocketRoute = { headers: Record<string, string>; } & ({ lookup: LookupFunct
 const VOICE_PING_MS = 10_000;
 const VOICE_SILENCE_MS = 15_000;
 const VOICE_CLOSE_MS = 2000;
+/** Text that the host has not taken yet. A call needs a few KB. */
+const MAX_VOICE_UNSENT = 1024 * 1024;
+
+// The page gets the text as it came, so an escaped bearer counts as well, also
+// under a repeated key, which JSON.parse would drop.
+function repeats(text: string, bearer: string) {
+    return text.replace(/\\u([0-9a-f]{4})/gi, (_, code: string) => String.fromCharCode(parseInt(code, 16))).includes(bearer);
+}
 
 // The signaling socket of a voice call. Pings find a dead connection within 15
 // seconds, long before TCP does.
 export function voiceSocket(url: string, route: SocketRoute, signal: AbortSignal, handlers: VoiceSocketHandlers): VoiceSocket {
+    const bearer = route.headers.Authorization?.replace(/^Bearer /, "");
+    if (!bearer) throw new Error("No member session");
     const socket = new WebSocket(url, {
         ...route, agent: false, followRedirects: false, handshakeTimeout: TIMEOUT_MS,
         maxPayload: MAX_VOICE_FRAME, perMessageDeflate: false, rejectUnauthorized: true
@@ -145,9 +155,13 @@ export function voiceSocket(url: string, route: SocketRoute, signal: AbortSignal
     let over = false;
     let silence: ReturnType<typeof setTimeout> | undefined;
     let ping: ReturnType<typeof setInterval> | undefined;
+    // What the page sent before the upgrade was done.
+    let early: string[] = [];
+    let earlyBytes = 0;
     function end(status?: number) {
         if (over) return;
         over = true;
+        early = [];
         clearTimeout(silence);
         clearInterval(ping);
         signal.removeEventListener("abort", abort);
@@ -165,14 +179,17 @@ export function voiceSocket(url: string, route: SocketRoute, signal: AbortSignal
     else signal.addEventListener("abort", abort, { once: true });
     socket.on("open", () => {
         heard();
+        for (const text of early.splice(0)) socket.send(text);
         ping = setInterval(() => socket.ping(), VOICE_PING_MS);
     });
     for (const event of ["ping", "pong"]) socket.on(event, heard);
     socket.on("message", (data, binary) => {
         if (over) return;
         heard();
-        if (binary) abort();
-        else handlers.message(data.toString());
+        const text = binary ? undefined : data.toString();
+        // A host might echo what the client sent. The page must never see the bearer.
+        if (text === undefined || repeats(text, bearer)) abort();
+        else handlers.message(text);
     });
     socket.on("close", () => end());
     socket.on("error", () => end());
@@ -181,10 +198,16 @@ export function voiceSocket(url: string, route: SocketRoute, signal: AbortSignal
         end(response.statusCode);
     });
     return {
-        // The page may answer before the upgrade is done. `leave` must still go out before a close.
+        // A host that stops reading must not fill the memory of the app.
         send(text) {
-            if (socket.readyState === WebSocket.CONNECTING) socket.once("open", () => socket.send(text));
-            else if (socket.readyState === WebSocket.OPEN) socket.send(text);
+            if (over) return;
+            const waiting = socket.readyState === WebSocket.CONNECTING;
+            const size = Buffer.byteLength(text);
+            if (size + (waiting ? earlyBytes : socket.bufferedAmount) > MAX_VOICE_UNSENT) return abort();
+            if (waiting) {
+                early.push(text);
+                earlyBytes += size;
+            } else if (socket.readyState === WebSocket.OPEN) socket.send(text);
         },
         close() {
             end();
