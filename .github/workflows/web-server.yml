@@ -48,10 +48,7 @@ jobs:
           mix deps.get --check-locked
           MIX_ENV=dev mix compile
       - name: Try allowed and refused paths, the limits and both known attacks
-        run: |
-          rm -f "$GITHUB_WORKSPACE/.web-public-ran"
-          sudo env "RUNNER_ENVIRONMENT=$RUNNER_ENVIRONMENT" "PATH=$PATH" \
-            deploy/web/test/units.sh "$(command -v node)" "$(command -v mix)"
+        run: sudo env "RUNNER_ENVIRONMENT=$RUNNER_ENVIRONMENT" "PATH=$PATH" deploy/web/test/units.sh "$(command -v node)" "$(command -v mix)"
       # As in a Proxmox container with nesting.
       - name: The same in a container
         run: |
@@ -60,7 +57,6 @@ jobs:
           erl=$(dirname "$(dirname "$(command -v erl)")")
           CONTAINER_FOLDERS=$node:$mix:$erl:$HOME/.mix CONTAINER_PATH=$node/bin:$mix/bin:$erl/bin \
             deploy/lib/test/container.sh env INTERCORD_WEB_CONTAINER=1 \
-              INTERCORD_WEB_PUBLIC_MARKER="$GITHUB_WORKSPACE/.web-public-ran" \
               deploy/web/test/units.sh "$node/bin/node" "$mix/bin/mix"
       - name: Verify public checks ran
-        run: grep -Fx container "$GITHUB_WORKSPACE/.web-public-ran"
+        run: sudo lxc-attach -n intercord -- cat /root/.web-public-ran | grep -Fx container

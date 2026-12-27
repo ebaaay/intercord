@@ -73,6 +73,3 @@ in_container sh -ec 'apt-get update -qq
     echo "$PRETTY_NAME in $(systemd-detect-virt), $(systemctl --version | head -1)"'
 cd /
 in_container sh -c "cd '$root' && exec \"\$@\"" sh "$@"
-if [[ -e "$inside/root/.web-public-ran" ]]; then
-    sudo cp "$inside/root/.web-public-ran" "$root/.web-public-ran"
-fi
