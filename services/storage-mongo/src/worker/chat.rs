@@ -211,6 +211,9 @@ pub(super) fn exact_key(row: &Document, key: Document) -> MongoResult<()> {
 }
 
 impl Store<'_> {
+    /// The scope as separate fields. Use this only together with the other fields
+    /// of an index that starts with these two. Alone, no index serves it and it
+    /// reads every community: use `rows::of_community` for all rows of this one.
     pub(super) fn scope_filter(&self) -> Document {
         doc! {"_id.origin":self.scope.origin, "_id.community":self.scope.community_id}
     }
@@ -218,7 +221,7 @@ impl Store<'_> {
     pub(super) fn member_count(&self, session: &mut ClientSession) -> MongoResult<u64> {
         self.db
             .collection::<Document>("members")
-            .count_documents(self.scope_filter())
+            .count_documents(rows::of_community(self.scope))
             .limit(MAX_MEMBERS + 1)
             .session(session)
             .run()
@@ -258,7 +261,7 @@ impl Store<'_> {
         let mut cursor = self
             .db
             .collection::<Document>("members")
-            .find(self.scope_filter())
+            .find(rows::of_community(self.scope))
             .limit(MAX_MEMBERS as i64 + 1)
             .session(&mut *session)
             .run()?;
@@ -717,6 +720,7 @@ impl Store<'_> {
             return Ok(Err(Failure::Invalid));
         }
         let now = DateTime::now();
+        // The fields of the index that serves the write limits.
         let mut written = self.scope_filter();
         written.insert("_id.channel", channel);
         written.insert("author", author);

@@ -305,6 +305,11 @@ impl Worker<'_> {
         self.store.bans_are_kept().unwrap_or(false)
     }
 
+    /// Commands that create the optional indexes that are missing.
+    pub(super) fn slow_without(&self) -> Vec<String> {
+        self.store.slow_without().unwrap_or_default()
+    }
+
     pub(super) fn dispatch(&self, attempt: &Attempt, op: &str, body: &[u8]) -> Reply {
         let command = commands().find(|command| command.op == op);
         (command.ok_or(Failure::Invalid)?.run)(self, &self.store.during(attempt), body)

@@ -26,7 +26,11 @@ fn readiness_requires_every_listed_collection_and_index() {
         for index in entry.indexes {
             let create = |model| rows.create_index(model).run().checked().index_name;
             rows.drop_index(create(index.model())).run().checked();
-            check(&fixture, !index.required);
+            if index.required {
+                check(&fixture, false);
+            } else {
+                assert_eq!(advice(&fixture).lines().count(), 1, "{}", entry.name);
+            }
             create(index.model());
         }
     }

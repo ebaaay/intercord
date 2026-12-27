@@ -8,17 +8,18 @@ import {connect, createServer} from "node:net";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {test} from "node:test";
+import {connect as tls} from "node:tls";
 import {pathToFileURL} from "node:url";
 import {buildDirectory} from "../lib/config.mjs";
 import {account} from "../lib/discord.mjs";
 import {diagnose, gatewayStage} from "../lib/diagnose.mjs";
 import {driftProblems} from "../lib/drift.mjs";
 import {findLeaks, operatorData} from "../lib/leaks.mjs";
-import {routes} from "../lib/guard.mjs";
+import {lastRoutes, routes} from "../lib/guard.mjs";
 import {withLimit} from "../lib/limit.mjs";
 import {Assets, buildNumber, classify} from "../lib/network.mjs";
 import {loadScenarios, verdict} from "../lib/scenarios.mjs";
-import {fromPlugin, launchFailure, requireSandbox} from "../lib/session.mjs";
+import {expectedWhileLeaving, fromPlugin, launchFailure, requireQuiet, requireSandbox} from "../lib/session.mjs";
 import {openTrap} from "../lib/trap.mjs";
 import {required} from "../scenarios/index.mjs";
 
@@ -126,7 +127,7 @@ test("only uncaught errors from the plugin's bundle count", () => {
 test("the trap records and names whoever connects", async () => {
   const reports = [];
   const trap = await openTrap(text => reports.push(text));
-  const socket = connect(trap.port, "127.0.0.1");
+  const socket = connect(trap.port, "127.0.0.1").resume();
   socket.write("GET / HTTP/1.1\r\nHost: gateway.example\r\n\r\n");
   await once(socket, "close");
   const packet = createSocket("udp4");
@@ -134,7 +135,34 @@ test("the trap records and names whoever connects", async () => {
   for (let wait = 0; wait < 50 && reports.length < 2; wait++) await new Promise(resolve => setTimeout(resolve, 20));
   packet.close();
   await trap.close();
-  assert.deepEqual(reports, ["Direct connection to gateway.example", "Direct UDP packet"]);
+  assert.deepEqual(reports, ["Direct request GET http://gateway.example/", "Direct UDP packet"]);
+});
+
+test("the trap reads a TLS request, and names the host if none follows", async () => {
+  const reports = [];
+  const trap = await openTrap(text => reports.push(text));
+  const visit = async request => {
+    const socket = tls({port: trap.port, host: "127.0.0.1", servername: "gateway.example", rejectUnauthorized: false}).resume();
+    socket.on("error", () => {});
+    if (request) socket.write(request);
+    else socket.once("secureConnect", () => socket.destroy());
+    await once(socket, "close");
+  };
+  await visit("GET /assets/a.png?x=1 HTTP/1.1\r\nHost: discord.com\r\n\r\n");
+  await visit();
+  await trap.settled();
+  await trap.close();
+  assert.deepEqual(reports, ["Direct request GET https://discord.com/assets/a.png?x=1", "Direct connection to gateway.example"]);
+  assert.match(trap.fingerprint, /^[A-Za-z0-9+/]{43}=$/);
+});
+
+test("only Discord's loading picture may slip out while leaving", () => {
+  const picture = "Direct request GET https://discord.com/assets/209a4acf5023c4c3.png";
+  assert.ok(expectedWhileLeaving(picture));
+  for (const other of [
+    "Direct connection to discord.com", picture + "?x=1", picture.replace("GET", "POST"), picture.replace("https", "http"),
+    picture.replace("209a", "309a"), picture.replace("discord.com", "discord.com.example"), picture.replace("discord.com", "cdn.discordapp.com")
+  ]) assert.ok(!expectedWhileLeaving(other), other);
 });
 
 test("the trap tries other ports and keeps the first cause", async t => {
@@ -156,6 +184,14 @@ test("a browser without its sandbox is refused", () => {
   assert.throws(() => requireSandbox([]), /cannot be checked/);
   assert.match(launchFailure("FATAL:zygote_host_impl_linux.cc No usable sandbox!"), /never runs Discord's code without it/);
   assert.match(launchFailure("Executable doesn't exist"), /npm run setup/);
+});
+
+test("a browser that could listen beyond this machine is refused", () => {
+  const off = "--disable-features=";
+  requireQuiet(["--headless", off + "A,B", off + "B,WebRtcHideLocalIpsWithMdns,A"]);
+  assert.throws(() => requireQuiet([off + "A"]), /lacks WebRtcHideLocalIpsWithMdns/);
+  assert.throws(() => requireQuiet([]), /lacks WebRtcHideLocalIpsWithMdns/);
+  assert.throws(() => requireQuiet([off + "A,New", off + "A,WebRtcHideLocalIpsWithMdns"]), /lacks New/);
 });
 
 test("a gateway that is not ready says how far it got", () => {
@@ -201,12 +237,13 @@ test("base64 is found in a path too, with or without its own slashes", async () 
 test("every guard route has a trace of its own", () => {
   const traces = {
     "a request in the page": "GET https://discord.com/guard/page (fetch)", "a WebSocket in the page": "WebSocket wss://guard-page.example/",
-    "a WebSocket in a worker": "Direct connection to guard-worker.example", "a WebSocket to an address in a worker": "Direct connection to an unnamed host",
-    "a request in a shared worker": "Direct connection to guard-shared.example", "WebRTC": "RTCPeerConnection was used",
-    "WebTransport": "Direct UDP packet", "a request just before the end": "GET https://discord.com/guard/late (fetch)"
+    "a WebSocket in a worker": "Direct request GET https://guard-worker.example/", "a WebSocket to an address in a worker": "Direct request GET https://192.0.2.7:8443/",
+    "a request in a shared worker": "Direct request GET https://guard-shared.example/", "WebRTC": "RTCPeerConnection was used",
+    "WebTransport": "Direct UDP packet", "a beacon while leaving": "Direct request POST https://discord.com/guard/beacon", "a request just before the end": "GET https://discord.com/guard/late (fetch)"
   };
-  assert.deepEqual(routes.map(([name]) => name), Object.keys(traces));
-  for (const [name, trace] of routes) {
+  const all = [...routes, ...lastRoutes];
+  assert.deepEqual(all.map(([name]) => name), Object.keys(traces));
+  for (const [name, trace] of all) {
     assert.deepEqual(Object.keys(traces).filter(other => trace.test(traces[other])), [name]);
   }
 });

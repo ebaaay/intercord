@@ -204,16 +204,8 @@ impl Store<'_> {
         })
     }
 
-    /// Selects this community's rows through the index on `_id`. A key with
-    /// fewer fields sorts first, and `MaxKey` sorts after every digest.
-    fn own_invites(&self) -> Document {
-        let mut last = rows::key(self.scope);
-        last.insert("digest", Bson::MaxKey);
-        doc! { "_id": { "$gt": rows::key(self.scope), "$lt": last } }
-    }
-
     fn live_invites(&self, session: &mut ClientSession, now: i64) -> MongoResult<Vec<Stored>> {
-        let mut live = self.own_invites();
+        let mut live = rows::of_community(self.scope);
         live.insert("revoked", false);
         live.insert("remaining", doc! { "$gt": 0 });
         live.insert("expires", doc! { "$gt": now });
@@ -275,7 +267,7 @@ impl Store<'_> {
         session: &mut ClientSession,
         inviter: &str,
     ) -> MongoResult<()> {
-        let mut theirs = self.own_invites();
+        let mut theirs = rows::of_community(self.scope);
         theirs.insert("inviter", inviter);
         self.db
             .collection::<Document>("invites")
@@ -391,7 +383,7 @@ impl MemberCommand for InviteCreate {
         // neither the permission nor the limits can change unnoticed.
         store.departure_fence(ctx.session)?;
         // Dead rows made here have no more use. Leave an operator's own alone.
-        let mut dead = store.own_invites();
+        let mut dead = rows::of_community(store.scope);
         dead.insert("id", doc! { "$exists": true });
         dead.insert(
             "$or",

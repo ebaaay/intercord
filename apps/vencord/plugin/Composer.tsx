@@ -11,12 +11,13 @@ import { canPost, type Member } from "./chat";
 import { DEFAULT_ATTACHMENT_LIMITS } from "./attachment";
 import { ReplyBar } from "./replyBar";
 import { escapeFirst, handleSubmitKey } from "./messageKeys";
-import { changeDraft, changeDraftAttachments, deliverDraft, type Draft, type DraftChange, type SendDraft } from "./draft";
+import { changeDraft, changeDraftAttachments, deliverDraft, type Draft, type DraftChange, type SendDraft, type Unsent } from "./draft";
 import { draftAttachment } from "./imageMetadata";
 import { limitRules } from "./rateLimit";
 import { InviteWarning } from "./InviteWarning";
 import { RateLimitNotice, useSecondsLeft } from "./RateLimitNotice";
 import type { Room } from "./room";
+import { UploadStatus } from "./UploadStatus";
 
 const SendIcon = findExportedComponentLazy("SendMessageIcon");
 const TextArea = findComponentByCodeLazy("editorClassName", "CHANNEL_TEXT_AREA");
@@ -25,6 +26,12 @@ const makeChannel = findByCodeLazy(".GUILD_TEXT]", "fromServer)");
 const replyBar = findCssClassesLazy("clipContainer", "container", "replyBar", "text", "replyLabel", "actions");
 const CloseIcon = findExportedComponentLazy("CircleXIcon");
 const input = findCssClassesLazy("channelTextArea", "scrollableContainer", "themedBackground");
+
+const unsentTexts: Record<Unsent, string> = {
+    stopped: "This message wasn’t sent. It was kept with its files.",
+    left: "This message wasn’t sent, because you left the channel during the upload. It was kept with its files.",
+    failed: "A file couldn’t be uploaded, so this message wasn’t sent. It was kept with its files."
+};
 
 function DiscordComposer({ name, audience, draft, change, submit }: {
     name: string; audience: string; draft: Draft; change: (text: string) => void; submit: () => Promise<boolean>;
@@ -100,6 +107,7 @@ export function Composer({ room, people, draft, update, send, sent, clearSearch 
         }
     }, [panel, consentState, transferState]);
     const [sentCount, setSentCount] = useState(0);
+    const [news, setNews] = useState("");
     const [fileError, setFileError] = useState(false);
     const picker = useRef<HTMLInputElement>(null);
     const previous = useRef({ sending, sentCount });
@@ -130,8 +138,12 @@ export function Composer({ room, people, draft, update, send, sent, clearSearch 
         if (!ready || busy.current) return false;
         busy.current = true;
         setFileError(false);
+        setNews("");
         try {
-            if (!await deliverDraft(draft, update, send, rules)) return false;
+            const delivered = await deliverDraft(draft, update, send, rules);
+            // A failure has its own alert.
+            setNews(delivered && files.length ? "Message sent." : "");
+            if (!delivered) return false;
             sent();
             // The native Slate instance retains its internal document after an external send.
             setSentCount(count => count + 1);
@@ -248,7 +260,9 @@ export function Composer({ room, people, draft, update, send, sent, clearSearch 
             </div>
         </div>
     </div>;
-    return <footer className="ic-composer" ref={footer} tabIndex={-1} aria-busy={sending || consentState === "submitting" || transferState === "submitting"} onKeyDownCapture={e => {
+    // Screen readers may keep quiet about a busy part, and an upload takes minutes.
+    const waiting = sending && !files.length;
+    return <footer className="ic-composer" ref={footer} tabIndex={-1} aria-busy={waiting || consentState === "submitting" || transferState === "submitting"} onKeyDownCapture={e => {
         if (e.key === "Escape" && transferOpen && transferState !== "submitting" && !e.nativeEvent.isComposing) {
             e.preventDefault();
             e.stopPropagation();
@@ -272,8 +286,9 @@ export function Composer({ room, people, draft, update, send, sent, clearSearch 
         </ErrorBoundary>}
         {canSend && <RateLimitNotice limit={limited} seconds={waitSeconds} />}
         {canSend && failedNonce && !limited && !sending && <div className="ic-status" role="alert">
-            Couldn’t confirm delivery. <Button size="small" onClick={submit} disabled={!ready}>Retry</Button>
+            {draft.unsent ? unsentTexts[draft.unsent] : "Couldn’t confirm delivery."} <Button size="small" onClick={submit} disabled={!ready}>Retry</Button>
         </div>}
+        {sending && session && files.length > 0 && <UploadStatus files={files} done={room.attachmentReceipts} visit={session.visit} say={setNews} />}
         {attachmentLimits && <div className="ic-attachment-controls">
             <input hidden type="file" multiple ref={picker} onChange={async event => {
                 const selected = Array.from(event.currentTarget.files ?? []);
@@ -396,5 +411,6 @@ export function Composer({ room, people, draft, update, send, sent, clearSearch 
             {session && <Button size="small" variant="secondary" disabled={sending} onClick={session.signOut}>Sign out</Button>}
             {session && <Button size="small" variant="secondary" disabled={sending} onClick={session.leave}>Leave community</Button>}
         </div>}
+        <div className="ic-announcements ic-upload-news" role="status">{news}</div>
     </footer>;
 }

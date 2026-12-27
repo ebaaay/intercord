@@ -526,10 +526,7 @@ impl Store<'_> {
     /// as free. It also includes administrators, whose timeout applies again
     /// if they lose the role before it expires.
     pub(super) fn observe_timeouts(&self, session: &mut ClientSession) -> MongoResult<Value> {
-        let scope = doc! {
-            "_id.origin": self.scope.origin,
-            "_id.community": self.scope.community_id
-        };
+        let scope = rows::of_community(self.scope);
         let mut members = BTreeMap::new();
         let mut cursor = self
             .db
