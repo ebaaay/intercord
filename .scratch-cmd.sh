@@ -1,0 +1,1 @@
+git checkout --detach 959b05b4ae204fac4f5d4e41f5a6d1d0d2e06fe3; source /d/intercord-swarm/env.sh review319-hosted; cargo test --locked --manifest-path services/storage-mongo/Cargo.toml --test port -- --ignored --test-threads=1
