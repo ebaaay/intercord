@@ -129,7 +129,7 @@ function gatewayRoutes() {
     const found = new Set();
     for (const [, method, inside, tail, plain] of source.matchAll(/"(GET|POST|PUT|PATCH|DELETE)", (?:\{:community, "([^"]*)"( <> [^}]*)?\}|"([^"]+)")/g)) {
         const path = plain ?? "/v1/communities/" + id + inside + (tail ? "att-" + "a".repeat(64) : "");
-        found.add(method + " " + path.replace(":id", "general"));
+        found.add(method + " " + path.replaceAll(":id", "general"));
     }
     return [...found];
 }
