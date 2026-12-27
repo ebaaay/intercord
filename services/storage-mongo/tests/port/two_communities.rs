@@ -713,7 +713,7 @@ fn communities_sharing_a_database_stay_separate() {
     let first = snapshot(&fixture, &db, COMMUNITY);
     posted(&mut two, say("ann-4", "slow", &s3, "owner"), "msg-2");
     posted(&mut two, say("cara-4", "general", &c1, "two c"), "msg-3");
-    let deleted = change("message_delete", "ann-4", "general", "msg-3", "delete");
+    let deleted = change("message_delete", "ann-4", "general", "msg-3", &delete);
     assert_eq!(two.send(deleted)["ok"], true);
     assert_eq!(
         two.send(role_replace("ann-4", 2, json!([]), json!([]))),

@@ -783,7 +783,14 @@ fn deleting_a_message_withdraws_its_files() {
         port.send(delete("ann", "general", "msg-1", "d1"))["ok"],
         true
     );
-    let mut again = attachment_upload("ann", "general", "f1", "a.txt", "text/plain", "b25l");
+    let mut again = attachment_upload(
+        "ann",
+        "general",
+        &named("f1"),
+        "a.txt",
+        "text/plain",
+        "b25l",
+    );
     again["scoped"] = json!(true);
     port.reject(again, "denied");
     for seed in ["ann", "bob", "owner"] {
