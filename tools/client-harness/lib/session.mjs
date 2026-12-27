@@ -86,7 +86,18 @@ const expectedErrors = [
   /Sentry successfully disabled/
 ];
 export function fromPlugin(stack) {
-  return stack.includes("file:///VencordWeb") && !expectedErrors.some(pattern => pattern.test(stack));
+  return /file:\/\/\/Vencord(?:Web|DesktopRenderer)/.test(stack) && !expectedErrors.some(pattern => pattern.test(stack));
+}
+
+export function watchPage(session, violation) {
+  const {page} = session;
+  page.on("console", message => session.log.push(message.type() + ": " + message.text().replaceAll("%c", "").slice(0, 1000)));
+  page.on("pageerror", error => {
+    const text = (error.stack ?? String(error)).slice(0, 1000);
+    session.log.push("pageerror: " + text);
+    if (fromPlugin(text)) session.errors.push(text.split("\n").slice(0, 3).join(" "));
+  });
+  page.on("crash", () => violation("The page crashed"));
 }
 
 // onSession hands over the session before the page loads, so a caller that gives up can still close it.
@@ -143,6 +154,7 @@ export async function openDiscord({assets, build, start = "channel", operators =
         return await route.fulfill(answerApi(request.method(), new URL(address).pathname));
       }
       if (kind === "document" || kind === "asset") {
+        session.answered.push({method: request.method(), url: address, headers: request.headers(), body: request.postData() ?? ""});
         session.loading.add(address);
         const {contentType, ...reply} = await assets.get(kind === "document" ? appDocument : address).finally(() => session.loading.delete(address));
         if (kind === "document") assets.discordBuild ??= buildNumber(reply.body);
@@ -219,13 +231,7 @@ export async function openDiscord({assets, build, start = "channel", operators =
 
   const page = session.page = await context.newPage();
   page.setDefaultTimeout(15_000);
-  page.on("console", message => session.log.push(message.type() + ": " + message.text().replaceAll("%c", "").slice(0, 1000)));
-  page.on("pageerror", error => {
-    const text = (error.stack ?? String(error)).slice(0, 1000);
-    session.log.push("pageerror: " + text);
-    if (fromPlugin(text)) session.errors.push(text.split("\n").slice(0, 3).join(" "));
-  });
-  page.on("crash", () => violation("The page crashed"));
+  watchPage(session, violation);
   try {
     await page.goto("https://discord.com" + starts[start], {waitUntil: "domcontentloaded", timeout: 60_000});
   } catch (error) {
