@@ -154,10 +154,11 @@ defmodule Intercord.Gateway.Member.ChangesTest do
       {"POST", "/v1/channels/:id/messages", %{nonce: "n", content: "Hi"}, asked ++ [%{message: text, replay: false}],
        :not_told},
       {"POST", {:community, "/forums/:id/threads"}, %{nonce: "n", title: "A bug", tags: [], content: "Hi"},
-       asked ++ [%{thread: thread, starter: starter, replay: false}], :told},
+       asked ++ [%{thread: thread, starter: starter, replay: false}], :not_told},
       {"POST", {:community, "/threads/:id/messages"}, %{nonce: "n", content: "Hi"},
-       asked ++ [%{thread: thread, message: %{text | id: "fmsg-3"}, replay: false}], :told},
-      {"PATCH", {:community, "/threads/:id"}, %{nonce: "n", pinned: true}, [%{thread: thread, replay: false}], :told}
+       asked ++ [%{thread: thread, message: %{text | id: "fmsg-3"}, replay: false}], :not_told},
+      {"PATCH", {:community, "/threads/:id"}, %{nonce: "n", pinned: true}, [%{thread: thread, replay: false}],
+       :not_told}
     ]
   end
 

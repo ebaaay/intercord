@@ -22,6 +22,7 @@ defmodule Intercord.Gateway.MemberGateway do
        rights from a member, otherwise `:keeps_voice`. This file then ends voice
        seats and tells connected clients to reload. A `:keeps_voice` route can
        tell them itself with `LiveFeed.publish_catalog/2`, which ends no seat.
+       That notice reaches every member, so use it only for what all may know.
        Add the route to the tables in `test/member/changes_test.exs`.
     5. Add the first path segment to `feature/1` below.
        Add the module to the `alias` list above it. Keep the routes below the

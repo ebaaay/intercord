@@ -145,7 +145,7 @@ export function createRuntime({ commit = () => {}, globals: extra } = {}) {
             };
             const document = { hidden: false, addEventListener: stub, removeEventListener: stub, getElementById: empty };
             const globals = {
-                document, crypto, Error, window: { innerWidth: 500, document, addEventListener: stub, removeEventListener: stub },
+                document, crypto, Error, performance, window: { innerWidth: 500, document, addEventListener: stub, removeEventListener: stub },
                 requestAnimationFrame: stub, cancelAnimationFrame: stub,
                 setInterval: stub, clearInterval: stub, setTimeout: stub, clearTimeout: stub,
                 React: { createElement, Fragment: children }, ...extra
