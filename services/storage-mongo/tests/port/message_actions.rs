@@ -1407,6 +1407,40 @@ fn an_index_counts_only_once_it_is_built() {
     assert!(plan(&mut port).contains("_id.seq: -1"));
 }
 
+/// Every member who reads a channel gets its marks. They must not tell what
+/// happened elsewhere, not even how much.
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn the_mark_of_a_change_is_random() {
+    let fixture = Fixture::create();
+    let db = fixture.database();
+    let mut port = community(&fixture);
+    sent(&mut port, say("ann", "general", "p1", "text"));
+    for n in 1..=8 {
+        let name = format!("e{n}");
+        sent(&mut port, edit("ann", "general", "msg-1", &name, &name));
+    }
+    let rows = db.collection::<Document>("message_changes");
+    let marks: Vec<_> = rows
+        .find(doc! {})
+        .sort(doc! {"_id":1})
+        .run()
+        .checked()
+        .map(|row| row.checked().get_object_id("mark").unwrap().bytes())
+        .collect();
+    assert_eq!(marks.len(), 8);
+    // A time, a process or a counter would repeat a byte in most of them.
+    for place in 0..12 {
+        let values: std::collections::BTreeSet<_> = marks.iter().map(|mark| mark[place]).collect();
+        assert!(values.len() >= 4, "byte {place}: {marks:?}");
+    }
+    let counted = |mark: &[u8; 12]| u32::from_be_bytes([0, mark[9], mark[10], mark[11]]);
+    for pair in marks.windows(2) {
+        let step = counted(&pair[1]).wrapping_sub(counted(&pair[0])) & 0xff_ffff;
+        assert!(step > 100, "the marks count: {marks:?}");
+    }
+}
+
 /// The message was written by a worker whose clock is an hour ahead.
 #[test]
 #[ignore = "supply a pinned local mongod for the private temporary server"]
