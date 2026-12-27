@@ -96,6 +96,21 @@ export function guardHeldKeys(window: Window) {
     return () => window.removeEventListener("keydown", keydown, true);
 }
 
+// Discord cancels Page Up and Page Down everywhere and scrolls its own chat instead.
+// Do that for the messages, threads or replies of the community, also from its message box.
+export function scrollPage(e: Pick<KeyboardEvent, "key" | "ctrlKey" | "altKey" | "metaKey" | "shiftKey" | "preventDefault" | "stopPropagation"> &
+    { target: EventTarget | null; currentTarget: Pick<Element, "contains" | "querySelector">; }) {
+    if (e.key !== "PageUp" && e.key !== "PageDown" || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
+    const target = e.target as Element;
+    // A popout is a child of the community for React, but not on the page. A list of choices has its own pages.
+    if (!e.currentTarget.contains(target) || target.matches("select")) return;
+    const scroller = e.currentTarget.querySelector(".ic-scroller");
+    if (!scroller) return;
+    e.preventDefault();
+    e.stopPropagation();
+    scroller.scrollBy({ top: scroller.clientHeight * (e.key === "PageUp" ? -0.9 : 0.9) });
+}
+
 export const popups = '[role="dialog"],[role="alertdialog"],[role="menu"]';
 
 const dialogs = '[aria-modal="true"]';

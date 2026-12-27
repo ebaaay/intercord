@@ -156,7 +156,7 @@ function layout() {
     // The place only holds if the view moves this scroller, which it must also render.
     const ScrollerAuto = ({ ref: target, className, onScroll, children }) => {
         scroller.scrolled = onScroll;
-        assert.equal(className, "ic-forum-scroller");
+        assert.match(className, /\bic-forum-scroller\b/);
         target.current = ref;
         return children;
     };
@@ -397,6 +397,28 @@ test("new replies only scroll for someone at the end, and one's own always does"
     last = 213;
     await view.refresh();
     assert.equal(view.scroller.scrollTop, 700, "once");
+});
+
+test("the thread list and a thread fill the chat area with a scroller, and the reply box can shrink", async () => {
+    const css = readFileSync(new URL("../plugin/community.css", import.meta.url), "utf8");
+    // Discord clips the area. Without these, the views have nothing to scroll or push the replies out.
+    assert.match(css, /\.ic-forum-scroller \{\s*flex: 1 1 auto;\s*min-height: 3rem;\s*\}/);
+    assert.match(css, /\.ic-forum-footer \{\s*flex: 0 1 auto;\s*max-height: 60%;\s*overflow-y: auto;/);
+    assert.match(css, /\.ic-forum-composer textarea \{[^}]*max-height: 40vh;/);
+    const ui = createRuntime(), scrollers = [];
+    const { ForumConversation } = ui.load("ForumConversation.tsx", "ForumConversation", {
+        ScrollerAuto: ({ className, children }) => { scrollers.push(className); return children; }, forum: { forumList: () => new Promise(() => {}) }
+    });
+    ui.render(ForumConversation, { expanded: false, toggle() {}, room: {
+        ids: {}, address, channel: { id: "help", name: "Help", type: "forum", forum: { tags: [] } }, session: { visit: "visit", memberId: alice },
+        server: { id, origin: example.origin, members: [] }, revoked: assert.fail
+    } });
+    assert.deepEqual([...new Set(scrollers)], ["ic-forum-scroller ic-scroller"]);
+});
+
+test("forum text can be selected", () => {
+    const css = readFileSync(new URL("../plugin/community.css", import.meta.url), "utf8");
+    assert.match(css, /\.ic-forum-guidelines,\s*\.ic-forum-header h2,\s*\.ic-forum-message \{\s*user-select: text;\s*\}/);
 });
 
 test("the browser does not move the scroller as well", () => {

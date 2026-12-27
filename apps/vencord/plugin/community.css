@@ -363,7 +363,14 @@
 /* Discord clips what does not fit in the chat area. */
 .ic-forum-scroller {
     flex: 1 1 auto;
-    min-height: 0;
+    min-height: 3rem;
+}
+
+/* Discord turns selecting off for the whole page. */
+.ic-forum-guidelines,
+.ic-forum-header h2,
+.ic-forum-message {
+    user-select: text;
 }
 
 .ic-forum-header {
@@ -378,8 +385,11 @@
     min-width: 0;
 }
 
+/* In a small window it scrolls by itself, so that some replies stay in view. */
 .ic-forum-footer {
-    flex-shrink: 0;
+    flex: 0 1 auto;
+    max-height: 60%;
+    overflow-y: auto;
     padding: 0 16px 16px;
     color: var(--text-default);
     overflow-wrap: anywhere;
@@ -416,6 +426,7 @@
     color: var(--text-default);
     font: inherit;
     resize: vertical;
+    max-height: 40vh;
 }
 
 .ic-forum-post input[type="checkbox"] {

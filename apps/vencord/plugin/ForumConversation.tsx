@@ -171,7 +171,7 @@ export function ForumConversation({ room, expanded, toggle, restoreAdmissionFocu
     return <ChannelView record={record} header={header}
         members={expanded && <MemberList channel={record} ids={ids} find={() => {}} people={people} />}
         chat={<main className={chat.chatContent} aria-label={channel.name + " (forum)"}>
-            <ScrollerAuto className="ic-forum-scroller">
+            <ScrollerAuto className="ic-forum-scroller ic-scroller">
             <div className="ic-forum">
                 {config?.guidelines && <p className="ic-forum-guidelines">{config.guidelines}</p>}
                 {!available && <div className="ic-status">Sign in as a member to view forum threads.</div>}
