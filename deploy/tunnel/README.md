@@ -10,7 +10,7 @@ The tunnel leads only to the [web server with its limits](../web/README.md#behin
 
 1. Set up the web server first, with `intercord-web.sh behind CF-Connecting-IP` and your names, and start it.
 2. Create a tunnel in your Cloudflare account, only for this. Give it one public hostname for each name, all with the service `http://127.0.0.1:418`. Do not add any other address. Whoever can change these routes can reach every service that listens on `127.0.0.1` of this machine. The unit keeps them away from everything else around it, see [below](#what-the-tunnel-can-reach).
-3. Download [cloudflared](https://github.com/cloudflare/cloudflared/releases) and install it. With a number of minutes, the tunnel closes by itself that long after each start:
+3. Download [cloudflared](https://github.com/cloudflare/cloudflared/releases), compare its `sha256sum` with the one that the page shows for that file, and install it. With a number of minutes, the tunnel closes by itself that long after each start:
 
    ```sh
    deploy/tunnel/intercord-tunnel.sh install ./cloudflared        # no limit

@@ -22,19 +22,46 @@ You need:
 As root:
 
 ```sh
-apt install --no-install-recommends build-essential ca-certificates curl elixir erlang-dev git nginx openssl rustup
+apt install --no-install-recommends build-essential ca-certificates curl elixir erlang-dev git nginx openssl rustup xz-utils
 systemctl disable --now nginx
+systemctl disable --now epmd.socket epmd.service
 ```
 
-The second line turns off the server that comes with the package. Leave it out if you use that one for other sites.
+The second line turns off the server that comes with the package. Leave it out if you use that one for other sites. The third turns off `epmd`, which comes with Erlang and would listen to the whole network. Nothing here needs it.
 
-Download the archives for Linux x64, or arm64, and unpack them:
+Then get the programs that Debian does not have. These are the versions for x64 that this guide was tested with. MongoDB is the one for Debian 12, because there is none for 13 yet. Leave out `node` if you do not run a sign-in service, and `cloudflared` if you do not need a [tunnel](#behind-a-tunnel).
 
-| Program | From | Which |
-| --- | --- | --- |
-| `mongod` | [MongoDB Community Server](https://www.mongodb.com/try/download/community) | 8.0 for Debian 12, because there is none for 13 yet |
-| `mongosh` | [MongoDB Shell](https://www.mongodb.com/try/download/shell) | Copy `bin/mongosh` to `/usr/local/bin` |
-| `node`, only for your own sign-in service | [nodejs.org](https://nodejs.org/en/download) | 24 or newer |
+```sh
+mkdir -p /root/programs
+cd /root/programs
+curl -fLO https://fastdl.mongodb.org/linux/mongodb-linux-x86_64-debian12-8.0.40.tgz
+curl -fLO https://downloads.mongodb.com/compass/mongosh-2.5.10-linux-x64.tgz
+curl -fLO https://nodejs.org/dist/v24.24.0/node-v24.24.0-linux-x64.tar.xz
+curl -fLO https://github.com/cloudflare/cloudflared/releases/download/2026.12.2/cloudflared-linux-amd64
+```
+
+Root runs these programs, so check first that they are the real ones. Each line must end with `OK`. If one says `FAILED`, delete that file and do not use it.
+
+```sh
+sha256sum --ignore-missing --check <<'END'
+ef0b888cf863835418f76fc11f167963ef238c7fa28594e3322b406b7d4b8bd1  mongodb-linux-x86_64-debian12-8.0.40.tgz
+b9c003d80dbf20d2bb2ad097abe7997a5e2a6a349af96b8510c741570116fc79  mongosh-2.5.10-linux-x64.tgz
+e18f625c59096773a08eabc889e41a9b44a265478ca3ad36441b66f8216dde17  node-v24.24.0-linux-x64.tar.xz
+758796d8fdea3c095a6899865e50a7a80b99d12d63a6e0e881ac14dcb1da51c2  cloudflared-linux-amd64
+END
+```
+
+Now unpack them:
+
+```sh
+tar --no-same-owner -xzf mongodb-linux-x86_64-debian12-8.0.40.tgz
+tar --no-same-owner -xzf mongosh-2.5.10-linux-x64.tgz
+tar --no-same-owner -xJf node-v24.24.0-linux-x64.tar.xz
+install -m 755 mongosh-2.5.10-linux-x64/bin/mongosh /usr/local/bin/mongosh
+chmod 755 cloudflared-linux-amd64
+```
+
+For arm64 or a newer version, get the checksum from the publisher: [MongoDB](https://www.mongodb.com/try/download/community) 8.0 has a file with `.sha256` after the name of the archive, [Node](https://nodejs.org/en/download) 24 or newer has `SHASUMS256.txt` in the same folder, and GitHub shows it next to each file of [mongosh](https://github.com/mongodb-js/mongosh/releases) and [cloudflared](https://github.com/cloudflare/cloudflared/releases).
 
 ## 2. Build
 
@@ -59,7 +86,7 @@ Skip this if somebody else runs it for you.
 It needs a [Discord application](../deploy/identity/README.md) and its own name, and it refuses to share a name with a community. As root, in the folder `intercord`:
 
 ```sh
-deploy/identity/intercord-id.sh install /path/to/node
+deploy/identity/intercord-id.sh install /root/programs/node-v24.24.0-linux-x64/bin/node
 cp deploy/identity/settings.example.json /root/sign-in.json
 ```
 
@@ -76,7 +103,7 @@ Do not start it yet. Its public key is now in `/etc/intercord-id/public/signing-
 As root. The last argument of `setup` is the file with the public key of the sign-in service.
 
 ```sh
-deploy/host/intercord-host.sh install /home/you/intercord-build /path/to/mongod
+deploy/host/intercord-host.sh install /home/you/intercord-build /root/programs/mongodb-linux-x86_64-debian12-8.0.40/bin/mongod
 deploy/host/intercord-host.sh setup https://community.example https://id.example /path/to/signing-public-key
 grep COMMUNITY_ID /etc/intercord-host/host.env
 ```
@@ -179,6 +206,19 @@ systemctl stop intercord-host intercord-db
 (umask 077; tar -cf /root/community.tar /var/lib/intercord-host /etc/intercord-host)
 systemctl start intercord-db intercord-host
 ```
+
+This file holds every message and every key of the community.
+
+To restore it, on this machine or a new one, do steps 1 and 2. If there is still a community on the machine that you want to replace, stop it and move `/etc/intercord-host` and `/var/lib/intercord-host` away first. Then install the host, but **do not run `setup` or `mongo --init`**, because the backup brings its own keys and data:
+
+```sh
+deploy/host/intercord-host.sh install /home/you/intercord-build /root/programs/mongodb-linux-x86_64-debian12-8.0.40/bin/mongod
+tar -C / -xpf /root/community.tar
+systemctl enable --now intercord-db intercord-host
+curl --unix-socket /run/intercord-gateway/web.sock http://localhost/health
+```
+
+The last line answers when the community is back. On a new machine, continue with [step 5](#5-open-it). On the same one, run `systemctl restart intercord-web`. Everything that happened after the backup is gone, and people have to sign in again.
 
 If you run the sign-in service, [back up its keys](../deploy/identity/README.md#back-up-and-restore-the-keys) too. Without its `member-key`, nobody gets back into any community.
 
