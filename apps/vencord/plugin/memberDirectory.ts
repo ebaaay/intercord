@@ -13,6 +13,8 @@ const DIGEST = 16;
 const NOTHING = "A".repeat(DIGEST);
 const ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 const MAX_MEMBERS = 5000;
+// The last time that a Date can show.
+const LAST_DATE = 8_640_000_000_000_000;
 // 5,000 members fit in a few pages. More rounds mean that the community changes
 // faster than it can be read, or that the host never finishes.
 const MAX_ROUNDS = 16;
@@ -37,6 +39,7 @@ interface Head {
     ownerId: string;
     can: DirectoryRights;
     catalogRevision?: number;
+    timedOutUntil?: number;
     roles: Role[];
     categories: Category[];
     channels: Channel[];
@@ -188,6 +191,8 @@ function parseHead(value: unknown): Head {
     const names = new Map(categories.map(({ id, name }) => [id, name]));
     return {
         ownerId: memberId(doc.owner), can, roles, categories,
+        // Missing unless this member is timed out, and from older hosts.
+        ...doc.timedOutUntil !== undefined && { timedOutUntil: whole(doc.timedOutUntil, 1, LAST_DATE) },
         // Needed to save roles.
         ...can.manageRoles && { catalogRevision: whole(doc.revision, 0, Number.MAX_SAFE_INTEGER) },
         channels: listed.filter(item => item.type !== "category" && kinds.has(item.type)).map(item => parseChannel(item, names))
@@ -277,9 +282,10 @@ export function projectDirectory({ head, latest, members }: DirectoryState): Dir
     }).sort((a, b) => a.id < b.id ? -1 : 1);
     unique(people.filter(person => person.discordId), person => person.discordId);
     if (!people.some(person => person.id === head.ownerId)) invalid("owner");
-    const { ownerId, can, roles, categories, catalogRevision } = head;
+    const { ownerId, can, roles, categories, catalogRevision, timedOutUntil } = head;
     return {
         ownerId, can, roles, categories, members: people, ...catalogRevision !== undefined && { catalogRevision },
+        ...timedOutUntil !== undefined && { timedOutUntil },
         channels: head.channels.map(channel => {
             const message = latest.get(channel.id);
             return message ? { ...channel, latestMessageId: message } : channel;

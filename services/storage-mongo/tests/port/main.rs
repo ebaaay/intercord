@@ -38,6 +38,7 @@ mod sessions;
 mod slowmode;
 mod support;
 mod timeout_removal;
+mod timeout_rights;
 mod transfers;
 mod two_communities;
 mod upgrade;

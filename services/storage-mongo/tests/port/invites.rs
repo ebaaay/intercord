@@ -552,7 +552,7 @@ fn an_operators_own_invite_can_be_seen_and_revoked() {
 }
 
 /// Hold the next `command` on `collection` and run `middle` meanwhile.
-fn during(
+pub(super) fn during(
     fixture: &Fixture,
     command: &str,
     collection: &str,
@@ -699,7 +699,7 @@ fn a_right_lost_in_the_meantime_stops_the_change() {
     );
     assert_eq!(
         reply,
-        json!({"ok":false,"error":"unauthorized"}),
+        json!({"ok":false,"error":"denied"}),
         "create, timed out"
     );
     assert_eq!(ids(&right.send(list("o2"))), [invite]);

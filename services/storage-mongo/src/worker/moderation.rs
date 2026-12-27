@@ -25,7 +25,6 @@ pub(super) enum TimeoutOutcome {
         until: i64,
         revision: i64,
         retry: bool,
-        active_generation: bool,
     },
     Denied,
     Conflict,
@@ -169,20 +168,10 @@ impl Store<'_> {
             {
                 return Ok(TimeoutOutcome::Conflict);
             }
-            let active_generation = current.as_ref().is_some_and(|entry| {
-                entry.generation == target_generation
-                    && DateTime::now().timestamp_millis() < entry.until
-                    && !roles::exempt_from_timeouts(
-                        &moderator.config,
-                        (target, target_generation),
-                        (&moderator.owner, moderator.owner_generation),
-                    )
-            });
             return Ok(TimeoutOutcome::Committed {
                 until: receipt.until,
                 revision: receipt.revision,
                 retry: true,
-                active_generation,
             });
         }
 
@@ -314,7 +303,6 @@ impl Store<'_> {
             until,
             revision,
             retry: false,
-            active_generation: moderator.decision == MemberDecision::Allowed,
         })
     }
 

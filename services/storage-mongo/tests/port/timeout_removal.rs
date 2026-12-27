@@ -106,12 +106,11 @@ fn a_moderator_ends_a_timeout_at_once() {
     port.reject(remove_timeout("staff", &target, 1, "early"), "conflict");
     let applied = port.send(apply_timeout("staff", &target, 1, 600, &test_nonce()));
     assert_eq!(applied["ok"], true, "{applied}");
-    second.reject(history("target-2"), "unauthorized");
+    assert_read_only(&mut second, "target-2");
 
     // Who may not end it: the member, someone without the permission, and a
     // kicker of a higher rank. An old generation or a stranger is not a target.
-    port.reject(remove_timeout("target", &target, 1, "self"), "unauthorized");
-    for actor in ["plain", "kicker"] {
+    for actor in ["target", "plain", "kicker"] {
         port.reject(remove_timeout(actor, &target, 1, "deny"), "denied");
     }
     port.reject(
@@ -135,8 +134,10 @@ fn a_moderator_ends_a_timeout_at_once() {
     let answer =
         |retry: bool| json!({"ok":true,"member":&target,"generation":1,"revision":1,"retry":retry});
     assert_eq!(ended, answer(false));
-    // The old session on the other worker works again without waiting.
-    assert_eq!(second.send(history("target-2"))["ok"], true);
+    // The old session on the other worker writes again without waiting.
+    let mut message = post("target-2", "back again");
+    message["nonce"] = json!(test_nonce());
+    assert_eq!(second.send(message)["ok"], true);
     assert_eq!(port.send(observe_timeouts("staff"))["timeouts"], json!([]));
     let row = stored_timeout(&db, &target);
     assert!(row.get_i64("until").unwrap() < applied["until"].as_i64().unwrap());
@@ -168,7 +169,7 @@ fn a_moderator_ends_a_timeout_at_once() {
             "conflict",
         );
     }
-    second.reject(history("target-2"), "unauthorized");
+    assert_read_only(&mut second, "target-2");
 
     // Rank decides as it does for a timeout. An administrator cannot be timed
     // out, but whoever outranks them can end one that is already running.

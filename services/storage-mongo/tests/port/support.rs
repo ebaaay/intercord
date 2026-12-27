@@ -252,6 +252,14 @@ pub fn kick(seed: &str, target: &str, target_generation: i64, request_id: &str) 
     })
 }
 
+/// What a timeout leaves: the session and reading, but no message.
+pub fn assert_read_only(port: &mut Port, seed: &str) {
+    assert_eq!(port.send(history(seed))["ok"], true, "{seed} reads");
+    let mut message = post(seed, "during a timeout");
+    message["nonce"] = json!(test_nonce());
+    port.reject(message, "denied");
+}
+
 pub fn observe_timeouts(seed: &str) -> Value {
     json!({"op": "timeouts", "session": hash(seed)})
 }

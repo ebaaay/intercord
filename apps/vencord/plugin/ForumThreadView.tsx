@@ -10,6 +10,7 @@ import { LoadOlder } from "./LoadOlder";
 import { RateLimitedResponse, unlessLimited, type ActiveLimit } from "./rateLimit";
 import { InviteWarning } from "./InviteWarning";
 import { RateLimitNotice } from "./RateLimitNotice";
+import { TimeoutNotice } from "./TimeoutNotice";
 import type { Room } from "./room";
 import { forumMemberName } from "./forumList";
 import { chat } from "./discordParts";
@@ -295,7 +296,7 @@ export function ForumThreadView({ room, thread, tags, onBack, onUpdated, threadR
             <RateLimitNotice limit={limited} seconds={waitSeconds} />
             <Button size="small" disabled={busy || waitSeconds > 0 || !reply.trim()} type="submit">Reply</Button>
         </form> : session && <div className="ic-status">
-            {shown.locked ? "This thread is locked." : shown.archived ? "This thread is archived." : "You don’t have permission to reply."}
+            {room.server.timedOutUntil !== undefined ? <TimeoutNotice until={room.server.timedOutUntil} /> : shown.locked ? "This thread is locked." : shown.archived ? "This thread is archived." : "You don’t have permission to reply."}
         </div>}
         </div>
     </main>;
