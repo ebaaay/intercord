@@ -7,6 +7,8 @@
 pub const MAX_ROLES: usize = 250;
 pub const MAX_ASSIGNMENTS: usize = 256;
 pub const MAX_OVERWRITES: usize = 1000;
+/// In all channels together. The owner reads them in one answer of at most 1 MiB.
+pub const MAX_ALL_OVERWRITES: usize = 2000;
 pub const MAX_REVISION: i64 = (1_i64 << 53) - 1;
 
 // Permission bits, with Discord's names and values. A stored role may hold any
@@ -257,6 +259,18 @@ pub fn validate(
     Ok(())
 }
 
+/// Whether a change adds overwrites beyond the limit for all channels together.
+/// A community that already has more can still change everything else.
+pub fn too_many_overwrites(before: &Config, after: &Config) -> bool {
+    let count = |config: &Config| {
+        let channels = config.channels.iter();
+        channels
+            .map(|channel| channel.overwrites.len())
+            .sum::<usize>()
+    };
+    count(after) > MAX_ALL_OVERWRITES.max(count(before))
+}
+
 /// Remove every role assignment and member overwrite for one member.
 ///
 /// The caller must persist the updated aggregate atomically with the member
@@ -286,7 +300,7 @@ pub fn remove_member(config: &mut Config, member: &str) -> bool {
 /// assigned-role overwrite tier, and finally the exact-generation member
 /// overwrite. All assigned roles form one tier; an allow wins over a deny
 /// regardless of role position or input order.
-fn channel_bits(
+pub fn channel_bits(
     config: &Config,
     member: Option<(&str, i64)>,
     owner: Option<&str>,

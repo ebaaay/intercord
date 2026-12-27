@@ -85,6 +85,14 @@ defmodule Intercord.Gateway.VoiceLeases do
   end
 
   @doc """
+  End the seats in some channels. A seat that is being admitted does not name its
+  channel yet, so those of the whole community have to start again.
+  """
+  def revoke_channels(scope, channels) when is_list(channels) do
+    call({:revoke_channels, scope, channels})
+  end
+
+  @doc """
   End every seat after ownership moved to `revision`.
 
   A former owner can repeat a completed transfer forever. A `repeat` ends seats
@@ -227,6 +235,18 @@ defmodule Intercord.Gateway.VoiceLeases do
 
   def handle_call({:revoke_scope, scope}, _from, state) do
     {:reply, :ok, end_scope(state, scope)}
+  end
+
+  def handle_call({:revoke_channels, _, []}, _from, state), do: {:reply, :ok, state}
+
+  def handle_call({:revoke_channels, scope, channels}, _from, state) do
+    state = drop_reservations(state, &(&1.scope == scope))
+
+    {ended, leases} =
+      Enum.split_with(state.leases, fn {_, lease} -> lease.scope == scope and lease.channel in channels end)
+
+    if ended != [], do: notify(state, scope, :seats, :authority, ended)
+    {:reply, :ok, %{state | leases: Map.new(leases)}}
   end
 
   def handle_call({:revoke_transfer, scope, revision, repeat}, _from, state)

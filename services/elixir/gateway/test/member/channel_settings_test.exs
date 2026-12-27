@@ -40,7 +40,7 @@ defmodule Intercord.Gateway.Member.ChannelSettingsTest do
       task = send_json(token, method, path(rest), body)
       channel = command["channel"] || "c-1"
 
-      answer(body |> Map.merge(command) |> Map.put("session", sha(token)), %{channel: channel, retry: true})
+      answer(body |> Map.merge(command) |> Map.put("session", sha(token)), %{channel: channel, retry: true, changed: false, voice: []})
       assert json_response(Task.await(task), 200) == %{"channel" => channel, "retry" => true}
     end
   end
@@ -147,10 +147,13 @@ defmodule Intercord.Gateway.Member.ChannelSettingsTest do
     {:ok, _, _} = LiveFeed.subscribe_catalog("https://intercord.test", id(), nil)
 
     for {reply, status, told} <- [
-          {%{channel: "help", retry: false}, 200, true},
-          {%{channel: "help", retry: true}, 200, false},
+          {%{channel: "help", retry: false, changed: true, voice: []}, 200, true},
+          # What was there already, and a repeated request.
+          {%{channel: "help", retry: false, changed: false, voice: []}, 200, false},
+          {%{channel: "help", retry: true, changed: false, voice: []}, 200, false},
           {%{ok: false, error: "unknown"}, 503, true},
-          {%{channel: "other", retry: false}, 503, true},
+          {%{channel: "other", retry: false, changed: true, voice: []}, 503, true},
+          {%{ok: false, error: "full"}, 413, false},
           {%{ok: false, error: "conflict"}, 409, false},
           {%{ok: false, error: "not_found"}, 404, false},
           {%{ok: false, error: "rate_limited", retryAfterMs: 5, slowmode: false}, 429, false}
@@ -173,12 +176,27 @@ defmodule Intercord.Gateway.Member.ChannelSettingsTest do
     end
   end
 
-  test "an answer about another channel is not a success" do
-    for reply <- [%{channel: "other", retry: false}, %{channel: "help"}, %{channel: "help", retry: 1}] do
+  test "an answer about another channel, or one that makes no sense, is not a success" do
+    good = %{channel: "help", retry: false, changed: true, voice: ["help"]}
+
+    for {reply, status} <- [
+          {good, 200},
+          {%{good | channel: "other"}, 503},
+          {%{good | retry: 1}, 503},
+          {%{good | retry: true}, 503},
+          {%{good | changed: false}, 503},
+          {%{good | changed: nil}, 503},
+          {%{good | voice: "help"}, 503},
+          {%{good | voice: ["a b"]}, 503},
+          {Map.delete(good, :voice), 503},
+          {Map.put(good, :more, 1), 503}
+        ] do
       task = send_json(random(), "POST", path("/help/delete"), %{"name" => "Help", "request_id" => "r"})
       {from, _} = command()
       respond(from, reply)
-      assert Task.await(task).status == 503
+      conn = Task.await(task)
+      assert conn.status == status, inspect(reply)
+      if status == 200, do: assert(json_response(conn, 200) == %{"channel" => "help", "retry" => false})
     end
   end
 end

@@ -62,6 +62,8 @@ enum Failure {
     #[serde(skip)]
     RateLimited(chat::RateLimit),
     Invalid,
+    /// The change is fine, but the community has as much as it can hold.
+    Full,
     Unavailable,
     Unknown,
 }

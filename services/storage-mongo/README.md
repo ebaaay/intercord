@@ -343,10 +343,20 @@ answers 404, as one that does not exist.
   channels of a deleted category stay, without a category. So neither a move nor
   a deletion shows a private channel to anyone.
 - **Deleting.** The messages stay in the database, but nobody can reach them, and
-  the ID is never used again.
+  the ID is never used again. Calls in a deleted voice channel end, and no others.
+- **Announcements.** Turning an announcement channel into a text channel also needs
+  `MANAGE_MESSAGES` there, because everyone could post in it afterwards.
+- **Hidden categories.** A category that a member may not view is listed if they see
+  a channel in it. They cannot change it or put anything into it.
+- **Size.** At most 200 channels and categories, and 2,000 overwrites in all of them
+  together, because the owner reads them in one answer. A change beyond that gets
+  413, for example the deletion of a category with many overwrites and channels.
 - **Retries and limit.** Each request has a `request_id`. Its audit row,
   `channel_changed`, holds the member, the time and the channel before and after,
-  and answers the same request again. Ten changes in ten seconds for each member.
+  and answers the same request again. For a deleted category it also lists the
+  channels that were in it (`released`). Ten changes in ten seconds for each
+  member. A repeated request and one that changes nothing do not count, and they
+  neither end calls nor tell anyone to read again.
 
 `PUT /v1/communities/{id}/channels` still replaces the whole list and is for the
 owner only.

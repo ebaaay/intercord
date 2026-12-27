@@ -24,6 +24,8 @@ defmodule Intercord.Gateway.MemberStore do
     "not_found" => 404,
     "conflict" => 409,
     "invalid" => 422,
+    # The community has as much as it can hold.
+    "full" => 413,
     "unavailable" => :not_committed
   }
 

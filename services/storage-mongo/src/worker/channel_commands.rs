@@ -19,8 +19,8 @@ use super::{
 use crate::{display::displayable, CompareMiss, Store};
 use intercord_storage::{
     channels::{
-        MAX_FORUM_GUIDELINES_CHARS, MAX_FORUM_TAGS, MAX_FORUM_TAG_NAME_CHARS, MAX_NAME_CHARS,
-        MAX_SLOWMODE_SECONDS, MAX_TOPIC_CHARS,
+        MAX_CHANNELS, MAX_FORUM_GUIDELINES_CHARS, MAX_FORUM_TAGS, MAX_FORUM_TAG_NAME_CHARS,
+        MAX_NAME_CHARS, MAX_SLOWMODE_SECONDS, MAX_TOPIC_CHARS,
     },
     roles::{self, Channel, Config, ForumConfig, Overwrite},
 };
@@ -237,7 +237,20 @@ impl Manager {
         shown(&self.config, ctx.actor, owner, channel)
     }
 
+    /// What the member may do in one channel.
+    fn bits(&self, ctx: &Context<'_>, channel: &Channel) -> u64 {
+        let actor = Some((ctx.actor.member.as_str(), ctx.actor.revision));
+        roles::channel_bits(&self.config, actor, Some(&self.owner), &channel.id).unwrap_or(0)
+    }
+
+    /// A channel that the member may change. A hidden category is listed for a
+    /// visible channel in it, but the member has no say about it.
     fn find(&self, ctx: &Context<'_>, id: &str) -> Option<&Channel> {
+        self.listed(ctx, id)
+            .filter(|channel| self.bits(ctx, channel) & roles::VIEW_CHANNEL != 0)
+    }
+
+    fn listed(&self, ctx: &Context<'_>, id: &str) -> Option<&Channel> {
         self.config
             .channels
             .iter()
@@ -311,6 +324,33 @@ fn end_of(channels: &[Channel], channel: &Channel) -> usize {
     }
 }
 
+/// The voice channels whose calls must end: deleted ones, and those where
+/// someone may have lost a right.
+fn ended_calls(before: &[Channel], after: &[Channel]) -> MongoResult<Vec<String>> {
+    let mut ended = vec![];
+    for channel in before.iter().filter(|channel| channel.kind == "voice") {
+        let same = match after.iter().find(|other| other.id == channel.id) {
+            Some(now) => same_overwrites(&effective(channel, before)?, &effective(now, after)?),
+            None => false,
+        };
+        if !same {
+            ended.push(channel.id.clone());
+        }
+    }
+    Ok(ended)
+}
+
+/// Channels that a deleted category leaves behind, for the receipt.
+fn released(before: &[Channel], after: &[Channel], id: &str) -> Vec<String> {
+    let inside = before
+        .iter()
+        .filter(|channel| channel.parent_id.as_deref() == Some(id));
+    inside
+        .filter(|channel| !after.iter().any(|parent| parent.id == id) && channel.id != id)
+        .map(|channel| channel.id.clone())
+        .collect()
+}
+
 /// One change, for its receipt. The audit row holds who made it and the channel
 /// before and after. A repeated request is recognized by `intent`.
 struct Request<'a> {
@@ -340,14 +380,14 @@ impl<'a> Request<'a> {
             return Ok(None);
         };
         let channel = row.get_str("target").map_err(|_| corrupt())?;
-        if row.len() != 10 || row.get_str("event") != Ok(EVENT) || !valid_id(channel) {
+        if row.len() != 11 || row.get_str("event") != Ok(EVENT) || !valid_id(channel) {
             return Err(corrupt());
         }
         let same = row.get_str("actor") == Ok(&ctx.actor.member)
             && row.get_i64("actorGeneration") == Ok(ctx.actor.revision)
             && row.get_str("intent") == Ok(&self.intent);
         Ok(Some(if same {
-            Ok(saved(channel, true))
+            Ok(unchanged(channel, true))
         } else {
             Err(Failure::Conflict)
         }))
@@ -375,6 +415,9 @@ impl<'a> Request<'a> {
         id: &str,
         mut channels: Vec<Channel>,
     ) -> MongoResult<Reply> {
+        if channels.len() > MAX_CHANNELS {
+            return Ok(Err(Failure::Full));
+        }
         if let Some(limit) = self.limited(ctx)? {
             return Ok(Err(Failure::RateLimited(limit)));
         }
@@ -391,10 +434,15 @@ impl<'a> Request<'a> {
                 .map_or(Bson::Null, |channel| rows::channel_doc(channel).into())
         };
         let (before, after) = (row(&manager.config.channels), row(&channels));
+        let voice = ended_calls(&manager.config.channels, &channels)?;
+        let released = released(&manager.config.channels, &channels, id);
         let next = Config {
             channels,
             ..manager.config.clone()
         };
+        if roles::too_many_overwrites(&manager.config, &next) {
+            return Ok(Err(Failure::Full));
+        }
         ctx.store
             .replace_channels(ctx.session, &manager.config, &next)?;
         ctx.store
@@ -411,6 +459,7 @@ impl<'a> Request<'a> {
                 "createdAt": DateTime::now(),
                 "before": before,
                 "after": after,
+                "released": released,
             })
             .session(&mut *ctx.session)
             .run()
@@ -423,12 +472,16 @@ impl<'a> Request<'a> {
                     error
                 }
             })?;
-        Ok(Ok(saved(id, false)))
+        Ok(Ok(
+            json!({"ok": true, "channel": id, "retry": false, "changed": true,
+            "voice": voice}),
+        ))
     }
 }
 
-fn saved(channel: &str, retry: bool) -> Value {
-    json!({"ok": true, "channel": channel, "retry": retry})
+/// Nothing was written, so no call ends and nobody needs to read again.
+fn unchanged(channel: &str, retry: bool) -> Value {
+    json!({"ok": true, "channel": channel, "retry": retry, "changed": false, "voice": []})
 }
 
 fn valid_forum(forum: &ForumConfig) -> bool {
@@ -673,8 +726,15 @@ impl MemberCommand for UpdateChannel {
         if let Err(refusal) = input.changes.apply(&mut changed) {
             return Ok(Err(refusal));
         }
+        // As an announcement channel, only these members can post in it.
+        if stored.kind == "announcement"
+            && changed.kind == "text"
+            && manager.bits(ctx, stored) & roles::MANAGE_MESSAGES == 0
+        {
+            return Ok(Err(Failure::Denied));
+        }
         if changed == *stored {
-            return Ok(Ok(saved(&input.channel, false)));
+            return Ok(Ok(unchanged(&input.channel, false)));
         }
         let mut channels = manager.ordered();
         for channel in &mut channels {
@@ -729,13 +789,15 @@ impl MemberCommand for MoveChannel {
             after: manager.above(ctx, stored),
         };
         if now == input.to {
-            return Ok(Ok(saved(&input.channel, false)));
+            return Ok(Ok(unchanged(&input.channel, false)));
         }
         if now != input.from {
             return Ok(Err(Failure::Conflict));
         }
         let parent = match &input.to.parent {
             None => None,
+            // It may stay in a category about which the member has no say.
+            Some(id) if stored.parent_id.as_ref() == Some(id) => manager.listed(ctx, id),
             Some(id) => match manager.find(ctx, id) {
                 Some(parent) if parent.kind == "category" => Some(parent),
                 _ => return Ok(Err(Failure::Conflict)),
@@ -751,7 +813,7 @@ impl MemberCommand for MoveChannel {
         let at = match &input.to.after {
             Some(after) => {
                 // The neighbour must still be there, and visible.
-                let above = manager.find(ctx, after).map(|above| above.id.as_str());
+                let above = manager.listed(ctx, after).map(|above| above.id.as_str());
                 let at = channels.iter().position(|channel| {
                     Some(channel.id.as_str()) == above && together(channel, &moved)
                 });

@@ -3,7 +3,7 @@ use super::{
     access::{AnyMember, OwnerOnly},
     corrupt,
     dispatch::{member, Context, Feature, MemberCommand},
-    roles_ops::OverwriteInput,
+    roles_ops::{decimal, OverwriteInput},
     rows,
     schema::collection,
     session::Grant,
@@ -427,8 +427,8 @@ fn channels_from_wire(
                             kind: overwrite.kind,
                             id: overwrite.id,
                             generation: overwrite.generation,
-                            allow: overwrite.allow.parse().map_err(|_| Failure::Invalid)?,
-                            deny: overwrite.deny.parse().map_err(|_| Failure::Invalid)?,
+                            allow: decimal(&overwrite.allow)?,
+                            deny: decimal(&overwrite.deny)?,
                         })
                     })
                     .collect::<Result<Vec<_>, Failure>>()?
