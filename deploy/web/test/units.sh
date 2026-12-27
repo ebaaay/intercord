@@ -115,7 +115,7 @@ done < <(awk '{top[$5] = $6} END {for (place in top) if (top[place] ~ /^rw/ && t
 awk '$5 == "/" {print $6}' "/proc/$pid/mountinfo" | grep '^ro' >/dev/null || fail 'the system is not read-only'
 
 step paths
-for _ in $(seq "${WEB_LIMIT_REPEATS:-1}"); do
+for _ in $(seq "${WEB_LIMIT_REPEATS:-20}"); do
     step clients
     step returns
 done
