@@ -426,11 +426,11 @@ impl MemberCommand for Ban {
         let outcome = ctx
             .store
             .ban_in_transaction(ctx.session, &request, moderator.decision)?;
-        // A retry can arrive after the ban was lifted and the person is back,
-        // so only the ban itself ends sessions. Other workers, and this one
-        // after a lost answer, refuse the departed generation from the database.
-        if matches!(outcome, ActionOutcome::Committed { retry: false, .. }) {
-            ctx.after = After::EndMember(input.target.clone());
+        // A ban of an active member ends the generation before this revision,
+        // which can never be active again, so an exact retry may end it too. A
+        // person who came back after an unban has a newer one.
+        if let ActionOutcome::Committed { revision, .. } = outcome {
+            ctx.after = After::EndGeneration(input.target.clone(), revision - 1);
         }
         Ok(answer(&input.target, outcome))
     }

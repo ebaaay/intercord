@@ -58,7 +58,7 @@ export async function run({client, operators: [operator]}) {
 }
 ```
 
-Optional exports are `hosts` for more than one operator, `start` (`"channel"` or `"friends"`) and `holdModule`, which delays the Discord script containing a text. Wait for conditions and never for a fixed time. Check the effect of an action, not only that a control exists, and try the scenario on a plugin you broke on purpose. [client.mjs](lib/client.mjs) has the shared actions.
+`run` also receives `openSecond()` for another desktop client of the same operators, and `openWeb()` for Vencord Web. Optional exports are `hosts` for more than one operator, `start` (`"channel"` or `"friends"`), `limit` in milliseconds for a scenario that needs more than three minutes, and `holdModule`, which delays the Discord script containing a text. Wait for conditions and never for a fixed time. Check the effect of an action, not only that a control exists, and try the scenario on a plugin you broke on purpose. [client.mjs](lib/client.mjs) has the shared actions.
 
 ## When it fails without a change here
 

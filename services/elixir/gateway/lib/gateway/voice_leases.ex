@@ -40,7 +40,7 @@ defmodule Intercord.Gateway.VoiceLeases do
   @seat_bytes 16
 
   def start_link(_opts) do
-    GenServer.start_link(__MODULE__, %{leases: %{}, reservations: %{}, subscribers: %{}},
+    GenServer.start_link(__MODULE__, %{leases: %{}, reservations: %{}, subscribers: %{}, transfers: %{}},
       name: __MODULE__
     )
   end
@@ -82,6 +82,17 @@ defmodule Intercord.Gateway.VoiceLeases do
 
   def revoke_scope(scope) do
     call({:revoke_scope, scope})
+  end
+
+  @doc """
+  End every seat after ownership moved to `revision`.
+
+  A former owner can repeat a completed transfer forever. A `repeat` ends seats
+  only if this process has not ended them for that revision or a later one, as
+  when the first answer was lost. Returns whether seats were ended.
+  """
+  def revoke_transfer(scope, revision, repeat) do
+    call({:revoke_transfer, scope, revision, repeat})
   end
 
   @doc """
@@ -215,10 +226,19 @@ defmodule Intercord.Gateway.VoiceLeases do
   end
 
   def handle_call({:revoke_scope, scope}, _from, state) do
-    state = drop_reservations(state, &(&1.scope == scope))
-    {ended, leases} = Enum.split_with(state.leases, fn {_, lease} -> lease.scope == scope end)
-    notify(state, scope, :community, :authority, ended)
-    {:reply, :ok, %{state | leases: Map.new(leases)}}
+    {:reply, :ok, end_scope(state, scope)}
+  end
+
+  def handle_call({:revoke_transfer, scope, revision, repeat}, _from, state)
+      when is_integer(revision) and is_boolean(repeat) do
+    if repeat and revision <= Map.get(state.transfers, scope, -1) do
+      {:reply, {:ok, false}, state}
+    else
+      # A restored backup can bring back lower revisions, so do not keep the
+      # highest one but the newest.
+      state = put_in(state.transfers[scope], revision)
+      {:reply, {:ok, true}, end_scope(state, scope)}
+    end
   end
 
   def handle_call({:subscribe, scope}, {pid, _}, state) do
@@ -276,6 +296,13 @@ defmodule Intercord.Gateway.VoiceLeases do
       end)
 
     if ended != [], do: notify(state, scope, :seats, :session, ended)
+    %{state | leases: Map.new(leases)}
+  end
+
+  defp end_scope(state, scope) do
+    state = drop_reservations(state, &(&1.scope == scope))
+    {ended, leases} = Enum.split_with(state.leases, fn {_, lease} -> lease.scope == scope end)
+    notify(state, scope, :community, :authority, ended)
     %{state | leases: Map.new(leases)}
   end
 

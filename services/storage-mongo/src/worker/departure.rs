@@ -155,7 +155,8 @@ impl MemberCommand for Leave {
             },
             grant.revision,
         )?;
-        ctx.after = After::EndMember(grant.member.clone());
+        // A late answer must not end the sessions of a quick rejoin.
+        ctx.after = After::EndGeneration(grant.member.clone(), grant.revision);
         Ok(Ok(json!({"ok":true})))
     }
 }

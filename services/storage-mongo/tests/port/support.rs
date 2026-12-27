@@ -48,10 +48,11 @@ impl Port {
         assert!(
             worker.send(json!({"op":"ping"}))
                 == json!({
-                    "ok":true,"origin":ORIGIN,"communityId":COMMUNITY,"direct":true,
-                    "historyPagination":1, "messageAttachments":1, "forumPagination":1, "memberDirectory":1,
-                    "attachmentLimits":{"version":1,"maxFileBytes":max_file_bytes,"maxFilesPerMessage":max_files}
-                })
+                                "ok":true,"origin":ORIGIN,"communityId":COMMUNITY,"direct":true,
+                                "historyPagination":1, "deadlines":1, "messageAttachments":1,
+                "forumPagination":1, "memberDirectory":1,
+                                "attachmentLimits":{"version":1,"maxFileBytes":max_file_bytes,"maxFilesPerMessage":max_files}
+                            })
         );
         assert!(
             worker.send(json!({"op":"settings"}))
