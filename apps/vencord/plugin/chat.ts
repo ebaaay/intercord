@@ -513,6 +513,7 @@ export class UnauthorizedResponse extends Error {}
 export class InvalidResponse extends Error {}
 export class TooLargeResponse extends Error {}
 export class BadRequestResponse extends Error {}
+export class NotFoundResponse extends Error {}
 export class NonceConflict extends Error {}
 // No answer, or one that says to try later. It decides nothing.
 export class UnavailableResponse extends Error {}

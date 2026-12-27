@@ -33,6 +33,7 @@ defmodule Intercord.Gateway.MemberStore do
   @mismatch_retry 60_000
   @errors %{
     "unauthorized" => 401,
+    "reused" => :reused,
     "denied" => 403,
     "not_found" => 404,
     "conflict" => 409,
