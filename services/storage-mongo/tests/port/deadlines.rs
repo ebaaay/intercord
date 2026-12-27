@@ -303,6 +303,58 @@ fn a_channel_change_found_after_an_unclear_commit_is_unknown() {
     }
 }
 
+/// The transaction runs again after its first commit was saved, and then refuses
+/// its own change: the revision is no longer the one that the request names, or
+/// the actor has lost the right. No refusal may leave the worker then.
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn a_refusal_after_an_unclear_commit_is_unknown() {
+    let roles = json!({"op":"replace_roles","session":hash("owner"),"revision":2,
+        "roles":[{"id":"everyone","name":"@everyone","position":0,"color":null,"hoist":false,
+            "permissions":"1024"}],
+        "assignments":[],"channels":[{"id":"general","overwrites":[]}]});
+    let only_general = json!([{"id":"general","name":"general","type":"text","position":0}]);
+    let transfer = json!({"op":"transfer_ownership","session":hash("owner"),"target":MEMBER,
+        "target_generation":1,"revision":0});
+    let leave = json!({"op":"leave","session":hash("member")});
+    // With what an ordinary repeat is answered once the first one is known.
+    for (request, repeat) in [
+        (roles, "conflict"),
+        (replace_channels("owner", 2, only_general), "conflict"),
+        (transfer, "denied"),
+        (leave, "unauthorized"),
+    ] {
+        let fixture = Fixture::create();
+        let mut port = start(&fixture);
+        open_voice(&mut port);
+        let consent = json!({"op":"consent_ownership","session":hash("member"),"revision":0});
+        assert_eq!(port.send(consent)["ok"], true);
+        let db = fixture.database();
+        let saved = || {
+            let rows = db.collection::<Document>("audit");
+            rows.count_documents(doc! {}).run().checked()
+        };
+        let before = saved();
+        let later = doc! {
+            "failCommands": ["commitTransaction"], "errorCode": 251,
+            "errorLabels": ["TransientTransactionError"]
+        };
+        let once = doc! {"times": 1};
+        let lost = request.clone();
+        let op = request["op"].clone();
+        let reply = lose_answer(&fixture, &mut port, 40_000, later, once, lost, || {
+            saved() > before
+        });
+        assert_eq!(reply, refused("unknown"), "{op}");
+        assert_eq!(saved(), before + 1, "{op}");
+        // It may have taken a right away, so nobody gets a seat for now.
+        port.reject(seat("owner"), "unavailable");
+        // The doubt belongs to that one command.
+        assert_eq!(port.send(request), refused(repeat), "{op}");
+        assert_eq!(saved(), before + 1, "{op}");
+    }
+}
+
 /// The last write of the transaction is the slow one, so only the commit is
 /// left when the server answers.
 #[test]

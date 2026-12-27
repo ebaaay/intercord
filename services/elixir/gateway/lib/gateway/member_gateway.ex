@@ -268,8 +268,9 @@ defmodule Intercord.Gateway.MemberGateway do
 
       unclear ->
         end_voice(config)
-        # A channel may be gone. Nobody learns of that from an ended session.
-        if effect == :channels, do: LiveFeed.publish_catalog(config.origin, config.community)
+        # Every live connection asks the worker for its rights before it passes
+        # the notice on. One that has lost them closes.
+        LiveFeed.publish_catalog(config.origin, config.community)
         unclear
     end
   end
@@ -313,8 +314,8 @@ defmodule Intercord.Gateway.MemberGateway do
 
   defp matches?(_, _), do: false
 
-  # The worker may have committed a change whose answer was lost, so nothing
-  # is published. Voice seats must still not outlive a kick or timeout.
+  # Also when the worker may have committed a change whose answer was lost.
+  # Voice seats must not outlive a kick or timeout.
   defp end_voice(config), do: VoiceLeases.revoke_scope({config.origin, config.community})
 
   # Seats end first, whatever happens to the notice. An error from that means

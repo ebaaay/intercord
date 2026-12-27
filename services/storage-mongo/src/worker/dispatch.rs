@@ -351,7 +351,15 @@ impl Worker<'_> {
 
     pub(super) fn dispatch(&self, attempt: &Attempt, op: &str, body: &[u8]) -> Reply {
         let command = commands().find(|command| command.op == op);
-        (command.ok_or(Failure::Invalid)?.run)(self, &self.store.during(attempt), body)
+        let reply = (command.ok_or(Failure::Invalid)?.run)(self, &self.store.during(attempt), body);
+        // Once the answer to a commit was lost, the transaction runs again and
+        // may refuse what it has already saved. No refusal is certain then. The
+        // only exception is about the bearer and not about the database.
+        reply.map_err(|failure| match failure {
+            Failure::Reused => failure,
+            _ if attempt.is_unclear() => Failure::Unknown,
+            _ => failure,
+        })
     }
 
     fn authorized<C: MemberCommand>(

@@ -187,6 +187,7 @@ fn run_transaction<T>(
                     Ok(()) => return Ok(value),
                     Err(error) if error.contains_label(UNKNOWN_TRANSACTION_COMMIT_RESULT) => {
                         uncertain = true;
+                        deadline.commit_unclear();
                         if !deadline.live() {
                             return Err(error);
                         }
@@ -244,7 +245,7 @@ impl<'a> Store<'a> {
     /// deadline would end in "unknown", as if something might be stored.
     pub(crate) fn stored_nothing(&self) {
         if let Some(attempt) = &self.attempt {
-            attempt.commit_failed();
+            attempt.stored_nothing();
         }
     }
 
