@@ -133,11 +133,13 @@ test("the host can end a kept session, and the next request shows it", async t =
 });
 
 test("only a working session is kept: leaving during sign-in cancels it", async t => {
-    const { attempts, requests } = fixture(t, { pair: () => new Promise(() => {}) });
+    let pairing = false;
+    const { attempts, requests } = fixture(t, { pair: () => { pairing = true; return new Promise(() => {}); } });
     const event = { sender: new EventEmitter() };
     await native.observe(event, aliceVisit, "101", address);
     await native.signIn(event, aliceVisit, origin, id);
-    while (!attempts.size) await setImmediate();
+    while (!pairing) await setImmediate();
+    assert.equal(attempts.size, 1);
     await native.hide(event, aliceVisit);
     for (let i = 0; i < 5; i++) await setImmediate();
     assert.equal(attempts.size, 0);

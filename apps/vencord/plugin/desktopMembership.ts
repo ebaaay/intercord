@@ -17,6 +17,7 @@ import { createRenewal } from "./membershipRenewal";
 import { allowedLivePath, allowedMemberRequest, allowedRequest, memberRequests } from "./membershipRequests";
 import { type FailureReason, SignInFailure } from "./signInFailure";
 import { createVoice, type VoiceLease } from "./membershipVoice";
+import { createUploads } from "./uploads";
 
 type CommunityLocation = { domain: string; origin: string; id: string; name: string; };
 // `issuer` is the sign-in service the person will use. The lab has none to name.
@@ -85,6 +86,7 @@ function session(driver: Driver, owner: Owner, target: Destination) {
     let state: MembershipStatus | undefined;
     let offer: ReturnType<typeof admission> | undefined;
     const liveSockets = new Set<MemberLiveSocket>();
+    const uploads = createUploads();
     let active: {
         member: string; chat: Chat; logout: () => void; use: (run?: (token: string) => undefined) => boolean;
         renewal: ReturnType<typeof createRenewal>;
@@ -111,6 +113,12 @@ function session(driver: Driver, owner: Owner, target: Destination) {
     function withBearer(run: (token: string) => undefined) {
         if (active && !active.renewal.safe()) throw new UnavailableResponse("Waiting for the session to be renewed");
         return !!active?.use(run);
+    }
+
+    // For a request that takes minutes. Call the result once it is over.
+    function holdBearer() {
+        if (!active) throw new Error("No member session");
+        return active.renewal.hold();
     }
 
     // This client and its directory cache belong to a single visit. Discovery
@@ -143,18 +151,25 @@ function session(driver: Driver, owner: Owner, target: Destination) {
                         stop("disconnected");
                         throw new Error("Unsupported member request");
                     }
-                    let response: Promise<unknown> | undefined;
-                    if (!withBearer(credential => {
-                        response = driver.request(origin, { path, method: write?.method ?? "GET", body: write?.body, credential, signal: deadline, limit });
-                    }) || !response) {
-                        stop("expired");
-                        throw new Error("No member session");
+                    const request = { path, method: write?.method ?? "GET" as const, body: write?.body, limit };
+                    function start(send: (credential: string) => Promise<unknown>) {
+                        let response: Promise<unknown> | undefined;
+                        if (!withBearer(credential => { response = send(credential); }) || !response) {
+                            stop("expired");
+                            throw new Error("No member session");
+                        }
+                        return response;
                     }
+                    const response = path === base + "/attachments" && write?.body && "data" in write.body
+                        ? uploads.run(write.body.nonce, holdBearer, upload =>
+                            start(credential => driver.request(origin, { ...request, credential, signal, upload })))
+                        : start(credential => driver.request(origin, { ...request, credential, signal: deadline }));
                     try {
                         const result = await response;
                         if (status().state !== "active") throw new Error();
                         return result;
                     } catch (error) {
+                        if (error instanceof Error && error.message === "Upload stopped") throw error;
                         // Attachment denial can mean a missing file or a channel
                         // permission change. A message or forum write can race
                         // with a lock or a role change. Session failures use HTTP 401.
@@ -331,7 +346,7 @@ function session(driver: Driver, owner: Owner, target: Destination) {
         ...createModeration(feature("moderation")),
         ...createOwnership(feature("ownership")),
         ...createVoice(feature("voice")),
-        target, start, status, stop, revoke, watch, chat: () => {
+        target, start, status, stop, revoke, watch, uploads, chat: () => {
             const current = status();
             return current.state === "active" ? active?.chat : undefined;
         }
@@ -614,6 +629,9 @@ export function createDesktopMembership(driver: Driver) {
             const status = session?.status();
             if (!session || status?.state !== "active") return Promise.resolve({ state: "unauthorized" } as const);
             return session.replaceChannels(status.memberId, expectedRevision, edits);
+        },
+        uploads(sender: Sender, visit: string) {
+            return find(sender, visit)?.session?.uploads;
         },
         chat(sender: Sender, visit: string, address: string) {
             const owner = find(sender, visit);
