@@ -220,6 +220,7 @@ test("two isolated UI owners join, exchange, refresh, sign out independently and
         const approve = ui.action("Sign in to join");
         approve();
         approve();
+        assert.match(ui.screen.detail, /You have two minutes.*wrong Discord account/);
         await settle(ui);
         assert.ok(!lab.requests.slice(initial).some(r => r.path.endsWith("/channels") || r.path.endsWith("/messages")));
         if (joining) {
