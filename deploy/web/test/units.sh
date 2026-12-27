@@ -117,6 +117,7 @@ step paths
 for _ in $(seq "${WEB_LIMIT_REPEATS:-1}"); do
     step clients
     step returns
+    step together
 done
 step places
 step networks
