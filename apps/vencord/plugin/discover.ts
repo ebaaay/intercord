@@ -5,6 +5,10 @@ import { record } from "./validation";
 
 type GetJson = (hostname: string, path: string) => Promise<unknown>;
 
+function versionOne(capability: unknown): { version: 1; } | undefined {
+    return record(capability) && capability.version === 1 && Object.keys(capability).length === 1 ? { version: 1 } : undefined;
+}
+
 export async function resolveCommunity(address: string, getJson: GetJson) {
     const { domain, slug } = parseAddress(address);
     const discovery = await getJson(domain, "/.well-known/communities");
@@ -45,14 +49,9 @@ export async function resolveCommunity(address: string, getJson: GetJson) {
         }
         messageAttachments = { version: 1 };
     }
-    let readState: { version: 1; } | undefined;
-    if (record(metadata) && "readState" in metadata) {
-        const capability = metadata.readState;
-        if (!record(capability) || capability.version !== 1 || Object.keys(capability).length !== 1 || !membership) {
-            throw new Error("Unsupported read state");
-        }
-        readState = { version: 1 };
-    }
+    // A version that this client does not know means no read state from the host.
+    // Failing instead would sign every member out.
+    const readState = membership && record(metadata) ? versionOne(metadata.readState) : undefined;
     let attachmentLimits: ReturnType<typeof parseAttachmentLimits> | undefined;
     if (record(metadata) && "attachmentLimits" in metadata) {
         if (!messageAttachments) throw new Error("Unsupported attachment limits");
