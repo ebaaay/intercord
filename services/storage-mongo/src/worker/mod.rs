@@ -18,6 +18,7 @@ mod directory;
 mod dispatch;
 mod forum;
 mod forum_commands;
+mod grants;
 mod host;
 mod init;
 mod invites;
@@ -59,6 +60,8 @@ enum Failure {
     Banned,
     NotFound,
     Unauthorized,
+    /// Only for a renewal: it ended a sign-in that two parties used.
+    Reused,
     Conflict,
     /// Has more to say than its name. See `Failure::reply`.
     #[serde(skip)]

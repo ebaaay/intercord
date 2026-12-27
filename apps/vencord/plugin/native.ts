@@ -93,6 +93,20 @@ export async function close({ sender }: Event, visit: string) {
     membership.close(sender, visit);
 }
 
+export async function hide({ sender }: Event, visit: string) {
+    membership.hide(sender, visit);
+}
+
+export async function account({ sender }: Event, accountId?: string) {
+    if (accountId !== undefined && typeof accountId !== "string") throw new Error("Invalid account");
+    membership.account(sender, accountId);
+}
+
+export async function forget({ sender }: Event, address: string) {
+    if (typeof address !== "string") throw new Error("Invalid address");
+    membership.forget(sender, address);
+}
+
 export async function ownership({ sender }: Event, visit: string) {
     return membership.ownership(sender, visit);
 }

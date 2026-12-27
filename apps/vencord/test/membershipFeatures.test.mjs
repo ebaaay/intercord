@@ -285,7 +285,7 @@ test("a feature request ends after five seconds or as soon as the visit closes",
     assert.equal(slow.state(), "active");
 
     let sent;
-    const closed = await signedIn((request, signal) => { sent = signal; return hang(request, signal); });
+    const closed = await signedIn((request, signal) => { sent ??= signal; return hang(request, signal); });
     const cancelled = assert.rejects(closed.call("voiceLeave", lease), /Voice lease release failed/);
     assert.equal(sent.aborted, false);
     closed.call("close");

@@ -10,8 +10,8 @@ use super::{
     chat::exact_key,
     corrupt,
     dispatch::{member, After, Context, Feature, MemberCommand},
+    grants::Grant,
     pairwise, rows,
-    session::Grant,
     wire::{request, Digest},
     Failure, Reply,
 };
@@ -522,7 +522,7 @@ fn directory_channel(
 
 #[cfg(test)]
 mod tests {
-    use super::super::{now, session::Deadline};
+    use super::super::grants::Grants;
     use super::*;
 
     #[test]
@@ -550,12 +550,9 @@ mod tests {
     /// Another command can still be running when somebody signs in.
     #[test]
     fn a_read_from_before_a_sign_in_is_not_kept() {
-        let grant = Grant {
-            member: "a".into(),
-            discord_id: Some("1".into()),
-            revision: 1,
-            deadline: Deadline::new(now() + 60_000, 60_000).ok().unwrap(),
-        };
+        let mut grants = Grants::default();
+        let grant = grants.insert([1; 32], "a".into(), Some("1".into()), 1);
+        let grant = grant.unwrap();
         let read = |cache: &Cache, discord_id: Option<&str>| {
             let mut read = cache.clone();
             read.roster = Some(Arc::new(Roster {
@@ -572,17 +569,17 @@ mod tests {
         };
         let mut cache = Cache::default();
         let early = read(&cache, None);
-        cache.bound(&grant);
+        cache.bound(grant);
         cache.keep(early);
         assert!(cache.roster.is_none());
 
         cache.keep(read(&cache, Some("1")));
         assert!(cache.roster.is_some());
-        cache.bound(&grant);
+        cache.bound(grant);
         assert!(cache.roster.is_some(), "this sign-in changed nothing");
 
         cache.keep(read(&cache, None));
-        cache.bound(&grant);
+        cache.bound(grant);
         assert!(cache.roster.is_none());
         cache.keep(read(&cache, Some("1")));
         assert!(cache.roster.is_some());

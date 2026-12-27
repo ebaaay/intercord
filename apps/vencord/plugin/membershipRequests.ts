@@ -7,7 +7,7 @@ import { settingsRequests } from "./membershipSettings";
 import { voiceRequests } from "./membershipVoice";
 
 // Every request that can carry a member's bearer, by feature. The core adds
-// only sign-out, leave and the live socket. A feature can send its own row only.
+// only sign-out, leave, session renewal and the live socket. A feature can send its own row only.
 export const memberRequests = Object.freeze({
     attachments: attachmentRequests,
     channels: channelRequests,

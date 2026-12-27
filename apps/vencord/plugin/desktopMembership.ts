@@ -1,4 +1,4 @@
-import { type Connection, BadRequestResponse, createChat, ForbiddenResponse, NonceConflict, UnauthorizedResponse } from "./chat";
+import { type Connection, BadRequestResponse, createChat, ForbiddenResponse, NonceConflict, UnauthorizedResponse, UnavailableResponse } from "./chat";
 import { createHostSessionCoordinator } from "./hostSessionCoordinator";
 import { parseOffer, type WireFormat } from "./identityWire";
 import type { MemberRoute } from "./memberRoute";
@@ -11,6 +11,7 @@ import { createChannels } from "./membershipChannels";
 import type { FeatureRequest, FeatureSession } from "./membershipFeature";
 import { createModeration, type ModerationAction } from "./membershipModeration";
 import { createOwnership } from "./membershipOwnership";
+import { createRenewal } from "./membershipRenewal";
 import { allowedLivePath, allowedMemberRequest, allowedRequest, memberRequests } from "./membershipRequests";
 import { type CommunitySettings, createSettings, type SettingsValues } from "./membershipSettings";
 import { type FailureReason, SignInFailure } from "./signInFailure";
@@ -21,6 +22,8 @@ type CommunityLocation = { domain: string; origin: string; id: string; name: str
 type Destination = CommunityLocation & { direct: boolean; issuer?: string; };
 export type MembershipObservation =
     | ({ state: "ready"; } & Destination)
+    // Still signed in from an earlier visit.
+    | ({ state: "active"; memberId: string; } & Destination)
     | ({ state: "unavailable" | "untrusted"; } & CommunityLocation)
     | { state: "unsupported" | "failed"; };
 export type MembershipStatus = { state: "active" | "inactive"; memberId: string; } |
@@ -84,7 +87,10 @@ function session(driver: Driver, owner: Owner, target: Destination) {
     let state: MembershipStatus | undefined;
     let offer: ReturnType<typeof admission> | undefined;
     const liveSockets = new Set<MemberLiveSocket>();
-    let active: { member: string; chat: Chat; logout: () => void; use: (run?: (token: string) => undefined) => boolean; } | undefined;
+    let active: {
+        member: string; chat: Chat; logout: () => void; use: (run?: (token: string) => undefined) => boolean;
+        renewal: ReturnType<typeof createRenewal>;
+    } | undefined;
 
     function stop(reason: "expired" | "failed" | "disconnected", why?: FailureReason) {
         for (const socket of liveSockets) socket.close();
@@ -100,6 +106,13 @@ function session(driver: Driver, owner: Owner, target: Destination) {
     function status(): MembershipStatus {
         if (offer && !offer.valid() || active && !active.use()) stop("expired");
         return state ?? { state: "disconnected" };
+    }
+
+    // Run one request with the bearer. While a renewal has had no answer for too
+    // long, the bearer may be a replaced one, and using it would end the sign-in.
+    function withBearer(run: (token: string) => undefined) {
+        if (active && !active.renewal.safe()) throw new UnavailableResponse("Waiting for the session to be renewed");
+        return !!active?.use(run);
     }
 
     // This client and its directory cache belong to a single visit. Discovery
@@ -133,7 +146,7 @@ function session(driver: Driver, owner: Owner, target: Destination) {
                         throw new Error("Unsupported member request");
                     }
                     let response: Promise<unknown> | undefined;
-                    if (!active?.use(credential => {
+                    if (!withBearer(credential => {
                         response = driver.request(origin, { path, method: write?.method ?? "GET", body: write?.body, credential, signal: deadline, limit });
                     }) || !response) {
                         stop("expired");
@@ -201,7 +214,24 @@ function session(driver: Driver, owner: Owner, target: Destination) {
             active = {
                 member: memberId,
                 chat: client(memberId), logout: coordinator.logout,
-                use: run => coordinator.use(scope, run && ((_destination, credential) => run(credential)))
+                use: run => coordinator.use(scope, run && ((_destination, credential) => run(credential))),
+                renewal: createRenewal(coordinator.left(), {
+                    signal, ended: () => stop("disconnected"),
+                    install: (result, bearer, sent) => coordinator.replace(scope, result, bearer, sent),
+                    async send(next) {
+                        let response: Promise<unknown> | undefined;
+                        if (!active?.use(credential => {
+                            response = driver.request(origin, {
+                                path: base + "/membership/session/renew", method: "POST", body: { next }, credential,
+                                signal: AbortSignal.any([signal, AbortSignal.timeout(5000)])
+                            });
+                        }) || !response) {
+                            stop("expired");
+                            throw new Error("No member session");
+                        }
+                        return response;
+                    }
+                })
             };
             state = { state: "active", memberId };
         } else if (next) {
@@ -230,6 +260,8 @@ function session(driver: Driver, owner: Owner, target: Destination) {
 
     function revoke(scope: "device" | "membership") {
         let response: Promise<unknown> | undefined;
+        // Signing out works with a replaced bearer too. Leaving does not.
+        if (scope === "membership" && active && !active.renewal.safe()) return undefined;
         active?.use(credential => {
             response = driver.request(origin, {
                 path: base + (scope === "device" ? "/membership/session" : "/membership"),
@@ -250,7 +282,7 @@ function session(driver: Driver, owner: Owner, target: Destination) {
     function watch(path: string, handlers: MemberLiveHandlers): MemberLiveSocket {
         if (!allowedLivePath(id, path)) throw new Error("Unsupported live path");
         let socket: MemberLiveSocket | undefined;
-        if (!active?.use(credential => {
+        if (!withBearer(credential => {
             // The native transport owns its handshake timeout. The session signal
             // must remain usable for the entire socket lifetime so it only closes
             // when the visit is actually retired.
@@ -281,7 +313,7 @@ function session(driver: Driver, owner: Owner, target: Destination) {
             }
             const deadline = AbortSignal.any([signal, AbortSignal.timeout(5000)]);
             let response: Promise<unknown> | undefined;
-            if (!active!.use(credential => {
+            if (!withBearer(credential => {
                 response = driver.request(origin, { path, method, body, limit, credential, signal: deadline });
             })) return undefined;
             return response;
@@ -295,18 +327,73 @@ function session(driver: Driver, owner: Owner, target: Destination) {
         ...createOwnership(feature("ownership")),
         ...createSettings(feature("settings")),
         ...createVoice(feature("voice")),
-        start, status, stop, revoke, watch, chat: () => {
+        target, start, status, stop, revoke, watch, chat: () => {
             const current = status();
             return current.state === "active" ? active?.chat : undefined;
         }
     };
 }
 
+// Communities that stay signed in while another view is open, per window.
+const maxKept = 16;
+
+function onPageEnd(sender: Sender, run: () => void) {
+    for (const event of pageEnds) sender.once(event, run);
+    return () => { for (const event of pageEnds) sender.removeListener(event, run); };
+}
+
 // No global "current user": IPC sender + visit lifetime is the local owner.
 // A visit ID is not a credential and cannot be used by another webContents.
 export function createDesktopMembership(driver: Driver) {
-    type Slot = Owner & { close: () => void; session?: ReturnType<typeof session>; };
+    type Session = ReturnType<typeof session>;
+    // `release` gives up the visit without ending its session.
+    type Slot = Owner & { release: () => void; close: (told?: boolean) => void; session?: Session; };
+    type Kept = { accountId: string; address: string; session: Session; };
     const owners = new WeakMap<Sender, Slot>();
+    const kept = new WeakMap<Sender, { entries: Map<string, Kept>; stopWatching: () => void; }>();
+    const keptKey = (accountId: string, { domain, origin, id }: CommunityLocation) => JSON.stringify([accountId, domain, origin, id]);
+
+    // The end of a sign-in on this device. The host hears of it once, if it can.
+    // Otherwise its session ends within 15 minutes, because nobody renews it.
+    function finish(session: Session | undefined, told = false) {
+        if (!told) void session?.revoke("device")?.catch(() => {});
+        session?.stop("disconnected");
+    }
+
+    // Takes a kept session out of the list, without ending it.
+    function take(sender: Sender, key: string) {
+        const mine = kept.get(sender);
+        const entry = mine?.entries.get(key);
+        if (mine?.entries.delete(key) && !mine.entries.size) {
+            mine.stopWatching();
+            kept.delete(sender);
+        }
+        return entry;
+    }
+
+    function endKept(sender: Sender, match: (entry: Kept, key: string) => boolean) {
+        for (const [key, entry] of [...kept.get(sender)?.entries ?? []]) if (match(entry, key)) {
+            take(sender, key);
+            finish(entry.session);
+        }
+    }
+
+    // Leave the view but stay signed in.
+    function hide(sender: Sender, visit: string) {
+        const owner = find(sender, visit);
+        const { session, accountId, address } = owner ?? {};
+        if (!owner || !session || session.status().state !== "active") return owner?.close();
+        owner.release();
+        const key = keptKey(accountId!, session.target);
+        finish(take(sender, key)?.session);
+        // The first one was left the longest ago. Only that one makes room.
+        const [oldest] = kept.get(sender)?.entries.keys() ?? [];
+        if ((kept.get(sender)?.entries.size ?? 0) >= maxKept) finish(take(sender, oldest)?.session);
+        let mine = kept.get(sender);
+        // One set of listeners for all of them.
+        if (!mine) kept.set(sender, mine = { entries: new Map(), stopWatching: onPageEnd(sender, () => endKept(sender, () => true)) });
+        mine.entries.set(key, { accountId: accountId!, address: address!, session });
+    }
 
     function find(sender: Sender, visit: string) {
         const owner = owners.get(sender);
@@ -318,7 +405,7 @@ export function createDesktopMembership(driver: Driver) {
         if (scope === "membership" && owner?.session?.status().state !== "active") return false;
         // Retire local access before awaiting the host. A lost response can hide a committed leave.
         const response = owner?.session?.revoke(scope);
-        owner?.close();
+        owner?.close(!!response);
         if (!response) return false;
         try {
             return await response === undefined;
@@ -328,16 +415,22 @@ export function createDesktopMembership(driver: Driver) {
     }
 
     async function observe({ sender }: { sender: Sender; }, visit: string, accountId: string, address: string): Promise<MembershipObservation> {
-        owners.get(sender)?.close();
+        const previous = owners.get(sender);
+        if (previous) hide(sender, previous.visit);
         const controller = new AbortController();
-        function close() {
+        let stopWatching = () => {};
+        function release() {
+            if (owners.get(sender) === owner) owners.delete(sender);
+            stopWatching();
+        }
+        // `told` if the host already has the request that ends the session.
+        function close(told = false) {
             if (owners.get(sender) !== owner) return;
-            owners.delete(sender);
-            for (const event of pageEnds) sender.removeListener(event, close);
-            owner.session?.stop("disconnected");
+            release();
+            finish(owner.session, told);
             controller.abort();
         }
-        const owner: Slot = { sender, visit, accountId, address, controller, close };
+        const owner: Slot = { sender, visit, accountId, address, controller, release, close };
         try {
             if (typeof visit !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(visit)) {
                 throw new Error("Invalid visit");
@@ -345,10 +438,15 @@ export function createDesktopMembership(driver: Driver) {
             snowflake(accountId);
             const { domain } = parseAddress(address);
             owners.set(sender, owner);
-            for (const event of pageEnds) sender.once(event, close);
+            stopWatching = onPageEnd(sender, () => close());
+            // Another Discord account never meets this one's sessions.
+            endKept(sender, entry => entry.accountId !== accountId);
             const { origin, id, name, membership, signIn } = await driver.anonymous.discover(address);
             controller.signal.throwIfAborted();
             const location = { domain, origin, id, name };
+            // A community that moved is another one and needs a new approval.
+            const key = keptKey(accountId, location);
+            endKept(sender, (entry, other) => entry.address === address && other !== key);
             const configured = driver.configured(domain);
             // The public route also opens communities without members. The lab doesn't.
             if (!configured || !membership && driver.issuer) {
@@ -358,10 +456,17 @@ export function createDesktopMembership(driver: Driver) {
             if (!membership) throw new Error("Membership unavailable");
             // Refuse before anything reaches a sign-in service.
             if (!driver.trusts(origin, signIn?.issuer)) {
+                endKept(sender, (_entry, other) => other === key);
                 close();
                 return { state: "untrusted", ...location };
             }
             const destination = { ...location, direct: membership.direct, ...driver.issuer && { issuer: driver.issuer } };
+            const earlier = take(sender, key);
+            const status = earlier?.session.status();
+            if (earlier && status?.state === "active") {
+                owner.session = earlier.session;
+                return { state: "active", memberId: status.memberId, ...destination };
+            }
             owner.session = session(driver, owner, destination);
             return { state: "ready", ...destination };
         } catch {
@@ -381,6 +486,19 @@ export function createDesktopMembership(driver: Driver) {
         close(sender: Sender, visit: string, pendingOnly = false) {
             const owner = find(sender, visit);
             if (!pendingOnly || owner?.session?.status().state !== "active") owner?.close();
+        },
+        hide,
+        // The app now uses this Discord account, or none.
+        account(sender: Sender, accountId?: string) {
+            const owner = owners.get(sender);
+            if (owner && owner.accountId !== accountId) owner.close();
+            endKept(sender, entry => entry.accountId !== accountId);
+        },
+        // The person removed this community from the sidebar.
+        forget(sender: Sender, address: string) {
+            const owner = owners.get(sender);
+            if (owner?.address === address) owner.close();
+            endKept(sender, entry => entry.address === address);
         },
         signOut: (sender: Sender, visit: string) => end(sender, visit, "device"),
         leave: (sender: Sender, visit: string) => end(sender, visit, "membership"),
