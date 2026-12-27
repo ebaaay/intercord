@@ -73,11 +73,11 @@ function AttachmentDownload({ file, load }: AttachmentProps) {
 
 // Discord's own viewer, which has room for one of these at a time.
 const VIEWER = "Media Viewer Modal";
+let viewed: string | undefined;
 
 function Picture({ file, load, alone, limitTabs }: AttachmentProps & { alone: boolean; limitTabs?: () => void; }) {
-    const viewing = useRef(false);
-    const { box, picture, retry, broken } = usePicture(file, load, () => {
-        if (viewing.current) closeModal(VIEWER);
+    const { box, picture, retry, broken } = usePicture(file, load, url => {
+        if (viewed === url) closeModal(VIEWER);
     });
     // Only before the first load, so that the box never changes its size on screen.
     const [size] = useState(() => alone ? knownSize(file) : undefined);
@@ -86,13 +86,12 @@ function Picture({ file, load, alone, limitTabs }: AttachmentProps & { alone: bo
 
     function open() {
         if (picture.state !== "ready") return;
-        viewing.current = true;
+        viewed = picture.url;
         // The address stays inside this window. With a width and no height the viewer uses it as it
         // is, and without media options it has no button or menu that would report it.
         openImageModal({ url: picture.url, width: picture.size.width, alt: file.filename }, {
             shouldHideMediaOptions: true,
             onClose() {
-                viewing.current = false;
                 returnToRow(button.current);
             }
         } as Parameters<typeof openImageModal>[1]);
@@ -106,8 +105,7 @@ function Picture({ file, load, alone, limitTabs }: AttachmentProps & { alone: bo
             <Button size="small" variant="secondary" onClick={retry}>Try again</Button>
         </div> : <button type="button" ref={button} className="ic-picture-open" aria-label={"Open picture " + file.filename}
             aria-disabled={picture.state !== "ready"} onClick={open}>
-            {picture.state === "ready" && <img src={picture.url} alt="" decoding="async" draggable={false} onError={broken}
-                onLoad={({ currentTarget: image }) => image.decode().catch(() => { if (image.isConnected) broken(); })} />}
+            {picture.state === "ready" && <img src={picture.url} alt="" decoding="async" draggable={false} onError={broken} />}
         </button>}
         <AttachmentDownload file={file} load={load} />
     </div>;

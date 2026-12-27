@@ -45,7 +45,7 @@ function image(name, bytes = png(24, 18)) {
 }
 
 // A chat with an element for every picture. scroll() says how far each one is from the reader.
-function chat({ setting = { useSetting: () => true }, load } = {}) {
+function chat({ setting = { useSetting: () => true }, load, drawable = true } = {}) {
     const urls = [], revoked = [], opened = [], closed = [], downloads = [], asked = [], timers = [], observers = new Set(), elements = new Map();
     let focused = 0, limited = 0;
     class IntersectionObserver {
@@ -58,7 +58,8 @@ function chat({ setting = { useSetting: () => true }, load } = {}) {
     }
     const ui = createRuntime({
         globals: {
-            IntersectionObserver, Blob, atob, window: { innerHeight: 500 }, setTimeout: run => timers.push(run),
+            IntersectionObserver, Blob, atob, window: { innerHeight: 500 },
+            createImageBitmap: async () => drawable ? { close() {} } : Promise.reject(new Error("InvalidStateError")), setTimeout: run => timers.push(run),
             URL: {
                 createObjectURL: blob => urls.push(blob) && "blob:" + (urls.length - 1),
                 revokeObjectURL: url => revoked.push(url)
@@ -171,17 +172,19 @@ test("a refused, changed, broken or huge picture says so, can be tried again and
         await page.scroll(0, 0);
         assert.equal(page.shown().length, name === "huge" ? 1 : 2, name);
     }
-    // Good first bytes, but nothing that can be drawn. Chromium reports some of these only on decoding.
-    const undecodable = isConnected => ({ currentTarget: { isConnected, decode: () => Promise.reject(new Error("EncodingError")) } });
-    for (const [name, event, fails] of [["onError", undefined, true], ["onLoad", undecodable(true), true], ["onLoad", undecodable(false), false]]) {
-        const page = chat({ load: async () => good });
-        page.show([good]);
-        await page.scroll(0);
-        page.ui.all(({ type }) => type === "img")[0].props[name](event);
-        await page.ui.settle();
-        assert.equal(!!page.ui.button("Try again"), fails);
-        assert.deepEqual(page.revoked, fails ? ["blob:0"] : []);
-    }
+    // Good first bytes, but nothing that can be drawn.
+    const corrupt = chat({ load: async () => good, drawable: false });
+    corrupt.show([good]);
+    await corrupt.scroll(0);
+    assert.ok(corrupt.ui.button("Try again"));
+    assert.equal(corrupt.urls.length, 0);
+    const page = chat({ load: async () => good });
+    page.show([good]);
+    await page.scroll(0);
+    page.ui.all(({ type }) => type === "img")[0].props.onError();
+    await page.ui.settle();
+    assert.ok(page.ui.button("Try again"));
+    assert.deepEqual(page.revoked, ["blob:0"]);
 });
 
 test("a click opens Discord's viewer with nothing but the local picture, and it closes with the picture", async () => {

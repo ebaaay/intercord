@@ -59,7 +59,7 @@ export const knownSize = (file: AttachmentReference) => sizes.get(file.sha256);
 
 type Picture = { state: "waiting" | "failed"; } | { state: "ready"; url: string; size: Size; };
 
-export function usePicture(file: AttachmentReference, load: LoadAttachment, dropped: () => void) {
+export function usePicture(file: AttachmentReference, load: LoadAttachment, dropped: (url: string) => void) {
     const box = useRef<HTMLDivElement>(null);
     const latest = useRef({ load, dropped });
     latest.current = { load, dropped };
@@ -80,7 +80,7 @@ export function usePicture(file: AttachmentReference, load: LoadAttachment, drop
             cancel?.();
             cancel = undefined;
             if (url) {
-                latest.current.dropped();
+                latest.current.dropped(url);
                 URL.revokeObjectURL(url);
                 url = undefined;
             }
@@ -102,7 +102,11 @@ export function usePicture(file: AttachmentReference, load: LoadAttachment, drop
                         if (current !== token) return;
                         const bytes = decodeAttachment(result.data);
                         const size = imagePreviewSize(bytes, result.contentType);
-                        url = URL.createObjectURL(new Blob([bytes], { type: result.contentType }));
+                        const blob = new Blob([bytes], { type: result.contentType });
+                        // An image element stays blank without an error when only the first bytes are good.
+                        (await createImageBitmap(blob, { resizeWidth: 8, resizeHeight: 8 })).close();
+                        if (current !== token) return;
+                        url = URL.createObjectURL(blob);
                         if (sizes.size > 500) sizes.clear();
                         sizes.set(file.sha256, size);
                         setPicture({ state: "ready", url, size });
