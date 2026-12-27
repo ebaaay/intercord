@@ -15,9 +15,12 @@ defmodule Intercord.Gateway.RequestBody do
     conn
   end
 
-  @doc "At most `limit` bytes, or `:too_large`. Call it once for a request."
+  @doc """
+  At most `limit` bytes, or `:too_large`. A second call for the same request
+  finds an empty body, never the start of the next request.
+  """
   def read(conn, limit) do
-    case Plug.Conn.read_body(conn, length: limit, read_length: limit) do
+    case Plug.Conn.read_body(finish(conn), length: limit, read_length: limit) do
       {:error, _} ->
         :error
 
