@@ -73,7 +73,8 @@ impl<T> Checked<T> for mongodb::error::Result<T> {
 
 fn client(uri: &str) -> Client {
     let mut options = ClientOptions::parse(uri).run().checked();
-    options.server_selection_timeout = Some(Duration::from_secs(2));
+    // A machine that starts several servers at once needs a while.
+    options.server_selection_timeout = Some(Duration::from_secs(10));
     options.connect_timeout = Some(Duration::from_secs(2));
     Client::with_options(options).checked()
 }

@@ -1098,12 +1098,10 @@ fn changed_details_are_found() {
         .to_owned();
     each("invites", back, &made, &set("id", revoked.into()));
     let gone = "invites: invites of someone who has left";
-    each(
-        "audit",
-        gone,
-        &created,
-        &set("actorGeneration", 9_i64.into()),
-    );
+    let kept = |row: &Document| {
+        created(row) && row.get_document("_id").unwrap().get_str("request") == Ok("keep")
+    };
+    each("audit", gone, &kept, &set("actorGeneration", 9_i64.into()));
     let kicked = event("kicked");
     let departure = "audit: kicks without their departure";
     each("audit", departure, &kicked, &set("event", "left".into()));
