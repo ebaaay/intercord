@@ -507,6 +507,116 @@ fn a_first_discord_binding_reaches_members_who_are_connected() {
     );
 }
 
+/// Reads that passed their deadline still run and end late. What they read must
+/// never hide what happened in between, whatever they leave in the cache.
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn late_reads_do_not_hide_newer_changes() {
+    let fixture = Fixture::create();
+    let mut port = Port::start(&fixture);
+    let owner = id("a");
+    join(&mut port, &owner, "dir-owner");
+    let unbound = |member: &str, seed: &str, revision| {
+        let mut request = proof(member, seed, revision);
+        request.as_object_mut().unwrap().remove("discord_id");
+        request
+    };
+    for (letter, seed) in [("b", "dir-b"), ("c", "dir-c")] {
+        let joined = port.send(unbound(&id(letter), seed, Some(0)));
+        assert_eq!(joined["active"], true);
+    }
+    let roles = |revision: i64, held: &[&str]| {
+        let red = role("red", 1, json!("#ff0000"), true, "0");
+        json!({"op":"replace_roles","session":hash("dir-owner"),"revision":revision,
+            "roles":[everyone(), red],
+            "assignments":[{"member":id("b"),"generation":1,"roleIds":held}],
+            "channels":[{"id":"general","overwrites":[]}]})
+    };
+    let shown = |view: &View, member: &str, field: &str| {
+        let member = view.member(&id(member));
+        member.map_or(Value::Null, |member| member[field].clone())
+    };
+    let mut view = View::new("dir-owner");
+    let bound = |letter: &str| json!(canonical(&id(letter)));
+    // Each change, what the directory must say from then on, and a session for
+    // a worker without a cache.
+    let changes = [
+        // No counter moves for these two. The second one finds a filled cache.
+        (
+            proof(&id("b"), "dir-b-2", None),
+            "b",
+            "discordId",
+            bound("b"),
+            "fresh-1",
+        ),
+        (
+            proof(&id("c"), "dir-c-2", None),
+            "c",
+            "discordId",
+            bound("c"),
+            "fresh-2",
+        ),
+        (
+            proof(&id("d"), "dir-d", Some(0)),
+            "d",
+            "discordId",
+            bound("d"),
+            "fresh-3",
+        ),
+        (
+            roles(0, &["red"]),
+            "b",
+            "roleIds",
+            json!(["red"]),
+            "fresh-4",
+        ),
+        (roles(1, &[]), "b", "roleIds", json!([]), "fresh-5"),
+        (
+            kick("dir-owner", &id("d"), 1, "late-1"),
+            "d",
+            "id",
+            Value::Null,
+            "fresh-6",
+        ),
+    ];
+    for (change, member, field, expected, seed) in changes {
+        // Three reads have their answer from the database and wait to end. Do
+        // not switch this off: that would wait for them, too.
+        fixture.fail_commands(
+            doc! {"times": 3},
+            doc! {"failCommands": ["commitTransaction"], "blockConnection": true,
+            "blockTimeMS": 1_500},
+        );
+        for _ in 0..3 {
+            let read = json!({"within_ms":250,"command":
+                {"op":"directory","session":hash("dir-owner")}});
+            let late = port.send(read);
+            assert_eq!(late, json!({"ok":false,"error":"unknown"}));
+        }
+        let started = Instant::now();
+        let done = port.send(change);
+        assert!(done["ok"] == true || done["active"] == true, "{done}");
+        view.sync(&mut port);
+        assert_eq!(shown(&view, member, field), expected, "{seed}");
+        // The first of them ends 750 ms after the change began, or later.
+        assert!(
+            started.elapsed() < Duration::from_millis(700),
+            "too slow to overlap"
+        );
+
+        // The late reads end here, and the cache holds what they left.
+        std::thread::sleep(Duration::from_millis(1_800));
+        let mut fresh = Port::start(&fixture);
+        assert_eq!(fresh.send(proof(&owner, seed, None))["active"], true);
+        for (seed, port) in [("dir-owner", &mut port), (seed, &mut fresh)] {
+            let mut again = View::new(seed);
+            again.sync(port);
+            assert_eq!(shown(&again, member, field), expected, "{seed}");
+            assert_eq!(again.held, view.held, "{seed}");
+        }
+    }
+}
+
 #[test]
 #[ignore = "supply a pinned local mongod for the private temporary server"]
 fn communities_with_the_same_ids_do_not_mix() {
