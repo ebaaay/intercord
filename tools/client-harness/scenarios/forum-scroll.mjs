@@ -77,9 +77,11 @@ export async function run({client}) {
   await row("Pushed while reading").waitFor();
   assert.equal((await state(page)).top, reading);
   await box.click();
-  // The click turned Discord's list keys off. The first Tab turns them on, and the last one enters the list.
-  for (const key of ["Tab", "Shift+Tab", "Shift+Tab"]) await page.keyboard.press(key);
-  await client.eventually(() => page.evaluate(() => !!document.activeElement.closest(".ic-forum-messages")), true, "Tab must reach the messages");
+  // After a click, Discord's first Tab only turns its keyboard mode on. Focus stays where it is.
+  await page.keyboard.press("Tab");
+  await client.eventually(() => page.evaluate(() => document.documentElement.classList.contains("keyboard-mode")), true, "Tab must turn the keyboard mode on");
+  await page.keyboard.press("Shift+Tab");
+  await client.eventually(() => page.evaluate(() => !!document.activeElement.closest(".ic-forum-messages")), true, "Shift+Tab must reach the messages");
   await page.keyboard.press("End");
   await client.eventually(() => visible(row("Pushed while reading")), true, "End must show the newest reply");
   await wheel(20_000);
