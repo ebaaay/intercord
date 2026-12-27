@@ -17,7 +17,8 @@ export async function loadTransport(plugin) {
   }
 }
 
-export function createBridge({createChat, ForbiddenResponse, liveBridge}, operators) {
+// via names the client in the operator's records, for scenarios with more than one.
+export function createBridge({createChat, ForbiddenResponse, liveBridge}, operators, via = "desktop") {
   const byHost = new Map(operators.map(operator => [operator.host, operator]));
   const calls = [];
   const watches = new Map();
@@ -32,7 +33,7 @@ export function createBridge({createChat, ForbiddenResponse, liveBridge}, operat
     canSend: true,
     async request(host, path, limit, write) {
       const {token, request} = operatorFor(host);
-      const response = await request("desktop", path, {
+      const response = await request(via, path, {
         method: write?.method,
         headers: {
           accept: "application/json",

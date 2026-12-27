@@ -177,10 +177,18 @@ impl Survey<'_> {
             problems.push(("ownership", "an owner older than the audit history"));
         } else if self.transfers.len() as i64 != owner.revision {
             problems.push(("audit", "ownership transfers that are missing"));
-        } else if last
-            .is_some_and(|(_, to)| (to.to, to.to_generation) != (owner.member, owner.generation))
+        } else if last.is_some_and(|(_, transfer)| transfer.to != (owner.member, owner.generation))
         {
             problems.push(("ownership", "an owner who is not the last recorded one"));
+        }
+        // Only transfers with a request ID have a receipt.
+        let mut answered = HashSet::new();
+        for (revision, transfer) in &self.transfer_receipts {
+            if self.transfers.get(revision) != Some(transfer) {
+                problems.push(("audit", "transfer receipts that differ from their transfer"));
+            } else if !answered.insert(revision) {
+                problems.push(("audit", "ownership transfers with two receipts"));
+            }
         }
         for consent in &self.consents {
             if !self.is_active(consent.member, consent.generation) {

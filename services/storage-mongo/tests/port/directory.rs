@@ -683,7 +683,7 @@ fn median(mut times: Vec<Duration>) -> Duration {
 fn cost_with_many_members_and_channels() {
     for count in [256, 2_000] {
         let fixture = Fixture::create();
-    fixture.skip_final_check("it adds members and messages by hand");
+        fixture.skip_final_check("it adds members and messages by hand");
         let db = fixture.database();
         let (owner, member) = (id("a"), id("b"));
         let mut port = Port::start(&fixture);

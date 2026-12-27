@@ -45,7 +45,14 @@ pub fn populate(fixture: &Fixture) -> Port {
         reply
     };
     send(proof(&ann, "early", Some(0)));
-    let inline = attachment_upload("early", "general", "f0", "a.txt", "text/plain", "YQ==");
+    let inline = attachment_upload(
+        "early",
+        "general",
+        &test_nonce(),
+        "a.txt",
+        "text/plain",
+        "YQ==",
+    );
     let inline = send(inline)["attachment"]["id"].clone();
     drop(port);
     // An upload in a channel where nobody has posted yet.
@@ -93,29 +100,64 @@ pub fn populate(fixture: &Fixture) -> Port {
     ));
 
     // The same file twice: once named by its content and once by its upload.
-    let file = attachment_upload("bob", "general", "f1", "b.txt", "text/plain", "aGVsbG8=");
+    let file = attachment_upload(
+        "bob",
+        "general",
+        &test_nonce(),
+        "b.txt",
+        "text/plain",
+        "aGVsbG8=",
+    );
     let file = send(file)["attachment"]["id"].clone();
-    let mut scoped = attachment_upload("cara", "general", "f1", "c.txt", "text/plain", "aGVsbG8=");
+    let mut scoped = attachment_upload(
+        "cara",
+        "general",
+        &test_nonce(),
+        "c.txt",
+        "text/plain",
+        "aGVsbG8=",
+    );
     scoped["scoped"] = json!(true);
     send(scoped);
     send(post("ann", CONTENT));
     for (seed, file) in [("bob", file), ("ann", inline)] {
         let mut with_file = post(seed, "");
-        with_file["nonce"] = json!("with-file");
+        with_file["nonce"] = json!(test_nonce());
         with_file["attachments"] = json!([file]);
         send(with_file);
     }
 
-    let thread = send(forum_post("ann", "help", "t1", "A bug", &["bug"], CONTENT));
+    let thread = send(forum_post(
+        "ann",
+        "help",
+        &test_nonce(),
+        "A bug",
+        &["bug"],
+        CONTENT,
+    ));
     let thread = thread["thread"]["id"].as_str().unwrap().to_owned();
-    send(forum_reply("bob", &thread, "r1", CONTENT));
-    send(forum_reply("cara", &thread, "r2", CONTENT));
-    send(forum_update("ann", &thread, "u1", Some(true), None, None));
-    send(forum_update("ann", &thread, "u2", None, Some(true), None));
+    send(forum_reply("bob", &thread, &test_nonce(), CONTENT));
+    send(forum_reply("cara", &thread, &test_nonce(), CONTENT));
+    send(forum_update(
+        "ann",
+        &thread,
+        &test_nonce(),
+        Some(true),
+        None,
+        None,
+    ));
+    send(forum_update(
+        "ann",
+        &thread,
+        &test_nonce(),
+        None,
+        Some(true),
+        None,
+    ));
     send(forum_post_visibility(
         "bob",
         "help",
-        "t2",
+        &test_nonce(),
         "Private",
         &["bug"],
         CONTENT,
@@ -130,7 +172,7 @@ pub fn populate(fixture: &Fixture) -> Port {
     }
     send(
         json!({"op":"transfer_ownership","session":hash("ann"),"target":bob,
-        "target_generation":1,"revision":0}),
+        "target_generation":1,"revision":0,"request_id":"handover"}),
     );
     keep_proofs(&db);
     port
@@ -365,10 +407,12 @@ fn each_kind_of_damage_is_found() {
             // A departure can change the roles without an audit row, so a lost
             // one cannot be told apart.
             let found = found.unwrap();
-            // An upload in the database can be older than upload receipts.
+            // A transfer may have no receipt, and an upload in the database can
+            // be older than upload receipts.
             let inline = format!("att-{}", hash("a"));
             if unrecorded.contains(&collection)
                 || found.get_str("event") == Ok("roles")
+                || found.get_str("event") == Ok("ownership_transfer_receipt")
                 || found.get_str("attachment") == Ok(&inline)
             {
                 continue;
@@ -972,6 +1016,31 @@ fn changed_details_are_found() {
     spoil(&fixture, &db, "audit", missing, |rows| {
         rows.retain(|row| !row.contains_key("until") || row.get_i64("revision") != Ok(0));
     });
+    let transfer = event("ownership_transfer_receipt");
+    let differs = "audit: transfer receipts that differ from their transfer";
+    each(
+        "audit",
+        differs,
+        &transfer,
+        &set("targetGeneration", 2_i64.into()),
+    );
+    each(
+        "audit",
+        differs,
+        &transfer,
+        &set("expectedRevision", 1_i64.into()),
+    );
+    spoil(
+        &fixture,
+        &db,
+        "audit",
+        "audit: ownership transfers with two",
+        |rows| {
+            let mut copy = rows.iter().find(|row| transfer(row)).unwrap().clone();
+            set_key("request", "another")(&mut copy);
+            rows.push(copy);
+        },
+    );
     let kicked = event("kicked");
     let departure = "audit: kicks without their departure";
     each("audit", departure, &kicked, &set("event", "left".into()));
@@ -1089,7 +1158,7 @@ fn older_data_is_not_damage() {
     send(attachment_upload(
         "ann",
         "general",
-        "f0",
+        &test_nonce(),
         "a.txt",
         "text/plain",
         "YQ==",

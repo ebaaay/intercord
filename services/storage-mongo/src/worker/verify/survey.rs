@@ -59,9 +59,11 @@ struct Consent {
     revision: i64,
 }
 
+/// Members with their generations.
+#[derive(PartialEq, Eq)]
 struct Transfer {
-    to: Name,
-    to_generation: i64,
+    from: (Name, i64),
+    to: (Name, i64),
 }
 
 struct Message {
@@ -195,6 +197,9 @@ pub(in crate::worker) struct Survey<'a> {
     removed: HashMap<Name, i64>,
     changes: HashMap<(Name, i64), Change>,
     transfers: BTreeMap<i64, Transfer>,
+    /// Receipts of transfers that had a request ID, with the revision that each
+    /// one made.
+    transfer_receipts: Vec<(i64, Transfer)>,
     role_changes: BTreeSet<i64>,
     timeout_receipts: HashMap<String, rows::TimeoutReceipt>,
     kicks: Vec<rows::KickReceipt>,
@@ -242,6 +247,7 @@ impl<'a> Survey<'a> {
             removed: HashMap::new(),
             changes: HashMap::new(),
             transfers: BTreeMap::new(),
+            transfer_receipts: Vec::new(),
             role_changes: BTreeSet::new(),
             timeout_receipts: HashMap::new(),
             kicks: Vec::new(),

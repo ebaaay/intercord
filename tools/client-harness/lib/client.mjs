@@ -82,6 +82,15 @@ export class Client {
     await row.getByRole("group").getByLabel(label, {exact: true}).click();
   }
 
+  // Headless Chromium never hides a page by itself. The clients read these two values after the event.
+  setHidden(hidden) {
+    return this.page.evaluate(value => {
+      Object.defineProperty(document, "hidden", {configurable: true, get: () => value});
+      Object.defineProperty(document, "visibilityState", {configurable: true, get: () => value ? "hidden" : "visible"});
+      document.dispatchEvent(new Event("visibilitychange", {bubbles: true}));
+    }, hidden);
+  }
+
   async leaveThroughDiscord() {
     await this.page.locator(`[data-list-item-id="guildsnav___${guild.id}"]`).click();
   }

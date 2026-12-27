@@ -214,19 +214,31 @@ pub(in crate::worker) fn audit(survey: &mut Survey<'_>, row: &Document) -> Mongo
                 &doc! { "scope": rows::key(scope), "revision": revision },
             )?;
             let (from, to) = (text(row, "from")?, text(row, "to")?);
+            let from_generation = number(row, "fromGeneration")?;
             let to_generation = number(row, "toGeneration")?;
             require(
                 row.len() == 6
                     && revision > 0
                     && pairwise(from)
                     && pairwise(to)
-                    && number(row, "fromGeneration")? > 0
+                    && from_generation > 0
                     && to_generation > 0,
             )?;
-            let to = survey.name(to);
-            survey
-                .transfers
-                .insert(revision, Transfer { to, to_generation });
+            let transfer = Transfer {
+                from: (survey.name(from), from_generation),
+                to: (survey.name(to), to_generation),
+            };
+            survey.transfers.insert(revision, transfer);
+        }
+        "ownership_transfer_receipt" => {
+            let receipt = rows::transfer_receipt(scope, text(key, "request")?, row);
+            let receipt = receipt.map_err(Error::custom)?;
+            let transfer = Transfer {
+                from: (survey.name(&receipt.actor), receipt.actor_generation),
+                to: (survey.name(&receipt.target), receipt.target_generation),
+            };
+            let made = receipt.expected_revision + 1;
+            survey.transfer_receipts.push((made, transfer));
         }
         "roles" => {
             let revision = number(key, "revision")?;

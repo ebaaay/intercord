@@ -187,8 +187,14 @@ fn burst_is_shared_by_posts_and_replies() {
 #[ignore = "supply a pinned local mongod for the private temporary server"]
 fn slowmode_is_per_member_and_channel() {
     let fixture = Fixture::create();
-    let ids = [member('a'), member('b'), member('c'), member('d')];
-    let seeds = ["owner", "writer", "admin", "moderator"];
+    let ids = [
+        member('a'),
+        member('b'),
+        member('c'),
+        member('d'),
+        member('e'),
+    ];
+    let seeds = ["owner", "writer", "admin", "moderator", "skipper"];
     let mut port = Port::start(&fixture);
     for (id, seed) in ids.iter().zip(seeds) {
         join(&mut port, id, seed);
@@ -209,11 +215,13 @@ fn slowmode_is_per_member_and_channel() {
             "roles":[
                 {"id":"everyone","name":"@everyone","position":0,"color":null,"hoist":false,"permissions":"68608"},
                 {"id":"admin","name":"Admin","position":2,"color":null,"hoist":false,"permissions":"8"},
-                {"id":"moderator","name":"Moderator","position":1,"color":null,"hoist":false,"permissions":"1099511627776"}
+                {"id":"skipper","name":"Skipper","position":3,"color":null,"hoist":false,"permissions":"4503599627370496"},
+                {"id":"moderator","name":"Moderator","position":1,"color":null,"hoist":false,"permissions":"1099511635984"}
             ],
             "assignments":[
                 {"member":ids[2],"generation":1,"roleIds":["admin"]},
-                {"member":ids[3],"generation":1,"roleIds":["moderator"]}
+                {"member":ids[3],"generation":1,"roleIds":["moderator"]},
+                {"member":ids[4],"generation":1,"roleIds":["skipper"]}
             ],
             "channels":overwrites
         })),
@@ -236,7 +244,7 @@ fn slowmode_is_per_member_and_channel() {
     let slow_post = test_nonce();
     let slow = accepted(&mut port, thread_post("writer", "slow", &slow_post));
     let thread = thread_id(&slow);
-    for (seed, exempt) in seeds.into_iter().zip([true, false, true, false]) {
+    for (seed, exempt) in seeds.into_iter().zip([true, false, true, false, true]) {
         let mut text = post(seed, "First");
         text["nonce"] = json!(test_nonce());
         accepted(&mut port, text.clone());
