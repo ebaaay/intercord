@@ -76,6 +76,48 @@ defmodule Intercord.Gateway.RequestBodyTest do
     assert RequestBody.read(conn, 100) == {:ok, ""}
   end
 
+  describe "a body that nobody wants" do
+    # Answers at once and then drops the body, for at most 300 ms, or 0 ms.
+    def init(opts), do: opts
+
+    def call(conn, _) do
+      limit = if conn.request_path == "/late", do: 0, else: 300
+      conn |> Plug.Conn.send_resp(200, "ok") |> RequestBody.discard(limit)
+    end
+
+    setup context do
+      server =
+        start_supervised!(
+          {Bandit, plug: __MODULE__, ip: :loopback, port: 0, startup_log: false},
+          id: :discarding
+        )
+
+      {:ok, {_, port}} = ThousandIsland.listener_info(server)
+      {:ok, socket} = :gen_tcp.connect(~c"localhost", port, [:binary, active: false, nodelay: true])
+      send_head(socket, "POST", context[:path] || "/", ["content-length: 6000000\r\n"])
+      assert status(socket) == 200
+      %{socket: socket}
+    end
+
+    test "is dropped, and the connection goes on", %{socket: socket} do
+      :ok = :gen_tcp.send(socket, String.duplicate(" ", 6_000_000))
+      assert next(socket, "/") == 200
+    end
+
+    test "closes the connection if it stops coming", %{socket: socket} do
+      :ok = :gen_tcp.send(socket, String.duplicate(" ", 100_000))
+      assert {:error, reason} = :gen_tcp.recv(socket, 0, 3_000)
+      assert reason != :timeout
+    end
+
+    @tag path: "/late"
+    test "closes the connection when the time is over, although more is coming", %{socket: socket} do
+      :gen_tcp.send(socket, String.duplicate(" ", 6_000_000))
+      assert {:error, reason} = :gen_tcp.recv(socket, 0, 3_000)
+      assert reason != :timeout
+    end
+  end
+
   # The body follows in a packet of its own, as it does for most clients.
   defp exchange(socket, method, path, body) do
     body = if body == :large, do: String.duplicate(" ", 300 * 1024), else: body

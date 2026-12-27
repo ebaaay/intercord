@@ -352,5 +352,10 @@ test("a refused text or attachment message stays refused in the channel view", a
         assert.equal(await deliverDraft(draft, update, history.send, "rules"), false);
         assert.deepEqual([draft.text, draft.attachments, draft.limited.retryAfterMs, draft.limited.rules], ["Hello", attachments, 5_000, "rules"]);
         assert.deepEqual(ended, [], "a refusal is not another member's message");
+        assert.equal(draft.limited.uploading, uploaded === refused ? true : undefined);
+        const { RateLimitNotice } = ui.load("RateLimitNotice.tsx", "RateLimitNotice");
+        ui.render(RateLimitNotice, { limit: { ...draft.limited, slowmode: false }, seconds: 2 });
+        // Others may have used the places, so do not blame the person.
+        assert.match(ui.text(), uploaded === refused ? /Too many files are being uploaded here right now\. Your message was kept/ : /You’re sending messages too quickly/);
     }
 });

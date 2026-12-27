@@ -144,7 +144,12 @@ defmodule Intercord.Gateway.MemberGateway do
   end
 
   defp complete(%{state: :upgraded} = conn), do: conn
-  defp complete(conn), do: RequestBody.discard(conn)
+
+  # The answer is sent. A body that nobody wants must not hold the slot.
+  defp complete(conn) do
+    UploadSlots.release()
+    RequestBody.discard(conn)
+  end
 
   # The one community this gateway serves comes from its configuration. Its
   # routes are matched as `{:community, rest}`. Every other path stays a string,

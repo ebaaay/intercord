@@ -61,11 +61,15 @@ defmodule Intercord.Gateway.UploadSlots do
     if is_map_key(slots, pid) or count(slots, :session, session) >= @per_member do
       {:reply, @busy, state}
     else
+      # One connection can use many slots in turn, so its process alone does not
+      # name one. The monitor's reference does.
+      monitor = Process.monitor(pid)
+
       slot = %{
         session: session,
         member: nil,
-        monitor: Process.monitor(pid),
-        timer: Process.send_after(self(), {:expired, pid}, state.max_ms)
+        monitor: monitor,
+        timer: Process.send_after(self(), {:expired, pid, monitor}, state.max_ms)
       }
 
       {:reply, :ok, put_in(state.slots[pid], slot)}
@@ -88,10 +92,11 @@ defmodule Intercord.Gateway.UploadSlots do
   @impl true
   def handle_info({:DOWN, _, :process, pid, _}, state), do: {:noreply, free(state, pid)}
 
-  # A client can send a byte now and then, or not read its response. The slot
+  # A client can send a chunk now and then, or not read its response. The slot
   # goes when the process has really ended, and its memory with it.
-  def handle_info({:expired, pid}, state) do
-    if is_map_key(state.slots, pid), do: Process.exit(pid, :kill)
+  # The message may be older than the end of its slot.
+  def handle_info({:expired, pid, monitor}, state) do
+    if match?(%{^pid => %{monitor: ^monitor}}, state.slots), do: Process.exit(pid, :kill)
     {:noreply, state}
   end
 

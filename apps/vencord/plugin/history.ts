@@ -239,7 +239,7 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
                         if (!viewOpen.current) throw new Error("Channel view is closed");
                         const uploaded = unlessLimited(await api.attachmentUpload(address, origin, id, channel.id, {
                             data, nonce: uploadNonce, filename: uploadName(file.name), contentType: file.type || "application/octet-stream"
-                        }, session.visit));
+                        }, session.visit), true);
                         return uploaded.id;
                     });
                     if (!viewOpen.current) throw new Error("Channel view is closed");

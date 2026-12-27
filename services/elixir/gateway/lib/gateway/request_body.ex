@@ -47,11 +47,11 @@ defmodule Intercord.Gateway.RequestBody do
   The web server does this itself, but it first collects up to 8 MB in memory,
   also for a request that was refused without a look at its body.
   """
-  def discard(conn) do
-    discard(conn, System.monotonic_time(:millisecond) + @discard_ms)
+  def discard(conn, limit_ms \\ @discard_ms) do
+    discard_until(conn, System.monotonic_time(:millisecond) + limit_ms)
   end
 
-  defp discard(conn, deadline) do
+  defp discard_until(conn, deadline) do
     left = deadline - System.monotonic_time(:millisecond)
 
     if left <= 0 do
@@ -60,7 +60,7 @@ defmodule Intercord.Gateway.RequestBody do
     end
 
     case Plug.Conn.read_body(conn, length: @piece, read_length: @piece, read_timeout: left) do
-      {:more, _, conn} -> discard(conn, deadline)
+      {:more, _, conn} -> discard_until(conn, deadline)
       {:ok, _, conn} -> conn
       {:error, _} -> conn
     end

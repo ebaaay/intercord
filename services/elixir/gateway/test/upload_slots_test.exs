@@ -90,6 +90,46 @@ defmodule Intercord.Gateway.UploadSlotsTest do
     end
   end
 
+  test "a refused upload gives its place back with the answer", %{port: port} do
+    for _ <- 1..2, member = "m_" <> random(), _ <- 1..2, do: admitted(port, member)
+    {token, member} = {random(), "m_" <> random()}
+
+    # Their bodies never come.
+    for _ <- 1..3 do
+      socket = start_upload(port, token)
+      let_in(member)
+      assert {429, _, @busy} = response(socket)
+      await(fn -> map_size(:sys.get_state(UploadSlots).slots) == 4 end)
+    end
+  end
+
+  test "an old timer does not end the next upload on its connection" do
+    test = self()
+
+    connection =
+      spawn_link(fn ->
+        for _ <- 1..2 do
+          :ok = UploadSlots.take("session")
+          send(test, :taken)
+          receive do: (:next -> UploadSlots.release())
+        end
+      end)
+
+    Process.unlink(connection)
+    monitor = Process.monitor(connection)
+    assert_receive :taken
+    old = :sys.get_state(UploadSlots).slots[connection].monitor
+    send(connection, :next)
+    assert_receive :taken
+    new = :sys.get_state(UploadSlots).slots[connection].monitor
+
+    send(UploadSlots, {:expired, connection, old})
+    assert map_size(:sys.get_state(UploadSlots).slots) == 1
+    refute_receive {:DOWN, ^monitor, _, _, _}, 200
+    send(UploadSlots, {:expired, connection, new})
+    assert_receive {:DOWN, ^monitor, _, _, :killed}
+  end
+
   test "every way out frees the slot", %{port: port} do
     member = "m_" <> random()
 
