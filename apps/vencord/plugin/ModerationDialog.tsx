@@ -38,12 +38,12 @@ const texts: Record<DialogKind, { title: string; button: string; done: string; e
     },
     kick: {
         title: "Kick", button: "Kick", done: "was kicked",
-        effect: "will be signed out, leave this community and lose all roles. They can join again, with a new invite if the community asks for one. Their messages stay.",
+        effect: "will be signed out, leave this community and lose all roles. They can join again, with a new invite if the community asks for one. Invites that they made stop working. Their messages stay.",
         conflict: "left or joined again in the meantime. Close this and check the member list."
     },
     ban: {
         title: "Ban", button: "Ban", done: "was banned",
-        effect: "will be signed out, leave this community and lose all roles. They cannot join again, not even with a new invite, until someone removes the ban. Their messages stay.",
+        effect: "will be signed out, leave this community and lose all roles. They cannot join again, not even with a new invite, until someone removes the ban. Invites that they made stop working. Their messages stay.",
         conflict: "is already banned."
     },
     unban: {

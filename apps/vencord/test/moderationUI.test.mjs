@@ -98,8 +98,8 @@ test("the focus starts in the first field, not on the button that kicks or bans"
 
 test("a kick and a ban say what happens, and leave out a reason that was not given", async () => {
     for (const [kind, button, action, says] of [
-        ["kick", "Kick", { kind: "kick", generation: 7, target: bob }, /They can join again/],
-        ["ban", "Ban", { kind: "ban", target: bob }, /cannot join again, not even with a new invite.*Their messages stay/],
+        ["kick", "Kick", { kind: "kick", generation: 7, target: bob }, /They can join again.*Invites that they made stop working/],
+        ["ban", "Ban", { kind: "ban", target: bob }, /cannot join again, not even with a new invite.*Invites that they made stop working. Their messages stay/],
         ["endTimeout", "Remove timeout", { kind: "endTimeout", generation: 7, target: bob }, /again at once/],
         ["unban", "Remove ban", { kind: "unban", target: bob }, /as a new member without roles/]
     ]) {
