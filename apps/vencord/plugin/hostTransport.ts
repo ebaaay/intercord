@@ -8,6 +8,7 @@ import WebSocket from "ws";
 import { BadRequestResponse, ForbiddenResponse, InvalidResponse, NonceConflict, NotFoundResponse, TooLargeResponse, UnauthorizedResponse, UnavailableResponse } from "./chat";
 import type { MemberLiveHandlers, MemberLiveSocket } from "./desktopMembership";
 import { parseRateLimit, RateLimitedResponse } from "./rateLimit";
+import { MAX_VOICE_FRAME, type VoiceSocket, type VoiceSocketHandlers } from "./voiceBridge";
 
 export const TIMEOUT_MS = 5000;
 
@@ -128,9 +129,74 @@ export function requestJson(options: https.RequestOptions, signal: AbortSignal, 
     });
 }
 
+type SocketRoute = { headers: Record<string, string>; } & ({ lookup: LookupFunction; } | { ca: string; servername: string; });
+
+const VOICE_PING_MS = 10_000;
+const VOICE_SILENCE_MS = 15_000;
+const VOICE_CLOSE_MS = 2000;
+
+// The signaling socket of a voice call. Pings find a dead connection within 15
+// seconds, long before TCP does.
+export function voiceSocket(url: string, route: SocketRoute, signal: AbortSignal, handlers: VoiceSocketHandlers): VoiceSocket {
+    const socket = new WebSocket(url, {
+        ...route, agent: false, followRedirects: false, handshakeTimeout: TIMEOUT_MS,
+        maxPayload: MAX_VOICE_FRAME, perMessageDeflate: false, rejectUnauthorized: true
+    });
+    let over = false;
+    let silence: ReturnType<typeof setTimeout> | undefined;
+    let ping: ReturnType<typeof setInterval> | undefined;
+    function end(status?: number) {
+        if (over) return;
+        over = true;
+        clearTimeout(silence);
+        clearInterval(ping);
+        signal.removeEventListener("abort", abort);
+        handlers.close(status);
+    }
+    function abort() {
+        socket.terminate();
+        end();
+    }
+    function heard() {
+        clearTimeout(silence);
+        if (!over) silence = setTimeout(abort, VOICE_SILENCE_MS);
+    }
+    if (signal.aborted) queueMicrotask(abort);
+    else signal.addEventListener("abort", abort, { once: true });
+    socket.on("open", () => {
+        heard();
+        ping = setInterval(() => socket.ping(), VOICE_PING_MS);
+    });
+    for (const event of ["ping", "pong"]) socket.on(event, heard);
+    socket.on("message", (data, binary) => {
+        if (over) return;
+        heard();
+        if (binary) abort();
+        else handlers.message(data.toString());
+    });
+    socket.on("close", () => end());
+    socket.on("error", () => end());
+    socket.on("unexpected-response", (_request, response) => {
+        response.destroy();
+        end(response.statusCode);
+    });
+    return {
+        // The page may answer before the upgrade is done. `leave` must still go out before a close.
+        send(text) {
+            if (socket.readyState === WebSocket.CONNECTING) socket.once("open", () => socket.send(text));
+            else if (socket.readyState === WebSocket.OPEN) socket.send(text);
+        },
+        close() {
+            end();
+            if (socket.readyState !== WebSocket.OPEN) return socket.terminate();
+            socket.close(1000);
+            setTimeout(() => socket.terminate(), VOICE_CLOSE_MS).unref();
+        }
+    };
+}
+
 // A member's live socket. The caller supplies the verified route and bearer.
-export function memberSocket(url: string, route: { headers: Record<string, string>; } &
-    ({ lookup: LookupFunction; } | { ca: string; servername: string; }), signal: AbortSignal, handlers: MemberLiveHandlers): MemberLiveSocket {
+export function memberSocket(url: string, route: SocketRoute, signal: AbortSignal, handlers: MemberLiveHandlers): MemberLiveSocket {
     const options = {
         ...route, agent: false, followRedirects: false, handshakeTimeout: TIMEOUT_MS,
         maxPayload: 1024, perMessageDeflate: false, rejectUnauthorized: true

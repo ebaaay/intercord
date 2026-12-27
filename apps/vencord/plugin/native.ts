@@ -9,6 +9,7 @@ import { publicLookup, requestJson, TIMEOUT_MS } from "./hostTransport";
 import { identityLab } from "./identityLab";
 import { lab } from "./lab";
 import { liveBridge } from "./liveBridge";
+import { createVoiceBridge, type VoiceNews } from "./voiceBridge";
 import { createMemberRoute, noMemberRoute } from "./memberRoute";
 import type { VoiceGrant, VoiceLease } from "./membershipVoice";
 import * as pairingBrowser from "./pairingBrowser";
@@ -312,6 +313,61 @@ export async function nextDirectoryUpdate({ sender }: { sender: Sender; }, key: 
 
 export function unwatchDirectory({ sender }: { sender: Sender; }, key: string) {
     directoryWatches.get(sender)?.get(key)?.stop();
+}
+
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+type VoiceCall = { key: string; bridge?: ReturnType<typeof createVoiceBridge>; stop: () => void; };
+const voiceCalls = new WeakMap<Sender, VoiceCall>();
+
+function voiceCall(event: Event, key: string) {
+    const call = voiceCalls.get(event.sender);
+    if (typeof key !== "string" || call?.key !== key) throw new Error("No voice call");
+    return call;
+}
+
+// A call belongs to the window, not to the view that started it. The page names
+// it by a key of its own, and gets no bearer.
+export async function voiceStart(event: Event, visit: string, key: string) {
+    if (arguments.length !== 3 || typeof visit !== "string" || !uuid.test(visit) || typeof key !== "string" || !uuid.test(key)) {
+        throw new Error("Invalid voice call");
+    }
+    const { sender } = event;
+    voiceCalls.get(sender)?.stop();
+    membership.startCall(sender, visit, key);
+    const ends = ["destroyed", "did-navigate", "render-process-gone"] as const;
+    const call: VoiceCall = {
+        key,
+        stop() {
+            for (const end of ends) sender.removeListener(end, call.stop);
+            if (voiceCalls.get(sender) === call) voiceCalls.delete(sender);
+            call.bridge?.close();
+            membership.endCall(sender, key);
+        }
+    };
+    voiceCalls.set(sender, call);
+    for (const end of ends) sender.once(end, call.stop);
+}
+
+export async function voiceConnect(event: Event, key: string) {
+    const call = voiceCall(event, key);
+    call.bridge?.close();
+    call.bridge = createVoiceBridge(handlers => membership.connectCall(event.sender, key, handlers));
+}
+
+export async function voiceNext(event: Event, key: string): Promise<VoiceNews> {
+    return voiceCall(event, key).bridge?.next() ?? { frames: [], closed: true };
+}
+
+export async function voiceSend(event: Event, key: string, text: string) {
+    voiceCall(event, key).bridge?.send(text);
+}
+
+export async function voiceDisconnect(event: Event, key: string) {
+    voiceCall(event, key).bridge?.close();
+}
+
+export async function voiceStop(event: Event, key: string) {
+    voiceCall(event, key).stop();
 }
 
 export async function discover(_event: unknown, address: string) {

@@ -15,6 +15,7 @@ import { createRenewal } from "./membershipRenewal";
 import { allowedLivePath, allowedMemberRequest, allowedRequest, memberRequests } from "./membershipRequests";
 import { type FailureReason, SignInFailure } from "./signInFailure";
 import { createVoice, type VoiceLease } from "./membershipVoice";
+import type { VoiceSocket, VoiceSocketHandlers } from "./voiceBridge";
 
 type CommunityLocation = { domain: string; origin: string; id: string; name: string; };
 // `issuer` is the sign-in service the person will use. The lab has none to name.
@@ -85,7 +86,7 @@ function session(driver: Driver, owner: Owner, target: Destination) {
     const host = new URL(origin).hostname;
     let state: MembershipStatus | undefined;
     let offer: ReturnType<typeof admission> | undefined;
-    const liveSockets = new Set<MemberLiveSocket>();
+    const liveSockets = new Set<MemberLiveSocket | VoiceSocket>();
     let active: {
         member: string; chat: Chat; logout: () => void; use: (run?: (token: string) => undefined) => boolean;
         renewal: ReturnType<typeof createRenewal>;
@@ -301,6 +302,25 @@ function session(driver: Driver, owner: Owner, target: Destination) {
         };
     }
 
+    // The one voice path of this community. Every connection uses the bearer of that moment.
+    function voice(handlers: VoiceSocketHandlers): VoiceSocket {
+        let socket: VoiceSocket | undefined;
+        if (!withBearer(credential => {
+            socket = driver.voice(origin, base + "/voice/live", credential, signal, {
+                message: handlers.message,
+                close(status) {
+                    if (socket) liveSockets.delete(socket);
+                    handlers.close(status);
+                }
+            });
+        }) || !socket) {
+            stop("expired");
+            throw new Error("No member session");
+        }
+        liveSockets.add(socket);
+        return socket;
+    }
+
     // All a feature file gets. It names a request from its own row of
     // memberRequests; the bearer, origin and deadline are added here only.
     function feature(name: keyof typeof memberRequests): FeatureSession {
@@ -325,7 +345,7 @@ function session(driver: Driver, owner: Owner, target: Destination) {
         ...createModeration(feature("moderation")),
         ...createOwnership(feature("ownership")),
         ...createVoice(feature("voice")),
-        target, start, status, stop, revoke, watch, chat: () => {
+        target, start, status, stop, revoke, watch, voice, chat: () => {
             const current = status();
             return current.state === "active" ? active?.chat : undefined;
         }
@@ -349,6 +369,8 @@ export function createDesktopMembership(driver: Driver) {
     type Kept = { accountId: string; address: string; session: Session; };
     const owners = new WeakMap<Sender, Slot>();
     const kept = new WeakMap<Sender, { entries: Map<string, Kept>; stopWatching: () => void; }>();
+    // A call keeps the session it started with, so it goes on in another view. At most one for each window.
+    const calls = new WeakMap<Sender, { key: string; session: Session; }>();
     const keptKey = (accountId: string, { domain, origin, id }: CommunityLocation) => JSON.stringify([accountId, domain, origin, id]);
 
     // The end of a sign-in on this device. The host hears of it once, if it can.
@@ -385,7 +407,8 @@ export function createDesktopMembership(driver: Driver) {
         const key = keptKey(accountId!, session.target);
         finish(take(sender, key)?.session);
         // The first one was left the longest ago. Only that one makes room.
-        const [oldest] = kept.get(sender)?.entries.keys() ?? [];
+        const inCall = calls.get(sender)?.session;
+        const [oldest] = [...kept.get(sender)?.entries ?? []].flatMap(([key, entry]) => entry.session === inCall ? [] : [key]);
         if ((kept.get(sender)?.entries.size ?? 0) >= maxKept) finish(take(sender, oldest)?.session);
         let mine = kept.get(sender);
         // One set of listeners for all of them.
@@ -569,6 +592,25 @@ export function createDesktopMembership(driver: Driver) {
             const status = session?.status();
             if (!session || status?.state !== "active") return Promise.reject(new Error("No member session"));
             return session.voiceLeave(status.memberId, lease);
+        },
+        // Only the open view can start a call, for the community that it shows.
+        startCall(sender: Sender, visit: string, key: string) {
+            const session = find(sender, visit)?.session;
+            if (session?.status().state !== "active") throw new Error("No member session");
+            calls.set(sender, { key, session });
+        },
+        endCall(sender: Sender, key: string) {
+            if (calls.get(sender)?.key === key) calls.delete(sender);
+        },
+        connectCall(sender: Sender, key: string, handlers: VoiceSocketHandlers): VoiceSocket {
+            const call = calls.get(sender);
+            if (call?.key !== key) throw new Error("No voice call");
+            // The same answer as from a host that no longer knows the sign-in.
+            if (call.session.status().state !== "active") {
+                queueMicrotask(() => handlers.close(401));
+                return { send() {}, close() {} };
+            }
+            return call.session.voice(handlers);
         },
         watch(sender: Sender, visit: string, path: string, handlers: MemberLiveHandlers) {
             const owner = find(sender, visit);

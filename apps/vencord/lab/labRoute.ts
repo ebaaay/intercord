@@ -5,7 +5,7 @@ import { X509Certificate } from "node:crypto";
 
 import type { Connection } from "../plugin/chat";
 import { identify } from "../plugin/desktopIdentity";
-import { memberSocket, requestJson, TIMEOUT_MS } from "../plugin/hostTransport";
+import { memberSocket, requestJson, TIMEOUT_MS, voiceSocket } from "../plugin/hostTransport";
 import type { IdentityLab } from "../plugin/identityLab";
 import type { MemberRequest } from "../plugin/membershipFeature";
 import type { MemberRoute } from "../plugin/memberRoute";
@@ -84,6 +84,15 @@ function createRoute(lab: TestPins): MemberRoute {
             const { gateway } = lab;
             checkPins(gateway);
             return memberSocket(`wss://${address(gateway, LAB_HOST)}:${gateway.port}${path}`, {
+                ca: gateway.ca, servername: LAB_HOST,
+                headers: { Authorization: `Bearer ${credential}`, Host: LAB_HOST }
+            }, signal, handlers);
+        },
+        voice(target, path, credential, signal, handlers) {
+            if (target !== origin) throw new Error("Invalid isolated member route");
+            const { gateway } = lab;
+            checkPins(gateway);
+            return voiceSocket(`wss://${address(gateway, LAB_HOST)}:${gateway.port}${path}`, {
                 ca: gateway.ca, servername: LAB_HOST,
                 headers: { Authorization: `Bearer ${credential}`, Host: LAB_HOST }
             }, signal, handlers);

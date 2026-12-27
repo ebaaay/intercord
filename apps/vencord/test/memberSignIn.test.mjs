@@ -509,6 +509,88 @@ test("the member socket follows no redirect and drops a message over 1 KiB", asy
     }
 });
 
+// The host's side of voice signaling. Keeps the headers of each upgrade and echoes every text.
+async function voiceWorld(t) {
+    const sockets = new WebSocketServer({ noServer: true });
+    const live = [];
+    const w = await world(t, { upgrade: (req, socket, head) => sockets.handleUpgrade(req, socket, head, peer => {
+        live.push({ peer, path: req.url, bearer: req.headers.authorization });
+        peer.on("message", data => peer.send(data.toString()));
+    }) });
+    t.after(() => { for (const { peer } of live) peer.terminate(); });
+    await w.signIn();
+    await w.join();
+    const call = randomUUID();
+    t.after(() => w.native.voiceStop(w.event, call).catch(() => {}));
+    const news = async () => {
+        for (;;) {
+            const next = await w.native.voiceNext(w.event, call);
+            if (next.frames.length || next.closed) return next;
+        }
+    };
+    return { ...w, live, call, news };
+}
+
+test("a voice call uses the one voice path, and goes on after its view is closed", async t => {
+    const w = await voiceWorld(t), { native, event, call } = w;
+    await native.voiceStart(event, w.visit, call);
+    await native.voiceConnect(event, call);
+    await native.voiceSend(event, call, "one");
+    await native.voiceSend(event, call, "two");
+    const frames = [];
+    while (frames.length < 2) frames.push(...(await w.news()).frames);
+    assert.deepEqual(frames, ["one", "two"]);
+    const [token] = w.sessions.keys();
+    assert.deepEqual(w.live.map(({ path, bearer }) => [path, bearer]), [[base + "/voice/live", "Bearer " + token]]);
+
+    await native.hide(event, w.visit);
+    await native.voiceSend(event, call, "three");
+    assert.deepEqual((await w.news()).frames, ["three"]);
+    // The next socket needs the session too, and no view.
+    w.live[0].peer.terminate();
+    assert.equal((await w.news()).closed, true);
+    await native.voiceConnect(event, call);
+    await native.voiceSend(event, call, "four");
+    assert.deepEqual((await w.news()).frames, ["four"]);
+    assert.equal(w.live.length, 2);
+});
+
+test("signing out ends the call, and no other window or key can use it", async t => {
+    const w = await voiceWorld(t), { native, event, call } = w;
+    const other = { sender: new EventEmitter() };
+    await assert.rejects(native.voiceConnect(event, call), /No voice call/);
+    await assert.rejects(native.voiceStart(other, w.visit, call), /No member session/);
+    await assert.rejects(native.voiceStart(event, randomUUID(), call), /No member session/);
+    await native.voiceStart(event, w.visit, call);
+    for (const [who, key] of [[other, call], [event, randomUUID()], [event, undefined], [event, [call]]]) {
+        await assert.rejects(native.voiceConnect(who, key), /No voice call/);
+        await assert.rejects(native.voiceSend(who, key, "x"), /No voice call/);
+    }
+    await native.voiceConnect(event, call);
+    await native.voiceSend(event, call, "one");
+    await w.news();
+    await native.signOut(event, w.visit);
+    assert.equal((await w.news()).closed, true);
+    await native.voiceConnect(event, call);
+    assert.deepEqual(await w.news(), { frames: [], closed: true, status: 401 });
+    assert.equal(w.live.length, 1);
+});
+
+for (const end of ["destroyed", "did-navigate", "render-process-gone"]) {
+    test("a page that is gone (" + end + ") ends the call", async t => {
+        const w = await voiceWorld(t), { native, event, call } = w;
+        await native.voiceStart(event, w.visit, call);
+        await native.voiceConnect(event, call);
+        await native.voiceSend(event, call, "one");
+        await w.news();
+        const closed = once(w.live[0].peer, "close");
+        event.sender.emit(end);
+        await closed;
+        await assert.rejects(native.voiceSend(event, call, "x"), /No voice call/);
+        for (const name of ["destroyed", "did-navigate", "render-process-gone"]) assert.equal(event.sender.listenerCount(name), 0);
+    });
+}
+
 test("a build without a valid sign-in service has no sign-in, whatever the host says", async t => {
     for (const pin of [() => undefined, () => "", issuer => issuer.slice(8), issuer => issuer.replace("https", "http"),
         issuer => issuer + "/", issuer => issuer + ":443", issuer => issuer + "/pair", () => "https://127.0.0.1", () => "https://[::1]",
