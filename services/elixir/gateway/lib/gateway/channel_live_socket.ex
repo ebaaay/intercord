@@ -26,6 +26,8 @@ defmodule Intercord.Gateway.ChannelLiveSocket do
         origin: origin,
         community: community,
         sign_in: sign_in,
+        # To recognize a sign-out: of the newest bearer and the one before.
+        fingerprints: [LiveFeed.fingerprint(session)],
         epoch: ready.epoch,
         seq: ready.seq,
         monitor: Process.monitor(feed),
@@ -68,10 +70,14 @@ defmodule Intercord.Gateway.ChannelLiveSocket do
   def handle_info({:message, channel, kind}, %{watch: watch} = state),
     do: {:ok, %{state | watch: MessageWatch.message(watch, channel, kind)}}
 
-  def handle_info({:session_ended, session}, %{session: session} = state), do: {:stop, :normal, 1008, state}
+  def handle_info({:session_ended, old}, state),
+    do: if(old in state.fingerprints, do: {:stop, :normal, 1008, state}, else: {:ok, state})
+
+  def handle_info({:session_renewed, old, new}, state),
+    do: {:ok, if(old in state.fingerprints, do: %{state | fingerprints: [new, old]}, else: state)}
 
   def handle_info(:ask_notice_turn, state),
-    do: {:ok, %{state | watch: MessageWatch.ask(state.watch, state.session)}}
+    do: {:ok, %{state | watch: MessageWatch.ask(state.watch, state.sign_in)}}
 
   def handle_info({:notice_checked, channel, result}, state) do
     case MessageWatch.checked(state.watch, channel, result) do

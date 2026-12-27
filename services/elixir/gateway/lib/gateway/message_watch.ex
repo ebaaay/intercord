@@ -45,8 +45,8 @@ defmodule Intercord.Gateway.MessageWatch do
   def recheck(watch), do: wait(watch, @interval_ms)
 
   @doc "The socket's own limit has passed. Queue for a turn."
-  def ask(watch, session) do
-    NoticeTurns.ask(if(watch.answer, do: :answer, else: :notice), session, watch.channel)
+  def ask(watch, sign_in) do
+    NoticeTurns.ask(if(watch.answer, do: :answer, else: :notice), sign_in, watch.channel)
     watch
   end
 

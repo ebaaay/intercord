@@ -353,6 +353,7 @@ defmodule Intercord.Gateway.MemberGateway do
           with true <- MemberProof.member?(member),
                {:ok, metadata} <- metadata(config, member, expires),
                :ok <- VoiceLeases.follow(scope, session, next) do
+            LiveFeed.renew_session(config.origin, config.community, session, next)
             {:ok, %{metadata: metadata}}
           else
             _ -> {:error, 503}
