@@ -65,7 +65,7 @@ export async function client(native, slot, expectedMember, name = "Retro Games")
     try {
         const { invites, ...result } = await native.observe(event, visit, accountId, address);
         assert.ok(invites === undefined || invites === true);
-        assert.deepEqual(result, { state: "ready", domain: "intercord.test", origin, id, name, direct: true });
+        assert.deepEqual(result, { state: "ready", domain: "intercord.test", origin, id, name, direct: true, aliases: [address, "intercord.test"] });
         assert.equal((await native.signIn(event, visit, origin, id)).state, "pending");
         let session = await settle();
         if (!expectedMember) {
