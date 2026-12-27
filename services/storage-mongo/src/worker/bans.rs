@@ -274,6 +274,10 @@ impl Store<'_> {
         if let Some(outcome) = self.action_receipt(session, event, request)? {
             return Ok(outcome);
         }
+        // The person has no membership to change. The fence is for the actor, who
+        // may be losing the permission at this moment, and for a ban whose commit
+        // is still open: it is not there yet, and would come after the answer.
+        self.departure_fence(session)?;
         if self.ban(session, request.target)?.is_none() {
             return Ok(ActionOutcome::Conflict);
         }
@@ -289,9 +293,6 @@ impl Store<'_> {
         else {
             return Err(corrupt());
         };
-        // The person has no membership to change. The fence is for the actor, who
-        // may be losing the permission at this moment.
-        self.departure_fence(session)?;
         let removed = self
             .db
             .collection::<Document>("bans")
@@ -401,8 +402,8 @@ fn answer(target: &str, outcome: ActionOutcome) -> Reply {
 impl MemberCommand for Ban {
     type Input = Self;
     type Policy = ActOnMember;
-    /// Nothing outlives the check here. It writes the counter that role changes,
-    /// kicks and timeouts write too, so it cannot pass an open commit.
+    /// It writes the counter that role changes, kicks and timeouts write too, so
+    /// it waits for an open commit.
     const NEEDS_SETTLED: bool = false;
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {
@@ -445,8 +446,9 @@ impl MemberCommand for Ban {
 impl MemberCommand for Unban {
     type Input = Self;
     type Policy = ManageBans;
-    /// Nothing outlives the check here. It writes the counter that role changes,
-    /// kicks and timeouts write too, so it cannot pass an open commit.
+    /// It writes the counter that bans, role changes and kicks write too, before
+    /// it looks for the ban. So it waits for an open commit, also when it then
+    /// answers that there is nothing to lift.
     const NEEDS_SETTLED: bool = false;
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {

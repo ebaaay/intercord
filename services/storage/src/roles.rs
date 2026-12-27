@@ -14,6 +14,7 @@ pub const MAX_REVISION: i64 = (1_i64 << 53) - 1;
 // they grant nothing. Naming a bit does not change that.
 pub const CREATE_INSTANT_INVITE: u64 = 1 << 0;
 pub const KICK_MEMBERS: u64 = 1 << 1;
+pub const BAN_MEMBERS: u64 = 1 << 2;
 pub const ADMINISTRATOR: u64 = 1 << 3;
 pub const MANAGE_CHANNELS: u64 = 1 << 4;
 pub const MANAGE_GUILD: u64 = 1 << 5;
@@ -30,7 +31,6 @@ pub const MODERATE_MEMBERS: u64 = 1 << 40;
 pub const BYPASS_SLOWMODE: u64 = 1 << 52;
 
 // Named for later features. Nothing checks these yet.
-pub const BAN_MEMBERS: u64 = 1 << 2;
 pub const ADD_REACTIONS: u64 = 1 << 6;
 pub const VIEW_AUDIT_LOG: u64 = 1 << 7;
 pub const STREAM: u64 = 1 << 9;

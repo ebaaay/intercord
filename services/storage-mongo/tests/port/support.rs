@@ -10,7 +10,7 @@ use std::{
     fs,
     io::{Read, Write},
     process::{Child, Command, Stdio},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 pub struct Port(pub Child);
@@ -126,6 +126,23 @@ impl Drop for Port {
             .unwrap();
         assert!(errors.is_empty(), "unexpected stderr from storage child");
     }
+}
+
+/// Send a command that has this much time, and measure how long it took.
+pub fn within(port: &mut Port, ms: u64, command: Value) -> (Value, Duration) {
+    let started = Instant::now();
+    let reply = port.send_bytes(format!(r#"{{"within_ms":{ms},"command":{command}}}"#).as_bytes());
+    (reply, started.elapsed())
+}
+
+/// Give up on a command whose commit then takes effect after all.
+pub fn undecided(fixture: &Fixture, port: &mut Port, command: Value) {
+    fixture.fail_commands(
+        doc! {"times": 1},
+        doc! {"failCommands": ["commitTransaction"], "blockConnection": true, "blockTimeMS": 1_500},
+    );
+    let (reply, _) = within(port, 300, command);
+    assert_eq!(reply["error"], "unknown", "{reply}");
 }
 
 pub fn hash(seed: &str) -> String {
