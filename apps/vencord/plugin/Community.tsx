@@ -18,6 +18,7 @@ import { channelDraftKey, syncChannelDrafts, updateChannelDraft, type ChannelDra
 import { guardHeldKeys } from "./messageKeys";
 import { focusView } from "./rowFocus";
 import { createDirectoryRefresh, reconcileDirectory } from "./directoryRefresh";
+import { refreshWhenShown } from "./shownRefresh";
 import { ChannelSettings } from "./ChannelSettings";
 import type { Directory, OwnershipSummary, OwnershipView } from "./room";
 import { Conversation } from "./Conversation";
@@ -107,12 +108,11 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
     useEffect(() => {
         if (!reload) return;
         // Covers a missed live notice, and a change made through another gateway.
-        const check = () => { if (!document.hidden) reload(); };
-        const timer = setInterval(check, 60_000);
-        document.addEventListener("visibilitychange", check);
+        const timer = setInterval(() => { if (!document.hidden) reload(); }, 60_000);
+        const stopShown = refreshWhenShown(reload);
         return () => {
             clearInterval(timer);
-            document.removeEventListener("visibilitychange", check);
+            stopShown();
         };
     }, [reload]);
     const reloadReads = useRef(reload);
@@ -122,6 +122,9 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
     const forumRefresh = useRef<(failedOnly?: boolean) => void>(() => {});
     const resumeDirectory = useRef<Directory | undefined>(undefined);
     const lastChannel = useRef<ReturnType<typeof trackLastChannel> | null>(null);
+
+    // Outlives each directory, so that a new one neither restarts the wait nor drops a check.
+    useEffect(() => refreshWhenShown(() => refreshDirectory.current()), []);
 
     // Permissions may change while the community is open. Refresh the directory
     // independently of history so a newly inaccessible channel can be removed.
@@ -147,11 +150,9 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
         }, () => document.hidden, resumeDirectory, () => visible.current ?? source);
         refreshDirectory.current = check;
         const timer = setInterval(check, 60_000);
-        document.addEventListener("visibilitychange", check);
         return () => {
             stop();
             clearInterval(timer);
-            document.removeEventListener("visibilitychange", check);
         };
     }, [address, source, session]);
 
@@ -162,7 +163,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
         let stopped = false;
         const next = async () => {
             try {
-                let notice = await live.watchDirectory(key, session.visit, source.origin, source.id, !!source.readState);
+                let notice = await live.watchDirectory(key, session.visit, source.origin, source.id, { reads: !!source.readState });
                 while (!stopped && notice !== "closed" && notice !== "revoked") {
                     if (notice === "reads") {
                         reloadReads.current?.();
@@ -178,7 +179,11 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
                     forumRefresh.current(notice === "idle");
                     notice = await live.nextDirectoryUpdate(key);
                 }
-                if (!stopped && notice === "revoked") session.disconnect();
+                if (!stopped && notice === "revoked") {
+                    // Perhaps a kick. Nothing here will update the icon again.
+                    setUnreadBadge(accountId, address, false);
+                    session.disconnect();
+                }
             } catch {
                 // Polling remains active when the optional live catalog route is unavailable.
             }

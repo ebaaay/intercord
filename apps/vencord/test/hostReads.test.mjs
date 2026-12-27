@@ -14,8 +14,9 @@ const ids = number => "msg-" + number;
 const settle = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); };
 
 // The rules of docs/read-state.md, as the worker applies them.
-function createHost() {
-    const channels = new Map();
+// It has been used before, unless a test says that this is the first visit.
+function createHost({ first = false } = {}) {
+    const channels = new Map(first ? [] : [["old", { read: 1, at: 0 }]]);
     let revision = 0;
     const host = {
         requests: [], loads: 0, offline: false, refuse: false,
@@ -26,8 +27,9 @@ function createHost() {
             let changed = false;
             for (const { channel, message, unread } of marks) {
                 const number = Number(message.slice(4)), old = channels.get(channel);
-                if (!unread && old && (old.read >= number || seen < (old.manual ?? 0))) continue;
-                channels.set(channel, unread ? { read: number - 1, manual: revision + 1 } : { read: number });
+                const read = unread ? number - 1 : number, missed = old && seen < old.at;
+                if (old && (unread ? missed || old.unread && old.read === read : old.read >= read || old.unread && missed)) continue;
+                channels.set(channel, { read, at: revision + 1, unread });
                 changed = true;
             }
             if (changed) revision++;
@@ -37,7 +39,7 @@ function createHost() {
     return host;
 }
 
-function device(t, host, latest = { general: 5, news: 3 }) {
+function device(t, host, latest = { general: 5, news: 3 }, overrides = {}) {
     let renders = 0;
     const reads = createHostReads({
         async load() {
@@ -49,7 +51,8 @@ function device(t, host, latest = { general: 5, news: 3 }) {
             if (host.offline) throw new Error("offline");
             if (host.refuse) return "refused";
             return host.apply(revision, marks);
-        }
+        },
+        ...overrides
     }, () => renders++);
     const show = numbers => reads.updateChannels(Object.entries(numbers).map(([id, number]) =>
         ({ id, latestMessageId: number ? ids(number) : undefined })));
@@ -63,8 +66,10 @@ function device(t, host, latest = { general: 5, news: 3 }) {
     };
 }
 
-function clock(t) {
+// The waits have a random part. Most tests are about their shortest form.
+function clock(t, still = true) {
     t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+    if (still) t.mock.method(Math, "random", () => 0);
     return async ms => {
         t.mock.timers.tick(ms);
         await settle();
@@ -293,4 +298,165 @@ test("new messages start after the last one read when the channel was opened", a
     phone.snapshot().opened("news");
     phone.see("news", 3);
     assert.equal(phone.line(), undefined, "a channel that was never read has no line");
+});
+
+test("a hundred clients that see one message do not mark it at the same moment", async t => {
+    const tick = clock(t, false), host = createHost(), at = [];
+    let failing = true;
+    const all = Array.from({ length: 100 }, () => device(t, host, { general: 5 }, { save: async () => {
+        at.push(Date.now());
+        if (failing) throw new Error("503");
+        return host.state();
+    } }));
+    for (const { start } of all) start();
+    await settle();
+    const seconds = async count => {
+        at.length = 0;
+        const from = Date.now();
+        for (let i = 0; i < count * 10; i++) await tick(100);
+        const buckets = Object.values(Object.groupBy(at, time => Math.floor(time / 1000))).map(times => times.length);
+        return { count: at.length, most: Math.max(...buckets), first: Math.min(...at) - from };
+    };
+    for (const { see } of all) see("general", 5);
+    const marks = await seconds(7);
+    assert.equal(marks.count, 100);
+    assert.ok(marks.first >= 1000);
+    assert.ok(marks.most <= 45, `${marks.most} in one second`);
+    failing = false;
+    const retries = await seconds(35);
+    assert.equal(retries.count, 100);
+    assert.ok(retries.most <= 25, `${retries.most} retries in one second`);
+});
+
+test("reading on does not shorten the wait that spreads the marks", async t => {
+    const tick = clock(t), host = createHost(), phone = device(t, host, { general: 9 });
+    phone.start();
+    await settle();
+    Math.random.mock.mockImplementationOnce(() => 0.8);
+    phone.see("general", 5);
+    phone.see("general", 6);
+    await tick(4999);
+    assert.deepEqual(host.requests, []);
+    await tick(1);
+    assert.deepEqual(host.requests, [[0, [["general", "msg-6", false]]]]);
+});
+
+test("a failing host is asked no more often because the member reads on", async t => {
+    const tick = clock(t), host = createHost();
+    let tries = 0;
+    const phone = device(t, host, { general: 5 }, { save: async () => { tries++; throw new Error("503"); } });
+    phone.start();
+    await settle();
+    for (let second = 0, newest = 5; second < 60; second++) {
+        phone.show({ general: ++newest });
+        phone.see("general", newest);
+        await tick(1000);
+    }
+    assert.ok(tries >= 3 && tries <= 4, `${tries} tries in a minute`);
+});
+
+test("an open channel is marked again once another device has read it", async t => {
+    const tick = clock(t), host = createHost();
+    const phone = device(t, host, { general: 5 }), desktop = device(t, host, { general: 5 });
+    for (const { start, snapshot, see } of [phone, desktop]) {
+        start();
+        await settle();
+        snapshot().opened("general");
+        see("general", 5);
+        await tick(1000);
+    }
+    for (const marker of [phone, desktop]) {
+        const newest = host.read("general");
+        marker.snapshot().markUnread("general");
+        await tick(5000);
+        for (const { snapshot } of [phone, desktop]) snapshot().reload();
+        await settle();
+        phone.snapshot().opened("general");
+        phone.see("general", newest);
+        await tick(6000);
+        desktop.snapshot().reload();
+        await settle();
+        assert.deepEqual(desktop.unread(), []);
+        for (const { show } of [phone, desktop]) show({ general: newest + 1 });
+        desktop.see("general", newest + 1);
+        await tick(6000);
+        assert.equal(host.read("general"), newest + 1);
+        phone.snapshot().reload();
+        await settle();
+    }
+});
+
+test("a page that comes before the read state counts as read now", async t => {
+    const tick = clock(t), host = createHost();
+    host.apply(0, [{ channel: "general", message: "msg-5", unread: true }, { channel: "news", message: "msg-3", unread: false }]);
+    host.requests.length = 0;
+    const desktop = device(t, host);
+    desktop.snapshot().opened("general");
+    desktop.see("general", 5);
+    desktop.see("news", 3);
+    desktop.start();
+    await settle();
+    await tick(6000);
+    assert.deepEqual(host.requests, [[1, [["general", "msg-5", false]]]], "and what was read already is not sent");
+    assert.equal(host.read("general"), 5);
+});
+
+test("a change of mind just before closing comes after the mark on its way", async t => {
+    const tick = clock(t), host = createHost(), answers = [];
+    const phone = device(t, host, { general: 5 }, { save: (revision, marks) => new Promise(resolve => {
+        answers.push(() => resolve(host.apply(revision, marks)));
+    }) });
+    host.apply(0, [{ channel: "general", message: "msg-5", unread: false }]);
+    phone.start();
+    await settle();
+    phone.snapshot().markUnread("general");
+    await tick(0);
+    phone.snapshot().opened("general");
+    phone.see("general", 5);
+    const closed = phone.finish();
+    for (const answer of answers) answer();
+    await closed;
+    assert.equal(host.read("general"), 5);
+});
+
+test("on the first visit nothing is new, and later messages are", async t => {
+    const tick = clock(t), host = createHost({ first: true }), phone = device(t, host);
+    phone.start();
+    await settle();
+    assert.deepEqual(phone.unread(), []);
+    await tick(1000);
+    assert.deepEqual(host.requests, [[0, [["general", "msg-5", false], ["news", "msg-3", false]]]]);
+    phone.show({ general: 6, news: 3, fresh: 1 });
+    assert.deepEqual(phone.unread(), ["general", "fresh"]);
+    const laptop = device(t, host, { general: 6, news: 3 });
+    laptop.start();
+    await settle();
+    assert.deepEqual(laptop.unread(), ["general"]);
+});
+
+test("a late retry of mark unread does not undo what was read on another device", async t => {
+    const tick = clock(t), host = createHost();
+    let lose = true;
+    const phone = device(t, host, { general: 5 }, { async save(revision, marks) {
+        const answer = host.apply(revision, marks);
+        if (!lose || !marks[0].unread) return answer;
+        lose = false;
+        throw new Error("timeout");
+    } });
+    const laptop = device(t, host, { general: 9 });
+    phone.start();
+    await settle();
+    phone.see("general", 5);
+    await tick(1000);
+    phone.snapshot().markUnread("general");
+    await tick(0);
+    laptop.start();
+    await settle();
+    laptop.snapshot().opened("general");
+    laptop.see("general", 9);
+    await tick(1000);
+    assert.equal(host.read("general"), 9);
+    await tick(16_000);
+    assert.equal(host.read("general"), 9);
+    assert.deepEqual(phone.unread(), []);
 });

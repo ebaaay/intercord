@@ -97,8 +97,10 @@ pub(super) struct Marks {
 struct Position {
     /// Every message up to this sequence is read. 0 means none.
     read: i64,
-    /// The row's revision when the member moved this by hand.
-    manual: Option<i64>,
+    /// The row's revision when this last moved.
+    at: i64,
+    /// Whether the member marked it as unread then.
+    unread: bool,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -127,16 +129,19 @@ impl Reads {
         let mut channels = BTreeMap::new();
         for (id, value) in row.get_document("channels").ok()? {
             let value = value.as_document()?;
-            let manual = match value.len() {
-                1 => None,
-                2 => Some(value.get_i64("manual").ok()?),
-                _ => return None,
+            let position = Position {
+                read: value.get_i64("read").ok()?,
+                at: value.get_i64("at").ok()?,
+                unread: value.get_bool("unread").ok()?,
             };
-            let read = value.get_i64("read").ok()?;
-            if !valid_id(id) || read < 0 || manual.is_some_and(|at| !(1..=revision).contains(&at)) {
+            if value.len() != 3
+                || !valid_id(id)
+                || position.read < 0
+                || !(1..=revision).contains(&position.at)
+            {
                 return None;
             }
-            channels.insert(id.clone(), Position { read, manual });
+            channels.insert(id.clone(), position);
         }
         ((0..=MAX_GENERATION).contains(&revision) && writes >= 0 && channels.len() <= MAX_CHANNELS)
             .then_some(Self {
@@ -152,10 +157,8 @@ impl Reads {
             .channels
             .iter()
             .map(|(id, position)| {
-                let mut value = doc! {"read":position.read};
-                if let Some(manual) = position.manual {
-                    value.insert("manual", manual);
-                }
+                let value = doc! {"read":position.read, "at":position.at,
+                "unread":position.unread};
                 (id.clone(), value.into())
             })
             .collect::<Document>();
@@ -175,32 +178,31 @@ impl Reads {
     }
 
     /// Whether any mark changed a position. `seen` is the revision that the
-    /// device knew: a mark from before the member set a channel to unread must
-    /// not undo that.
+    /// device knew. "Unread" may move a position back, so it counts only if the
+    /// device had seen the last change of that channel: a late retry must not
+    /// undo what the member read on another device meanwhile. For the same
+    /// reason a mark from before "unread" does not undo that.
     fn apply(&mut self, marks: &[&Mark], seen: i64) -> bool {
         let next = self.revision + 1;
         let mut changed = false;
         for mark in marks {
             let old = self.channels.get(&mark.channel).copied();
-            let new = if mark.unread {
-                let read = mark.seq - 1;
-                if old.is_some_and(|old| old.read == read && old.manual.is_some()) {
-                    continue;
+            let read = if mark.unread { mark.seq - 1 } else { mark.seq };
+            let stays = old.is_some_and(|old| {
+                let missed = seen < old.at;
+                if mark.unread {
+                    missed || (old.unread && old.read == read)
+                } else {
+                    old.read >= read || (old.unread && missed)
                 }
-                Position {
-                    read,
-                    manual: Some(next),
-                }
-            } else {
-                if old.is_some_and(|old| {
-                    old.read >= mark.seq || old.manual.is_some_and(|at| seen < at)
-                }) {
-                    continue;
-                }
-                Position {
-                    read: mark.seq,
-                    manual: None,
-                }
+            });
+            if stays {
+                continue;
+            }
+            let new = Position {
+                read,
+                at: next,
+                unread: mark.unread,
             };
             self.channels.insert(mark.channel.clone(), new);
             changed = true;
@@ -498,20 +500,28 @@ mod tests {
     fn marks_move_forward_only_unless_a_message_is_marked_unread() {
         let mut reads = Reads::default();
         assert!(reads.apply(&[&mark(5, false)], 0));
+        reads.count_write(0);
         assert!(!reads.apply(&[&mark(5, false)], 0));
         assert!(!reads.apply(&[&mark(3, false)], 0));
         assert_eq!(read(&reads), 5);
 
-        assert!(reads.apply(&[&mark(2, true)], 0));
+        assert!(!reads.apply(&[&mark(2, true)], 0), "it missed a change");
+        assert!(reads.apply(&[&mark(2, true)], 1));
         assert_eq!(read(&reads), 1);
         reads.count_write(0);
-        assert!(!reads.apply(&[&mark(2, true)], 0), "an exact retry");
-        assert!(!reads.apply(&[&mark(9, false)], 0), "a mark from before");
-        assert!(reads.apply(&[&mark(9, false)], 1));
+        assert!(!reads.apply(&[&mark(2, true)], 1), "an exact retry");
+        assert!(!reads.apply(&[&mark(2, true)], 2), "nothing to change");
+        assert!(!reads.apply(&[&mark(9, false)], 1), "a mark from before");
+        assert!(reads.apply(&[&mark(9, false)], 2));
+        reads.count_write(0);
         assert_eq!(read(&reads), 9);
         assert!(
+            !reads.apply(&[&mark(2, true)], 1),
+            "a late retry after the member read on"
+        );
+        assert!(
             reads.apply(&[&mark(10, false)], 0),
-            "the member has read on since"
+            "reading on needs to have seen nothing"
         );
     }
 
@@ -546,16 +556,27 @@ mod tests {
             ("revision", doc! {"v":-1_i64}),
             ("writes", doc! {"v":-1_i64}),
             ("windowAt", doc! {"v":7_i64}),
-            ("channels", doc! {"v":{"general":{"read":-1_i64}}}),
             (
                 "channels",
-                doc! {"v":{"general":{"read":1_i64,"manual":2_i64}}},
+                doc! {"v":{"general":{"read":-1_i64,"at":1_i64,"unread":false}}},
             ),
             (
                 "channels",
-                doc! {"v":{"general":{"read":1_i64,"other":1_i64}}},
+                doc! {"v":{"general":{"read":1_i64,"at":0_i64,"unread":false}}},
             ),
-            ("channels", doc! {"v":{"a b":{"read":1_i64}}}),
+            (
+                "channels",
+                doc! {"v":{"general":{"read":1_i64,"at":2_i64,"unread":false}}},
+            ),
+            ("channels", doc! {"v":{"general":{"read":1_i64,"at":1_i64}}}),
+            (
+                "channels",
+                doc! {"v":{"general":{"read":1_i64,"at":1_i64,"unread":false,"x":1}}},
+            ),
+            (
+                "channels",
+                doc! {"v":{"a b":{"read":1_i64,"at":1_i64,"unread":false}}},
+            ),
         ] {
             let mut bad = row.clone();
             bad.insert(field, value.get("v").unwrap().clone());

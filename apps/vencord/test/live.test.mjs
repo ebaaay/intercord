@@ -19,7 +19,7 @@ function fixture(t, reads) {
         };
         connections.push(socket);
         return socket;
-    }, () => notifications.push("refresh"), ready => notifications.push(ready), () => notifications.push("revoked"), reads && (() => notifications.push("reads")));
+    }, () => notifications.push("refresh"), ready => notifications.push(ready), () => notifications.push("revoked"), reads && { reads: () => notifications.push("reads") });
     t.after(session.stop);
     return { connections, notifications, tick: ms => t.mock.timers.tick(ms), stop: session.stop };
 }

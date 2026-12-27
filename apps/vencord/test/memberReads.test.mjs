@@ -16,15 +16,19 @@ function createHost(positions) {
     return host;
 }
 
-function openDevice(host, { readState = { version: 1 }, latest = { general: 5, news: 3 } } = {}) {
-    const ui = createRuntime({ globals: { setTimeout: (run, ms) => ms <= 1000 && setImmediate(run), clearTimeout() {} } });
+function openDevice(host, { readState = { version: 1 }, latest = { general: 5, news: 3 }, globals, refreshWhenShown = () => () => {} } = {}) {
+    const metadata = { readState };
+    const ui = createRuntime({ globals: { setTimeout: (run, ms) => ms <= 1000 && setImmediate(run), clearTimeout() {}, Math: Object.assign(Object.create(Math), { random: () => 0 }), ...globals } });
     const shown = {}, badges = [], notices = [], followed = [];
     let ending;
     const session = {
         visit: "visit", memberId: alice, id: "retro", origin: "https://host.test", domain: "host.test", disconnect() {}, check() {},
         onEnding: finish => { ending = finish; },
         reads: {
-            load: async () => host.state(),
+            async load() {
+                host.loads = (host.loads ?? 0) + 1;
+                return host.state();
+            },
             async save(_revision, marks) {
                 host.saves.push(structuredClone(marks));
                 for (const { channel, message, unread } of marks) host.positions.set(channel, Number(message.slice(4)) - Number(unread));
@@ -40,8 +44,9 @@ function openDevice(host, { readState = { version: 1 }, latest = { general: 5, n
         api: { community: async () => ({
             id: "retro", origin: session.origin, domain: session.domain, name: "Retro", canSend: true, memberId: alice,
             members: [{ id: alice, name: "Alice" }], channels: Object.entries(latest).map(([id, number]) => text(id, number)),
-            ...readState && { readState }
+            ...metadata.readState && { readState: metadata.readState }
         }) },
+        refreshWhenShown,
         directoryLive: { watchDirectory: (...args) => { followed.push(args[4]); return wait(); }, nextDirectoryUpdate: wait, unwatchDirectory() {} },
         useReadState: () => shown.local ??= {
             unread: new Set(["local"]), muted: new Set(), pinned: new Set(), hideMuted: false, markRead() {}, markAll() {}, beginDelete: () => () => {}
@@ -53,7 +58,7 @@ function openDevice(host, { readState = { version: 1 }, latest = { general: 5, n
     host.sockets.add(notify);
     ui.render(Session, { reads: new Map(), address: "host.test", accountId: "1", session, sidebar: {} });
     return {
-        ui, shown, badges, followed, end: () => ending(),
+        ui, shown, badges, followed, metadata, tell: notice => notices.pop()(notice), end: () => ending(),
         unread: () => [...shown.channels.read.unread],
         read: () => shown.channels.read,
         see: number => shown.conversation.markRead("general", "msg-" + number, [{ id: "msg-" + number }])
@@ -64,7 +69,7 @@ test("reading on one device clears the other device's marks and icon through the
     const host = createHost({ general: 4, news: 3 });
     const phone = openDevice(host), laptop = openDevice(host);
     for (const { ui } of [phone, laptop]) await ui.settle();
-    assert.deepEqual(phone.followed, [true]);
+    assert.deepEqual(phone.followed.map(follow => ({ ...follow })), [{ reads: true }]);
     for (const { unread, badges, shown } of [phone, laptop]) {
         assert.deepEqual(unread(), ["general"]);
         assert.deepEqual(badges.at(-1), ["1", "host.test", true]);
@@ -91,9 +96,94 @@ test("a host without read state keeps the old behaviour and gets no request", as
     const { ui, unread, followed, read } = openDevice(host, { readState: null });
     await ui.settle();
     assert.deepEqual(unread(), ["local"]);
-    assert.deepEqual(followed, [false]);
+    assert.deepEqual(followed.map(follow => ({ ...follow })), [{ reads: false }]);
     assert.equal(read().markUnread, undefined);
     assert.equal(read().newAfter, undefined);
+});
+
+test("an outage of the feature keeps the host's state and not the local one", async () => {
+    const host = createHost({ general: 4, news: 3 });
+    const { ui, unread, metadata, shown, tell } = openDevice(host);
+    await ui.settle();
+    assert.deepEqual(unread(), ["general"]);
+    // A gateway from before answers the next read of the directory.
+    metadata.readState = undefined;
+    tell("refresh");
+    await ui.settle();
+    assert.equal(shown.channels.channels.length, 2);
+    assert.deepEqual(unread(), ["general"]);
+});
+
+test("the state is read again every minute and when shown, but not while hidden", async () => {
+    const host = createHost({ general: 5, news: 3 }), timers = [], shows = [];
+    const document = { hidden: false, addEventListener() {}, removeEventListener() {}, getElementById: () => null };
+    const { ui } = openDevice(host, {
+        globals: { document, setInterval: (run, ms) => timers.push([run, ms]) },
+        refreshWhenShown: refresh => { shows.push(refresh); return () => {}; }
+    });
+    await ui.settle();
+    const loads = async run => {
+        host.loads = 0;
+        run();
+        await ui.settle();
+        return host.loads;
+    };
+    const everyMinute = () => { for (const [run, ms] of timers) if (ms === 60_000) run(); };
+    assert.equal(await loads(everyMinute), 1);
+    document.hidden = true;
+    assert.equal(await loads(everyMinute), 0);
+    document.hidden = false;
+    assert.equal(await loads(() => { for (const shown of shows) shown(); }), 1);
+});
+
+test("the icon forgets its mark when the host ends the session", async () => {
+    const { ui, badges, tell } = openDevice(createHost({ general: 4, news: 3 }));
+    await ui.settle();
+    assert.deepEqual(badges.at(-1), ["1", "host.test", true]);
+    tell("revoked");
+    await ui.settle();
+    assert.deepEqual(badges.at(-1), ["1", "host.test", false]);
+});
+
+test("the icon's mark belongs to one account, and leaving takes it away", async () => {
+    const ui = createRuntime(), pin = { name: "Retro", address: "host.test", after: 0 };
+    const store = {}, shown = {};
+    const { Rail, setUnreadBadge } = ui.load("index.tsx", "Rail, setUnreadBadge", {
+        __esModule: true, default: ({ children }) => children ?? null, OptionType: {}, Tooltip: ({ children }) => children[0]({}), useRailItem: () => ({}),
+        definePluginSettings: () => ({ use: () => ({ pins: [pin] }), plain: { pins: [pin], joinedCommunities: {} }, store }),
+        useStateFromStores: () => shown.account + "/1/2",
+        accountBookmarks: () => [], bookmarkFromAddress: () => ({}), markCommunityLeft: () => [], setAccountBookmarks: () => ({}),
+        Workspace: props => { shown.workspace = props; return null; }
+    });
+    const icon = () => ui.all(({ type }) => type === "button")[0].props;
+    const show = async account => {
+        shown.account = account;
+        ui.render(Rail, { entries: [] });
+        await ui.settle();
+        return !!icon()["data-unread"];
+    };
+    setUnreadBadge("101", "host.test", true);
+    assert.equal(await show("102"), false);
+    assert.equal(await show("101"), true);
+    icon().onClick();
+    await ui.settle();
+    shown.workspace.onLeft({ origin: "https://host.test", id: "retro", name: "Retro" });
+    assert.equal(await show("101"), false);
+});
+
+test("a new visit starts from the host's state, not from the one before", async () => {
+    const ui = createRuntime(), local = { unread: new Set(), muted: new Set(), pinned: new Set() };
+    const { useMemberReads } = ui.load("memberReads.ts", "");
+    const visit = read => ({ onEnding() {}, reads: { load: async () => ({ revision: 1, positions: [{ channel: "general", message: "msg-" + read }] }) } });
+    let reads;
+    const channels = [text("general", 5)], server = { readState: { version: 1 }, channels };
+    const View = ({ session }) => { reads = useMemberReads(local, server, session); return null; };
+    ui.render(View, { session: visit(5) });
+    await ui.settle();
+    assert.deepEqual([...reads.unread], []);
+    ui.render(View, { session: visit(4) });
+    await ui.settle();
+    assert.deepEqual([...reads.unread], ["general"]);
 });
 
 test("a muted channel does not light the icon", async () => {
@@ -139,4 +229,27 @@ test("the line for new messages comes before the first unread one, not in a sear
     assert.deepEqual(show(2n), [[true, true]], "it shares the date's line");
     assert.deepEqual(show(5n), [[false, true]]);
     assert.deepEqual(show(4n, "hello"), [[false, true]]);
+});
+
+test("only a message that comes while nobody looks can start the line", () => {
+    const message = number => ({ id: "msg-" + number, authorId: alice, content: "text", createdAt: at });
+    const document = { hidden: false, focus: true, hasFocus: () => document.focus, addEventListener() {}, removeEventListener() {}, getElementById: () => null };
+    const ui = createRuntime({ globals: { document } }), arrived = [];
+    const { Transcript } = ui.load("Transcript.tsx", "Transcript", {
+        findComponentByCodeLazy: () => "divider", findByCodeLazy: () => () => false, useStateFromStores: () => 16, AccessibilityStore: {}, LocaleStore: { locale: "en" },
+        ScrollerAuto: ({ children }) => children, DiscordMessage: () => null, observeReadTail: () => {}
+    });
+    const show = (...numbers) => ui.render(Transcript, {
+        ids: { message: id => id }, record: {}, messages: numbers.map(message), channel, people: [], filter: "", markRead() {}, find() {},
+        arrived: (...args) => arrived.push(args)
+    });
+    const channel = text("general");
+    show(1);
+    assert.deepEqual(arrived, []);
+    document.focus = false;
+    show(1, 2);
+    document.focus = true;
+    document.hidden = true;
+    show(1, 2, 3);
+    assert.deepEqual(arrived, [["general", "msg-2"], ["general", "msg-3"]]);
 });

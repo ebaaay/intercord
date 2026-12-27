@@ -8,9 +8,13 @@ export interface ReadsHost {
 
 type Pending = { number: bigint; unread: boolean; revision: number; };
 
+// Everybody who watches a channel sees a new message at the same moment, and a
+// host cannot take all their marks at once. So each wait has a random part.
 const FIRST_MS = 1000;
+const SPREAD_MS = 5000;
 const GAP_MS = 5000;
 const RETRY_MS = 15_000;
+const about = (ms: number, extra = ms) => ms + Math.random() * extra;
 
 // What the host says this member has read, plus the marks it has not heard of
 // yet. Nothing is kept on this computer: a stored copy would link the channels
@@ -31,7 +35,8 @@ export function createHostReads(host: ReadsHost, notify: () => void) {
 
     let loading = false;
     let loadAgain = false;
-    let sending = false;
+    // The marks on their way, and the revision they were made at.
+    let sending: { base: number; channels: Set<string>; } | undefined;
     let nextGap = 0;
     let due = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -70,13 +75,30 @@ export function createHostReads(host: ReadsHost, notify: () => void) {
                 line.after = seen && after !== undefined && seen.number <= after ? undefined : after;
                 if (seen) line.fresh = false;
             }
+            // Whatever the member read before this answer, they read just now,
+            // after any "mark unread" on another device.
+            for (const [channel, mark] of pending) {
+                if (mark.number <= (saved.get(channel) ?? 0n)) pending.delete(channel);
+                else mark.revision = revision;
+            }
+            // The first visit to this host, or to one that has just begun to
+            // keep read state. As in Discord, what was there before is not new.
+            if (revision === 0 && !next.positions.length) {
+                for (const [channel, number] of latest) {
+                    if (!pending.has(channel)) pending.set(channel, { number, unread: false, revision });
+                }
+            }
             return;
         }
         // Another device marked this channel as unread. Leave it that way, also
-        // when it is open here.
+        // when it is open here. If another device read on, follow that.
         for (const [channel, old] of before) {
             const now = position(channel);
-            if (old === undefined || now === undefined || now >= old) continue;
+            if (old === undefined || now === undefined || now === old) continue;
+            if (now > old) {
+                held.delete(channel);
+                continue;
+            }
             held.add(channel);
             moveLine(channel);
         }
@@ -95,18 +117,19 @@ export function createHostReads(host: ReadsHost, notify: () => void) {
             const next = await host.load();
             if (stopped) return;
             adopt(next);
-            schedule(FIRST_MS);
+            schedule(about(FIRST_MS, SPREAD_MS));
             notify();
         } catch {
-            if (!stopped && !loaded) loadTimer = setTimeout(load, RETRY_MS);
+            if (!stopped && !loaded) loadTimer = setTimeout(load, about(RETRY_MS));
         } finally {
             loading = false;
         }
         if (loadAgain) void load();
     }
 
-    function schedule(delay: number) {
-        if (stopped || !pending.size) return;
+    // A mark that may wait never moves the time that is already set.
+    function schedule(delay: number, urgent = false) {
+        if (stopped || !pending.size || timer !== undefined && !urgent) return;
         const at = Date.now() + delay;
         if (timer !== undefined && at >= due) return;
         clearTimeout(timer);
@@ -126,10 +149,9 @@ export function createHostReads(host: ReadsHost, notify: () => void) {
     async function send() {
         timer = undefined;
         if (stopped || !loaded || sending || !pending.size) return;
-        sending = true;
-        nextGap = Date.now() + GAP_MS;
+        nextGap = Date.now() + about(GAP_MS);
         const { base, entries, marks } = batch();
-        let wait = 0;
+        sending = { base, channels: new Set(entries.map(([channel]) => channel)) };
         try {
             const next = await host.save(base, marks);
             if (stopped) return;
@@ -150,24 +172,24 @@ export function createHostReads(host: ReadsHost, notify: () => void) {
                 }
             }
         } catch {
-            wait = RETRY_MS;
+            nextGap = Date.now() + about(RETRY_MS);
         } finally {
-            sending = false;
+            sending = undefined;
         }
         if (stopped) return;
-        schedule(Math.max(wait, nextGap - Date.now(), 0));
+        schedule(Math.max(nextGap - Date.now(), 0));
         notify();
     }
 
     function mark(channel: string, number: bigint, unread: boolean, delay: number) {
         if (!unread && number <= (position(channel) ?? 0n)) return false;
         pending.set(channel, { number, unread, revision });
-        schedule(delay);
+        schedule(delay, !delay);
         return true;
     }
 
     // Reading a busy channel sends one request every few seconds.
-    const reading = () => Math.max(FIRST_MS, nextGap - Date.now());
+    const reading = () => Math.max(about(FIRST_MS, SPREAD_MS), nextGap - Date.now());
 
     const actions = {
         // With a page, the newest message came into view. Without one, the
@@ -235,6 +257,11 @@ export function createHostReads(host: ReadsHost, notify: () => void) {
             stopped = true;
             clearTimeout(timer);
             clearTimeout(loadTimer);
+            // A change of mind comes after the mark that is on its way, which
+            // makes the next revision.
+            for (const [channel, mark] of pending) {
+                if (sending?.channels.has(channel)) mark.revision = Math.max(mark.revision, sending.base + 1);
+            }
             const work: Promise<unknown>[] = [];
             while (pending.size) {
                 const { base, entries, marks } = batch();

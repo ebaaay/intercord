@@ -139,6 +139,18 @@ fn a_second_device_and_a_restart_show_the_same() {
         (&json!(true), latest.clone())
     );
 
+    // The answer to "mark unread" got lost, and the member read on elsewhere
+    // before the phone sent it again.
+    let late = marks("phone", 3, &[unread("general", "msg-4")]);
+    assert_eq!(left.send(late.clone())["revision"], 4);
+    let on = marks("laptop", 4, &[mark("general", "msg-5")]);
+    assert_eq!(right.send(on)["revision"], 5);
+    let reply = left.send(late);
+    assert_eq!(
+        (&reply["changed"], positions(&reply)),
+        (&json!(false), latest.clone())
+    );
+
     // A crash of the database and new workers keep it, for this member only.
     drop((left, right));
     fixture.stop();
@@ -149,7 +161,7 @@ fn a_second_device_and_a_restart_show_the_same() {
         assert_eq!(port.send(proof(member, seed, None))["active"], true);
     }
     let reply = state(&mut port, "tablet");
-    assert_eq!((&reply["revision"], positions(&reply)), (&json!(3), latest));
+    assert_eq!((&reply["revision"], positions(&reply)), (&json!(5), latest));
     assert_eq!(positions(&state(&mut port, "owner-2")), json!({}));
 }
 
@@ -338,7 +350,8 @@ fn a_departed_member_leaves_no_positions() {
 
     // A worker from before this version leaves the row alone. A later
     // membership must not find the old positions.
-    let old = doc! {"$set":{"generation":5_i64,"channels":{"general":{"read":2_i64}}}};
+    let old = doc! {"$set":{"generation":5_i64,"revision":1_i64,
+    "channels":{"general":{"read":2_i64,"at":1_i64,"unread":false}}}};
     db.collection::<Document>("read_states")
         .update_one(doc! {"_id":member_key(READER)}, old)
         .run()

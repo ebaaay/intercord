@@ -4,7 +4,7 @@ type Notice = "refresh" | "resync" | "reads" | "idle" | "closed" | "revoked";
 
 // Vencord native helpers use request/response IPC. Hold one request until
 // something changes and coalesce bursts while the renderer fetches history.
-export function liveBridge(connect: LiveConnect, followReads = false) {
+export function liveBridge(connect: LiveConnect, follow: { reads?: boolean; } = {}) {
     let pending: Notice | undefined;
     let waiting: ((value: Notice) => void) | undefined;
     let timer: ReturnType<typeof setTimeout>;
@@ -31,11 +31,11 @@ export function liveBridge(connect: LiveConnect, followReads = false) {
             reconnecting = true;
             queueMicrotask(() => notify("refresh"));
         }
-    }, () => notify("revoked"), followReads ? () => {
+    }, () => notify("revoked"), follow.reads ? { reads() {
         // Keep it beside any other notice, so that neither replaces the other.
         if (waiting) notify("reads");
         else reads = true;
-    } : undefined);
+    } } : {});
     return {
         wait(): Promise<Notice> {
             if (waiting) throw new Error("Already waiting for live updates");

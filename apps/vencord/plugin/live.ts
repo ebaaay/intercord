@@ -37,8 +37,10 @@ function parse(text: string): (Cursor & { op: "ready" | "reset" | "event" | "pon
 // One subscription per channel. The socket only signals that the authoritative
 // history may have changed. No message content or credentials pass through it.
 // `reads` asks the host to announce that another device of this member changed
-// what they have read. Pass it only for a host that supports it.
-export function createLive(connect: LiveConnect, invalidate: () => void, status?: (ready: boolean) => void, revoked?: () => void, reads?: () => void) {
+// what they have read. Pass it only for a host that offers it: an older one ends
+// the connection as if the member had been signed out.
+export function createLive(connect: LiveConnect, invalidate: () => void, status?: (ready: boolean) => void, revoked?: () => void,
+    { reads }: { reads?: () => void; } = {}) {
     let cursor: Cursor | undefined;
     let retry = 1000;
     let timer: ReturnType<typeof setTimeout>;

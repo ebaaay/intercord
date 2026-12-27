@@ -24,7 +24,9 @@ mod read_state;
 mod roles;
 mod schema;
 mod sessions;
+mod slowmode;
 mod support;
+mod transfers;
 mod two_communities;
 mod voice;
 

@@ -254,6 +254,29 @@ defmodule Intercord.Gateway.Member.ReadStateTest do
     assert {:stop, :normal, 1008, ^state} = ask.(%{ok: false, error: "unauthorized"})
   end
 
+  # An older client closes on a frame that it does not know.
+  test "a socket that did not ask hears of no change" do
+    {me, session} = {"m_" <> random(), sha(random())}
+    parent = self()
+
+    spawn_link(fn ->
+      {:push, _, _} = ChannelLiveSocket.init({@origin, id(), session, nil})
+      send(parent, :connected)
+
+      receive do
+        message -> send(parent, {:heard, message})
+      after
+        200 -> send(parent, :silence)
+      end
+    end)
+
+    for _ <- 1..2, do: answer(%{"op" => "auth", "session" => session}, active(me))
+    assert_receive :connected
+    ReadFeed.publish({@origin, id()}, me, "another")
+    assert_receive :silence, 1_000
+    refute_received {:heard, _}
+  end
+
   test "a socket that did not ask gets no frame, and members are not told to reload" do
     {:ok, _, _} = LiveFeed.subscribe_catalog(@origin, id(), nil)
     token = random()

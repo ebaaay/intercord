@@ -181,7 +181,7 @@ test("a read notice is kept beside a refresh, and neither replaces the other", a
     const bridge = liveBridge((_query, callbacks) => {
         handlers = callbacks;
         return { close() {}, send() {} };
-    }, true);
+    }, { reads: true });
     t.after(bridge.stop);
     handlers.message('{"op":"ready","epoch":"first","seq":0}');
     for (let i = 0; i < 2; i++) handlers.message('{"op":"reads"}');

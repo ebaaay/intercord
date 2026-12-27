@@ -7,7 +7,7 @@ import type { ComponentProps } from "react";
 
 import type { ViewIds } from "./viewIds";
 import type { ChannelRecord } from "./ChannelView";
-import { observeReadTail, type useReadState } from "./readState";
+import { observeReadTail, unattended, type useReadState } from "./readState";
 import type { FindMessages } from "./MemberRoles";
 import type { Channel, Member, Message } from "./chat";
 import { DiscordMessage } from "./DiscordMessage";
@@ -126,7 +126,7 @@ export function Transcript({ ids, record, messages, channel, people, filter, aut
 
     useLayoutEffect(() => {
         const latest = messages.at(-1)?.id;
-        if (document.hidden && latest) arrived?.(channel.id, latest);
+        if (unattended() && latest) arrived?.(channel.id, latest);
     }, [arrived, channel.id, messages]);
 
     // Search results leave out messages, so a line between them would mislead.
