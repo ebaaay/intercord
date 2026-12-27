@@ -30,6 +30,7 @@ mod slowmode;
 mod support;
 mod transfers;
 mod two_communities;
+mod upload_flood;
 mod verify;
 mod voice;
 

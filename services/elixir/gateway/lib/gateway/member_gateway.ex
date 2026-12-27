@@ -43,6 +43,7 @@ defmodule Intercord.Gateway.MemberGateway do
     MemberProof,
     MemberStore,
     RequestBody,
+    UploadSlots,
     VoiceLeases
   }
 
@@ -151,7 +152,18 @@ defmodule Intercord.Gateway.MemberGateway do
             conn |> put_status(code) |> json(%{error: Plug.Conn.Status.reason_phrase(code)})
         end
         |> halt()
+        |> complete()
     end
+  after
+    UploadSlots.release()
+  end
+
+  defp complete(%{state: :upgraded} = conn), do: conn
+
+  # The answer is sent. A body that nobody wants must not hold the slot.
+  defp complete(conn) do
+    UploadSlots.release()
+    RequestBody.discard(conn)
   end
 
   # The one community this gateway serves comes from its configuration. Its

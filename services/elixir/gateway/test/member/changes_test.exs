@@ -141,7 +141,7 @@ defmodule Intercord.Gateway.Member.ChangesTest do
        [%{retry: false, code: true, invite: made}], :not_told},
       {"POST", {:community, "/invites/revoke"}, %{id: invite, request_id: "r"}, [%{invite: invite, retry: false}],
        :not_told},
-      {"POST", {:community, "/attachments"}, upload, [%{attachment: stored, replay: false}], :not_told},
+      {"POST", {:community, "/attachments"}, upload, asked ++ [%{attachment: stored, replay: false}], :not_told},
       {"POST", "/v1/channels/:id/messages", %{nonce: "n", content: "Hi"}, asked ++ [%{message: text, replay: false}],
        :not_told},
       {"POST", {:community, "/forums/:id/threads"}, %{nonce: "n", title: "A bug", tags: [], content: "Hi"},
