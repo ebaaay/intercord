@@ -4,7 +4,14 @@ defmodule Intercord.Gateway.MemberCommunityTest do
   import Phoenix.ConnTest
   import Plug.Conn
 
-  alias Intercord.Gateway.{LiveFeed, MemberCase, MemberConfig, MemberProof, MemberStore, VoiceLeases}
+  alias Intercord.Gateway.{
+    LiveFeed,
+    MemberCase,
+    MemberConfig,
+    MemberProof,
+    MemberStore,
+    VoiceLeases
+  }
 
   @endpoint Intercord.Gateway.Endpoint
   @origin "https://intercord.test"
@@ -49,6 +56,7 @@ defmodule Intercord.Gateway.MemberCommunityTest do
       origin: @origin,
       community: community,
       slug: "retro",
+      old_slugs: [],
       issuer: "https://id.intercord.test",
       public: :crypto.strong_rand_bytes(32),
       key: :crypto.strong_rand_bytes(32)
@@ -150,7 +158,7 @@ defmodule Intercord.Gateway.MemberCommunityTest do
   end
 
   test "a renamed address keeps the old retro name as an alias", %{community: community} do
-    config = %{origin: @origin, community: community, slug: "arcade"}
+    config = %{origin: @origin, community: community, slug: "arcade", old_slugs: ["retro"]}
 
     assert {:ok, document} =
              Intercord.Gateway.Member.Directory.dispatch(
@@ -166,6 +174,18 @@ defmodule Intercord.Gateway.MemberCommunityTest do
              default: "arcade",
              communities: %{"arcade" => community, "retro" => community}
            }
+  end
+
+  test "a new address does not publish an unconfigured old name", %{community: community} do
+    config = %{origin: @origin, community: community, slug: "arcade", old_slugs: []}
+
+    assert {:ok, %{communities: %{"arcade" => ^community}, default: "arcade"}} =
+             Intercord.Gateway.Member.Directory.dispatch(
+               nil,
+               config,
+               "GET",
+               "/.well-known/communities"
+             )
   end
 
   test "a role change reaches only the configured community's live stream", %{

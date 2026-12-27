@@ -1,11 +1,10 @@
 import { splitInvite } from "./inviteCodes";
 import { canonicalAddress } from "./protocol";
 
-// A domain names one operator for all its communities, so an invite for "domain"
-// can be used at "domain/slug" and the other way round. Two slugs are two communities.
+// A single-community host may retain more than one address name. Its operator
+// and immutable community ID are checked during discovery before this prompt.
 function sameCommunity(a: string, b: string) {
-    const [domain, slug] = a.split("/"), [otherDomain, otherSlug] = b.split("/");
-    return domain === otherDomain && (slug === otherSlug || !slug || !otherSlug);
+    return a.split("/")[0] === b.split("/")[0];
 }
 
 // What to send when someone pastes `typed` to join `address`: a code, or a reason

@@ -6,7 +6,7 @@ import { runInNewContext } from "node:vm";
 import ts from "typescript";
 
 import { splitInvite } from "../plugin/inviteCodes.ts";
-import { canonicalAddress } from "../plugin/protocol.ts";
+import { canonicalAddress, parseAddress } from "../plugin/protocol.ts";
 import { MAX_SHORTCUT } from "../plugin/rail.ts";
 
 const source = readFileSync(new URL("../plugin/index.tsx", import.meta.url), "utf8");
@@ -29,7 +29,7 @@ test("pin Save checks current settings and recovers after the conflicting pin is
         }
     };
     const render = runInNewContext(editor, {
-        settings, canonicalAddress, splitInvite, MAX_SHORTCUT,
+        settings, canonicalAddress, parseAddress, splitInvite, MAX_SHORTCUT,
         forgetCommunity: address => forgotten.push(address), rememberInvite: (...args) => remembered.push(args),
         useState(initial) {
             const slot = position++;
@@ -75,10 +75,11 @@ test("pin Save checks current settings and recovers after the conflicting pin is
     assert.deepEqual(forgotten, ["a.example/retro", "a.example/retro"], "the old address has no use for a code");
     assert.equal(pins[1].address, "d.example/retro");
     assert.ok(!JSON.stringify(pins).includes(code));
-    draw().setInput("b.example/retro#" + code);
+    draw().setInput("b.example/new-name#" + code);
     assert.equal(draw().error, "This server is already in your sidebar. Open it and paste the invite there.");
     draw().setInput("d.example/retro#" + code.slice(1));
     assert.match(draw().error, /invite is incomplete/);
+
 });
 
 const lookupStart = source.indexOf("type Preview =");

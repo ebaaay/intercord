@@ -18,7 +18,7 @@ import { api, configured } from "./api";
 import { rememberInvite, splitInvite } from "./inviteCodes";
 import { openCreateInvite, openInviteManager } from "./Invites";
 import { forgetCommunity, keepOnlyAccount } from "./memberLifetime";
-import { canonicalAddress } from "./protocol";
+import { canonicalAddress, parseAddress } from "./protocol";
 import { useRailItem } from "./listNavigator";
 import { groupMap, interleave, MAX_SHORTCUT, type Pin, renamePins } from "./rail";
 import { copyWithToast, getIntlMessageFromHash } from "@utils/discord";
@@ -106,13 +106,21 @@ function Lookup({ address }: { address: string; }) {
 }
 
 function Editor({ modal, pin }: { modal: RenderModalProps; pin?: Pin; }) {
+    function sameCommunityAddress(a: string, b: string) {
+        try {
+            return parseAddress(a).domain === parseAddress(b).domain;
+        } catch {
+            return false;
+        }
+    }
+
     const [name, setName] = useState(pin?.name ?? "");
     const [input, setInput] = useState(pin?.address ?? "");
     const [position, setPosition] = useState(String(pin?.after ?? 1));
     const [, refreshValidation] = useState(0);
     const pasted = splitInvite(input);
     const address = canonicalAddress(pasted.address);
-    const duplicate = settings.store.pins.some(p => p.address === address && address !== pin?.address);
+    const duplicate = settings.store.pins.some(p => p.address !== pin?.address && sameCommunityAddress(p.address, address));
     const error = pasted.code === null ? "The invite is incomplete. Copy all of it again."
         : duplicate ? "This server is already in your sidebar." + (pasted.code ? " Open it and paste the invite there." : "")
         : pasted.address.trim() && !address ? "Use a domain with an optional lowercase community slug, like community.example/my-community."
@@ -124,7 +132,7 @@ function Editor({ modal, pin }: { modal: RenderModalProps; pin?: Pin; }) {
         const next = { name: name.trim(), address, after: Number(position) };
         // Vencord wraps stored entries in proxies that Electron cannot clone over IPC.
         const pins = settings.plain.pins ?? [];
-        if (pins.some(p => p.address === address && p.address !== pin?.address)) {
+        if (pins.some(p => p.address !== pin?.address && sameCommunityAddress(p.address, address))) {
             refreshValidation(revision => revision + 1);
             return;
         }

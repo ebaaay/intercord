@@ -456,7 +456,7 @@ test("an invite for another community is not sent to this one", async t => {
     const sent = () => lab.requests.filter(request => JSON.stringify(request).includes(code)).length;
     for (const [pasted, text] of [
         ["other.example/club#" + code, /is for other\.example\/club, but you are joining intercord\.test\/retro\. It was not sent/],
-        [domain + "/other#" + code, /is for intercord\.test\/other/], ["sub." + address + "#" + code, /is for sub\.intercord/],
+        ["sub." + address + "#" + code, /is for sub\.intercord/],
         [domain + ".evil.example/retro#" + code, /is for intercord\.test\.evil\.example\/retro/],
         ["intеrcord.test/retro#" + code, /is for xn--/], ["https://" + address + "#" + code, /not a whole invite/],
         ["other.example#" + code + "#" + code, /not a whole invite/]
@@ -469,8 +469,8 @@ test("an invite for another community is not sent to this one", async t => {
         assert.equal(sent(), 0);
     }
     assert.equal(ui.input().inputType, "password", "nobody nearby can read the code");
-    // The same community can be in the sidebar without its slug.
-    ui.action("Join with invite", domain + "#" + code)();
+    // The same community can be in the sidebar under another retained slug.
+    ui.action("Join with invite", domain + "/other#" + code)();
     await settle(ui);
     assert.equal(ui.screen.session?.memberId, alice);
     assert.equal(sent(), 1);

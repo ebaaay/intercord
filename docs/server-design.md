@@ -4,7 +4,7 @@ This is a proposed protocol for the Vencord plugin. The examples use reserved do
 
 ## Joining by name
 
-A member types games.example or games.example/retro. The plugin normalizes the DNS name and looks up https://games.example/.well-known/communities over ordinary HTTPS. The bare domain selects the default community. A path selects a lowercase ASCII slug. A host can run multiple communities on one installation. A single-community host may choose its slug at setup, while retaining `retro` as a compatibility alias for links made by older releases.
+A member types games.example or games.example/retro. The plugin normalizes the DNS name and looks up https://games.example/.well-known/communities over ordinary HTTPS. The bare domain selects the default community. A path selects a lowercase ASCII slug. A host can run multiple communities on one installation. A single-community host may choose its slug at setup and explicitly retain old names for links made by older releases.
 
 Example discovery response
 
@@ -24,8 +24,8 @@ Example discovery response
 3. Key local data by account, canonical discovery domain and immutable community ID. Treat the slug as mutable. Bind login assertions to the approved origin and community ID. Never forward credentials on redirects. Use separate credentials for each host. Require fresh approval on origin changes. A changed ID means a different community. For stronger continuity across domain transfers, pin a community signing key on first join and require a signed rotation or explicit trust reset.
 
 Sidebar entries, bookmarks and invite links may retain an older slug. A host
-that changes its configured name continues to publish `retro` as an alias for
-the same community ID, so those addresses do not create a second identity.
+that changes its configured name can publish the old name as an explicit alias
+for the same community ID, so those addresses do not create a second identity.
 4. Cache discovery for up to five minutes. If lookup fails, keep the community in the sidebar as offline. Never silently switch to another directory entry.
 
 Only publish communities intended to be discoverable. For private groups, use an unlisted ID and an expiring invite secret in a link fragment. Redeem the secret through a POST body after consent. Keep it out of discovery, logs and referrers. Enforce use limits atomically. A leaked ID conveys no privileges.

@@ -30,7 +30,11 @@ defmodule Intercord.Gateway.Member.Directory do
 
   def dispatch(_, config, "GET", "/.well-known/communities") do
     slug = Map.get(config, :slug, "retro")
-    communities = %{"retro" => config.community, slug => config.community}
+
+    old_slugs =
+      Map.get(config, :old_slugs, if(Map.has_key?(config, :slug), do: [], else: ["retro"]))
+
+    communities = Map.new([slug | old_slugs], &{&1, config.community})
     {:ok, Gateway.discovery(config.origin, slug, communities)}
   end
 
@@ -126,7 +130,9 @@ defmodule Intercord.Gateway.Member.Directory do
   defp directory_members(session, _response) do
     case MemberStore.request(%{op: "history", channel: "general", session: session}) do
       {:ok, %{"members" => members, "messages" => messages}} ->
-        if Messages.valid_history?(members, messages), do: {:ok, {members, messages}}, else: {:error, 503}
+        if Messages.valid_history?(members, messages),
+          do: {:ok, {members, messages}},
+          else: {:error, 503}
 
       {:error, _} = error ->
         error
@@ -150,11 +156,15 @@ defmodule Intercord.Gateway.Member.Directory do
 
         with true <- Map.get(reply, "invites", 1) === 1,
              true <- not Map.has_key?(reply, "historyPagination") or pagination === 1,
-             true <- not Map.has_key?(reply, "messageAttachments") or (attachments === 1 and pagination === 1),
+             true <-
+               not Map.has_key?(reply, "messageAttachments") or
+                 (attachments === 1 and pagination === 1),
              true <- Map.get(reply, "messageActions", 1) === 1,
              true <- not Map.has_key?(reply, "forumPagination") or reply["forumPagination"] === 1,
              # Departed authors are only in the pages, not in this directory.
-             true <- not Map.has_key?(reply, "memberDirectory") or (directory === 1 and pagination === 1),
+             true <-
+               not Map.has_key?(reply, "memberDirectory") or
+                 (directory === 1 and pagination === 1),
              {:ok, limits} <- attachment_limits(reply, attachments === 1) do
           {:ok,
            %{
@@ -306,8 +316,9 @@ defmodule Intercord.Gateway.Member.Directory do
   defp valid_catalog_forum?(channel, _type, _mode), do: not Map.has_key?(channel, "forum")
 
   @doc "Whether stored forum settings are complete and within their limits."
-  def valid_forum?(%{"guidelines" => guidelines, "tags" => tags} = forum) when map_size(forum) == 2,
-    do: valid_forum_text?(guidelines, 2000) and valid_forum_tags?(tags)
+  def valid_forum?(%{"guidelines" => guidelines, "tags" => tags} = forum)
+      when map_size(forum) == 2,
+      do: valid_forum_text?(guidelines, 2000) and valid_forum_tags?(tags)
 
   def valid_forum?(_), do: false
 

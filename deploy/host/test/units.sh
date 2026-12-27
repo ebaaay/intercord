@@ -43,7 +43,11 @@ discovery() {
 }
 assert_default() {
     discovery | grep -qF '"default":"'$1'"' || fail "discovery default is not $1"
-    discovery | grep -qF '"retro"' || fail 'retro compatibility alias is missing'
+    if [[ ${2:-} == old ]]; then
+        discovery | grep -qF '"retro"' || fail 'retro compatibility alias is missing'
+    else
+        if discovery | grep -qF '"retro"'; then fail 'new host published retro without an old-slug setting'; fi
+    fi
 }
 person() { "$node" "$here/people.mjs" "$work/id-key" $etc/host.env "$work/person" "$@"; }
 secrets() { (cd $etc && sha256sum db-keyfile db-password member-key mongo-uri host.env); }
@@ -140,6 +144,11 @@ echo '== the first message'
 systemctl start intercord-host
 settle healthy || fail 'the host does not answer'
 assert_default community
+# A rename publishes both the new name and the explicitly retained old name.
+sed -i 's/^INTERCORD_COMMUNITY_SLUG=.*/INTERCORD_COMMUNITY_SLUG=arcade/; /^INTERCORD_COMMUNITY_OLD_SLUGS=/c\INTERCORD_COMMUNITY_OLD_SLUGS=retro' "$etc/host.env"
+systemctl restart intercord-host
+settle healthy || fail 'the renamed host does not answer'
+assert_default arcade old
 person join "$code"
 person post 'before the restart'
 for unit in intercord-db intercord-host; do
@@ -334,13 +343,13 @@ person read 'after a crash'
 echo '== update and go back'
 # An old host has no slug setting. Its saved /retro links must survive the
 # first install of a version that supports configurable slugs.
-sed -i '/^INTERCORD_COMMUNITY_SLUG=/d' "$etc/host.env"
+sed -i '/^INTERCORD_COMMUNITY_SLUG=/d; /^INTERCORD_COMMUNITY_OLD_SLUGS=/d' "$etc/host.env"
 secrets >"$work/secrets"
 before=$(readlink /opt/intercord-host/current)
 "${tool[@]}" install "$build" "$mongod"
 [[ $(readlink /opt/intercord-host/current) != "$before" ]] || fail 'no new version'
 runs_current || fail 'an old program still runs after an update'
-assert_default retro
+assert_default retro old
 good=$(current)
 person resume
 person read 'after a crash'

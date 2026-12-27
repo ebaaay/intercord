@@ -3,15 +3,24 @@ defmodule Intercord.Gateway.MemberConfig do
 
   alias Intercord.Gateway.MembershipAdmission
 
-  @derive {Inspect, only: [:origin, :community, :slug, :issuer]}
-  defstruct [:origin, :community, :slug, :issuer, :public, :key, :executable, :media_socket]
+  @derive {Inspect, only: [:origin, :community, :slug, :old_slugs, :issuer]}
+  defstruct [
+    :origin,
+    :community,
+    :slug,
+    :old_slugs,
+    :issuer,
+    :public,
+    :key,
+    :executable,
+    :media_socket
+  ]
 
-  @default_slug "community"
   @legacy_slug "retro"
 
   @specific ~w(INTERCORD_COMMUNITY_ID INTERCORD_MEMBER_STORE INTERCORD_ID_ISSUER
     INTERCORD_MEMBER_KEY_FILE INTERCORD_ID_PUBLIC_KEY_FILE INTERCORD_MONGO_URI_FILE
-    INTERCORD_COMMUNITY_SLUG
+    INTERCORD_COMMUNITY_SLUG INTERCORD_COMMUNITY_OLD_SLUGS
     INTERCORD_ATTACHMENT_OBJECT_DIR INTERCORD_MEDIA_SOCKET)
 
   # An incomplete member deployment must not quietly start the public demo.
@@ -35,6 +44,7 @@ defmodule Intercord.Gateway.MemberConfig do
     # Host setup writes the neutral default. A missing value is an old host,
     # whose saved /retro addresses must continue to work after an upgrade.
     slug = env.("INTERCORD_COMMUNITY_SLUG") || @legacy_slug
+    old_slugs = env.("INTERCORD_COMMUNITY_OLD_SLUGS") || ""
     issuer = env.("INTERCORD_ID_ISSUER")
     executable = env.("INTERCORD_MEMBER_STORE")
     media_socket = env.("INTERCORD_MEDIA_SOCKET")
@@ -43,6 +53,12 @@ defmodule Intercord.Gateway.MemberConfig do
       do:
         raise(
           "INTERCORD_COMMUNITY_SLUG must contain 1 to 64 lowercase ASCII letters, numbers or hyphens"
+        )
+
+    unless old_slugs?(old_slugs, slug),
+      do:
+        raise(
+          "INTERCORD_COMMUNITY_OLD_SLUGS must contain at most 5 distinct lowercase ASCII slugs"
         )
 
     with true <- community_id?(community),
@@ -61,6 +77,7 @@ defmodule Intercord.Gateway.MemberConfig do
         origin: origin,
         community: community,
         slug: slug,
+        old_slugs: parse_old_slugs(old_slugs),
         issuer: issuer,
         public: public,
         key: key,
@@ -86,8 +103,18 @@ defmodule Intercord.Gateway.MemberConfig do
 
   def slug?(_), do: false
 
-  @doc false
-  def default_slug, do: @default_slug
+  def old_slugs?(value, slug) when is_binary(value) and is_binary(slug) do
+    slugs = String.split(value, ",", trim: false)
+
+    value == "" or
+      (length(slugs) in 1..5 and Enum.all?(slugs, &slug?/1) and
+         length(Enum.uniq(slugs)) == length(slugs) and slug not in slugs)
+  end
+
+  def old_slugs?(_, _), do: false
+
+  defp parse_old_slugs(""), do: []
+  defp parse_old_slugs(value), do: String.split(value, ",", trim: false)
 
   # Require an owner-only, read-only regular file. Never follow a symbolic
   # link to an unrelated readable file or accept an exposed admission key.

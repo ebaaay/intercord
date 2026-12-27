@@ -970,12 +970,15 @@ defmodule Intercord.Gateway.MemberGatewayTest do
     profile = MemberConfig.load!(&Map.get(env, &1))
     assert profile.key == secret
     assert profile.slug == "retro"
+    assert profile.old_slugs == []
     refute inspect(profile) =~ inspect(secret)
     assert profile.media_socket == nil
     media = Map.put(env, "INTERCORD_MEDIA_SOCKET", "/run/intercord-media.sock")
     assert MemberConfig.load!(&Map.get(media, &1)).media_socket == "/run/intercord-media.sock"
     configured = Map.put(env, "INTERCORD_COMMUNITY_SLUG", "arcade")
     assert MemberConfig.load!(&Map.get(configured, &1)).slug == "arcade"
+    renamed = configured |> Map.put("INTERCORD_COMMUNITY_OLD_SLUGS", "retro,previous")
+    assert MemberConfig.load!(&Map.get(renamed, &1)).old_slugs == ["retro", "previous"]
 
     assert_raise RuntimeError, ~r/INTERCORD_COMMUNITY_SLUG/, fn ->
       invalid = Map.put(env, "INTERCORD_COMMUNITY_SLUG", "Arcade")
@@ -1002,7 +1005,11 @@ defmodule Intercord.Gateway.MemberGatewayTest do
           %{"INTERCORD_COMMUNITY_SLUG" => ""},
           %{"INTERCORD_COMMUNITY_SLUG" => "Arcade"},
           %{"INTERCORD_COMMUNITY_SLUG" => String.duplicate("a", 65)},
-          %{"INTERCORD_COMMUNITY_SLUG" => "arcade/club"}
+          %{"INTERCORD_COMMUNITY_SLUG" => "arcade/club"},
+          %{"INTERCORD_COMMUNITY_OLD_SLUGS" => "arcade"},
+          %{"INTERCORD_COMMUNITY_OLD_SLUGS" => "retro,retro"},
+          %{"INTERCORD_COMMUNITY_OLD_SLUGS" => String.duplicate("a,", 5) <> "a"},
+          %{"INTERCORD_COMMUNITY_OLD_SLUGS" => "Retro"}
         ] do
       config = Map.merge(env, changes)
       assert_raise RuntimeError, fn -> MemberConfig.load!(&Map.get(config, &1)) end

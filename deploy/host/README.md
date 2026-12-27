@@ -29,7 +29,9 @@ deploy/host/intercord-host.sh mongo --init --name "Retro Games" --join open
 systemctl enable --now intercord-db intercord-host
 ```
 
-`setup` makes every key and password itself, starts the database and chooses the ID of the community. The optional final argument is the lowercase address slug, from 1 to 64 ASCII letters, numbers or hyphens. It defaults to `community`. The previous `retro` name remains valid for existing saved links. Re-running setup or installing an update does not change the stored slug.
+`setup` makes every key and password itself, starts the database and chooses the ID of the community. The optional final argument is the lowercase address slug, from 1 to 64 ASCII letters, numbers or hyphens. It defaults to `community`. A fifth argument is a comma-separated list of up to five old slugs to retain.
+
+To rename a running host, set `INTERCORD_COMMUNITY_SLUG` to the new name and put the previous name in `INTERCORD_COMMUNITY_OLD_SLUGS` in `/etc/intercord-host/host.env`, then restart `intercord-host`. Both names resolve to the same community ID. An update leaves this file untouched, so it cannot change the address by itself.
 
 `mongo` runs [`intercord-mongo`](../../services/storage-mongo/README.md#create-a-community) with the settings of this host. `--init` shows the owner invite once. Whoever uses it first owns the community. `mongo --owner-invite` makes a new one, and `mongo --check` checks the database.
 
