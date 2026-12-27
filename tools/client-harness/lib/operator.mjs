@@ -133,10 +133,10 @@ export async function startOperator(host) {
     // Newest first, with both the wire IDs and the operator's own.
     history: id => read(`/api/v10/channels/${id}/messages?limit=50`),
     // Operators load roles and permissions at startup. The store, token and address stay the same.
-    async restart(permissionOverwrites, {roles} = {}) {
+    async restart(permissionOverwrites, {roles, assignments} = {}) {
       await halt();
       env.INTERCORD_RETRO_ROLES_PATH = join(directory, "roles.json");
-      await writeFile(env.INTERCORD_RETRO_ROLES_PATH, JSON.stringify({permissionOverwrites, roles}));
+      await writeFile(env.INTERCORD_RETRO_ROLES_PATH, JSON.stringify({permissionOverwrites, roles, assignments}));
       await boot();
     },
     // A second client of the same operator, with its own nonce for every post.
