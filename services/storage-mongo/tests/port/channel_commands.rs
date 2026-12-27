@@ -94,7 +94,7 @@ fn manages(port: &mut Port, seed: &str) -> bool {
         reply["head"].get("revision").is_some(),
         reply["head"]["can"]["manageRoles"] == true
     );
-    reply["head"]["can"]["manageChannels"] == true
+    reply["head"]["can"]["editChannels"] == true
 }
 
 fn role_config(db: &Database) -> Document {

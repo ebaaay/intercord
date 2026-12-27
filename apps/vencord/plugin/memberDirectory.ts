@@ -160,10 +160,12 @@ function parseHead(value: unknown): Head {
     const doc = object(value);
     const rights = object(doc.can);
     const can = {
-        // Older hosts do not send these two.
+        // Older hosts do not send these three. The host's own `manageChannels` is
+        // only for clients from before `editChannels`.
         manageCommunity: rights.manageCommunity === undefined ? false : flag(rights.manageCommunity),
         managePermissions: rights.managePermissions === undefined ? false : flag(rights.managePermissions),
-        manageRoles: flag(rights.manageRoles), manageChannels: flag(rights.manageChannels),
+        manageChannels: rights.editChannels === undefined ? false : flag(rights.editChannels),
+        manageRoles: flag(rights.manageRoles),
         moderate: flag(rights.moderate), kick: flag(rights.kick)
     };
     const roles = rows(doc.roles, 250).map(role => parseRole(role, can.manageRoles)).sort((a, b) => b.position - a.position);

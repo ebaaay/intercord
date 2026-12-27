@@ -39,7 +39,7 @@ The client sends the 66 digests that it holds, without separators, as `?known=`.
   "digests": "…1,056 characters…",
   "head": {
     "owner": "m_…",
-    "can": {"manageCommunity": false, "manageRoles": false, "manageChannels": false, "managePermissions": false, "moderate": false, "kick": false},
+    "can": {"manageCommunity": false, "manageRoles": false, "manageChannels": false, "editChannels": false, "managePermissions": false, "moderate": false, "kick": false},
     "roles": [{"id": "mods", "name": "Mods", "position": 1, "color": "#ff0000", "hoist": true}],
     "channels": [
       {"id": "games", "name": "Games", "type": "category"},
@@ -56,6 +56,8 @@ The client sends the 66 digests that it holds, without separators, as `?known=`.
 - The client shows the directory only when all 66 digests match one answer, so it never mixes two versions. It gives up after 16 requests and keeps the last complete directory.
 
 `can` says what the host accepts from this member today. It helps a client decide which controls to show. The host checks every change again.
+
+`editChannels` allows changing single channels, and `manageChannels` replacing the whole list, which only the owner may do. A client from before `editChannels` expects a `revision` with `manageChannels` and refuses the directory without it, so the two stay apart.
 
 ## Adding to version 1
 

@@ -216,17 +216,20 @@ test("spaces around a name do not count towards its limit", async () => {
 
 test("only an exact true offers a right, and an older host offers none", async () => {
     const { host, read } = sample();
-    for (const right of ["manageCommunity", "managePermissions"]) {
+    for (const [right, name = right] of [["manageCommunity"], ["managePermissions"], ["editChannels", "manageChannels"]]) {
         for (const [sent, expected] of [[true, true], [false, false], [undefined, false]]) {
             host.head.can = { ...rights, [right]: sent };
             if (sent === undefined) delete host.head.can[right];
-            assert.equal((await read()).directory.can[right], expected);
+            assert.equal((await read()).directory.can[name], expected);
         }
         for (const wrong of [1, "true", null, {}]) {
             host.head.can = { ...rights, [right]: wrong };
             await assert.rejects(read(), /Invalid member directory/);
         }
     }
+    // Replacing the whole list of channels, which only the owner of an older host could do.
+    host.head.can = { ...rights, manageChannels: true };
+    assert.equal((await read()).directory.can.manageChannels, false);
 });
 
 test("what a newer host adds is ignored and never shown, granted or stored", async () => {

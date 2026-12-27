@@ -362,15 +362,15 @@ fn each_viewer_receives_only_what_they_may_see() {
     assert_eq!(a.member(&member).unwrap()["generation"], 1);
     assert_eq!(
         a.head["can"],
-        json!({"manageCommunity":true,"manageRoles":true,"manageChannels":true,"managePermissions":true,"moderate":true,"kick":true})
+        json!({"manageCommunity":true,"manageRoles":true,"manageChannels":true,"editChannels":true,"managePermissions":true,"moderate":true,"kick":true})
     );
 
     // Managing channels shows an empty category, but not a hidden one.
     assert_eq!(c.channels(), ["general", "empty", "mixed"]);
     assert_eq!(b.channels(), ["general"]);
-    let none = json!({"manageCommunity":false,"manageRoles":false,"manageChannels":false,"managePermissions":false,"moderate":false,"kick":false});
+    let none = json!({"manageCommunity":false,"manageRoles":false,"manageChannels":false,"editChannels":false,"managePermissions":false,"moderate":false,"kick":false});
     let mut channels = none.clone();
-    channels["manageChannels"] = json!(true);
+    channels["editChannels"] = json!(true);
     for (view, can) in [(&b, none), (&c, channels)] {
         assert_eq!(view.head["can"], can);
         assert_eq!(view.latest, json!({}));
@@ -631,9 +631,12 @@ fn members_who_may_act_on_others_receive_generations() {
         let community = ["8", "32"].contains(&bits);
         let channels = ["8", "16", "268435472"].contains(&bits);
         let permissions = ["8", "268435472"].contains(&bits);
+        // An older client refuses the directory if `manageChannels` is true and
+        // the revision is missing.
+        assert_eq!(view.head.get("revision"), None);
         assert_eq!(
             view.head["can"],
-            json!({"manageCommunity":community,"manageRoles":false,"manageChannels":channels,"managePermissions":permissions,"moderate":moderate,"kick":kick}),
+            json!({"manageCommunity":community,"manageRoles":false,"manageChannels":false,"editChannels":channels,"managePermissions":permissions,"moderate":moderate,"kick":kick}),
             "{bits}"
         );
         for person in view.members() {
