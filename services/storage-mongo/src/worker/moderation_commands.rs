@@ -176,8 +176,9 @@ impl MemberCommand for ApplyTimeout {
 impl MemberCommand for RemoveTimeout {
     type Input = Self;
     type Policy = ActOnMember;
-    /// Nothing outlives the check here. The removal writes the counter that role
-    /// changes, kicks and timeouts write too, so it cannot pass an open commit.
+    /// The command writes the counter that role changes, kicks and timeouts write
+    /// too, before it looks for the timeout. So it waits for an open commit, also
+    /// when it then answers that there is nothing to end.
     const NEEDS_SETTLED: bool = false;
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {

@@ -345,3 +345,35 @@ fn a_removal_waits_for_a_role_change_that_is_being_saved() {
         applied["until"]
     );
 }
+
+#[test]
+#[ignore = "requires pinned MongoDB"]
+fn a_removal_finds_a_timeout_whose_commit_is_still_open() {
+    let fixture = Fixture::create();
+    let mut left = start(&fixture, &["owner", "same", "other"]);
+    let mut right = Port::start(&fixture);
+    let db = fixture.database();
+    assert_eq!(
+        right.send(proof(&member("owner"), "owner-2", None))["active"],
+        true
+    );
+    for (name, seed) in [("same", "owner"), ("other", "owner-2")] {
+        let target = member(name);
+        let applied = apply_timeout("owner", &target, 1, 600, name);
+        undecided(&fixture, &mut left, applied);
+        // The moderator changes their mind at once, here or on another worker.
+        let port = if name == "same" {
+            &mut left
+        } else {
+            &mut right
+        };
+        let (reply, _) = within(
+            port,
+            5_000,
+            remove_timeout(seed, &target, 1, &format!("undo-{name}")),
+        );
+        assert_eq!(reply["ok"], true, "{name}: {reply}");
+        let until = stored_timeout(&db, &target).get_i64("until").unwrap();
+        assert!(until <= DateTime::now().timestamp_millis(), "{name}");
+    }
+}
