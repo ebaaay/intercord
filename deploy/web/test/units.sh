@@ -15,6 +15,7 @@ node=${1:?usage: units.sh NODE MIX}
 mix=${2:?usage: units.sh NODE MIX}
 here=$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")
 root=$(readlink -f -- "$here/../../..")
+public_marker=${INTERCORD_WEB_PUBLIC_MARKER:-$root/.web-public-ran}
 work=$(mktemp -d)
 chmod 711 "$work"
 ulimit -n 32768
@@ -261,7 +262,7 @@ echo "memory of nginx: $peak MB at most"
 [[ $(show NRestarts) == 0 ]] || fail 'idle clients ended the web server'
 answers() { [[ $(get $community 127.0.0.1 /.well-known/communities) == 503 ]]; }
 settle answers || fail 'no answer after many clients'
-[[ -z ${INTERCORD_WEB_PUBLIC_MARKER:-} ]] || printf '%s\n' "${INTERCORD_WEB_CONTAINER:-machine}" >>"$INTERCORD_WEB_PUBLIC_MARKER"
+printf '%s\n' "${INTERCORD_WEB_CONTAINER:-machine}" >>"$public_marker"
 fi
 
 echo '== remove'

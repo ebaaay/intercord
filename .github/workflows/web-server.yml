@@ -51,7 +51,6 @@ jobs:
         run: |
           rm -f "$GITHUB_WORKSPACE/.web-public-ran"
           sudo env "RUNNER_ENVIRONMENT=$RUNNER_ENVIRONMENT" "PATH=$PATH" \
-            "INTERCORD_WEB_PUBLIC_MARKER=$GITHUB_WORKSPACE/.web-public-ran" \
             deploy/web/test/units.sh "$(command -v node)" "$(command -v mix)"
       # As in a Proxmox container with nesting.
       - name: The same in a container
@@ -60,7 +59,7 @@ jobs:
           mix=$(dirname "$(dirname "$(readlink -f "$(command -v mix)")")")
           erl=$(dirname "$(dirname "$(command -v erl)")")
           CONTAINER_FOLDERS=$node:$mix:$erl:$HOME/.mix CONTAINER_PATH=$node/bin:$mix/bin:$erl/bin \
-            INTERCORD_WEB_CONTAINER=1 INTERCORD_WEB_PUBLIC_MARKER="$GITHUB_WORKSPACE/.web-public-ran" \
+            INTERCORD_WEB_CONTAINER=1 \
             deploy/lib/test/container.sh deploy/web/test/units.sh "$node/bin/node" "$mix/bin/mix"
       - name: Verify public checks ran
         run: grep -Fx container "$GITHUB_WORKSPACE/.web-public-ran"
