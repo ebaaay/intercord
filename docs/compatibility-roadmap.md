@@ -42,10 +42,14 @@ Implemented and tested work is listed below; the priority table defines what eac
 
 **Milestone 14 progress.** Authenticated desktop members with `ATTACH_FILES` can send up to four files with a text or announcement message, including a message containing only attachments. Uploads accept up to 8 MiB per file by default. Operators can [lower the file size and count limits](../services/storage-mongo/README.md#running-the-private-port) for new writes. The gateway takes [two uploads at once from a member and four in all](server-design.md), so that a flood does not use up the host's memory. The worker verifies that each reference belongs to the author and channel, commits references with the message and its nonce receipt, and checks the current session and channel permissions on download. Only the uploader can read a file that no message uses yet. A kick or a role change during an upload refuses it. Hosts advertise `messageAttachments.version` 1. Clients opt in to metadata with `attachments=1` on paginated member history and retrieve bytes through the existing authenticated attachment route. The desktop client shows how far an upload is, can stop it, and gives a slow line up to five minutes. It keeps confirmed uploads across retries within the same visit and verifies downloaded bytes before saving them. Before an upload, it removes EXIF, XMP, comments and other metadata from JPEG, PNG, WebP and GIF files, keeps the orientation and does not compress the picture again. The sender sees a warning for a photo or video whose metadata it cannot remove. Upload identities for this capability include the uploader and upload nonce so identical files can be shared independently. Existing clients can still load history and see an attachment placeholder for a message with no text. A separate [thumbnail maker](../services/media/README.md) exists, and the gateway can ask it for a thumbnail, but nothing uses that yet.
 
-Desktop text messages with PNG, JPEG or WebP attachments can open an inline
-image gallery. Previews use an authenticated fetch for the selected image,
-validate its recorded digest and bound the decoded dimensions. Closing the
-gallery or leaving the conversation releases the preview. Other attachments
+PNG, JPEG and WebP attachments show directly in the chat of the desktop client,
+at Discord's size, and open in Discord's own viewer. The client loads only
+pictures near the visible part, two at a time, through the authenticated
+attachment route, validates their recorded digest and bounds the decoded
+dimensions. It releases a picture that is far away or whose conversation closed.
+Hosts do not send dimensions, so a picture that was not shown before in this
+session gets a box of fixed height. Discord's setting for showing uploaded
+pictures applies. Animated pictures and all other attachments
 remain available through the download control. Object storage, retention of
 unused uploads, a dedicated media gallery, server-generated thumbnails and
 embeds remain open. The private object-directory backend is now available for new uploads when the operator configures `INTERCORD_ATTACHMENT_OBJECT_DIR`. A separate [link preview fetcher](../services/unfurl/README.md) exists, but it is off by default and nothing calls it yet.
