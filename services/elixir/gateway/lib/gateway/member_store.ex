@@ -20,6 +20,7 @@ defmodule Intercord.Gateway.MemberStore do
   @max_directory_reply 5 * 1024 * 1024
   @errors %{
     "unauthorized" => 401,
+    "reused" => :reused,
     "denied" => 403,
     "not_found" => 404,
     "conflict" => 409,

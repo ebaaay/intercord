@@ -124,7 +124,7 @@ defmodule Intercord.Gateway.Member.ModerationTest do
     state = %{
       origin: @origin,
       community: id(),
-      session: sha(token),
+      sign_in: sha(token),
       epoch: epoch,
       seq: next,
       monitor: make_ref()
@@ -306,7 +306,7 @@ defmodule Intercord.Gateway.Member.ModerationTest do
     state = %{
       origin: @origin,
       community: id(),
-      session: sha(token),
+      sign_in: sha(token),
       epoch: epoch,
       seq: seq,
       monitor: make_ref()

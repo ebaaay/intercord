@@ -146,39 +146,52 @@ test("only a cursor that the host refuses is expired", async () => {
 
 // Rows are 100 high. The scroller holds them after a 40 high header and button.
 function layout() {
-    const scroller = { overflowY: "auto", scrollTop: 0 };
+    const scroller = { scrollTop: 0, height: 600 };
+    const ref = {
+        getDistanceFromTop: () => scroller.scrollTop,
+        getDistanceFromBottom: () => 40 + rows.size * 100 - scroller.height - scroller.scrollTop,
+        scrollTo: ({ to }) => { scroller.scrollTop = to; },
+        scrollToBottom: () => { scroller.scrollTop += ref.getDistanceFromBottom(); }
+    };
+    // The place only holds if the view moves this scroller, which it must also render.
+    const ScrollerAuto = ({ ref: target, className, onScroll, children }) => {
+        scroller.scrolled = onScroll;
+        assert.equal(className, "ic-forum-scroller");
+        target.current = ref;
+        return children;
+    };
     const rows = new Map();
     const place = (_tree, all) => {
         const shown = all(({ props }) => props.className === "ic-forum-message");
         const live = new Set(shown.map(node => node.key));
         for (const [key, row] of rows) if (!live.has(key)) { row.isConnected = false; rows.delete(key); }
         shown.forEach((node, index) => {
-            if (!rows.has(node.key)) rows.set(node.key, { isConnected: true, parentElement: { overflowY: "visible", parentElement: scroller },
+            if (!rows.has(node.key)) rows.set(node.key, { isConnected: true,
                 getBoundingClientRect() { return { top: 40 + this.index * 100 - scroller.scrollTop }; } });
             const row = rows.get(node.key);
             row.index = index;
             if (node.props.ref) node.props.ref.current = row;
         });
     };
-    return { scroller, place, top: number => rows.get("fmsg-" + number).getBoundingClientRect().top };
+    return { scroller, place, ScrollerAuto, distance: ref.getDistanceFromBottom, top: number => rows.get("fmsg-" + number).getBoundingClientRect().top };
 }
 
-async function open(read) {
-    const { scroller, place, top } = layout();
-    const ui = createRuntime({ commit: place, globals: { getComputedStyle: element => element } });
-    const { ForumThreadView } = ui.load("ForumThreadView.tsx", "ForumThreadView", { forum: { forumThread: read } });
+async function open(read, reply) {
+    const { scroller, place, top, distance, ScrollerAuto } = layout();
+    const ui = createRuntime({ commit: place });
+    const { ForumThreadView } = ui.load("ForumThreadView.tsx", "ForumThreadView", { ScrollerAuto, forum: { forumThread: read, forumReply: reply } });
     const ended = [], reload = { current() {} };
     const session = { visit: "visit", memberId: alice, check() {}, disconnect() {} };
     const channel = { id: "help", canPost: true, canModerate: false };
     const show = () => ui.render(ForumThreadView, {
         room: { address, server: { origin: example.origin, id, members: [], canSend: true }, channel, session, revoked: () => ended.push(true) },
         thread, tags: [], onBack() {}, onUpdated() {}, threadReload: reload,
-        limited: undefined, waitSeconds: 0, setLimited() {}, draft: { text: "" }, update() {}
+        limited: undefined, waitSeconds: 0, setLimited() {}, draft: { text: reply ? "Hello" : "" }, update() {}
     });
     show();
     await ui.settle();
     return {
-        ui, scroller, top, ended,
+        ui, scroller, top, ended, distance, scrolled: () => scroller.scrolled(),
         shown: () => ui.all(({ props }) => props.className === "ic-forum-message").map(node => Number(node.key.slice(5))),
         async press(label) { ui.button(label).props.onClick(); await ui.settle(); },
         async close() { ui.render(() => null, {}); await ui.settle(); },
@@ -304,6 +317,37 @@ test("an older page that arrives after the thread was closed does nothing", asyn
         await view.ui.settle();
         assert.deepEqual([view.ended, reads], [[], 2]);
     }
+});
+
+test("new replies only scroll for someone at the end, and one's own always does", async () => {
+    let last = 207;
+    const mine = Promise.withResolvers();
+    const view = await open(async (...args) => serve(last, args[6] && below(args[6])), () => mine.promise);
+    const end = () => { view.scroller.scrollTop = 1e6; view.scroller.scrollTop += view.distance(); };
+    assert.equal(view.scroller.scrollTop, 0, "a thread opens at its start");
+    last = 208;
+    await view.refresh();
+    assert.equal(view.scroller.scrollTop, 0);
+    end();
+    view.scrolled();
+    last = 210;
+    await view.refresh();
+    assert.equal(view.distance(), 0, "it follows");
+    view.scroller.scrollTop = 700;
+    view.scrolled();
+    last = 211;
+    await view.refresh();
+    assert.equal(view.scroller.scrollTop, 700);
+    view.ui.all(({ type }) => type === "form")[0].props.onSubmit({ preventDefault() {} });
+    last = 212;
+    mine.resolve({ message: { ...message(212), authorId: alice } });
+    await view.ui.settle();
+    assert.equal(view.distance(), 0, "the sent reply is in view");
+    view.scroller.scrollTop = 700;
+    view.scrolled();
+    last = 213;
+    await view.refresh();
+    assert.equal(view.scroller.scrollTop, 700, "once");
 });
 
 test("the browser does not move the scroller as well", () => {
