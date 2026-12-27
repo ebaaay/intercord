@@ -86,6 +86,36 @@ impl Port {
         self.send_bytes(&body)
     }
 
+    /// Queue frames before reading either answer. The worker still answers in
+    /// wire order, but its runner may keep the first timed-out command alive
+    /// while dispatching the second one.
+    pub fn send_pipelined(&mut self, messages: &[(u64, Value)]) -> Vec<Value> {
+        let input = self.0.stdin.as_mut().unwrap();
+        for (within, message) in messages {
+            let command = format!(
+                r#"{{"within_ms":{within},"command":{}}}"#,
+                serde_json::to_string(message).unwrap()
+            );
+            input
+                .write_all(&(command.len() as u32).to_be_bytes())
+                .unwrap();
+            input.write_all(command.as_bytes()).unwrap();
+        }
+        input.flush().unwrap();
+        messages.iter().map(|_| self.read_reply()).collect()
+    }
+
+    fn read_reply(&mut self) -> Value {
+        let output = self.0.stdout.as_mut().unwrap();
+        let mut header = [0; 4];
+        output.read_exact(&mut header).unwrap();
+        let n = u32::from_be_bytes(header);
+        assert!((1..=1024 * 1024).contains(&n));
+        let mut bytes = vec![0; n as usize];
+        output.read_exact(&mut bytes).unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
     pub fn reject(&mut self, request: Value, expected: &str) {
         if expected == "rate_limited" {
             self.limited(request);

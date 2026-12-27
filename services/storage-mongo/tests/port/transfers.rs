@@ -29,6 +29,25 @@ fn start(fixture: &Fixture) -> Port {
     port
 }
 
+// Kept separate from the regular helpers so the deadline test can exercise
+// the transfer boundary without duplicating its setup in another module.
+pub(super) fn start_for_deadline(fixture: &Fixture) -> Port {
+    start(fixture)
+}
+
+pub(super) fn transfer_for_deadline(
+    seed: &str,
+    target: &str,
+    revision: i64,
+    request_id: &str,
+) -> Value {
+    transfer(seed, target, revision, request_id)
+}
+
+pub(super) fn transfer_count(fixture: &Fixture) -> u64 {
+    transfers(fixture)
+}
+
 fn transfers(fixture: &Fixture) -> u64 {
     fixture
         .database()
