@@ -12,6 +12,7 @@ mod chat;
 mod chat_commands;
 mod config;
 mod departure;
+mod directory;
 mod dispatch;
 mod forum;
 mod forum_commands;
@@ -127,6 +128,7 @@ const FEATURES: &[Feature] = &[
     catalog::FEATURE,
     chat_commands::FEATURE,
     departure::FEATURE,
+    directory::FEATURE,
     forum_commands::FEATURE,
     host::FEATURE,
     moderation_commands::FEATURE,
