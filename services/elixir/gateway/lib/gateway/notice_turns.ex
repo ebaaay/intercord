@@ -11,11 +11,17 @@ defmodule Intercord.Gateway.NoticeTurns do
   A socket never holds a turn itself. It may have much else to do, or a client
   that no longer reads, and all others would wait for it.
 
-  The turn goes round the channels in which someone waits, and within a channel
-  round the members. So a busy channel costs another one about one check in each
-  round, however many people watch it, and the sockets of one member only wait
-  for each other. A socket that has just named a channel goes ahead of the
-  others, but at most every second time, in a round of its own.
+  Turns go in rounds. In one round each channel gets at most one turn, and so
+  does each member. So a busy channel costs another one about one check in each
+  round, however many people watch it, and so does one member, however many
+  sockets and channels they have. What is left over waits for the next round.
+
+  A member's first waiting socket belongs to the present round, the second to the
+  one after it, and so on. The lowest round goes first, then the order of asking.
+  Whatever is lowest can always go at the start of a round, so nobody starves.
+
+  A socket that has just named a channel goes ahead of the others, but at most
+  every second time, in rounds of its own.
   """
 
   use GenServer
@@ -43,10 +49,13 @@ defmodule Intercord.Gateway.NoticeTurns do
   """
   def change(channel), do: GenServer.cast(__MODULE__, {:change, self(), channel})
 
-  # `asked` has the sockets that wait. `places` has the place in the round of
-  # each channel, and of each member in a channel: the lowest number is next.
+  # `asked` has the sockets that wait. `rounds` has, for each kind, the number of
+  # the present round and the channels and members that had their turn in it.
   @impl true
-  def init(_), do: {:ok, %{asked: %{}, places: %{}, number: 0, last: :notice, check: nil, resting: false}}
+  def init(_) do
+    rounds = %{answer: {0, MapSet.new()}, notice: {0, MapSet.new()}}
+    {:ok, %{asked: %{}, rounds: rounds, number: 0, last: :notice, check: nil, resting: false}}
+  end
 
   @impl true
   def handle_cast({:ask, pid, kind, who, channel}, state),
@@ -76,40 +85,44 @@ defmodule Intercord.Gateway.NoticeTurns do
     state
   end
 
-  defp join(%{number: number} = state, pid, kind, who, channel) do
-    turn = %{kind: kind, who: who, channel: channel, number: number}
-    places = Enum.reduce(keys(turn), state.places, &Map.put_new(&2, &1, number))
-    %{state | asked: Map.put(state.asked, pid, turn), places: places, number: number + 1}
+  defp join(%{number: number} = state, pid, kind, {_, member} = who, channel) do
+    {round, _} = state.rounds[kind]
+    mine = for {_, %{kind: ^kind, who: {_, ^member}, round: round}} <- state.asked, do: round + 1
+    turn = %{kind: kind, who: who, channel: channel, round: Enum.max([round | mine]), number: number}
+    %{state | asked: Map.put(state.asked, pid, turn), number: number + 1}
   end
 
   defp next(%{check: nil, resting: false, asked: asked} = state) when asked != %{} do
     preferred = if state.last == :answer, do: :notice, else: :answer
+    kinds = for {_, turn} <- asked, uniq: true, do: turn.kind
+    kind = if preferred in kinds, do: preferred, else: hd(kinds)
+    waiting = for {_, %{kind: ^kind}} = entry <- asked, do: entry
+    {round, served} = state.rounds[kind]
 
-    {pid, turn} =
-      Enum.min_by(asked, fn {_, turn} ->
-        [channel, member] = Enum.map(keys(turn), &state.places[&1])
-        {turn.kind != preferred, channel, member, turn.number}
-      end)
+    case Enum.reject(waiting, fn {_, turn} -> Enum.any?(keys(turn), &(&1 in served)) end) do
+      [] ->
+        next(put_in(state.rounds[kind], {round + 1, MapSet.new()}))
 
-    if Process.alive?(pid),
-      do: check(state, pid, turn),
-      else: next(%{state | asked: Map.filter(asked, fn {pid, _} -> Process.alive?(pid) end)})
+      free ->
+        {pid, turn} = Enum.min_by(free, fn {_, turn} -> {turn.round, turn.number} end)
+
+        if Process.alive?(pid),
+          do: check(state, pid, turn),
+          else: next(%{state | asked: Map.filter(asked, fn {pid, _} -> Process.alive?(pid) end)})
+    end
   end
 
   defp next(state), do: state
 
-  # The channel and its member go to the end of their rounds. A place is
-  # forgotten when nobody waits for it.
-  defp check(%{number: number} = state, pid, %{channel: channel, who: {sign_in, _}} = turn) do
+  defp check(state, pid, %{kind: kind, channel: channel, who: {sign_in, _}} = turn) do
     command = %{op: "channel_read", session: sign_in, channel: channel}
-    asked = Map.delete(state.asked, pid)
-    waiting = for {_, turn} <- asked, key <- keys(turn), do: key
-    places = state.places |> Map.merge(Map.new(keys(turn), &{&1, number})) |> Map.take(waiting)
+    {round, served} = state.rounds[kind]
     check = {Task.async(fn -> MemberStore.request(command) end), pid, channel, now()}
-    %{state | asked: asked, places: places, number: number + 1, last: turn.kind, check: check}
+    rounds = %{state.rounds | kind => {round, MapSet.union(served, MapSet.new(keys(turn)))}}
+    %{state | asked: Map.delete(state.asked, pid), rounds: rounds, last: kind, check: check}
   end
 
-  defp keys(%{kind: kind, channel: channel, who: {_, member}}), do: [{kind, channel}, {kind, channel, member}]
+  defp keys(%{channel: channel, who: {_, member}}), do: [{:channel, channel}, {:member, member}]
 
   defp now, do: System.monotonic_time()
 end
