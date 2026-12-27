@@ -450,7 +450,7 @@ fn departed_members_disappear() {
         assert_eq!(view.sync(&mut port).buckets, vec![section]);
         assert!(view.member(&member).is_none() && view.members().len() == 2);
     }
-    port.reject(View::new("dir-member").request(), "unauthorized");
+    port.reject(View::new("dir-member").request(), "unauthorized: kicked");
     // Neither the ended nor the inactive generation can get a role or override.
     let helper = json!([everyone(), role("helper", 1, Value::Null, false, "0")]);
     for generation in [1, 2] {

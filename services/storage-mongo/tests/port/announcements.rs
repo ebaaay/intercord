@@ -182,7 +182,7 @@ fn announcements_follow_role_changes_retries_and_limits() {
         port.send(kick("owner-3", &editor, 1, "kick-editor"))["ok"],
         true
     );
-    port.reject(announce("editor-3", &test_nonce()), "unauthorized");
+    port.reject(announce("editor-3", &test_nonce()), "unauthorized: kicked");
     assert_eq!(
         port.send(proof(&editor, "editor-4", Some(2)))["revision"],
         3

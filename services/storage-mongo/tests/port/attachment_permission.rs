@@ -252,7 +252,7 @@ fn unposted_files_belong_to_their_uploader() {
         attachment_get("author-2", &kept),
         upload_to("author-2", "general", &test_nonce(), "bGF0ZQ=="),
     ] {
-        two.reject(request, "unauthorized");
+        two.reject(request, "unauthorized: kicked");
     }
 
     // Both states survive a restart.
