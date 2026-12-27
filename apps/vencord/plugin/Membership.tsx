@@ -11,6 +11,7 @@ import { captureAdmissionFocus, type AdmissionFocus } from "./admissionFocus";
 import { failureText } from "./signInFailure";
 import { record } from "./validation";
 import type { EditableChannel, OwnerChannelSnapshot } from "./channelCatalog";
+import type { ChannelPermissions } from "./channelRules";
 import type { ChannelAction, ChannelResult, StoredChannel } from "./membershipChannelEditor";
 import type { CommunitySettings, SettingsResult, SettingsValues } from "./membershipSettings";
 import type { RoleEdits, RoleReplacementResult, RoleSnapshot } from "./roleCatalog";
@@ -115,6 +116,7 @@ export interface MemberVisit {
     // The community's name changed while this visit is open.
     renamed: (name: string) => void;
     readChannel: (id: string) => Promise<StoredChannel | undefined>;
+    readChannelPermissions: (id: string) => Promise<ChannelPermissions | undefined>;
     changeChannel: (action: ChannelAction, requestId: string) => Promise<ChannelResult>;
     readSettings: () => Promise<CommunitySettings | undefined>;
     saveSettings: (before: CommunitySettings, values: SettingsValues, requestId: string) => Promise<SettingsResult>;
@@ -419,6 +421,10 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
             readChannel(id: string) {
                 if (current !== screen) return Promise.reject(new Error("No member session"));
                 return bridge.readChannel(visit, id).catch(reconcileSession);
+            },
+            readChannelPermissions(id: string) {
+                if (current !== screen) return Promise.reject(new Error("No member session"));
+                return bridge.readChannelPermissions(visit, id).catch(reconcileSession);
             },
             async changeChannel(action: ChannelAction, requestId: string) {
                 if (current !== screen) return { state: "unauthorized" } as const;

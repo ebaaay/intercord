@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 export const nothing = "A".repeat(16);
 export const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 export const everyone = { id: "everyone", name: "@everyone", position: 0, color: null, hoist: false };
-export const rights = { manageCommunity: false, manageRoles: false, manageChannels: false, moderate: false, kick: false };
+export const rights = { manageCommunity: false, manageRoles: false, manageChannels: false, managePermissions: false, moderate: false, kick: false };
 export const text = (id, categoryId = null) =>
     ({ id, name: id, type: "text", categoryId, topic: null, slowmode: 0, canSend: true });
 

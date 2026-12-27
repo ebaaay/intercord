@@ -3,56 +3,26 @@ import { FormSwitch } from "@components/FormSwitch";
 import { Paragraph } from "@components/Paragraph";
 import { TextInput, useEffect, useRef, useState } from "@webpack/common";
 
+import { failures, limited, type StepProps, unknown, useAction, useOpen } from "./channelActions";
 import {
     afterSave, applyChanges, atEnd, channelChanges, type ChannelDraft, draftOf, mergeChannel, placeIn, siblings, startAfter, step
 } from "./channelDraft";
+import { ChannelPermissionsPage } from "./ChannelPermissionsPage";
 import { problemText, TextField } from "./CommunityOverview";
 import type { ForumTag } from "./forum";
 import {
-    type ChannelAction, type ChannelChanges, type ChannelResult, type ChannelType, MAX_CHANNEL_NAME, MAX_GUIDELINES, MAX_TAG_NAME, MAX_TAGS,
+    type ChannelChanges, type ChannelType, MAX_CHANNEL_NAME, MAX_GUIDELINES, MAX_TAG_NAME, MAX_TAGS,
     MAX_TOPIC, type NewChannel, type Place, type StoredChannel
 } from "./membershipChannelEditor";
 import type { Directory } from "./room";
 import { SettingsForm, type SettingsPageProps, StatusBox, useReport, useSettingsStatus } from "./SettingsParts";
 
-type View = { page: "list"; } | { page: "create"; parent: string | null; } | { page: "edit" | "delete"; id: string; };
-interface StepProps extends Omit<SettingsPageProps, "target"> { back: (said?: string) => void; }
+type View = { page: "list"; } | { page: "create"; parent: string | null; } | { page: "edit" | "delete" | "permissions"; id: string; };
 
 const typeNames: Record<ChannelType, string> = {
     text: "Text", announcement: "Announcement", voice: "Voice", forum: "Forum", category: "Category"
 };
 const what = (type: ChannelType | undefined) => type === "category" ? "category" : "channel";
-
-const failures: Partial<Record<ChannelResult["state"], string>> = {
-    denied: "You can no longer change channels, so this was not done.",
-    unauthorized: "Your session has ended, so this was not done.",
-    missing: "It is gone, or you can no longer see it. Nothing was changed.",
-    invalid: "The community refused this. Nothing was changed.",
-    full: "The community is full. It holds 200 channels and categories, and 2,000 permission settings for roles and members in all of them together."
-};
-const unknown = "Couldn’t confirm whether this was done. Try again to check. Nothing is done twice.";
-const limited = (seconds: number) => `You are changing channels too often. Try again in ${seconds} seconds.`;
-
-// Repeating exactly the same action keeps its request ID, so the host knows it.
-function useAction({ session }: Pick<SettingsPageProps, "session">) {
-    const last = useRef<{ key: string; id: string; }>(undefined);
-    return async (action: ChannelAction): Promise<ChannelResult> => {
-        const key = JSON.stringify(action);
-        if (last.current?.key !== key) last.current = { key, id: crypto.randomUUID() };
-        const result = await session.changeChannel(action, last.current.id).catch(() => ({ state: "indeterminate" as const }));
-        if (result.state !== "indeterminate") last.current = undefined;
-        return result;
-    };
-}
-
-function useOpen() {
-    const open = useRef(true);
-    useEffect(() => {
-        open.current = true;
-        return () => { open.current = false; };
-    }, []);
-    return open;
-}
 
 function CategorySelect({ server, value, label, disabled, onChange }: {
     server: Directory; value: string | null; label: string; disabled?: boolean; onChange: (parent: string | null) => void;
@@ -197,13 +167,16 @@ function ForumFields({ guidelines, tags, theirs, readOnly, onGuidelines, onTags 
     </>;
 }
 
-function CreateChannel({ session, server, guard, onSaved, parent: start, back }: StepProps & { parent: string | null; }) {
+function CreateChannel({ session, server, guard, onSaved, parent: start, back, permit }: StepProps & {
+    parent: string | null; permit: (id: string, said: string) => void;
+}) {
     const [type, setType] = useState<ChannelType>("text");
     const [name, setName] = useState("");
     const [parent, setParent] = useState(start);
     const [first] = useState(() => ({ guidelines: "Be kind and stay on topic.", tags: [newTag("General")] }));
     const [guidelines, setGuidelines] = useState(first.guidelines);
     const [tags, setTags] = useState(first.tags);
+    const [hidden, setHidden] = useState(false);
     const [saving, setSaving] = useState(false);
     // Whether it was created is not known. The fields stay as they are until it
     // is, because another name would make another channel.
@@ -215,12 +188,12 @@ function CreateChannel({ session, server, guard, onSaved, parent: start, back }:
     const known = parent === null || server.categories?.some(({ id }) => id === parent);
     const problem = problemText(name, MAX_CHANNEL_NAME, true);
     const forum = type === "forum" ? { guidelines: guidelines.trim(), tags: tags.map(tag => ({ ...tag, name: tag.name.trim() })) } : undefined;
-    const wanted: NewChannel = { name: name.trim(), type, parent: type === "category" ? null : parent, ...forum && { forum } };
+    const wanted: NewChannel = { name: name.trim(), type, parent: type === "category" ? null : parent, ...forum && { forum }, ...hidden && { private: true } };
     // What is in the fields now. The answer must not throw away what was typed
     // while it was on its way.
     const current = useRef(wanted);
     current.current = wanted;
-    const touched = !!name.trim() || guidelines !== first.guidelines || tags !== first.tags;
+    const touched = !!name.trim() || guidelines !== first.guidelines || tags !== first.tags || hidden;
     const readOnly = guard.ended || !!lost;
 
     async function save() {
@@ -232,7 +205,10 @@ function CreateChannel({ session, server, guard, onSaved, parent: start, back }:
         setLost(result.state === "indeterminate" ? channel : undefined);
         if (result.state === "saved") {
             onSaved();
-            if (JSON.stringify(current.current) === JSON.stringify(channel)) return back(`Created ${channel.name}.`);
+            if (JSON.stringify(current.current) === JSON.stringify(channel)) {
+                // The next step for a private one is to let somebody in.
+                return channel.private ? permit(result.channel, `Created ${channel.name}. Choose who else can see it.`) : back(`Created ${channel.name}.`);
+            }
             return tell(`Created ${channel.name}. What you typed since is still here, for another one.`);
         }
         if (result.state === "conflict") {
@@ -250,6 +226,7 @@ function CreateChannel({ session, server, guard, onSaved, parent: start, back }:
         setName("");
         setGuidelines(first.guidelines);
         setTags(first.tags);
+        setHidden(false);
     }
 
     return <SettingsForm guard={guard} status={status} dirty={touched || !!lost} saving={saving} saveLabel={"Create " + what(type)}
@@ -268,15 +245,17 @@ function CreateChannel({ session, server, guard, onSaved, parent: start, back }:
             <span>Category</span>
             <CategorySelect server={server} value={known ? parent : null} label="Category" disabled={readOnly} onChange={setParent} />
             {!known && <span className="ic-settings-problem" role="alert">This category is gone. Choose another one.</span>}
-            {known && parent !== null && <Paragraph>The channel gets the permissions of its category.</Paragraph>}
+            {known && parent !== null && !hidden && <Paragraph>The channel gets the permissions of its category.</Paragraph>}
         </div>}
+        {server.can?.managePermissions && <FormSwitch title={"Private " + what(type)} value={hidden} disabled={readOnly} hideBorder
+            description="Only you, the owner and administrators can see it, until you let in others under Permissions." onChange={setHidden} />}
         {forum && <ForumFields guidelines={guidelines} tags={tags} readOnly={readOnly} onGuidelines={setGuidelines} onTags={setTags} />}
     </SettingsForm>;
 }
 
 const opening = "You can’t change who can post here. A channel for announcements can only be opened to everyone by who may manage messages in it. Nothing was saved.";
 
-function EditChannel({ session, server, guard, onSaved, id, back, remove }: StepProps & { id: string; remove: () => void; }) {
+function EditChannel({ session, server, guard, onSaved, id, back, go }: StepProps & { id: string; go: (page: "delete" | "permissions") => void; }) {
     const [base, setBase] = useState<StoredChannel>();
     const [draft, setDraft] = useState<ChannelDraft>();
     const [conflict, setConflict] = useState<{ before: StoredChannel; after: StoredChannel; }>();
@@ -435,8 +414,10 @@ function EditChannel({ session, server, guard, onSaved, id, back, remove }: Step
             {base.forum && <ForumFields guidelines={draft.guidelines} tags={draft.tags} readOnly={readOnly}
                 theirs={{ guidelines: other("guidelines"), tags: theirs?.tags && changes.tags ? theirs.tags.to.map(tag => tag.name).join(", ") : undefined }}
                 onGuidelines={guidelines => edit({ guidelines })} onTags={tags => edit({ tags })} />}
+            {server.can?.managePermissions && !readOnly && <Button type="button" variant="secondary"
+                onClick={() => guard.leave(() => go("permissions"))}>Permissions</Button>}
             {id === "general" ? <Paragraph>This channel cannot be deleted, because every community needs it.</Paragraph>
-                : !readOnly && <Button type="button" variant="dangerSecondary" onClick={() => guard.leave(remove)}>Delete {what(base.type)}</Button>}
+                : !readOnly && <Button type="button" variant="dangerSecondary" onClick={() => guard.leave(() => go("delete"))}>Delete {what(base.type)}</Button>}
         </>}
     </SettingsForm>;
 }
@@ -513,6 +494,8 @@ export function ChannelsPage({ target, ...props }: SettingsPageProps) {
     const [view, setView] = useState<View>(() => target?.action === "create" ? { page: "create", parent: target.id ?? null }
         : target?.id ? { page: target.action as "edit" | "delete", id: target.id } : { page: "list" });
     const [said, say] = useState<string>();
+    // What the permissions page says when it opens after a private channel was made.
+    const [first, setFirst] = useState<string>();
     // The channel that was opened last, to continue there in a long list.
     const last = useRef<string>(undefined);
     useEffect(() => {
@@ -529,9 +512,16 @@ export function ChannelsPage({ target, ...props }: SettingsPageProps) {
         show({ page: "list" });
     }
     switch (view.page) {
-        case "create": return <CreateChannel {...props} parent={view.parent} back={back} />;
-        case "edit": return <EditChannel key={view.id} {...props} id={view.id} back={back} remove={() => show({ page: "delete", id: view.id })} />;
+        case "create": return <CreateChannel {...props} parent={view.parent} back={back} permit={(id, text) => {
+            setFirst(text);
+            show({ page: "permissions", id });
+        }} />;
+        case "edit": return <EditChannel key={view.id} {...props} id={view.id} back={back} go={page => show({ page, id: view.id })} />;
         case "delete": return <DeleteChannel key={view.id} {...props} id={view.id} back={back} />;
+        case "permissions": return <ChannelPermissionsPage key={view.id} {...props} id={view.id} said={first} back={() => {
+            setFirst(undefined);
+            show({ page: "edit", id: view.id });
+        }} />;
         default: return <ChannelList {...props} said={said} show={next => {
             say(undefined);
             show(next);

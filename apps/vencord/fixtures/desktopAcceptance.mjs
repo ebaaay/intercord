@@ -111,6 +111,7 @@ async function client(native, slot, expectedMember) {
             settings: () => native.readSettings(event, visit),
             save: (...change) => native.saveSettings(event, visit, ...change),
             channel: name => native.readChannel(event, visit, name),
+            permissions: name => native.readChannelPermissions(event, visit, name),
             change: (action, request = randomUUID()) => native.changeChannel(event, visit, action, request),
             roles: () => native.ownerRoles(event, visit),
             saveRoles: (revision, edits) => native.replaceRoles(event, visit, revision, edits),
@@ -267,6 +268,18 @@ export async function createDesktopAcceptance({ gatewayCA, gatewayPort, network,
             assert.equal((await owner.change(rename)).state, "saved");
             await renamed;
             assert.deepEqual(await owner.change({ ...rename, changes: { name: { from: "news", to: "late" } } }), { state: "conflict" });
+            // Hidden from everyone, then shown to Bob's role again.
+            const [none, view] = [{ allow: "0", deny: "0" }, "1024"];
+            const permit = (id, to) => owner.change({ action: "permissions", id: made.channel, changes: [{ type: "role", id, from: none, to }] });
+            assert.equal(await member.permissions(made.channel), undefined);
+            const hidden = member.watch(seen => !listed("updates")(seen));
+            assert.equal((await permit("everyone", { allow: "0", deny: view })).state, "saved");
+            await hidden;
+            const shown = member.watch(listed("updates"));
+            assert.equal((await permit("helpers", { allow: view, deny: "0" })).state, "saved");
+            await shown;
+            const { rules, synced } = await owner.permissions(made.channel);
+            assert.deepEqual([synced, rules], [false, [{ type: "role", id: "everyone", allow: "0", deny: view }, { type: "role", id: "helpers", allow: view, deny: "0" }]]);
             const gone = member.watch(seen => !listed("updates")(seen));
             assert.equal((await owner.change({ action: "delete", id: made.channel, name: "updates" })).state, "saved");
             await gone;

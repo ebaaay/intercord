@@ -93,18 +93,45 @@ test("a channel is read exactly as stored, and each action is one request", asyn
     const forum = { guidelines: "Be kind.", tags: [{ id: "bug", name: "Bug", required: true, restricted: false }] };
     const place = { parent: null, after: null }, to = { parent: "games", after: "chess" };
     for (const action of [
-        { action: "create", channel: { name: "Ask", type: "forum", parent: "games", forum } }, rename,
+        { action: "create", channel: { name: "Ask", type: "forum", parent: "games", forum } },
+        { action: "create", channel: { name: "Desk", type: "text", parent: null, private: true } }, rename,
         { action: "move", id: "help", from: place, to }, { action: "delete", id: "help", name: " Help" }
     ]) assert.deepEqual(await call("changeChannel", action, "r"), { state: "saved", channel: "help" });
     const at = base + "/channel-settings";
     assert.deepEqual(requests.map(([method, path, body]) => [method, path, body]), [
         ["GET", at + "/help", undefined],
         ["POST", at, { name: "Ask", type: "forum", parent: "games", forum, request_id: "r" }],
+        ["POST", at, { name: "Desk", type: "text", parent: null, private: true, request_id: "r" }],
         ["PATCH", at + "/help", { changes: rename.changes, request_id: "r" }],
         ["POST", at + "/help/move", { from: place, to, request_id: "r" }],
         ["POST", at + "/help/delete", { name: " Help", request_id: "r" }]
     ]);
     assert.equal(state(), "active");
+});
+
+test("permissions of a channel are read and changed by their own routes", async () => {
+    const rule = { type: "role", id: "vip", allow: "1024", deny: "0" };
+    const permissions = {
+        id: "help", name: "Help", type: "text", parent: null, synced: false, rules: [rule],
+        roles: [{ id: "everyone", permissions: "68608" }], own: "18446744073709551615"
+    };
+    const { requests, call } = await signedIn(({ method }) => method === "GET" ? permissions : { channel: "help", retry: false });
+    assert.deepEqual(await call("readChannelPermissions", "help"), permissions);
+    const changes = [{ type: "role", id: "vip", from: { allow: "1024", deny: "0" }, to: { allow: "0", deny: "0" } }];
+    for (const action of [{ action: "permissions", id: "help", changes }, { action: "sync", id: "help", from: [rule] }]) {
+        assert.deepEqual(await call("changeChannel", action, "r"), { state: "saved", channel: "help" });
+    }
+    const at = base + "/channel-permissions/help";
+    assert.deepEqual(requests.map(([method, path, body]) => [method, path, body]),
+        [["GET", at, undefined], ["PATCH", at, { changes, request_id: "r" }], ["POST", at + "/sync", { from: [rule], request_id: "r" }]]);
+    for (const bad of [{ action: "permissions", id: "help", changes: [] }, { action: "sync", id: "help" }, { action: "sync", id: "help", from: [rule, rule] }]) {
+        assert.deepEqual(await call("changeChannel", bad, "r"), { state: "invalid" });
+    }
+    assert.equal(requests.length, 3);
+    for (const bad of [{ ...permissions, id: "other" }, { ...permissions, own: 1 }, { ...permissions, rules: [rule, rule] }, { ...permissions, extra: 1 }, { ...permissions, roles: [{ id: "vip" }] }]) {
+        const { call } = await signedIn(() => bad);
+        await assert.rejects(call("readChannelPermissions", "help"), /Invalid channel permissions/);
+    }
 });
 
 test("a channel action that the host would refuse is not sent", async () => {
@@ -118,7 +145,7 @@ test("a channel action that the host would refuse is not sent", async () => {
         change("topic", null, ""), change("slowmode", 0, 21_601), change("tags", [], []), change("guidelines", "a", ""),
         { action: "update", id: "help", changes: { name: { to: "b" } } }, { action: "update", id: "help", changes: { __proto__: null, constructor: { from: 1, to: 2 } } },
         create({ type: "thread" }), create({ type: "category", parent: "games" }), create({ type: "forum" }), create({ forum: storedChannel.forum }),
-        create({ topic: "x" }), { action: "move", id: "help", from: place, to: { parent: null, after: "help" } },
+        create({ topic: "x" }), create({ private: false }), { action: "move", id: "help", from: place, to: { parent: null, after: "help" } },
         { action: "move", id: "help", to: place }, { action: "delete", id: "general", name: "general" }, { action: "delete", id: "help" }
     ]) assert.deepEqual(await call("changeChannel", bad, "r"), { state: "invalid" }, JSON.stringify(bad));
     assert.deepEqual(await call("changeChannel", rename, "a b"), { state: "invalid" });

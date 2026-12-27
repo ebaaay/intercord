@@ -42,11 +42,11 @@ test("roles run from the highest to everyone, and unknown permission bits surviv
     assert.equal(withPermission(permissions, 1n, false), permissions);
     // Discord's numbers. A wrong one would grant something else.
     assert.deepEqual(Object.fromEntries(rolePermissions.map(({ name, bit }) => [name, Number(bit)])), {
-        "View Channels": 10, "Send Messages": 11, "Read Message History": 16, "Bypass Slowmode": 52, Connect: 20, Speak: 21,
-        "Time Out Members": 40, "Kick Members": 1, "Manage Server": 5, Administrator: 3
+        "View Channels": 10, "Send Messages": 11, "Read Message History": 16, "Manage Messages": 13, "Bypass Slowmode": 52, Connect: 20, Speak: 21,
+        "Time Out Members": 40, "Kick Members": 1, "Manage Server": 5, "Manage Channels": 4, "Manage Roles": 28, Administrator: 3
     });
     // The host refuses Administrator in an override, and the others are for the whole community.
-    assert.deepEqual(rolePermissions.filter(item => !item.channel).map(item => item.name), ["Time Out Members", "Kick Members", "Manage Server", "Administrator"]);
+    assert.deepEqual(rolePermissions.filter(item => !item.channel).map(item => item.name), ["Time Out Members", "Kick Members", "Manage Server", "Manage Channels", "Manage Roles", "Administrator"]);
 });
 
 test("the order of the list becomes the rank, and a deleted role leaves no override behind", () => {

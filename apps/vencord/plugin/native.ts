@@ -112,6 +112,10 @@ export async function readChannel({ sender }: Event, visit: string, id: string) 
     return membership.readChannel(sender, visit, id);
 }
 
+export async function readChannelPermissions({ sender }: Event, visit: string, id: string) {
+    return membership.readChannelPermissions(sender, visit, id);
+}
+
 export async function changeChannel({ sender }: Event, visit: string, action: ChannelAction, requestId: string) {
     return membership.changeChannel(sender, visit, action, requestId);
 }

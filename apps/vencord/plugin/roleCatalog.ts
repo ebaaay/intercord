@@ -46,15 +46,21 @@ export const rolePermissions = [
     { bit: 10n, channel: true, name: "View Channels", detail: "See channels, except private ones." },
     { bit: 11n, channel: true, name: "Send Messages", detail: "Post in text channels, and post and reply in forums." },
     { bit: 16n, channel: true, name: "Read Message History", detail: "Without this, text channels and forums stay closed." },
+    { bit: 13n, channel: true, name: "Manage Messages", detail: "Post in announcement channels." },
     { bit: 52n, channel: true, name: "Bypass Slowmode", detail: "Post without waiting for a channel's slowmode." },
     { bit: 20n, channel: true, name: "Connect", detail: "Join voice channels." },
     { bit: 21n, channel: true, name: "Speak", detail: "Talk in voice channels." },
     { bit: 40n, channel: false, name: "Time Out Members", detail: "Time out members with a lower role, and moderate forums." },
     { bit: 1n, channel: false, name: "Kick Members", detail: "Remove members with a lower role. They can join again." },
     { bit: 5n, channel: false, name: "Manage Server", detail: "Change the name and description of the server, and who can join." },
+    { bit: 4n, channel: false, name: "Manage Channels", detail: "Create, change, move and delete the channels that they can see." },
+    {
+        bit: 28n, channel: false, name: "Manage Roles",
+        detail: "Together with Manage Channels: change who can use a channel, for the permissions that they have there. Only the owner can manage roles."
+    },
     {
         bit: 3n, channel: false, name: "Administrator",
-        detail: "All of the above, in every channel, private ones too. Only the owner can manage roles and channels. Give this only to people you trust."
+        detail: "All of the above, in every channel, private ones too. Only the owner can manage roles. Give this only to people you trust."
     }
 ] as const;
 

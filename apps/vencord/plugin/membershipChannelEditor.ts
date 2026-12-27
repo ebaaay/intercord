@@ -1,4 +1,7 @@
 import { ForbiddenResponse, InvalidResponse, NonceConflict, NotFoundResponse, TooLargeResponse, UnauthorizedResponse } from "./chat";
+import {
+    type ChannelPermissions, parseChannelPermissions, type Rule, type RuleChange, validRuleChanges, validRules
+} from "./channelRules";
 import { type ForumConfig, type ForumTag, parseForumConfig } from "./forum";
 import { type FeatureSession, fields, noBody, requestTable, type RequestRule, validRequestId } from "./membershipFeature";
 import { textProblem } from "./protocol";
@@ -33,6 +36,8 @@ export interface NewChannel {
     type: ChannelType;
     parent: string | null;
     forum?: ForumConfig;
+    // Hidden from everyone but its maker, the owner and administrators.
+    private?: true;
 }
 
 type Edit<T> = { from: T; to: T; };
@@ -52,7 +57,10 @@ export type ChannelAction =
     | { action: "create"; channel: NewChannel; }
     | { action: "update"; id: string; changes: ChannelChanges; }
     | { action: "move"; id: string; from: Place; to: Place; }
-    | { action: "delete"; id: string; name: string; };
+    | { action: "delete"; id: string; name: string; }
+    | { action: "permissions"; id: string; changes: RuleChange[]; }
+    // Back to the category's permissions. `from` has every rule that gets lost.
+    | { action: "sync"; id: string; from: Rule[]; };
 
 export type ChannelResult =
     | { state: "saved"; channel: string; }
@@ -63,12 +71,12 @@ export type ChannelResult =
 const validId = (value: unknown): value is string => typeof value === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(value);
 const optionalId = (value: unknown): value is string | null => value === null || validId(value);
 
-const prefix = "/channel-settings";
-function rule(method: RequestRule["method"], suffix: string, validBody: (body: unknown) => boolean): RequestRule {
+const prefix = "/channel-settings", permissionPrefix = "/channel-permissions";
+function rule(method: RequestRule["method"], suffix: string, validBody: (body: unknown) => boolean, prefixed = prefix): RequestRule {
     return {
         method,
         allows(communityId, path, body) {
-            const base = "/v1/communities/" + communityId + prefix + "/";
+            const base = "/v1/communities/" + communityId + prefixed + "/";
             return path.startsWith(base) && path.endsWith(suffix) && validId(path.slice(base.length, path.length - suffix.length)) &&
                 validBody(body);
         }
@@ -80,11 +88,14 @@ export const channelEditorRequests = requestTable(
     {
         method: "POST",
         allows: (communityId, path, body) => path === "/v1/communities/" + communityId + prefix &&
-            (fields("name", "type", "parent", "request_id")(body) || fields("name", "type", "parent", "forum", "request_id")(body))
+            [[], ["forum"], ["private"], ["forum", "private"]].some(more => fields("name", "type", "parent", ...more, "request_id")(body))
     },
     rule("PATCH", "", fields("changes", "request_id")),
     rule("POST", "/move", fields("from", "to", "request_id")),
-    rule("POST", "/delete", fields("name", "request_id"))
+    rule("POST", "/delete", fields("name", "request_id")),
+    rule("GET", "", noBody, permissionPrefix),
+    rule("PATCH", "", fields("changes", "request_id"), permissionPrefix),
+    rule("POST", "/sync", fields("from", "request_id"), permissionPrefix)
 );
 
 function parseStored(doc: unknown, id: string): StoredChannel {
@@ -132,12 +143,12 @@ export function channelRequest(action: unknown): { method: "POST" | "PATCH"; pat
     if (!record(action)) return undefined;
     if (action.action === "create") {
         const { channel } = action;
-        if (!record(channel) || !Object.keys(channel).every(key => ["name", "type", "parent", "forum"].includes(key)) ||
+        if (!record(channel) || !Object.keys(channel).every(key => ["name", "type", "parent", "forum", "private"].includes(key)) ||
             !wanted.name(channel.name) || !channelTypes.includes(channel.type as ChannelType) || !optionalId(channel.parent) ||
-            channel.type === "category" && channel.parent !== null ||
+            channel.type === "category" && channel.parent !== null || channel.private !== undefined && channel.private !== true ||
             (channel.type === "forum") !== (channel.forum !== undefined) || channel.type === "forum" && !validForum(channel.forum)) return undefined;
         const { name, type, parent, forum } = channel;
-        return { method: "POST", path: prefix, body: { name, type, parent, ...forum !== undefined && { forum } } };
+        return { method: "POST", path: prefix, body: { name, type, parent, ...forum !== undefined && { forum }, ...channel.private && { private: true } } };
     }
     if (!validId(action.id)) return undefined;
     const path = prefix + "/" + action.id;
@@ -156,30 +167,41 @@ export function channelRequest(action: unknown): { method: "POST" | "PATCH"; pat
         if (action.id === "general" || typeof action.name !== "string") return undefined;
         return { method: "POST", path: path + "/delete", body: { name: action.name } };
     }
+    const permissions = permissionPrefix + "/" + action.id;
+    if (action.action === "permissions") {
+        return validRuleChanges(action.changes) ? { method: "PATCH", path: permissions, body: { changes: action.changes } } : undefined;
+    }
+    if (action.action === "sync") {
+        return validRules(action.from) ? { method: "POST", path: permissions + "/sync", body: { from: action.from } } : undefined;
+    }
     return undefined;
 }
 
 export function createChannelEditor({ base, status, stop, currentMember, send }: FeatureSession) {
     // Undefined means that the channel is gone, or that this member may not
     // manage it.
-    async function readChannel(memberId: string, id: unknown): Promise<StoredChannel | undefined> {
+    async function read<T>(memberId: string, from: string, id: unknown, parse: (doc: unknown, id: string) => T): Promise<T | undefined> {
         if (!currentMember(memberId)) throw new Error("No member session");
         if (!validId(id)) throw new Error("Invalid channel");
-        const response = send({ path: base + prefix + "/" + id, method: "GET", limit: 256 * 1024 });
+        const response = send({ path: base + from + "/" + id, method: "GET", limit: 256 * 1024 });
         if (!response) {
             stop("expired");
             throw new Error("No member session");
         }
         try {
-            const channel = parseStored(await response, id);
+            const found = parse(await response, id);
             if (status().state !== "active") throw new Error("No member session");
-            return channel;
+            return found;
         } catch (error) {
             if (error instanceof ForbiddenResponse || error instanceof NotFoundResponse) return undefined;
             if (error instanceof UnauthorizedResponse) stop("disconnected");
             throw error;
         }
     }
+
+    const readChannel = (memberId: string, id: unknown): Promise<StoredChannel | undefined> => read(memberId, prefix, id, parseStored);
+    const readChannelPermissions = (memberId: string, id: unknown): Promise<ChannelPermissions | undefined> =>
+        read(memberId, permissionPrefix, id, parseChannelPermissions);
 
     // After "indeterminate", the same action with the same request ID is safe to
     // send again: the host answers for the first attempt if it was done.
@@ -215,5 +237,5 @@ export function createChannelEditor({ base, status, stop, currentMember, send }:
         }
     }
 
-    return { readChannel, changeChannel };
+    return { readChannel, readChannelPermissions, changeChannel };
 }

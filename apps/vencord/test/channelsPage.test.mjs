@@ -10,7 +10,7 @@ const stored = (id, type, parent = null, more = {}) =>
 
 // The settings window at the channels section, over a host in memory. A test can
 // answer an action itself, or let the host do it.
-async function open(target, answer, slow = false) {
+async function open(target, answer, slow = false, rights = { manageChannels: true }) {
     const focused = [], reloads = [];
     const ui = createRuntime({ globals: { document: { hidden: false, activeElement: null, getElementById: id => ({ focus: () => focused.push(id) }) } } });
     const actions = [], closed = [];
@@ -18,8 +18,8 @@ async function open(target, answer, slow = false) {
         stored("general", "text"), stored("rules", "announcement"), stored("Games", "category"), stored("Work", "category"),
         stored("chess", "text", "Games", { topic: "Moves" }), stored("help", "forum", "Games", { slowmode: 7 }), stored("lobby", "voice", "Work"), ...target?.id === "Empty" ? [stored("Empty", "category")] : []
     ];
-    const directory = (can = { manageChannels: true }) => ({
-        name: "Retro", can, categories: host.filter(({ type }) => type === "category").map(({ id, name }) => ({ id, name })),
+    const directory = (can = rights) => ({
+        name: "Retro", can, members: [], categories: host.filter(({ type }) => type === "category").map(({ id, name }) => ({ id, name })),
         channels: host.filter(({ type }) => type !== "category").map(({ id, name, type, parent }) => ({ id, name, type, ...parent && { categoryId: parent } }))
     });
     function perform(action) {
@@ -59,6 +59,7 @@ async function open(target, answer, slow = false) {
             const found = host.find(channel => channel.id === id);
             return found && structuredClone(found);
         },
+        readChannelPermissions: async id => ({ id, name: id, type: "text", parent: null, synced: false, rules: [], roles: [{ id: "everyone", permissions: "0" }], own: "0" }),
         async changeChannel(action, requestId) {
             actions.push({ ...JSON.parse(JSON.stringify(action)), requestId });
             const own = answer && await answer(actions.length, () => perform(actions.at(-1)));
@@ -253,6 +254,22 @@ test("nothing typed on the create page is lost, also while a channel is created"
     await page.submit();
     assert.equal(page.actions[1].channel.name, "one two");
     assert.notEqual(page.actions[1].requestId, page.actions[0].requestId);
+});
+
+test("a private channel is made in one step and then asks who may see it", async () => {
+    const without = await open({ action: "create" });
+    assert.equal(without.ui.find("Private channel"), undefined);
+
+    const page = await open({ action: "create", id: "Games" }, undefined, false, { manageChannels: true, managePermissions: true });
+    await page.act(() => page.ui.find("Private channel").props.onChange(true));
+    assert.doesNotMatch(page.text(), /gets the permissions of its category/);
+    await page.escape();
+    assert.deepEqual(page.closed, []);
+    await page.type("Name", "Desk");
+    await page.submit();
+    assert.deepEqual(page.actions[0].channel, { name: "Desk", type: "text", parent: "Games", private: true });
+    assert.match(page.status(), /Created Desk\. Choose who else can see it/);
+    assert.match(page.text(), /Permissions of new/);
 });
 
 test("a community that is full says so", async () => {

@@ -701,7 +701,7 @@
 }
 
 .ic-channel-row > button:is(:hover, :focus-visible) {
-    background: var(--background-modifier-selected, #ffffff1a);
+    background: var(--interactive-background-selected, #8080803d);
 }
 
 .ic-channel-row > button:focus-visible,
@@ -713,6 +713,36 @@
 .ic-channel-row > button[aria-disabled="true"] {
     opacity: .4;
     cursor: default;
+}
+
+.ic-settings h3 {
+    margin: 0;
+    font-size: 16px;
+    font-weight: 600;
+    line-height: 20px;
+    color: var(--text-strong);
+}
+
+.ic-permission {
+    margin: 0;
+    padding: 0;
+    border: 0;
+}
+
+.ic-permission > legend {
+    font-weight: 600;
+    color: var(--text-strong);
+}
+
+.ic-permission > div:last-child {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 16px;
+    margin-top: 6px;
+}
+
+.ic-permission:disabled {
+    opacity: .7;
 }
 
 .ic-channel-tags {

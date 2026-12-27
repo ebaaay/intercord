@@ -485,6 +485,12 @@ export function createDesktopMembership(driver: Driver) {
             if (!session || status?.state !== "active") return Promise.reject(new Error("No member session"));
             return session.readChannel(status.memberId, id);
         },
+        readChannelPermissions(sender: Sender, visit: string, id: string) {
+            const session = find(sender, visit)?.session;
+            const status = session?.status();
+            if (!session || status?.state !== "active") return Promise.reject(new Error("No member session"));
+            return session.readChannelPermissions(status.memberId, id);
+        },
         changeChannel(sender: Sender, visit: string, action: ChannelAction, requestId: string) {
             const session = find(sender, visit)?.session;
             const status = session?.status();
