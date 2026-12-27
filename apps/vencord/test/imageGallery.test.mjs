@@ -207,8 +207,23 @@ test("a click opens Discord's viewer with nothing but the local picture, and it 
     open();
     for (const key of ["Tab", "Escape"]) for (const run of page.keys) run({ key });
     assert.deepEqual([page.focused(), page.keys.size], [2, 0]);
+    // The picture goes away under the open viewer. The next Escape is for somebody else.
+    open();
     page.show(undefined);
     assert.deepEqual(page.closed, ["Media Viewer Modal"]);
+    assert.deepEqual([page.focused(), page.keys.size], [2, 0]);
+});
+
+test("another file under the same ID is not shown as the old picture", async () => {
+    const old = image("photo"), other = { ...old, sha256: "f".repeat(64) };
+    let answer = old;
+    const page = chat({ load: async () => answer });
+    page.show([old]);
+    await page.scroll(0);
+    assert.deepEqual(page.shown(), ["blob:0"]);
+    answer = other;
+    page.show([other]);
+    assert.deepEqual([page.shown(), page.revoked], [[], ["blob:0"]]);
 });
 
 test("Discord's setting turns pictures into downloads, and a Discord without it shows them", () => {

@@ -76,7 +76,10 @@ const VIEWER = "Media Viewer Modal";
 let viewed: string | undefined;
 
 function Picture({ file, load, alone, limitTabs }: AttachmentProps & { alone: boolean; limitTabs?: () => void; }) {
+    // Set while the viewer shows this picture.
+    const forget = useRef<(() => void) | undefined>(undefined);
     const { box, picture, retry, broken } = usePicture(file, load, url => {
+        forget.current?.();
         if (viewed === url) closeModal(VIEWER);
     });
     // Only before the first load, so that the box never changes its size on screen.
@@ -88,14 +91,19 @@ function Picture({ file, load, alone, limitTabs }: AttachmentProps & { alone: bo
         if (picture.state !== "ready") return;
         viewed = picture.url;
         function closed() {
-            document.removeEventListener("keydown", escape, true);
+            forget.current?.();
             returnToRow(button.current);
         }
         // The viewer doesn't call onClose for this key.
         function escape(event: KeyboardEvent) {
             if (event.key === "Escape") closed();
         }
+        forget.current?.();
         document.addEventListener("keydown", escape, true);
+        forget.current = () => {
+            document.removeEventListener("keydown", escape, true);
+            forget.current = undefined;
+        };
         // The address stays inside this window. With a width and no height the viewer uses it as it
         // is, and without media options it has no button or menu that would report it.
         openImageModal({ url: picture.url, width: picture.size.width, alt: file.filename }, {
@@ -126,7 +134,7 @@ export function MessageAttachments({ id, files, load, limitTabs }: {
     const others = files.filter(file => !pictures.includes(file));
     return <div id={id} className="ic-message-attachments" role="group" aria-label="Attachments">
         {pictures.length > 0 && <div className="ic-pictures" data-count={pictures.length}>
-            {pictures.map(file => <Picture key={file.id} file={file} load={load} alone={pictures.length === 1} limitTabs={limitTabs} />)}
+            {pictures.map(file => <Picture key={file.id + file.sha256} file={file} load={load} alone={pictures.length === 1} limitTabs={limitTabs} />)}
         </div>}
         {others.map(file => <AttachmentDownload key={file.id} file={file} load={load} />)}
     </div>;
