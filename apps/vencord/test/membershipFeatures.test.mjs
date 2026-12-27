@@ -365,6 +365,23 @@ test("each kind of action has its own route and sends exactly its fields", async
     }
 });
 
+test("a removed timeout may have any revision, and a kick only the next generation", async () => {
+    const answer = revision => signedIn(() => ({ member_id: bob, target_generation: 7, revision, retry: false }));
+    for (const [kind, revision, state] of [
+        ["endTimeout", 0, "done"], ["endTimeout", 3, "done"], ["endTimeout", -1, "indeterminate"], ["endTimeout", "3", "indeterminate"],
+        ["kick", 8, "done"], ["kick", 9, "indeterminate"]
+    ]) {
+        const { call } = await answer(revision);
+        assert.deepEqual(await call("moderate", { kind, target: bob, generation: 7 }, "r"), { state }, `${kind} ${revision}`);
+    }
+});
+
+test("a host that asks to wait is not an unclear answer", async () => {
+    const { call, state } = await signedIn(fail(new RateLimitedResponse({ retryAfterMs: 1200, slowmode: false })));
+    assert.deepEqual(await call("moderate", { kind: "ban", target: bob }, "r"), { state: "limited", seconds: 2 });
+    assert.equal(state(), "active");
+});
+
 test("bans are read in checked pages", async () => {
     const ban = n => ({ member: member(n), discordId: String(n + 1), by: alice, at: 1_800_000_000_000, reason: null });
     const full = Array.from({ length: 100 }, (_, n) => ban(n));

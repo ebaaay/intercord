@@ -17,31 +17,34 @@ export function matchesBan(ban: Ban, search: string) {
     return [ban.discordId, ban.member, memberName(ban.member), ban.reason].some(text => text?.toLowerCase().includes(words));
 }
 
-export function BansPage({ session, server, guard, onSaved }: SettingsPageProps) {
+export function BansPage({ session, source, server, guard }: SettingsPageProps) {
     const [bans, setBans] = useState<Ban[]>([]);
     const [more, setMore] = useState(true);
     const [busy, setBusy] = useState(false);
     const [search, setSearch] = useState("");
     const { status, tell, note } = useSettingsStatus();
     const closed = useRef(false);
+    // Where the next page starts. Not the end of the list, because a ban can be
+    // removed from that while the rest still loads.
+    const last = useRef<string | undefined>(undefined);
 
-    async function load(from: Ban[]) {
+    async function load() {
         setBusy(true);
         note("Loading the bans…");
-        let list = from, next = true;
+        let next = true;
         try {
             for (let page = 0; next && page < PAGES; page++) {
-                const answer = await session.bans(list.at(-1)?.member);
+                const answer = await session.bans(last.current);
                 if (closed.current) return;
                 if (!answer) return tell("You can no longer see the bans.", true);
-                list = [...list, ...answer.bans];
+                last.current = answer.bans.at(-1)?.member ?? last.current;
                 next = answer.more;
-                setBans(list);
+                setBans(current => [...current, ...answer.bans]);
             }
             setMore(next);
             note();
         } catch {
-            if (!closed.current) tell(list.length ? "Couldn’t load all bans. The list below is not complete." : "Couldn’t load the bans.", true);
+            if (!closed.current) tell(last.current ? "Couldn’t load all bans. The list below is not complete." : "Couldn’t load the bans.", true);
         } finally {
             if (!closed.current) setBusy(false);
         }
@@ -49,17 +52,13 @@ export function BansPage({ session, server, guard, onSaved }: SettingsPageProps)
 
     useEffect(() => {
         closed.current = false;
-        void load([]);
+        void load();
         return () => { closed.current = true; };
     }, [session]);
 
     const found = useMemo(() => bans.filter(ban => matchesBan(ban, search)), [bans, search]);
     const names = useMemo(() => new Map(server.members.map(member => [member.id, member.name])), [server]);
     const dates = useMemo(() => new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }), []);
-    // The dialog needs only the session here. A banned person is no member.
-    const source = {
-        session, current: () => server, ended: () => guard.ended, subscribe: () => () => {}, refresh: onSaved
-    };
 
     return <SettingsForm guard={guard} status={status} dirty={false} saving={false} onSave={() => {}} onReset={() => {}}>
         <h2>Bans</h2>
@@ -83,14 +82,17 @@ export function BansPage({ session, server, guard, onSaved }: SettingsPageProps)
                         <span>Banned {dates.format(ban.at)} by <bdi>{names.get(ban.by) ?? memberName(ban.by)}</bdi></span>
                     </div>
                     <Button type="button" variant="secondary" disabled={guard.ended} aria-label={"Remove ban of " + name}
-                        onClick={() => openModeration(source, { id: ban.member, name }, "unban", () => {
+                        onClick={() => openModeration(source, {
+                            id: ban.member, name, discordId: ban.discordId ?? undefined,
+                            alike: bans.some(other => other.member !== ban.member && memberName(other.member) === name)
+                        }, "unban", () => {
                             setBans(current => current.filter(entry => entry.member !== ban.member));
                             tell(`${name} is no longer banned.`);
                         })}>Remove ban</Button>
                 </li>;
             })}
         </ul>
-        {more && !busy && !guard.ended && <Button type="button" variant="secondary" onClick={() => void load(bans)}>
+        {more && !busy && !guard.ended && <Button type="button" variant="secondary" onClick={() => void load()}>
             {bans.length ? "Load more" : "Try again"}
         </Button>}
     </SettingsForm>;

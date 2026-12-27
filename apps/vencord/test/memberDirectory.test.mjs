@@ -227,6 +227,30 @@ test("only an exact true offers the community's settings, and an older host offe
     }
 });
 
+test("only a host that says so lets a member ban, and names the administrator roles", async () => {
+    const { host, read } = sample();
+    const administrators = async () => (await read()).directory.roles.map(role => role.administrator);
+    // A host from before bans sends neither.
+    host.head.can = { ...rights, kick: true, moderate: true };
+    delete host.head.can.ban;
+    assert.equal((await read()).directory.can.ban, false);
+    assert.deepEqual(await administrators(), [undefined, undefined, undefined, undefined]);
+    host.head.can.ban = true;
+    host.head.roles = host.head.roles.map(role => ({ ...role, administrator: role.id === "blue" }));
+    const { can, roles, members } = (await read()).directory;
+    assert.equal(can.ban, true);
+    assert.deepEqual(roles.filter(role => role.administrator).map(role => role.id), ["blue"]);
+    assert.ok(members[1].roles.some(role => role.administrator));
+    for (const wrong of [1, "true", null]) {
+        host.head.can.ban = wrong;
+        await assert.rejects(read(), /Invalid member directory/);
+        host.head.can.ban = true;
+        host.head.roles[0] = { ...host.head.roles[0], administrator: wrong };
+        await assert.rejects(read(), /Invalid member directory/);
+        host.head.roles[0] = { ...host.head.roles[0], administrator: false };
+    }
+});
+
 test("what a newer host adds is ignored and never shown, granted or stored", async () => {
     const { host, read } = sample();
     const forum = {

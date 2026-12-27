@@ -1,6 +1,7 @@
 import { ForbiddenResponse, InvalidResponse, NonceConflict, UnauthorizedResponse } from "./chat";
 import { type FeatureSession, noBody, type RequestRule, requestTable, route, validGeneration, validMember, validRequestId, validRevision } from "./membershipFeature";
 import { reasonProblem } from "./moderationRules";
+import { RateLimitedResponse } from "./rateLimit";
 import { record, snowflake } from "./validation";
 
 export type TimeoutEntry = { member: string; generation: number; until: number; revision: number; };
@@ -15,6 +16,7 @@ export type ModerationAction = { target: string; reason?: string; } & (
 );
 export type ModerationResult =
     | { state: "done"; until?: number; }
+    | { state: "limited"; seconds: number; }
     | { state: "denied" | "conflict" | "invalid" | "unauthorized" | "indeterminate"; };
 
 export type Ban = { member: string; discordId: string | null; by: string; at: number; reason: string | null; };
@@ -173,6 +175,7 @@ export function createModeration({ base, status, stop, currentMember, send }: Fe
             }
             if (error instanceof ForbiddenResponse) return { state: "denied" };
             if (error instanceof NonceConflict) return { state: "conflict" };
+            if (error instanceof RateLimitedResponse) return { state: "limited", seconds: Math.ceil(error.limited.retryAfterMs / 1000) };
             if (error instanceof InvalidResponse) return { state: "invalid" };
             return { state: "indeterminate" };
         }

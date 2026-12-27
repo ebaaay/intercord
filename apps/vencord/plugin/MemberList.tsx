@@ -47,8 +47,8 @@ interface MemberScroller {
 function MemberRow({ ids, person, index, find }: Pick<Props, "ids" | "find"> & { person: Member; index: number; }) {
     const item = useListItem(String(index));
     const target = useRef<HTMLDivElement>(null);
-    return <Popout targetElementRef={target} position="left" renderPopout={() =>
-        <MemberRoles ids={ids} member={person} avatar={<MemberAvatar member={person} size={40} />} find={find} />}>
+    return <Popout targetElementRef={target} position="left" renderPopout={({ closePopout }) =>
+        <MemberRoles ids={ids} member={person} avatar={<MemberAvatar member={person} size={40} />} find={find} close={closePopout} />}>
         {(trigger, { isShown }) => <Row {...item} {...trigger} ref={target} selected={isShown}
             className={classes(members.member, rowStyle.member)} innerClassName={rowStyle.memberInner}
             onContextMenu={(event: MouseEvent) => openMemberMenu(event, person, find, ids)}

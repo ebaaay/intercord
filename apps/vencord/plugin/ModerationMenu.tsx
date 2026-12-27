@@ -20,10 +20,6 @@ function offered(source: SettingsSource | undefined, target: string) {
     return moderationKinds.filter(kind => !moderationRefusal(source.current(), source.session.memberId, target, kind));
 }
 
-export function canModerate(ids: ViewIds, target: string) {
-    return offered(sources.get(ids), target).some(kind => kind !== "endTimeout");
-}
-
 // Whether a timeout is running, asked when the menu opens. Until the answer is
 // there, and without one, the menu offers a new timeout only.
 function useTimedOut(source: SettingsSource | undefined, target: string, asks: boolean) {
@@ -39,10 +35,22 @@ function useTimedOut(source: SettingsSource | undefined, target: string, asks: b
     return timedOut;
 }
 
+// Whether the menu will have anything to offer. An administrator's timeout can
+// be ended but not started, so that alone needs a running one.
+export function useCanModerate(ids: ViewIds, target: string) {
+    const source = sources.get(ids);
+    const kinds = offered(source, target);
+    const onlyEnds = kinds.length === 1 && kinds[0] === "endTimeout";
+    const timedOut = useTimedOut(source, target, onlyEnds);
+    return onlyEnds ? timedOut : kinds.length > 0;
+}
+
 const labels: Record<ModerationKind, string> = { timeout: "Time out", endTimeout: "Remove timeout from", kick: "Kick", ban: "Ban" };
 
 // A hook, because Discord's menu accepts only its own items as children.
-export function useModerationItems(ids: ViewIds, target: Target | undefined) {
+// `leave` closes what the menu was opened from. Behind the dialog it would take
+// the first Escape.
+export function useModerationItems(ids: ViewIds, target: Target | undefined, leave?: () => void) {
     const source = sources.get(ids);
     const kinds = target ? offered(source, target.id) : [];
     const timedOut = useTimedOut(source, target?.id ?? "", kinds.includes("endTimeout"));
@@ -50,7 +58,10 @@ export function useModerationItems(ids: ViewIds, target: Target | undefined) {
     const items = kinds.filter(kind => kind !== "endTimeout" || timedOut).map(kind => {
         const label = kind === "timeout" && timedOut ? "Change timeout of" : labels[kind];
         return <Menu.MenuItem key={kind} id={"ic-" + kind} label={`${label} ${target.name}`} color={kind === "endTimeout" ? undefined : "danger"}
-            action={() => openModeration(source, target, kind)} />;
+            action={() => {
+                leave?.();
+                openModeration(source, target, kind);
+            }} />;
     });
     return items.length ? <Menu.MenuGroup key="moderation">{items}</Menu.MenuGroup> : null;
 }

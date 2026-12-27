@@ -315,7 +315,8 @@ export function DiscordMessage(props: Props) {
         </div>
         {showAuthor && shown && <Popout targetElementRef={author} position="right" shouldShow
             onRequestClose={() => setShowAuthor(undefined)}
-            renderPopout={() => <MemberRoles ids={props.ids} member={shown} avatar={<MemberAvatar member={shown} size={40} />} find={find} />}>
+            renderPopout={() => <MemberRoles ids={props.ids} member={shown} avatar={<MemberAvatar member={shown} size={40} />}
+                find={find} close={() => setShowAuthor(undefined)} />}>
             {() => null}
         </Popout>}
     </>;

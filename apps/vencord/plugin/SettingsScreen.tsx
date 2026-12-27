@@ -116,7 +116,7 @@ export function SettingsScreen({ modal, source, section, onLeave }: ScreenProps)
                         select(id);
                     })}>{label}</button>)}
             </nav>}
-            <Page key={open.id} session={source.session} server={server} guard={{ ...guard, held, ended }} onSaved={source.refresh} />
+            <Page key={open.id} session={source.session} source={source} server={server} guard={{ ...guard, held, ended }} onSaved={source.refresh} />
         </div> : <Paragraph role="status">You can no longer change these settings.</Paragraph>}
     </Modal>;
 }

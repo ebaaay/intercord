@@ -10,7 +10,14 @@ import type { Directory } from "./room";
 import type { SettingsSource } from "./SettingsScreen";
 
 export type DialogKind = ModerationKind | "unban";
-interface Target { id: string; name: string; }
+interface Target {
+    id: string;
+    name: string;
+    // From the ban list, for someone who is no member.
+    discordId?: string;
+    // Whether the list that it was chosen from shows this name twice.
+    alike?: boolean;
+}
 
 // The choices of Discord's own dialog.
 const durations: [seconds: number, label: string][] = [
@@ -56,15 +63,32 @@ const refusals: Record<Refusal, string> = {
     gone: "They are not a member any more."
 };
 
+const rejoined = "They left or joined again since you opened this. Close this and check the member list.";
+
 const reasonTexts = {
     empty: "Use at least one visible character, or leave this empty.",
     long: "Use at most 512 characters.",
     characters: "Remove line breaks, invisible characters and characters that change the text direction."
 };
 
-function refusalNow(server: Directory, source: SettingsSource, kind: DialogKind, target: Target) {
-    if (source.ended()) return "ended";
-    return kind === "unban" ? undefined : moderationRefusal(server, source.session.memberId, target.id, kind);
+function refusalNow(server: Directory, ended: boolean, me: string, kind: DialogKind, target: Target): Refusal | undefined {
+    if (ended) return "ended";
+    if (kind === "unban") return server.can?.ban ? undefined : "right";
+    return moderationRefusal(server, me, target.id, kind);
+}
+
+function generationOf(server: Directory, target: Target) {
+    return server.members.find(member => member.id === target.id)?.generation;
+}
+
+// Two members can have the same short name. Then the ID says which one this is.
+// Only the community vouches for it, as in the details of a member.
+function whoIsMeant(server: Directory, target: Target) {
+    if (!target.alike && !server.members.some(member => member.name === target.name && member.id !== target.id)) return undefined;
+    const discordId = target.discordId ?? server.members.find(member => member.id === target.id)?.discordId;
+    return "Someone else here has the same short name. " + (discordId
+        ? `This community says this is the Discord account ${discordId}. Nobody has checked that.`
+        : `This one has the Intercord ID ${target.id}.`);
 }
 
 interface Props {
@@ -77,6 +101,9 @@ interface Props {
 
 export function ModerationDialog({ modal, source, target, kind, onDone }: Props) {
     const [server, setServer] = useState(source.current);
+    const [ended, setEnded] = useState(source.ended);
+    // The membership that this window is about. Never act on a later one.
+    const [generation] = useState(() => generationOf(source.current(), target));
     const [seconds, setSeconds] = useState(durations[0][0]);
     const [reason, setReason] = useState("");
     const [busy, setBusy] = useState(false);
@@ -94,7 +121,12 @@ export function ModerationDialog({ modal, source, target, kind, onDone }: Props)
     }, []);
     useEffect(() => {
         closed.current = false;
-        const stop = source.subscribe(() => setServer(source.current()));
+        const update = () => {
+            setServer(source.current());
+            setEnded(source.ended());
+        };
+        update();
+        const stop = source.subscribe(update);
         return () => {
             closed.current = true;
             stop();
@@ -103,26 +135,30 @@ export function ModerationDialog({ modal, source, target, kind, onDone }: Props)
 
     const text = texts[kind];
     const problem = reason ? reasonProblem(reason) : undefined;
-    const refusal = unclear ? undefined : refusalNow(server, source, kind, target);
+    // The member list can change before the answer to our own request is here,
+    // and after an unclear answer because of it. Neither is a reason to stop.
+    const refusal = busy || unclear ? undefined : refusalNow(server, ended, source.session.memberId, kind, target);
+    const personal = kind === "ban" || kind === "unban";
+    const changed = !busy && !unclear && !refusal && !personal && generationOf(server, target) !== generation;
 
     function compose(): ModerationAction | undefined {
         const shared = { target: target.id, ...reason && { reason } };
         if (kind === "ban" || kind === "unban") return { kind, ...shared };
-        const generation = source.current().members.find(member => member.id === target.id)?.generation;
         if (generation === undefined) return undefined;
         return kind === "timeout" ? { kind, generation, seconds, ...shared } : { kind, generation, ...shared };
     }
 
     async function send() {
-        if (busy || refusal || problem) return;
+        if (busy || refusal || changed || problem) return;
         const action = unclear?.action ?? compose();
         if (!action) return setFailure("The community has not said which membership this is about. Close this and try again.");
         const attempt = unclear ?? { action, id: crypto.randomUUID() };
         setBusy(true);
         setFailure(undefined);
-        const { state } = await source.session.moderate(attempt.action, attempt.id).catch(() => ({ state: "indeterminate" as const }));
-        // The list changes in every case but one, also when this window has closed.
-        if (state !== "indeterminate") source.refresh();
+        const result = await source.session.moderate(attempt.action, attempt.id).catch(() => ({ state: "indeterminate" as const }));
+        const { state } = result;
+        // The list may have changed in every other case, also when this window has closed.
+        if (state !== "indeterminate" && state !== "limited") source.refresh();
         if (state === "done") {
             showToast({ text: `${target.name} ${text.done}.`, variant: "success" });
             onDone?.();
@@ -130,9 +166,12 @@ export function ModerationDialog({ modal, source, target, kind, onDone }: Props)
         if (closed.current) return;
         if (state === "done") return modal.onClose();
         setBusy(false);
-        setUnclear(state === "indeterminate" ? attempt : undefined);
+        // A refusal to hurry says nothing about an earlier unclear attempt.
+        setUnclear(state === "indeterminate" || state === "limited" && unclear ? attempt : undefined);
         setFailure({
             indeterminate: "The community did not confirm this. It may have happened. Try again to find out. Nothing is done twice.",
+            limited: `The community is getting too many requests, so ${unclear ? "it is still not clear whether this happened" : "nothing was done"}. ` +
+                `Try again in ${"seconds" in result ? result.seconds : 1} seconds.`,
             denied: "The community refused this. Your roles or theirs may have changed.",
             conflict: `${target.name} ${text.conflict}`,
             unauthorized: refusals.ended,
@@ -140,20 +179,23 @@ export function ModerationDialog({ modal, source, target, kind, onDone }: Props)
         }[state]);
     }
 
-    const notice = refusal ? refusals[refusal] : failure;
+    const notice = refusal ? refusals[refusal] : changed ? rejoined : failure;
+    const meant = whoIsMeant(server, target);
     const locked = busy || !!unclear;
     const fieldId = "ic-moderation-reason";
-    return <Modal {...modal} role="alertdialog" title={<>{text.title} <bdi>{target.name}</bdi></>}
+    // Discord also uses the title as the name for screen readers, so it is text.
+    return <Modal {...modal} role="alertdialog" title={`${text.title} ${target.name}`}
         notice={notice ? { message: notice, type: "critical" } : undefined}
         actions={[
             { text: "Cancel", variant: "secondary", onClick: modal.onClose },
             {
-                text: unclear ? "Try again" : text.button, onClick: send, loading: busy, disabled: busy || !!refusal || !!problem,
+                text: unclear ? "Try again" : text.button, onClick: send, loading: busy, disabled: busy || !!refusal || changed || !!problem,
                 variant: kind === "endTimeout" || kind === "unban" ? "primary" : "critical-primary"
             }
         ]}>
         <div className="ic-moderation" ref={form}>
             <Paragraph><bdi>{target.name}</bdi> {text.effect}</Paragraph>
+            {meant && <Paragraph>{meant}</Paragraph>}
             {kind === "timeout" && <fieldset disabled={locked}>
                 <legend>Duration</legend>
                 <div className="ic-moderation-durations">

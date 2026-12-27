@@ -36,11 +36,12 @@ function source(session, server = directory) {
     return {
         state, session, current: () => state.server, ended: () => state.ended, refresh: () => { state.refreshes++; },
         subscribe(changed) { state.listeners.add(changed); return () => state.listeners.delete(changed); },
-        update(next) { state.server = next; for (const changed of state.listeners) changed(); }
+        update(next) { state.server = next; for (const changed of state.listeners) changed(); },
+        end() { state.ended = true; for (const changed of state.listeners) changed(); }
     };
 }
 
-async function dialog(kind, answers, server) {
+async function dialog(kind, answers, server, who = target) {
     const { calls, session } = visit(answers), place = source(session, server), focused = [], frames = [];
     const ui = createRuntime({
         // The form can find the fields that were drawn in it.
@@ -53,7 +54,7 @@ async function dialog(kind, answers, server) {
     });
     const closed = [], toasts = [], done = [];
     const { ModerationDialog } = ui.load("ModerationDialog.tsx", "", { ...host, showToast: toast => toasts.push(toast.text), openModal: assert.fail });
-    ui.render(ModerationDialog, { modal: { onClose: () => closed.push(true) }, source: place, target, kind, onDone: () => done.push(true) });
+    ui.render(ModerationDialog, { modal: { onClose: () => closed.push(true) }, source: place, target: who, kind, onDone: () => done.push(true) });
     await ui.settle();
     return {
         ui, calls, place, closed, toasts, done, focused,
@@ -124,10 +125,15 @@ test("an unclear answer locks the fields and sends exactly the same again", asyn
     assert.match(screen.alert(), /did not confirm this. It may have happened/);
     assert.equal(screen.ui.find("Reason (optional)").props.disabled, true);
     assert.equal(screen.ui.all(({ type }) => type === "fieldset")[0].props.disabled, true);
-    // The member may have joined again since. The attempt keeps what it named.
-    screen.place.update({ ...directory, members: [person(me, [staff]), person(bob, [], 9)] });
-    await screen.press("Try again");
-    await screen.press("Try again");
+    // It may have worked, and then the list shows it. That must not stop the
+    // question. The attempt keeps what it named, also after a new join.
+    for (const members of [[person(me, [staff])], [person(me, [staff]), person(bob, [], 9)]]) {
+        screen.place.update({ ...directory, members });
+        await screen.ui.settle();
+        assert.match(screen.alert(), /did not confirm this/);
+        assert.equal(screen.ui.button("Try again").props.disabled, false);
+        await screen.press("Try again");
+    }
     assert.equal(screen.calls.length, 3);
     for (const call of screen.calls) assert.deepEqual(call, screen.calls[0]);
     assert.deepEqual([screen.closed.length, screen.place.state.refreshes], [1, 1]);
@@ -157,7 +163,9 @@ test("a change of rights, a departure and an ended session stop an open dialog",
     for (const [next, says] of [
         [{ ...directory, can: { moderate: false, kick: false, ban: false } }, /no longer have the permission/],
         [{ ...directory, members: [person(me, [staff])] }, /not a member any more/],
-        [{ ...directory, members: [person(me, [staff]), person(bob, [administrators])] }, /Nobody can time out an administrator/]
+        [{ ...directory, members: [person(me, [staff]), person(bob, [administrators])] }, /Nobody can time out an administrator/],
+        // The same person, but not the membership that this window is about.
+        [{ ...directory, members: [person(me, [staff]), person(bob, [], 9)] }, /left or joined again since you opened this/]
     ]) {
         const screen = await dialog("timeout");
         assert.equal(screen.alert(), "");
@@ -165,7 +173,33 @@ test("a change of rights, a departure and an ended session stop an open dialog",
         await screen.ui.settle();
         assert.match(screen.alert(), says);
         assert.equal(screen.ui.button("Time out").props.disabled, true);
+        await screen.press("Time out");
+        assert.equal(screen.calls.length, 0);
     }
+    // A ban is about the person.
+    const again = await dialog("ban", { moderate: { state: "done" } });
+    again.place.update({ ...directory, members: [person(me, [staff]), person(bob, [], 9)] });
+    await again.ui.settle();
+    await again.press("Ban");
+    assert.equal(again.closed.length, 1);
+    for (const kind of ["ban", "unban"]) {
+        const open = await dialog(kind), button = kind === "ban" ? "Ban" : "Remove ban";
+        open.place.update({ ...directory, can: { ...directory.can, ban: false } });
+        await open.ui.settle();
+        assert.match(open.alert(), /no longer have the permission/);
+        assert.equal(open.ui.button(button).props.disabled, true);
+        open.place.end();
+        await open.ui.settle();
+        assert.match(open.alert(), /session here has ended/);
+    }
+    // Asking again after the session ended says so instead of doing nothing.
+    const answers = [{ state: "indeterminate" }, { state: "unauthorized" }];
+    const lost = await dialog("kick", { moderate: () => answers.shift() });
+    await lost.press("Kick");
+    lost.place.end();
+    await lost.ui.settle();
+    await lost.press("Try again");
+    assert.match(lost.alert(), /session here has ended/);
     const screen = await dialog("ban", { moderate: { state: "unauthorized" } });
     await screen.press("Ban");
     assert.match(screen.alert(), /session here has ended/);
@@ -191,8 +225,59 @@ test("a second press while the first request runs sends nothing, and a bad reaso
     assert.deepEqual([screen.closed.length, screen.toasts.length, screen.place.state.refreshes], [0, 1, 1]);
 });
 
-async function menu(person, { timeouts = [], server = directory, ended = false } = {}) {
-    const { calls, session } = visit({ timeouts: { members: [], timeouts } });
+test("the member list may change before the answer does", async () => {
+    const waiting = Promise.withResolvers();
+    const screen = await dialog("kick", { moderate: () => waiting.promise });
+    await screen.press("Kick");
+    screen.place.update({ ...directory, members: [person(me, [staff])] });
+    await screen.ui.settle();
+    assert.equal(screen.alert(), "");
+    waiting.resolve({ state: "done" });
+    await screen.ui.settle();
+    assert.equal(screen.closed.length, 1);
+});
+
+test("a host that asks to wait did nothing, but does not settle an unclear attempt", async () => {
+    const limited = { state: "limited", seconds: 7 };
+    const plain = await dialog("kick", { moderate: limited });
+    await plain.press("Kick");
+    assert.match(plain.alert(), /nothing was done. Try again in 7 seconds/);
+    assert.equal(plain.ui.find("Reason (optional)").props.disabled, false);
+    assert.equal(plain.place.state.refreshes, 0);
+
+    const answers = [{ state: "indeterminate" }, limited, { state: "done" }];
+    const unclear = await dialog("kick", { moderate: () => answers.shift() });
+    await unclear.press("Kick");
+    await unclear.press("Try again");
+    assert.match(unclear.alert(), /still not clear whether this happened. Try again in 7 seconds/);
+    await unclear.press("Try again");
+    for (const call of unclear.calls) assert.deepEqual(call, unclear.calls[0]);
+    assert.deepEqual([unclear.calls.length, unclear.closed.length], [3, 1]);
+});
+
+test("the title is text, and an ID tells two members with the same short name apart", async () => {
+    const titles = [], twin = id("F");
+    const { session } = visit();
+    const open = async (members, who = target, kind = "kick") => {
+        const ui = createRuntime({ globals: { requestAnimationFrame() {}, cancelAnimationFrame() {} } });
+        const { ModerationDialog } = ui.load("ModerationDialog.tsx", "", { ...host, Modal: props => { titles.push(props.title); return props.children; } });
+        ui.render(ModerationDialog, { modal: {}, source: source(session, { ...directory, members }), target: who, kind });
+        await ui.settle();
+        return ui.text();
+    };
+    const bobby = { ...person(bob), discordId: "175928847299117063" }, other = { ...person(twin), name: target.name };
+    assert.doesNotMatch(await open([person(me, [staff]), bobby]), /same short name/);
+    // Discord copies the title into the name that a screen reader says.
+    assert.equal(titles[0], "Kick Member BBBBBBBB");
+    assert.match(await open([person(me, [staff]), bobby, other]),
+        /same short name. This community says this is the Discord account 175928847299117063. Nobody has checked that/);
+    assert.match(await open([person(me, [staff]), person(bob), other]), new RegExp("has the Intercord ID " + bob));
+    const banned = { ...target, discordId: "42", alike: true };
+    assert.match(await open([person(me, [staff])], banned, "unban"), /Discord account 42/);
+});
+
+async function menu(person, { timeouts = [], server = directory, ended = false, answer } = {}) {
+    const { calls, session } = visit({ timeouts: answer ?? { members: [], timeouts } });
     const place = source(session, server), ids = {}, ui = createRuntime(), opened = [];
     place.state.ended = ended;
     const module = ui.load("ModerationMenu.tsx", "", {
@@ -200,20 +285,28 @@ async function menu(person, { timeouts = [], server = directory, ended = false }
         openModeration: (_source, who, kind) => opened.push([kind, who.id])
     });
     const stop = module.offerModeration(ids, place);
-    ui.render(() => module.useModerationItems(ids, person), {});
+    // The popout's button, for the same member.
+    const button = createRuntime(), popout = button.load("ModerationMenu.tsx", "", {});
+    popout.offerModeration(ids, place);
+    let shown;
+    button.render(() => { shown = !!person && popout.useCanModerate(ids, person.id); return null; }, {});
+    await button.settle();
+    calls.length = 0;
+    ui.render(() => module.useModerationItems(ids, person, () => opened.push("left")), {});
     await ui.settle();
     const labels = () => ui.all(({ type }) => type === "button").map(node => ui.text(node));
-    return { ui, labels, opened, calls, module, ids, stop };
+    return { ui, labels, opened, calls, button: shown, stop };
 }
 
 test("the menu offers only what the host would accept for this member", async () => {
     const plain = await menu(target);
     assert.deepEqual(plain.labels(), ["Time out", "Kick", "Ban"].map(label => label + " Member BBBBBBBB"));
     plain.ui.button("Ban Member BBBBBBBB").props.onClick();
-    assert.deepEqual(plain.opened, [["ban", bob]]);
-    assert.equal(plain.module.canModerate(plain.ids, bob), true);
+    // What the menu was opened from closes first. Behind the dialog it would take
+    // the first Escape.
+    assert.deepEqual(plain.opened, ["left", ["ban", bob]]);
+    assert.equal(plain.button, true);
     plain.stop();
-    assert.equal(plain.module.canModerate(plain.ids, bob), false);
 
     const administrator = await menu({ id: admin, name: "Admin" });
     assert.deepEqual(administrator.labels(), ["Kick Admin", "Ban Admin"]);
@@ -221,7 +314,7 @@ test("the menu offers only what the host would accept for this member", async ()
     assert.deepEqual((await menu({ id: left, name: "Gone" })).labels(), ["Ban Gone"]);
     for (const nobody of [{ id: me, name: "Me" }, { id: owner, name: "Owner" }, undefined]) {
         const none = await menu(nobody);
-        assert.deepEqual([none.labels(), none.calls], [[], []]);
+        assert.deepEqual([none.labels(), none.calls, none.button], [[], [], false]);
     }
     assert.deepEqual((await menu(target, { ended: true })).labels(), []);
     const kicker = await menu(target, { server: { ...directory, can: { kick: true } } });
@@ -235,6 +328,25 @@ test("a running timeout can be changed or removed, also for an administrator", a
     assert.deepEqual((await menu(target, { timeouts: running(admin) })).labels().length, 3);
     assert.deepEqual((await menu({ id: admin, name: "Admin" }, { timeouts: running(admin) })).labels(),
         ["Remove timeout from Admin", "Kick Admin", "Ban Admin"]);
+    // Someone who may only time out: the button is there when the menu has something.
+    const server = { ...directory, can: { moderate: true } }, chief = { id: admin, name: "Admin" };
+    const free = await menu(chief, { server }), held = await menu(chief, { server, timeouts: running(admin) });
+    assert.deepEqual([free.button, free.labels()], [false, []]);
+    assert.deepEqual([held.button, held.labels()], [true, ["Remove timeout from Admin"]]);
+});
+
+test("an answer about timeouts that comes after the menu has closed is ignored", async () => {
+    const waiting = Promise.withResolvers(), ui = createRuntime(), ids = {}, written = [];
+    const { session } = visit({ timeouts: () => waiting.promise });
+    const { offerModeration, useModerationItems } = ui.load("ModerationMenu.tsx", "", {
+        Menu: { MenuGroup: "group", MenuItem: "item" }, useState: initial => [initial, value => written.push(value)]
+    });
+    offerModeration(ids, source(session));
+    ui.render(function Open() { return useModerationItems(ids, target); }, {});
+    ui.render(function Closed() { return null; }, {});
+    waiting.resolve({ members: [], timeouts: [{ member: bob, generation: 7, until: 5, revision: 0 }] });
+    await ui.settle();
+    assert.deepEqual(written, []);
 });
 
 const ban = (n, more) => ({ member: "m_" + String(n).padStart(43, "0"), discordId: String(1000 + n), by: me, at: 1_800_000_000_000, reason: null, ...more });
@@ -243,10 +355,11 @@ async function bansPage(pages, extra = {}) {
     const { calls, session } = visit({ bans: async after => { const page = pages(after); if (page instanceof Error) throw page; return page; } });
     const ui = createRuntime(), opened = [];
     const { BansPage } = ui.load("BansPage.tsx", "", { openModeration: (...args) => opened.push(args) });
-    ui.render(BansPage, { session, server: directory, guard: { report() {}, release() {}, held: 0, ended: false, ...extra }, onSaved() {} });
+    const place = source(session);
+    ui.render(BansPage, { session, source: place, server: directory, guard: { report() {}, release() {}, held: 0, ended: false, ...extra }, onSaved() {} });
     await ui.settle();
     return {
-        ui, calls, opened, rows: () => ui.all(({ type }) => type === "li").map(node => ui.text(node)),
+        ui, calls, place, opened, rows: () => ui.all(({ type }) => type === "li").map(node => ui.text(node)),
         count: () => ui.text(ui.all(({ props }) => props.id === "ic-bans-count")[0]),
         search: async text => { ui.find("Search bans").props.onChange(text); await ui.settle(); }
     };
@@ -268,13 +381,34 @@ test("the bans page loads every page, searches and removes a ban", async () => {
     assert.equal(screen.count(), "0 of 101 loaded bans match.");
     await screen.search("fake");
     screen.ui.find("Remove ban of Member 00000000").props.onClick();
-    const [, who, kind, done] = screen.opened[0];
-    assert.deepEqual([who.id, kind], [last[0].member, "unban"]);
+    const [from, who, kind, done] = screen.opened[0];
+    // The window follows the community itself, also after this page has gone.
+    assert.equal(from, screen.place);
+    assert.deepEqual([who.id, who.alike, kind], [last[0].member, true, "unban"]);
     done();
     await screen.ui.settle();
     assert.deepEqual(screen.rows(), []);
     await screen.search("");
     assert.equal(screen.rows().length, 100);
+});
+
+test("a ban that is removed while later pages load stays away", async () => {
+    const waiting = Promise.withResolvers(), first = Array.from({ length: 100 }, (_, n) => ban(n));
+    const screen = await bansPage(after => after ? waiting.promise : { bans: first, more: true });
+    assert.equal(screen.rows().length, 100);
+    screen.ui.all(({ type, props }) => type === "button" && props["aria-label"])[99].props.onClick();
+    const [, who, , done] = screen.opened[0];
+    assert.equal(who.id, first[99].member);
+    done();
+    waiting.resolve({ bans: [ban(100)], more: false });
+    await screen.ui.settle();
+    assert.equal(screen.count(), "100 bans");
+    assert.deepEqual(screen.calls.map(([, after]) => after), [undefined, first[99].member]);
+});
+
+test("after signing out, no ban can be removed", async () => {
+    const screen = await bansPage(() => ({ bans: [ban(1)], more: false }), { ended: true });
+    assert.equal(screen.ui.find("Remove ban of Member 00000000").props.disabled, true);
 });
 
 test("the bans page says when nobody is banned, when it is incomplete and when it may not look", async () => {
