@@ -18,6 +18,7 @@ import { channelDraftKey, syncChannelDrafts, updateChannelDraft, type ChannelDra
 import { guardHeldKeys } from "./messageKeys";
 import { focusView } from "./rowFocus";
 import { createDirectoryRefresh, reconcileDirectory } from "./directoryRefresh";
+import { createSpread } from "./liveSpread";
 import { refreshWhenShown } from "./shownRefresh";
 import { ChannelSettings } from "./ChannelSettings";
 import type { Directory, OwnershipSummary, OwnershipView } from "./room";
@@ -119,6 +120,8 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
     reloadReads.current = reload;
     const [expanded, setExpanded] = useState(() => window.innerWidth >= 1000);
     const refreshDirectory = useRef<() => void>(() => {});
+    const spread = useMemo(createSpread, []);
+    useEffect(() => spread.stop, []);
     const forumRefresh = useRef<(failedOnly?: boolean) => void>(() => {});
     const resumeDirectory = useRef<Directory | undefined>(undefined);
     const lastChannel = useRef<ReturnType<typeof trackLastChannel> | null>(null);
@@ -171,9 +174,11 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
                         continue;
                     }
                     if (notice !== "idle") {
-                        // The directory does not say who owns the community.
-                        readOwnership(true);
-                        refreshDirectory.current();
+                        spread.run(() => {
+                            // The directory does not say who owns the community.
+                            readOwnership(true);
+                            refreshDirectory.current();
+                        });
                     }
                     // Idle notices only retry a failed read. Others keep their pages.
                     forumRefresh.current(notice === "idle");
@@ -279,7 +284,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
                     ? () => openModal(props => <ChannelSettings modal={props} session={session} onSaved={() => refreshDirectory.current()} />)
                     : undefined} />}
             list={channel && server && <GuildChannels ids={ids} address={address} onInvite={onInvite} read={read}
-                channels={server.channels} selected={channel.id} select={next => {
+                channels={server.channels} categories={server.categories} selected={channel.id} select={next => {
                     if (visible.current !== server) return;
                     setView(current => current?.server === server ? { ...current, channel: next } : current);
                     lastChannel.current?.choose(next.id);
