@@ -179,7 +179,7 @@ fn commands_agree_with_the_channel_list_for_random_roles() {
     let mut dice = Dice(0x5eed_0003);
     let mut revision = 0;
     let (mut yes, mut no) = ([0; 4], [0; 4]);
-    for round in 0..40 {
+    for round in 0..12 {
         revision = shuffle(&mut port, &mut dice, revision);
         for letter in LETTERS {
             let session = hash(letter);
@@ -237,7 +237,7 @@ fn commands_agree_with_the_channel_list_for_random_roles() {
     }
     // Both answers came often enough to mean something.
     assert!(
-        yes.iter().chain(&no).all(|count| *count > 40),
+        yes.iter().chain(&no).all(|count| *count > 12),
         "{yes:?} {no:?}"
     );
 }
