@@ -10,6 +10,7 @@ import type { ForumThread, ForumVisibility } from "./forum";
 import { UnauthorizedResponse } from "./chat";
 import { Header, TextIcon, MembersIcon, chat, search } from "./discordParts";
 import { limitRules, RateLimitedResponse, unlessLimited, type ActiveLimit } from "./rateLimit";
+import { InviteWarning } from "./InviteWarning";
 import { RateLimitNotice, useSecondsLeft } from "./RateLimitNotice";
 import type { Room } from "./room";
 import { forumMemberName, useForum } from "./forumList";
@@ -192,6 +193,7 @@ export function ForumConversation({ room, expanded, toggle, restoreAdmissionFocu
                     </div>
                     <textarea aria-label="Starter message" placeholder="Write the first post…" value={content} rows={3}
                         maxLength={2000} disabled={busy} onChange={event => setContent(event.target.value)} />
+                    <InviteWarning text={title + "\n" + content} />
                     <RateLimitNotice limit={limited} seconds={waitSeconds} />
                     <Button size="small" disabled={busy || waitSeconds > 0} type="submit">Create post</Button>
                 </form>}
