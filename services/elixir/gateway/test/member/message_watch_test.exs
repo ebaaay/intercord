@@ -398,6 +398,38 @@ defmodule Intercord.Gateway.Member.MessageWatchTest do
     assert_receive {:frames, ^pid, _}, 5_000
   end
 
+  test "a check counts only for the channel it was made for" do
+    session = sha(random())
+    pid = socket(session)
+    say(pid, %{op: "watch", channel: "general"})
+    assert_receive {:"$gen_call", from, {_, bytes, _}}, 10_000
+    assert Jason.decode!(bytes)["channel"] == "general"
+    # The client goes on to a channel that it may not read.
+    say(pid, %{op: "watch", channel: "staff"})
+    Process.sleep(50)
+    respond(from, %{})
+    check(session, "staff", %{ok: false, error: "denied"})
+    assert_receive {:frames, ^pid, frames}, 10_000
+    assert frames == [%{"op" => "unwatched", "channel" => "staff"}]
+    refute_receive {:frames, _, _}, 100
+  end
+
+  test "a socket that changes its channel while it waits is checked once, for the new one" do
+    first = socket(sha(random()))
+    session = sha(random())
+    pid = socket(session)
+    say(first, %{op: "watch", channel: "general"})
+    assert_receive {:"$gen_call", from, _}, 10_000
+    say(pid, %{op: "watch", channel: "general"})
+    Process.sleep(50)
+    say(pid, %{op: "watch", channel: "news"})
+    Process.sleep(50)
+    respond(from, %{})
+    check(session, "news", %{})
+    assert_receive {:frames, ^pid, [%{"op" => "watching", "channel" => "news"}]}, 10_000
+    refute_receive {:"$gen_call", _, _}, 700
+  end
+
   test "whoever has just opened a channel is answered before the waiting notices" do
     waiting = for _ <- 1..5, do: (session = sha(random()); watching(session); session)
     new = sha(random())
