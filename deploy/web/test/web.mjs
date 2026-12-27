@@ -193,6 +193,7 @@ const steps = {
         // It is one client however the address is written. The next /64 is not,
         // but only 15 pass for the whole /48.
         const extra = await passed(3, () => start("2001:db8:1:1:ffff:1:2:3"));
+        console.log("clients extra request: " + extra);
         assert.ok(extra <= 1, "starts from another /64: " + extra + " passed");
         assert.equal(await passed(12, () => start("2001:db8:1:2::1")), 5 - extra,
             "starts from the next /64");
