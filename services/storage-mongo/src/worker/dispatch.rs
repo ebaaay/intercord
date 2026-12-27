@@ -530,6 +530,9 @@ mod tests {
                 "message_edit",
                 "message_page",
                 "post",
+                "react",
+                "reactions_remove",
+                "reactors",
                 "timeouts",
                 "voice_admit"
             ]

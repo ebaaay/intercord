@@ -15,6 +15,7 @@ pub const MAX_REVISION: i64 = (1_i64 << 53) - 1;
 pub const KICK_MEMBERS: u64 = 1 << 1;
 pub const ADMINISTRATOR: u64 = 1 << 3;
 pub const MANAGE_CHANNELS: u64 = 1 << 4;
+pub const ADD_REACTIONS: u64 = 1 << 6;
 pub const VIEW_CHANNEL: u64 = 1 << 10;
 pub const SEND_MESSAGES: u64 = 1 << 11;
 pub const MANAGE_MESSAGES: u64 = 1 << 13;
@@ -29,7 +30,6 @@ pub const BYPASS_SLOWMODE: u64 = 1 << 52;
 
 // Named for later features. Nothing checks these yet.
 pub const BAN_MEMBERS: u64 = 1 << 2;
-pub const ADD_REACTIONS: u64 = 1 << 6;
 pub const VIEW_AUDIT_LOG: u64 = 1 << 7;
 pub const STREAM: u64 = 1 << 9;
 pub const EMBED_LINKS: u64 = 1 << 14;
@@ -116,6 +116,7 @@ pub enum Action {
     History,
     Send,
     ManageMessages,
+    React,
     Connect,
     Speak,
 }
@@ -373,6 +374,7 @@ pub fn permissions(
         Action::Connect => VIEW_CHANNEL | CONNECT,
         Action::Speak => VIEW_CHANNEL | CONNECT | SPEAK,
         Action::ManageMessages => VIEW_CHANNEL | READ_MESSAGE_HISTORY | MANAGE_MESSAGES,
+        Action::React => VIEW_CHANNEL | READ_MESSAGE_HISTORY | ADD_REACTIONS,
     };
     Ok(channel_bits(config, member, owner, channel)? & required)
 }

@@ -87,6 +87,40 @@ these places:
   [advises against mixing](https://docs.scylladb.com/manual/stable/features/lwt.html)
   conditional and plain writes to the same rows.
 
+## Reactions
+
+```sql
+CREATE TABLE message_reactions (
+    origin text,
+    community text,
+    channel text,
+    message_id text,
+    counts frozen<list<tuple<text, bigint>>> static,
+    member text,
+    emojis map<text, timestamp>,
+    PRIMARY KEY ((origin, community, channel, message_id), member)
+);
+```
+
+One partition holds all reactions of a message, at most one row per member. The
+static column is the counts row of the MongoDB adapter. A page reads the static
+column and the reader's own row.
+
+- MongoDB changes the member's row, the counts, the change log and the limit in
+  one transaction. In ScyllaDB, a
+  [conditional batch](https://docs.scylladb.com/manual/stable/features/lwt.html)
+  within the partition covers the member's row and the counts, on the condition
+  that the counts are still what was read. That also keeps the limit of 20
+  emoji when two members add different ones at once.
+- The log row comes after that batch, as for edits. A repeated request finds the
+  reaction in place, so the adapter must write a log row that a crash left out.
+- The batch cannot check that the message still exists, because that is another
+  partition. A deletion marks the message first and then deletes the partition.
+  A reaction that slipped in between must be removed by the same repair worker,
+  and readers ignore reactions of a deleted message.
+- "Who reacted" reads the partition in member order and filters by emoji.
+- The limit per member needs a conditional update on one row.
+
 ## Forum write limits
 
 The limit on forum posts and replies needs its own table, partitioned by

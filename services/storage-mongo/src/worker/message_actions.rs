@@ -20,7 +20,7 @@ use super::{
 };
 use intercord_storage::roles::{self, Action};
 use mongodb::bson::{doc, Bson};
-use serde::Deserialize;
+use serde::{de::Error as _, Deserialize, Deserializer};
 use serde_json::json;
 use std::collections::BTreeSet;
 
@@ -48,13 +48,33 @@ pub(super) struct MessagePage {
     /// The last change the client knows. It learns all later ones.
     #[serde(default, deserialize_with = "optional_non_null")]
     pub since: Option<Marker>,
+    /// What else to say about each message. Older gateways refuse a page with
+    /// fields they do not know, so they get only what they ask for.
+    #[serde(default, deserialize_with = "extras")]
+    pub with: BTreeSet<Extra>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Extra {
+    Reactions,
+}
+
+fn extras<'de, D: Deserializer<'de>>(input: D) -> Result<BTreeSet<Extra>, D::Error> {
+    let named = Vec::<Extra>::deserialize(input)?;
+    let extras: BTreeSet<_> = named.iter().copied().collect();
+    if named.is_empty() || extras.len() != named.len() {
+        return Err(D::Error::custom("invalid list of extras"));
+    }
+    Ok(extras)
 }
 
 request!(
     MessagePage,
     "message_page",
-    optional: ["before", "since"],
-    example: { "session": "b".repeat(64), "channel": "general", "before": 50, "since": "0" }
+    optional: ["before", "since", "with"],
+    example: { "session": "b".repeat(64), "channel": "general", "before": 50, "since": "0",
+        "with": ["reactions"] }
 );
 
 #[derive(Deserialize)]
@@ -144,9 +164,12 @@ impl MemberCommand for MessagePage {
 
     fn run(input: &Self, ctx: &mut Context<'_>, granted: TextGrant) -> MongoResult<Reply> {
         let manages = manages(ctx, &granted, &input.channel)?;
-        let MessagePage { before, since, .. } = *input;
-        ctx.store
-            .message_page(ctx.session, &input.channel, before, since, manages)
+        let reactions = input.with.contains(&Extra::Reactions);
+        let viewer = Viewer {
+            manages,
+            reactions: reactions.then_some(ctx.actor.member.as_str()),
+        };
+        ctx.store.message_page(ctx.session, input, viewer)
     }
 }
 
@@ -195,8 +218,15 @@ impl MemberCommand for MessageDelete {
     }
 }
 
+/// Who reads a page.
+struct Viewer<'a> {
+    manages: bool,
+    /// The member whose own reactions to mark, if the page shows reactions.
+    reactions: Option<&'a str>,
+}
+
 /// Whether the member may delete the messages of others in this channel.
-fn manages(ctx: &Context<'_>, granted: &TextGrant, channel: &str) -> MongoResult<bool> {
+pub(super) fn manages(ctx: &Context<'_>, granted: &TextGrant, channel: &str) -> MongoResult<bool> {
     let permissions = roles::permissions(
         &granted.config,
         Some((&ctx.actor.member, ctx.actor.revision)),
@@ -210,7 +240,7 @@ fn manages(ctx: &Context<'_>, granted: &TextGrant, channel: &str) -> MongoResult
 
 /// What an earlier request with this nonce was. Posts have receipts without a
 /// kind in the same collection, so one nonce never means two things.
-enum Receipt {
+pub(super) enum Receipt {
     New,
     /// This exact request.
     Repeated,
@@ -220,14 +250,19 @@ enum Receipt {
 }
 
 impl Store<'_> {
-    fn message_nonce(&self, channel: &str, member: &str, nonce: impl Into<Bson>) -> Document {
+    pub(super) fn message_nonce(
+        &self,
+        channel: &str,
+        member: &str,
+        nonce: impl Into<Bson>,
+    ) -> Document {
         let mut key = self.channel_key(channel);
         key.insert("author", member);
         key.insert("nonce", nonce);
         key
     }
 
-    fn receipt(
+    pub(super) fn receipt(
         &self,
         session: &mut ClientSession,
         key: &Document,
@@ -258,11 +293,15 @@ impl Store<'_> {
     fn message_page(
         &self,
         session: &mut ClientSession,
-        channel: &str,
-        before: Option<i64>,
-        since: Option<Marker>,
-        manages: bool,
+        request: &MessagePage,
+        viewer: Viewer<'_>,
     ) -> MongoResult<Reply> {
+        let MessagePage {
+            ref channel,
+            before,
+            since,
+            ..
+        } = *request;
         let mut rows = self.newest_messages(session, channel, before, PAGE + 1)?;
         let more = rows.len() > PAGE as usize;
         rows.truncate(PAGE as usize);
@@ -271,10 +310,17 @@ impl Store<'_> {
         let mut messages: Vec<_> = rows.into_iter().map(|(_, message)| message).collect();
         self.mark_deleted_parents(session, channel, &mut messages)?;
         let latest = self.latest_change(session, channel)?;
-        let changes = match since {
+        let mut changes = match since {
             Some(since) => self.changes_since(session, channel, since, latest)?,
             None => Changes::default(),
         };
+        if let Some(member) = viewer.reactions {
+            let shown = messages.iter_mut().chain(&mut changes.updated);
+            let numbered = shown.map(|message| Ok((message.number()?, message)));
+            let numbered = numbered.collect::<MongoResult<_>>()?;
+            self.add_reactions(session, channel, member, numbered)?;
+            changes = changes.bounded()?;
+        }
         let authors: BTreeSet<_> = messages
             .iter()
             .chain(&changes.updated)
@@ -286,7 +332,7 @@ impl Store<'_> {
             "messages":messages,
             "nextBefore":next_before,
             // For the controls that a client shows. Each deletion checks again.
-            "canManage":manages,
+            "canManage":viewer.manages,
             "change":latest,
             "updated":changes.updated,
             "deleted":changes.deleted,
@@ -429,6 +475,7 @@ impl Store<'_> {
             .session(&mut *session)
             .run()?;
         self.withdraw_files(session, channel, &message)?;
+        self.drop_reactions(session, channel, *seq)?;
         self.record_change(session, channel, *seq, Change::Delete, now)?;
         self.count_change(session, channel, actor, now)?;
         let posted = *row.get_datetime("createdAt").map_err(|_| corrupt())?;

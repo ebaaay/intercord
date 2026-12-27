@@ -91,6 +91,7 @@ async function ready(route) {
         historyPagination: { version: 1 },
         messageAttachments: { version: 1 },
         memberMessageActions: { version: 1 },
+        memberMessageReactions: { version: 1 },
         forumPagination: { version: 1 },
         memberDirectory: { version: 1 },
         attachmentLimits: { version: 1, maxFileBytes: 1048576, maxFilesPerMessage: 2 }

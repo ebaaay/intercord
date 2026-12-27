@@ -29,7 +29,7 @@ const SEEDED: [&str; 4] = [
 /// Every collection and index that a community needs, by the server's names.
 /// Written out by hand on purpose. The table in schema.rs drives `--init`, the
 /// checks and the other tests, so an entry lost there would go unnoticed.
-const EXPECTED: [(&str, &[&str]); 22] = [
+const EXPECTED: [(&str, &[&str]); 24] = [
     ("attachment_nonces", &[]),
     ("attachments", &[]),
     (
@@ -50,6 +50,7 @@ const EXPECTED: [(&str, &[&str]); 22] = [
     ),
     ("message_changes", &[]),
     ("message_limits", &[]),
+    ("message_reactions", &[]),
     (
         "messages",
         &[
@@ -68,6 +69,7 @@ const EXPECTED: [(&str, &[&str]); 22] = [
     ("ownership_consents", &[]),
     ("policies", &[]),
     ("proofs", &["expires_1 expiry"]),
+    ("reaction_limits", &[]),
     ("role_config", &[]),
 ];
 
@@ -358,13 +360,19 @@ fn creates_what_the_worker_needs() {
 
 #[test]
 #[ignore = "supply a pinned local mongod for the private temporary server"]
-fn the_worker_requires_all_but_three_entries() {
+fn the_worker_requires_all_but_a_few_entries() {
     let fixture = Fixture::create();
     let db = fixture.database();
     for (name, indexes) in EXPECTED {
-        // The first join creates the ownership collection, and the first edit
-        // or deletion the two about messages.
-        let later = ["message_changes", "message_limits", "ownership"];
+        // The first join creates the ownership collection, the first edit or
+        // deletion the two about messages and the first reaction its own two.
+        let later = [
+            "message_changes",
+            "message_limits",
+            "message_reactions",
+            "ownership",
+            "reaction_limits",
+        ];
         fixture.rename(name, "elsewhere");
         check(&fixture, later.contains(&name));
         fixture.rename("elsewhere", name);

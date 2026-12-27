@@ -19,6 +19,7 @@ mod hierarchy;
 mod init;
 mod member_lookup;
 mod message_actions;
+mod message_reactions;
 mod messages;
 mod moderation;
 mod owner_invite;

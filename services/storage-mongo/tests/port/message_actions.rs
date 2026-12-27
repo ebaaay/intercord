@@ -595,8 +595,8 @@ fn a_client_that_was_away_finds_every_change() {
     assert_eq!(current["updated"], json!([]));
     assert_eq!(current["deleted"], json!([]));
 
-    // A change that is not in the log means starting again. So do too many
-    // changes, or too much text.
+    // A change that is not in the log means starting again. So does too much
+    // text.
     let other = marker(&db, "other", 1);
     for unknown in [
         at(6).replacen("6.", "7.", 1),
@@ -625,10 +625,6 @@ fn a_client_that_was_away_finds_every_change() {
     let hundred = port.send(page_since("bob-3", "general", at(6)));
     assert_eq!(hundred["reset"], false);
     assert_eq!(hundred["change"], at(106));
-    let more = port.send(page_since("bob-3", "general", at(5)));
-    assert_eq!(more["reset"], true);
-    assert_eq!(more["updated"], json!([]));
-    assert_eq!(more["deleted"], json!([]));
     db.collection::<Document>("messages")
         .update_many(
             doc! {"_id.channel":"general","deletedAt":{"$exists":false}},
