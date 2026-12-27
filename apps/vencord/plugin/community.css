@@ -317,6 +317,25 @@
     }
 }
 
+.ic-invites {
+    display: grid;
+    gap: 8px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.ic-invites li {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 8px 12px;
+    border-radius: var(--radius-md, 8px);
+    background: var(--background-surface-higher);
+    overflow-wrap: anywhere;
+}
+
 .ic-forum {
     display: grid;
     gap: 12px;
@@ -464,9 +483,26 @@
 .ic-attachment-controls,
 .ic-attachment-list li {
     align-items: center;
+    color: var(--text-default);
     display: flex;
     flex-wrap: wrap;
     gap: 8px;
+}
+
+.ic-upload {
+    align-items: center;
+    color: var(--text-default);
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.ic-upload progress {
+    accent-color: var(--brand-500);
+}
+
+.ic-upload bdi {
+    overflow-wrap: anywhere;
 }
 
 .ic-attachment-list {

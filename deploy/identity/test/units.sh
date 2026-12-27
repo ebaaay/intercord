@@ -42,6 +42,26 @@ refused 'Run intercord-id.sh install first' "${tool[@]}" create-keys "$root/depl
 printf '#!/bin/sh\necho false\n' >"$work/old-node"
 chmod 755 "$work/old-node"
 refused 'older than Node 24' "${tool[@]}" install "$work/old-node"
+# The last version before the limit, and a program of the dependency that wants
+# to run as root while it is installed.
+cat >"$work/node-23" <<SH
+#!/bin/sh
+exec "$node" -e 'Object.defineProperty(process, "versions", { value: { node: "23.99.0" } }); console.log(eval(process.argv[1]))' "\$2"
+SH
+chmod 755 "$work/node-23"
+[[ $("$work/node-23" -p process.versions.node) == 23.99.0 ]] || fail 'this is not Node 23'
+refused 'older than Node 24' "${tool[@]}" install "$work/node-23"
+mkdir "$work/scripts"
+cp -r "$root/deploy" "$work/scripts/deploy"
+mkdir "$work/scripts/services"
+cp -r "$root/services/identity" "$work/scripts/services/identity"
+"$node" -e '
+    const fs = require("fs"), [, file, mark] = process.argv, settings = JSON.parse(fs.readFileSync(file));
+    settings.scripts.preinstall = settings.scripts.postinstall = "touch " + mark;
+    fs.writeFileSync(file, JSON.stringify(settings));
+' "$work/scripts/services/identity/package.json" "$work/script-ran"
+"$work/scripts/deploy/identity/intercord-id.sh" install "$node"
+[[ ! -e $work/script-ran ]] || fail 'npm ran a script of a package as root'
 "${tool[@]}" install "$node"
 systemd-analyze verify /etc/systemd/system/intercord-id.service
 [[ ! -e /opt/intercord-id/current/src/privateStaging.mjs ]] || fail 'test code was installed'
@@ -155,6 +175,7 @@ systemctl stop intercord-id
 if runuser -u nobody -- mkdir /run/intercord-id 2>/dev/null; then fail 'another user can take its folder'; fi
 systemctl start intercord-id
 opens || fail 'no answer after a stop'
+[[ $(show RestrictAddressFamilies | tr ' ' '\n' | sort | xargs) == 'AF_INET AF_INET6 AF_NETLINK AF_UNIX' ]] || fail 'it may use other kinds of connections'
 calls=" $(show SystemCallFilter) "
 for call in io_uring_setup mount ptrace reboot; do [[ $calls != *" $call "* ]] || fail "it may use $call"; done
 [[ $calls == *' socket '* ]] || fail 'cannot read the system calls'
@@ -287,6 +308,20 @@ refused 'issuer cannot change' "${tool[@]}" update-settings "$work/bad.json"
 sha256sum --quiet --check "$work/identity" || fail 'a refused run changed the settings'
 
 echo '== update and go back'
+# Installed while stopped, started by hand and crashed once. It works, so the
+# next version must not take its place.
+systemctl stop intercord-id
+"${tool[@]}" install "$node"
+started=$(readlink /opt/intercord-id/current)
+systemctl start intercord-id
+opens || fail 'no answer after a start by hand'
+pid=$(show MainPID)
+kill -KILL "$pid"
+settle changed || fail 'no restart'
+[[ $(show NRestarts) == 1 ]] || fail 'it did not crash once'
+sleep 31
+"${tool[@]}" install "$node"
+[[ $(readlink /opt/intercord-id/previous) == "$started" && -x /opt/intercord-id/$started/node ]] || fail 'a version that works was deleted'
 before=$(readlink /opt/intercord-id/current)
 "${tool[@]}" install "$node"
 after=$(readlink /opt/intercord-id/current)

@@ -75,9 +75,9 @@ RestrictNamespaces=true
 RestrictRealtime=true
 RestrictSUIDSGID=true
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
-# Neither needs to reach anything outside this machine.
+# Everything goes through the socket, so nobody may use the port, not even on
+# this machine. Otherwise any user could fill MongoDB's connections and memory.
 IPAddressDeny=any
-IPAddressAllow=localhost
 InaccessiblePaths=-/run/dbus -/var/log -/etc/ssh -/etc/intercord -/etc/intercord-id/keys
 SystemCallArchitectures=native
 SystemCallFilter=@system-service

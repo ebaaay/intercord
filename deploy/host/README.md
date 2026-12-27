@@ -45,7 +45,7 @@ Give the ID to the people who run the sign-in service: it is `INTERCORD_COMMUNIT
 
 The database and the gateway run as the same system user, `intercord-host`. The worker accepts only a database socket that no other user can open, so a MongoDB that runs as `mongodb` does not work with it.
 
-Any user of a machine can take a free port and wait there for what was meant for a service. So the gateway has no port, and the worker reaches the database only through the socket. MongoDB cannot run without a port, but nothing here connects to it. If somebody else has taken it, the database does not start.
+Any user of a machine can take a free port and wait there for what was meant for a service. So the gateway has no port, and the worker reaches the database only through the socket. MongoDB cannot run without a port, but nothing here connects to it, and the unit lets nobody else connect either. In an unprivileged container that rule has no effect, so a user of the container could fill the connections of the database. Give nobody else an account there. If somebody else has taken it, the database does not start.
 
 **Memory.** `intercord-db` may use 1 GB, with 0.25 GB of it as MongoDB's cache. With 256 members, the most that one community takes today, 100,000 messages, eight people reading and four uploading at once, MongoDB used 240 MB. For much more, raise both together: change the cache in `/etc/intercord-host/db.env` and the limit (`MemoryMax`) with `systemctl edit intercord-db`. A database that goes over its limit is ended and starts again by itself, and the gateway reconnects.
 

@@ -9,7 +9,7 @@ import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { setTimeout as delay } from "node:timers/promises";
 
-import { browser, callback, discord, random } from "../../../services/identity/test/productPeer.mjs";
+import { browser, callback, discord, enterCode, pairingCode, random } from "../../../services/identity/test/productPeer.mjs";
 
 const [socketPath, wait] = process.argv.slice(2);
 const say = word => process.stdout.write(word + "\n");
@@ -42,10 +42,12 @@ for (let i = 0; !first; i++) {
         await delay(50);
     }
 }
-assert.ok(first.status === 200 && first.nonce);
+assert.ok(first.status === 200 && first.body.includes('name="handle"'));
 say("open");
 if (wait) {
-    const { location } = await person.page("/sign-in", { nonce: first.nonce });
+    const { destinations: [target] } = JSON.parse(readFileSync("/etc/intercord-id/keys/identity.json"));
+    const code = await pairingCode(client, { origin: target.origin, community_id: target.communityId });
+    const { location } = await person.page("/sign-in", { nonce: (await enterCode(person, code)).nonce });
     const state = new URL(location).searchParams.get("state");
     const back = await person.page(callback + "?" + new URLSearchParams({ code: random(), iss: discord, state }));
     assert.equal(back.location, "/pair");

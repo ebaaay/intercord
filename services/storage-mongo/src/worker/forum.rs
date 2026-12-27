@@ -1183,9 +1183,8 @@ impl Store<'_> {
         };
         let _ = self.counter(session)?;
         let mut conditions = vec![
+            rows::of_community(self.scope),
             doc! {
-                "_id.origin": self.scope.origin,
-                "_id.community": self.scope.community_id,
                 "channel": request.channel,
                 "archived": request.archived
             },
