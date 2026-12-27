@@ -412,6 +412,7 @@ mod tests {
                 "apply_timeout",
                 "attachment_get",
                 "attachment_upload",
+                "channel_read",
                 "forum_list",
                 "forum_post",
                 "forum_reply",
