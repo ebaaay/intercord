@@ -158,7 +158,7 @@ defmodule Intercord.Gateway.Member.ChannelSettingsTest do
           {%{channel: "help", retry: true, changed: false, voice: []}, 200, false},
           {%{ok: false, error: "unknown"}, 503, true},
           {%{channel: "other", retry: false, changed: true, voice: []}, 503, true},
-          {%{ok: false, error: "full"}, 413, false},
+          {%{ok: false, error: "too_many"}, 429, false},
           {%{ok: false, error: "conflict"}, 409, false},
           {%{ok: false, error: "not_found"}, 404, false},
           {%{ok: false, error: "rate_limited", retryAfterMs: 5, slowmode: false}, 429, false}

@@ -7,9 +7,10 @@ import { pipeline } from "node:stream";
 import { createGunzip } from "node:zlib";
 import WebSocket from "ws";
 
-import { BadRequestResponse, ForbiddenResponse, InvalidResponse, NonceConflict, NotFoundResponse, TooLargeResponse, UnauthorizedResponse, UnavailableResponse } from "./chat";
+import { BadRequestResponse, ForbiddenResponse, FullResponse, InvalidResponse, NonceConflict, NotFoundResponse, TooLargeResponse, UnauthorizedResponse, UnavailableResponse } from "./chat";
 import type { MemberLiveHandlers, MemberLiveSocket } from "./desktopMembership";
 import { parseRateLimit, RateLimitedResponse } from "./rateLimit";
+import { record } from "./validation";
 
 export const TIMEOUT_MS = 5000;
 
@@ -65,7 +66,10 @@ async function limitedResponse(response: AsyncIterable<Buffer> & { headers: { "r
         // The header alone may still answer.
     }
     const limit = parseRateLimit(doc, response.headers["retry-after"]);
-    return limit ? new RateLimitedResponse(limit) : new Error("Unexpected HTTP status 429");
+    if (limit) return new RateLimitedResponse(limit);
+    // A refusal that names no wait at all.
+    const full = record(doc) && doc.retryAfterMs === undefined && response.headers["retry-after"] === undefined;
+    return new (full ? FullResponse : Error)("Unexpected HTTP status 429");
 }
 
 export function requestJson(options: https.RequestOptions, signal: AbortSignal, maxBytes: number, body?: string, token?: string, member = false) {

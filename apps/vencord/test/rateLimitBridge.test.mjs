@@ -1,9 +1,15 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
+import https from "node:https";
+import { Readable } from "node:stream";
 import test from "node:test";
 import { setImmediate } from "node:timers/promises";
 
 import { native, address, alice, aliceVisit, origin, id, base, fixture } from "./desktopFixture.mjs";
+
+const { requestJson } = await import("../plugin/hostTransport.ts");
+const { FullResponse } = await import("../plugin/chat.ts");
+const { RateLimitedResponse } = await import("../plugin/rateLimit.ts");
 
 const body = (retryAfterMs, reason = "slowmode") => ({ error: "Too Many Requests", retryAfterMs, reason });
 
@@ -22,9 +28,11 @@ async function signedIn(t, options) {
 
 test("the desktop bridge returns the host's wait as data and keeps the session", async t => {
     let answer = [429, body(4_321)];
-    const { state, event } = await signedIn(t, { forum: true, refuse: () => answer });
+    const { state, event } = await signedIn(t, { forum: true, refuse: () => answer, attachment: () => answer });
     const post = { nonce: "n", title: "T", tags: [], content: "c" };
+    const file = { nonce: "n", data: "aGVsbG8=", filename: "a.txt", contentType: "text/plain" };
     const writes = [
+        () => native.attachmentUpload(event, address, origin, id, "general", file, aliceVisit),
         () => native.send(event, address, origin, id, "general", "Hi", "n", undefined, undefined, aliceVisit),
         () => native.forumPost(event, address, origin, id, "help", post, aliceVisit),
         () => native.forumReply(event, address, origin, id, "help", "thread-1", { nonce: "n", content: "c" }, aliceVisit)
@@ -39,7 +47,7 @@ test("the desktop bridge returns the host's wait as data and keeps the session",
     }
     assert.deepEqual(await native.status(event, aliceVisit), { state: "active", memberId: alice });
     answer = undefined;
-    assert.equal((await writes[2]()).message.content, "c");
+    assert.equal((await writes[3]()).message.content, "c");
     assert.ok(state.requests.some(({ method, path }) => method === "POST" && path === base + "/threads/thread-1/messages"));
 });
 
@@ -52,4 +60,24 @@ test("a refusal is read up to 1 KiB and no further", async t => {
     assert.deepEqual(await write(), { rateLimited: { retryAfterMs: 5, slowmode: true } });
     answer = padded(1025);
     await assert.rejects(write(), /Member request failed/);
+});
+
+test("a refusal without any wait means that the host is full", async t => {
+    let answer;
+    t.mock.method(https, "request", (_options, respond) => ({
+        on() {}, end: () => respond(Object.assign(Readable.from([Buffer.from(answer.body)]), { statusCode: 429, headers: answer.headers ?? {} }))
+    }));
+    const ask = async (body, headers) => {
+        answer = { body: typeof body === "string" ? body : JSON.stringify(body), headers };
+        return requestJson({ path: "/", method: "POST" }, AbortSignal.timeout(1000), 1024, "{}", "token", true).catch(error => error);
+    };
+    const full = { error: "Too Many Requests" };
+    assert.ok(await ask(full) instanceof FullResponse);
+    assert.ok(await ask(body(5)) instanceof RateLimitedResponse);
+    assert.ok(await ask(full, { "retry-after": "3" }) instanceof RateLimitedResponse);
+    // Damaged answers say nothing about either.
+    for (const [bad, headers] of [["", {}], [body(-1), {}], [full, { "retry-after": "soon" }]]) {
+        const error = await ask(bad, headers);
+        assert.ok(!(error instanceof FullResponse) && !(error instanceof RateLimitedResponse) && /429/.test(error.message), JSON.stringify(bad));
+    }
 });

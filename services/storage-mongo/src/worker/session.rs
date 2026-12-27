@@ -207,7 +207,6 @@ pub(super) const FEATURE: Feature = Feature {
                 required: true,
             }],
         ),
-        collection("invites"),
         // One Discord account maps to one member in each community.
         indexed(
             "members",
