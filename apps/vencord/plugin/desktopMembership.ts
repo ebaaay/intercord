@@ -20,7 +20,6 @@ import { type CommunitySettings, createSettings, type SettingsValues } from "./m
 import { type FailureReason, SignInFailure } from "./signInFailure";
 import { createVoice, type VoiceLease } from "./membershipVoice";
 import { createUploads } from "./uploads";
-import { createReadState, type ReadMark } from "./membershipReadState";
 
 type CommunityLocation = { domain: string; origin: string; id: string; name: string; };
 // `issuer` is the sign-in service the person will use. The lab has none to name.
@@ -366,7 +365,6 @@ function session(route: Driver, owner: Owner, target: Destination) {
         ...createModeration(feature("moderation")),
         ...createOwnership(feature("ownership")),
         ...createSettings(feature("settings")),
-        ...createReadState(feature("readState")),
         ...createVoice(feature("voice")),
         target, start, status, stop, revoke, watch, uploads, chat: () => {
             const current = status();
@@ -690,18 +688,6 @@ export function createDesktopMembership(driver: Driver) {
             const status = session?.status();
             if (!session || status?.state !== "active") return Promise.resolve({ state: "unauthorized" } as const);
             return session.saveSettings(status.memberId, before, values, requestId);
-        },
-        readState(sender: Sender, visit: string) {
-            const session = find(sender, visit)?.session;
-            const status = session?.status();
-            if (!session || status?.state !== "active") return Promise.reject(new Error("No member session"));
-            return session.readState(status.memberId);
-        },
-        markRead(sender: Sender, visit: string, revision: number, marks: ReadMark[]) {
-            const session = find(sender, visit)?.session;
-            const status = session?.status();
-            if (!session || status?.state !== "active") return Promise.reject(new Error("No member session"));
-            return session.markRead(status.memberId, revision, marks);
         },
         uploads(sender: Sender, visit: string) {
             return find(sender, visit)?.session?.uploads;

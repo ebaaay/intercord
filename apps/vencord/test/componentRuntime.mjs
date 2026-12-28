@@ -129,7 +129,7 @@ export function createRuntime({ commit = () => {}, globals: extra } = {}) {
             const Header = Object.assign(props => [props.toolbar, props.children], { Icon: empty, ChannelIcon: empty, Title: children });
             const host = {
                 default: children, Button: "button", Clickable: "button", Paragraph: "p", TextInput: "input", Modal: children,
-                useState, useMemo, useCallback: (run, deps) => useMemo(() => run, deps), useEffect, useLayoutEffect: useEffect, useRef: value => useMemo(() => ({ current: value }), []),
+                useState, useMemo, useEffect, useLayoutEffect: useEffect, useRef: value => useMemo(() => ({ current: value }), []),
                 findByCodeLazy: code => code === "toolbarClassName:" ? Header : () => ({}),
                 findByPropsLazy: () => ({}), findCssClassesLazy: () => ({}),
                 findExportedComponentLazy: () => empty, findComponentByCodeLazy: () => empty,
@@ -141,14 +141,14 @@ export function createRuntime({ commit = () => {}, globals: extra } = {}) {
                 useRowNavigator: ({ id }) => ({ id, setFocus: stub, containerProps: { tabIndex: 0, onKeyDown: stub, ref: {} } }), useKeptFocus: stub,
                 RowList: ({ id, label, listRef, children: rows }) => createElement("ol", { id, "aria-label": label, ref: listRef }, ...rows),
                 RowNavigatorProvider: children, useListItem: id => ({ role: "listitem", tabIndex: -1, "data-list-item-id": id }),
-                React: { createElement, cloneElement, Fragment: children, useSyncExternalStore: (_subscribe, read) => read() }, ...overrides
+                React: { createElement, cloneElement, Fragment: children }, ...overrides
             };
             const document = { hidden: false, addEventListener: stub, removeEventListener: stub, getElementById: empty };
             const globals = {
                 document, crypto, performance, URL, Error, window: { innerWidth: 500, document, addEventListener: stub, removeEventListener: stub },
                 requestAnimationFrame: stub, cancelAnimationFrame: stub,
                 setInterval: stub, clearInterval: stub, setTimeout: stub, clearTimeout: stub,
-                React: { createElement, Fragment: children, useSyncExternalStore: (_subscribe, read) => read() }, ...extra
+                React: { createElement, Fragment: children }, ...extra
             };
             return createLoader({ host, globals, modules })(file, names);
         }

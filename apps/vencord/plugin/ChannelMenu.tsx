@@ -8,7 +8,7 @@ import type { ComponentProps, MouseEvent, ReactElement, ReactNode } from "react"
 import { type ManageChannels, manageChannelItems } from "./ChannelAdminMenu";
 import type { Channel } from "./chat";
 import { menuLoader } from "./menuLoader";
-import type { Reads } from "./memberReads";
+import type { useReadState } from "./readState";
 
 type Group = "mark-as-read-or-favorite" | "channel-actions" | "notifications" | "developer-actions";
 type Renderer = (groups: Record<Group, ReactNode>) => ReactElement;
@@ -48,7 +48,7 @@ const useCopyIdItem = findByCodeLazy("devmode-copy-id-", "showWithoutDeveloperMo
 interface Props {
     address: string;
     channel: Channel;
-    read: Reads;
+    read: ReturnType<typeof useReadState>;
     unread: boolean;
     onInvite: () => void;
     manage?: ManageChannels;
@@ -72,14 +72,9 @@ function ChannelMenu({ channel, address, read, unread, onInvite, manage }: Props
     const mute = useMuteItem(record);
     const copyId = useCopyIdItem({ id: record.id, label: label("gFHI3k") });
     const { id, latestMessageId } = channel;
-    const { markUnread } = read;
-    const markRead = <Menu.MenuItem key="read" id="mark-channel-read" label={label("e6RscS")} disabled={!unread}
-        action={() => latestMessageId && read.markRead(id, latestMessageId)} />;
     return renderMenu!({
-        "mark-as-read-or-favorite": markUnread ? [markRead,
-            <Menu.MenuItem key="unread" id="mark-channel-unread" label={label("RpE9k7")}
-                disabled={unread || !latestMessageId} action={() => markUnread(id)} />
-        ] : markRead,
+        "mark-as-read-or-favorite": <Menu.MenuItem id="mark-channel-read" label={label("e6RscS")} disabled={!unread}
+            action={() => latestMessageId && read.markRead(id, latestMessageId)} />,
         "channel-actions": [
             localItem(invite, onInvite),
             localItem(pin, () => read.togglePin(id), read.pinned.has(id) ? label("M5PWSf") : undefined),

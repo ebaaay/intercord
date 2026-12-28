@@ -843,31 +843,6 @@ test("a restart keeps no session: the person must sign in again, without joining
     assert.equal(w.host.requests.filter(r => r.path.endsWith("/membership/join")).length, 1);
 });
 
-test("a window that follows read state asks the host over the socket and hears of changes", async t => {
-    for (const reads of [true, false]) {
-        const received = [];
-        let send;
-        const w = await world(t, { upgrade: (req, socket, head) => new WebSocketServer({ noServer: true }).handleUpgrade(req, socket, head, client => {
-            client.on("message", data => received.push(data.toString()));
-            send = text => client.send(text);
-            send('{"op":"ready","epoch":"e","seq":0}');
-        }) });
-        await w.signIn();
-        await w.join();
-        const key = randomUUID();
-        let notice = w.native.watchDirectory(w.event, key, w.visit, w.origin, id, { reads });
-        assert.equal(await notice, "refresh");
-        if (reads) {
-            while (!received.length) await delay(5);
-            send('{"op":"reads"}');
-            while ((notice = await w.native.nextDirectoryUpdate(w.event, key)) === "refresh");
-            assert.equal(notice, "reads");
-        } else await delay(50);
-        assert.deepEqual(received, reads ? ['{"op":"reads"}'] : []);
-        w.native.unwatchDirectory(w.event, key);
-    }
-});
-
 test("an answered question clears an earlier outage, so a later refusal is one", async t => {
     let asked = 0;
     const w = await world(t, { service: path => path.endsWith("/redeem")

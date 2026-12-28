@@ -5,7 +5,7 @@ import { Community } from "./Community";
 import { Membership, type MemberVisit } from "./Membership";
 import { workspaceEscape } from "./messageKeys";
 import { SidebarLoader } from "./SidebarLoader";
-import type { Reads } from "./memberReads";
+import type { useReadState } from "./readState";
 import type { Pin } from "./rail";
 import type { MembershipObservation } from "./desktopMembership";
 
@@ -41,7 +41,7 @@ function OpenVisit({ address, session, children }: { address: string; session?: 
 }
 
 interface Props {
-    reads: Map<string, Reads>;
+    reads: Map<string, ReturnType<typeof useReadState>>;
     pin: Pin;
     accountId: string;
     onClose: () => void;

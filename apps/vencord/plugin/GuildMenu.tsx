@@ -7,13 +7,14 @@ import type { MouseEvent, ReactElement, ReactNode } from "react";
 import { discordText, leaveServer } from "./discordText";
 import { menuLoader } from "./menuLoader";
 import type { Pin } from "./rail";
-import type { Reads } from "./memberReads";
+import type { useReadState } from "./readState";
 
 const guilds = findByPropsLazy("dangerouslyConstructGuildRecordFromUntypedObject");
 
+type ReadState = ReturnType<typeof useReadState>;
 interface Actions {
     pin: Pin;
-    read?: Reads;
+    read?: ReadState;
     invite: () => void;
     // Only for a member who may change the community's settings.
     settings?: () => void;
@@ -57,7 +58,7 @@ function Management({ settings, edit, add, move, unpin, invites, leave }: Action
     </>;
 }
 
-function muteToggle(read?: Reads) {
+function muteToggle(read?: ReadState) {
     return read && <Menu.MenuCheckboxItem id="hide-muted-channels" label={label("UwOLJO")} checked={read.hideMuted} action={read.toggleHide} />;
 }
 

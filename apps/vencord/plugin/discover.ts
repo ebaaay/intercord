@@ -5,19 +5,17 @@ import { record } from "./validation";
 
 type GetJson = (hostname: string, path: string) => Promise<unknown>;
 
-function versionOne(capability: unknown): { version: 1; } | undefined {
-    return record(capability) && capability.version === 1 && Object.keys(capability).length === 1 ? { version: 1 } : undefined;
-}
-
 export async function resolveCommunity(address: string, getJson: GetJson) {
     const { domain, slug } = parseAddress(address);
     const discovery = await getJson(domain, "/.well-known/communities");
     const { origin, communityId: id } = parseDiscovery(discovery, slug);
-    const communities = record(discovery) && record(discovery.communities) ? discovery.communities : undefined;
-    const aliases = communities
-        ? Object.keys(communities).filter(key => communities[key] === id).map(key => domain + "/" + key)
+    // Every entry in this validated document shares its operator origin.
+    const communities = record(discovery) && discovery.communities;
+    const slugs = record(communities)
+        ? Object.keys(communities).filter(key => communities[key] === id)
         : [];
-    if (record(discovery) && typeof discovery.default === "string" && aliases.includes(domain + "/" + discovery.default)) aliases.push(domain);
+    const aliases = slugs.map(key => domain + "/" + key);
+    if (record(discovery) && typeof discovery.default === "string" && slugs.includes(discovery.default)) aliases.push(domain);
     const metadata = await getJson(new URL(origin).hostname, `/v1/communities/${id}`);
     const name = parseMetadata(metadata, id);
     const branding = parseBranding(metadata);
@@ -62,12 +60,6 @@ export async function resolveCommunity(address: string, getJson: GetJson) {
         }
         memberMessageActions = { version: 1 };
     }
-    // A version that this client does not know means no read state from the host.
-    // Failing instead would sign every member out.
-    const readState = membership && record(metadata) ? versionOne(metadata.readState) : undefined;
-    let invites: { version: 1; } | undefined;
-    if (record(metadata) && record(metadata.invites) && metadata.invites.version === 1 &&
-        Object.keys(metadata.invites).length === 1 && membership) invites = { version: 1 };
     // A version this client does not know means the older directory, which the
     // host still has. Failing instead would sign every member out. Departed
     // authors come only with history pages, so both are needed.
@@ -89,15 +81,20 @@ export async function resolveCommunity(address: string, getJson: GetJson) {
         }
         forumPagination = { version: 1 };
     }
+    // An unknown version hides the invite screens. The rest still works.
+    let invites: { version: 1; } | undefined;
+    if (record(metadata) && record(metadata.invites) && metadata.invites.version === 1 &&
+        Object.keys(metadata.invites).length === 1 && membership) {
+        invites = { version: 1 };
+    }
     return {
-        domain, origin, id, name, ...aliases.length > 1 && { aliases }, ...branding && { branding }, ...membership && { membership }, ...signIn && { signIn }, ...guildSnapshot && { guildSnapshot },
+        domain, origin, id, name, ...branding && { branding }, ...membership && { membership }, ...signIn && { signIn }, ...guildSnapshot && { guildSnapshot },
+        ...aliases.length > 1 && { aliases },
         ...messageActions && { messageActions }, ...liveDelivery && { liveDelivery },
-        ...memberMessageActions && { memberMessageActions },
         ...historyPagination && { historyPagination }, ...messageAttachments && { messageAttachments },
-        ...forumPagination && { forumPagination },
+        ...memberMessageActions && { memberMessageActions }, ...forumPagination && { forumPagination },
         ...invites && { invites },
         ...memberDirectory && { memberDirectory }, ...voiceChat && { voiceChat },
-        ...readState && { readState },
         ...attachmentLimits && { attachmentLimits }
     };
 }

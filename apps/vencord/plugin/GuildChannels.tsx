@@ -10,7 +10,7 @@ import { openChannelMenu } from "./ChannelMenu";
 import type { Channel } from "./chat";
 import type { Category as CategoryEntry } from "./memberDirectory";
 import { RowNavigatorProvider, useKeptFocus, useRowNavigator } from "./listNavigator";
-import type { Reads } from "./memberReads";
+import type { useReadState } from "./readState";
 
 const BasicChannelRow = findComponentByCodeLazy("renderIcon:", "showUnread:", "trailing:");
 const modes = findCssClassesLazy("modeMuted", "modeUnreadImportant", "modeSelected");
@@ -22,7 +22,7 @@ interface Props {
     ids: ViewIds;
     address: string;
     onInvite: () => void;
-    read: Reads;
+    read: ReturnType<typeof useReadState>;
     channels: Channel[];
     // Signed-in members only. Without it, a category exists through its channels.
     categories?: CategoryEntry[];

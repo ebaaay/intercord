@@ -14,7 +14,6 @@
     "apps/vencord/plugin/discordParts.ts",
     "apps/vencord/plugin/forumList.ts",
     "apps/vencord/plugin/history.ts",
-    "apps/vencord/plugin/memberReads.ts",
     "apps/vencord/plugin/memberLifetime.ts",
     "apps/vencord/plugin/nativeMessage.ts",
     "apps/vencord/plugin/picture.ts",

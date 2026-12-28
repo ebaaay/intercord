@@ -20,8 +20,6 @@ export type MemberRequest = {
     body?: object;
     credential?: string;
     limit?: number;
-    // Let the host receive this although the visit is closing.
-    finish?: boolean;
     signal: AbortSignal;
     // Set for an upload, whose own signal replaces the usual time limit.
     upload?: Transfer;
