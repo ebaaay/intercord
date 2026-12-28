@@ -65,9 +65,11 @@ export async function run({operators: [host], openSecond, ...first}) {
   async function create(name, type, parent) {
     await openSettings();
     await option("Create channel or category").click();
-    await settings.getByLabel("Type", {exact: true}).selectOption(type);
+    await settings.getByRole("combobox", {name: /^Type/}).selectOption(type)
+      .catch(() => { throw new Error("Channel creation must offer the requested type"); });
     await settings.getByLabel("Name", {exact: true}).fill(name);
-    if (parent) await settings.getByLabel("Category", {exact: true}).selectOption(parent);
+    if (parent) await settings.getByRole("combobox", {name: "Category", exact: true}).selectOption(parent)
+      .catch(() => { throw new Error("Channel creation must offer the new category"); });
     await option(type === "category" ? "Create category" : "Create channel").click();
     await closeSettings();
     const {categories, channels} = host.rememberDirectory(await owner.directory());
@@ -100,12 +102,14 @@ export async function run({operators: [host], openSecond, ...first}) {
     await screen.client.page.evaluate(value => { window.memberRolesDocument = value; }, mark);
     await screen.client.page.clock.install();
   }
-  async function liveChange(change, check) {
+  async function liveChange(change, check, probe = () => undefined) {
     const from = host.events.length;
     const sockets = screens.map(watchedSocket);
+    let observed;
     try {
       for (const {client: {page}} of screens) await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
       await replace(change);
+      observed = await probe();
       for (const screen of screens) {
         const {client} = screen;
         await client.eventually(() => !!notice(screen, from, "event", "update"), true,
@@ -125,7 +129,7 @@ export async function run({operators: [host], openSecond, ...first}) {
     } finally {
       await Promise.all(screens.map(({client}) => client.page.clock.resume()));
     }
-    await check();
+    await check(observed);
     assert.ok(screens.every((screen, index) => sockets[index] && watchedSocket(screen) === sockets[index]),
       "Connected role changes must apply over the original sockets");
   }
@@ -134,7 +138,8 @@ export async function run({operators: [host], openSecond, ...first}) {
     await option(`Edit ${name}, ${type}`).click();
     await option("Permissions").click();
     if (target !== "role:everyone") {
-      await settings.getByLabel("Add a role or member").selectOption(target);
+      await settings.getByRole("combobox", {name: "Add a role or member", exact: true}).selectOption(target)
+        .catch(() => { throw new Error("The Permissions page must offer the fixture role or member"); });
     }
     for (const [permission, choice] of changes) {
       await settings.getByRole("group", {name: permission, exact: true}).getByRole("radio", {name: choice}).check();
@@ -175,7 +180,7 @@ export async function run({operators: [host], openSecond, ...first}) {
     assert.ok(!absent.some(value => value && contents.includes(value)), "Role screen cleanup disagreed with the fixture");
     assert.ok(await client.page.evaluate(value => window.memberRolesDocument === value, mark), "Role changes must apply without a reload");
   }
-  async function checkAccess(readable, writable, label, draft) {
+  async function hostAccess(readable, writable, label, draft) {
     const before = await host.messages(channel).history();
     const actor = via(second);
     const read = await result(await direct(actor, messages), readable ? 200 : 403, "Role history result disagreed with the fixture");
@@ -191,19 +196,25 @@ export async function run({operators: [host], openSecond, ...first}) {
     } else {
       assert.ok(JSON.stringify(after) === JSON.stringify(before), "Role post storage disagreed with the fixture");
     }
-    const absent = readable ? [draft] : [channel, room, category, draft, ...after.flatMap(({id, content}) => [id, content])];
+    return readable ? [draft] : [channel, room, category, draft, ...after.flatMap(({id, content}) => [id, content])];
+  }
+  async function screenPair(readable, writable, label, absent) {
     await screenAccess(member, readable, writable, label, absent);
     await screenAccess(admin, true, true, label + " owner");
   }
+  const checkAccess = async (readable, writable, label) =>
+    screenPair(readable, writable, label, await hostAccess(readable, writable, label));
+  const liveAccess = (change, readable, writable, label, draft) => liveChange(change,
+    absent => screenPair(readable, writable, label, absent), () => hostAccess(readable, writable, label, draft));
 
-  await liveChange(config => {
+  await liveAccess(config => {
     everyone(config, reader | send);
     config.roles.push(ownerRole, {...memberRole, permissions: String(manageRoles)}, otherRole);
     config.assignments = assignments;
-  }, () => checkAccess(true, true, "Everyone grant"));
-  await liveChange(config => everyone(config, reader), () => checkAccess(true, false, "Everyone grant removed"));
-  await liveChange(config => { config.roles = config.roles.map(row => row.id === memberRole.id ? memberRole : row); },
-    () => checkAccess(true, true, "Assigned role grant"));
+  }, true, true, "Everyone grant");
+  await liveAccess(config => everyone(config, reader), true, false, "Everyone grant removed");
+  await liveAccess(config => { config.roles = config.roles.map(row => row.id === memberRole.id ? memberRole : row); },
+    true, true, "Assigned role grant");
 
   await editRules(category, "Category", "role:everyone", [["View Channels", "Deny"], ["Send Messages", "Deny"]]);
   const categoryRule = rule("role", "everyone", 0n, view | send);
@@ -293,15 +304,15 @@ export async function run({operators: [host], openSecond, ...first}) {
     edited.overwrites = edited.overwrites.filter(({id}) => id !== memberRole.id);
   };
   const taken = await typing("assignment removed");
-  await liveChange(config => { config.assignments = config.assignments.filter(({member}) => member !== bob.id); },
-    () => checkAccess(false, false, "Assignment removed", taken));
+  await liveAccess(config => { config.assignments = config.assignments.filter(({member}) => member !== bob.id); },
+    false, false, "Assignment removed", taken);
   await restore();
   const edited = await typing("permission removed");
-  await liveChange(config => { config.roles.find(({id}) => id === memberRole.id).permissions = String(manageRoles); },
-    () => checkAccess(true, false, "Role permission removed", edited));
+  await liveAccess(config => { config.roles.find(({id}) => id === memberRole.id).permissions = String(manageRoles); },
+    true, false, "Role permission removed", edited);
   await restore();
   const deleted = await typing("role deleted");
-  await liveChange(removeRole, () => checkAccess(false, false, "Role deleted", deleted));
+  await liveAccess(removeRole, false, false, "Role deleted", deleted);
   await restore();
 
   const offline = await typing("role deleted during outage");
@@ -313,6 +324,8 @@ export async function run({operators: [host], openSecond, ...first}) {
     old.terminate();
     await member.eventually(() => old.readyState, old.CLOSED, "The member must be disconnected before the role is deleted");
     await replace(removeRole);
+    const label = "Role deleted during outage";
+    const absent = await hostAccess(false, false, label, offline);
     assert.equal(await member.composer.innerText(), offline, "The disconnected member must still have its draft before reconnect");
     const resultAfter = host.events.length;
     // Held attempts may have reached the host but never finished the client upgrade.
@@ -323,7 +336,7 @@ export async function run({operators: [host], openSecond, ...first}) {
     await member.eventually(() => host.received.slice(notice(second, resultAfter, "ready").requests).some(row =>
       row.via === via(second) && row.path.split("?")[0] === base + "/directory" && row.status === 200), true,
     "Reconnect must read the changed directory");
-    await checkAccess(false, false, "Role deleted during outage", offline);
+    await screenPair(false, false, label, absent);
   } finally {
     second.bridge.faults.holdLiveUpgrade = false;
     await member.page.clock.resume();
