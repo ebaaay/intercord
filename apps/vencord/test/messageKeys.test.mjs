@@ -189,8 +189,13 @@ test("using a menu or dialog does not change which side owns body", () => {
 test("an Escape that closes a dialog keeps the workspace even if the dialog is already gone", () => {
     const { state, events, escape } = workspace();
     state.role = "dialog";
-    escape({ key: "Escape" }, undefined, undefined, () => { state.role = ""; });
+    state.modal = true;
+    escape({ key: "Escape", timeStamp: 10 }, undefined, undefined, () => { state.role = ""; state.modal = false; });
+    escape({ key: "Escape", timeStamp: 20 });
     assert.deepEqual(events, []);
+    escape({ key: "Tab", timeStamp: 30 });
+    escape({ key: "Escape", timeStamp: 40 });
+    assert.deepEqual(events, ["close", "focus"]);
 });
 
 test("Discord receives every Escape once no community is open", () => {

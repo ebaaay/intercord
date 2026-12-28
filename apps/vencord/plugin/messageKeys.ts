@@ -134,6 +134,7 @@ export function workspaceEscape(page: HTMLElement, sidebar: HTMLElement, rail: E
     const before = (e: KeyboardEvent) => {
         popup = !!document.querySelector(popups);
         if (e.key === "Escape" && document.querySelector(dialogs)) dialogEscape = e.timeStamp;
+        if (!popup && !e.repeat && (e.key === "Tab" || e.key === "Enter")) dialogEscape = -Infinity;
     };
     const escape = (e: KeyboardEvent) => {
         if (e.key !== "Escape" || e.isComposing || e.defaultPrevented) return;
