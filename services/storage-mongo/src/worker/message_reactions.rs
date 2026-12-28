@@ -586,13 +586,18 @@ impl Store<'_> {
             (Some(emoji), None) => !used(*emoji),
             _ => counts.is_empty(),
         };
-        if !repeated && !nothing {
-            let now = DateTime::now();
+        let changed = !repeated && !nothing;
+        let now = DateTime::now();
+        if !repeated {
+            // Even an empty removal writes a receipt, so it spends allowance
+            // and is ordered with permission changes and reaction writes.
             if let Some(limit) = self.spend_reaction(session, actor, now)? {
                 return Ok(Err(Failure::RateLimited(limit)));
             }
             let seen = self.counter(session)?;
             self.advance(session, seen, doc! {"next":1_i64})?;
+        }
+        if changed {
             match (emoji, member) {
                 (Some(Emoji(emoji)), Some(member)) => {
                     own.retain(|entry| entry.0 != *emoji);
@@ -616,16 +621,17 @@ impl Store<'_> {
             self.save_reactions(session, key, count_entries(&counts))?;
             self.record_change(session, channel, *seq, Change::Update, now)?;
             self.audit_removal(session, request, (actor, generation), now)?;
-            let receipt = self.message_nonce(channel, actor, nonce.as_str());
+        }
+        if !repeated {
             self.db
                 .collection::<Document>("nonces")
-                .insert_one(doc! {"_id":receipt, "seq":seq, "kind":"reactions", "hash":hash})
+                .insert_one(doc! {"_id":key, "seq":seq, "kind":"reactions", "hash":hash})
                 .session(&mut *session)
                 .run()?;
         }
         let own = self.own_reactions(session, channel, *seq, actor)?;
         Ok(Ok(json!({
-            "ok":true, "changed":(!repeated && !nothing) || self.commit_was_unclear(),
+            "ok":true, "changed":changed || self.commit_was_unclear(),
             "reactions":as_seen(counts, &own)
         })))
     }

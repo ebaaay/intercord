@@ -693,6 +693,35 @@ fn backdate(db: &Database) {
 
 #[test]
 #[ignore = "supply a pinned local mongod for the private temporary server"]
+fn a_repeat_of_an_empty_removal_leaves_later_reactions() {
+    let fixture = Fixture::create();
+    let db = fixture.database();
+    let mut port = community(&fixture);
+    sent(&mut port, say("ann", "general", "p1", "text"));
+    let empty = remove("owner", "msg-1", "empty", Some(THUMB), Some(ANN));
+    assert_eq!(keeps(&mut port, empty.clone()), json!([]));
+    changes(&mut port, react("ann", "msg-1", THUMB, true));
+    let log = rows(&db, "message_changes");
+    let fence = counter_next(&db);
+    let spending = rows(&db, "reaction_limits");
+
+    let mut other = Port::start(&fixture);
+    sign_in(&mut other, "-2");
+    let mut retry = empty;
+    retry["session"] = json!(hash("owner-2"));
+    assert_eq!(keeps(&mut other, retry), json!([seen(THUMB, 1, false)]));
+    other.reject(remove("owner-2", "msg-1", "empty", None, None), "conflict");
+    assert_eq!(rows(&db, "message_changes"), log);
+    assert_eq!(rows(&db, "reaction_limits"), spending);
+    assert_eq!(counter_next(&db), fence);
+    assert!(rows(&db, "audit")
+        .iter()
+        .all(|row| row.get_str("event") != Ok("reactions_removed")));
+    counts_agree(&db);
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
 fn moderators_remove_reactions_once_and_on_record() {
     let fixture = Fixture::create();
     let db = fixture.database();
@@ -761,16 +790,18 @@ fn moderators_remove_reactions_once_and_on_record() {
     ] {
         port.reject(request, "conflict");
     }
-    // Nothing to remove, so nothing is recorded.
+    // Nothing to remove. Only the receipts and their write fence are recorded.
     let fence = counter_next(&db);
+    let log = rows(&db, "message_changes");
     for request in [
         remove("bob", "msg-1", "r2", Some("🎉"), Some(OWNER)),
-        remove("bob", "msg-1", "r2", Some("🍇"), None),
-        remove("bob", "msg-2", "r2", None, None),
+        remove("bob", "msg-1", "r2-emoji", Some("🍇"), None),
+        remove("bob", "msg-2", "r2-all", None, None),
     ] {
         keeps(&mut port, request);
     }
-    assert_eq!((counter_next(&db), audit().len()), (fence, 1));
+    assert_eq!((counter_next(&db), audit().len()), (fence + 3, 1));
+    assert_eq!(rows(&db, "message_changes"), log);
 
     // One emoji, from those who have others too and those who have not.
     let left = changes(
@@ -939,6 +970,111 @@ fn who_reacted_comes_in_pages() {
     counts_agree(&db);
     assert_eq!(shown(&mut port, "ann"), json!([seen(THUMB, 200, false)]));
     assert_eq!(rows(&db, "message_reactions").len(), 201);
+}
+
+#[test]
+#[ignore = "requires pinned mongod and a compiled Phoenix gateway"]
+fn a_full_reaction_page_can_be_read_through_the_gateway() {
+    let fixture = Fixture::create();
+    let db = fixture.database();
+    let mut port = community(&fixture);
+    let filename = "🟩".repeat(255);
+    let kind = "🟩".repeat(128);
+    let content = "🟩".repeat(2000);
+    for n in 0..50 {
+        backdate(&db);
+        forget_limits(&db);
+        let files: Vec<_> = (0..4)
+            .map(|file| {
+                let uploaded = port.send(attachment_upload(
+                    "bob",
+                    "general",
+                    &format!("file-{n}-{file}"),
+                    &filename,
+                    &kind,
+                    "YQ==",
+                ));
+                assert_eq!(uploaded["ok"], true, "{uploaded}");
+                uploaded["attachment"]["id"].clone()
+            })
+            .collect();
+        let mut post = say("bob", "general", &format!("page-{n}"), &content);
+        post["attachments"] = json!(files);
+        sent(&mut port, post);
+    }
+
+    let tones = ['🏻', '🏼', '🏽', '🏾', '🏿'];
+    let emoji: Vec<_> = (0..20)
+        .map(|n| format!("👩{}‍❤️‍💋‍👨{}", tones[n / 5], tones[n % 5]))
+        .collect();
+    assert!(emoji.iter().all(|name| name.len() == 35));
+    for n in 1..=50 {
+        rest(&db);
+        for name in &emoji {
+            changes(&mut port, react("bob", &format!("msg-{n}"), name, true));
+        }
+    }
+    let before = port.send(page("bob", "general"))["change"].clone();
+    let mut since = Value::Null;
+    for n in 1..=17 {
+        forget_limits(&db);
+        sent(
+            &mut port,
+            edit(
+                "bob",
+                "general",
+                &format!("msg-{n}"),
+                &format!("edit-{n}"),
+                &content,
+            ),
+        );
+        if n == 2 {
+            since = port.send(page("bob", "general"))["change"].clone();
+        }
+    }
+
+    // Plain updates still fit under 256 KiB. With reactions they do not.
+    let plain = page_since("ann", "general", before.as_str().unwrap());
+    let reply = port.send(plain.clone());
+    assert_eq!(reply["reset"], false);
+    assert_eq!(reply["updated"].as_array().unwrap().len(), 17);
+    let reply = port.send(with_reactions(plain));
+    assert_eq!(reply["ok"], true);
+    assert_eq!(reply["reset"], true);
+    assert_eq!(reply["updated"], json!([]));
+    assert_eq!(reply["deleted"], json!([]));
+
+    let bearer = |seed: &str| format!("{}A", &hash(seed)[..42]);
+    let tokens = [bearer("gateway-bob"), bearer("gateway-ann")];
+    let requests = json!({
+        "resume": [proof(BOB, &tokens[0], None), proof(ANN, &tokens[1], None)],
+        "tokens":tokens, "since":since, "emoji":emoji
+    });
+    let file = fixture.dir.join("reaction-pages.json");
+    fs::write(&file, serde_json::to_vec(&requests).unwrap()).unwrap();
+    let mut mix = std::process::Command::new("mix");
+    fixture.configure(&mut mix);
+    let output = mix
+        .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../elixir/gateway"))
+        .env("MIX_ENV", "test")
+        .args([
+            "run",
+            "--no-start",
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/port/message_reactions.exs"
+            ),
+        ])
+        .arg(env!("CARGO_BIN_EXE_intercord-mongo"))
+        .arg(&file)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 /// The log of changes, which edits and deletions share.

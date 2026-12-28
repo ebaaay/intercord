@@ -20,11 +20,13 @@ use super::{
 };
 use intercord_storage::roles::{self, Action};
 use mongodb::bson::{doc, Bson};
-use serde::{de::Error as _, Deserialize, Deserializer};
+use serde::{de::Error as _, Deserialize, Deserializer, Serialize};
 use serde_json::json;
 use std::collections::BTreeSet;
 
 const DELETE_EVENT: &str = "message_deleted";
+// Keep 1 KiB below MemberStore's 1 MiB limit for transport and cursor overhead.
+const PAGE_REPLY_BYTES: usize = 1023 * 1024;
 
 pub(super) const FEATURE: Feature = Feature {
     commands: &[
@@ -319,12 +321,13 @@ impl Store<'_> {
             since,
             ..
         } = *request;
-        let mut rows = self.newest_messages(session, channel, before, PAGE + 1)?;
+        let rows = self.newest_messages(session, channel, before, PAGE + 1)?;
         let more = rows.len() > PAGE as usize;
-        rows.truncate(PAGE as usize);
-        rows.reverse();
-        let next_before = rows.first().filter(|_| more).map(|(seq, _)| *seq);
-        let mut messages: Vec<_> = rows.into_iter().map(|(_, message)| message).collect();
+        let mut messages: Vec<_> = rows
+            .into_iter()
+            .take(PAGE as usize)
+            .map(|(_, message)| message)
+            .collect();
         self.mark_deleted_parents(session, channel, &mut messages)?;
         let latest = self.latest_change(session, channel)?;
         let mut changes = match since {
@@ -340,23 +343,13 @@ impl Store<'_> {
             self.add_reactions(session, channel, member, numbered)?;
             changes = changes.bounded()?;
         }
-        let authors: BTreeSet<_> = messages
-            .iter()
-            .chain(&changes.updated)
-            .map(|message| message.author_id.as_str())
-            .collect();
-        Ok(Ok(json!({
-            "ok":true,
-            "authors":authors,
-            "messages":messages,
-            "nextBefore":next_before,
-            // For the controls that a client shows. Each deletion checks again.
-            "canManage":viewer.manages,
-            "change":latest,
-            "updated":changes.updated,
-            "deleted":changes.deleted,
-            "reset":changes.reset
-        })))
+        Ok(Ok(page_reply(
+            &messages,
+            more,
+            viewer.manages,
+            latest,
+            &changes,
+        )?))
     }
 
     /// The message as it is now, which may be newer than a repeated request.
@@ -521,4 +514,64 @@ impl Store<'_> {
             .run()?;
         Ok(Ok(json!({"ok":true, "id":id, "replay":false})))
     }
+}
+
+fn json_bytes(value: &impl Serialize) -> MongoResult<usize> {
+    serde_json::to_vec(value)
+        .map(|bytes| bytes.len())
+        .map_err(|_| corrupt())
+}
+
+/// Keep the whole reply in budget, starting with the newest messages. When the
+/// byte limit shortens a page, the cursor is the oldest message actually sent.
+fn page_reply(
+    messages: &[Message],
+    more: bool,
+    manages: bool,
+    latest: Marker,
+    changes: &Changes,
+) -> MongoResult<serde_json::Value> {
+    let mut reply = json!({
+        "ok":true, "authors":[], "messages":[], "nextBefore":i64::MAX,
+        "canManage":manages, "change":latest,
+        "updated":changes.updated, "deleted":changes.deleted, "reset":changes.reset
+    });
+    let mut bytes = json_bytes(&reply)?;
+    let mut authors: BTreeSet<_> = changes
+        .updated
+        .iter()
+        .map(|message| message.author_id.as_str())
+        .collect();
+    // One separator per entry is an upper bound, including the first entry.
+    for author in &authors {
+        bytes += json_bytes(author)? + 1;
+    }
+    if bytes > PAGE_REPLY_BYTES {
+        return Err(corrupt());
+    }
+    let mut page = Vec::new();
+    for message in messages {
+        let author = message.author_id.as_str();
+        let author_bytes = if authors.contains(author) {
+            0
+        } else {
+            json_bytes(&author)? + 1
+        };
+        bytes += json_bytes(message)? + 1 + author_bytes;
+        if bytes > PAGE_REPLY_BYTES {
+            break;
+        }
+        authors.insert(author);
+        page.push(message);
+    }
+    let next_before = if more || page.len() < messages.len() {
+        Some(page.last().ok_or_else(corrupt)?.number()?)
+    } else {
+        None
+    };
+    page.reverse();
+    reply["authors"] = json!(authors);
+    reply["messages"] = json!(page);
+    reply["nextBefore"] = json!(next_before);
+    Ok(reply)
 }

@@ -434,13 +434,22 @@ Members react to messages with `react`, which says whether their own reaction wi
 
 - Everyone who can read the channel may join a reaction and take back their own. Being the first with an emoji on a message needs `ADD_REACTIONS` (64). `--init` gives it to `@everyone`, as Discord does. **On an existing community, only the owner and administrators can start a reaction until the owner gives `ADD_REACTIONS` to a role.**
 - A message has at most 20 different emoji. The 21st is refused with `conflict`.
-- With `MANAGE_MESSAGES`, `reactions_remove` takes away one member's reaction, one emoji or all of them, whatever the member's rank. It carries a nonce and writes one `reactions_removed` audit row, which Discord does not. If there is nothing to remove, it writes nothing.
+- With `MANAGE_MESSAGES`, `reactions_remove` takes away one member's reaction, one emoji or all of them, whatever the member's rank. A new request uses the reaction allowance and stores a nonce receipt even when nothing was removed. An actual removal also writes one `reactions_removed` audit row. Repeating a receipt does not remove newer reactions.
 - Only Unicode emoji are accepted, from the table of the `emojis` crate. Different spellings of one emoji are stored as one. An emoji from a newer worker is shown by an older one, but the older one refuses to add it.
 
-`message_page` includes reactions only with `"with": ["reactions"]`, because an older gateway refuses a page with a field that it does not know. `reactors` names the members who used one emoji, 100 at a time, also those who have left. The two collections are created with the first reaction, so an upgrade needs no preparation:
+`message_page` includes reactions only with `"with": ["reactions"]`, because an older gateway refuses a page with a field that it does not know. `reactors` names the members who used one emoji, 100 at a time, also those who have left. MongoDB creates the two collections on their first write, so an upgrade needs no preparation.
 
 - `message_reactions` has one row for each member who reacted to a message and one row with the counts, which change together. Deleting the message deletes them in the same transaction. **A worker from before reactions leaves these rows behind when it deletes a message.** Nobody can read them, and they stay until someone removes them by hand.
-- `reaction_limits` has one row per member. Twenty changes are allowed at once and then two a second, in all channels together and apart from posts and edits.
+- `reaction_limits` has one row per member. Twenty writes are allowed at once and then two a second, in all channels together and apart from posts and edits.
+
+The complete `message_page` reply is at most 1,047,552 JSON bytes (1,023 KiB),
+including the authors, the change list and every reaction. That leaves 1 KiB
+below the gateway's port limit for framing and the HTTP cursor. A short page
+continues from the oldest message it returned. The `updated` array still has
+its own 256 KiB limit and asks the client to reset if it exceeds that limit.
+Each `reactors` reply is at most 4,836 bytes with 100 member IDs. A reaction
+write reply is at most 8,761 bytes, counting 20 entries, 19 digits for each count
+and a conservative six JSON bytes for each of the 64 bytes allowed per emoji.
 
 The `directory` command returns the owner, roles, channels and active members as one viewer may see them, in sections with digests. See [the member directory](../../docs/member-directory.md). It reads no messages apart from the newest ID of each visible channel, and it needs no collection or index of its own. The older `channels` command lists active members only: authors who left come with the history page that shows them.
 

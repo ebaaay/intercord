@@ -78,7 +78,7 @@ defmodule Intercord.Gateway.Member.ChannelMessages do
   end
 
   # At most one `cursor`, one `since` and one `with`, in any order. A page
-  # always has 50. `with` names what a page adds to its messages, so that older
+  # has up to 50. `with` names what a page adds to its messages, so that older
   # clients never see a field they do not know.
   defp query("", _, _), do: {:ok, %{}}
 
@@ -211,7 +211,7 @@ defmodule Intercord.Gateway.Member.ChannelMessages do
       Enum.uniq(authors) == authors and MapSet.new(authors) == MapSet.new(shown, & &1["authorId"]) and
         MapSet.disjoint?(existing, MapSet.new(gone)) and
         (is_nil(before) or Enum.all?(numbers, &(&1 < before))) and
-        (is_nil(next_before) or (length(numbers) == @page and next_before == hd(numbers))) and
+        (is_nil(next_before) or (numbers != [] and next_before == hd(numbers))) and
         ((not is_nil(since) and not reset) or (updated == [] and deleted == [])) and
         (not is_nil(since) or not reset)
     else
