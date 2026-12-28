@@ -120,10 +120,11 @@ export async function run({operators: [host], openSecond, ...first}) {
         const after = notice(screen, from, "event", "update").sequence;
         const fresh = await result(await direct(via(screen), "/directory"), 200, "The changed directory must be readable");
         assert.ok(fresh.digests, "The full directory must have digests");
-        await client.page.clock.runFor(2000);
-        await client.eventually(() => host.received.filter(directoryRead(screen)).some(row =>
-          row.answered > after && row.status === 200 && row.directoryDigests === fresh.digests),
-        true, "A directory answer after the role notice must match the changed directory", 2000);
+        await client.eventually(async () => {
+          await client.page.clock.runFor(100);
+          return host.received.filter(directoryRead(screen)).some(row =>
+            row.answered > after && row.status === 200 && row.directoryDigests === fresh.digests);
+        }, true, "A directory answer after the role notice must match the changed directory", 3500);
       }));
       if (revocation) {
         await revocation.check(observed);

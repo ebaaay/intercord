@@ -433,9 +433,13 @@ async function verifyForum({operators: [host], openSecond, ...primary}) {
     const notice = () => host.events.slice(after).find(event => event.via === member.via && event.op === "event" && event.kind === "update");
     await member.wait(() => !!notice(), true, "The forum permission change must send a live catalog notice");
     const fresh = await read(member, "/directory");
-    await member.page.clock.runFor(2000);
-    await member.wait(() => host.received.some(row => row.via === member.via && row.answered > notice().sequence &&
-      row.directoryDigests === fresh.digests && !!fresh.digests), true, "The live directory answer must contain the changed permissions");
+    assert.ok(fresh.digests, "The full directory must have digests");
+    await member.wait(async () => {
+      // The proxy can record the notice before the Vesktop IPC delivers it to the renderer.
+      await member.page.clock.runFor(100);
+      return host.received.some(row => row.via === member.via && row.answered > notice().sequence &&
+        row.directoryDigests === fresh.digests);
+    }, true, "The live directory answer must contain the changed permissions", 3500);
     await member.wait(() => member.page.locator(forumControls).count(), 0, "The live update must remove the forum with the page clock paused");
     await member.absent([forum, channel.id, guidelines, required, optional, ...newest, ...newest.map(name => name + " starter content"),
       ...transcript, privateMember.title, privateMember.content, privateOwner.title, privateOwner.content],
