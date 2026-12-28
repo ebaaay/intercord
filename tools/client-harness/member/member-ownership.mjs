@@ -147,6 +147,7 @@ export async function run({operators: [host, garden], openSecond, ...primary}) {
 
     await signIn(alice.options(0));
     await signIn(bob.options(0));
+    host.rememberDirectory(await host.owner.directory());
     const charlie = await host.openMember("charlie");
     const third = host.received.findLast(row => row.via === "fixture owner" && row.path === base[0] + "/directory").headers.authorization;
     const [aa, bb] = await Promise.all(users.map(view => ownership(view.auth())));
@@ -236,8 +237,11 @@ export async function run({operators: [host, garden], openSecond, ...primary}) {
     assert.ok(await button(offer, "Confirm transfer").isDisabled());
     await offer.getByRole("checkbox").check();
     await unchanged(async () => {
+      const before = host.received.length;
       await confirm(alice, button(offer, "Confirm transfer"));
-      await offer.getByText(/the member may not have agreed yet/i).waitFor();
+      await offer.getByText(/the member may not have agreed yet/i).last().waitFor();
+      assert.deepEqual(host.received.slice(before).filter(row => row.via === alice.via &&
+        row.path === base[0] + "/ownership/transfer").map(row => row.status), [403]);
     });
     await close(alice, offer);
     await bob.openMenu(a.member);
@@ -266,12 +270,15 @@ export async function run({operators: [host, garden], openSecond, ...primary}) {
       await serverMenu(alice, false);
       await serverMenu(bob, true);
       await memberMenu(alice, b.member, false);
+      await memberMenu(alice, c.member, false);
       await memberMenu(bob, a.member, true);
-      const edited = await request(bob.auth(), "/settings"), roles = await request(bob.auth(), "/roles");
+      const edited = await request(bob.auth(), "/settings");
+      const {revision, roles, assignments, channels} = await request(bob.auth(), "/roles");
       assert.deepEqual(edited, updated);
-      const changedRoles = {...roles, roles: [...roles.roles, {
-        id: randomUUID(), name: "Fixture Extra", position: roles.roles.length, color: null, hoist: false, permissions: "0"
+      const changedRoles = {revision, assignments, channels, roles: [...roles, {
+        id: randomUUID(), name: "Fixture Extra", position: roles.length, color: null, hoist: false, permissions: "0"
       }]};
+      host.rememberForumData(changedRoles.roles.at(-1).id);
       const channel = {name: "fixture-owner-channel", type: "text", parent: null};
       await unchanged(async () => {
         for (const [path, method, body] of [
