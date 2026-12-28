@@ -48,7 +48,7 @@ An unclear commit can trigger a notice before the new state is visible, so clien
 
 ## Leaving
 
-Leaving, or being kicked, removes the positions in the same transaction. Someone who rejoins starts without any. A timeout keeps them.
+Leaving, being kicked or being banned removes the positions in the same transaction. Someone who rejoins starts without any. A timeout keeps them and still allows reading and marking channels.
 
 ## Forum threads
 

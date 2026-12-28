@@ -506,7 +506,7 @@ The worker takes a missing row for no ban, so a restore that loses `bans` would 
 
 `read_states` has one row per member: the last read message sequence of each channel, at most 200. `read_state` returns it and `mark_read` changes it, both for the signed-in member only. [The read state document](../../docs/read-state.md) has the rules. The worker runs without this collection, which means that nobody has read anything, and MongoDB creates it with the first mark or departure. Operators have nothing to do. A worker from before this version ignores the collection, so old and new workers can run together.
 
-A mark writes only this row and never `chat_counters`, so it cannot conflict with a post. Leaving and kicks replace the row with an empty one for the next generation. A mark that races them conflicts with that write and then finds an ended membership. An older worker does not empty the row when a member leaves, but its generation keeps a later membership from seeing it. Positions of a deleted channel are dropped with the member's next mark, and are never returned before that.
+A mark writes only this row and never `chat_counters`, so it cannot conflict with a post. Leaving, kicks and bans replace the row with an empty one for the next generation. A mark that races them conflicts with that write and then finds an ended membership. An older worker does not empty the row when a member leaves, but its generation keeps a later membership from seeing it. Positions of a deleted channel are dropped with the member's next changing mark, and are never returned before that.
 
 ## Public and private forum projection
 
@@ -613,7 +613,7 @@ Use a complete, validated database on a replica set. `--init` creates one. The a
 | --- | --- | --- |
 | policies | origin, community | Boolean direct; nonnegative int32 or int64 joins; only until the owner joins, `owner_invite` with a 32-byte generic binary digest and int64 expires (Unix milliseconds) |
 | ownership | origin, community | Pairwise member, positive generation and nonnegative revision |
-| read_states | origin, community, member | Generation, revision, start and count of the current write window, and for each channel the last read sequence, the revision at which it last moved, and whether that was "mark unread" |
+| read_states | origin, community, member | Generation, revision, start and count of the current write window, and for each channel the last read sequence, the revision at which it last moved, whether that was "mark unread", and `unreadAt`, the last mark-unread revision. A missing `unreadAt` is read as zero. |
 | ownership_consents | origin, community, member | Positive target generation and nonnegative ownership revision; single-use |
 | community_settings | origin, community | Name, nullable validated description and HTTPS icon, nonnegative revision, which also counts changes of `direct` in policies |
 | role_config | origin, community | Nonnegative int64 revision; roles, assignments and channels arrays. A role has id, name, int32 position, nullable color, hoist and permissions as a decimal string. An assignment has member, int64 generation and roleIds. A channel has id, name, type, nullable parentId, int32 position, nullable topic, int64 slowmode, permissionsMode, overwrites and, for a forum, forum. An overwrite has type, id, nullable int64 generation, and allow and deny as decimal strings |
