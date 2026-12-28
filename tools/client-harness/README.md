@@ -40,7 +40,13 @@ One way out remains. The harness really downloads Discord's public files, by the
 
 Vesktop has Node's inspector switched off, so Playwright connects to Chromium's debugging port. The scenarios left out here are listed with their reasons in [vesktop/index.mjs](vesktop/index.mjs), and the run prints them.
 
-It does not cover Windows, Discord's own app, member sessions or a real account. The lab build takes a fixed route to its host, so the public DNS rules of `native.ts` stay with their unit tests.
+The guest run takes a fixed route to the lab host. It uses Linux and an invented account.
+
+### Signed-in members in Vesktop
+
+Install the root and identity dependencies with `npm ci --ignore-scripts` and `npm ci --prefix services/identity --ignore-scripts` from the repository root. Run the setup above, then set `INTERCORD_TEST_MONGOD` to the absolute path of MongoDB 8.0.40 and run `npm run check:member` from this directory. This Linux run also needs Rust and Cargo to build the port fixture.
+
+`member-channels` uses the MongoDB port fixture for a real worker and member gateway. The generated Vencord build pins the test issuer. Vesktop's native code requests desktop consent, copies the generated code and opens the system browser. The harness answers the desktop dialog and passes that code to the issuer fixture's simulated browser. The invented account signs in and joins from the page. A second member sets up the channels and sends the live post. The leak check also searches the issuer and its simulated Discord peer's request records, the host's authenticated socket, and the fixture owner's requests.
 
 ## Network rules
 

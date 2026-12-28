@@ -21,9 +21,10 @@ export function isDiscord(url) {
   return discordHost.test(new URL(url).hostname);
 }
 
-// Requests the client makes on every start. They are answered locally with 404 and never sent.
+// Background probes from the client. They are answered locally with 404 and never sent.
 const background = [
   /^https:\/\/discord\.com\/cdn-cgi\/challenge-platform\//,
+  /^https:\/\/discord\.com\/__development\/build_overrides$/,
   /^https:\/\/discord\.com\/assets\/version\.stable\.json\?_=\d+$/,
   /^https:\/\/cdn\.discordapp\.com\/(?:assets\/content|changelogs|detectables|bad-domains)\/[\w./-]+(?:\?x=\d+)?$/,
   /^https:\/\/badges\.vencord\.dev\/badges\.json$/
