@@ -15,6 +15,14 @@ const user = {
   avatar_decoration_data: null, clan: null, primary_guild: null
 };
 const joined = "2024-01-01T00:00:00.000Z";
+// Give the return scenario a real Discord transcript with room to scroll in both directions.
+const messages = Array.from({length: 50}, (_, index) => ({
+  id: String((BigInt(Date.parse(joined) - 1420070400000 + index * 1000)) << 22n),
+  channel_id: channel.id, author: user, content: "Invented Discord message " + (index + 1),
+  timestamp: new Date(Date.parse(joined) + index * 1000).toISOString(),
+  edited_timestamp: null, tts: false, mention_everyone: false, mentions: [], mention_roles: [],
+  attachments: [], embeds: [], pinned: false, type: 0, flags: 0
+})).reverse();
 // View channels, send messages and read history.
 const permissions = String(1n << 10n | 1n << 11n | 1n << 16n);
 // A thread the account has joined, so Discord lists it under its channel.
@@ -37,7 +45,7 @@ const guildRecord = {
     max_video_channel_users: 25, hub_type: null, latest_onboarding_question_id: null, incidents_data: null, clan: null
   },
   channels: [{
-    id: channel.id, type: 0, name: channel.name, position: 0, parent_id: null, topic: null, nsfw: false, last_message_id: null,
+    id: channel.id, type: 0, name: channel.name, position: 0, parent_id: null, topic: null, nsfw: false, last_message_id: messages[0].id,
     permission_overwrites: [], rate_limit_per_user: 0, flags: 0
   }],
   roles: [{
@@ -61,7 +69,8 @@ const ready = {
     communication_disabled_until: null, pending: false, premium_since: null
   }]],
   guild_join_requests: [], private_channels: [], relationships: [], presences: [], game_relationships: [],
-  read_state: {version: 1, partial: false, entries: []}, user_guild_settings: {version: 1, partial: false, entries: []},
+  read_state: {version: 1, partial: false, entries: [{id: channel.id, last_message_id: messages[0].id, mention_count: 0}]},
+  user_guild_settings: {version: 1, partial: false, entries: []},
   user_settings_proto: settings, connected_accounts: [], consents: {personalization: {consented: false}}, country_code: "US",
   experiments: [], guild_experiments: [], apex_experiments: {assignments: []}, geo_ordered_rtc_regions: [],
   friend_suggestion_count: 0, tutorial: null, notes: {}, api_code_version: 1, explicit_content_scan_version: 2,
@@ -78,6 +87,7 @@ export function answerApi(method, path) {
   // Without this record the client treats the open channel as deleted and leaves it.
   if (method === "GET" && path.endsWith("/channels/" + channel.id)) return json(200, {...guildRecord.channels[0], guild_id: guild.id});
   if (method === "GET" && path.endsWith("/channels/" + thread.id)) return json(200, thread);
+  if (method === "GET" && path.endsWith("/channels/" + channel.id + "/messages")) return json(200, messages);
   if (method === "GET" && /\/channels\/\d+\/messages$/.test(path)) return json(200, []);
   if (method === "POST" && /\/(?:science|metrics(?:\/v2)?)$/.test(path)) return {status: 204};
   return json(404, {message: "404: Not Found", code: 0});

@@ -68,7 +68,9 @@ The page runs Discord's live code, so Chromium must start with its own sandbox. 
 
 ## Results
 
-The run exits with 0 only if every name in [scenarios/index.mjs](scenarios/index.mjs), the patch check and the network check ran and passed. A scenario or check also fails after three minutes, not counting the gateway's start, or if the plugin leaves an error uncaught. `results.json` names the plugin's hash, the repository commit, the Discord build and the pinned versions. `--only NAME,NAME` runs part of the list for development and always exits with 1. `--jobs N` sets how many run at once, 3 by default.
+The run exits with 0 only if every required scenario in [scenarios/index.mjs](scenarios/index.mjs) and the applicable patch and network checks ran and passed. A scenario or check also fails after three minutes, not counting the gateway's start, or if the plugin leaves an error uncaught. `results.json` names the plugin's hash, the repository commit, the Discord build and the pinned versions. `--only NAME,NAME` runs part of the list for development and always exits with 1. `--jobs N` sets how many run at once, 3 by default.
+
+Use `npm run check -- --diagnostics` or `npm run check:vesktop -- --diagnostics` to include the milestone 5 checks under development. Any failure in these checks fails that run. The axe check compares with Discord's own page in the same session and prints the rule IDs of matching Discord findings. The web harness uses its member bridge fixture for settings and forums. The guest Vesktop run covers the open community, channel and message menus, and the address-sharing dialog. `npm run check:member -- --diagnostics` includes the keyboard path after fixture sign-in.
 
 `patch-drift` loads all of Discord's modules. Each patch must match exactly one module, and each replacement must change it and still parse. A patch that matches several modules fails, because Vencord patches whichever loads first.
 
