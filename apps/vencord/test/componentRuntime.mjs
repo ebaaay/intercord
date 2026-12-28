@@ -129,7 +129,7 @@ export function createRuntime({ commit = () => {}, globals: extra } = {}) {
             const Header = Object.assign(props => [props.toolbar, props.children], { Icon: empty, ChannelIcon: empty, Title: children });
             const host = {
                 default: children, Button: "button", Clickable: "button", Paragraph: "p", TextInput: "input", Modal: children,
-                useState, useMemo, useEffect, useLayoutEffect: useEffect, useRef: value => useMemo(() => ({ current: value }), []),
+                useState, useMemo, useCallback: (fn, deps) => useMemo(() => fn, deps), useEffect, useLayoutEffect: useEffect, useRef: value => useMemo(() => ({ current: value }), []),
                 findByCodeLazy: code => code === "toolbarClassName:" ? Header : () => ({}),
                 findByPropsLazy: () => ({}), findCssClassesLazy: () => ({}),
                 findExportedComponentLazy: () => empty, findComponentByCodeLazy: () => empty,

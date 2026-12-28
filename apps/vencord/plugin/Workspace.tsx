@@ -3,7 +3,7 @@ import type { HTMLAttributes, MouseEvent, ReactNode } from "react";
 
 import { Community } from "./Community";
 import { Membership, type MemberVisit } from "./Membership";
-import { workspaceEscape } from "./messageKeys";
+import { activePinSelector, workspaceEscape } from "./messageKeys";
 import { SidebarLoader } from "./SidebarLoader";
 import type { useReadState } from "./readState";
 import type { Pin } from "./rail";
@@ -82,7 +82,7 @@ export function Workspace({ reads, pin, accountId, onClose, onMenu, onInvite, on
             if (!navigation || !entry || entry.key !== expected || document.hidden) return onClose();
             const previous = document.activeElement;
             if (!previous || !(page.contains(previous) || sidebar.contains(previous))) return onClose();
-            const opener = rail.querySelector<HTMLButtonElement>('button.ic-rail-icon[aria-selected="true"]');
+            const opener = rail.querySelector<HTMLButtonElement>(activePinSelector);
             const label = opener?.getAttribute("aria-label");
             if (!opener || !label) return onClose();
 

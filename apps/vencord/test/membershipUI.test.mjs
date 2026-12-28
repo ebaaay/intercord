@@ -16,6 +16,37 @@ const attachments = await import("../plugin/attachment.ts");
 const active = { state: "active", memberId: alice };
 const inactive = { state: "inactive", memberId: alice };
 
+function signInScreen() {
+    const selector = '.ic-rail-icon[aria-selected="true"]';
+    const pin = { matches: query => query.split(",").includes(selector), focus: () => { document.activeElement = pin; } };
+    const heading = { matches: () => false, focus: () => { document.activeElement = heading; } };
+    const document = { body: {}, activeElement: pin, querySelector: query => query === selector ? pin : null };
+    const ui = createRuntime({ globals: { document }, commit(_tree, all) {
+        const title = all(node => node.type === "h2")[0];
+        if (title) title.props.ref.current = heading;
+    } });
+    const membership = { observe: async () => destination, cancel: async () => {}, close: async () => {} };
+    const { Membership } = ui.load("Membership.tsx", "", { membership });
+    const props = { accountId: "123", address, onClose: () => { document.activeElement = document.body; }, children: () => null };
+    ui.render(Membership, props);
+    return { ui, pin, heading, document };
+}
+
+test("opening the sign-in screen from the selected pin focuses its heading", async () => {
+    const { ui, document, heading } = signInScreen();
+    await ui.settle();
+    assert.ok(ui.button("Sign in to join"));
+    assert.equal(document.activeElement, heading);
+});
+
+test("cancelling the sign-in screen returns focus to the selected pin", async () => {
+    const { ui, document, heading, pin } = signInScreen();
+    await ui.settle();
+    document.activeElement = heading;
+    ui.button("Cancel").props.onClick();
+    assert.equal(document.activeElement, pin);
+});
+
 // Run the real click, status, history and editor callbacks with synthetic IPC.
 // No network, host credentials, Discord runtime or real timers are involved.
 function fixture(overrides = {}, api = {}, accountId = "123", room = {}) {

@@ -38,16 +38,18 @@ export async function run({client}, room = "nintendo") {
         selection: selection?.isCollapsed && active.contains(selection.anchorNode)
       };
     }
-    const ring = element => {
-      if (!element) return false;
-      const style = view.getComputedStyle(element);
-      return (style.outlineStyle !== "none" && parseFloat(style.outlineWidth) > 0 && style.outlineColor !== "rgba(0, 0, 0, 0)") ||
-        style.boxShadow !== "none";
-    };
-    return active.matches(":focus-visible") &&
-      (ring(node) || ring(control) || ring(node.closest(".ic-search, .ic-editor, .ic-native-editor")));
+    if (!active.matches(":focus-visible")) return 0;
+    let outlines = 0;
+    for (let layer = node; layer; layer = layer.parentElement) {
+      const style = view.getComputedStyle(layer);
+      if (style.outlineStyle !== "none" && parseFloat(style.outlineWidth) > 0 && style.outlineColor !== "rgba(0, 0, 0, 0)") outlines++;
+    }
+    if (outlines) return outlines;
+    // Discord can draw the editor's focus ring as a shadow.
+    const editor = node.closest(".ic-search, .ic-editor, .ic-native-editor");
+    return [node, editor].some(layer => layer && view.getComputedStyle(layer).boxShadow !== "none") ? 1 : 0;
   }, nativeComposer);
-  const visible = label => client.eventually(visibleFocus, true, label + " must keep focus visible in the active layer", 2500);
+  const visible = label => client.eventually(visibleFocus, 1, label + " must show exactly one focus ring in the active layer", 2500);
   async function expectFocus(target, label) {
     await client.eventually(() => hasFocus(target), 1, label + " must focus the expected control", 2500);
     await visible(label);

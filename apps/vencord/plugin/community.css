@@ -12,13 +12,12 @@
 
 .ic-channel:has([data-list-item-id]:focus-visible),
 .ic-guild-header [tabindex="0"]:focus-visible,
-[data-ic-slot="sidebar"] [data-list-item-id^="intercord-channels___"]:focus-visible,
+[data-ic-slot="sidebar"] [data-list-item-id^="intercord-channels___"]:not(.ic-channel *):focus-visible,
 .ic-native-editor:has([contenteditable="true"]:focus-visible),
-.ic-inline-edit textarea:focus-visible,
 .ic-message-menu [role="menu"]:focus-visible [role="menuitem"][class*="focused_"],
 .ic-member-popout [tabindex="0"]:focus-visible,
 [role="alertdialog"]:has(.ic-delete-preview) button:focus-visible,
-.ic-community :is(button, [role="button"], [role="article"], [data-ic-member], [tabindex="0"]):focus-visible {
+.ic-community :is(button, [role="button"], [role="article"], [data-ic-member], [tabindex="0"]):not(.ic-channel [data-list-item-id]):focus-visible {
     outline: 2px solid var(--__adaptive-focus-ring-color, var(--border-focus));
     outline-offset: -2px;
 }

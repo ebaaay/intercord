@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
 import ts from "typescript";
+import { activePinSelector } from "../plugin/messageKeys.ts";
 
 const source = readFileSync(new URL("../plugin/Workspace.tsx", import.meta.url), "utf8");
 const { outputText } = ts.transpileModule(source, {
@@ -51,7 +52,7 @@ function fixture({ supportsTraversal = true } = {}) {
     const rail = new EventTarget();
     rail.contains = node => Object.values(openers).includes(node);
     rail.querySelector = selector => {
-        assert.equal(selector, 'button.ic-rail-icon[aria-selected="true"]');
+        assert.equal(selector, '.ic-rail-icon[aria-selected="true"]');
         return pressed ?? null;
     };
     const sidebar = { parentElement: { querySelector: selector => selector === "nav" ? rail : null }, contains: () => false };
@@ -98,7 +99,7 @@ function fixture({ supportsTraversal = true } = {}) {
         "./Community": {},
         "./Membership": {},
         "./SidebarLoader": {},
-        "./messageKeys": { workspaceEscape: () => () => {} }
+        "./messageKeys": { activePinSelector, workspaceEscape: () => () => {} }
     };
     runInNewContext(outputText, {
         AbortController,
