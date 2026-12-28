@@ -1,0 +1,242 @@
+import assert from "node:assert/strict";
+import {randomUUID} from "node:crypto";
+import {acceptanceTarget} from "../../../apps/vencord/fixtures/desktopAcceptance.mjs";
+import {startMemberOperator} from "./operator.mjs";
+import {signIn} from "./sign-in.mjs";
+
+export const operator = startMemberOperator;
+export const title = "Categories, announcements and permission sync in two signed-in Vesktop profiles";
+export const limit = 240_000;
+
+const path = "/v1/communities/" + acceptanceTarget.id;
+const old = "Fixture source", source = "Fixture renamed source", target = "Fixture destination";
+const kept = "fixture-kept", moved = "fixture-moved", anchor = "fixture-anchor";
+const news = "fixture-news", renamed = "fixture-updates", topic = "Fixture announcement topic";
+const bulletin = "Fixture bulletin posted by the owner", retained = "Fixture post retained without its category";
+
+function desktop({client, bridge}, host) {
+  const {page} = client, {via} = bridge;
+  const socket = () => host.desktopSockets(via).find(wire => wire.readyState === wire.OPEN);
+  const event = (start, op, kind) => host.events.slice(start)
+    .find(event => event.via === via && event.op === op && (!kind || event.kind === kind));
+  const wait = (read, value, label) => client.eventually(read, value, label);
+  const directoryAfter = (start, label) => wait(() => host.received.slice(start).some(request => request.via === via &&
+    request.path.split("?")[0] === path + "/directory" && [200, 304].includes(request.status)), true, label);
+  const heading = name => page.getByText(name, {exact: true});
+  const log = name => page.getByRole("log", {name: "Messages in " + name});
+  return {client, page, via, heading, log, wait,
+    ready: () => wait(() => !!socket() && !!event(0, "ready"), true, "The signed-in profile must have a live socket"),
+    async refresh(start, label) {
+      await wait(() => !!event(start, "event", "update"), true, label + " must reach the member over the live socket");
+      await directoryAfter(event(start, "event", "update").requests, label + " must refresh the member directory");
+    },
+    async reconnect(label) {
+      const previous = socket(), start = host.events.length;
+      assert.ok(previous, label + " must start with a live socket");
+      previous.terminate();
+      await wait(() => !!socket() && socket() !== previous && !!event(start, "ready"), true, label + " must reconnect");
+      await directoryAfter(event(start, "ready").requests, label + " must reread the directory after reconnect");
+    },
+    room: (name, shown, label) => wait(() => client.room(name).count(), Number(shown), label),
+    order: (expected, names, label) => wait(async () => (await client.rooms()).filter(name => names.includes(name)), expected, label),
+    categories: (expected, label) => wait(async () => (await heading(old).or(heading(source)).or(heading(target)).allTextContents())
+      .map(name => name.trim()), expected, label)
+  };
+}
+
+function editor({client, page, wait}) {
+  const dialog = page.getByRole("dialog").filter({hasText: "Server settings"});
+  const button = name => dialog.getByRole("button", {name, exact: typeof name === "string"});
+  const click = async (name, label = `The owner must be able to select ${name}`) => {
+    await button(name).click().catch(() => { throw new Error(label); });
+  };
+  const list = () => dialog.getByRole("heading", {name: "Channels", exact: true}).waitFor();
+  const clean = () => dialog.getByRole("group", {name: "Unsaved changes"}).waitFor({state: "hidden"});
+  const edit = (name, type) => click(`Edit ${name}, ${type}`);
+  const fill = (label, value) => dialog.getByLabel(label, {exact: true}).fill(value);
+  const select = (name, value) => dialog.getByRole("combobox", {name, exact: true}).selectOption(value);
+  const permissions = async (name, type) => {
+    await edit(name, type);
+    await click("Permissions");
+    await dialog.getByRole("heading", {name: "Permissions of " + name, exact: true}).waitFor();
+  };
+  return {
+    async open() {
+      await client.pin().click({button: "right"});
+      await client.choose("Server Settings");
+      await click("Channels");
+    },
+    async close() {
+      await clean();
+      await page.keyboard.press("Escape");
+      await wait(() => dialog.count(), 0, "The saved settings must close");
+    },
+    async create(name, type, parent) {
+      await click("Create channel or category");
+      await select("Type", type);
+      await fill("Name", name);
+      if (parent) await select("Category", parent);
+      await click(type === "category" ? "Create category" : "Create channel");
+      await list();
+    },
+    async rename(name, type, next, newTopic) {
+      await edit(name, type);
+      await fill("Name", next);
+      if (newTopic) await fill("Topic", newTopic);
+      await click("Save changes");
+      await clean();
+    },
+    async remove(name, type, kind, warning) {
+      await edit(name, type);
+      await click("Delete " + kind);
+      await dialog.getByRole("heading", {name: `Delete ${kind} ${name}?`, exact: true}).waitFor();
+      if (warning) await dialog.getByText(warning).waitFor()
+        .catch(() => { throw new Error("Deleting a category must explain that its channels and permissions stay"); });
+      await click("Delete " + kind);
+      await list();
+    },
+    up: name => click(`Move ${name} up`),
+    async move(name, parent, destination) {
+      await select("Category of " + name, parent);
+      await click(`Move ${name} to ${destination}`);
+    },
+    async visibility(name, type, setting) {
+      await permissions(name, type);
+      await dialog.getByRole("group", {name: "View Channels", exact: true}).getByRole("radio", {name: setting}).check();
+      await click("Save changes");
+      if (setting === "Deny") await click("Hide it anyway");
+      await clean();
+    },
+    async sync(name) {
+      await permissions(name, "Text");
+      await click("Use those of the category");
+      await click(/^Use the category.s permissions$/);
+      await dialog.getByText("The permissions are those of the category again.", {exact: true}).waitFor();
+    }
+  };
+}
+
+export async function run({operators: [host], openSecond, ...primary}) {
+  await signIn({...primary, operator: host, actor: "alice"});
+  const secondary = await openSecond();
+  await signIn({...secondary, operator: host, actor: "bob"});
+  const owner = desktop(primary, host), member = desktop(secondary, host), settings = editor(owner);
+  await Promise.all([owner.ready(), member.ready()]);
+  const bearer = () => host.received.findLast(request => request.via === member.via &&
+    request.path.split("?")[0] === path + "/directory")?.headers.authorization;
+  assert.ok(bearer()?.startsWith("Bearer "), "The ordinary Vesktop member must authenticate to the host");
+  await member.page.clock.install();
+  const catalog = async () => host.rememberDirectory(await host.owner.directory());
+  const change = async (label, action, live = true) => {
+    await member.page.clock.pauseAt(await member.page.evaluate(() => Date.now() + 1000));
+    try {
+      const start = host.events.length;
+      await settings.open();
+      await action();
+      await settings.close();
+      if (live) await member.refresh(start, label);
+    } finally {
+      await member.page.clock.resume();
+    }
+  };
+  const create = (name, type, parent) => change("Creating " + name, () => settings.create(name, type, parent), type !== "category");
+  const reconnect = label => Promise.all([owner.reconnect(label + " for the owner"), member.reconnect(label + " for the member")]);
+  const categories = async (expected, label) => {
+    assert.deepEqual((await catalog()).categories.map(({name}) => name), expected, label + " at the host");
+    await Promise.all([owner.categories(expected, label + " for the owner"), member.categories(expected, label + " for the member")]);
+  };
+  const announcementOrder = (expected, label) => Promise.all([owner, member]
+    .map(view => view.order(expected, [anchor, renamed], label)));
+
+  await create(old, "category");
+  await create(target, "category");
+  const initial = await catalog();
+  const from = initial.categories.find(({name}) => name === old)?.id;
+  const to = initial.categories.find(({name}) => name === target)?.id;
+  assert.ok(from && to, "Creating categories must save both category IDs");
+  await create(kept, "text", from);
+  await create(moved, "text", from);
+  await create(anchor, "text", to);
+  await categories([old, target], "The newly created categories must appear in order");
+  await change("Renaming the category", () => settings.rename(old, "Category", source));
+  await categories([source, target], "The renamed category must keep its place");
+  await change("Reordering categories", () => settings.up(target));
+  await categories([target, source], "Reordering must put the destination category first");
+
+  await create(news, "announcement", to);
+  await member.room(news, true, "The member must see the new announcement channel");
+  await change("Editing the announcement", () => settings.rename(news, "Announcement", renamed, topic));
+  const announcement = (await catalog()).channels.find(({name}) => name === renamed);
+  assert.ok(announcement?.type === "announcement" && announcement.categoryId === to && announcement.topic === topic,
+    "The edited channel must keep its announcement type and new topic at the host");
+  await announcementOrder([anchor, renamed], "Editing the announcement must preserve its place");
+  await change("Reordering the announcement", () => settings.up(renamed));
+  await announcementOrder([renamed, anchor], "The reordered announcement must precede its anchor");
+  await owner.client.room(renamed).click();
+  await owner.client.write(bulletin);
+  const announcementAccess = async () => {
+    await member.client.openRoom(renamed);
+    await member.wait(() => member.client.row(bulletin).count(), 1, "The member must read the owner's announcement");
+    assert.equal(await member.client.composer.count(), 0, "An ordinary member must have no announcement composer");
+    const response = await host.request("member announcement permission check", `${path}/channels/${announcement.id}/messages`, {
+      method: "POST", headers: {authorization: bearer(), "content-type": "application/json"},
+      body: JSON.stringify({content: "Fixture denied announcement", nonce: randomUUID()})
+    });
+    await response.body.cancel();
+    assert.equal(response.status, 403, "The host must refuse an ordinary member's announcement post");
+  };
+  await announcementAccess();
+  await reconnect("Announcement and category order");
+  await categories([target, source], "Category order must survive reconnecting");
+  await announcementOrder([renamed, anchor], "Announcement order must survive reconnecting");
+  await announcementAccess();
+  await change("Deleting the announcement", () => settings.remove(renamed, "Announcement", "channel"));
+  for (const view of [owner, member]) {
+    await view.room(renamed, false, "Deleting must remove the announcement channel");
+    await view.wait(() => view.log(renamed).count(), 0, "Deleting must close the announcement conversation");
+  }
+
+  const keepId = (await catalog()).channels.find(({name}) => name === kept)?.id;
+  await owner.client.room(kept).click();
+  await owner.client.write(retained);
+  await member.client.openRoom(kept);
+  const visibility = (name, type, setting) => change("Changing visibility of " + name, () => settings.visibility(name, type, setting));
+  await visibility(source, "Category", "Deny");
+  await member.room(kept, false, "A synced channel must disappear when its category denies visibility");
+  await member.room(moved, false, "The category deny must also reach the other synced channel");
+  await visibility(kept, "Text", "Allow");
+  await member.client.openRoom(kept);
+  await member.wait(() => member.client.row(retained).count(), 1, "The channel exception must restore its conversation");
+  await visibility(source, "Category", /^Default /);
+  await member.room(moved, true, "Removing the category deny must restore synced channels");
+  await visibility(source, "Category", "Deny");
+  await member.room(moved, false, "A new category deny must reach the still-synced channel");
+  await member.room(kept, true, "A channel exception must end sync and survive later category changes");
+  await change("Restoring the category's permissions", () => settings.sync(kept));
+  await member.room(kept, false, "Explicitly syncing must apply the category deny again");
+
+  await change("Moving the hidden channel", () => settings.move(moved, to, target));
+  assert.equal((await catalog()).channels.find(({name}) => name === moved)?.categoryId, to, "Moving must save the new parent");
+  await member.room(moved, false, "Moving into an open category must preserve the channel's deny until explicitly synced");
+  await reconnect("Moved channel and permission sync");
+  await member.room(moved, false, "The moved channel must remain hidden after reconnecting");
+  await member.room(kept, false, "The resynced channel must remain hidden after reconnecting");
+  await change("Syncing a moved channel with its destination", () => settings.sync(moved));
+  await member.room(moved, true, "Explicit sync must make the moved channel visible in the open destination");
+
+  await change("Deleting the populated category", () => settings.remove(source, "Category", "category",
+    /The channel in it will stay, without a category, and with the same permissions/));
+  await reconnect("Category deletion");
+  const after = await catalog();
+  const child = after.channels.find(({name}) => name === kept);
+  assert.ok(child && child.id === keepId && !child.categoryId, "Deleting a category must keep its original channel without a parent");
+  assert.deepEqual(after.categories.map(({name}) => name), [target], "Only the destination category must remain at the host");
+  for (const view of [owner, member]) {
+    await view.categories([target], "The deleted category must stay gone after reconnecting");
+    await view.room(renamed, false, "The deleted announcement must stay gone after reconnecting");
+    await view.room(moved, true, "The moved and resynced channel must stay visible after reconnecting");
+  }
+  await member.room(kept, false, "Deleting a category must preserve the child channel's deny after reconnecting");
+  await owner.client.openRoom(kept);
+  await owner.wait(() => owner.client.row(retained).count(), 1, "The uncategorized child must keep its message history");
+}
