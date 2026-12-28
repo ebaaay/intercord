@@ -17,7 +17,7 @@ export function extend(methods) {
 }
 
 function inspect(page) {
-  return page.evaluate(async root => {
+  return page.evaluate(async () => {
     const {violations} = await window.axe.run({resultTypes: ["violations"]});
     const inside = ([selector]) => typeof selector === "string" && !!document.querySelector(selector)?.closest('[class*="ic-"],[data-ic-slot]');
     return violations.flatMap(({id, nodes}) => nodes.map(({target, any, all, none}) => {
@@ -41,7 +41,7 @@ export async function run({client, bridge}) {
   const baseline = new Set((await inspect(page, owned)).filter(node => !node.owned).map(({id}) => id));
   const findings = [];
   const ignored = new Set();
-  async function scan(label, root = owned) {
+  async function scan(label) {
     for (const {id, target, owned: intercord} of await inspect(page)) {
       if (!intercord && baseline.has(id)) ignored.add(id);
       else findings.push(`${label}: axe ${id} at ${target.join(" > ")}`);
