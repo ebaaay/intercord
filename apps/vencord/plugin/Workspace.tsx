@@ -1,8 +1,8 @@
 import { React, ReactDOM, useLayoutEffect, useState } from "@webpack/common";
-import type { HTMLAttributes, MouseEvent } from "react";
+import type { HTMLAttributes, MouseEvent, ReactNode } from "react";
 
 import { Community } from "./Community";
-import { Membership } from "./Membership";
+import { Membership, type MemberVisit } from "./Membership";
 import { workspaceEscape } from "./messageKeys";
 import { SidebarLoader } from "./SidebarLoader";
 import type { useReadState } from "./readState";
@@ -27,6 +27,19 @@ export function DiscordSlot({ intercordSlot, children, ...props }: SlotProps) {
     return <div {...props} data-ic-slot={intercordSlot}>{active ? null : children}</div>;
 }
 
+// The signed-in visit of each open community, by address. The server menu and the
+// invite dialogs open outside the view that owns the visit.
+export const memberVisits = new Map<string, MemberVisit>();
+
+function OpenVisit({ address, session, children }: { address: string; session?: MemberVisit; children: ReactNode; }) {
+    useLayoutEffect(() => {
+        if (!session) return;
+        memberVisits.set(address, session);
+        return () => { if (memberVisits.get(address) === session) memberVisits.delete(address); };
+    }, [address, session]);
+    return children;
+}
+
 interface Props {
     reads: Map<string, ReturnType<typeof useReadState>>;
     pin: Pin;
@@ -34,8 +47,8 @@ interface Props {
     onClose: () => void;
     onMenu: (event: MouseEvent) => void;
     onInvite: () => void;
-    onJoined?: (host: Extract<MembershipObservation, { state: "ready"; }>) => void;
-    onLeft?: (host: Extract<MembershipObservation, { state: "ready"; }>) => void;
+    onJoined?: (host: Omit<Extract<MembershipObservation, { state: "ready"; }>, "state">) => void;
+    onLeft?: (host: Omit<Extract<MembershipObservation, { state: "ready"; }>, "state">) => void;
 }
 
 export function Workspace({ reads, pin, accountId, onClose, onMenu, onInvite, onJoined, onLeft }: Props) {
@@ -117,8 +130,8 @@ export function Workspace({ reads, pin, accountId, onClose, onMenu, onInvite, on
     if (!slots) return null;
     return <>
         {ReactDOM.createPortal(<SidebarLoader page={slots.page}><Membership key={accountId + ":" + pin.address} accountId={accountId} address={pin.address} onClose={onClose} onJoined={onJoined} onLeft={onLeft}>
-            {session => <Community reads={reads} address={pin.address} accountId={accountId} sidebar={slots.sidebar}
-                session={session} onMenu={onMenu} onInvite={onInvite} />}
+            {session => <OpenVisit address={pin.address} session={session}><Community reads={reads} address={pin.address} accountId={accountId} sidebar={slots.sidebar}
+                session={session} onMenu={onMenu} onInvite={onInvite} /></OpenVisit>}
         </Membership></SidebarLoader>, slots.page)}
         {slots.title && ReactDOM.createPortal(<span className="ic-window-title">{pin.name} · Intercord</span>, slots.title)}
     </>;

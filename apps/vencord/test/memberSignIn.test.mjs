@@ -149,7 +149,7 @@ async function world(t, options = {}) {
 test("an ordinary build with a pinned service signs in, joins, reads and signs out over checked public HTTPS", async t => {
     const w = await world(t);
     const { login, domain, issuer, origin, address } = w;
-    assert.deepEqual(await w.observe(), { state: "ready", domain, origin, id, name: "Retro Games", direct: true, issuer });
+    assert.deepEqual(await w.observe(), { state: "ready", domain, origin, id, name: "Retro Games", direct: true, issuer, aliases: [address, domain] });
     assert.equal(w.service.requests.length, 0, "nothing reaches the sign-in service before the person starts");
     assert.deepEqual(await w.signIn(), { state: "inactive", memberId: w.member });
     assert.deepEqual(await w.join(), { state: "active", memberId: w.member });
@@ -366,12 +366,34 @@ test("each way a sign-in can end has its own reason", async t => {
         ["browser", { pair() { throw new Error("no handler"); } }],
         ["community", { host: path => path.endsWith("/resume") ? [403, {}] : undefined }],
         ["community", { host: path => path.endsWith("/resume") ? [503, {}] : undefined }],
+        ["banned", { host: path => path.endsWith("/resume") ? [403, { error: "Forbidden", code: "banned" }] : undefined }],
+        // Only that word counts, and only with this status.
+        ["community", { host: path => path.endsWith("/resume") ? [403, { code: "kicked" }] : undefined }],
+        ["community", { host: path => path.endsWith("/resume") ? [403, { code: "<b>banned</b>" }] : undefined }],
+        ["community", { host: path => path.endsWith("/resume") ? [503, { code: "banned" }] : undefined }],
+        ["community", { host: path => path.endsWith("/resume") ? [403, { code: "banned", more: "x".repeat(2000) }] : undefined }],
         [undefined, answer("/attempts", [200, { unexpected: true }])],
         [undefined, answer("/redeem", [200, { unexpected: true }])]
     ]) {
         const w = await world(t, options);
         assert.deepEqual(await w.signIn(), { state: "failed", ...reason && { reason } }, reason);
         assert.equal(w.pasted(), "");
+    }
+});
+
+test("an ended session says that a moderator ended it, and nothing else the host writes", async t => {
+    for (const [answer, reason] of [
+        [[401, { error: "Unauthorized", code: "kicked" }], "kicked"], [[401, { error: "Unauthorized", code: "banned" }], "banned"],
+        [[401, { error: "Unauthorized" }]], [[401, { code: "You owe us money" }]], [[401, { code: ["kicked"] }]], [[401, "kicked"]]
+    ]) {
+        let over = false;
+        const w = await world(t, { host: path => over && !path.startsWith("/.well-known") && !path.endsWith("/" + path.split("/")[3]) ? answer : undefined });
+        await w.signIn();
+        await w.join();
+        assert.equal((await w.native.status(w.event, w.visit)).state, "active");
+        over = true;
+        await assert.rejects(w.native.community(w.event, w.address, w.visit), { message: "Member access revoked" });
+        assert.deepEqual(await w.native.status(w.event, w.visit), { state: "disconnected", ...reason && { reason } });
     }
 });
 
@@ -425,6 +447,22 @@ test("the deadline ends a sign-in as too long, or as unreachable if the service 
     const open = await world(t);
     open.hold();
     assert.deepEqual(await open.signIn(), { state: "failed", reason: "timeout" });
+});
+
+test("a kept session is not used for a community that moved, and the old host is told", async t => {
+    const w = await world(t, {
+        hostNames: domain => [domain, "moved" + domain], hosts: ({ host, domain }) => ({ ["moved" + domain]: host })
+    });
+    await w.signIn();
+    await w.join();
+    await w.native.hide(w.event, w.visit);
+    w.discovery.origin = "https://moved" + w.domain;
+    const next = await w.native.observe(w.event, randomUUID(), discordId, w.address);
+    assert.deepEqual([next.state, next.origin], ["ready", w.discovery.origin]);
+    for (let i = 0; i < 400 && w.sessions.size; i++) await delay(5);
+    assert.equal(w.sessions.size, 0, "the old host must be told");
+    const ended = w.host.requests.filter(r => r.method === "DELETE");
+    assert.deepEqual(ended.map(r => r.headers.host), [w.domain]);
 });
 
 test("one visit signs in once", async t => {
@@ -800,6 +838,30 @@ test("a restart keeps no session: the person must sign in again, without joining
     await assert.rejects(native.community(w.event, address, w.visit));
     assert.deepEqual(seen.opened, []);
     // Same computer, new process: the host still knows the member.
+    w.event.sender.emit("destroyed");
     assert.deepEqual(await w.signIn(), { state: "active", memberId: w.member });
     assert.equal(w.host.requests.filter(r => r.path.endsWith("/membership/join")).length, 1);
+});
+
+test("an answered question clears an earlier outage, so a later refusal is one", async t => {
+    let asked = 0;
+    const w = await world(t, { service: path => path.endsWith("/redeem")
+        ? [[503, {}], [200, { state: "pending" }], [403, { state: "denied" }]][asked++] : undefined });
+    assert.deepEqual(await w.signIn(), { state: "failed", reason: "refused" });
+    assert.equal(asked, 3);
+});
+
+test("the two minutes also cut off a question that is still open", async t => {
+    const timeout = AbortSignal.timeout, cut = Promise.withResolvers();
+    t.mock.method(AbortSignal, "timeout", ms => timeout.call(AbortSignal, ms === 120_000 ? 1000 : ms));
+    const w = await world(t, { service: (path, res) => {
+        if (!path.endsWith("/redeem")) return undefined;
+        res.on("close", cut.resolve);
+        return null;
+    } });
+    const started = performance.now();
+    assert.deepEqual(await w.signIn(), { state: "failed", reason: "timeout" });
+    await cut.promise;
+    // The question's own limit would take five seconds.
+    assert.ok(performance.now() - started < 4000);
 });

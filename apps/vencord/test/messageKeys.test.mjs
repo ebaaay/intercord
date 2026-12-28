@@ -1,8 +1,26 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { deliverDraft } from "../plugin/draft.ts";
-import { escapeFirst, handleSearchKey, handleSubmitKey, quickDelete } from "../plugin/messageKeys.ts";
+import { escapeFirst, handleSearchKey, handleSubmitKey, quickDelete, scrollPage } from "../plugin/messageKeys.ts";
 import { workspace } from "./escapeFixture.mjs";
+
+test("Page Up and Page Down scroll the community's own view before Discord cancels them", () => {
+    const press = (key, { select = false, outside = false, scroller = true, ...modifiers } = {}) => {
+        const events = [];
+        const view = { clientHeight: 500, scrollBy: ({ top }) => events.push(top) };
+        scrollPage({
+            key, ctrlKey: false, altKey: false, metaKey: false, shiftKey: false, ...modifiers,
+            target: { matches: selector => select && selector === "select" },
+            currentTarget: { contains: () => !outside, querySelector: selector => scroller && selector === ".ic-scroller" ? view : null },
+            preventDefault: () => events.push("prevented"), stopPropagation: () => events.push("stopped")
+        });
+        return events;
+    };
+    assert.deepEqual(press("PageUp"), ["prevented", "stopped", -450]);
+    assert.deepEqual(press("PageDown"), ["prevented", "stopped", 450]);
+    for (const options of [{ select: true }, { outside: true }, { scroller: false }, { ctrlKey: true }, { shiftKey: true }]) assert.deepEqual(press("PageUp", options), []);
+    assert.deepEqual(press("Home"), []);
+});
 
 test("Shift+Delete only applies to the focused message row", () => {
     const target = (role, focused = true) => ({

@@ -6,12 +6,12 @@
 //! delta and the paging. A digest names content and never grants anything.
 use super::{
     access::AnyMember,
-    catalog::{can_post_forum, forum_value, listed, posts, voice_seats},
+    catalog::{attaches, can_post_forum, forum_value, listed, posts, voice_seats},
     chat::exact_key,
     corrupt,
     dispatch::{member, After, Context, Feature, MemberCommand},
+    grants::Grant,
     pairwise, rows,
-    session::Grant,
     wire::{request, Digest},
     Failure, Reply,
 };
@@ -319,7 +319,7 @@ impl Store<'_> {
             let seq = match cache.latest.get(&channel.id) {
                 Some(seq) => *seq,
                 None => {
-                    let seq = self.channel_latest(session, &channel.id)?;
+                    let seq = self.newest_existing(session, &channel.id)?;
                     cache.latest.insert(channel.id.clone(), seq);
                     seq
                 }
@@ -330,6 +330,18 @@ impl Store<'_> {
         }
         Ok(latest)
     }
+}
+
+/// Whether the directory gives a channel or category to this viewer.
+pub(super) fn shown(config: &Config, grant: &Grant, owner: (&str, i64), channel: &Channel) -> bool {
+    if channel.kind != "category" {
+        return listed(config, grant, owner.0, channel);
+    }
+    sees_empty(config, grant, owner, channel)
+        || config.channels.iter().any(|child| {
+            child.parent_id.as_deref() == Some(channel.id.as_str())
+                && listed(config, grant, owner.0, child)
+        })
 }
 
 /// Whether a viewer sees a category that shows them no channel. Discord does
@@ -360,6 +372,9 @@ pub(super) const FEATURE: Feature = Feature {
 impl MemberCommand for Directory {
     type Input = Self;
     type Policy = AnyMember;
+    const NEEDS_SETTLED: bool = false;
+    const MAY_TAKE_RIGHTS: bool = false;
+    const DURING_TIMEOUT: bool = true;
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {
         Ok((self.session, self))
@@ -380,49 +395,50 @@ impl MemberCommand for Directory {
 }
 
 fn directory_response(ctx: &mut Context<'_>, known: &str, cache: &mut Cache) -> MongoResult<Value> {
+    let config = ctx.roles()?;
     let (store, grant) = (ctx.store, ctx.actor);
     let session = &mut *ctx.session;
-    let config = store.roles(session)?;
     let (owner, owner_generation) = store.ownership_binding(session)?;
     let (messages, departures) = store.counters(session)?;
     let bound = (owner.as_str(), owner_generation);
     let viewer = Some((grant.member.as_str(), grant.revision));
     let moderate = roles::can_moderate(&config, viewer, Some(bound));
-    let kick = roles::holds(
-        &config,
-        (&grant.member, grant.revision),
-        bound,
-        roles::KICK_MEMBERS,
-    );
-    // The worker accepts role and channel changes from the owner only. Widen
-    // these two together with that rule, never before it.
+    let holds =
+        |permission| roles::holds(&config, (&grant.member, grant.revision), bound, permission);
+    let kick = holds(roles::KICK_MEMBERS);
+    let ban = holds(roles::BAN_MEMBERS);
+    // Nobody can time out an administrator. A moderator sees which roles make
+    // one, so that their client does not offer what would be refused.
+    let acts = moderate || kick || ban;
+    // The worker accepts role changes from the owner only. Widen this together
+    // with that rule, never before it.
     let owns = viewer == Some(bound);
 
     let mut channels = config
         .channels
         .iter()
-        .filter(|channel| {
-            if channel.kind != "category" {
-                return listed(&config, grant, &owner, channel);
-            }
-            sees_empty(&config, grant, bound, channel)
-                || config.channels.iter().any(|child| {
-                    child.parent_id.as_deref() == Some(channel.id.as_str())
-                        && listed(&config, grant, &owner, child)
-                })
-        })
+        .filter(|channel| shown(&config, grant, bound, channel))
         .collect::<Vec<_>>();
     // The order is all a viewer needs. Positions would show the gaps that
     // hidden channels leave.
     channels.sort_by_key(|channel| channel.position);
     let mut head = json!({
         "owner": owner,
-        "can": {"manageRoles": owns, "manageChannels": owns, "moderate": moderate, "kick": kick},
+        "can": {"manageCommunity": holds(roles::MANAGE_GUILD), "manageRoles": owns,
+            // Clients from before `editChannels` refuse the whole directory if
+            // this is true without a revision. So it stays the owner's.
+            "manageChannels": owns,
+            "editChannels": holds(roles::MANAGE_CHANNELS),
+            "managePermissions": holds(roles::MANAGE_CHANNELS) && holds(roles::MANAGE_ROLES),
+            "moderate": moderate, "kick": kick, "ban": ban},
         "roles": config.roles.iter().map(|role| {
             let mut value = json!({"id": role.id, "name": role.name, "position": role.position,
                 "color": role.color, "hoist": role.hoist});
             if owns {
                 value["permissions"] = json!(role.permissions.to_string());
+            }
+            if acts {
+                value["administrator"] = json!(role.permissions & roles::ADMINISTRATOR != 0);
             }
             value
         }).collect::<Vec<_>>(),
@@ -431,8 +447,13 @@ fn directory_response(ctx: &mut Context<'_>, known: &str, cache: &mut Cache) -> 
             .collect::<MongoResult<Vec<_>>>()?,
     });
     if owns {
-        // Needed to save a change. For others it would reveal hidden changes.
+        // Needed to save roles. For others it would reveal hidden changes.
         head["revision"] = json!(config.revision);
+    }
+    // Only for the member themselves, and only while it runs. A gateway from
+    // before this field refuses this one member's directory until it is updated.
+    if let Some(until) = ctx.timed_out_until {
+        head["timedOutUntil"] = json!(until);
     }
     let latest = store.latest_messages(session, cache, messages, &channels)?;
 
@@ -510,6 +531,7 @@ fn directory_channel(
         }
         _ => {
             value["canSend"] = json!(posts(config, grant, owner, channel));
+            value["canAttach"] = json!(attaches(config, grant, owner, channel));
         }
     }
     Ok(value)
@@ -517,7 +539,7 @@ fn directory_channel(
 
 #[cfg(test)]
 mod tests {
-    use super::super::{now, session::Deadline};
+    use super::super::grants::Grants;
     use super::*;
 
     #[test]
@@ -545,12 +567,9 @@ mod tests {
     /// Another command can still be running when somebody signs in.
     #[test]
     fn a_read_from_before_a_sign_in_is_not_kept() {
-        let grant = Grant {
-            member: "a".into(),
-            discord_id: Some("1".into()),
-            revision: 1,
-            deadline: Deadline::new(now() + 60_000, 60_000).ok().unwrap(),
-        };
+        let mut grants = Grants::default();
+        let grant = grants.insert([1; 32], "a".into(), Some("1".into()), 1);
+        let grant = grant.unwrap();
         let read = |cache: &Cache, discord_id: Option<&str>| {
             let mut read = cache.clone();
             read.roster = Some(Arc::new(Roster {
@@ -567,17 +586,17 @@ mod tests {
         };
         let mut cache = Cache::default();
         let early = read(&cache, None);
-        cache.bound(&grant);
+        cache.bound(grant);
         cache.keep(early);
         assert!(cache.roster.is_none());
 
         cache.keep(read(&cache, Some("1")));
         assert!(cache.roster.is_some());
-        cache.bound(&grant);
+        cache.bound(grant);
         assert!(cache.roster.is_some(), "this sign-in changed nothing");
 
         cache.keep(read(&cache, None));
-        cache.bound(&grant);
+        cache.bound(grant);
         assert!(cache.roster.is_none());
         cache.keep(read(&cache, Some("1")));
         assert!(cache.roster.is_some());

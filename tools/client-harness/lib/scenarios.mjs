@@ -33,7 +33,8 @@ export function verdict(required, outcomes) {
   return {missing, passed: !missing.length && outcomes.every(outcome => outcome.passed === true)};
 }
 
-export async function runScenario(scenario, {assets, build, transport}) {
+// desktop starts the client under test, and makes the bridge to it.
+export async function runScenario(scenario, {assets, build, transport, desktop: open = openDiscord, createBridge: bridgeTo = createBridge}) {
   const started = Date.now();
   const sessions = [];
   const stops = [];
@@ -48,28 +49,28 @@ export async function runScenario(scenario, {assets, build, transport}) {
     const failed = settled.find(({status}) => status === "rejected");
     if (failed) throw failed.reason;
 
-    const bridge = createBridge(transport, operators);
+    const bridge = bridgeTo(transport, operators, {extend: scenario.extend});
     stops.unshift(() => bridge.stop());
-    const open = async options => {
-      const session = await openDiscord({
+    const start = async (use, options) => {
+      const session = await use({
         assets, build, operators, start: scenario.start, holdModule: scenario.holdModule, onSession: started => sessions.push(started), ...options
       });
       return {session, client: new Client(session, operators)};
     };
     // The gateway has its own limit for starting.
     await withLimit((async () => {
-      const desktop = await open({bridge});
+      const desktop = await start(open, {bridge});
       client = desktop.client;
       await scenario.run({
         ...desktop, bridge, operators,
         // Another desktop client of the same operators, with its own browser.
         openSecond: async () => {
-          const second = createBridge(transport, operators, "second desktop");
+          const second = bridgeTo(transport, operators, {via: "second desktop", extend: scenario.extend});
           stops.unshift(() => second.stop());
-          return {...await open({bridge: second}), bridge: second};
+          return {...await start(open, {bridge: second}), bridge: second};
         },
         // Vencord Web: no desktop helpers, and the browser reaches the operator over TLS.
-        openWeb: async () => open({webPort: await operators[0].listen()})
+        openWeb: async () => start(openDiscord, {webPort: await operators[0].listen()})
       });
     })(), scenario.limit);
   } catch (error) {
@@ -97,5 +98,5 @@ export async function runScenario(scenario, {assets, build, transport}) {
 
 export async function versions(chromium) {
   const {version} = JSON.parse(await readFile(new URL("../node_modules/playwright-core/package.json", import.meta.url), "utf8"));
-  return {playwright: version, chromium};
+  return {playwright: version, ...chromium && {chromium}};
 }

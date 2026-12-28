@@ -2,7 +2,7 @@ import { Button } from "@components/Button";
 import { classes } from "@utils/misc";
 import { findByCodeLazy, findComponentByCodeLazy, findCssClassesLazy } from "@webpack";
 import type { ScrollerBaseRef } from "@vencord/discord-types";
-import { AccessibilityStore, LocaleStore, ScrollerAuto, useStateFromStores, useLayoutEffect, useMemo, useRef, useState } from "@webpack/common";
+import { AccessibilityStore, LocaleStore, ScrollerAuto, useStateFromStores, useLayoutEffect, useMemo, useRef } from "@webpack/common";
 import type { ComponentProps } from "react";
 
 import type { ViewIds } from "./viewIds";
@@ -13,7 +13,8 @@ import type { Channel, Member, Message } from "./chat";
 import { DiscordMessage } from "./DiscordMessage";
 import { RowNavigatorProvider, useRowNavigator } from "./listNavigator";
 import { createRowMemory, focusComposer, limitTabStops } from "./rowFocus";
-import { MessageAttachments, type LoadAttachment } from "./MessageAttachments";
+import { MessageAttachments } from "./MessageAttachments";
+import type { LoadAttachment } from "./picture";
 import { matchesSearch } from "./transcriptSearch";
 import type { useHistory } from "./history";
 
@@ -44,16 +45,11 @@ export function Transcript({ ids, record, messages, channel, people, filter, aut
     const atEnd = useRef(true);
     const firstRow = useRef<HTMLLIElement>(null);
     const prependAnchor = useRef<{ row: HTMLElement; bottom: number; } | null>(null);
-    const [openGallery, setOpenGallery] = useState<string>();
     const authors = useMemo(() => new Map(people.map(m => [m.id, m])), [people]);
     const needle = filter.trim();
     const visible = authorId ? messages.filter(m => m.authorId === authorId)
         : needle ? messages.filter(m => matchesSearch(needle, m.content, authors.get(m.authorId)?.name))
             : messages;
-
-    useLayoutEffect(() => {
-        if (openGallery && !visible.some(message => message.id === openGallery)) setOpenGallery(undefined);
-    }, [openGallery, visible]);
 
     useLayoutEffect(() => {
         const anchor = prependAnchor.current;
@@ -126,7 +122,7 @@ export function Transcript({ ids, record, messages, channel, people, filter, aut
     }
     return <div className={classes("ic-history", list.messagesWrapper, "group-spacing-" + spacing)} role="log" aria-live="off"
         aria-label={`Messages in ${channel.name}`}>
-        <ScrollerAuto className={list.scroller} ref={viewport}
+        <ScrollerAuto className={classes(list.scroller, "ic-scroller")} ref={viewport}
             onScroll={scrolled}>
         <div className={list.scrollerContent}>
         <div className={list.scrollerInner}>
@@ -173,8 +169,7 @@ export function Transcript({ ids, record, messages, channel, people, filter, aut
                         limitTabs={limitTabsSoon} restoreFocus={() => memory.afterDialog(rows.current)}
                         parentMember={parent && authors.get(parent.authorId)} />
                     {loadAttachment && message.attachments && <MessageAttachments id={attachmentsId} files={message.attachments} load={loadAttachment}
-                        galleryOpen={openGallery === message.id}
-                        toggleGallery={() => setOpenGallery(open => open === message.id ? undefined : message.id)} />}
+                        limitTabs={limitTabsSoon} />}
                 </li>;
             })}
             </ol>

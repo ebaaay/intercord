@@ -5,7 +5,7 @@ defmodule Intercord.Gateway.Member.Directory do
 
   alias Intercord.Gateway
   alias Intercord.Gateway.{LiveSocket, MemberGateway, MemberProof, MemberStore}
-  alias Intercord.Gateway.Member.{Fields, Messages}
+  alias Intercord.Gateway.Member.{CommunityText, Fields, Messages}
   import Intercord.Gateway.Member.Fields, only: [valid_id?: 1]
   import MemberGateway, only: [bearer: 1, body: 1]
 
@@ -28,8 +28,12 @@ defmodule Intercord.Gateway.Member.Directory do
     end
   end
 
-  def dispatch(_, config, "GET", "/.well-known/communities"),
-    do: {:ok, Gateway.discovery(config.origin, "retro", %{"retro" => config.community})}
+  def dispatch(_, config, "GET", "/.well-known/communities") do
+    slug = Map.get(config, :slug, "retro")
+    old_slugs = Map.get(config, :old_slugs, if(Map.has_key?(config, :slug), do: [], else: ["retro"]))
+    communities = Map.new([slug | old_slugs], &{&1, config.community})
+    {:ok, Gateway.discovery(config.origin, slug, communities)}
+  end
 
   def dispatch(_, config, "GET", {:community, ""}) do
     with {:ok, policy} <- policy_state(config),
@@ -54,6 +58,11 @@ defmodule Intercord.Gateway.Member.Directory do
       metadata =
         if policy.message_attachments,
           do: Map.put(metadata, :messageAttachments, %{version: 1}),
+          else: metadata
+
+      metadata =
+        if policy.message_actions,
+          do: Map.put(metadata, :memberMessageActions, %{version: 1}),
           else: metadata
 
       metadata =
@@ -143,6 +152,7 @@ defmodule Intercord.Gateway.Member.Directory do
         with true <- Map.get(reply, "invites", 1) === 1,
              true <- not Map.has_key?(reply, "historyPagination") or pagination === 1,
              true <- not Map.has_key?(reply, "messageAttachments") or (attachments === 1 and pagination === 1),
+             true <- Map.get(reply, "messageActions", 1) === 1,
              true <- not Map.has_key?(reply, "forumPagination") or reply["forumPagination"] === 1,
              # Departed authors are only in the pages, not in this directory.
              true <- not Map.has_key?(reply, "memberDirectory") or (directory === 1 and pagination === 1),
@@ -152,6 +162,7 @@ defmodule Intercord.Gateway.Member.Directory do
              direct: direct,
              history_pagination: pagination === 1,
              message_attachments: attachments === 1,
+             message_actions: Map.has_key?(reply, "messageActions"),
              invites: Map.has_key?(reply, "invites"),
              forum_pagination: Map.has_key?(reply, "forumPagination"),
              member_directory: directory === 1,
@@ -183,59 +194,31 @@ defmodule Intercord.Gateway.Member.Directory do
 
   defp settings(_config) do
     case MemberStore.request(%{op: "settings"}) do
-      {:ok, %{"name" => name, "branding" => branding}}
-      when is_binary(name) and is_map(branding) ->
-        with true <- valid_name?(name),
-             {:ok, branding} <- valid_branding(branding) do
-          {:ok, %{"name" => name, "branding" => branding}}
-        else
-          _ -> {:error, 503}
-        end
+      {:ok, %{"name" => name, "branding" => %{"version" => 1} = branding}} ->
+        if CommunityText.showable?(name, CommunityText.max_name()),
+          do: {:ok, %{"name" => name, "branding" => showable_branding(branding)}},
+          else: {:error, 503}
 
       _ ->
         {:error, 503}
     end
   end
 
-  defp valid_name?(name) do
-    trimmed = String.trim(name)
-    String.length(trimmed) in 1..100 and not String.match?(name, ~r/[\x00-\x1F\x7F]/)
+  # A community works without a description or icon, so a stored one that clients
+  # refuse is left out instead of closing the community to everyone.
+  defp showable_branding(branding) do
+    description = Map.get(branding, "description")
+    icon = Map.get(branding, "icon")
+
+    shown = %{"version" => 1}
+
+    shown =
+      if CommunityText.showable?(description, CommunityText.max_description()),
+        do: Map.put(shown, "description", description),
+        else: shown
+
+    if CommunityText.icon?(icon), do: Map.put(shown, "icon", icon), else: shown
   end
-
-  defp valid_branding(%{"version" => 1} = branding) do
-    with true <- map_size(branding) in 1..3,
-         true <- Map.keys(branding) -- ["version", "description", "icon"] == [],
-         true <- valid_description?(Map.get(branding, "description")),
-         true <- valid_optional_icon?(Map.get(branding, "icon")) do
-      {:ok, Map.reject(branding, fn {_key, value} -> is_nil(value) end)}
-    else
-      _ -> {:error, 503}
-    end
-  end
-
-  defp valid_branding(_), do: {:error, 503}
-
-  defp valid_description?(nil), do: true
-
-  defp valid_description?(description) when is_binary(description),
-    do: String.length(String.trim(description)) in 1..160
-
-  defp valid_description?(_), do: false
-
-  defp valid_optional_icon?(nil), do: true
-  defp valid_optional_icon?(icon), do: valid_icon?(icon)
-
-  defp valid_icon?(icon) when is_binary(icon) do
-    case URI.parse(icon) do
-      %URI{scheme: "https", host: host, userinfo: nil, fragment: nil} when is_binary(host) ->
-        String.length(icon) <= 2048 and not String.match?(icon, ~r/[\s\x00-\x1F\x7F]/)
-
-      _ ->
-        false
-    end
-  end
-
-  defp valid_icon?(_), do: false
 
   defp channels_command(%{"revision" => revision, "channels" => channels} = fields, session)
        when map_size(fields) == 2 and is_integer(revision) and revision in 0..@max_revision and
@@ -302,6 +285,7 @@ defmodule Intercord.Gateway.Member.Directory do
 
   defp valid_catalog_capabilities?(channel, _type, _mode) do
     (is_nil(Map.get(channel, "canSend")) or is_boolean(Map.get(channel, "canSend"))) and
+      (is_nil(Map.get(channel, "canAttach")) or is_boolean(Map.get(channel, "canAttach"))) and
       (is_nil(Map.get(channel, "canPost")) or is_boolean(Map.get(channel, "canPost"))) and
       (is_nil(Map.get(channel, "canModerate")) or is_boolean(Map.get(channel, "canModerate")))
   end
@@ -396,6 +380,11 @@ defmodule Intercord.Gateway.Member.Directory do
         base =
           if is_boolean(channel["canSend"]),
             do: Map.put(base, :canSend, channel["canSend"]),
+            else: base
+
+        base =
+          if is_boolean(channel["canAttach"]),
+            do: Map.put(base, :canAttach, channel["canAttach"]),
             else: base
 
         base =

@@ -1,6 +1,10 @@
-# Offline sign-in fixtures
+# Intercord ID sign-in
 
-This package tests browser consent, a simulated Discord OAuth exchange and an in-process native handoff. It does not sign anyone in, join a community or issue a host session. There is no public login service.
+This package holds the Intercord ID sign-in service, its tests and some older offline fixtures. [The service](discord-identity.md) signs a person in with Discord. It does not join them to a community. [Run the sign-in service](../../deploy/identity/README.md) shows how to install it.
+
+The project runs no public sign-in service yet. On 2026-12-27, in a [supervised test](../../docs/compatibility-roadmap.md), one person signed in with two real Discord accounts.
+
+The rest of this page is mostly about the offline fixtures. They test browser consent, a simulated Discord OAuth exchange and an in-process native handoff. They do not sign anyone in, join a community or issue a host session.
 
 ## Run the fixtures
 
@@ -33,7 +37,7 @@ To switch domains, change only `INTERCORD_OAUTH_ORIGIN` and construct a new hand
 
 Run `node --test --test-name-pattern="OAuth origin" test/browserLogin.test.mjs` from `services/identity` to exercise both domains over loopback without contacting Discord.
 
-## What the person sees
+## What the fixture shows
 
 1. **Review the sign-in test** (`GET /consent`) explains that this is a simulation. It shows the configured community name, discovery domain, operator origin and community ID. The two-minute limit starts here, not on approval.
 2. Both buttons submit a one-use form to `POST /consent`. **Cancel** ends the attempt at `/cancelled` without calling the provider. **Continue test** returns a redirect requesting only `identify`.

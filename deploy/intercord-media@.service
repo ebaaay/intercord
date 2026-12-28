@@ -38,7 +38,11 @@ MemorySwapMax=0
 TasksMax=4
 LimitNOFILE=16
 LimitFSIZE=0
-LimitCORE=0
+# With exactly 1 the kernel makes no dump at all. With 0 it still hands one to a
+# program such as Ubuntu's apport. If one was made anyway, the filter leaves the
+# memory out.
+LimitCORE=1
+CoredumpFilter=0
 OOMPolicy=kill
 OOMScoreAdjust=1000
 

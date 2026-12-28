@@ -7,18 +7,25 @@ mod access;
 mod attachment;
 mod attachment_commands;
 mod attachment_objects;
+mod bans;
 mod catalog;
+mod channel_commands;
+mod channel_permissions;
 mod chat;
 mod chat_commands;
+mod community_settings;
 mod config;
 mod departure;
 mod directory;
 mod dispatch;
 mod forum;
 mod forum_commands;
+mod grants;
 mod host;
 mod init;
 mod invites;
+mod message_actions;
+mod message_changes;
 mod moderation;
 mod moderation_commands;
 mod owner_invite;
@@ -26,6 +33,7 @@ mod ownership;
 mod roles_ops;
 pub mod schema;
 mod session;
+mod upgrade;
 mod voice;
 mod wire;
 
@@ -34,6 +42,7 @@ pub use dispatch::{commands, Command};
 use dispatch::{Feature, Runner, Worker};
 pub use init::run_init;
 pub use owner_invite::run_owner_invite;
+pub use upgrade::{run_upgrade, Mismatch};
 
 use super::{changed, rows, Store, StoreError};
 use intercord_storage::admission::{valid_member, Member, Membership, Scope};
@@ -54,8 +63,14 @@ const MAX_MEMBERS: u64 = 256;
 #[serde(rename_all = "snake_case")]
 enum Failure {
     Denied,
+    Banned,
     NotFound,
     Unauthorized,
+    /// `unauthorized`, and why. Only for the sign-in of the person themselves.
+    #[serde(skip)]
+    Removed(Removal),
+    /// Only for a renewal: it ended a sign-in that two parties used.
+    Reused,
     Conflict,
     /// Has more to say than its name. See `Failure::reply`.
     #[serde(skip)]
@@ -67,6 +82,15 @@ enum Failure {
     Unknown,
 }
 
+/// Who ended a membership is never part of an answer, and neither is the reason
+/// that the moderator gave. Discord shows neither.
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Removal {
+    Kicked,
+    Banned,
+}
+
 type Reply = Result<Value, Failure>;
 
 impl Failure {
@@ -76,6 +100,10 @@ impl Failure {
                 "ok": false, "error": "rate_limited",
                 "retryAfterMs": limit.wait_ms, "slowmode": limit.slowmode
             }),
+            // A gateway from before this field sees an ordinary ended session.
+            Self::Removed(why) => {
+                json!({"ok": false, "error": "unauthorized", "because": why})
+            }
             error => json!({"ok": false, "error": error}),
         }
     }
@@ -85,6 +113,7 @@ impl From<StoreError> for Failure {
     fn from(error: StoreError) -> Self {
         match error {
             StoreError::Denied => Self::Denied,
+            StoreError::Banned => Self::Banned,
             StoreError::Conflict => Self::Conflict,
             StoreError::Invalid => Self::Invalid,
             StoreError::CommitUnknown => Self::Unknown,
@@ -128,40 +157,91 @@ fn corrupt() -> Error {
 /// here; the compiler reports the module as unused without this line.
 const FEATURES: &[Feature] = &[
     attachment_commands::FEATURE,
+    bans::FEATURE,
     catalog::FEATURE,
+    channel_commands::FEATURE,
+    channel_permissions::FEATURE,
     chat_commands::FEATURE,
+    community_settings::FEATURE,
     departure::FEATURE,
     directory::FEATURE,
     forum_commands::FEATURE,
     host::FEATURE,
     invites::FEATURE,
+    message_actions::FEATURE,
     moderation_commands::FEATURE,
     ownership::FEATURE,
     roles_ops::FEATURE,
     session::FEATURE,
+    upgrade::FEATURE,
     voice::FEATURE,
 ];
 
+/// How `run_port` ended.
+pub enum Ended {
+    Done,
+    Failed,
+    /// The community and this version do not match. The gateway recognizes the
+    /// exit code, so that it can tell the operator.
+    Mismatch(Mismatch),
+}
+
 /// Entry point for the gateway's local subprocess, never a network listener.
-/// Returning false is fatal. Startup and --check never create missing data.
-pub fn run_port(check: bool, input: impl io::Read, output: impl io::Write) -> bool {
+/// Startup and --check never create missing data. `errors` gets one line when
+/// the community and this version do not match, what is wrong with the
+/// community's settings, or what `--check` recommends when nothing is wrong.
+pub fn run_port(
+    check: bool,
+    input: impl io::Read,
+    output: impl io::Write,
+    mut errors: impl io::Write,
+) -> Ended {
     configured(|host| {
         let worker = Worker::new(host.store, host.attachment_limits, host.attachment_objects);
         if !worker.ready() {
-            return false;
+            return match worker.upgrade_mismatch() {
+                Some(mismatch) => {
+                    let _ = writeln!(errors, "{mismatch}");
+                    Ended::Mismatch(mismatch)
+                }
+                None => Ended::Failed,
+            };
+        }
+        if check {
+            if !worker.sound() {
+                let _ = writeln!(
+                    errors,
+                    "The community's name, description, icon or settings revision cannot be used \
+                     as it is stored. Members can still use the community, but the check fails \
+                     until the value is corrected. A common case is an icon address with capital \
+                     letters in the host name."
+                );
+                return Ended::Failed;
+            }
+            if !worker.bans_are_kept() {
+                return Ended::Failed;
+            }
+            for advice in worker.slow_without() {
+                let _ = writeln!(errors, "{advice}");
+            }
+            return Ended::Done;
         }
         let runner = Runner::new(worker);
-        check
-            || wire::serve(input, output, |within, op, body| {
-                runner.run(within, op, body)
-            })
-            .is_ok()
+        let served = wire::serve(input, output, |within, op, body| {
+            runner.run(within, op, body)
+        });
+        if served.is_ok() {
+            Ended::Done
+        } else {
+            Ended::Failed
+        }
     })
-    .unwrap_or(false)
+    .unwrap_or(Ended::Failed)
 }
 
-/// The operator's configuration. `--init` and `--owner-invite` use the store
-/// directly. The gateway cannot reach them: its requests go through `Worker`.
+/// The operator's configuration. `--init`, `--owner-invite` and `--upgrade` use
+/// the store directly. The gateway cannot reach them: its requests go through
+/// `Worker`.
 struct Configured<'a> {
     store: Store<'a>,
     attachment_limits: config::AttachmentLimits,

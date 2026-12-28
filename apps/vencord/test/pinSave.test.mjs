@@ -5,10 +5,12 @@ import test from "node:test";
 import { runInNewContext } from "node:vm";
 import ts from "typescript";
 
-import { parseAddress } from "../plugin/protocol.ts";
+import { splitInvite } from "../plugin/inviteCodes.ts";
+import { canonicalAddress } from "../plugin/protocol.ts";
+import { MAX_SHORTCUT } from "../plugin/rail.ts";
 
 const source = readFileSync(new URL("../plugin/index.tsx", import.meta.url), "utf8");
-const start = source.indexOf("function canonicalAddress(");
+const start = source.indexOf("function Editor(");
 const end = source.indexOf("\n    return (\n        <Modal", start);
 assert.ok(start >= 0 && end > start);
 const editor = stripTypeScriptTypes(source.slice(start, end) + "\nreturn { error, save, setName, setInput };\n}\n") + "\nEditor;";
@@ -18,7 +20,7 @@ test("pin Save checks current settings and recovers after the conflicting pin is
     const b = { name: "B", address: "b.example/retro", after: 2 };
     const c = { name: "C", address: "c.example/retro", after: 3 };
     let pins = [a, b], writes = 0, closes = 0, position = 0;
-    const state = [];
+    const state = [], remembered = [], forgotten = [];
     const settings = {
         plain: { get pins() { return pins; } },
         store: {
@@ -27,7 +29,8 @@ test("pin Save checks current settings and recovers after the conflicting pin is
         }
     };
     const render = runInNewContext(editor, {
-        settings, parseAddress,
+        settings, canonicalAddress, splitInvite, MAX_SHORTCUT,
+        forgetCommunity: address => forgotten.push(address), rememberInvite: (...args) => remembered.push(args),
         useState(initial) {
             const slot = position++;
             state[slot] ??= initial;
@@ -57,12 +60,32 @@ test("pin Save checks current settings and recovers after the conflicting pin is
     assert.equal(recovered.error, undefined);
     recovered.save();
     assert.equal(writes, 1);
+    // The old address is no longer in the sidebar, so its session is over.
+    assert.deepEqual(forgotten, [a.address]);
     assert.equal(closes, 1);
     assert.deepEqual(JSON.parse(JSON.stringify(pins)), [b, { ...a, name: "Updated A", address: c.address }]);
+
+    // A whole invite: the address is saved, and the code only waits for the join.
+    const code = "c".repeat(42) + "A";
+    pins = [b, a];
+    draw().setInput("D.example/retro#" + code);
+    assert.equal(draw().error, undefined);
+    draw().save();
+    assert.deepEqual(remembered, [["d.example/retro", code]]);
+    assert.deepEqual(forgotten, ["a.example/retro", "a.example/retro"], "the old address has no use for a code");
+    assert.equal(pins[1].address, "d.example/retro");
+    assert.ok(!JSON.stringify(pins).includes(code));
+    draw().setInput("b.example/retro#" + code);
+    assert.equal(draw().error, "This server is already in your sidebar. Open it and paste the invite there.");
+    draw().setInput("b.example/new-name");
+    assert.equal(draw().error, undefined, "an unknown same-domain identity is not treated as a duplicate");
+    draw().setInput("d.example/retro#" + code.slice(1));
+    assert.match(draw().error, /invite is incomplete/);
+
 });
 
 const lookupStart = source.indexOf("type Preview =");
-const lookupEnd = source.indexOf("function canonicalAddress(", lookupStart);
+const lookupEnd = source.indexOf("function Editor(", lookupStart);
 assert.ok(lookupStart >= 0 && lookupEnd > lookupStart);
 const lookupSource = ts.transpileModule(source.slice(lookupStart, lookupEnd), {
     fileName: "Lookup.tsx",

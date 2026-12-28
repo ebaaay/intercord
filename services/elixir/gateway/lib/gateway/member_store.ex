@@ -5,10 +5,14 @@ defmodule Intercord.Gateway.MemberStore do
   """
 
   use GenServer
+  require Logger
 
   @timeout 5_000
-  # The worker answers by the deadline that it was given. Allow for the pipe.
-  @grace 250
+  # The worker answers by the deadline that it was given. Giving it up ends
+  # every session, so allow for a busy machine.
+  @grace 2_000
+  # The caller waits longer than that, so that it hears what happened.
+  @call_timeout @timeout + @grace + 1_000
   @max_waiting 32
   @max_request 262_144
   @max_reply 1_048_576
@@ -18,9 +22,23 @@ defmodule Intercord.Gateway.MemberStore do
   @max_wait 21_600_000
   # The largest roles and channels that the worker stores, with a page of members.
   @max_directory_reply 5 * 1024 * 1024
+  # The worker's exit codes when it and the community do not match. Only an
+  # operator can change that, so say what to do and look again less often.
+  @mismatches %{
+    3 =>
+      "This community needs an upgrade. Stop the gateway, take a backup, then run " <>
+        "`intercord-mongo --upgrade`.",
+    4 =>
+      "A newer version has upgraded this community, and this version cannot read it. " <>
+        "Run the newer version, or restore a backup from before that upgrade."
+  }
+  @retry 1_000
+  @mismatch_retry 60_000
   @errors %{
     "unauthorized" => 401,
+    "reused" => :reused,
     "denied" => 403,
+    "banned" => :banned,
     "not_found" => 404,
     "conflict" => 409,
     "invalid" => 422,
@@ -32,7 +50,8 @@ defmodule Intercord.Gateway.MemberStore do
   def start_link(config), do: GenServer.start_link(__MODULE__, config, name: __MODULE__)
 
   @doc """
-  Send one command and wait at most five seconds, queue included. Without an
+  Send one command and give it five seconds, queue included. Only a worker that
+  is late with its answer makes the caller wait longer. Without an
   answer from the worker's own rules there are three outcomes:
 
     * `{:error, :not_sent}`: the worker never received it.
@@ -44,6 +63,7 @@ defmodule Intercord.Gateway.MemberStore do
   is a 429 whose wait is known.
   """
   def request(command) do
+    forget_removal()
     max_request = request_limit(command)
     max_reply = reply_limit(command)
 
@@ -55,9 +75,10 @@ defmodule Intercord.Gateway.MemberStore do
          {:message_queue_len, n} when n < @max_waiting <- Process.info(pid, :message_queue_len) do
       deadline = System.monotonic_time(:millisecond) + @timeout
 
-      case GenServer.call(pid, {deadline, bytes, max_reply}, @timeout + 2 * @grace) do
+      case GenServer.call(pid, {deadline, bytes, max_reply}, @call_timeout) do
         %{"ok" => true} = reply -> {:ok, Map.delete(reply, "ok")}
         %{"ok" => false, "error" => "rate_limited"} = reply -> {:error, rate_limit(reply)}
+        %{"ok" => false, "error" => "unauthorized", "because" => why} -> removed(why)
         %{"ok" => false, "error" => error} -> {:error, Map.get(@errors, error, 503)}
         :not_sent -> {:error, :not_sent}
         _ -> {:error, 503}
@@ -69,6 +90,21 @@ defmodule Intercord.Gateway.MemberStore do
   catch
     :exit, {:noproc, _} -> {:error, :not_sent}
     :exit, _ -> {:error, 503}
+  end
+
+  @doc """
+  Why a moderator ended the membership of the sign-in that this process asked
+  about last: `"kicked"`, `"banned"` or nil. To everything else such an answer is
+  an ordinary 401.
+  """
+  def removal, do: Process.get(:member_removal)
+
+  @doc "A connection can carry the requests of several people, one after another."
+  def forget_removal, do: Process.delete(:member_removal)
+
+  defp removed(why) do
+    if why in ["kicked", "banned"], do: Process.put(:member_removal, why)
+    {:error, 401}
   end
 
   # A worker from before waits names only the error.
@@ -86,7 +122,7 @@ defmodule Intercord.Gateway.MemberStore do
     send(self(), :connect)
 
     {:ok,
-     Map.merge(config, %{port: nil, current: nil, waiting: :queue.new(), deadlines: false})}
+     Map.merge(config, %{port: nil, current: nil, waiting: :queue.new(), deadlines: false, told: nil})}
   end
 
   @impl true
@@ -109,6 +145,16 @@ defmodule Intercord.Gateway.MemberStore do
       {:ok, %{"ok" => ok} = reply} when is_boolean(ok) -> answered(current.from, reply, state)
       _ -> failed(current.from, state)
     end
+  end
+
+  # The worker looked at the community and refused to serve it.
+  def handle_info(
+        {port, {:exit_status, code}},
+        %{port: port, current: %{from: :connect}} = state
+      )
+      when is_port(port) and is_map_key(@mismatches, code) do
+    if state.told != code, do: Logger.error(@mismatches[code])
+    {:noreply, disconnect(%{state | told: code}, @mismatch_retry)}
   end
 
   # An exit, interrupted call or unsolicited frame discards the stream. A
@@ -144,7 +190,7 @@ defmodule Intercord.Gateway.MemberStore do
       when origin == state.origin and id == state.community and is_boolean(direct) and
              (not is_map_key(ping, "historyPagination") or
                 :erlang.map_get("historyPagination", ping) == 1) ->
-        {:noreply, next(%{state | deadlines: ping["deadlines"] == 1})}
+        {:noreply, next(%{state | deadlines: ping["deadlines"] == 1, told: nil})}
 
       _ ->
         {:noreply, disconnect(state)}
@@ -236,7 +282,7 @@ defmodule Intercord.Gateway.MemberStore do
   defp reply_limit(_), do: @max_reply
 
   # The current command may have been carried out. The waiting ones were not.
-  defp disconnect(state) do
+  defp disconnect(state, retry \\ @retry) do
     if state.port && Port.info(state.port), do: Port.close(state.port)
 
     if state.current do
@@ -245,7 +291,7 @@ defmodule Intercord.Gateway.MemberStore do
     end
 
     for {from, _} <- :queue.to_list(state.waiting), do: GenServer.reply(from, :not_sent)
-    Process.send_after(self(), :connect, 1_000)
+    Process.send_after(self(), :connect, retry)
     %{state | port: nil, current: nil, waiting: :queue.new(), deadlines: false}
   end
 end

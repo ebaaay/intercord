@@ -10,8 +10,12 @@ use super::{
     owner_invite::{needs_terminal, Fresh},
     rows::{self, OwnerInvite},
     schema::{collections, Collection, Index, IndexState},
+    upgrade,
 };
-use crate::Store;
+use crate::{
+    display::{displayable, MAX_DESCRIPTION, MAX_NAME},
+    Store,
+};
 use intercord_storage::{
     admission::Scope,
     roles::{self, Channel, Config, Role},
@@ -37,8 +41,6 @@ const USAGE: &str = "Usage: intercord-mongo --init --name <text> --join open|inv
 --join applies once the owner has joined with the invite that --init shows:
   --join open    anyone can join
   --join invite  people need an invite, which the owner can create through the host";
-const MAX_NAME: usize = 100;
-const MAX_DESCRIPTION: usize = 160;
 
 /// Server error codes. The driver does not name them.
 const UNAUTHORIZED: i32 = 13;
@@ -60,6 +62,7 @@ pub(super) enum Refusal {
     Usage(&'static str),
     Config(&'static str),
     NoSocket(PathBuf),
+    OtherUser,
     /// Rows of this community exist in the named collection.
     Exists(&'static str),
     ObjectsExist,
@@ -97,6 +100,11 @@ impl fmt::Display for Refusal {
                 "MongoDB does not seem to be running: its socket {} does not exist. Nothing was \
                  changed. Start MongoDB, or correct INTERCORD_MONGO_URI_FILE.",
                 path.display()
+            ),
+            Self::OtherUser => write!(
+                out,
+                "MongoDB runs as another system user, so this user cannot open its socket. Run \
+                 MongoDB, the gateway and this command as the same user. Nothing was changed."
             ),
             Self::Exists(collection) => write!(
                 out,
@@ -173,6 +181,7 @@ impl From<Problem> for Refusal {
         match problem {
             Problem::Setting(name) => Self::Config(name),
             Problem::NoSocket(path) => Self::NoSocket(path),
+            Problem::OtherUser => Self::OtherUser,
         }
     }
 }
@@ -247,8 +256,8 @@ impl Community {
     }
 
     /// The first rows of a community. Members can see the one channel, read its
-    /// history and post in it.
-    fn rows(&self, scope: Scope, invite: OwnerInvite) -> [(&'static str, Document); 4] {
+    /// history, post in it and attach files.
+    fn rows(&self, scope: Scope, invite: OwnerInvite) -> [(&'static str, Vec<Document>); 5] {
         let key = rows::key(scope);
         let config = Config {
             revision: 0,
@@ -260,7 +269,8 @@ impl Community {
                 hoist: false,
                 permissions: roles::VIEW_CHANNEL
                     | roles::SEND_MESSAGES
-                    | roles::READ_MESSAGE_HISTORY,
+                    | roles::READ_MESSAGE_HISTORY
+                    | roles::ATTACH_FILES,
             }],
             assignments: vec![],
             channels: vec![Channel {
@@ -280,17 +290,19 @@ impl Community {
             // First, because two runs for one community meet at this row.
             (
                 "policies",
-                doc! { "_id": &key, "direct": self.direct, "joins": 0_i64,
-                "owner_invite": rows::owner_invite_row(invite) },
+                vec![doc! { "_id": &key, "direct": self.direct, "joins": 0_i64,
+                "owner_invite": rows::owner_invite_row(invite) }],
             ),
             (
                 "community_settings",
-                doc! { "_id": &key, "name": &self.name,
+                vec![doc! { "_id": &key, "name": &self.name,
                 "description": self.description.clone().map_or(Bson::Null, Bson::String),
-                "icon": null, "revision": 0_i64 },
+                "icon": null, "revision": 0_i64 }],
             ),
-            ("chat_counters", doc! { "_id": &key, "next": 0_i64 }),
-            ("role_config", rows::role_config_row(scope, &config)),
+            ("chat_counters", vec![doc! { "_id": &key, "next": 0_i64 }]),
+            ("role_config", vec![rows::role_config_row(scope, &config)]),
+            // A new community starts with everything that later ones upgrade to.
+            (upgrade::UPGRADES, upgrade::finished(scope)),
         ]
     }
 }
@@ -304,50 +316,10 @@ fn served(community: &str) -> bool {
         })
 }
 
-/// A subset of what the worker, the gateway and the client accept. A name that
-/// a client refuses would sign out every member.
-fn displayable(value: &str, max: usize) -> bool {
-    let hidden = |c: char| {
-        c.is_control()
-            || matches!(
-                c,
-                '\u{ad}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{200b}'
-            )
-            || matches!(c, '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}')
-            || matches!(
-                c,
-                '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{feff}' | '\u{ffa0}'
-            )
-            || matches!(c, '\u{fff0}'..='\u{fffb}' | '\u{1bca0}'..='\u{1bca3}')
-            || matches!(c, '\u{1d173}'..='\u{1d17a}' | '\u{e0000}'..='\u{e0fff}')
-    };
-    // Allowed next to a visible character, as in emoji, but blank alone. With
-    // the ones above, these are Unicode's Default_Ignorable_Code_Point.
-    let blank = |c: char| {
-        c.is_whitespace()
-            || matches!(
-                c,
-                '\u{34f}' | '\u{17b4}' | '\u{17b5}' | '\u{180b}'..='\u{180f}'
-            )
-            || matches!(
-                c,
-                '\u{200c}' | '\u{200d}' | '\u{2800}' | '\u{fe00}'..='\u{fe0f}'
-            )
-    };
-    value == value.trim()
-        // The client's saved list of communities counts these, not characters.
-        && value.encode_utf16().count() <= max
-        && !value.chars().any(hidden)
-        && value.chars().any(|c| !blank(c))
-}
-
 /// Rows of one community. A key holds its scope directly, or one level down in
-/// the audit log. Ranges over the whole key use the index on `_id`, so this
-/// stays fast beside a large community. MaxKey sorts after every other value.
+/// the audit log.
 fn owned_by(scope: Scope) -> Document {
-    let first = rows::key(scope);
-    let mut last = first.clone();
-    last.insert("", Bson::MaxKey);
+    let [first, last] = rows::key_bounds(scope);
     let nested = |field: &str| {
         doc! { "_id": {
             "$gte": { field: &first },
@@ -355,7 +327,7 @@ fn owned_by(scope: Scope) -> Document {
         }}
     };
     doc! { "$or": [
-        { "_id": { "$gte": &first, "$lt": &last } },
+        rows::of_community(scope),
         nested("scope"),
         nested("member"),
     ]}
@@ -421,10 +393,10 @@ impl Store<'_> {
                 for collection in collections() {
                     self.check_vacant(session, collection)?;
                 }
-                for (name, row) in community.rows(self.scope, invite) {
+                for (name, rows) in community.rows(self.scope, invite) {
                     self.db
                         .collection::<Document>(name)
-                        .insert_one(row)
+                        .insert_many(rows)
                         .session(&mut *session)
                         .run()
                         .map_err(|error| match code(&error) {
@@ -680,25 +652,30 @@ mod tests {
             digest: InviteDigest([7; 32]),
             expires: 5,
         };
-        let [policies, settings, counters, role_config] = community.rows(SCOPE, invite);
+        let rows = community.rows(SCOPE, invite);
         assert_eq!(
-            [policies.0, settings.0, counters.0, role_config.0],
+            rows.each_ref().map(|(name, _)| *name),
             [
                 "policies",
                 "community_settings",
                 "chat_counters",
-                "role_config"
+                "role_config",
+                "upgrades"
             ]
         );
-        let (policy, joins) = rows::policy(SCOPE, &policies.1).ok().unwrap();
+        let [policies, settings, _, role_config, _] =
+            rows.each_ref().map(|(_, rows)| rows[0].clone());
+        let (policy, joins) = rows::policy(SCOPE, &policies).ok().unwrap();
         assert!(!policy.allow_direct && joins == 0);
-        assert_eq!(policies.1.get_bool("direct"), Ok(true));
-        assert!(rows::owner_invite(&policies.1).ok().unwrap() == Some(invite));
-        let settings = rows::settings(SCOPE, &settings.1).ok().unwrap();
+        assert_eq!(policies.get_bool("direct"), Ok(true));
+        assert!(rows::owner_invite(&policies).ok().unwrap() == Some(invite));
+        let settings = rows::settings(SCOPE, &settings).ok().unwrap();
         assert_eq!(settings.name, "A");
         assert_eq!(settings.description.as_deref(), Some("B"));
-        let config = rows::role_config(SCOPE, &role_config.1).ok().unwrap();
+        let config = rows::role_config(SCOPE, &role_config).ok().unwrap();
         assert_eq!(roles::validate(&config, |_| None), Ok(()));
+        // The upgrade has nothing left to grant.
+        assert!(!roles::grant_attach_files(&mut config.clone()));
     }
 
     #[test]

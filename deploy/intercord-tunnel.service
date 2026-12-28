@@ -1,0 +1,76 @@
+[Unit]
+Description=Intercord tunnel (cloudflared)
+Documentation=https://github.com/ebaaay/intercord/blob/main/deploy/tunnel/README.md
+Wants=network-online.target
+# The tunnel leads only to the web server and its limits. It does not start that
+# one, because somebody may have stopped it on purpose. Not Requires either: then
+# a restart of the web server, also after a crash, would restart this and begin a
+# time limit again.
+After=network-online.target intercord-web.service
+
+[Service]
+Type=notify
+DynamicUser=true
+# systemd hands the token over as a file, so that it is in no command line and
+# no environment. The level "info" would write down every change of the routes.
+LoadCredential=token:/etc/intercord-tunnel/token
+ExecStartPre=+/opt/intercord-tunnel/check.sh again
+ExecStartPre=+/opt/intercord-tunnel/check.sh web
+# Requests in progress get five seconds to end.
+ExecStart=/opt/intercord-tunnel/cloudflared tunnel --no-autoupdate --loglevel warn --metrics 127.0.0.1:0 --grace-period 5s run --token-file %d/token
+ExecStartPost=+/usr/bin/touch /run/intercord-tunnel-opened
+TimeoutStartSec=60
+# After that it is killed, so a time limit ends ten seconds later at most.
+TimeoutStopSec=10
+Restart=on-failure
+RestartSec=5
+
+MemoryMax=256M
+# The token and all traffic must not reach a disk.
+MemorySwapMax=0
+# With exactly 1 the kernel makes no dump of a crash. With 0 it still hands one
+# to a program such as Ubuntu's apport. If one was made anyway, the filter
+# leaves the memory out.
+LimitCORE=1
+CoredumpFilter=0
+TasksMax=128
+
+UMask=0077
+CapabilityBoundingSet=
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectProc=invisible
+ProtectClock=true
+ProtectControlGroups=true
+ProtectHostname=true
+ProtectKernelLogs=true
+ProtectKernelModules=true
+ProtectKernelTunables=true
+PrivateDevices=true
+PrivateTmp=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+# It talks to Cloudflare and to the web server on this machine, never to the
+# network around it or to the places where cloud providers hand out credentials
+# of the machine. Whoever changes its routes could otherwise reach those.
+IPAddressDeny=0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 168.63.129.16 169.254.0.0/16 172.16.0.0/12 192.0.0.0/24 192.168.0.0/16
+IPAddressDeny=::1 fc00::/7 fe80::/10
+# The web server and the name server of systemd. intercord-tunnel.sh adds the
+# name servers of this machine.
+IPAddressAllow=127.0.0.1 127.0.0.53
+InaccessiblePaths=-/run/dbus -/var/log -/etc/ssh -/etc/intercord-id -/etc/intercord-host -/var/lib/intercord-host -/run/intercord-host
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+# cloudflared always opens a port with its status, which shows the routes to
+# every user of the machine. It never needs to accept a connection, so it may
+# not. The error makes it wait for the next one. With any other it would end.
+SystemCallFilter=~@privileged @resources io_uring_setup io_uring_enter io_uring_register accept accept4
+SystemCallErrorNumber=EAGAIN
+
+[Install]
+WantedBy=multi-user.target

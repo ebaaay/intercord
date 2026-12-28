@@ -146,39 +146,52 @@ test("only a cursor that the host refuses is expired", async () => {
 
 // Rows are 100 high. The scroller holds them after a 40 high header and button.
 function layout() {
-    const scroller = { overflowY: "auto", scrollTop: 0 };
+    const scroller = { scrollTop: 0, height: 600 };
+    const ref = {
+        getDistanceFromTop: () => scroller.scrollTop,
+        getDistanceFromBottom: () => 40 + rows.size * 100 - scroller.height - scroller.scrollTop,
+        scrollTo: ({ to }) => { scroller.scrollTop = to; },
+        scrollToBottom: () => { scroller.scrollTop += ref.getDistanceFromBottom(); }
+    };
+    // The place only holds if the view moves this scroller, which it must also render.
+    const ScrollerAuto = ({ ref: target, className, onScroll, children }) => {
+        scroller.scrolled = onScroll;
+        assert.match(className, /\bic-forum-scroller\b/);
+        target.current = ref;
+        return children;
+    };
     const rows = new Map();
     const place = (_tree, all) => {
         const shown = all(({ props }) => props.className === "ic-forum-message");
         const live = new Set(shown.map(node => node.key));
         for (const [key, row] of rows) if (!live.has(key)) { row.isConnected = false; rows.delete(key); }
         shown.forEach((node, index) => {
-            if (!rows.has(node.key)) rows.set(node.key, { isConnected: true, parentElement: { overflowY: "visible", parentElement: scroller },
+            if (!rows.has(node.key)) rows.set(node.key, { isConnected: true,
                 getBoundingClientRect() { return { top: 40 + this.index * 100 - scroller.scrollTop }; } });
             const row = rows.get(node.key);
             row.index = index;
             if (node.props.ref) node.props.ref.current = row;
         });
     };
-    return { scroller, place, top: number => rows.get("fmsg-" + number).getBoundingClientRect().top };
+    return { scroller, place, ScrollerAuto, distance: ref.getDistanceFromBottom, top: number => rows.get("fmsg-" + number).getBoundingClientRect().top };
 }
 
-async function open(read) {
-    const { scroller, place, top } = layout();
-    const ui = createRuntime({ commit: place, globals: { getComputedStyle: element => element } });
-    const { ForumThreadView } = ui.load("ForumThreadView.tsx", "ForumThreadView", { forum: { forumThread: read } });
+async function open(read, reply) {
+    const { scroller, place, top, distance, ScrollerAuto } = layout();
+    const ui = createRuntime({ commit: place });
+    const { ForumThreadView } = ui.load("ForumThreadView.tsx", "ForumThreadView", { ScrollerAuto, forum: { forumThread: read, forumReply: reply } });
     const ended = [], reload = { current() {} };
     const session = { visit: "visit", memberId: alice, check() {}, disconnect() {} };
     const channel = { id: "help", canPost: true, canModerate: false };
     const show = () => ui.render(ForumThreadView, {
         room: { address, server: { origin: example.origin, id, members: [], canSend: true }, channel, session, revoked: () => ended.push(true) },
         thread, tags: [], onBack() {}, onUpdated() {}, threadReload: reload,
-        limited: undefined, waitSeconds: 0, setLimited() {}, draft: { text: "" }, update() {}
+        limited: undefined, waitSeconds: 0, setLimited() {}, draft: { text: reply ? "Hello" : "" }, update() {}
     });
     show();
     await ui.settle();
     return {
-        ui, scroller, top, ended,
+        ui, scroller, top, ended, distance, scrolled: () => scroller.scrolled(),
         shown: () => ui.all(({ props }) => props.className === "ic-forum-message").map(node => Number(node.key.slice(5))),
         async press(label) { ui.button(label).props.onClick(); await ui.settle(); },
         async close() { ui.render(() => null, {}); await ui.settle(); },
@@ -256,10 +269,34 @@ test("a cursor from an old host key starts the thread again from its newest repl
     await view.press("Load older replies");
     assert.deepEqual(view.shown(), [2, ...sequence(160, 209)]);
     assert.doesNotMatch(view.ui.text(), /Couldn’t load older replies|Loading/);
+    const notice = "This list started again from the newest replies.";
+    assert.ok(view.ui.text().includes(notice));
+    await view.refresh();
+    assert.ok(view.ui.text().includes(notice), "a refresh does not hide it");
     await view.press("Load older replies");
     assert.deepEqual(view.shown(), [2, ...sequence(110, 209)]);
-    assert.equal(reads.length, 5, "one refused read, one restart");
+    assert.ok(!view.ui.text().includes(notice));
+    assert.equal(reads.length, 6, "one refused read, one restart, one refresh");
     assert.deepEqual(view.ended, []);
+});
+
+test("a thread that starts again on one page has nothing older to load", async () => {
+    let last = 207, reads = 0;
+    const view = await open(async (...args) => {
+        reads++;
+        return args[6] && last < 207 ? "expired" : serve(last, args[6] && below(args[6]));
+    });
+    await view.press("Load older replies");
+    last = 30;
+    await view.press("Load older replies");
+    assert.deepEqual(view.shown(), sequence(2, 30));
+    assert.match(view.ui.text(), /Beginning of thread/);
+    const button = view.ui.button("Load older replies");
+    assert.equal(button.props["aria-disabled"], true);
+    const before = reads;
+    button.props.onClick();
+    await view.ui.settle();
+    assert.equal(reads, before);
 });
 
 test("an expired cursor frees the button, also when the host gives out the same one again", async () => {
@@ -292,6 +329,31 @@ test("a quiet thread sends the newest cursor after a refresh that changed no rep
     assert.equal(reads.length, 3);
 });
 
+test("a restart that fails says only that, and the button does nothing while it is dimmed", async () => {
+    const pending = Promise.withResolvers();
+    let reads = 0, offline = false;
+    const view = await open(async (...args) => {
+        reads++;
+        if (args[6]) return pending.promise;
+        if (offline) throw new Error("offline");
+        return serve(100);
+    });
+    offline = true;
+    await view.press("Load older replies");
+    const button = () => view.ui.button("Load older replies").props;
+    assert.equal(button()["aria-disabled"], true);
+    assert.equal(button().disabled, undefined, "it keeps keyboard focus");
+    button().onClick();
+    await view.ui.settle();
+    assert.equal(reads, 2);
+    pending.resolve("expired");
+    await view.ui.settle();
+    assert.equal(reads, 3);
+    assert.match(view.ui.text(), /Can’t refresh this thread/);
+    assert.doesNotMatch(view.ui.text(), /started again/);
+    assert.equal(button()["aria-disabled"], false);
+});
+
 test("an older page that arrives after the thread was closed does nothing", async () => {
     for (const late of ["revoked", "expired", new UnauthorizedResponse("401"), serve(100, 51)]) {
         const pending = Promise.withResolvers();
@@ -306,6 +368,59 @@ test("an older page that arrives after the thread was closed does nothing", asyn
     }
 });
 
+test("new replies only scroll for someone at the end, and one's own always does", async () => {
+    let last = 207;
+    const mine = Promise.withResolvers();
+    const view = await open(async (...args) => serve(last, args[6] && below(args[6])), () => mine.promise);
+    const end = () => { view.scroller.scrollTop = 1e6; view.scroller.scrollTop += view.distance(); };
+    assert.equal(view.scroller.scrollTop, 0, "a thread opens at its start");
+    last = 208;
+    await view.refresh();
+    assert.equal(view.scroller.scrollTop, 0);
+    end();
+    view.scrolled();
+    last = 210;
+    await view.refresh();
+    assert.equal(view.distance(), 0, "it follows");
+    view.scroller.scrollTop = 700;
+    view.scrolled();
+    last = 211;
+    await view.refresh();
+    assert.equal(view.scroller.scrollTop, 700);
+    view.ui.all(({ type }) => type === "form")[0].props.onSubmit({ preventDefault() {} });
+    last = 212;
+    mine.resolve({ message: { ...message(212), authorId: alice } });
+    await view.ui.settle();
+    assert.equal(view.distance(), 0, "the sent reply is in view");
+    view.scroller.scrollTop = 700;
+    view.scrolled();
+    last = 213;
+    await view.refresh();
+    assert.equal(view.scroller.scrollTop, 700, "once");
+});
+
+test("the thread list and a thread fill the chat area with a scroller, and the reply box can shrink", async () => {
+    const css = readFileSync(new URL("../plugin/community.css", import.meta.url), "utf8");
+    // Discord clips the area. Without these, the views have nothing to scroll or push the replies out.
+    assert.match(css, /\.ic-forum-scroller \{\s*flex: 1 1 0;\s*min-height: 3rem;\s*\}/);
+    assert.match(css, /\.ic-forum-footer \{\s*flex: 0 1 auto;\s*max-height: 60%;\s*overflow-y: auto;/);
+    assert.match(css, /\.ic-forum-composer textarea \{[^}]*max-height: 40vh;/);
+    const ui = createRuntime(), scrollers = [];
+    const { ForumConversation } = ui.load("ForumConversation.tsx", "ForumConversation", {
+        ScrollerAuto: ({ className, children }) => { scrollers.push(className); return children; }, forum: { forumList: () => new Promise(() => {}) }
+    });
+    ui.render(ForumConversation, { expanded: false, toggle() {}, room: {
+        ids: {}, address, channel: { id: "help", name: "Help", type: "forum", forum: { tags: [] } }, session: { visit: "visit", memberId: alice },
+        server: { id, origin: example.origin, members: [] }, revoked: assert.fail
+    } });
+    assert.deepEqual([...new Set(scrollers)], ["ic-forum-scroller ic-scroller"]);
+});
+
+test("forum text can be selected", () => {
+    const css = readFileSync(new URL("../plugin/community.css", import.meta.url), "utf8");
+    assert.match(css, /\.ic-forum-guidelines,\s*\.ic-forum-header h2,\s*\.ic-forum-message \{\s*user-select: text;\s*\}/);
+});
+
 test("the browser does not move the scroller as well", () => {
     const css = readFileSync(new URL("../plugin/community.css", import.meta.url), "utf8");
     assert.match(css, /\.ic-forum-messages \{\s*overflow-anchor: none;\s*\}/);
@@ -315,4 +430,21 @@ test("an old host's cut-off thread says so", async () => {
     const view = await open(async () => legacy(201));
     assert.match(view.ui.text(), /can only show the first 200 messages/);
     assert.equal(view.ui.button("Load older replies"), undefined);
+});
+
+test("the button for older rows acts only when there is something to do, and says what happened", () => {
+    const ui = createRuntime();
+    const { LoadOlder } = ui.load("LoadOlder.tsx", "LoadOlder");
+    for (const [state, acts, label, status] of [
+        ["idle", true, "Load older messages", ""], ["loading", false, "Load older messages", "Loading…"],
+        ["failed", true, "Retry loading older messages", "Couldn’t load older messages."], ["end", false, "Load older messages", "Beginning of channel"],
+        ["restarted", true, "Load older messages", "This list started again from the newest messages."]
+    ]) {
+        let loads = 0;
+        ui.render(LoadOlder, { state, rows: "messages", list: "channel", load: () => loads++ });
+        const button = ui.button(label);
+        button.props.onClick();
+        assert.deepEqual([loads, button.props["aria-disabled"]], [Number(acts), !acts], state);
+        assert.equal(ui.text(ui.all(({ props }) => props.role === "status")[0]), status);
+    }
 });

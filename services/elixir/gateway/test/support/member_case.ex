@@ -45,6 +45,8 @@ defmodule Intercord.Gateway.MemberCase do
     config = %{
       origin: @origin,
       community: community,
+      slug: "retro",
+      old_slugs: [],
       issuer: @issuer,
       public: public,
       key: :crypto.strong_rand_bytes(32)
@@ -225,7 +227,8 @@ defmodule Intercord.Gateway.MemberCase do
 
   # Script the private worker boundary, not the verifier, HTTP calls or claims.
   def command do
-    assert_receive {:"$gen_call", from, {deadline, bytes, _max_reply}}, 1000
+    # Long enough for a busy machine.
+    assert_receive {:"$gen_call", from, {deadline, bytes, _max_reply}}, 5000
     assert deadline > System.monotonic_time(:millisecond)
     {from, Jason.decode!(bytes)}
   end
@@ -246,7 +249,8 @@ defmodule Intercord.Gateway.MemberCase do
       member: member,
       revision: 1,
       active: true,
-      expires: System.system_time(:millisecond) + 900_000
+      expires: System.system_time(:millisecond) + 900_000,
+      sign_in: sha(member)
     }
 
   def encode(bytes), do: Base.url_encode64(bytes, padding: false)

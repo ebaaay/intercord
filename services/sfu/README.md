@@ -31,7 +31,7 @@ target/release/intercord-sfu /etc/intercord/sfu.json
 }
 ```
 
-- **Run it as its own user**. It refuses to start as the gateway's user. It handles packets from strangers, and as the gateway's user it could read the gateway's secrets. For example, create the user `intercord-sfu` with the main group `intercord-voice`, and add the gateway's user to that group. Use the group for nothing else.
+- **Run it as its own user**. It refuses to start as root or as the gateway's user. It handles packets from strangers, and as one of those it could read the gateway's secrets. `--same-user-for-tests` allows the gateway's user, never root, and logs a warning. Do not use it outside of tests. For example, create the user `intercord-sfu` with the main group `intercord-voice`, and add the gateway's user to that group. Use the group for nothing else.
 - `socket` must be in a directory that belongs to `intercord-sfu:intercord-voice` with mode `0750`. With systemd, `User=intercord-sfu`, `Group=intercord-voice`, `RuntimeDirectory=intercord-sfu` and `RuntimeDirectoryMode=0750` do this.
 - `gateway_uid` is the number that `id -u` prints for the gateway's user. Nobody else may connect. The gateway must run on the same host.
 - `media` is the only address used for audio. `relay` is the TURN server's relay address, the only one audio may come from. Both must be private or loopback. Make sure with your network setup that nothing else reaches `media`, and that nothing else listens on that address on any port.
