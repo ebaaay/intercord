@@ -26,7 +26,6 @@ const uiSeconds = 60;
 
 export async function run({operators: [host], openSecond, ...desktop}) {
   const {owner} = host;
-  const expected = new Map();
   const direct = (authorization, suffix, method = "GET", body) => host.request("moderation probe", base + suffix, {
     method, headers: {authorization, "content-type": "application/json"}, body: body && JSON.stringify(body)
   });
@@ -57,9 +56,31 @@ export async function run({operators: [host], openSecond, ...desktop}) {
     if (kind === "timeout") body.duration_seconds = seconds;
     return body;
   }
-  function remember(kind, actor, {target, reason, request_id, duration_seconds}, start) {
-    assert.ok(!expected.has(request_id), "Each successful action must have its own request ID");
-    expected.set(request_id, {event: actions[kind][1], actor, target, reason, seconds: duration_seconds, start, end: Date.now()});
+  async function auditDelta(before, count, label) {
+    const previous = new Set(before.map(row => JSON.stringify(row)));
+    const added = (await host.moderationAudit()).filter(row => !previous.delete(JSON.stringify(row)));
+    assert.ok(previous.size === 0 && added.length === count, label);
+    return added;
+  }
+  async function auditAction(before, kind, {target, reason, request_id, duration_seconds}, start, generation) {
+    const end = Date.now();
+    const departure = kind === "kick" ? "kicked" : kind === "ban" ? "banned" : undefined;
+    const rows = await auditDelta(before, departure ? 2 : 1, "A moderation action must add only its expected audit records");
+    const row = rows.find(row => row.request === request_id);
+    assert.ok(row, "Every successful moderation request must have its own receipt");
+    assert.deepEqual([row.event, row.actor, row.target, row.reason, row.seconds],
+      [actions[kind][1], owner.memberId, target, reason, duration_seconds ?? null],
+      "The audit record must match the request, action, actor, target, reason and timeout duration");
+    if (departure) {
+      const other = rows.find(other => other !== row);
+      assert.deepEqual([other.event, other.request, other.id],
+        [departure, null, {member: {origin: acceptanceTarget.origin, community: acceptanceTarget.id, member: target}, generation: generation + 1}],
+        "The departure record must identify the membership ended by the moderation action");
+    }
+    if (duration_seconds) {
+      const applied = row.until - duration_seconds * 1000;
+      assert.ok(applied >= start && applied <= end, "The timeout receipt must imply when it was applied");
+    }
   }
   const send = async (auth, responseStatus, label) => status(await direct(auth, general, "POST",
     {content: "Fixture direct post " + label, nonce: randomUUID()}), responseStatus, label);
@@ -91,6 +112,8 @@ export async function run({operators: [host], openSecond, ...desktop}) {
     const dialog = page.getByRole("alertdialog", {name: heading + " " + name});
     await dialog.getByRole("textbox", {name: "Reason (optional)"}).fill(reason);
     if (kind === "timeout") await dialog.getByRole("radio", {name: "60 seconds"}).check();
+    const banGeneration = kind === "ban" ? await generation(target) : undefined;
+    const before = await host.moderationAudit();
     const count = host.received.length, start = Date.now();
     await click(button(dialog, confirm), "The owner must be able to confirm " + kind);
     await dialog.waitFor({state: "hidden"}).catch(() => { throw new Error("The host must confirm " + kind); });
@@ -99,14 +122,16 @@ export async function run({operators: [host], openSecond, ...desktop}) {
     const body = JSON.parse(mutation.body);
     assert.deepEqual([body.target, body.reason], [target, reason], "The action must send the intended target and reason");
     if (kind === "timeout") assert.equal(body.duration_seconds, uiSeconds, "The UI must send the selected duration");
-    remember(kind, owner.memberId, body, start);
+    await auditAction(before, kind, body, start, banGeneration ?? body.target_generation);
   }
   async function fixtureAction(kind, target, reason, seconds) {
-    const body = await bodyFor(kind, target, reason, seconds), start = Date.now();
+    const body = await bodyFor(kind, target, reason, seconds);
+    const priorGeneration = kind === "ban" ? await generation(target) : body.target_generation;
+    const before = await host.moderationAudit(), start = Date.now();
     const response = await direct(ownerAuth, actions[kind][0], "POST", body);
     assert.ok(response.status === 200, "The fixture owner must be able to " + kind);
     const result = await response.json();
-    remember(kind, owner.memberId, body, start);
+    await auditAction(before, kind, body, start, priorGeneration);
     return result;
   }
 
@@ -173,10 +198,12 @@ export async function run({operators: [host], openSecond, ...desktop}) {
       assert.equal(await menuAction(client, kind).count(), 0, label + " must have no " + kind + " menu action");
     }
     await client.closeMenu();
+    const before = await host.moderationAudit();
     for (const kind of ["timeout", "endTimeout", "kick", "ban"]) {
       const body = await bodyFor(kind, target, "Fixture refused moderation", uiSeconds);
       await status(await direct(auth(), actions[kind][0], "POST", body), 403, label + " must be refused at the host");
     }
+    await auditDelta(before, 0, "Refused moderation requests must leave the audit records unchanged");
   }
   await setRanks(plain);
   await denied(peer.memberId, "An ordinary member acting on a lower-ranked member");
@@ -209,6 +236,7 @@ export async function run({operators: [host], openSecond, ...desktop}) {
   await ready(0);
   const appliedAt = Date.now();
   const {until} = await fixtureAction("timeout", target, "Fixture timeout to expire in Vesktop", uiSeconds);
+  const beforeExpiry = await host.moderationAudit();
   await checkTimeout(until, "A running timeout");
   const during = "Fixture live post during timeout";
   await host.post("general", during);
@@ -220,6 +248,7 @@ export async function run({operators: [host], openSecond, ...desktop}) {
   await checkTimeout(until, "A timeout after reconnect");
   await see(client.composer, "The composer must return after 60 measured seconds", Math.max(1, until - Date.now()) + 10_000);
   assert.ok(Date.now() >= until, "The composer must not return before the host deadline");
+  await auditDelta(beforeExpiry, 0, "Natural timeout expiry must leave the audit records unchanged");
   console.log(`member-moderation: composer restored after ${((Date.now() - appliedAt) / 1000).toFixed(1)} seconds`);
   await send(auth(), 200, "The host must allow posting after expiry");
   const {until: manualEnd} = await fixtureAction("timeout", target, "Fixture timeout to lift early", uiSeconds);
@@ -232,13 +261,25 @@ export async function run({operators: [host], openSecond, ...desktop}) {
   await page.clock.install();
   async function remove(kind, code, notice) {
     const oldAuth = auth();
+    const {channels, members} = await owner.directory();
+    const messages = await host.messages("general").history();
+    const communityData = [...channels.filter(channel => channel.id !== "general").flatMap(({id, name}) => [id, name]),
+      ...members.flatMap(({id, name}) => [id, name]), ...messages.map(({content}) => content)];
     await ready(0);
     // The live connection must take the member out while renderer polls are paused.
     await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
     try {
       await fixtureAction(kind, target, "Fixture member pass " + kind);
       await see(notice, "The affected member must see the " + code + " outcome live");
-      assert.equal(await client.room("general").count(), 0, "Removal must close the community");
+      const body = page.locator("body");
+      const html = await body.innerHTML(), text = await body.textContent();
+      assert.ok(!communityData.some(value => html.includes(value) || text.includes(value)) &&
+        !await page.getByText(/\bgeneral\b/i).count(), "Member removal must clear community messages, channels and names from the page");
+      const controls = ".ic-channel, .ic-members, .ic-message, .ic-composer, [aria-label*='#general'], [contenteditable=true], textarea, [role=textbox]";
+      assert.equal(await page.locator(controls).count(),
+        0, "Member removal must clear the transcript, composer and community controls");
+      assert.deepEqual(await page.locator(".ic-membership").getByRole("button").allTextContents(), ["Check again", "Close"],
+        "The removal notice must offer only Check again and Close");
       await removed(oldAuth, code);
     } finally {
       await page.clock.resume();
@@ -269,18 +310,4 @@ export async function run({operators: [host], openSecond, ...desktop}) {
   assert.equal(await button(page, "Join community").count(), 0, "A banned account must have no join action");
   await fixtureAction("unban", target, "Fixture member pass unban");
   await rejoin("The unbanned member must regain access after joining");
-
-  const audit = await host.moderationAudit();
-  assert.equal(audit.length, expected.size, "MongoDB must store one receipt per success and none per refusal or natural expiry");
-  for (const {request, event, actor, target, reason, seconds, until} of audit) {
-    const entry = expected.get(request);
-    assert.ok(entry, "Every receipt must correlate to a distinct successful request");
-    assert.deepEqual([event, actor, target, reason, seconds], [entry.event, entry.actor, entry.target, entry.reason, entry.seconds ?? null],
-      "The receipt must record the action, actor, target, reason and timeout duration");
-    if (entry.seconds) {
-      const applied = until - seconds * 1000;
-      assert.ok(applied >= entry.start && applied <= entry.end, "The timeout receipt must imply when it was applied");
-    }
-    expected.delete(request);
-  }
 }

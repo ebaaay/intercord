@@ -193,24 +193,19 @@ fn client_harness(public_key: &Path) {
     gateway.finish();
 }
 
-// Only the selected receipt fields leave the disposable MongoDB fixture.
+// This database holds one community. Its audit keys have several shapes,
+// including departure records with the scope nested inside the member key.
 fn moderation_audit(db: &Database) {
-    let events = [
-        "timeout_applied",
-        "timeout_removed",
-        "member_kicked",
-        "member_banned",
-        "member_unbanned",
-    ];
     let receipts: Vec<_> = db
         .collection::<Document>("audit")
-        .find(doc! {"_id.event": {"$in": events.to_vec()}})
+        .find(doc! {})
         .run()
         .checked()
         .map(|row| {
             let row = row.checked();
             serde_json::json!({
-                "request": row.get_document("_id").unwrap().get_str("request").unwrap(),
+                "id": row.get("_id"),
+                "request": row.get_document("_id").ok().and_then(|id| id.get_str("request").ok()),
                 "event": row.get_str("event").ok(),
                 "actor": row.get_str("actor").ok(),
                 "target": row.get_str("target").ok(),
