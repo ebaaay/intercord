@@ -160,7 +160,11 @@ export async function openFront({path, tls, assets, operators, faults, via, sess
           record(client, messages, violation);
           upstream.onmessage = ({data}) => client.send(data);
           upstream.onerror = () => client.terminate();
-          upstream.onclose = () => client.terminate();
+          upstream.onclose = ({code, reason}) => {
+            if (code === 1005) client.close();
+            else if (code === 1006 || code === 1015) client.terminate();
+            else client.close(code, reason);
+          };
           client.on("message", data => upstream.send(data.toString()));
         });
       };
