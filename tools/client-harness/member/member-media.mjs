@@ -31,6 +31,16 @@ const queued = [1, 2, 3].map(number => file(`fixture-media-count-${number}.txt`,
 export async function run({operators: [host], openSecond, ...first}) {
   const {owner, second: channel} = host;
   const messages = `/channels/${channel}/messages`, attachments = "/attachments";
+  const history = row => row.method === "GET" && route(row) === base + messages;
+  const sendRequest = host.request;
+  host.request = async (...args) => {
+    const reply = sendRequest(...args), row = host.received.at(-1), response = await reply;
+    if (history(row) && response.ok) {
+      const body = await response.clone().json();
+      row.contents = (body.messages ?? body).map(message => message.content);
+    }
+    return response;
+  };
   const get = id => attachments + "/" + id;
   const stored = host.messages(channel);
   const seed = await stored.post(anchor);
@@ -64,12 +74,11 @@ export async function run({operators: [host], openSecond, ...first}) {
   });
   const unchanged = async (before, label) => assert.ok(isDeepStrictEqual(await host.mediaAudit(), before), label);
   const directory = row => row.method === "GET" && route(row) === base + "/directory";
-  const history = row => row.method === "GET" && route(row) === base + messages;
   const isMessage = event => event.op === "message" && event.channel === channel;
   const isCatalog = event => event.op === "event" && event.kind === "update";
   const watching = (screen, from = 0) => screen.client.eventually(() => host.events.slice(from).some(event =>
     event.via === screen.bridge.via && event.op === "watching" && event.channel === channel), true, "The live socket must watch the media room");
-  async function live(screens, write, kind, read, check, spread = 0) {
+  async function live(screens, write, kind, read, check, {spread = 0, contents} = {}) {
     const sockets = screens.map(screen => host.desktopSockets(screen.bridge.via).find(socket => socket.readyState === socket.OPEN));
     assert.ok(sockets.every(Boolean), "Live media assertions need established sockets");
     for (const {client: {page}} of screens) await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
@@ -85,10 +94,13 @@ export async function run({operators: [host], openSecond, ...first}) {
         let notice;
         await screen.client.eventually(() => !!(notice = host.events.slice(from).find(event => event.via === screen.bridge.via && kind(event))),
           true, "The host must send a live media invalidation");
-        assert.ok(!screenRequests(screen, before, notice.requests).some(read),
-          `A periodic ${spread ? "directory" : "history"} read cannot precede the live invalidation`);
+        const earlier = screenRequests(screen, before, notice.requests).filter(read);
+        if (contents && earlier.length) await screen.client.eventually(() => earlier.every(row => row.contents || ![200, "no answer"].includes(row.status)),
+          true, "Earlier history requests must settle");
+        const changed = row => contents ? isDeepStrictEqual(row.contents, contents) : row.status === 200;
+        assert.ok(!earlier.some(row => !contents || changed(row)), "A read must not expose the change before the live invalidation");
         if (spread) await screen.client.page.clock.runFor(spread);
-        await screen.client.eventually(() => screenRequests(screen, notice.requests).some(row => read(row) && row.status === 200),
+        await screen.client.eventually(() => screenRequests(screen, notice.requests).some(row => read(row) && changed(row)),
           true, "The live invalidation must cause a successful read with polling paused");
       }));
       await check();
@@ -151,7 +163,7 @@ export async function run({operators: [host], openSecond, ...first}) {
   const rights = async (write, offered, check = async () => {}) => live([second], write, isCatalog, directory, async () => {
     await member.eventually(() => attach.count(), offered ? 1 : 0, "The attachment action must match current permissions");
     await check();
-  }, 2000);
+  }, {spread: 2000});
   const attachBit = 1 << 15, viewBit = 1 << 10;
   await rights(() => deny(0, attachBit), false, async () => {
     assert.equal(await member.composer.innerText(), post, "Revoking only file uploads must leave the typed draft usable");
@@ -194,7 +206,7 @@ export async function run({operators: [host], openSecond, ...first}) {
       await admin.eventually(() => admin.rows.count(), 2, "Exactly one new message must appear live");
       await see(mediaRow(admin).getByRole("group", {name: "Attachments"}), "The live post must include its attachment metadata");
       await see(mediaRow(admin).locator(".ic-picture"), "The live post must include its inline picture");
-    });
+    }, {contents: [anchor, post]});
   } finally {
     resolve();
     delete second.bridge.faults.attachmentReceipt;
@@ -289,14 +301,14 @@ export async function run({operators: [host], openSecond, ...first}) {
   await capturePicture(member);
   assert.ok(screenRequests(second).some(row => row.path === base + get(known) && row.status === 200), "The uploader must previously retrieve the captured picture ID");
   const beforeView = memberAuth();
-  await live([second], () => deny(0, viewBit), isCatalog, directory, () => clean(member), 2000);
+  await live([second], () => deny(0, viewBit), isCatalog, directory, () => clean(member), {spread: 2000});
   await refused(beforeView, 403, "The previous member session must lose access to the hidden picture");
   const hidden = await fresh();
   await refused(hidden.auth, 403, "A new member session must not recover hidden media");
   hidden.close();
   await verifyBytes(adminAuth, 0);
   await live([second], () => deny(viewBit, 0), isCatalog, directory,
-    () => see(member.room(room), "Restored view permission must make the media room visible again"), 2000);
+    () => see(member.room(room), "Restored view permission must make the media room visible again"), {spread: 2000});
   await member.openRoom(room);
   await capturePicture(member);
 
@@ -337,7 +349,8 @@ export async function run({operators: [host], openSecond, ...first}) {
   await capturePicture(member);
   await capturePicture(admin);
   const beforeDelete = memberAuth();
-  await live([first, second], () => stored.remove(sent.id), isMessage, history, () => Promise.all([clean(admin), clean(member)]));
+  await live([first, second], () => stored.remove(sent.id), isMessage, history,
+    () => Promise.all([clean(admin), clean(member)]), {contents: [anchor]});
   assert.deepEqual((await stored.history()).map(row => [row.id, row.content]), [[seed.id, anchor]], "Deleting the message must leave only the anchor");
   await refused(beforeDelete, 403, "The active member's previous session must not retrieve a deleted file");
   const deleted = await fresh();
