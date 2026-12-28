@@ -55,6 +55,7 @@ export async function openFront({path, tls, assets, operators, faults, via, sess
   const operatorOf = host => operators.find(operator => operator.host === host);
   const context = createSecureContext(tls);
   const sockets = new WebSocketServer({noServer: true, perMessageDeflate: false});
+  const pending = new Map();
 
   async function toOperator(operator, incoming, outgoing) {
     const body = await buffer(incoming);
@@ -144,12 +145,17 @@ export async function openFront({path, tls, assets, operators, faults, via, sess
       // Record the attempt and its headers even when the client will get no answer to the upgrade.
       const hold = faults.holdLiveUpgrade;
       // Whatever ends the client's side, also before it got through, ends the operator's.
+      pending.set(socket, upstream);
       socket.on("error", () => {});
-      socket.on("close", () => upstream.close());
+      socket.on("close", () => {
+        pending.delete(socket);
+        upstream.close();
+      });
       upstream.onerror = () => socket.end("HTTP/1.1 502 Bad Gateway\r\n\r\n");
       upstream.onopen = () => {
         if (hold) return;
         accept(client => {
+          pending.delete(socket);
           record(client, messages, violation);
           upstream.onmessage = ({data}) => client.send(data);
           upstream.onerror = () => client.terminate();
@@ -179,6 +185,10 @@ export async function openFront({path, tls, assets, operators, faults, via, sess
   return {
     port: server.address().port,
     async close() {
+      for (const [socket, upstream] of pending) {
+        socket.destroy();
+        upstream.close();
+      }
       for (const client of sockets.clients) client.terminate();
       server.closeAllConnections();
       await new Promise(resolve => server.close(resolve));

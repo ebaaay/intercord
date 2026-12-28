@@ -61,7 +61,7 @@ test("Vesktop runs every web scenario that is not left out by name", () => {
 });
 
 // The real front and records with a gateway that accepts everything. use gets a client's ways to send.
-async function throughFront(use) {
+async function throughFront(use, faults = {dropAcknowledgements: 0}) {
   const gateway = createServer((incoming, outgoing) => incoming.resume().on("end", () => outgoing.end("{}")));
   const live = new WebSocketServer({server: gateway});
   live.on("connection", socket => socket.send('{"op":"ready"}'));
@@ -81,13 +81,18 @@ async function throughFront(use) {
     operator = {host: "intercord.test", ...openLine(gateway.address().port)};
     const front = await openFront({
       path, tls: await trapIdentity(), assets: {get: async () => ({status: 200, body: Buffer.from("file")})}, operators: [operator],
-      faults: {dropAcknowledgements: 0}, via: "desktop", session, violation: text => violations.push(text), activity() {}
+      faults, via: "desktop", session, violation: text => violations.push(text), activity() {}
     });
     cleanup.push(() => front.close());
     const secure = servername => () => connectTls({socket: connect(path), servername, rejectUnauthorized: false});
+    const upgrade = headers => new WebSocket("wss://intercord.test/v1/channels/sega/live",
+      {headers, perMessageDeflate: false, createConnection: secure("intercord.test")});
     await use({
       operator,
       gatewaySockets: live.clients,
+      upgrade,
+      gatewayLive: live,
+      closeFront: () => front.close(),
       async send(host, url, headers, method = "GET") {
         const sent = request({host, path: url, method, headers, defaultPort: 443, createConnection: secure(host)}).end();
         const [answer] = await once(sent, "response");
@@ -95,8 +100,7 @@ async function throughFront(use) {
         return answer.statusCode;
       },
       async open(headers) {
-        const socket = new WebSocket("wss://intercord.test/v1/channels/sega/live",
-          {headers, perMessageDeflate: false, createConnection: secure("intercord.test")});
+        const socket = upgrade(headers);
         await once(socket, "open");
         return socket;
       },
@@ -126,6 +130,25 @@ test("a client that does not get through leaves no connection to the gateway ope
     for (const deadline = Date.now() + 2000; gatewaySockets.size && Date.now() < deadline;) await new Promise(resolve => setTimeout(resolve, 20));
     assert.equal(gatewaySockets.size, 0);
   });
+});
+
+test("closing the front ends both sides of a held upgrade", async () => {
+  await throughFront(async ({upgrade, gatewayLive, closeFront}) => {
+    const connected = once(gatewayLive, "connection", {signal: AbortSignal.timeout(5000)});
+    const downstream = upgrade();
+    downstream.on("error", () => {});
+    try {
+      const [upstream] = await connected;
+      assert.equal(downstream.readyState, WebSocket.CONNECTING);
+      const clientClosed = new Promise(resolve => downstream.once("close", resolve));
+      const gatewayClosed = once(upstream, "close", {signal: AbortSignal.timeout(2000)});
+      await Promise.all([closeFront(), clientClosed, gatewayClosed]).catch(() => {
+        throw new Error("Closing the front must end both sides of a held upgrade");
+      });
+    } finally {
+      downstream.terminate();
+    }
+  }, {holdLiveUpgrade: true});
 });
 
 test("member DELETE bodies reach the gateway after the front strips framing headers", async () => {

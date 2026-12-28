@@ -1,4 +1,6 @@
+/* global window -- evaluated in Vesktop */
 import assert from "node:assert/strict";
+import {randomUUID} from "node:crypto";
 import {setTimeout as delay} from "node:timers/promises";
 import {signIn} from "./sign-in.mjs";
 export {startMemberOperator as operator} from "./operator.mjs";
@@ -17,10 +19,22 @@ const text = {
   retry: "The Vesktop member retries delivery"
 };
 
+// Search hidden text, text split across elements, serialized HTML and decoded attributes.
+function contains(locator, patterns) {
+  return locator.evaluate((root, needles) => {
+    const values = [root.textContent, root.outerHTML];
+    for (const element of [root, ...root.querySelectorAll("*")]) {
+      for (const {value} of element.attributes) values.push(value);
+    }
+    return values.some(value => needles.some(pattern => pattern.test(value)));
+  }, patterns);
+}
+
 export async function run({client, session, bridge, operators: [operator]}) {
   const {page} = client;
   const channel = operator.second;
   const log = page.getByRole("log", {name: "Messages in " + room});
+  const document = page.locator("html");
   const host = operator.messages(channel);
   const parent = await host.post(text.parent);
   const other = await host.post(text.other);
@@ -118,7 +132,11 @@ export async function run({client, session, bridge, operators: [operator]}) {
     assert.equal(await row(text.other).count(), 0, "The other member's old text must disappear after the live edit");
     await change(() => host.remove(parent.id), "the parent deletion", async () => {
       await count(byId(parent.id), 0, "The other member's deleted parent must disappear live");
-      await has(byId(reply.id).locator(".ic-quote").getByText(/message (?:was |has been )?deleted/i), "The live reply must say its parent was deleted");
+      const replyRow = byId(reply.id);
+      await has(replyRow.locator(".ic-quote").getByText(/message (?:was |has been )?deleted/i), "The live reply must say its parent was deleted");
+      const parentText = [new RegExp(RegExp.escape(text.parent))];
+      assert.ok(!await contains(replyRow, parentText) && !await contains(document, parentText),
+        "The deleted parent's text must be absent from the reply and the page");
     });
   } finally {
     await page.clock.resume();
@@ -185,18 +203,28 @@ export async function run({client, session, bridge, operators: [operator]}) {
   }
   await watched(operator.events.length);
 
-  const documentStart = await page.evaluate(() => performance.timeOrigin);
+  const documentMark = randomUUID();
+  await page.evaluate(mark => { window.memberActionsDocument = mark; }, documentMark);
   await has(client.composer, "The member must begin with a composer");
   await operator.deny(channel, "0", "2048");
   await count(client.composer, 0, "Revoking posting must remove the composer");
   await has(byId(reply.id), "Revoking posting must leave the channel readable");
   const retained = await host.history();
+  const {members} = await operator.owner.directory();
+  const authorIds = new Set(retained.map(({authorId}) => authorId));
+  const authors = members.filter(({id}) => authorIds.has(id));
+  assert.equal(authors.length, authorIds.size, "The fixture must identify all authors in the channel's history");
+  const authorLines = authors.map(({name}) => new RegExp(`(?<![\\p{L}\\p{N}_])${RegExp.escape(name)}(?![\\p{L}\\p{N}_])`, "u"));
+  for (const author of authorLines) {
+    assert.ok(await contains(log, [author]), "The channel must show an author line for each fixture member");
+  }
   await operator.deny(channel, "2048", "3072");
   await count(client.room(room), 0, "Revoking view must remove the channel");
   await count(log, 0, "Revoking view must close the channel's conversation");
-  for (const {id, content} of retained) {
+  for (const {id} of retained) {
     assert.equal(await page.locator(`[id="ic-post-${id}"]`).count(), 0, "Revoking view must clear all of the channel's rows");
-    assert.equal(await page.getByText(content, {exact: true}).count(), 0, "Revoking view must clear all of the channel's text");
   }
-  assert.equal(await page.evaluate(() => performance.timeOrigin), documentStart, "Permission changes must apply without a reload");
+  const messages = Object.values(text).map(content => new RegExp(RegExp.escape(content)));
+  assert.ok(!await contains(document, [...messages, ...authorLines]), "Revoking view must remove all channel text and author lines from the page");
+  assert.ok(await page.evaluate(mark => window.memberActionsDocument === mark, documentMark), "Permission changes must apply without a reload");
 }
