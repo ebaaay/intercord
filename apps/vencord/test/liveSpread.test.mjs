@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { createSpread } from "../plugin/liveSpread.ts";
-import { createDirectoryTimer } from "../plugin/directoryTimer.ts";
 import { createRuntime } from "./componentRuntime.mjs";
 
 test("a read waits one to two seconds, and answers every notice until then", t => {
@@ -27,22 +26,114 @@ test("a read waits one to two seconds, and answers every notice until then", t =
     assert.equal(reads, 1, "nothing is read after the view has closed");
 });
 
-test("the directory timer has no healthy reads, retries offline, and stops on reconnect or close", t => {
-    t.mock.timers.enable({ apis: ["setInterval"] });
-    let reads = 0;
-    const timer = createDirectoryTimer(() => reads++);
-    t.mock.timers.tick(600_000);
-    assert.equal(reads, 0);
-    timer.start();
-    t.mock.timers.tick(600_000);
-    assert.equal(reads, 10);
-    timer.stop();
-    t.mock.timers.tick(600_000);
-    assert.equal(reads, 10);
-    timer.start();
-    timer.stop();
-    t.mock.timers.tick(60_000);
-    assert.equal(reads, 10);
+async function openDirectory(t, mode = "live", random = () => 0.5) {
+    t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+    const page = new EventTarget();
+    page.hidden = false;
+    page.getElementById = () => null;
+    const timers = new Set();
+    const ui = createRuntime({ globals: {
+        document: page, Math: Object.assign(Object.create(Math), { random }),
+        setTimeout(callback, delay) {
+            const timer = setTimeout(() => { timers.delete(timer); callback(); }, delay);
+            if (delay >= 60_000) timers.add(timer);
+            return timer;
+        },
+        clearTimeout(timer) { timers.delete(timer); clearTimeout(timer); },
+        setInterval: (...args) => setInterval(...args), clearInterval: timer => clearInterval(timer)
+    } });
+    const origin = "https://intercord.test", memberId = "m_" + "A".repeat(43);
+    const session = mode === "guest" ? undefined : {
+        visit: "visit", memberId, id: "retro", origin, domain: "intercord.test",
+        check() {}, renamed() {}, disconnect: assert.fail, async ownership() {}
+    };
+    const notices = [];
+    const watch = () => new Promise(resolve => notices.push(resolve));
+    let reads = 0, name = "Before", shown;
+    const { Session } = ui.load("Community.tsx", "Session", {
+        directoryLive: mode === "live" ? { watchDirectory: watch, nextDirectoryUpdate: watch, unwatchDirectory() {} } : undefined,
+        Conversation: ({ room }) => { shown = room.server.name; return null; },
+        api: { async community() {
+            reads++;
+            return {
+                id: "retro", origin, name, domain: "intercord.test", memberId: session?.memberId,
+                members: [{ id: memberId, name: "Member" }],
+                channels: [{ id: "general", name: "general", type: "text" }]
+            };
+        } }
+    });
+    const close = () => ui.render(() => null, {});
+    t.after(close);
+    ui.render(Session, { reads: new Map(), address: origin, accountId: "101", session, sidebar: {} });
+    await ui.settle();
+    async function advance(minutes) {
+        for (let minute = 0; minute < minutes; minute++) {
+            t.mock.timers.tick(60_000);
+            await ui.settle();
+        }
+    }
+    async function notice(value) {
+        notices.shift()(value);
+        await ui.settle();
+    }
+    return { advance, close, notice, page, timers, reads: () => reads, shown: () => shown, rename: () => { name = "After"; } };
+}
+
+for (const mode of ["live", "offline", "older", "guest"]) {
+    test(`directory reads over one quiet hour: ${mode}`, async t => {
+        const view = await openDirectory(t, mode === "offline" ? "live" : mode);
+        if (mode === "live" || mode === "offline") await view.notice(mode === "live" ? "idle" : "offline");
+        await view.advance(60);
+        assert.equal(view.reads(), mode === "live" ? 7 : 61);
+    });
+}
+
+test("healthy directory polling picks a new delay and sees changes without a notice within twelve minutes", async t => {
+    const random = [0.999, 0];
+    const view = await openDirectory(t, "live", () => random.shift() ?? 0.5);
+    await view.notice("idle");
+    view.rename();
+    await view.advance(11);
+    assert.equal(view.shown(), "Before");
+    await view.advance(1);
+    assert.equal(view.shown(), "After");
+    assert.equal(view.reads(), 2);
+    await view.advance(8);
+    assert.equal(view.reads(), 3);
+});
+
+test("a broken connection changes the directory pace and reconnect reads once, then slows down again", async t => {
+    const view = await openDirectory(t);
+    await view.notice("idle");
+    await view.notice("offline");
+    await view.advance(2);
+    assert.equal(view.reads(), 3);
+    view.rename();
+    await view.notice("resync");
+    await view.advance(1);
+    assert.equal(view.reads(), 4);
+    assert.equal(view.shown(), "After");
+    await view.advance(8);
+    assert.equal(view.reads(), 4);
+    await view.advance(1);
+    assert.equal(view.reads(), 5);
+});
+
+test("a hidden community checks when shown and leaves no directory timer after closing", async t => {
+    const view = await openDirectory(t);
+    await view.notice("idle");
+    view.page.hidden = true;
+    view.rename();
+    await view.advance(12);
+    assert.equal(view.reads(), 1);
+    view.page.hidden = false;
+    view.page.dispatchEvent(new Event("visibilitychange"));
+    await view.advance(1);
+    assert.equal(view.shown(), "After");
+    view.close();
+    assert.equal(view.timers.size, 0);
+    await view.advance(60);
+    assert.equal(view.reads(), 2);
 });
 
 test("only a live notice waits, and a closed view drops it", async () => {

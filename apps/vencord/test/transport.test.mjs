@@ -204,6 +204,28 @@ test("clients that heard the same notice do not go on in step", async t => {
     assert.deepEqual(await after(4000), [[2, "idle"]]);
 });
 
+test("an open directory socket that misses a pong reports offline", async t => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    let handlers;
+    const sent = [];
+    const bridge = liveBridge((_query, callbacks) => {
+        handlers = callbacks;
+        return { close() {}, send: text => sent.push(JSON.parse(text)) };
+    });
+    t.after(bridge.stop);
+    handlers.message('{"op":"ready","epoch":"first","seq":0}');
+    await bridge.wait();
+    t.mock.timers.tick(15_000);
+    assert.deepEqual(sent, [{ op: "ping" }]);
+    t.mock.timers.tick(10_000);
+    await setImmediate();
+    assert.equal(await bridge.wait(), "offline");
+    const waiting = bridge.wait();
+    t.mock.timers.tick(1000);
+    handlers.message('{"op":"ready","epoch":"first","seq":0}');
+    assert.equal(await waiting, "resync");
+});
+
 function simulateSockets(t) {
     const sockets = [];
     globalThis.testLiveSocket = (url, options) => {

@@ -59,20 +59,14 @@ export function liveBridge(connect: LiveConnect) {
     const session = createLive(connect, {
         invalidate() {
             // The operator may have reloaded roles or channels during the outage.
-            notify(ready && reconnecting ? "resync" : "refresh");
+            notify(!ready ? "offline" : reconnecting ? "resync" : "refresh");
             if (ready) reconnecting = false;
         },
         status(active) {
-            if (active) {
-                const wasReconnecting = reconnecting;
-                ready = true;
-                reconnecting = false;
-                if (wasReconnecting) notify("resync");
-                return;
-            }
-            ready = false;
+            ready = active;
+            if (active) return;
             reconnecting = true;
-            queueMicrotask(() => notify("offline"));
+            queueMicrotask(() => { if (!ready) notify("offline"); });
         },
         revoked: () => notify("revoked"),
         messages(notice) {
@@ -96,14 +90,14 @@ export function liveBridge(connect: LiveConnect) {
             if (waiting) throw new Error("Already waiting for live updates");
             if (pending) {
                 const value = pending;
-                if (value === "refresh" || value === "resync") pending = undefined;
+                if (value !== "closed" && value !== "revoked") pending = undefined;
                 return Promise.resolve(value);
             }
             return new Promise(resolve => {
                 waiting = resolve;
                 // Every client gets a live notice at the same moment. With one fixed
                 // wait after it, all would read their forum together from then on.
-                timer = setTimeout(() => notify(ready ? "idle" : "refresh"), ready ? 16_000 + Math.random() * 8000 : 4000);
+                timer = setTimeout(() => notify(ready ? "idle" : "offline"), ready ? 16_000 + Math.random() * 8000 : 4000);
             });
         },
         stop() {
