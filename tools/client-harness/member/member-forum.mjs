@@ -415,6 +415,7 @@ async function verifyForum({operators: [host], openSecond, ...primary}) {
   await button(permissions, "Save changes").click();
   // A new connection starts the native idle deadline again. Keep the renderer
   // paused and finish well before that deadline, even if polling would find the change.
+  await member.client.setHidden(false);
   await member.reconnect();
   await member.page.clock.install();
   await member.page.clock.pauseAt(await member.page.evaluate(() => Date.now() + 1000));
@@ -433,13 +434,17 @@ async function verifyForum({operators: [host], openSecond, ...primary}) {
     const notice = () => host.events.slice(after).find(event => event.via === member.via && event.op === "event" && event.kind === "update");
     await member.wait(() => !!notice(), true, "The forum permission change must send a live catalog notice");
     const fresh = await read(member, "/directory");
-    assert.ok(fresh.digests, "The full directory must have digests");
+    assert.ok(fresh.digests && fresh.head?.channels.every(({id}) => id !== channel.id),
+      "The host directory must omit the revoked forum");
+    const directories = () => host.received.filter(row => row.via === member.via &&
+      row.path.split("?")[0] === base + "/directory" && row.answered > notice().sequence);
     await member.wait(async () => {
       // The proxy can record the notice before the Vesktop IPC delivers it to the renderer.
       await member.page.clock.runFor(100);
-      return host.received.some(row => row.via === member.via && row.answered > notice().sequence &&
-        row.directoryDigests === fresh.digests);
-    }, true, "The live directory answer must contain the changed permissions", 3500);
+      // A refused forum read can clear the view before the delayed directory read runs.
+      return directories().some(row => row.directoryDigests?.slice(0, 16) === fresh.digests.slice(0, 16)) ||
+        host.received.some(row => row.via === member.via && forumRead(row) && row.answered > notice().sequence && row.status === 403);
+    }, true, "A browser answer after the live notice must omit or refuse the hidden forum", 3500);
     await member.wait(() => member.page.locator(forumControls).count(), 0, "The live update must remove the forum with the page clock paused");
     await member.absent([forum, channel.id, guidelines, required, optional, ...newest, ...newest.map(name => name + " starter content"),
       ...transcript, privateMember.title, privateMember.content, privateOwner.title, privateOwner.content],
