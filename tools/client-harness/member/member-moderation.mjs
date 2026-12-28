@@ -1,0 +1,270 @@
+import assert from "node:assert/strict";
+import {randomUUID} from "node:crypto";
+import {acceptanceTarget} from "../../../apps/vencord/fixtures/desktopAcceptance.mjs";
+import {startMemberOperator} from "./operator.mjs";
+import {approveSignIn, joinIfOffered, signIn} from "./sign-in.mjs";
+
+export const title = "Signed-in moderation in Vesktop as owner and affected member";
+export const limit = 240_000;
+export const operator = (name, options) => startMemberOperator(name, {
+  ...options, extraPeople: [["charlie", {id: "810000000000000003", username: "charlie"}]]
+});
+
+const base = "/v1/communities/" + acceptanceTarget.id;
+const actions = {
+  timeout: ["/moderation/timeouts", "timeout_applied", "Time out", "Time out"],
+  endTimeout: ["/moderation/timeout-removals", "timeout_removed", "Remove timeout from", "Remove timeout"],
+  kick: ["/moderation/kicks", "member_kicked", "Kick", "Kick"],
+  ban: ["/bans", "member_banned", "Ban", "Ban"],
+  unban: ["/bans/removals", "member_unbanned", "Remove ban of", "Remove ban"]
+};
+const general = "/channels/general/messages";
+const memberName = id => "Member " + id.slice(2, 10);
+const minimum = 1;
+const uiSeconds = 60;
+
+export async function run({operators: [host], openSecond, ...desktop}) {
+  const {owner} = host;
+  const expected = new Map();
+  const direct = (authorization, suffix, method = "GET", body) => host.request("moderation probe", base + suffix, {
+    method, headers: {authorization, "content-type": "application/json"}, body: body && JSON.stringify(body)
+  });
+  const status = async (response, wanted, label) => {
+    await response.body?.cancel();
+    assert.ok(response.status === wanted, label);
+  };
+  const request = (via, suffix, after = 0, method = "GET") => host.received.slice(after).findLast(row =>
+    row.via === via && row.method === method && row.path.split("?")[0] === base + suffix && row.status === 200);
+  const bearer = (via, after = 0) => host.received.slice(after).findLast(row =>
+    row.via === via && row.method === "GET" && row.path.split("?")[0] === base + "/directory" &&
+    [200, 304].includes(row.status))?.headers.authorization;
+  async function fixtureBearer(actor) {
+    const start = host.received.length;
+    await actor.directory();
+    const auth = bearer("fixture owner", start);
+    assert.ok(auth, "The fixture must read the host with a member session");
+    return auth;
+  }
+  const generation = async target => {
+    const member = (await owner.directory()).members.find(row => row.id === target);
+    assert.ok(Number.isSafeInteger(member?.generation), "An active target must have a generation");
+    return member.generation;
+  };
+  async function bodyFor(kind, target, reason, seconds) {
+    const body = {target, request_id: randomUUID(), reason};
+    if (kind !== "ban" && kind !== "unban") body.target_generation = await generation(target);
+    if (kind === "timeout") body.duration_seconds = seconds;
+    return body;
+  }
+  function remember(kind, actor, {target, reason, request_id, duration_seconds}, start) {
+    assert.ok(!expected.has(request_id), "Each successful action must have its own request ID");
+    expected.set(request_id, {event: actions[kind][1], actor, target, reason, seconds: duration_seconds, start, end: Date.now()});
+  }
+  const send = async (auth, responseStatus, label) => status(await direct(auth, general, "POST",
+    {content: "Fixture direct post " + label, nonce: randomUUID()}), responseStatus, label);
+  async function removed(auth, code) {
+    const response = await direct(auth, "/directory");
+    const body = await response.json();
+    assert.ok(response.status === 401 && body.code === code, "The previous session must be refused with the removal outcome");
+    assert.deepEqual(Object.keys(body).sort(), ["code", "error"], "The removed member gets only the outcome");
+  }
+  const see = (locator, label, timeout) => locator.waitFor({timeout}).catch(() => { throw new Error(label); });
+  const click = (locator, label) => locator.click().catch(() => { throw new Error(label); });
+  const button = (page, name) => page.getByRole("button", {name, exact: true});
+  async function openMenu(client, target) {
+    const member = client.page.locator(`[data-ic-member="${target}"]`);
+    const show = button(client.page, "Show Member List");
+    if (!await member.isVisible() && await show.isVisible()) await show.click();
+    await member.click({button: "right"}).catch(() => { throw new Error("The target must be in the member list"); });
+    await see(client.menu, "The member menu must open");
+  }
+  const menuAction = (client, kind) => client.menu.locator(`[role="menuitem"][id$="-ic-${kind}"]`);
+  async function uiAction(kind, target, reason) {
+    const {client, bridge} = desktop, {page} = client;
+    const name = memberName(target), [suffix, , heading, confirm] = actions[kind];
+    if (kind !== "unban") {
+      await openMenu(client, target);
+      await click(menuAction(client, kind), kind + " must be offered to the owner");
+    }
+    const dialog = page.getByRole("alertdialog", {name: heading + " " + name});
+    await dialog.getByRole("textbox", {name: "Reason (optional)"}).fill(reason);
+    if (kind === "timeout") await dialog.getByRole("radio", {name: "60 seconds"}).check();
+    const count = host.received.length, start = Date.now();
+    await click(button(dialog, confirm), "The owner must be able to confirm " + kind);
+    await dialog.waitFor({state: "hidden"}).catch(() => { throw new Error("The host must confirm " + kind); });
+    const mutation = request(bridge.via, suffix, count, "POST");
+    assert.ok(mutation, "The confirmed action must succeed at the host");
+    const body = JSON.parse(mutation.body);
+    assert.deepEqual([body.target, body.reason], [target, reason], "The action must send the intended target and reason");
+    if (kind === "timeout") assert.equal(body.duration_seconds, uiSeconds, "The UI must send the selected duration");
+    remember(kind, owner.memberId, body, start);
+  }
+  async function fixtureAction(kind, target, reason, seconds) {
+    const body = await bodyFor(kind, target, reason, seconds), start = Date.now();
+    const response = await direct(ownerAuth, actions[kind][0], "POST", body);
+    assert.ok(response.status === 200, "The fixture owner must be able to " + kind);
+    const result = await response.json();
+    remember(kind, owner.memberId, body, start);
+    return result;
+  }
+
+  let member = await host.openMember();
+  const target = member.memberId;
+  const readable = "Fixture message retained through moderation";
+  await host.post("general", readable);
+  await signIn({...desktop, operator: host, actor: "alice"});
+  const ownerAuth = await fixtureBearer(owner);
+  let memberAuth = await fixtureBearer(member);
+  await uiAction("timeout", target, "Fixture owner timeout");
+  await send(memberAuth, 403, "The host must refuse a post during the owner's timeout");
+  assert.ok((await host.messages("general", member).history()).some(row => row.content === readable), "A timed-out member must still read");
+  await uiAction("endTimeout", target, "Fixture owner restores posting");
+  await send(memberAuth, 200, "The owner can restore posting early");
+  await uiAction("kick", target, "Fixture owner kick");
+  await removed(memberAuth, "kicked");
+  member = await host.openMember();
+  assert.equal(member.memberId, target, "The kicked fixture member must rejoin");
+  memberAuth = await fixtureBearer(member);
+  const ownerReason = "Fixture owner ban reason";
+  await uiAction("ban", target, ownerReason);
+  await removed(memberAuth, "banned");
+  await desktop.client.pin().click({button: "right"});
+  await desktop.client.choose("Server Settings");
+  const settings = desktop.client.page.getByRole("dialog").filter({hasText: "Server settings"});
+  await click(button(settings, "Bans"), "The owner must be able to open the ban list");
+  const listed = settings.getByRole("listitem").filter({hasText: ownerReason});
+  await see(listed.getByText(memberName(target), {exact: true}), "The ban list must identify the banned member and reason");
+  await click(button(listed, "Remove ban of " + memberName(target)), "The ban list must offer removal");
+  await uiAction("unban", target, "Fixture owner lifts ban");
+  await listed.waitFor({state: "hidden"});
+  await desktop.client.page.keyboard.press("Escape");
+
+  const screen = await openSecond(), {client, session, bridge} = screen, {page} = client;
+  const signInArgs = {client, session, operator: host, actor: "bob"};
+  await signIn(signInArgs);
+  const auth = () => bearer(bridge.via);
+  assert.ok(auth(), "The affected member must sign in through Vesktop");
+  const peer = await host.openMember("charlie");
+  const initialRoles = await (await direct(ownerAuth, "/roles")).json();
+  const common = initialRoles.roles.find(role => role.id === "everyone");
+  const role = (id, name, position, permissions) => ({id, name, position, permissions, hoist: true, color: null});
+  const plain = role("fixture-plain", "Fixture regular", 1, "0");
+  const mod = role("fixture-mod", "Fixture moderator", 2, String(2 ** 40 + 6));
+  const senior = role("fixture-senior", "Fixture senior", 3, "0");
+  async function setRanks(held, peerRole) {
+    const {revision} = await (await direct(ownerAuth, "/roles")).json();
+    const assignments = await Promise.all([[target, held], [peer.memberId, peerRole]].filter(([, role]) => role)
+      .map(async ([member, role]) => ({member, generation: await generation(member), roleIds: [role.id]})));
+    await status(await direct(ownerAuth, "/roles", "PUT", {
+      revision, roles: [common, plain, mod, senior], channels: initialRoles.channels, assignments
+    }), 200, "The fixture must set the ranks through the host");
+    for (const named of new Set([held, peerRole].filter(Boolean))) {
+      await see(page.getByText(named.name, {exact: true}), "Vesktop must show the new member rank");
+    }
+  }
+  async function denied(target, label) {
+    await openMenu(client, target);
+    for (const kind of ["timeout", "endTimeout", "kick", "ban"]) {
+      assert.equal(await menuAction(client, kind).count(), 0, label + " must have no " + kind + " menu action");
+    }
+    await client.closeMenu();
+    for (const kind of ["timeout", "endTimeout", "kick", "ban"]) {
+      const body = await bodyFor(kind, target, "Fixture refused moderation", uiSeconds);
+      await status(await direct(auth(), actions[kind][0], "POST", body), 403, label + " must be refused at the host");
+    }
+  }
+  await setRanks(plain);
+  await denied(peer.memberId, "An ordinary member acting on a lower-ranked member");
+  await setRanks(mod);
+  await openMenu(client, peer.memberId);
+  for (const kind of ["timeout", "kick", "ban"]) await see(menuAction(client, kind), "A moderator must be offered " + kind + " for a lower rank");
+  await client.closeMenu();
+  await denied(owner.memberId, "A moderator acting on the owner");
+  await setRanks(mod, mod);
+  await denied(peer.memberId, "A moderator acting on an equal rank");
+  await setRanks(mod, senior);
+  await denied(peer.memberId, "A moderator acting on a higher rank");
+  await setRanks();
+
+  const {until: shortEnd} = await fixtureAction("timeout", target, "Fixture minimum host timeout", minimum);
+  await client.eventually(() => Date.now() >= shortEnd, true, "The one-second host timeout must reach its deadline", 3000);
+  await send(auth(), 200, "Posting must return after the host minimum timeout");
+  const notice = page.getByRole("status").filter({hasText: "You are timed out until"});
+  const socket = () => host.desktopSockets(bridge.via).find(wire => wire.readyState === wire.OPEN);
+  const live = after => host.events.slice(after).some(event => event.via === bridge.via && event.op === "ready");
+  const ready = (after, old) => client.eventually(() => !!socket() && socket() !== old && live(after), true, "The affected member needs a live socket");
+  const checkTimeout = async (until, label) => {
+    await see(notice, label + " must show a timeout notice");
+    assert.equal(Date.parse(await notice.locator("time").getAttribute("datetime")), until, label + " must show the host deadline");
+    assert.equal(await client.composer.count(), 0, label + " must hide the composer");
+    await send(auth(), 403, label + " must refuse a direct post");
+    await see(client.row(readable), label + " must leave existing messages readable");
+  };
+  await ready(0);
+  const {until} = await fixtureAction("timeout", target, "Fixture timeout to expire in Vesktop", uiSeconds);
+  await checkTimeout(until, "A running timeout");
+  const during = "Fixture live post during timeout";
+  await host.post("general", during);
+  await see(client.row(during), "A timed-out member must receive new posts");
+  const old = socket(), from = host.events.length, requests = host.received.length;
+  old.terminate();
+  await ready(from, old);
+  await client.eventually(() => !!bearer(bridge.via, requests), true, "Reconnect must reread the directory");
+  await checkTimeout(until, "A timeout after reconnect");
+  await see(client.composer, "The composer must return after 60 measured seconds", Math.max(1, until - Date.now()) + 10_000);
+  assert.ok(Date.now() >= until, "The composer must not return before the host deadline");
+  await send(auth(), 200, "The host must allow posting after expiry");
+  const {until: manualEnd} = await fixtureAction("timeout", target, "Fixture timeout to lift early", uiSeconds);
+  await checkTimeout(manualEnd, "A second timeout");
+  await fixtureAction("endTimeout", target, "Fixture timeout lifted early");
+  await see(client.composer, "Lifting a timeout must restore the composer");
+  assert.ok(Date.now() < manualEnd, "The timeout must end before its deadline");
+  await send(auth(), 200, "The host must allow posting after removal");
+
+  await page.clock.install();
+  async function remove(kind, code, notice) {
+    const oldAuth = auth();
+    await ready(0);
+    // The live connection must take the member out while renderer polls are paused.
+    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
+    try {
+      await fixtureAction(kind, target, "Fixture member pass " + kind);
+      await see(notice, "The affected member must see the " + code + " outcome live");
+      assert.equal(await client.room("general").count(), 0, "Removal must close the community");
+      await removed(oldAuth, code);
+    } finally {
+      await page.clock.resume();
+    }
+  }
+  const retry = async () => {
+    await button(page, "Check again").click();
+    await approveSignIn(signInArgs);
+  };
+  await remove("kick", "kicked", page.getByText("You were kicked from this server", {exact: true}));
+  await retry();
+  await joinIfOffered(client, "bob");
+  await see(client.row(readable), "The kicked member must regain access after joining");
+  const banned = page.getByText("You are banned from this server", {exact: true});
+  await remove("ban", "banned", banned);
+  await retry();
+  await see(banned, "A new sign-in must be refused while the ban holds");
+  assert.equal(await button(page, "Join community").count(), 0, "A banned account must have no join action");
+  await fixtureAction("unban", target, "Fixture member pass unban");
+  await retry();
+  await joinIfOffered(client, "bob");
+  await see(client.row(readable), "The unbanned member must regain access after joining");
+
+  const audit = await host.moderationAudit();
+  assert.equal(audit.length, expected.size, "MongoDB must store one receipt per success and none per refusal or natural expiry");
+  for (const {request, event, actor, target, reason, seconds, until} of audit) {
+    const entry = expected.get(request);
+    assert.ok(entry, "Every receipt must correlate to a distinct successful request");
+    assert.deepEqual([event, actor, target, reason, seconds], [entry.event, entry.actor, entry.target, entry.reason, entry.seconds ?? null],
+      "The receipt must record the action, actor, target, reason and timeout duration");
+    if (entry.seconds) {
+      const applied = until - seconds * 1000;
+      assert.ok(applied >= entry.start && applied <= entry.end, "The timeout receipt must imply when it was applied");
+    }
+    expected.delete(request);
+  }
+}

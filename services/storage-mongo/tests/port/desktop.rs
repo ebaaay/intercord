@@ -7,7 +7,7 @@ use mongodb::{
 };
 use std::{
     env,
-    io::{Read, Write},
+    io::{self, BufRead, Read, Write},
     os::{fd::OwnedFd, unix::net::UnixStream},
     path::Path,
     process::{Child, Command, Stdio},
@@ -184,9 +184,39 @@ fn client_harness(public_key: &Path) {
     fs::set_permissions(admission, fs::Permissions::from_mode(0o400)).unwrap();
     let (gateway, port) = gateway(&host);
     println!("harness-gateway {port}");
-    let mut input = String::new();
-    std::io::stdin().read_line(&mut input).unwrap();
+    for line in io::stdin().lock().lines() {
+        match line.unwrap().as_str() {
+            "moderation-audit" => moderation_audit(&host.database()),
+            _ => panic!("Unexpected harness command"),
+        }
+    }
     gateway.finish();
+}
+
+// Only the selected receipt fields leave the disposable MongoDB fixture.
+fn moderation_audit(db: &Database) {
+    let events = [
+        "timeout_applied", "timeout_removed", "member_kicked", "member_banned", "member_unbanned",
+    ];
+    let receipts: Vec<_> = db
+        .collection::<Document>("audit")
+        .find(doc! {"_id.event": {"$in": events.to_vec()}})
+        .run()
+        .checked()
+        .map(|row| {
+            let row = row.checked();
+            serde_json::json!({
+                "request": row.get_document("_id").unwrap().get_str("request").unwrap(),
+                "event": row.get_str("event").ok(),
+                "actor": row.get_str("actor").ok(),
+                "target": row.get_str("target").ok(),
+                "reason": row.get_str("reason").ok(),
+                "until": row.get_i64("until").ok(),
+                "seconds": row.get_i64("durationSeconds").ok()
+            })
+        })
+        .collect();
+    println!("harness-audit {}", serde_json::json!(receipts));
 }
 
 fn start_gateway(

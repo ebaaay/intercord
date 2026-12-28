@@ -31,7 +31,7 @@ if (!Number.isInteger(jobs) || jobs < 1) throw new Error("--jobs must be a posit
 if (!["web", "vesktop", "member"].includes(values.client)) throw new Error("--client must be web, vesktop or member");
 const member = values.client === "member";
 const inVesktop = values.client !== "web";
-const memberScenarios = ["member-channels", "member-actions", "member-admin", "keyboard-only"];
+const memberScenarios = ["member-channels", "member-actions", "member-admin", "keyboard-only", "member-moderation"];
 const only = values.only?.split(",");
 const regular = member ? memberScenarios : inVesktop ? ["vesktop-fence", ...sharedWithVesktop, ...own] : ["patch-drift", "network-guard", ...required];
 const extra = member ? [] : diagnostics;
