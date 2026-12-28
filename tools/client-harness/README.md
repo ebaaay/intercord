@@ -50,6 +50,8 @@ Install the root and identity dependencies with `npm ci --ignore-scripts` and `n
 
 `member-actions` signs in the same way. It uses Discord's message toolbar, context menu and keyboard to reply, edit and delete, checks the results against the fixture owner's history, and drops an acknowledgement to exercise Retry. It pauses renderer timers to check live edits and parent deletion, then measures 12 quiet seconds with the socket open. The proxy can cut just the member's socket, so the scenario can check that polling removes a missed deletion. Finally, the fixture owner revokes posting and then viewing, and the scenario checks that the composer, channel and messages disappear without a reload.
 
+`member-admin` creates, renames, moves, reorders, hides, restores and deletes a text channel using Server Settings while a signed-in fixture member observes the host. In a fresh Vesktop profile the ordinary member sees the changes made by the fixture owner. The scenario checks the host's refusal of member management requests, the slowmode countdown and preserved draft, the owner's bypass, and the directory across socket reconnects and reopening the community. The fixture prepares the two categories and their anchor channel.
+
 ## Network rules
 
 Node downloads the app page and files under `https://discord.com/assets/` for Chromium, without cookies, headers or a token. REST and Gateway calls are answered locally, as are the few background requests listed in [network.mjs](lib/network.mjs). Any other request is blocked and fails the scenario.
