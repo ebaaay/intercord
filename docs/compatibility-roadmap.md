@@ -58,6 +58,8 @@ remain available through the download control. Object storage, retention of
 unused uploads, a dedicated media gallery, server-generated thumbnails and
 embeds remain open. The private object-directory backend is now available for new uploads when the operator configures `INTERCORD_ATTACHMENT_OBJECT_DIR`. A separate [link preview fetcher](../services/unfurl/README.md) exists, but it is off by default and nothing calls it yet.
 
+Run the [Vesktop member scenario](../tools/client-harness/README.md#signed-in-members-in-vesktop) for the signed-in path across milestones 1 through 5. Its acceptance checks cover the on-screen sign-in and join, the visible channel and member lists, switching text channels, sending once, receiving a second member's live post, and clearing the transcript at sign-out.
+
 ## Priority order
 
 The list runs from highest to lowest priority. Acceptance checks apply even where part of a feature already works.

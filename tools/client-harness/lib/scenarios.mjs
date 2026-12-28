@@ -42,7 +42,7 @@ export async function runScenario(scenario, {assets, build, transport, desktop: 
   let client;
   let operators = [];
   try {
-    const starting = scenario.hosts.map(startOperator);
+    const starting = scenario.hosts.map(host => (scenario.operator ?? startOperator)(host, {assets, build}));
     const settled = await Promise.allSettled(starting);
     operators = settled.filter(({status}) => status === "fulfilled").map(({value}) => value);
     stops.push(...operators.map(operator => () => operator.stop()));
@@ -74,21 +74,38 @@ export async function runScenario(scenario, {assets, build, transport, desktop: 
       });
     })(), scenario.limit);
   } catch (error) {
-    problems.push(stripVTControlCharacters(error.message), ...client?.errors().map(line => "  logged " + line) ?? []);
-    await mkdir(results, {recursive: true});
-    const {lines, log} = await diagnose({operators, sessions});
-    problems.push(...lines);
-    await writeFile(join(results, scenario.name + ".log"), stripVTControlCharacters(log));
-    await sessions.at(-1)?.page?.screenshot({path: join(results, scenario.name + ".png")}).catch(() => {});
+    if (scenario.operator) problems.push(error.message.split("\n")[0]);
+    else {
+      problems.push(stripVTControlCharacters(error.message), ...client?.errors().map(line => "  logged " + line) ?? []);
+      await mkdir(results, {recursive: true});
+      const {lines, log} = await diagnose({operators, sessions});
+      problems.push(...lines);
+      await writeFile(join(results, scenario.name + ".log"), stripVTControlCharacters(log));
+      await sessions.at(-1)?.page?.screenshot({path: join(results, scenario.name + ".png")}).catch(() => {});
+    }
   }
   // These hold for every scenario, including one that has already failed. The browser is gone by then,
   // so nothing can follow the check. The operators stay up to say what they store.
   try {
     await Promise.all(sessions.map(session => session.finish()));
-    problems.push(...new Set(sessions.flatMap(({violations}) => [...violations].map(text => "Unexpected network use: " + text))));
-    problems.push(...new Set(sessions.flatMap(({errors}) => errors.map(text => "Uncaught plugin error: " + text))));
-    const data = (await Promise.all(operators.map(operatorData))).flat();
-    problems.push(...findLeaks({operators, data, sessions, assets}));
+    if (scenario.operator) {
+      if (sessions.some(({errors}) => errors.length)) problems.push("Uncaught member plugin error");
+      const checks = (await Promise.all(operators.map(operator => operator.audit(sessions)))).flat();
+      if (checks.length) problems.push("Member traffic audit failed");
+      const violations = [...new Set(sessions.flatMap(session => [...session.violations]))];
+      if (violations.length) {
+        problems.push("Unexpected member network use");
+        if (!checks.length) {
+          // The audit already searched the tried HTTP paths. Keep query values and diagnostic bodies out of the log.
+          problems.push(...violations.map(text => text.split("?", 1)[0].replace(/\d{7,}/g, "[id]")));
+        }
+      }
+    } else {
+      problems.push(...new Set(sessions.flatMap(({violations}) => [...violations].map(text => "Unexpected network use: " + text))));
+      problems.push(...new Set(sessions.flatMap(({errors}) => errors.map(text => "Uncaught plugin error: " + text))));
+      const data = (await Promise.all(operators.map(operatorData))).flat();
+      problems.push(...findLeaks({operators, data, sessions, assets}));
+    }
   } catch (error) {
     problems.push("The traffic check failed: " + error.message);
   }

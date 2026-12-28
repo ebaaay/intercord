@@ -14,13 +14,14 @@ import {pathToFileURL} from "node:url";
 export const DEBUG_PORT = 9222;
 // Inside the fence's own /run, so every session has its own under the same name.
 export const RUN = "/run/intercord-harness";
+const memberAddress = [1, 1, 1, 1];
 
 export function interfaces(dev) {
   return dev.split("\n").slice(2).map(line => line.split(":")[0].trim()).filter(Boolean);
 }
 
 // The first question's name, and an answer that sends it to loopback. Only IPv4 gets an address.
-export function answerName(query) {
+export function answerName(query, member = false) {
   const labels = [];
   let at = 12;
   while (query[at]) {
@@ -30,8 +31,10 @@ export function answerName(query) {
   const question = query.subarray(12, at + 5);
   const address = query.readUInt16BE(at + 1) === 1;
   const header = Buffer.from([query[0], query[1], 0x81, 0x80, 0, 1, 0, address ? 1 : 0, 0, 0, 0, 0]);
-  const answer = Buffer.from([0xc0, 0x0c, 0, 1, 0, 1, 0, 0, 0, 0, 0, 4, 127, 0, 0, 1]);
-  return {name: labels.join(".").toLowerCase(), reply: Buffer.concat([header, question, ...address ? [answer] : []])};
+  const name = labels.join(".").toLowerCase();
+  const ip = member && ["intercord.test", "id.intercord.test"].includes(name) ? memberAddress : [127, 0, 0, 1];
+  const answer = Buffer.from([0xc0, 0x0c, 0, 1, 0, 1, 0, 0, 0, 0, 0, 4, ...ip]);
+  return {name, reply: Buffer.concat([header, question, ...address ? [answer] : []])};
 }
 
 const tell = (kind, value) => process.stdout.write(`fence-${kind} ${JSON.stringify(value)}\n`);
@@ -107,7 +110,7 @@ async function sandboxed(app) {
 }
 
 async function main() {
-  const {front, debug, folders, guestToken, uid, gid, args, env, probe} = JSON.parse(process.argv[2]);
+  const {front, debug, folders, guestToken, uid, gid, args, env, probe, member} = JSON.parse(process.argv[2]);
   const devices = interfaces(readFileSync("/proc/net/dev", "utf8"));
   if (devices.join() !== "lo") throw new Error("This network has a way out: " + devices.join());
   command("ip", "link", "set", "lo", "up");
@@ -116,7 +119,7 @@ async function main() {
   const resolver = realpathSync("/etc/resolv.conf");
   command("mount", "-t", "tmpfs", "-o", "mode=755", "tmpfs", "/run");
   mkdirSync(RUN + "/user", {recursive: true, mode: 0o700});
-  writeFileSync(RUN + "/guest", guestToken, {mode: 0o600});
+  if (guestToken) writeFileSync(RUN + "/guest", guestToken, {mode: 0o600});
   writeFileSync(RUN + "/resolv.conf", "nameserver 127.0.0.1\n");
   if (resolver.startsWith("/run/")) {
     mkdirSync(dirname(resolver), {recursive: true});
@@ -128,14 +131,21 @@ async function main() {
 
   const names = createSocket("udp4");
   names.on("message", (query, {port, address}) => {
-    const {name, reply} = answerName(query);
+    const {name, reply} = answerName(query, member);
     tell("name", name);
     names.send(reply, port, address);
   });
   names.bind(53, "127.0.0.1");
   const world = createServer(socket => relay(socket, () => connect(front))).listen(443, "127.0.0.1");
+  const listeners = [names, world];
+  if (member) {
+    // The ordinary native resolver requires a public address. This address belongs to lo only inside this namespace.
+    const ip = memberAddress.join(".");
+    command("ip", "address", "add", ip + "/32", "dev", "lo");
+    listeners.push(createServer(socket => relay(socket, () => connect(front))).listen(443, ip));
+  }
   const inspector = createServer(socket => relay(socket, () => connect(DEBUG_PORT, "127.0.0.1"))).listen(debug);
-  await Promise.all([names, world, inspector].map(server => once(server, "listening")));
+  await Promise.all([...listeners, inspector].map(server => once(server, "listening")));
 
   if (probe) tell("probe", await attempts(home, visible));
   // A second user namespace takes the rights away that were needed until here.

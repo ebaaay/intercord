@@ -2,11 +2,15 @@
 import {randomBytes} from "node:crypto";
 import {once} from "node:events";
 import {mkdtemp, readFile, rm, writeFile} from "node:fs/promises";
+import {request as httpRequest} from "node:http";
 import {createServer as createTlsServer} from "node:https";
 import {createServer} from "node:net";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {createInterface} from "node:readline";
+import {buffer} from "node:stream/consumers";
+import WebSocket from "ws";
+import {hostHeaders} from "../../../services/storage-mongo/tests/port/hostProxy.mjs";
 import {repository} from "./config.mjs";
 import {gatewayStage} from "./diagnose.mjs";
 import {run, start} from "./exec.mjs";
@@ -27,9 +31,17 @@ export function headerPairs({rawHeaders, rawTrailers}) {
   return [rawHeaders, rawTrailers].flatMap(list => list.flatMap((name, index) => index % 2 ? [] : [[name.toLowerCase(), list[index + 1]]]));
 }
 
+export async function proxyRequest(connect, options, body) {
+  const req = connect({host: "127.0.0.1", agent: false, signal: AbortSignal.timeout(15_000), ...options});
+  req.end(body);
+  const [res] = await once(req, "response");
+  const bytes = await buffer(res);
+  return new Response(bytes.length ? bytes : null, {status: res.statusCode, headers: res.headers});
+}
+
 // The only way to the gateway on this port. It records what a client sent before passing it on. headers are the
 // ones the gateway gets, raw all that the client sent, for a client that connects by itself.
-export function openLine(port) {
+export function openLine(port, memberHost) {
   const received = [], sockets = [], connections = [], events = [];
   return {
     received, sockets, connections, events,
@@ -37,16 +49,21 @@ export function openLine(port) {
       // Record before sending, including requests the gateway rejects.
       const record = {at: Date.now(), via, method, path, headers, raw, body: body?.toString(), status: "no answer"};
       received.push(record);
-      const response = await fetch(`http://127.0.0.1:${port}${path}`, {method, headers, body, redirect: "error", signal: AbortSignal.timeout(15_000)});
+      const response = memberHost
+        ? await proxyRequest(httpRequest, {port, path, method, headers: {...headers, ...hostHeaders(memberHost)}}, body)
+        : await fetch(`http://127.0.0.1:${port}${path}`, {method, headers, body, redirect: "error", signal: AbortSignal.timeout(15_000)});
       record.status = response.status;
       return response;
     },
     // messages is what the client sent over it. front.mjs adds pings, pongs and close reasons, which stay there.
     socket(path, {via = "desktop", raw = [], messages = []} = {}) {
       connections.push({via, path, raw, messages});
-      const socket = new WebSocket(`ws://127.0.0.1:${port}${path}`);
+      const url = `ws://127.0.0.1:${port}${path}`;
+      const authorization = raw.find(([name]) => name === "authorization")?.[1];
+      const headers = {...hostHeaders(memberHost), ...authorization && {authorization}};
+      const socket = memberHost ? new WebSocket(url, {headers}) : new globalThis.WebSocket(url);
       sockets.push(socket);
-      socket.addEventListener("message", ({data}) => events.push({at: Date.now(), ...JSON.parse(data)}));
+      socket.addEventListener("message", ({data}) => events.push({at: Date.now(), requests: received.length, ...JSON.parse(data)}));
       const send = socket.send.bind(socket);
       socket.send = data => {
         messages.push(data);
