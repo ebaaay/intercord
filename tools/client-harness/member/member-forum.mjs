@@ -49,7 +49,7 @@ function screen(desktop, host, actor) {
       await region.getByText(guidelines, {exact: true}).waitFor();
     },
     async list(titles) {
-      await region.getByRole("list", {name: "Threads", exact: true}).waitFor();
+      await region.getByRole("list", {name: "Threads", exact: true}).waitFor({state: "attached"});
       await wait(async () => (await rows.locator(".ic-forum-title").allTextContents()).map(name => name.replace(/^📌 /u, "")),
         titles, "The forum must show the entire ordered list", 35_000);
     },
@@ -103,7 +103,7 @@ export async function run(options) {
   } catch (error) {
     if (error.name !== "TimeoutError") throw error;
     const location = /member-forum\.mjs:(\d+):\d+/.exec(error.stack)?.[1];
-    throw new Error(`Timed out during the forum scenario${location ? ` at line ${location}` : ""}`);
+    throw new Error(`Timed out during the forum scenario${location ? ` at line ${location}` : ""}`, {cause: error});
   }
 }
 
@@ -256,7 +256,7 @@ async function verifyForum({operators: [host], openSecond, ...primary}) {
   await button(ownerThread, "Lock").click();
   await Promise.all([owner.messages(first, transcript, ["Pinned", "Locked"]), member.messages(first, transcript, ["Pinned", "Locked"])]);
   for (const view of [member, owner]) {
-    assert.equal(await view.detail(first.title).getByRole("textbox", {name: "Reply to thread"}).count(), 0);
+    assert.equal(await view.detail(first.title).getByRole("textbox", {name: "Reply to thread"}).count(), 0, "A locked thread must remove the reply box");
     await refuses(view, 403, pathOf(thread) + "/messages", "POST", {content: "Fixture denied locked reply"}, "The host must refuse a fresh locked reply");
   }
   assert.deepEqual((await read(owner, pathOf(thread))).messages, state.messages);
@@ -362,13 +362,17 @@ async function verifyForum({operators: [host], openSecond, ...primary}) {
   await member.page.clock.install();
   await member.page.clock.pauseAt(await member.page.evaluate(() => Date.now() + 1000));
   try {
-    const after = host.events.length, auth = member.auth(), started = Date.now();
+    const after = host.events.length, before = host.received.length, auth = member.auth(), started = Date.now();
     await button(permissions, "Hide it anyway").click();
     const notice = () => host.events.slice(after).find(event => event.via === member.via && event.op === "event" && event.kind === "update");
     await member.wait(() => !!notice(), true, "The forum permission change must send a live catalog notice");
     await member.wait(() => !!(member.request(notice().requests, listPath, 403) ||
       member.request(notice().requests, pathOf(thread), 403)),
     true, "The member must reread the forum after the live notice and be refused");
+    assert.ok(!host.received.slice(before, notice().requests).some(row => row.via === member.via &&
+      row.method === "GET" && row.path.split("?")[0] === base + "/directory"),
+    "The directory must not start refreshing before the notice");
+    await member.page.clock.runFor(2000);
     await member.wait(() => member.page.locator(forumControls).count(), 0, "The live update must remove the forum with the page clock paused");
     await member.absent([forum, channel.id, guidelines, required, optional, ...newest, ...newest.map(name => name + " starter content"),
       ...transcript, privateMember.title, privateMember.content, privateOwner.title, privateOwner.content],
