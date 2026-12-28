@@ -15,6 +15,7 @@
 [data-ic-slot="sidebar"] [data-list-item-id^="intercord-channels___"]:focus-visible,
 .ic-native-editor:has([contenteditable="true"]:focus-visible),
 .ic-inline-edit textarea:focus-visible,
+.ic-message-menu [role="menu"]:focus-visible [role="menuitem"][class*="focused_"],
 .ic-community :is(button, [role="button"], [role="article"], [data-ic-member], [tabindex="0"]):focus-visible {
     outline: 2px solid var(--__adaptive-focus-ring-color, var(--border-focus));
     outline-offset: -2px;

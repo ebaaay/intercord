@@ -65,7 +65,7 @@ interface MessageMenuProps { render: Renderer; actions: Actions; ids: ViewIds; a
 function MessageMenu({ render, actions, ids, author, restoreFocus }: MessageMenuProps) {
     const moderation = useModerationItems(ids, author, { restoreFocus });
     const element = render(actions, ContextMenuApi.closeContextMenu, deletion) as ReactElement<{ children?: ReactNode; }>;
-    return <section aria-label="Intercord message actions">
+    return <section className="ic-message-menu" aria-label="Intercord message actions">
         {moderation ? React.cloneElement(element, {}, element.props.children, moderation) : element}
     </section>;
 }

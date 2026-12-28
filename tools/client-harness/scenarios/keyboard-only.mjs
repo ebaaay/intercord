@@ -7,27 +7,34 @@ export async function run({client}, room = "nintendo") {
   const {page} = client;
   const press = key => page.keyboard.press(key);
   const focused = page.locator(":focus");
-  const hasFocus = target => target.and(focused).count();
+  const hasFocus = target => target.evaluateAll(nodes => {
+    const active = document.activeElement;
+    const descendant = active?.getAttribute("aria-activedescendant");
+    return nodes.filter(node => node === active || (descendant && node.id === descendant && active.contains(node))).length;
+  });
   const dialog = page.locator('[role="alertdialog"], .ic-member-popout');
   const visibleFocus = () => page.evaluate(() => {
-    const node = document.activeElement;
-    if (!node || node === document.body) return false;
+    const active = document.activeElement;
+    if (!active || active === document.body) return false;
+    const descendant = document.getElementById(active.getAttribute("aria-activedescendant") ?? "");
+    const node = active.contains(descendant) ? descendant : active;
     const control = node.closest(".ic-channel") ?? node;
     const visibility = {opacityProperty: true, visibilityProperty: true};
     if (!node.checkVisibility(visibility) || !control.checkVisibility(visibility)) return false;
     const {left, top, width, height} = control.getBoundingClientRect();
     const x = left + width / 2, y = top + height / 2;
     const view = document.defaultView;
-    if (width <= 0 || height <= 0 || x < 0 || y < 0 || x >= view.innerWidth || y >= view.innerHeight) return false;
+    if (width <= 0 || height <= 0 || left < 0 || top < 0 || left + width > view.innerWidth || top + height > view.innerHeight) return false;
     // Hit testing handles pointer targets. An opaque pointer-events:none overlay can still obscure the ring.
     const hit = document.elementFromPoint(x, y);
     if (!hit || !(control.contains(hit) || hit.contains(control))) return false;
     const ring = element => {
       if (!element) return false;
       const style = view.getComputedStyle(element);
-      return (style.outlineStyle !== "none" && parseFloat(style.outlineWidth) > 0) || style.boxShadow !== "none";
+      return (style.outlineStyle !== "none" && parseFloat(style.outlineWidth) > 0 && style.outlineColor !== "rgba(0, 0, 0, 0)") ||
+        style.boxShadow !== "none";
     };
-    return node.matches(":focus-visible") &&
+    return active.matches(":focus-visible") &&
       (ring(node) || ring(control) || ring(node.closest(".ic-search, .ic-editor, .ic-native-editor")));
   });
   const visible = label => client.eventually(visibleFocus, true, label + " must keep focus visible in the active layer", 2500);
@@ -95,7 +102,15 @@ export async function run({client}, room = "nintendo") {
   async function choose(name) {
     await openMenu();
     const item = client.menu.getByRole("menuitem", {name, exact: true});
-    await seek(item, "ArrowDown", name, 8);
+    const activeItem = () => client.menu.getAttribute("aria-activedescendant");
+    for (let step = 0; step < 8 && !await hasFocus(item); step++) {
+      const previous = await activeItem();
+      await press("ArrowDown");
+      await client.eventually(async () => await activeItem() !== previous, true,
+        `The message menu must move toward ${name}`, 2500);
+      await visible(name);
+    }
+    await expectFocus(item, name);
     await press("Enter");
     await gone(client.menu, "The message menu");
   }
