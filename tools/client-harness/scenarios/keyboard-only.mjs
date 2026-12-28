@@ -83,7 +83,9 @@ export async function run({client}, room = "nintendo") {
   // Before entering the server list, Tab can pass through browser chrome.
   for (let step = 0; step < 90 && !await hasFocus(rail); step++) await press("Shift+Tab");
   assert.equal(await hasFocus(rail), 1, "Shift+Tab must reach Discord's server list");
-  for (let step = 0; step < 12 && !await hasFocus(pin); step++) await press("ArrowDown");
+  const towardPin = await pin.evaluate(node => document.activeElement.compareDocumentPosition(node) &
+    node.DOCUMENT_POSITION_FOLLOWING ? "ArrowDown" : "ArrowUp");
+  for (let step = 0; step < 12 && !await hasFocus(pin); step++) await press(towardPin);
   await expectFocus(pin, "Intercord pin");
   assert.equal(await pin.evaluate(node => node.ownerDocument.defaultView.getComputedStyle(node).outlineOffset), "-3px",
     "The Intercord pin must draw its focus ring inside the icon");
