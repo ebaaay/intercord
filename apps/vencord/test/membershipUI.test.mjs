@@ -1673,27 +1673,42 @@ test("file names are cleaned the same way on every upload attempt", async () => 
     harness.unmount();
 });
 
-test("the last read marks go out before a visit is left or signs out", async t => {
+test("an ordinary close releases the native visit after the last read marks settle", async t => {
     const mark = [{ channel: "general", message: "msg-5", unread: false }];
-    for (const end of [ui => ui.close(), ui => ui.screen.session.signOut()]) {
-        const never = () => new Promise(() => {});
-        const ui = await activeVisit(t, { readState: () => ({ revision: 0, positions: [] }), markRead: never });
-        const { reads, onEnding } = ui.screen.session;
-        let ended = 0;
-        onEnding(async () => {
-            ended++;
-            await reads.save(0, mark);
-        });
-        void end(ui);
-        await setImmediate();
-        const order = ui.calls.map(([key]) => key).filter(key => ["markRead", "signOut", "hide", "close"].includes(key));
-        // A mark that gets no answer does not hold up the end of the session.
-        assert.deepEqual(order.slice(0, 2), ["markRead", order.includes("signOut") ? "signOut" : "hide"]);
-        ui.close();
-        assert.equal(ended, 1);
-        await assert.rejects(reads.save(0, mark), /No member session/);
-        await assert.rejects(reads.load(), /No member session/);
-    }
+    const pending = Promise.withResolvers();
+    const ui = await activeVisit(t, { markRead: () => pending.promise });
+    const { reads, onEnding } = ui.screen.session;
+    const finish = async () => { await reads.save(0, mark); };
+    onEnding(Object.assign(finish, { finish, stop() {} }));
+    ui.close();
+    const actions = () => ui.calls.map(([key]) => key).filter(key => ["markRead", "hide", "close"].includes(key));
+    assert.deepEqual(actions(), ["markRead"]);
+    pending.resolve();
+    await setImmediate();
+    assert.deepEqual(actions(), ["markRead", "hide"]);
+    await assert.rejects(reads.save(0, mark), /No member session/);
+    await assert.rejects(reads.load(), /No member session/);
+});
+
+test("sign-out never sends a waiting mark after an earlier save was dispatched", async t => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    t.mock.method(Math, "random", () => 0);
+    const pending = Promise.withResolvers();
+    const ui = await activeVisit(t, { readState: () => ({ revision: 0, positions: [{ channel: "general", message: "msg-4" }] }), markRead: () => pending.promise });
+    const view = createRuntime({ globals: { setTimeout, clearTimeout, Math } });
+    const { createHostReads } = view.load("hostReads.ts");
+    const session = ui.screen.session;
+    const tracker = createHostReads(session.reads, () => {});
+    session.onEnding(Object.assign(tracker.finish, tracker));
+    tracker.updateChannels([{ id: "general", latestMessageId: "msg-5" }]);
+    await tracker.start();
+    tracker.snapshot().markRead("general", "msg-5", [{ id: "msg-5" }]);
+    t.mock.timers.tick(1000);
+    tracker.snapshot().markUnread("general");
+    await session.signOut();
+    pending.resolve({ revision: 1, positions: [{ channel: "general", message: "msg-5" }] });
+    await setImmediate();
+    assert.deepEqual(ui.calls.map(([key]) => key).filter(key => ["markRead", "signOut"].includes(key)), ["markRead", "signOut"]);
 });
 
 test("a read state that cannot be loaded leaves the visit open", async t => {

@@ -47,9 +47,7 @@ export function createReadState({ base, status, stop, currentMember, send }: Fea
     async function request(memberId: string, body?: { revision: number; marks: ReadMark[]; }) {
         if (!currentMember(memberId)) throw new Error("No member session");
         const response = send({
-            path: base + "/read-state", method: body ? "POST" : "GET", body, limit: 64 * 1024,
-            // The last marks are sent while the visit is closing.
-            finish: !!body
+            path: base + "/read-state", method: body ? "POST" : "GET", body, limit: 64 * 1024
         });
         if (!response) {
             stop("expired");

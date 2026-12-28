@@ -6,6 +6,8 @@ export interface ReadsHost {
     save(revision: number, marks: ReadMark[]): Promise<HostReads | "refused">;
 }
 
+export type ReadLifetime = Pick<ReturnType<typeof createHostReads>, "finish" | "stop">;
+
 type Pending = { number: bigint; unread: boolean; revision: number; };
 
 // Everybody who watches a channel sees a new message at the same moment, and a
@@ -14,6 +16,7 @@ const FIRST_MS = 1000;
 const SPREAD_MS = 5000;
 const GAP_MS = 5000;
 const RETRY_MS = 15_000;
+const FINISH_MS = 5000;
 const about = (ms: number, extra = ms) => ms + Math.random() * extra;
 
 // What the host says this member has read, plus the marks it has not heard of
@@ -22,7 +25,7 @@ const about = (ms: number, extra = ms) => ms + Math.random() * extra;
 export function createHostReads(host: ReadsHost, notify: () => void) {
     let revision = 0;
     let loaded = false;
-    let stopped = false;
+    let phase: "open" | "finishing" | "stopped" = "open";
     let saved = new Map<string, bigint>();
     let latest = new Map<string, bigint>();
     const pending = new Map<string, Pending>();
@@ -35,8 +38,9 @@ export function createHostReads(host: ReadsHost, notify: () => void) {
 
     let loading = false;
     let loadAgain = false;
-    // The marks on their way, and the revision they were made at.
-    let sending: { base: number; channels: Set<string>; } | undefined;
+    let sending: Promise<boolean> | undefined;
+    let finishing: Promise<void> | undefined;
+    let finishWait: (() => void) | undefined;
     let nextGap = 0;
     let due = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -105,7 +109,7 @@ export function createHostReads(host: ReadsHost, notify: () => void) {
     }
 
     async function load() {
-        if (stopped) return;
+        if (phase !== "open") return;
         if (loading) {
             loadAgain = true;
             return;
@@ -115,12 +119,12 @@ export function createHostReads(host: ReadsHost, notify: () => void) {
         loadAgain = false;
         try {
             const next = await host.load();
-            if (stopped) return;
+            if (phase !== "open") return;
             adopt(next);
             schedule(about(FIRST_MS, SPREAD_MS));
             notify();
         } catch {
-            if (!stopped && !loaded) loadTimer = setTimeout(load, about(RETRY_MS));
+            if (phase === "open" && !loaded) loadTimer = setTimeout(load, about(RETRY_MS));
         } finally {
             loading = false;
         }
@@ -129,7 +133,7 @@ export function createHostReads(host: ReadsHost, notify: () => void) {
 
     // A mark that may wait never moves the time that is already set.
     function schedule(delay: number, urgent = false) {
-        if (stopped || !pending.size || timer !== undefined && !urgent) return;
+        if (phase !== "open" || !pending.size || timer !== undefined && !urgent) return;
         const at = Date.now() + delay;
         if (timer !== undefined && at >= due) return;
         clearTimeout(timer);
@@ -146,15 +150,11 @@ export function createHostReads(host: ReadsHost, notify: () => void) {
         return { base, entries, marks };
     }
 
-    async function send() {
-        timer = undefined;
-        if (stopped || !loaded || sending || !pending.size) return;
-        nextGap = Date.now() + about(GAP_MS);
+    async function sendBatch() {
         const { base, entries, marks } = batch();
-        sending = { base, channels: new Set(entries.map(([channel]) => channel)) };
         try {
             const next = await host.save(base, marks);
-            if (stopped) return;
+            if (phase === "stopped") return false;
             const wanted = entries.map(([channel]) => [channel, position(channel)] as const);
             for (const [channel, mark] of entries) {
                 const now = pending.get(channel);
@@ -171,14 +171,55 @@ export function createHostReads(host: ReadsHost, notify: () => void) {
                     if (old !== undefined && (position(channel) ?? 0n) < old) held.add(channel);
                 }
             }
+            return true;
         } catch {
-            nextGap = Date.now() + about(RETRY_MS);
-        } finally {
-            sending = undefined;
+            return false;
         }
-        if (stopped) return;
+    }
+
+    async function send() {
+        timer = undefined;
+        if (phase !== "open" || !loaded || sending || !pending.size) return;
+        nextGap = Date.now() + about(GAP_MS);
+        const sent = await (sending = sendBatch());
+        sending = undefined;
+        if (phase !== "open") return;
+        if (!sent) nextGap = Date.now() + about(RETRY_MS);
         schedule(Math.max(nextGap - Date.now(), 0));
         notify();
+    }
+
+    function stop() {
+        phase = "stopped";
+        clearTimeout(timer);
+        clearTimeout(loadTimer);
+        pending.clear();
+        finishWait?.();
+    }
+
+    function finish() {
+        if (finishing) return finishing;
+        if (phase !== "open") return Promise.resolve();
+        phase = "finishing";
+        clearTimeout(timer);
+        clearTimeout(loadTimer);
+        const done = new Promise<void>(resolve => { finishWait = resolve; });
+        const deadline = setTimeout(stop, FINISH_MS);
+        async function flush() {
+            // Use the acknowledged revision for a newer mark on the same
+            // channel. If the save rejects, its result is unknown, so keep
+            // the original revision and let the host reject a stale mark.
+            await sending;
+            while (phase === "finishing" && loaded && pending.size) {
+                if (!await sendBatch()) break;
+            }
+        }
+        finishing = Promise.race([flush(), done]).finally(() => {
+            clearTimeout(deadline);
+            finishWait = undefined;
+            stop();
+        });
+        return finishing;
     }
 
     function mark(channel: string, number: bigint, unread: boolean, delay: number) {
@@ -196,7 +237,7 @@ export function createHostReads(host: ReadsHost, notify: () => void) {
         // member chose "Mark As Read".
         markRead(channel: string, message: string, page?: readonly Pick<Message, "id">[]) {
             const number = messageNumber(message);
-            if (stopped || number === undefined) return;
+            if (phase !== "open" || number === undefined) return;
             if (page && line?.channel === channel && line.fresh && loaded) {
                 line = line.after !== undefined && number > line.after ? { ...line, fresh: false } : undefined;
             }
@@ -206,6 +247,7 @@ export function createHostReads(host: ReadsHost, notify: () => void) {
             if (mark(channel, number, false, page ? reading() : 0) || !page) notify();
         },
         markAll() {
+            if (phase !== "open") return;
             let changed = false;
             for (const [channel, number] of latest) {
                 if (!unread(channel)) continue;
@@ -217,7 +259,7 @@ export function createHostReads(host: ReadsHost, notify: () => void) {
         },
         markUnread(channel: string) {
             const number = latest.get(channel);
-            if (!loaded || number === undefined || unread(channel)) return;
+            if (phase !== "open" || !loaded || number === undefined || unread(channel)) return;
             held.add(channel);
             mark(channel, number, true, 0);
             moveLine(channel);
@@ -251,25 +293,8 @@ export function createHostReads(host: ReadsHost, notify: () => void) {
             }
             latest = next;
         },
-        // Send what is left. The visit ends right after this.
-        async finish() {
-            if (stopped) return;
-            stopped = true;
-            clearTimeout(timer);
-            clearTimeout(loadTimer);
-            // A change of mind comes after the mark that is on its way, which
-            // makes the next revision.
-            for (const [channel, mark] of pending) {
-                if (sending?.channels.has(channel)) mark.revision = Math.max(mark.revision, sending.base + 1);
-            }
-            const work: Promise<unknown>[] = [];
-            while (pending.size) {
-                const { base, entries, marks } = batch();
-                for (const [channel] of entries) pending.delete(channel);
-                work.push(host.save(base, marks));
-            }
-            await Promise.allSettled(work);
-        },
+        finish,
+        stop,
         snapshot: () => ({
             ...actions, loaded, unread: new Set([...latest.keys()].filter(unread)),
             newAfter: line?.after === undefined ? undefined : { channel: line.channel, number: line.after }

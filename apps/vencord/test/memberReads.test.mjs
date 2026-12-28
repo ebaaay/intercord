@@ -24,7 +24,7 @@ function openDevice(host, { readState = { version: 1 }, latest = { general: 5, n
     let ending;
     const session = {
         visit: "visit", memberId: alice, id: "retro", origin: "https://host.test", domain: "host.test", disconnect() {}, check() {}, renamed() {},
-        onEnding: finish => { ending = finish; },
+        onEnding: ({ finish }) => { ending = finish; },
         reads: {
             async load() {
                 host.loads = (host.loads ?? 0) + 1;

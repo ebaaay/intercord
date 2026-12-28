@@ -344,13 +344,12 @@ function session(route: Driver, owner: Owner, target: Destination) {
     // memberRequests; the bearer, origin and deadline are added here only.
     function feature(name: keyof typeof memberRequests): FeatureSession {
         function send(request: FeatureRequest) {
-            const { path, method, body, limit, finish } = request;
+            const { path, method, body, limit } = request;
             if (!allowedRequest(memberRequests[name], id, method, path, body)) {
                 stop("disconnected");
                 throw new Error("Unsupported member request");
             }
-            const timeout = AbortSignal.timeout(5000);
-            const deadline = finish ? timeout : AbortSignal.any([signal, timeout]);
+            const deadline = AbortSignal.any([signal, AbortSignal.timeout(5000)]);
             let response: Promise<unknown> | undefined;
             if (!withBearer(credential => {
                 response = driver.request(origin, { path, method, body, limit, credential, signal: deadline });

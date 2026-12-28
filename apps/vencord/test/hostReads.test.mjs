@@ -120,6 +120,21 @@ test("reading a busy channel sends one request every five seconds", async t => {
     assert.equal(host.requests.length, sent, "nothing new, nothing sent");
 });
 
+test("ten minutes of continuous reading sends 120 batches at the shortest delay", async t => {
+    const tick = clock(t), host = createHost(), phone = device(t, host);
+    await phone.start();
+    for (let second = 1; second <= 600; second++) {
+        const newest = 5 + second;
+        phone.show({ general: newest });
+        phone.see("general", newest);
+        await tick(1000);
+    }
+    assert.equal(host.requests.length, 120);
+    await tick(5000);
+    assert.equal(host.read("general"), 605);
+    assert.equal(host.requests.length, 121, "one last batch covers the end of the interval");
+});
+
 test("mark unread lasts until the channel is opened again, on both devices", async t => {
     const tick = clock(t), host = createHost();
     const phone = device(t, host), laptop = device(t, host);
@@ -247,6 +262,27 @@ test("marks survive an outage, and refused ones are dropped", async t => {
     assert.deepEqual(phone.unread(), ["news"], "the host's answer counts");
     assert.equal(host.loads, 3);
 });
+
+for (const status of [429, 503]) {
+    test(`an HTTP ${status} keeps queued marks for the next batch after backoff`, async t => {
+        const tick = clock(t), host = createHost(), attempts = [];
+        const phone = device(t, host, { general: 5, news: 3 }, { async save(revision, marks) {
+            attempts.push([revision, marks]);
+            if (attempts.length === 1) throw new Error(`Unexpected HTTP status ${status}`);
+            return host.apply(revision, marks);
+        } });
+        await phone.start();
+        phone.see("general", 5);
+        await tick(1000);
+        phone.see("news", 3);
+        await tick(14_999);
+        assert.equal(attempts.length, 1);
+        assert.deepEqual(phone.unread(), [], "pending marks still count locally");
+        await tick(1);
+        assert.equal(attempts.length, 2);
+        assert.deepEqual(host.requests, [[0, [["general", "msg-5", false], ["news", "msg-3", false]]]]);
+    });
+}
 
 test("closing sends what is left once", async t => {
     const tick = clock(t), host = createHost(), phone = device(t, host);
@@ -414,9 +450,82 @@ test("a change of mind just before closing comes after the mark on its way", asy
     phone.snapshot().opened("general");
     phone.see("general", 5);
     const closed = phone.finish();
-    for (const answer of answers) answer();
+    answers.shift()();
+    await settle();
+    answers.shift()();
     await closed;
     assert.equal(host.read("general"), 5);
+});
+
+test("closing waits for an in-flight read before saving an unread mark at the acknowledged revision", async t => {
+    const tick = clock(t), host = createHost();
+    const gate = Promise.withResolvers(), applied = Promise.withResolvers();
+    let sends = 0;
+    const phone = device(t, host, { general: 5 }, { async save(revision, marks) {
+        if (++sends !== 1) {
+            await applied.promise;
+            return host.apply(revision, marks);
+        }
+        await gate.promise;
+        const state = host.apply(revision, marks);
+        applied.resolve();
+        return state;
+    } });
+    await phone.start();
+    phone.see("general", 5);
+    await tick(1000);
+    host.apply(0, [{ channel: "news", message: "msg-3", unread: false }]);
+    phone.snapshot().markUnread("general");
+    const closed = phone.finish(), twice = phone.finish();
+    await settle();
+    const before = sends;
+    gate.resolve();
+    await Promise.all([closed, twice]);
+    assert.equal(host.read("general"), 4);
+    assert.equal(before, 1, "finishing waits for the first save");
+    assert.equal(twice, closed, "both callers wait for the same flush");
+    assert.deepEqual(host.requests.slice(1), [[0, [["general", "msg-5", false]]], [2, [["general", "msg-5", true]]]]);
+});
+
+test("when an in-flight save rejects, finish can send a waiting mark at its original revision", async t => {
+    const tick = clock(t), host = createHost(), gate = Promise.withResolvers();
+    let sends = 0;
+    const phone = device(t, host, { general: 5 }, { async save(revision, marks) {
+        if (++sends === 1) return gate.promise;
+        return host.apply(revision, marks);
+    } });
+    await phone.start();
+    phone.see("general", 5);
+    await tick(1000);
+    phone.snapshot().markUnread("general");
+    const closed = phone.finish();
+    gate.reject(new Error("offline"));
+    await closed;
+    assert.deepEqual(host.requests, [[0, [["general", "msg-5", true]]]]);
+});
+
+test("closing times out without another send if the running save never answers", async t => {
+    const tick = clock(t), host = createHost(), gate = Promise.withResolvers();
+    let sends = 0;
+    const phone = device(t, host, { general: 5 }, { async save(revision, marks) {
+        if (++sends === 1) return gate.promise;
+        return host.apply(revision, marks);
+    } });
+    await phone.start();
+    phone.see("general", 5);
+    await tick(1000);
+    phone.snapshot().markUnread("general");
+    let closed = false;
+    const waiting = phone.finish().then(() => { closed = true; });
+    await tick(4999);
+    assert.equal(sends, 1);
+    assert.equal(closed, false);
+    await tick(1);
+    assert.equal(closed, true);
+    await waiting;
+    gate.resolve(host.state());
+    await settle();
+    assert.equal(sends, 1, "a late reply cannot restart the flush");
 });
 
 test("on the first visit nothing is new, and later messages are", async t => {

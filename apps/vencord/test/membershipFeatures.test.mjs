@@ -19,7 +19,7 @@ const hooks = registerHooks({
 });
 const { createDesktopMembership } = await import("../plugin/desktopMembership.ts");
 const { createDesktopMembership: createCaptured } = await import("../plugin/desktopMembership.ts?capture");
-const { ForbiddenResponse, FullResponse, InvalidResponse, NonceConflict, NotFoundResponse, TooLargeResponse, UnauthorizedResponse } = await import("../plugin/chat.ts");
+const { ForbiddenResponse, FullResponse, InvalidResponse, NonceConflict, NotFoundResponse, TooLargeResponse, UnauthorizedResponse, UnavailableResponse } = await import("../plugin/chat.ts");
 const { RateLimitedResponse, UntimedLimitResponse } = await import("../plugin/rateLimit.ts");
 hooks.deregister();
 
@@ -54,7 +54,7 @@ async function signedIn(reply, watch = () => assert.fail("Unexpected live socket
     while (membership.status(sender, visit).state === "pending") await setImmediate();
     assert.deepEqual(membership.status(sender, visit), { state: "active", memberId: alice });
     const call = (name, ...values) => membership[name](sender, visit, ...values);
-    return { requests, call, state: () => membership.status(sender, visit).state };
+    return { requests, call, state: () => membership.status(sender, visit).state, changeAccount: accountId => membership.account(sender, accountId) };
 }
 
 const fail = error => () => { throw error; };
@@ -305,9 +305,11 @@ test("a read state that breaks the format is refused", async () => {
     }
 });
 
-test("only an ended session signs out over read state, and the last marks outlive the visit", async () => {
+test("only an ended session signs out over a read-state request failure", async () => {
     for (const [error, result, after] of [
         [new InvalidResponse(), "refused", "active"], [new ForbiddenResponse(), "refused", "active"],
+        [new UntimedLimitResponse("Unexpected HTTP status 429"), undefined, "active"],
+        [new UnavailableResponse("Unexpected HTTP status 503"), undefined, "active"],
         [new Error("offline"), undefined, "active"], [new UnauthorizedResponse(), undefined, "disconnected"]
     ]) {
         const { call, state } = await signedIn(fail(error));
@@ -316,16 +318,23 @@ test("only an ended session signs out over read state, and the last marks outliv
         else await assert.rejects(marked);
         assert.equal(state(), after);
     }
-    const signals = [];
-    const { call } = await signedIn((request, signal) => {
-        signals.push([request.method, signal]);
-        return new Promise(() => {});
-    });
-    void call("readState");
-    void call("markRead", 0, [mark]);
-    call("close");
-    // The marks are sent before the session is ended on the host.
-    assert.deepEqual(signals.map(([method, signal]) => [method, signal.aborted]), [["GET", true], ["POST", false], ["DELETE", false]]);
+});
+
+test("sign-out or an account change aborts an in-flight read request and refuses later marks", async () => {
+    for (const end of [({ call }) => call("signOut"), ({ changeAccount }) => changeAccount("102")]) {
+        const signals = [], pending = Promise.withResolvers();
+        const client = await signedIn((request, signal) => {
+            signals.push([request.method, signal]);
+            return request.method === "DELETE" ? undefined : pending.promise;
+        });
+        const get = client.call("readState"), post = client.call("markRead", 0, [mark]);
+        await end(client);
+        assert.deepEqual(signals.map(([method, signal]) => [method, signal.aborted]), [["GET", true], ["POST", true], ["DELETE", false]]);
+        pending.resolve(readState);
+        await Promise.all([assert.rejects(get, /No member session/), assert.rejects(post, /No member session/)]);
+        await assert.rejects(client.call("markRead", 1, [mark]), /No member session/);
+        assert.equal(signals.length, 3);
+    }
 });
 
 const voice = { channelId: "voice", seat: "publish" };

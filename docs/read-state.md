@@ -40,6 +40,8 @@ Only the member can read or change their state. No route, notice or audit entry 
 
 On its first visit with read state, the client treats existing messages as read and sends their positions. Later messages appear as unread until the member reads them.
 
+Closing the community gives the client up to five seconds to send pending marks in order. Signing out or changing accounts ends that account's pending writes.
+
 ## Live notice
 
 A client that wants to hear of changes from the member's other devices sends `{"op":"reads"}` on `/channels/live`. The host answers with the same frame, and sends it again each time another device changed something. The frame has no content. The client then reads its state again. A client that did not ask gets no such frame.

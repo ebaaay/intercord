@@ -1,7 +1,7 @@
 import { useLayoutEffect, useMemo, useState } from "@webpack/common";
 
 import type { Channel } from "./chat";
-import { createHostReads, type ReadsHost } from "./hostReads";
+import { createHostReads, type ReadLifetime, type ReadsHost } from "./hostReads";
 import type { useReadState } from "./readState";
 
 type Local = ReturnType<typeof useReadState>;
@@ -11,7 +11,7 @@ export type Reads = Local & Partial<Omit<ReturnType<ReturnType<typeof createHost
 
 interface Visit {
     reads: ReadsHost;
-    onEnding: (finish: () => Promise<void>) => void;
+    onEnding: (lifetime: ReadLifetime) => void;
 }
 
 // What was read comes from the host. Pins, mutes and "hide muted" stay local.
@@ -30,9 +30,8 @@ export function useMemberReads(local: Local, server?: { channels: Channel[]; rea
     }, [host, channels]);
     useLayoutEffect(() => {
         if (!host || !source) return;
-        source.onEnding(host.finish);
+        source.onEnding(host);
         void host.start();
-        return () => { void host.finish(); };
     }, [host, source]);
     return useMemo(() => host ? { ...local, ...host.snapshot() } : local, [local, host, version]);
 }
