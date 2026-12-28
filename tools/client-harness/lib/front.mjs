@@ -75,7 +75,7 @@ export async function openFront({path, tls, assets, operators, faults, via, sess
     const raw = headerPairs(incoming);
     // Chromium asks first before some requests to another of Discord's hosts.
     const asked = incoming.method === "OPTIONS" && incoming.headers["access-control-request-method"];
-    const kind = classify(asked || incoming.method, address, incoming.headers["sec-fetch-dest"] === "document" ? "document" : "other");
+    const kind = classify(asked || incoming.method, address, incoming.headers["sec-fetch-dest"] === "document" ? "document" : "other", session.member);
     const reply = ({status, contentType, body}, headers) =>
       outgoing.writeHead(status, {...contentType && {"content-type": contentType}, ...crossOrigin(incoming.headers), ...headers}).end(body);
     if (kind === "local") {

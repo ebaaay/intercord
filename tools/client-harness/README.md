@@ -46,7 +46,7 @@ The guest run takes a fixed route to the lab host. It uses Linux and an invented
 
 Install the root and identity dependencies with `npm ci --ignore-scripts` and `npm ci --prefix services/identity --ignore-scripts` from the repository root. Run the setup above, then set `INTERCORD_TEST_MONGOD` to the absolute path of MongoDB 8.0.40 and run `npm run check:member` from this directory. This Linux run also needs Rust and Cargo to build the port fixture.
 
-`member-channels` uses the MongoDB port fixture for a real worker and member gateway. The generated Vencord build pins the test issuer. Vesktop's native code requests desktop consent, copies the generated code and opens the system browser. The harness answers the desktop dialog and passes that code to the issuer fixture's simulated browser. The invented account signs in and joins from the page. A second member sets up the channels and sends the live post. The leak check also searches the issuer and its simulated Discord peer's request records, the host's authenticated socket, and the fixture owner's requests.
+`member-channels` uses the MongoDB port fixture for a real worker and member gateway. The generated Vencord build pins a test issuer and trusts the harness's certificate authority in Node. The harness answers the Electron consent prompt, captures the clipboard write and intercepts the browser launch. It passes the code to the issuer fixture's simulated browser, so no system browser opens. The invented account signs in and joins from the page. A second member sets up the channels and sends the live post. The leak check also searches the issuer and its simulated Discord peer's request records, the host's authenticated socket, and the fixture owner's requests.
 
 ## Network rules
 

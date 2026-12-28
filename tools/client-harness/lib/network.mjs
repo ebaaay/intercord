@@ -21,10 +21,9 @@ export function isDiscord(url) {
   return discordHost.test(new URL(url).hostname);
 }
 
-// Background probes from the client. They are answered locally with 404 and never sent.
+// Requests the client makes on every start. They are answered locally with 404 and never sent.
 const background = [
   /^https:\/\/discord\.com\/cdn-cgi\/challenge-platform\//,
-  /^https:\/\/discord\.com\/__development\/build_overrides$/,
   /^https:\/\/discord\.com\/assets\/version\.stable\.json\?_=\d+$/,
   /^https:\/\/cdn\.discordapp\.com\/(?:assets\/content|changelogs|detectables|bad-domains)\/[\w./-]+(?:\?x=\d+)?$/,
   /^https:\/\/badges\.vencord\.dev\/badges\.json$/
@@ -32,12 +31,14 @@ const background = [
 
 // document and asset: fetched from Discord. local: answered here. page: made in the browser.
 // Everything else is blocked and fails the run.
-export function classify(method, address, resourceType) {
+export function classify(method, address, resourceType, member = false) {
   const url = new URL(address);
   if (url.protocol === "data:" || url.protocol === "blob:") return "page";
   if (url.protocol !== "https:" || url.port) return "blocked";
   if (isDiscord(address) && /^\/api\//.test(url.pathname)) return "local";
   if (method === "GET" && background.some(pattern => pattern.test(address))) return "local";
+  // The member sign-out path opens Discord User Settings, which probes for build overrides.
+  if (member && method === "GET" && address === "https://discord.com/__development/build_overrides") return "local";
   if (method !== "GET" || url.host !== "discord.com") return "blocked";
   if (resourceType === "document" && /^\/(?:app|login|channels\/(?:@me|\d+(?:\/\d+)?))$/.test(url.pathname) && !url.search) return "document";
   return /^\/assets\/[\w.-]+(?:\/[\w.-]+)*$/.test(url.pathname) && !url.search ? "asset" : "blocked";

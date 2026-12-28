@@ -27,8 +27,10 @@ test("only the app document and plain asset GETs may reach Discord", () => {
   assert.equal(classify("GET", "https://discord.com/assets/web.0123456789abcdef.js", "script"), "asset");
   assert.equal(classify("GET", "https://discord.com/channels/@me", "document"), "document");
   assert.equal(classify("GET", "https://discord.com/api/v9/users/@me", "xhr"), "local");
-  assert.equal(classify("GET", "https://discord.com/__development/build_overrides", "xhr"), "local");
-  assert.equal(classify("POST", "https://discord.com/__development/build_overrides", "xhr"), "blocked");
+  const overrides = "https://discord.com/__development/build_overrides";
+  assert.equal(classify("GET", overrides, "xhr"), "blocked");
+  assert.equal(classify("GET", overrides, "xhr", true), "local");
+  assert.equal(classify("POST", overrides, "xhr", true), "blocked");
   assert.equal(classify("POST", "https://discord.com/api/v9/science", "fetch"), "local");
   for (const [method, address, type] of [
     ["POST", "https://discord.com/assets/web.0123456789abcdef.js", "fetch"],
