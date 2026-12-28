@@ -189,18 +189,24 @@ fn client_harness(public_key: &Path) {
             "moderation-audit" => moderation_audit(&host.database()),
             "forum-counts" => {
                 let db = host.database();
-                let counts = ["forum_threads", "forum_messages", "forum_nonces", "audit", "outbox"]
-                    .map(|name| {
-                        let filter = match name {
-                            "audit" => doc! {"event": {"$regex": "^forum_"}},
-                            "outbox" => doc! {"type": {"$regex": "^forum_"}},
-                            _ => doc! {},
-                        };
-                        db.collection::<Document>(name)
-                            .count_documents(filter)
-                            .run()
-                            .checked()
-                    });
+                let counts = [
+                    "forum_threads",
+                    "forum_messages",
+                    "forum_nonces",
+                    "audit",
+                    "outbox",
+                ]
+                .map(|name| {
+                    let filter = match name {
+                        "audit" => doc! {"event": {"$regex": "^forum_"}},
+                        "outbox" => doc! {"type": {"$regex": "^forum_"}},
+                        _ => doc! {},
+                    };
+                    db.collection::<Document>(name)
+                        .count_documents(filter)
+                        .run()
+                        .checked()
+                });
                 println!("harness-forum-counts {}", serde_json::json!(counts));
             }
             "restart" => {

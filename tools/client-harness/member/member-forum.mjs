@@ -27,8 +27,8 @@ const forumControls = ".ic-forum, .ic-forum-thread, .ic-forum-message, .ic-forum
 function screen(desktop, host, actor) {
   const {client, bridge: {via}} = desktop, {page} = client;
   const signInArgs = {...desktop, operator: host, actor};
-  const request = (after, path, method = "GET") => host.received.slice(after).findLast(row =>
-    row.via === via && row.method === method && row.path.split("?")[0] === base + path && row.status === 200);
+  const request = (after, path, status = 200) => host.received.slice(after).findLast(row =>
+    row.via === via && row.method === "GET" && row.path.split("?")[0] === base + path && row.status === status);
   const wait = (read, expected, label, timeout) => client.eventually(read, expected, label, timeout);
   const region = page.getByRole("region", {name: forum + " (forum)", exact: true});
   const rows = region.locator(".ic-forum-thread");
@@ -61,9 +61,13 @@ function screen(desktop, host, actor) {
       await wait(() => view.locator(".ic-forum-flag").allTextContents(), flags, "The thread must show its current flags", 35_000);
     },
     back: () => button(page, "Back to threads").click(),
-    async ready() {
-      await wait(() => host.desktopSockets(via).some(wire => wire.readyState === wire.OPEN) &&
-        host.events.some(event => event.via === via && event.op === "ready"), true, "The signed-in profile needs a live socket");
+    async reconnect() {
+      const socket = () => host.desktopSockets(via).find(wire => wire.readyState === wire.OPEN);
+      const after = host.events.length, previous = socket();
+      assert.ok(previous, "The signed-in profile needs a live socket");
+      previous.terminate();
+      await wait(() => !!socket() && socket() !== previous &&
+        host.events.slice(after).some(event => event.via === via && event.op === "ready"), true, "Vesktop must reconnect");
     },
     async absent(values, label, clearControls = false) {
       const {html, text, inputs, controls} = await page.evaluate(selector => ({
@@ -160,6 +164,7 @@ export async function run({operators: [host], openSecond, ...primary}) {
   await Promise.all([owner.forum(), member.forum()]);
   await Promise.all([owner.list([]), member.list([])]);
   const invalid = post("Fixture post refused without tags", []);
+  host.rememberForumData(invalid.title, invalid.content);
   await postFields(member, invalid);
   const before = host.received.length, empty = await counts();
   await button(member.region, "Create post").click();
@@ -282,6 +287,9 @@ export async function run({operators: [host], openSecond, ...primary}) {
       await who.messages(privateMember, [], ["Private"]);
       await who.back();
     }
+    await owner.open(privateOwner);
+    await owner.messages(privateOwner, [], ["Private"]);
+    await owner.back();
     return [await read(owner, own), await read(owner, other), await read(member, other)];
   }
   const evidence = await privacy();
@@ -322,28 +330,35 @@ export async function run({operators: [host], openSecond, ...primary}) {
   await member.list(active);
   await member.open(first);
   await member.messages(first, transcript, ["Pinned", "Locked"]);
-  await member.ready();
   const permissions = await settings(owner);
   await button(permissions, "Edit " + forum + ", Forum").click();
   await button(permissions, "Permissions").click();
   await permissions.getByRole("group", {name: "View Channels", exact: true}).getByRole("radio", {name: "Deny", exact: true}).check();
+  await button(permissions, "Save changes").click();
+  // A new connection starts the native idle deadline again. Keep the renderer
+  // paused and finish well before that deadline, even if polling would find the change.
+  await member.reconnect();
   await member.page.clock.install();
   await member.page.clock.pauseAt(await member.page.evaluate(() => Date.now() + 1000));
   try {
-    const after = host.events.length, auth = member.auth();
-    await button(permissions, "Save changes").click();
+    const after = host.events.length, auth = member.auth(), started = Date.now();
     await button(permissions, "Hide it anyway").click();
     const notice = () => host.events.slice(after).find(event => event.via === member.via && event.op === "event" && event.kind === "update");
     await member.wait(() => !!notice(), true, "The forum permission change must send a live catalog notice");
-    await member.wait(() => !!member.request(notice().requests, "/directory"), true, "The member must read the directory after the notice");
+    await member.wait(() => !!(member.request(notice().requests, listPath, 403) ||
+      member.request(notice().requests, pathOf(thread), 403)),
+    true, "The member must reread the forum after the live notice and be refused");
     await member.wait(() => member.page.locator(forumControls).count(), 0, "The live update must remove the forum with the page clock paused");
     await member.absent([forum, channel.id, guidelines, required, optional, ...newest, ...newest.map(name => name + " starter content"),
       ...transcript, privateMember.title, privateMember.content, privateOwner.title, privateOwner.content],
     "Forum revocation must clear its text and attributes across the page", true);
-    for (const [path, status] of [[listPath, 403], [pathOf(thread), 404]]) {
+    const elapsed = Date.now() - started;
+    assert.ok(elapsed < 5000, "The forum must disappear within five seconds of saving");
+    console.log(`member-forum: the live notice cleared the forum in ${elapsed} ms with renderer timers paused`);
+    for (const path of [listPath, pathOf(thread)]) {
       const denied = await direct(auth, path);
       await denied.body?.cancel();
-      assert.equal(denied.status, status, "The host must stop serving the hidden forum");
+      assert.equal(denied.status, 403, "The host must stop serving the hidden forum");
     }
   } finally {
     await member.page.clock.resume();
