@@ -65,14 +65,15 @@ interface MessageMenuProps { render: Renderer; actions: Actions; ids: ViewIds; a
 function MessageMenu({ render, actions, ids, author, restoreFocus }: MessageMenuProps) {
     const moderation = useModerationItems(ids, author, { restoreFocus });
     const element = render(actions, ContextMenuApi.closeContextMenu, deletion) as ReactElement<{ children?: ReactNode; }>;
-    return moderation ? React.cloneElement(element, {}, element.props.children, moderation) : element;
+    return <section aria-label="Intercord message actions">
+        {moderation ? React.cloneElement(element, {}, element.props.children, moderation) : element}
+    </section>;
 }
 
 export function openMessageMenu(event: MouseEvent, actions: Actions, ids: ViewIds, author?: Member, restoreFocus?: () => void) {
     event.preventDefault();
     event.stopPropagation();
     const render = menu;
-    if (render) ContextMenuApi.openContextMenu(event, () => <section aria-label="Intercord message actions">
-        <MessageMenu render={render} actions={actions} ids={ids} author={author} restoreFocus={restoreFocus} />
-    </section>);
+    if (render) ContextMenuApi.openContextMenu(event, () =>
+        <MessageMenu render={render} actions={actions} ids={ids} author={author} restoreFocus={restoreFocus} />);
 }

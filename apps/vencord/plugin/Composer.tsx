@@ -230,7 +230,7 @@ export function Composer({ room, people, draft, update, send, sent, clearSearch 
         </div>}
         {canSend && <InviteWarning text={text} />}
         {canSend && <ErrorBoundary key={sentCount} fallback={() => null} onError={() => update(current => ({ ...current, plain: true }))}>
-            {!draft.plain && <div inert={sending}>
+            {!draft.plain && <div className="ic-native-editor" inert={sending}>
                 <DiscordComposer name={channel.name} audience={audience} draft={draft} change={text => update(changeDraft(draft, text, reply))}
                     submit={submit} attach={attach} />
             </div>}

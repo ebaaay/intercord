@@ -13,10 +13,13 @@ export async function run({client}, room = "nintendo") {
     const node = document.activeElement;
     if (!node || node === document.body) return false;
     const control = node.closest(".ic-channel") ?? node;
+    const visibility = {opacityProperty: true, visibilityProperty: true};
+    if (!node.checkVisibility(visibility) || !control.checkVisibility(visibility)) return false;
     const {left, top, width, height} = control.getBoundingClientRect();
     const x = left + width / 2, y = top + height / 2;
     const view = document.defaultView;
     if (width <= 0 || height <= 0 || x < 0 || y < 0 || x >= view.innerWidth || y >= view.innerHeight) return false;
+    // Hit testing handles pointer targets. An opaque pointer-events:none overlay can still obscure the ring.
     const hit = document.elementFromPoint(x, y);
     if (!hit || !(control.contains(hit) || hit.contains(control))) return false;
     const ring = element => {
@@ -25,7 +28,7 @@ export async function run({client}, room = "nintendo") {
       return (style.outlineStyle !== "none" && parseFloat(style.outlineWidth) > 0) || style.boxShadow !== "none";
     };
     return node.matches(":focus-visible") &&
-      (ring(node) || ring(control) || ring(node.closest(".ic-search, .ic-editor")));
+      (ring(node) || ring(control) || ring(node.closest(".ic-search, .ic-editor, .ic-native-editor")));
   });
   const visible = label => client.eventually(visibleFocus, true, label + " must keep focus visible in the active layer", 2500);
   async function expectFocus(target, label) {

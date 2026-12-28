@@ -9,6 +9,7 @@ export function extend(methods) {
   const fixture = forum.extend(methods);
   return {
     ...fixture,
+    hide() {},
     async community(address) {
       return {...await fixture.community(address), can: {manageCommunity: true}};
     },
@@ -69,6 +70,9 @@ export async function run({client, bridge}) {
   if (memberFixture) await client.signIn();
   else await client.open();
   await client.rows.first().waitFor();
+  // Audit the idle community after moving off the server shortcut's tooltip.
+  await page.locator(".ic-history").hover({position: {x: 5, y: 5}});
+  await page.getByRole("tooltip").waitFor({state: "hidden"});
   await scan("open community");
   const menu = (label, target) => surface(label, async () => {
     await target.click({button: "right"});
