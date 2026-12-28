@@ -37,7 +37,7 @@ export async function run({operators: [host], openSecond, ...desktop}) {
 
 async function pass({client, session, bridge}, host, peer, {from, to, after}, onScreenOwner) {
   const {owner} = host, {page} = client;
-  const settings = page.getByRole("dialog", {name: /Server settings/i});
+  const settings = page.getByRole("dialog").filter({has: page.getByRole("heading", {name: "Server settings", exact: true})});
   const option = label => settings.getByRole("button", {name: label, exact: true});
   const named = onScreenOwner ? "fixture-on-screen-owner" : "fixture-on-screen-member";
   const renamed = named + "-renamed", first = named + " first post", kept = named + " kept draft";
@@ -56,7 +56,9 @@ async function pass({client, session, bridge}, host, peer, {from, to, after}, on
   const scopedOrder = ({channels}) => channels.filter(({categoryId}) => categoryId === to).map(({name}) => name);
   const selected = async () => (await page.locator(".ic-channel[aria-current=page]").innerText()).trim();
   const discord = await signIn({client, session, operator: host, actor: onScreenOwner ? "alice" : "bob"});
-  await wait(() => !!socket(), true, "Channel settings need a live Vesktop socket");
+  await wait(() => !!socket() && !!notice(0, via, "ready"), true, "Channel settings need a live Vesktop socket");
+  const bearer = host.received.findLast(request => request.via === via && request.path.split("?")[0] === path + "/directory")?.headers.authorization;
+  assert.ok(bearer?.startsWith("Bearer "), "The signed-in Vesktop profile must authenticate to the host");
   await page.clock.install();
   const key = randomUUID(), liveFrom = host.events.length;
   const sub = peer.native.watchDirectory(peer.event, key, peer.visit, origin, community);
@@ -66,6 +68,7 @@ async function pass({client, session, bridge}, host, peer, {from, to, after}, on
     await wait(() => !!notice(liveFrom, "fixture owner", "ready"), true, "The fixture observer must receive live readiness");
     const update = async (action, ui, label) => {
       const start = host.events.length;
+      const live = peer.native.nextDirectoryUpdate(peer.event, key);
       if (onScreenOwner) await ui();
       else {
         // Prevent directory polling from making the member's live assertion pass.
@@ -77,7 +80,7 @@ async function pass({client, session, bridge}, host, peer, {from, to, after}, on
           await page.clock.resume();
         }
       }
-      await wait(() => !!notice(start, "fixture owner", "event", "update"), true, label + " must reach the fixture over its live socket");
+      assert.equal(await live, "refresh", label + " must refresh the fixture over its live socket");
     };
     const authorized = async (action, label) => {
       const changed = await saved(owner, action, label + " must succeed through the owner fixture");
@@ -193,7 +196,7 @@ async function pass({client, session, bridge}, host, peer, {from, to, after}, on
         "An ordinary member must have no channel management menu items");
       await client.closeMenu();
 
-      const auth = () => host.received.findLast(request => request.via === via && request.headers.authorization)?.headers.authorization;
+      const auth = () => host.received.findLast(request => request.via === via && request.headers.authorization)?.headers.authorization ?? bearer;
       const direct = (method, suffix, body) => host.request("member permission check", path + suffix, {
         method, headers: {authorization: auth(), "content-type": "application/json"}, body: JSON.stringify(body)
       });
