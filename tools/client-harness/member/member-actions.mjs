@@ -218,6 +218,9 @@ export async function run({client, session, bridge, operators: [operator]}) {
   for (const author of authorLines) {
     assert.ok(await contains(log, [author]), "The channel must show an author line for each fixture member");
   }
+  // The community roster stays authorized and can show these names in another channel.
+  const hideRoster = page.getByRole("button", {name: "Hide Member List"});
+  if (await hideRoster.isVisible()) await hideRoster.click();
   await operator.deny(channel, "2048", "3072");
   await count(client.room(room), 0, "Revoking view must remove the channel");
   await count(log, 0, "Revoking view must close the channel's conversation");
