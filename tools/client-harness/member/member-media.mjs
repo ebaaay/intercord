@@ -74,13 +74,19 @@ export async function run({operators: [host], openSecond, ...first}) {
     assert.ok(sockets.every(Boolean), "Live media assertions need established sockets");
     for (const {client: {page}} of screens) await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
     try {
+      await Promise.all(screens.map(async screen => {
+        await screen.client.page.clock.runFor(2000);
+        await screen.client.eventually(() => screenRequests(screen).filter(read).every(row => row.status !== "no answer"),
+          true, "Reads already queued before freezing the clock must settle");
+      }));
       const from = host.events.length, before = host.received.length;
       await write();
       await Promise.all(screens.map(async screen => {
         let notice;
         await screen.client.eventually(() => !!(notice = host.events.slice(from).find(event => event.via === screen.bridge.via && kind(event))),
           true, "The host must send a live media invalidation");
-        assert.ok(!screenRequests(screen, before, notice.requests).some(read), "A periodic read cannot precede the live invalidation");
+        assert.ok(!screenRequests(screen, before, notice.requests).some(read),
+          `A periodic ${spread ? "directory" : "history"} read cannot precede the live invalidation`);
         if (spread) await screen.client.page.clock.runFor(spread);
         await screen.client.eventually(() => screenRequests(screen, notice.requests).some(row => read(row) && row.status === 200),
           true, "The live invalidation must cause a successful read with polling paused");
@@ -307,9 +313,10 @@ export async function run({operators: [host], openSecond, ...first}) {
   try {
     await moderate("kicks");
     assert.equal(await ended, 1008, "The host must close the member's live connection at the kick");
-    await member.eventually(() => screenRequests(second, afterClose).some(row => directory(row) && row.status === 401),
-      true, "The member must learn the reason for the kick from a read after the live disconnect");
     await see(member.page.getByText("You were kicked from this server", {exact: true}), "The kicked member must see the removal notice");
+    const oldSession = screenRequests(second, afterClose).filter(row => row.headers.authorization === beforeKick);
+    assert.ok(oldSession.some(row => row.method === "GET" && row.status === 401), "A member read after the live disconnect must confirm revocation");
+    assert.ok(oldSession.every(row => row.status === "no answer" || row.status >= 400), "No old-session request may succeed after the live disconnect");
     await clean(member, true);
   } finally {
     await member.page.clock.resume();
