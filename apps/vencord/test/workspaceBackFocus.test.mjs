@@ -51,7 +51,7 @@ function fixture({ supportsTraversal = true } = {}) {
     const rail = new EventTarget();
     rail.contains = node => Object.values(openers).includes(node);
     rail.querySelector = selector => {
-        assert.equal(selector, 'button.ic-rail-icon[aria-pressed="true"]');
+        assert.equal(selector, 'button.ic-rail-icon[aria-selected="true"]');
         return pressed ?? null;
     };
     const sidebar = { parentElement: { querySelector: selector => selector === "nav" ? rail : null }, contains: () => false };

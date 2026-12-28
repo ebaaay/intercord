@@ -12,15 +12,20 @@ export async function run({client}, room = "nintendo") {
   const visibleFocus = () => page.evaluate(() => {
     const node = document.activeElement;
     if (!node || node === document.body) return false;
-    const {left, top, width, height} = node.getBoundingClientRect();
+    const control = node.closest(".ic-channel") ?? node;
+    const {left, top, width, height} = control.getBoundingClientRect();
     const x = left + width / 2, y = top + height / 2;
     const view = document.defaultView;
     if (width <= 0 || height <= 0 || x < 0 || y < 0 || x >= view.innerWidth || y >= view.innerHeight) return false;
     const hit = document.elementFromPoint(x, y);
-    if (!hit || !(node.contains(hit) || hit.contains(node))) return false;
-    const style = view.getComputedStyle(node);
+    if (!hit || !(control.contains(hit) || hit.contains(control))) return false;
+    const ring = element => {
+      if (!element) return false;
+      const style = view.getComputedStyle(element);
+      return (style.outlineStyle !== "none" && parseFloat(style.outlineWidth) > 0) || style.boxShadow !== "none";
+    };
     return node.matches(":focus-visible") &&
-      ((style.outlineStyle !== "none" && parseFloat(style.outlineWidth) > 0) || style.boxShadow !== "none");
+      (ring(node) || ring(control) || ring(node.closest(".ic-search, .ic-editor")));
   });
   const visible = label => client.eventually(visibleFocus, true, label + " must keep focus visible in the active layer", 2500);
   async function expectFocus(target, label) {
@@ -50,14 +55,19 @@ export async function run({client}, room = "nintendo") {
   await client.dismissKeyboardHelp();
   const pin = client.pin();
   const rail = page.locator('[data-list-item-id^="guildsnav___"]').or(pin);
-  await seek(rail, "Tab", "Discord server list");
-  await seek(pin, "ArrowDown", "Intercord pin", 12);
+  // Before entering the server list, Tab can pass through browser chrome.
+  for (let step = 0; step < 40 && !await hasFocus(rail); step++) await press("Tab");
+  assert.equal(await hasFocus(rail), 1, "Tab must reach Discord's server list");
+  for (let step = 0; step < 12 && !await hasFocus(pin); step++) await press("ArrowDown");
+  await expectFocus(pin, "Intercord pin");
+  assert.equal(await pin.evaluate(node => node.ownerDocument.defaultView.getComputedStyle(node).outlineOffset), "-3px",
+    "The Intercord pin must draw its focus ring inside the icon");
   await press("Enter");
   await shown(client.room("general"), "The community");
   await expectFocus(pin, "Opening the community");
-  const channels = page.locator(".ic-channel");
+  const channels = page.locator(".ic-channel [data-list-item-id]");
   await seek(channels, "Tab", "Intercord channel list");
-  await seek(client.room(room), "ArrowDown", "The " + room + " channel", 12);
+  await seek(client.room(room).locator("[data-list-item-id]"), "ArrowDown", "The " + room + " channel", 12);
   await press("Enter");
   await shown(page.getByRole("log", {name: "Messages in " + room}), "The selected channel");
   await expectFocus(client.composer, "Switching channels");
@@ -128,6 +138,11 @@ export async function run({client}, room = "nintendo") {
   await expectFocus(post(own), "Deleting the newest message");
 
   await seek(toggle, "Shift+Tab", "Member list toggle");
+  if (await member.first().isVisible()) {
+    await press("Enter");
+    await gone(member.first(), "The initially open member list");
+    await expectFocus(toggle, "Closing the initially open member list");
+  }
   await press("Enter");
   await shown(member.first(), "The member list");
   await expectFocus(toggle, "Showing the member list");

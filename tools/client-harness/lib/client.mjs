@@ -50,7 +50,7 @@ export class Client {
   }
 
   pin(index = 0) {
-    return this.page.locator(`.ic-rail-icon[aria-label="${names[index]} · Intercord · ${this.operators[index].address}"]`);
+    return this.page.locator(`.ic-rail-icon[aria-label$="${names[index]} · Intercord · ${this.operators[index].address}"]`);
   }
 
   async open(index = 0) {

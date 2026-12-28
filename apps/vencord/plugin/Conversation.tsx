@@ -98,7 +98,7 @@ export function Conversation({ markRead, room, draft, update, expanded, toggle, 
             {channel.topic && <bdi className="ic-topic ic-ellipsis" title={channel.topic}>{channel.topic}</bdi>}
         </Header>;
     return <ChannelView record={record} header={header} members={expanded && <MemberList channel={record} ids={ids} find={setFilter} people={server.members} />}
-        chat={<main className={chat.chatContent} aria-label={channel.name + " (channel)"}>
+        chat={<div className={chat.chatContent} role="region" aria-label={channel.name + " (channel)"}>
                 {offline && <div ref={bindHistoryAlert} className="ic-status" role="alert">
                     Can’t refresh messages. <Button size="small" onClick={refresh}>Retry</Button>
                 </div>}
@@ -111,5 +111,5 @@ export function Conversation({ markRead, room, draft, update, expanded, toggle, 
                     sent={() => setFilter("")} />
                 {/* Lab clients share one guest, so another client's posts count as the reader's own. */}
                 <Announcements messages={messages} people={people} own={room.session?.memberId ?? "guest"} />
-            </main>} />;
+            </div>} />;
 }

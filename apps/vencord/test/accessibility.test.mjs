@@ -307,8 +307,8 @@ test("Discord's rail arrows include a community", () => {
     assert.equal(props["data-list-item-id"], "guildsnav___intercord-host.test/retro");
     assert.equal(props.tabIndex, -1);
     // Escape and Back find the open community by this state, which a tree item may not have.
-    assert.equal(props.role, undefined);
-    assert.equal(props["aria-pressed"], true);
+    assert.equal(props.role, "treeitem");
+    assert.equal(props["aria-selected"], true);
     props.onFocus();
     assert.deepEqual(joined, ["intercord-host.test/retro"]);
 });

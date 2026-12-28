@@ -118,7 +118,7 @@ const dialogs = '[aria-modal="true"]';
 // Installs the Escape shortcut while a community is open and returns its cleanup.
 export function workspaceEscape(page: HTMLElement, sidebar: HTMLElement, rail: Element, onClose: () => void) {
     const { ownerDocument: document } = page;
-    const activePin = () => rail.querySelector<HTMLElement>('.ic-rail-icon[aria-pressed="true"]');
+    const activePin = () => rail.querySelector<HTMLElement>('.ic-rail-icon[aria-selected="true"]');
     const surface = (path: EventTarget[]) => [page, sidebar, activePin()].find(slot => slot && path.includes(slot));
     // Clicking a channel can leave focus on body. That focus belongs to whichever
     // side the user last touched. Opening a community counts as touching it.

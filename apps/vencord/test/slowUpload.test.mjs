@@ -328,8 +328,8 @@ test("the composer shows an upload from its start to its end, and says each step
     await ui.settle();
     assert.ok(ui.button("Stop upload"));
     assert.equal(said(), "Uploading one.txt");
-    const [footer] = ui.all(({ type }) => type === "footer");
-    assert.equal(footer.props["aria-busy"], false, "a busy part may stay silent");
+    const [composer] = ui.all(({ props }) => props.className === "ic-composer");
+    assert.equal(composer.props["aria-busy"], false, "a busy part may stay silent");
     room.attachmentReceipts.set(files[0], "att");
     show();
     await ui.settle();

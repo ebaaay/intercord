@@ -72,6 +72,7 @@ export function openMessageMenu(event: MouseEvent, actions: Actions, ids: ViewId
     event.preventDefault();
     event.stopPropagation();
     const render = menu;
-    if (render) ContextMenuApi.openContextMenu(event, () =>
-        <MessageMenu render={render} actions={actions} ids={ids} author={author} restoreFocus={restoreFocus} />);
+    if (render) ContextMenuApi.openContextMenu(event, () => <section aria-label="Intercord message actions">
+        <MessageMenu render={render} actions={actions} ids={ids} author={author} restoreFocus={restoreFocus} />
+    </section>);
 }
