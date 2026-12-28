@@ -122,18 +122,23 @@ export function trackLastChannel(key: string, open: (id?: string) => void) {
     return { choose, stop: writer.stop };
 }
 
+// As in Discord, a window that someone else has the focus of is not being read.
+export function unattended() {
+    return document.hidden || document.hasFocus?.() === false;
+}
+
 // Observe the bottom edge, not the whole message: a tall post may never fit
 // in the scroller. Recheck after tab switches instead of trusting old geometry.
-export function observeReadTail(tail: Element, filter: string, markRead: () => void) {
+export function observeReadTail(tail: Element, filter: string, markRead: () => void, requireFocus = false) {
     if (filter) return;
     let observer: IntersectionObserver | undefined;
     function watch() {
         observer?.disconnect();
         observer = undefined;
-        if (document.hidden) return;
+        if (document.hidden || requireFocus && unattended()) return;
         observer = new IntersectionObserver((entries, source) => {
             const last = entries.at(-1);
-            if (source !== observer || document.hidden || !last?.isIntersecting || last.intersectionRatio < 0.5) return;
+            if (source !== observer || document.hidden || requireFocus && unattended() || !last?.isIntersecting || last.intersectionRatio < 0.5) return;
             stop();
             markRead();
         }, { threshold: 0.5 });
@@ -141,10 +146,12 @@ export function observeReadTail(tail: Element, filter: string, markRead: () => v
     }
     function stop() {
         document.removeEventListener("visibilitychange", watch);
+        if (requireFocus) globalThis.removeEventListener?.("focus", watch);
         observer?.disconnect();
         observer = undefined;
     }
     document.addEventListener("visibilitychange", watch);
+    if (requireFocus) globalThis.addEventListener?.("focus", watch);
     watch();
     return stop;
 }

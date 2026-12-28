@@ -10,6 +10,8 @@ import {
 import { captureAdmissionFocus, type AdmissionFocus } from "./admissionFocus";
 import { cancel, discordText, leaveServer } from "./discordText";
 import { dropDrafts } from "./draftStore";
+import type { ReadsHost } from "./hostReads";
+import { setUnreadBadge } from "./unreadBadge";
 import { type InviteActions, inviteActions } from "./inviteActions";
 import { pressGuard } from "./pressGuard";
 import { forgetInvite, waitingInvite } from "./inviteCodes";
@@ -82,6 +84,8 @@ function timeoutStateResponse(doc: unknown): TimeoutState {
 }
 
 export interface MemberVisit {
+    reads: ReadsHost;
+    onEnding: (finish: () => Promise<void>) => void;
     visit: string;
     domain: string;
     origin: string;
@@ -150,6 +154,13 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
     let current: View | undefined;
     let timer: ReturnType<typeof setTimeout>;
     let admissionFocus: ReturnType<typeof captureAdmissionFocus>;
+    let finish: (() => Promise<void>) | undefined;
+
+    function finishReads() {
+        const last = finish;
+        finish = undefined;
+        void last?.().catch(() => {});
+    }
 
     function show(next: View) {
         clearTimeout(timer);
@@ -160,6 +171,7 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
     // Leaving the view keeps a working session for the next visit. Anything
     // else ends it.
     function close(leaving = false) {
+        finishReads();
         const keep = leaving && current?.state === "active";
         admissionFocus?.cancel();
         current = undefined;
@@ -191,6 +203,7 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
 
     // `bare` leaves out the addresses. They help with a fault, and this is none.
     function ended([title, detail]: readonly [title: string, detail: string], bare = false) {
+        setUnreadBadge(accountId, address, false);
         close();
         prompt(title, detail, { label: "Check again", run() {
             close();
@@ -306,11 +319,24 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
             }
         }
         const screen: Extract<View, { state: "active"; }> = { state: "active", session: {
+            reads: {
+                async load() {
+                    if (current !== screen) throw new Error("No member session");
+                    return bridge.readState(visit).catch(reconcileSession);
+                },
+                async save(revision, marks) {
+                    if (current !== screen) throw new Error("No member session");
+                    return bridge.markRead(visit, revision, marks).catch(reconcileSession);
+                }
+            },
+            onEnding(callback) { if (current === screen) finish = callback; },
             visit, memberId, memberLabel, domain: host.domain, origin: host.origin, id: host.id, admissionFocus,
             check: () => check(),
             disconnect: () => { if (current === screen) disconnected(); },
             async signOut() {
                 if (current !== screen) return;
+                finishReads();
+                setUnreadBadge(accountId, address, false);
                 const waiting = prompt("Signing out", "Disconnecting this device.");
                 const confirmed = await bridge.signOut(visit).catch(() => false);
                 dropHere();
@@ -331,6 +357,7 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
                     },
                     async run() {
                         if (current !== screen || confirmation !== dialog) return;
+                        setUnreadBadge(accountId, address, false);
                         const waiting = prompt("Leaving community", "Closing now won't undo a completed departure.");
                         const left = await bridge.leave(visit).catch(() => false);
                         if (left === true) {

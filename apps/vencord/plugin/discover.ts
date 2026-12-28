@@ -87,6 +87,11 @@ export async function resolveCommunity(address: string, getJson: GetJson) {
         Object.keys(metadata.invites).length === 1 && membership) {
         invites = { version: 1 };
     }
+    let readState: { version: 1; } | undefined;
+    if (record(metadata) && record(metadata.readState) && metadata.readState.version === 1 &&
+        Object.keys(metadata.readState).length === 1 && membership) {
+        readState = { version: 1 };
+    }
     return {
         domain, origin, id, name, ...branding && { branding }, ...membership && { membership }, ...signIn && { signIn }, ...guildSnapshot && { guildSnapshot },
         ...aliases.length > 1 && { aliases },
@@ -94,6 +99,7 @@ export async function resolveCommunity(address: string, getJson: GetJson) {
         ...historyPagination && { historyPagination }, ...messageAttachments && { messageAttachments },
         ...memberMessageActions && { memberMessageActions }, ...forumPagination && { forumPagination },
         ...invites && { invites },
+        ...readState && { readState },
         ...memberDirectory && { memberDirectory }, ...voiceChat && { voiceChat },
         ...attachmentLimits && { attachmentLimits }
     };

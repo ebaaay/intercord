@@ -30,7 +30,7 @@
     color: white;
 }
 
-.ic-rail-icon[aria-pressed=true]::before {
+.ic-rail-icon:is([aria-pressed=true], [data-unread])::before {
     content: "";
     position: absolute;
     left: calc((100% - var(--guildbar-width, 72px)) / 2);
@@ -38,6 +38,11 @@
     width: 4px;
     border-radius: 0 4px 4px 0;
     background: var(--text-default);
+}
+
+/* As Discord shows a server with unread messages. */
+.ic-rail-icon[data-unread]:not([aria-pressed=true])::before {
+    height: 8px;
 }
 
 :has(> .ic-window-title) > :not(.ic-window-title) {

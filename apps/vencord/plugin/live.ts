@@ -19,6 +19,8 @@ export interface LiveEvents {
     status?(ready: boolean): void;
     revoked?(): void;
     messages?(notice: MessageNotice): void;
+    // Opt in only when the host advertises read state.
+    reads?(): void;
 }
 
 export type LiveConnect = (query: string, handlers: LiveHandlers) => LiveSocket;
@@ -62,7 +64,7 @@ function parse(text: string): (Cursor & { op: "ready" | "reset" | "event" | "pon
 
 // One subscription per channel. The socket only signals that the authoritative
 // history may have changed. No message content or credentials pass through it.
-export function createLive(connect: LiveConnect, { invalidate, status, revoked, messages }: LiveEvents) {
+export function createLive(connect: LiveConnect, { invalidate, status, revoked, messages, reads }: LiveEvents) {
     let cursor: Cursor | undefined;
     let retry = 1000;
     let timer: ReturnType<typeof setTimeout>;
@@ -141,6 +143,7 @@ export function createLive(connect: LiveConnect, { invalidate, status, revoked, 
 
         function message(text: string) {
             if (closed || stopped) return;
+            if (reads && ready && text === '{"op":"reads"}') return reads();
             const notice = messages && ready ? parseNotice(text) : undefined;
             if (notice) {
                 // An answer about a channel that was left meanwhile means nothing.
@@ -171,6 +174,13 @@ export function createLive(connect: LiveConnect, { invalidate, status, revoked, 
                 clearTimeout(timer);
                 timer = setTimeout(ping, PING_MS);
                 status?.(true);
+                if (reads) {
+                    try {
+                        socket?.send('{"op":"reads"}');
+                    } catch {
+                        return close();
+                    }
+                }
                 // Refresh even on the first connection to cover a change
                 // between fetching history and subscribing to this channel.
                 invalidate();

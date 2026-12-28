@@ -268,6 +268,66 @@ test("channel failures map to one result and only a revoked session signs out", 
     assert.equal(await denied.call("ownerChannels"), undefined);
 });
 
+const mark = { channel: "general", message: "msg-5", unread: false };
+const readState = { revision: 1, positions: [{ channel: "general", message: "msg-5" }, { channel: "news", message: null }] };
+
+test("read state is read and marked for the signed-in member only", async () => {
+    const { requests, call, state } = await signedIn(() => readState);
+    assert.deepEqual(await call("readState"), readState);
+    assert.deepEqual(await call("markRead", 0, [{ ...mark }]), readState);
+    assert.deepEqual(requests.map(([method, path, body]) => [method, path, body]), [
+        ["GET", base + "/read-state", undefined],
+        ["POST", base + "/read-state", { revision: 0, marks: [mark] }]
+    ]);
+    const sent = requests.length;
+    for (const [revision, marks] of [
+        [-1, [mark]], [0.5, [mark]], [0, []], [0, undefined], [0, [null]], [0, [mark, { ...mark, message: "msg-6" }]],
+        [0, [{ ...mark, extra: 1 }]], [0, [{ ...mark, unread: "no" }]], [0, [{ ...mark, channel: "a/b" }]],
+        [0, [{ ...mark, message: "msg-0" }]], [0, [{ ...mark, message: "msg-9223372036854775808" }]],
+        [0, Array.from({ length: 201 }, (_, n) => ({ ...mark, channel: "c" + n }))]
+    ]) assert.equal(await call("markRead", revision, marks), "refused");
+    assert.equal(requests.length, sent);
+    assert.equal(state(), "active");
+});
+
+test("a read state that breaks the format is refused", async () => {
+    const [position] = readState.positions;
+    for (const doc of [
+        null, {}, { ...readState, extra: 1 }, { ...readState, revision: -1 }, { ...readState, positions: {} },
+        { ...readState, positions: [position, position] }, { ...readState, positions: [{ ...position, member: bob }] },
+        { ...readState, positions: [{ ...position, message: "msg-01" }] }, { ...readState, positions: [{ channel: "general" }] },
+        { ...readState, positions: Array.from({ length: 201 }, (_, n) => ({ ...position, channel: "c" + n })) }
+    ]) {
+        const { call, state } = await signedIn(() => doc);
+        await assert.rejects(call("readState"), /Invalid read state/);
+        await assert.rejects(call("markRead", 0, [mark]), /Invalid read state/);
+        assert.equal(state(), "active");
+    }
+});
+
+test("only an ended session signs out over read state, and the last marks outlive the visit", async () => {
+    for (const [error, result, after] of [
+        [new InvalidResponse(), "refused", "active"], [new ForbiddenResponse(), "refused", "active"],
+        [new Error("offline"), undefined, "active"], [new UnauthorizedResponse(), undefined, "disconnected"]
+    ]) {
+        const { call, state } = await signedIn(fail(error));
+        const marked = call("markRead", 0, [mark]);
+        if (result) assert.equal(await marked, result);
+        else await assert.rejects(marked);
+        assert.equal(state(), after);
+    }
+    const signals = [];
+    const { call } = await signedIn((request, signal) => {
+        signals.push([request.method, signal]);
+        return new Promise(() => {});
+    });
+    void call("readState");
+    void call("markRead", 0, [mark]);
+    call("close");
+    // The marks are sent before the session is ended on the host.
+    assert.deepEqual(signals.map(([method, signal]) => [method, signal.aborted]), [["GET", true], ["POST", false], ["DELETE", false]]);
+});
+
 const voice = { channelId: "voice", seat: "publish" };
 const lease = { ...voice, lease: "a".repeat(43), expiresAt: 1 };
 

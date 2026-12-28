@@ -36,7 +36,9 @@ Only the member can read or change their state. No route, notice or audit entry 
 - With `unread: false`, everything up to the message is read. The position only moves forward, so a late mark from another device changes nothing.
 - With `unread: true`, the message becomes the first unread one. This can move the position back, so it is ignored if the channel changed after `revision`: a request that is sent again late does not undo what the member read on another device. In the same way, a mark with `unread: false` from before someone marked the channel as unread is ignored.
 - A request has 1 to 200 marks, one for each channel. A message whose content was deleted still has a stored number and can advance the position. A mark for a hidden, deleted or unknown channel, or for a message that never existed, is left out without an error, and the other marks still count.
-- A member can change their state 20 times in ten seconds over all devices. After that the answer is 429. Clients should collect marks for a few seconds.
+- A member can change their state 20 times in ten seconds over all devices. After that the answer is 429. Clients should collect marks for a few seconds and vary the delay, since everyone watching a channel sees a new message at the same time.
+
+On its first visit with read state, the client treats existing messages as read and sends their positions. Later messages appear as unread until the member reads them.
 
 ## Live notice
 
