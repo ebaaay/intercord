@@ -1,4 +1,4 @@
-/* global document, getComputedStyle -- evaluated in the page */
+/* global document -- evaluated in the page */
 import assert from "node:assert/strict";
 
 export const title = "Use the community and return to Discord with just the keyboard";

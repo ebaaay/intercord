@@ -16,7 +16,7 @@ export function extend(methods) {
   };
 }
 
-function inspect(page, root) {
+function inspect(page) {
   return page.evaluate(async root => {
     const {violations} = await window.axe.run({resultTypes: ["violations"]});
     const inside = ([selector]) => typeof selector === "string" && !!document.querySelector(selector)?.closest('[class*="ic-"],[data-ic-slot]');
@@ -28,7 +28,7 @@ function inspect(page, root) {
         owned: inside(target) || checks.some(check => check.relatedNodes.some(node => inside(node.target)))
       };
     }));
-  }, root);
+  });
 }
 
 export async function run({client, bridge}) {
@@ -42,7 +42,7 @@ export async function run({client, bridge}) {
   const findings = [];
   const ignored = new Set();
   async function scan(label, root = owned) {
-    for (const {id, target, checks, owned: intercord} of await inspect(page, root)) {
+    for (const {id, target, owned: intercord} of await inspect(page)) {
       if (!intercord && baseline.has(id)) ignored.add(id);
       else findings.push(`${label}: axe ${id} at ${target.join(" > ")}`);
     }
