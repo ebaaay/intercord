@@ -9,6 +9,7 @@ export function extend(methods) {
   const fixture = forum.extend(methods);
   return {
     ...fixture,
+    hide() {},
     async community(address) {
       return {...await fixture.community(address), can: {manageCommunity: true}};
     },
@@ -41,16 +42,18 @@ export async function run({client, bridge}) {
   const {page} = client;
   const memberFixture = !!bridge.calls;
   const slots = '[data-ic-slot="sidebar"], [data-ic-slot="page"]';
-  await client.discordChannel();
+  const discord = await client.discordChannel();
   // Inject the locally installed dependency. No browser fetch or external axe service.
   await page.evaluate(axe.source);
   const baseline = new Set((await inspect(page)).filter(node => !node.owned).map(({signature}) => signature));
   const findings = [];
+  const nativeCandidates = [];
   const ignored = new Set();
   async function scan(label, scope = slots) {
     for (const {id, target, signature, owned: intercord} of await inspect(page, scope)) {
-      if (!intercord && baseline.has(signature)) ignored.add(id);
-      else findings.push(`${label}: axe ${id} at ${target.join(" > ")}`);
+      const message = `${label}: axe ${id} at ${target.join(" > ")}`;
+      if (intercord) findings.push(message);
+      else nativeCandidates.push({id, signature, message});
     }
   }
   async function surface(label, open, scope, close) {
@@ -65,8 +68,11 @@ export async function run({client, bridge}) {
   }
 
   if (memberFixture) await client.signIn();
-  else await client.open();
+  else await client.pin().evaluate(pin => pin.click());
   await client.rows.first().waitFor();
+  // Audit the idle community after moving off the server shortcut's tooltip.
+  await page.locator(".ic-history").hover({position: {x: 5, y: 5}});
+  await page.getByRole("tooltip").waitFor({state: "hidden"});
   await scan("open community");
   const menu = (label, target) => surface(label, async () => {
     await target.click({button: "right"});
@@ -100,6 +106,14 @@ export async function run({client, bridge}) {
       await client.room("hardware").click();
       await page.locator(".ic-forum-thread").first().waitFor();
     }, ".ic-forum-scroller");
+  }
+  // Some Discord overlay infrastructure is mounted lazily and survives closing a view.
+  await client.leaveThroughDiscord();
+  await client.closed(discord, "The axe comparison must return to Discord");
+  for (const node of await inspect(page)) if (!node.owned) baseline.add(node.signature);
+  for (const {id, signature, message} of nativeCandidates) {
+    if (baseline.has(signature)) ignored.add(id);
+    else findings.push(message);
   }
   if (ignored.size) console.log("Discord baseline axe matches: " + [...ignored].sort().join(", "));
   assert.ok(!findings.length, findings.join("\n"));

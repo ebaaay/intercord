@@ -170,7 +170,7 @@ export function ForumConversation({ room, expanded, toggle, restoreAdmissionFocu
             onUpdated={updated => setOpenThread(current => current?.id === updated.id ? updated : current)} />} />;
     return <ChannelView record={record} header={header}
         members={expanded && <MemberList channel={record} ids={ids} find={() => {}} people={people} />}
-        chat={<main className={chat.chatContent} aria-label={channel.name + " (forum)"}>
+        chat={<div className={chat.chatContent} role="region" aria-label={channel.name + " (forum)"}>
             <ScrollerAuto className="ic-forum-scroller ic-scroller">
             <div className="ic-forum">
                 {config?.guidelines && <p className="ic-forum-guidelines">{config.guidelines}</p>}
@@ -228,5 +228,5 @@ export function ForumConversation({ room, expanded, toggle, restoreAdmissionFocu
                 </> : null}
             </div>
             </ScrollerAuto>
-        </main>} />;
+        </div>} />;
 }

@@ -1,7 +1,6 @@
 /* global document, location -- evaluated in the page */
 import assert from "node:assert/strict";
 import {channel, guild, thread} from "./discord.mjs";
-import {names} from "./session.mjs";
 
 const page = '[data-ic-slot="page"]';
 
@@ -50,7 +49,7 @@ export class Client {
   }
 
   pin(index = 0) {
-    return this.page.locator(`.ic-rail-icon[aria-label="${names[index]} · Intercord · ${this.operators[index].address}"]`);
+    return this.page.locator(`.ic-rail-icon[aria-label$=" · Intercord · ${this.operators[index].address}"]`);
   }
 
   async open(index = 0) {

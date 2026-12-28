@@ -7,22 +7,49 @@ export async function run({client}, room = "nintendo") {
   const {page} = client;
   const press = key => page.keyboard.press(key);
   const focused = page.locator(":focus");
-  const hasFocus = target => target.and(focused).count();
+  const hasFocus = target => target.evaluateAll(nodes => {
+    const active = document.activeElement;
+    const descendant = active?.getAttribute("aria-activedescendant");
+    return nodes.filter(node => node === active || (descendant && node.id === descendant && active.contains(node))).length;
+  });
   const dialog = page.locator('[role="alertdialog"], .ic-member-popout');
-  const visibleFocus = () => page.evaluate(() => {
-    const node = document.activeElement;
-    if (!node || node === document.body) return false;
-    const {left, top, width, height} = node.getBoundingClientRect();
+  const visibleFocus = (nativeComposer = false) => page.evaluate(nativeComposer => {
+    const active = document.activeElement;
+    if (!active || active === document.body) return false;
+    const descendant = document.getElementById(active.getAttribute("aria-activedescendant") ?? "");
+    const node = active.contains(descendant) ? descendant : active;
+    const control = node.closest(".ic-channel") ?? node;
+    const visibility = {opacityProperty: true, visibilityProperty: true};
+    if (!node.checkVisibility(visibility) || !control.checkVisibility(visibility)) return false;
+    const {left, top, width, height} = control.getBoundingClientRect();
     const x = left + width / 2, y = top + height / 2;
     const view = document.defaultView;
-    if (width <= 0 || height <= 0 || x < 0 || y < 0 || x >= view.innerWidth || y >= view.innerHeight) return false;
+    if (width <= 0 || height <= 0 || left < 0 || top < 0 || left + width > view.innerWidth || top + height > view.innerHeight) return false;
+    // Hit testing handles pointer targets. An opaque pointer-events:none overlay can still obscure the ring.
     const hit = document.elementFromPoint(x, y);
-    if (!hit || !(node.contains(hit) || hit.contains(node))) return false;
-    const style = view.getComputedStyle(node);
-    return node.matches(":focus-visible") &&
-      ((style.outlineStyle !== "none" && parseFloat(style.outlineWidth) > 0) || style.boxShadow !== "none");
-  });
-  const visible = label => client.eventually(visibleFocus, true, label + " must keep focus visible in the active layer", 2500);
+    if (!hit || !(control.contains(hit) || hit.contains(control))) return false;
+    if (nativeComposer) {
+      const style = view.getComputedStyle(active);
+      const selection = document.getSelection();
+      return {
+        outline: style.outlineStyle === "none" ? "none" : style.outline,
+        shadow: style.boxShadow,
+        caret: style.caretColor,
+        selection: selection?.isCollapsed && active.contains(selection.anchorNode)
+      };
+    }
+    if (!active.matches(":focus-visible")) return 0;
+    let outlines = 0;
+    for (let layer = node; layer; layer = layer.parentElement) {
+      const style = view.getComputedStyle(layer);
+      if (style.outlineStyle !== "none" && parseFloat(style.outlineWidth) > 0 && style.outlineColor !== "rgba(0, 0, 0, 0)") outlines++;
+    }
+    if (outlines) return outlines;
+    // Discord can draw the editor's focus ring as a shadow.
+    const editor = node.closest(".ic-search, .ic-editor, .ic-native-editor");
+    return [node, editor].some(layer => layer && view.getComputedStyle(layer).boxShadow !== "none") ? 1 : 0;
+  }, nativeComposer);
+  const visible = label => client.eventually(visibleFocus, 1, label + " must show exactly one focus ring in the active layer", 2500);
   async function expectFocus(target, label) {
     await client.eventually(() => hasFocus(target), 1, label + " must focus the expected control", 2500);
     await visible(label);
@@ -48,16 +75,28 @@ export async function run({client}, room = "nintendo") {
 
   const before = await client.discordChannel();
   await client.dismissKeyboardHelp();
+  for (let step = 0; step < 90 && !await hasFocus(client.composer); step++) await press("Tab");
+  assert.equal(await hasFocus(client.composer), 1, "Tab must reach Discord's message box before entering Intercord");
+  const beforeFocus = await visibleFocus(true);
+  assert.ok(beforeFocus?.selection && beforeFocus.caret !== "rgba(0, 0, 0, 0)",
+    "Discord's message box must show a caret before entering Intercord");
   const pin = client.pin();
   const rail = page.locator('[data-list-item-id^="guildsnav___"]').or(pin);
-  await seek(rail, "Tab", "Discord server list");
-  await seek(pin, "ArrowDown", "Intercord pin", 12);
+  // Before entering the server list, Tab can pass through browser chrome.
+  for (let step = 0; step < 90 && !await hasFocus(rail); step++) await press("Shift+Tab");
+  assert.equal(await hasFocus(rail), 1, "Shift+Tab must reach Discord's server list");
+  const towardPin = await pin.evaluate(node => document.activeElement.compareDocumentPosition(node) &
+    node.DOCUMENT_POSITION_FOLLOWING ? "ArrowDown" : "ArrowUp");
+  for (let step = 0; step < 12 && !await hasFocus(pin); step++) await press(towardPin);
+  await expectFocus(pin, "Intercord pin");
+  assert.equal(await pin.evaluate(node => node.ownerDocument.defaultView.getComputedStyle(node).outlineOffset), "-3px",
+    "The Intercord pin must draw its focus ring inside the icon");
   await press("Enter");
   await shown(client.room("general"), "The community");
   await expectFocus(pin, "Opening the community");
-  const channels = page.locator(".ic-channel");
+  const channels = page.locator(".ic-channel [data-list-item-id]");
   await seek(channels, "Tab", "Intercord channel list");
-  await seek(client.room(room), "ArrowDown", "The " + room + " channel", 12);
+  await seek(client.room(room).locator("[data-list-item-id]"), "ArrowDown", "The " + room + " channel", 12);
   await press("Enter");
   await shown(page.getByRole("log", {name: "Messages in " + room}), "The selected channel");
   await expectFocus(client.composer, "Switching channels");
@@ -82,7 +121,15 @@ export async function run({client}, room = "nintendo") {
   async function choose(name) {
     await openMenu();
     const item = client.menu.getByRole("menuitem", {name, exact: true});
-    await seek(item, "ArrowDown", name, 8);
+    const activeItem = () => client.menu.getAttribute("aria-activedescendant");
+    for (let step = 0; step < 8 && !await hasFocus(item); step++) {
+      const previous = await activeItem();
+      await press("ArrowDown");
+      await client.eventually(async () => await activeItem() !== previous, true,
+        `The message menu must move toward ${name}`, 2500);
+      await visible(name);
+    }
+    await expectFocus(item, name);
     await press("Enter");
     await gone(client.menu, "The message menu");
   }
@@ -113,7 +160,8 @@ export async function run({client}, room = "nintendo") {
   await expectFocus(post(edited), "Saving the edit");
 
   const remove = async () => {
-    await choose("Delete Message");
+    // Discord's focused-message shortcut opens the same confirmation as the menu.
+    await press("Backspace");
     await shown(dialog, "Delete confirmation");
     await visible("Opening the delete confirmation");
   };
@@ -128,6 +176,11 @@ export async function run({client}, room = "nintendo") {
   await expectFocus(post(own), "Deleting the newest message");
 
   await seek(toggle, "Shift+Tab", "Member list toggle");
+  if (await member.first().isVisible()) {
+    await press("Enter");
+    await gone(member.first(), "The initially open member list");
+    await expectFocus(toggle, "Closing the initially open member list");
+  }
   await press("Enter");
   await shown(member.first(), "The member list");
   await expectFocus(toggle, "Showing the member list");
@@ -145,5 +198,7 @@ export async function run({client}, room = "nintendo") {
   await expectFocus(toggle, "Hiding the member list");
   await press("Escape");
   await client.closed(before, "Escape from the community");
-  await expectFocus(client.composer, "Returning to Discord");
+  await client.eventually(() => hasFocus(client.composer), 1, "Returning to Discord must focus its message box", 2500);
+  await client.eventually(() => visibleFocus(true), beforeFocus,
+    "Returning to Discord must restore its message box caret and focus appearance", 2500);
 }

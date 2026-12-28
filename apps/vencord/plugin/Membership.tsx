@@ -11,6 +11,7 @@ import { captureAdmissionFocus, type AdmissionFocus } from "./admissionFocus";
 import { cancel, discordText, leaveServer } from "./discordText";
 import { dropDrafts } from "./draftStore";
 import { type InviteActions, inviteActions } from "./inviteActions";
+import { activePinSelector } from "./messageKeys";
 import { pressGuard } from "./pressGuard";
 import { forgetInvite, waitingInvite } from "./inviteCodes";
 import { pastedInvite } from "./inviteTarget";
@@ -543,7 +544,10 @@ function MembershipPrompt({ screen, bindRegion }: { screen: Prompt; bindRegion?:
     const heading = useRef<HTMLHeadingElement>(null);
     useLayoutEffect(() => {
         const focus = document.activeElement;
-        if (focus === document.body || focus?.matches('.ic-rail-icon[aria-pressed="true"],[data-ic-slot="page"]')) heading.current?.focus();
+        // The initial check may give way to the community without a sign-in prompt.
+        // Keep the pin focused until there is an action to take.
+        if (focus === document.body || focus?.matches('[data-ic-slot="page"]') ||
+            (screen.action && focus?.matches(activePinSelector))) heading.current?.focus();
     }, [screen]);
     const { destination } = screen;
     return <main className="ic-membership" ref={bindRegion}>
@@ -613,7 +617,7 @@ export function Membership({ address, accountId, onClose, onJoined, onLeft, chil
     useLayoutEffect(() => {
         if (!membership) return;
         function dismiss() {
-            const pin = document.querySelector<HTMLElement>('.ic-rail-icon[aria-pressed="true"]');
+            const pin = document.querySelector<HTMLElement>(activePinSelector);
             onClose();
             pin?.focus();
         }

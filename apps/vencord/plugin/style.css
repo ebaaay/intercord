@@ -25,12 +25,12 @@
     cursor: pointer;
 }
 
-.ic-rail-icon:is(:hover, :focus-visible, [aria-pressed=true]) {
+.ic-rail-icon:is(:hover, :focus-visible, [aria-selected=true]) {
     background: var(--brand-500, #5865f2);
     color: white;
 }
 
-.ic-rail-icon[aria-pressed=true]::before {
+.ic-rail-icon[aria-selected=true]::before {
     content: "";
     position: absolute;
     left: calc((100% - var(--guildbar-width, 72px)) / 2);
@@ -65,8 +65,12 @@
 }
 
 .ic-rail-icon:focus-visible {
-    outline: 2px solid var(--focus-primary, #7acaff);
-    outline-offset: 2px;
+    outline: 3px solid var(--__adaptive-focus-ring-color, var(--focus-primary, #7acaff));
+    outline-offset: -3px;
+}
+
+.ic-rail-initials::before {
+    content: attr(data-initials);
 }
 
 .ic-rail-icon svg {

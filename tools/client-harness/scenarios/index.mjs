@@ -16,8 +16,10 @@ export const required = [
   "no-data-crosses",
   "two-hosts",
   "channel-list-scroll",
-  "forum-scroll"
+  "forum-scroll",
+  "accessibility",
+  "keyboard-only"
 ];
 
 // These assertions currently expose client faults. Run them with --diagnostics or --only.
-export const diagnostics = ["keyboard-only", "accessibility", "discord-return"];
+export const diagnostics = ["discord-return"];

@@ -25,10 +25,14 @@ function fixture(messages, requestAnimationFrame = assert.fail, attachmentLimits
         },
         getUserSettingLazy: stub, IconUtils: { getDefaultAvatarURL: stub }, canPost: () => true, canAttach: () => true, changeDraft,
         changeDraftAttachments, draftAttachment, attachmentApi: {},
-        Menu: { MenuItem: "item" }, ContextMenuApi: { openContextMenu(event, render) { opened = render(); menu = opened.type(opened); } },
+        Menu: { MenuItem: "item" }, ContextMenuApi: { openContextMenu(event, render) {
+            opened = render();
+            const content = opened.type(opened);
+            menu = content.type === "section" ? content.children[0] : content;
+        } },
         useChannelRecord: stub, createHistorySync: stub, guardHistoryWrite: stub, hasReplyTarget, handleSearchKey, matchesSearch,
         // The menu asks who may act on the author. Without a session, nobody.
-        React: { createElement: (type, props) => ({ type, ...props }) },
+        React: { createElement: (type, props, ...children) => ({ type, ...props, children }) },
         ReplyBar: "bar", i18n: i18n ?? { intl: { formatToPlainString: stub }, t: {} }, getIntlMessageFromHash: stub
     };
     const React = {

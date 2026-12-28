@@ -10,8 +10,14 @@
     container-type: inline-size;
 }
 
-/* Discord already draws a ring around its own rows. */
-.ic-community :is(button, [role="button"], [tabindex="0"]):not(.ic-message [role="article"], .ic-members [role="listitem"]):focus-visible {
+.ic-channel:has([data-list-item-id]:focus-visible),
+.ic-guild-header [tabindex="0"]:focus-visible,
+[data-ic-slot="sidebar"] [data-list-item-id^="intercord-channels___"]:not(.ic-channel *):focus-visible,
+.ic-composer > .ic-native-editor:has([contenteditable="true"]:focus-visible),
+.ic-message-menu [role="menu"]:focus-visible [role="menuitem"][class*="focused_"],
+.ic-member-popout [tabindex="0"]:focus-visible,
+[role="alertdialog"]:has(.ic-delete-preview) button:focus-visible,
+.ic-community :is(button, [role="button"], [role="article"], [data-ic-member], [tabindex="0"]):not(.ic-channel [data-list-item-id]):focus-visible {
     outline: 2px solid var(--__adaptive-focus-ring-color, var(--border-focus));
     outline-offset: -2px;
 }
@@ -56,6 +62,10 @@
 .ic-community .ic-channel-title {
     flex-shrink: 1;
     min-width: 3rem;
+}
+
+.ic-member-toggle {
+    display: contents;
 }
 
 .ic-topic {
