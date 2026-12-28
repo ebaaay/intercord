@@ -299,48 +299,48 @@ export async function run({operators: [host], openSecond, ...first}) {
       if (!rules.some(({id}) => id === memberRole.id)) rules.push({type: "role", id: memberRole.id, allow: String(view), deny: "0"});
     }, () => screenAccess(member, true, true, "Role restored"));
   };
+  const unassign = config => { config.assignments.find(({member}) => member === bob.id).roleIds = [otherRole.id]; };
+  const revokeSend = config => { config.roles.find(({id}) => id === memberRole.id).permissions = String(manageRoles); };
   const removeRole = config => {
+    unassign(config);
     config.roles = config.roles.filter(({id}) => id !== memberRole.id);
-    config.assignments = config.assignments.filter(({member}) => member !== bob.id);
     const edited = config.channels.find(({id}) => id === channel);
     edited.overwrites = edited.overwrites.filter(({id}) => id !== memberRole.id);
   };
-  const taken = await typing("assignment removed");
-  await liveAccess(config => { config.assignments = config.assignments.filter(({member}) => member !== bob.id); },
-    false, false, "Assignment removed", taken);
-  await restore();
-  const edited = await typing("permission removed");
-  await liveAccess(config => { config.roles.find(({id}) => id === memberRole.id).permissions = String(manageRoles); },
-    true, false, "Role permission removed", edited);
-  await restore();
-  const deleted = await typing("role deleted");
-  await liveAccess(removeRole, false, false, "Role deleted", deleted);
-  await restore();
+  const revocations = [["Assignment removed", unassign, false], ["Role permission removed", revokeSend, true],
+    ["Role deleted", removeRole, false]];
+  for (const [label, change, readable] of revocations) {
+    const draft = await typing(label);
+    await liveAccess(change, readable, false, label, draft);
+    await restore();
+  }
 
-  const offline = await typing("role deleted during outage");
-  const old = watchedSocket(second);
-  assert.ok(old, "The outage must start with a live member socket");
-  await member.page.clock.pauseAt(await member.page.evaluate(() => Date.now() + 1000));
-  second.bridge.faults.holdLiveUpgrade = true;
-  try {
-    old.terminate();
-    await member.eventually(() => old.readyState, old.CLOSED, "The member must be disconnected before the role is deleted");
-    await replace(removeRole);
-    const label = "Role deleted during outage";
-    const absent = await hostAccess(false, false, label, offline);
-    assert.equal(await member.composer.innerText(), offline, "The disconnected member must still have its draft before reconnect");
-    const resultAfter = host.events.length;
-    // Held attempts may have reached the host but never finished the client upgrade.
-    host.desktopSockets(via(second)).forEach(socket => socket.terminate());
-    second.bridge.faults.holdLiveUpgrade = false;
-    await member.page.clock.resume();
-    await ready(second, resultAfter, old);
-    await member.eventually(() => host.received.slice(notice(second, resultAfter, "ready").requests).some(row =>
+  for (const [action, change, readable] of revocations) {
+    const label = action + " during outage", draft = await typing(label);
+    const old = watchedSocket(second);
+    assert.ok(old, "The outage must start with a live member socket");
+    await member.page.clock.pauseAt(await member.page.evaluate(() => Date.now() + 1000));
+    second.bridge.faults.holdLiveUpgrade = true;
+    let absent, from;
+    try {
+      old.terminate();
+      await member.eventually(() => old.readyState, old.CLOSED, "The member must be disconnected before the role change");
+      await replace(change);
+      absent = await hostAccess(readable, false, label, draft);
+      assert.equal(await member.composer.innerText(), draft, "The disconnected member must still have its draft before reconnect");
+      from = host.events.length;
+      // Held attempts may have reached the host but never finished the client upgrade.
+      host.desktopSockets(via(second)).forEach(socket => socket.terminate());
+      second.bridge.faults.holdLiveUpgrade = false;
+      await ready(second, from, old);
+    } finally {
+      second.bridge.faults.holdLiveUpgrade = false;
+      await member.page.clock.resume();
+    }
+    await member.eventually(() => host.received.slice(notice(second, from, "ready").requests).some(row =>
       row.via === via(second) && row.path.split("?")[0] === base + "/directory" && row.status === 200), true,
     "Reconnect must read the changed directory");
-    await screenPair(false, false, label, absent);
-  } finally {
-    second.bridge.faults.holdLiveUpgrade = false;
-    await member.page.clock.resume();
+    await screenPair(readable, false, label, absent);
+    await restore();
   }
 }
