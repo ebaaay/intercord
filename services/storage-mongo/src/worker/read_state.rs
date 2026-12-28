@@ -101,6 +101,8 @@ struct Position {
     at: i64,
     /// Whether the member marked it as unread then.
     unread: bool,
+    /// The member's latest mark-unread revision. Old rows use zero.
+    unread_at: i64,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -129,14 +131,21 @@ impl Reads {
         let mut channels = BTreeMap::new();
         for (id, value) in row.get_document("channels").ok()? {
             let value = value.as_document()?;
+            let unread_at = match value.get("unreadAt") {
+                None => 0,
+                Some(_) => value.get_i64("unreadAt").ok()?,
+            };
             let position = Position {
                 read: value.get_i64("read").ok()?,
                 at: value.get_i64("at").ok()?,
                 unread: value.get_bool("unread").ok()?,
+                unread_at,
             };
-            if value.len() != 3
+            if value.len() != 3 + usize::from(value.contains_key("unreadAt"))
                 || !valid_id(id)
                 || position.read < 0
+                || position.unread_at < 0
+                || position.unread_at > position.at
                 || !(1..=revision).contains(&position.at)
             {
                 return None;
@@ -158,7 +167,7 @@ impl Reads {
             .iter()
             .map(|(id, position)| {
                 let value = doc! {"read":position.read, "at":position.at,
-                "unread":position.unread};
+                "unread":position.unread, "unreadAt":position.unread_at};
                 (id.clone(), value.into())
             })
             .collect::<Document>();
@@ -193,16 +202,22 @@ impl Reads {
                 if mark.unread {
                     missed || (old.unread && old.read == read)
                 } else {
-                    old.read >= read || (old.unread && missed)
+                    old.read >= read || seen < old.unread_at
                 }
             });
             if stays {
                 continue;
             }
+            let unread_at = if mark.unread {
+                next
+            } else {
+                old.map_or(0, |position| position.unread_at)
+            };
             let new = Position {
                 read,
                 at: next,
                 unread: mark.unread,
+                unread_at,
             };
             self.channels.insert(mark.channel.clone(), new);
             changed = true;
@@ -542,9 +557,23 @@ mod tests {
             "a late retry after the member read on"
         );
         assert!(
-            reads.apply(&[&mark(10, false)], 0),
-            "reading on needs to have seen nothing"
+            reads.apply(&[&mark(10, false)], 2),
+            "reading on after the unread revision moves forward"
         );
+    }
+
+    #[test]
+    fn a_late_read_does_not_undo_mark_unread_then_read() {
+        let mut reads = Reads::default();
+        assert!(reads.apply(&[&mark(5, false)], 0));
+        reads.count_write(0);
+        assert!(reads.apply(&[&mark(3, true)], 1));
+        reads.count_write(0);
+        assert!(reads.apply(&[&mark(4, false)], 2));
+        reads.count_write(0);
+
+        assert!(!reads.apply(&[&mark(9, false)], 1));
+        assert_eq!(read(&reads), 4);
     }
 
     #[test]
@@ -574,30 +603,40 @@ mod tests {
         reads.count_write(7);
         let row = reads.row(member, 3);
         assert_eq!(Reads::parse(&row), Some(reads));
+        let mut old = row.clone();
+        old.insert(
+            "channels",
+            doc! {"general":{"read":4_i64,"at":1_i64,"unread":false}},
+        );
+        let mut old = Reads::parse(&old).unwrap();
+        assert!(old.apply(&[&mark(5, false)], 0));
         for (field, value) in [
             ("revision", doc! {"v":-1_i64}),
             ("writes", doc! {"v":-1_i64}),
             ("windowAt", doc! {"v":7_i64}),
             (
                 "channels",
-                doc! {"v":{"general":{"read":-1_i64,"at":1_i64,"unread":false}}},
+                doc! {"v":{"general":{"read":-1_i64,"at":1_i64,"unread":false,"unreadAt":0_i64}}},
             ),
             (
                 "channels",
-                doc! {"v":{"general":{"read":1_i64,"at":0_i64,"unread":false}}},
+                doc! {"v":{"general":{"read":1_i64,"at":0_i64,"unread":false,"unreadAt":0_i64}}},
             ),
             (
                 "channels",
-                doc! {"v":{"general":{"read":1_i64,"at":2_i64,"unread":false}}},
-            ),
-            ("channels", doc! {"v":{"general":{"read":1_i64,"at":1_i64}}}),
-            (
-                "channels",
-                doc! {"v":{"general":{"read":1_i64,"at":1_i64,"unread":false,"x":1}}},
+                doc! {"v":{"general":{"read":1_i64,"at":2_i64,"unread":false,"unreadAt":0_i64}}},
             ),
             (
                 "channels",
-                doc! {"v":{"a b":{"read":1_i64,"at":1_i64,"unread":false}}},
+                doc! {"v":{"general":{"read":1_i64,"at":1_i64,"unread":false,"unreadAt":-1_i64}}},
+            ),
+            (
+                "channels",
+                doc! {"v":{"general":{"read":1_i64,"at":1_i64,"unread":false,"unreadAt":1_i64,"x":1}}},
+            ),
+            (
+                "channels",
+                doc! {"v":{"a b":{"read":1_i64,"at":1_i64,"unread":false,"unreadAt":0_i64}}},
             ),
         ] {
             let mut bad = row.clone();

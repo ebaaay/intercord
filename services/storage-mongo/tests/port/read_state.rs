@@ -6,7 +6,10 @@ use super::{
     *,
 };
 use mongodb::sync::Client;
-use std::time::{Duration, Instant};
+use std::{
+    sync::Mutex,
+    time::{Duration, Instant},
+};
 
 const OWNER: &str = "m_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 const READER: &str = "m_ccccccccccccccccccccccccccccccccccccccccccc";
@@ -294,6 +297,58 @@ fn marks_name_only_stored_messages_in_visible_channels() {
 
 #[test]
 #[ignore = "supply a pinned local mongod for the private temporary server"]
+fn announcement_marks_require_history_access() {
+    let fixture = Fixture::create();
+    let (mut port, _) = community(&fixture);
+    let mut news = text("news", 1);
+    news["type"] = json!("announcement");
+    let catalog = |news: &Value| json!([text("general", 0), news]);
+    assert_eq!(
+        port.send(replace_channels("owner", 0, catalog(&news)))["ok"],
+        true
+    );
+    say(&mut port, "owner", "news", 2);
+
+    let reply = port.send(marks("phone", 0, &[mark("news", "msg-1")]));
+    assert_eq!(positions(&reply), json!({"news":"msg-1"}));
+
+    news["overwrites"] = json!([{"type":"role","id":"everyone","allow":"0","deny":"65536"}]);
+    assert_eq!(
+        port.send(replace_channels("owner", 1, catalog(&news)))["ok"],
+        true
+    );
+    let reply = port.send(marks("phone", 1, &[mark("news", "msg-2")]));
+    assert_eq!(reply["changed"], false, "{reply}");
+    assert_eq!(positions(&reply), json!({}));
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn a_late_read_does_not_undo_mark_unread_then_read() {
+    let fixture = Fixture::create();
+    let (mut left, mut right) = community(&fixture);
+    say(&mut left, "owner", "general", 9);
+    assert_eq!(
+        left.send(marks("phone", 0, &[mark("general", "msg-5")]))["revision"],
+        1
+    );
+
+    let late = marks("phone", 1, &[mark("general", "msg-9")]);
+    assert_eq!(
+        right.send(marks("laptop", 1, &[unread("general", "msg-3")]))["revision"],
+        2
+    );
+    assert_eq!(
+        positions(&right.send(marks("laptop", 2, &[mark("general", "msg-4")]))),
+        json!({"general":"msg-4"})
+    );
+    let reply = left.send(late);
+    assert_eq!(reply["changed"], false, "{reply}");
+    assert_eq!(positions(&reply), json!({"general":"msg-4"}));
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
 fn a_deleted_message_still_advances_read_state() {
     let fixture = Fixture::create();
     let (mut owner, mut reader) = community(&fixture);
@@ -338,6 +393,41 @@ fn a_retry_after_a_lost_mark_reply_is_announced() {
     }
     let reply = left.send(request);
     assert_eq!(reply["changed"], true, "{reply}");
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn an_in_command_retry_announces_a_mark_that_another_device_advanced() {
+    let fixture = Fixture::create();
+    let (mut left, right) = community(&fixture);
+    let db = fixture.database();
+    let right = Mutex::new(right);
+    say(&mut left, "owner", "general", 2);
+
+    let reply = super::deadlines::lose_answer(
+        &fixture,
+        &mut left,
+        40_000,
+        doc! {"failCommands": ["commitTransaction"], "errorCode": 251,
+        "errorLabels": ["TransientTransactionError"]},
+        doc! {"times": 1},
+        marks("phone", 0, &[mark("general", "msg-1")]),
+        || {
+            if stored(&db, READER).is_none() {
+                return false;
+            }
+            let newer = right
+                .lock()
+                .unwrap()
+                .send(marks("laptop", 1, &[mark("general", "msg-2")]));
+            assert_eq!(newer["revision"], 2, "{newer}");
+            true
+        },
+    );
+    assert_eq!(reply["changed"], true, "{reply}");
+    assert_eq!(reply["revision"], 2);
+    assert_eq!(positions(&reply), json!({"general":"msg-2"}));
+    assert_eq!(stored(&db, READER).unwrap().get_i64("writes"), Ok(2));
 }
 
 #[test]

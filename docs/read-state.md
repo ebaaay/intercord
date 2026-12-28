@@ -34,7 +34,7 @@ Only the member can read or change their state. No route, notice or audit entry 
 
 - `revision` is the state that this device last saw.
 - With `unread: false`, everything up to the message is read. The position only moves forward, so a late mark from another device changes nothing.
-- With `unread: true`, the message becomes the first unread one. This can move the position back, so it is ignored if the channel changed after `revision`: a request that is sent again late does not undo what the member read on another device. In the same way, a mark with `unread: false` from before someone marked the channel as unread is ignored.
+- With `unread: true`, the message becomes the first unread one. This can move the position back, so it is ignored if the channel changed after `revision`: a request that is sent again late does not undo what the member read on another device. A mark with `unread: false` from before the last mark-unread is ignored, even if another device has since read forward. The client uses the returned position for its unread marker.
 - A request has 1 to 200 marks, one for each channel. A message whose content was deleted still has a stored number and can advance the position. A mark for a hidden, deleted or unknown channel, or for a message that never existed, is left out without an error, and the other marks still count.
 - A member can change their state 20 times in ten seconds over all devices. After that the answer is 429. Clients should collect marks for a few seconds and vary the delay, since everyone watching a channel sees a new message at the same time.
 
@@ -48,9 +48,11 @@ A client that wants to hear of changes from the member's other devices sends `{"
 
 A notice reaches only devices on the same gateway. Clients therefore also read the state from time to time.
 
+An unclear commit can trigger a notice before the new state is visible, so clients also reread it periodically. Repeated notices do not count as writes. If the worker disconnects before the gateway can confirm the member's identity, the gateway cannot send that notice.
+
 ## Leaving
 
-Leaving, or being kicked, removes the positions in the same transaction. Someone who rejoins starts without any. A timeout keeps them.
+Leaving, being kicked or being banned removes the positions in the same transaction. Someone who rejoins starts without any. A timeout keeps them and still allows reading and marking channels.
 
 ## Forum threads
 

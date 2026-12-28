@@ -121,11 +121,13 @@ CREATE TABLE read_states (
     last_read bigint,
     changed_revision bigint,
     marked_unread boolean,
+    unread_revision bigint,
     PRIMARY KEY ((origin, community, member), channel)
 );
 ```
 
-Read the partition, then write all changed channels in one batch that is
+Keep `unread_revision` when the member reads forward, and use zero if it is
+absent. Read the partition, then write all changed channels in one batch that is
 conditional on `revision`. The batch stays in one partition, so it needs one
 lightweight transaction. A departure deletes the channels and raises
 `generation` in the same kind of batch. Without a transaction over the

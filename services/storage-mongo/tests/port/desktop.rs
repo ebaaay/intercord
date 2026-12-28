@@ -171,6 +171,24 @@ fn gateway_at(host: &Fixture, origin: &str, issuer: &str) -> (Service, u16) {
     start_gateway(host, origin, issuer, "1048576")
 }
 
+// Invoked only by the client harness, never by the regular port test set.
+fn client_harness(public_key: &Path) {
+    use std::{fs, os::unix::fs::PermissionsExt};
+
+    let host = Fixture::create();
+    fs::copy(public_key, host.dir.join("public")).unwrap();
+    let admission = host.dir.join("admission");
+    let mut key = [0; 32];
+    getrandom::fill(&mut key).unwrap();
+    fs::write(&admission, key).unwrap();
+    fs::set_permissions(admission, fs::Permissions::from_mode(0o400)).unwrap();
+    let (gateway, port) = gateway(&host);
+    println!("harness-gateway {port}");
+    let mut input = String::new();
+    std::io::stdin().read_line(&mut input).unwrap();
+    gateway.finish();
+}
+
 fn start_gateway(
     host: &Fixture,
     origin: &str,

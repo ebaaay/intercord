@@ -5,6 +5,8 @@ const loopback = "127.0.0.1";
 
 export const encode = (text, encoding) => Buffer.from(text).toString(encoding);
 
+export const hostHeaders = host => ({host, "x-forwarded-proto": "https"});
+
 // Proofs and offers carry base64url JSON, so search two decoded layers too,
 // and look for each secret as plain text and as hex.
 export function leaks(messages, secrets) {
@@ -61,7 +63,7 @@ export function createHostProxy(host) {
         }
         record(incoming);
         if (blocked.get(incoming.headers.authorization) === "all") return outgoing.destroy();
-        const headers = { host, "x-forwarded-proto": "https" };
+        const headers = hostHeaders(host);
         for (const name of ["authorization", "content-type", "content-length"]) {
             if (incoming.headers[name]) headers[name] = incoming.headers[name];
         }
@@ -93,7 +95,7 @@ export function createHostProxy(host) {
         if (blocked.has(authorization)) return client.destroy();
         sockets.set(client, authorization);
         client.on("close", () => sockets.delete(client));
-        const headers = { host, "x-forwarded-proto": "https" };
+        const headers = hostHeaders(host);
         for (const name of ["authorization", "connection", "upgrade", "sec-websocket-key", "sec-websocket-version"]) {
             if (incoming.headers[name]) headers[name] = incoming.headers[name];
         }

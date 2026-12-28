@@ -16,7 +16,7 @@ const settle = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(
 // The rules of docs/read-state.md, as the worker applies them.
 // It has been used before, unless a test says that this is the first visit.
 function createHost({ first = false } = {}) {
-    const channels = new Map(first ? [] : [["old", { read: 1, at: 0 }]]);
+    const channels = new Map(first ? [] : [["old", { read: 1, at: 0, unreadAt: 0 }]]);
     let revision = 0;
     const host = {
         requests: [], loads: 0, offline: false, refuse: false,
@@ -28,8 +28,9 @@ function createHost({ first = false } = {}) {
             for (const { channel, message, unread } of marks) {
                 const number = Number(message.slice(4)), old = channels.get(channel);
                 const read = unread ? number - 1 : number, missed = old && seen < old.at;
-                if (old && (unread ? missed || old.unread && old.read === read : old.read >= read || old.unread && missed)) continue;
-                channels.set(channel, { read, at: revision + 1, unread });
+                if (old && (unread ? missed || old.unread && old.read === read : old.read >= read || seen < old.unreadAt)) continue;
+                const unreadAt = unread ? revision + 1 : old?.unreadAt ?? 0;
+                channels.set(channel, { read, at: revision + 1, unread, unreadAt });
                 changed = true;
             }
             if (changed) revision++;
@@ -185,6 +186,33 @@ test("a mark from before the other device's mark unread does not undo it", async
     laptop.see("general", 5);
     await tick(60_000);
     assert.equal(host.requests.length, 1, "and not sent again while the channel stays open");
+});
+
+test("an ignored stale read restores the host position even after another device read forward", async t => {
+    const tick = clock(t), host = createHost();
+    host.apply(0, [{ channel: "general", message: "msg-5", unread: false }]);
+    const phone = device(t, host, { general: 9 });
+    await phone.start();
+    phone.snapshot().opened("general");
+    phone.see("general", 9);
+    assert.deepEqual(phone.unread(), [], "the pending read clears the local mark");
+
+    host.apply(1, [{ channel: "general", message: "msg-3", unread: true }]);
+    host.apply(2, [{ channel: "general", message: "msg-4", unread: false }]);
+    const before = host.requests.length;
+    await tick(1000);
+    assert.deepEqual(host.requests.slice(before), [[1, [["general", "msg-9", false]]]]);
+    assert.equal(host.read("general"), 4);
+    assert.deepEqual(phone.unread(), ["general"], "the write reply restores the host's unread state");
+
+    phone.see("general", 9);
+    await tick(60_000);
+    assert.equal(host.requests.length, before + 1, "the open transcript does not keep sending the ignored mark");
+    phone.snapshot().opened("general");
+    phone.see("general", 9);
+    await tick(5000);
+    assert.deepEqual(host.requests.at(-1), [3, [["general", "msg-9", false]]]);
+    assert.deepEqual(phone.unread(), []);
 });
 
 test("the whole community is marked as read in one request", async t => {

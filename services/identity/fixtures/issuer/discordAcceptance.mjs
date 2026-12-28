@@ -10,7 +10,7 @@ import { mock } from "node:test";
 
 import { createDiscordIdentity } from "../../src/discordIdentity.mjs";
 import { ephemeralTls } from "../../test/ephemeralTls.mjs";
-import { browser, callback, discord, provider } from "../../test/productPeer.mjs";
+import { browser, callback, discord, provider, recordRequest } from "../../test/productPeer.mjs";
 
 const host = "id.intercord.test";
 const issuer = "https://" + host;
@@ -22,9 +22,9 @@ const destination = Object.freeze({
     origin: "https://intercord.test", communityId: "0194ad36-298f-7b7a-aee5-a860e50fef23"
 });
 
-export async function startDiscordIssuer() {
+export async function startDiscordIssuer({ received, discordRequests, bobId } = {}) {
     const cleanup = [];
-    const peer = await provider({ mock, after: run => cleanup.push(run) }, clientId, issuer);
+    const peer = await provider({ mock, after: run => cleanup.push(run) }, clientId, issuer, { received: discordRequests, bobId });
     const app = createDiscordIdentity({
         issuer, destination, clientId, clock: Date.now,
         signingSeed: randomBytes(32), memberKey: randomBytes(32), sessionKey: randomBytes(32)
@@ -34,6 +34,7 @@ export async function startDiscordIssuer() {
         cert, key, minVersion: "TLSv1.3", maxVersion: "TLSv1.3", ALPNProtocols: ["http/1.1"],
         maxHeaderSize: 16_384, requestTimeout: 15_000
     }, (req, res) => {
+        recordRequest(received, req);
         app.handler(req, res).catch(() => res.destroy());
     });
     server.maxConnections = 16;

@@ -1,0 +1,145 @@
+import assert from "node:assert/strict";
+import {randomUUID} from "node:crypto";
+import {once} from "node:events";
+import {mkdtemp, readFile, rm, writeFile} from "node:fs/promises";
+import {request as httpsRequest} from "node:https";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import {createInterface} from "node:readline";
+import {setTimeout as delay} from "node:timers/promises";
+import {Worker} from "node:worker_threads";
+import {acceptanceTarget, client, loadDesktop} from "../../../apps/vencord/fixtures/desktopAcceptance.mjs";
+import {callback} from "../../../services/identity/test/productPeer.mjs";
+import {repository} from "../lib/config.mjs";
+import {start} from "../lib/exec.mjs";
+import {openFront} from "../lib/front.mjs";
+import {findLeaks} from "../lib/leaks.mjs";
+import {openLine, proxyRequest} from "../lib/operator.mjs";
+
+const {address, origin, id} = acceptanceTarget;
+const host = new URL(origin).hostname;
+const issuerHost = "id.intercord.test";
+const policy = "/v1/communities/" + id;
+
+// Discord must receive this issuer callback. Search every other field, including other redirect_uri values.
+function oauthTraffic([method, path, headers, tails, body]) {
+  const [route, query] = path.split("?", 2);
+  const redirect = "redirect_uri=" + encodeURIComponent("https://" + issuerHost + callback);
+  const removeRedirect = fields => fields?.split("&").filter(field => field !== redirect).join("&");
+  return [method, route === "/api/oauth2/authorize" ? route + "?" + removeRedirect(query) : path, headers, tails,
+    route === "/api/oauth2/token" ? removeRedirect(body) : body];
+}
+
+async function gateway(directory, publicKey, cleanup) {
+  const key = join(directory, "public");
+  await writeFile(key, publicKey, {mode: 0o400});
+  const child = start("cargo", ["test", "--locked", "--manifest-path", "services/storage-mongo/Cargo.toml", "--test", "port", "--",
+    "--ignored", "--exact", "desktop::supervisor::gateway", "--nocapture"], {
+    cwd: repository, env: {...process.env, INTERCORD_TEST_RUNNER: "client-harness", INTERCORD_HARNESS_ID_KEY: key}, stdio: ["pipe", "pipe", "inherit"]
+  });
+  const closed = once(child, "close");
+  cleanup.push(async () => {
+    child.stdin.end();
+    const [status] = await closed;
+    assert.equal(status, 0, "Member gateway fixture failed");
+  });
+  for await (const line of createInterface({input: child.stdout})) {
+    const port = /\bharness-gateway (\d+)$/.exec(line)?.[1];
+    if (port) return Number(port);
+  }
+  throw new Error("Member gateway fixture did not start");
+}
+
+function issuerLine(peer) {
+  const received = [];
+  return {host: issuerHost, received, async request(_via, path, {method, headers, raw, body}) {
+    const record = {path, method, raw, body: body?.toString()};
+    received.push(record);
+    const response = await proxyRequest(httpsRequest, {port: peer.port, servername: issuerHost, ca: peer.ca,
+      path, method, headers: {...headers, host: issuerHost}}, body);
+    record.status = response.status;
+    return response;
+  }};
+}
+
+export async function startMemberOperator(_host, {assets, build}) {
+  assert.ok(process.env.INTERCORD_TEST_MONGOD, "Set INTERCORD_TEST_MONGOD to the pinned MongoDB executable");
+  const directory = await mkdtemp(join(tmpdir(), "ic-member-harness-"));
+  const cleanup = [() => rm(directory, {recursive: true, force: true})];
+  async function stop() {
+    let failed = false;
+    for (const close of cleanup.reverse()) await Promise.resolve().then(close).catch(() => { failed = true; });
+    assert.ok(!failed, "Member fixture cleanup failed");
+  }
+  try {
+    const worker = new Worker(new URL("issuer.mjs", import.meta.url));
+    cleanup.push(() => worker.terminate());
+    async function call(command, fields) {
+      const answer = once(worker, "message", {signal: AbortSignal.timeout(30_000)});
+      worker.postMessage({command, ...fields});
+      const [{failed, result}] = await answer;
+      assert.ok(!failed, "The simulated browser or issuer fixture failed");
+      return result;
+    }
+    const [peer] = await once(worker, "message", {signal: AbortSignal.timeout(20_000)});
+    cleanup.push(() => call("close"));
+    const port = await gateway(directory, peer.publicKey, cleanup);
+    const line = openLine(port, host);
+    const issuer = issuerLine(peer);
+    const operator = {...line, host, address, issuer, stop};
+    const ready = AbortSignal.timeout(20_000);
+    for (;;) {
+      const res = await line.request("check", policy);
+      await res.body.cancel();
+      if (res.ok) break;
+      assert.equal(res.status, 503, `Member discovery returned ${res.status}`);
+      await delay(50, undefined, {signal: ready});
+    }
+
+    const ca = await readFile(join(build, "ca.crt"), "utf8");
+    const front = await openFront({path: {port: 0, host: "127.0.0.1"}, tls: {
+      key: await readFile(join(build, "server.key")), cert: await readFile(join(build, "server.crt"))
+    }, assets, operators: [operator], via: "fixture owner", faults: {}, activity() {}, violation() {}});
+    cleanup.push(() => front.close());
+    const native = await loadDesktop({gateway: {ca, port: front.port}, issuer: peer, pair: code => call("pair", {code, actor: "alice"})});
+    const owner = await client(native, 0);
+    cleanup.push(owner.close);
+    const create = async name => {
+      const {state, channel} = await owner.change({action: "create", channel: {name, type: "text", parent: null}});
+      assert.equal(state, "saved", "Member fixture could not create a channel");
+      return channel;
+    };
+    const second = await create("arcade-fixture");
+    const hiddenName = "crew-only-fixture";
+    const hidden = await create(hiddenName);
+    assert.deepEqual(await owner.change({action: "permissions", id: hidden, changes: [{type: "role", id: "everyone",
+      from: {allow: "0", deny: "0"}, to: {allow: "0", deny: "1024"}}]}), {state: "saved", channel: hidden}, "The host must save the fixture channel's deny rule");
+    return {...operator, owner, second, hidden, hiddenName, pair: code => call("pair", {code, actor: "bob"}),
+      async post(channel, content) {
+        return native.send(owner.event, address, origin, id, channel, content, randomUUID(), undefined, undefined, owner.visit);
+      },
+      async audit(sessions) {
+        const {received, discordRequests, secrets} = await call("traffic");
+        assert.ok(received.length && discordRequests.length && secrets.length, "The issuer and Discord peer must both record an OAuth exchange");
+        const directory = await owner.directory();
+        const data = [["host", host], ["community ID", id], ["community name", directory.name]];
+        for (const {id, name, topic} of [...directory.channels, ...directory.categories, ...directory.members]) {
+          data.push(["directory ID", id], ["directory name", name], ["channel topic", topic]);
+        }
+        for (const {id} of directory.roles) data.push(["role ID", id]);
+        for (const {body, headers} of line.received) {
+          const {content, proof} = body ? JSON.parse(body) : {};
+          data.push(["message", content], ["community proof", proof], ["member bearer", headers.authorization?.split(" ")[1]]);
+        }
+        for (const channel of directory.channels) {
+          const {messages} = await native.history(owner.event, address, origin, id, channel.id, owner.visit);
+          for (const message of messages) data.push(["message ID", message.id], ["message", message.content]);
+        }
+        return findLeaks({operators: [operator], data, sessions: [...sessions, {answered: discordRequests.map(oauthTraffic), frames: []}], assets,
+          member: {issuer: {received: [...issuer.received, ...received]}, secrets}});
+      }};
+  } catch (error) {
+    await stop().catch(() => {});
+    throw error;
+  }
+}
