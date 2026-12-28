@@ -92,7 +92,15 @@ export function MemberList({ ids, people, find, channel }: Props) {
             return <MemberRow ids={ids} key={person.id} person={person} index={rowIndex} find={find} />;
         }
     });
-    return <div className={classes(members.container, "ic-members")}>
+    return <div className={classes(members.container, "ic-members")} onKeyDown={event => {
+        if (event.defaultPrevented || event.key !== "Tab" || !event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return;
+        if (!(event.target instanceof HTMLElement) || !event.target.matches("[data-ic-member]")) return;
+        const toggle = event.currentTarget.closest(".ic-community")
+            ?.querySelector<HTMLElement>(".ic-member-toggle :is(button, [role=button])");
+        if (!toggle) return;
+        event.preventDefault();
+        toggle.focus();
+    }}>
         <RowNavigatorProvider navigator={navigator}>
             {people.length ? list : <div className="ic-status">No members listed</div>}
         </RowNavigatorProvider>

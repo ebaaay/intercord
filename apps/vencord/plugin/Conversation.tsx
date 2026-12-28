@@ -84,8 +84,10 @@ export function Conversation({ markRead, room, draft, update, expanded, toggle, 
     const searchName = discordText("LDZtFO", `Search #${channel.name}`, { name: "#" + channel.name });
     const Icon = channel.type === "announcement" ? AnnouncementsIcon : TextIcon;
     const header = <Header className={chat.title} aria-label={channel.name} toolbar={<>
-            <Header.Icon icon={MembersIcon} selected={expanded} onClick={toggle}
-                aria-expanded={expanded} tooltip={expanded ? "Hide Member List" : "Show Member List"} />
+            <span className="ic-member-toggle">
+                <Header.Icon icon={MembersIcon} selected={expanded} onClick={toggle}
+                    aria-expanded={expanded} tooltip={expanded ? "Hide Member List" : "Show Member List"} />
+            </span>
             <label className={classes(search.searchBar, "ic-search")}>
                 <input type="search" aria-label={searchName} placeholder={searchName}
                     value={filter} onChange={e => setFilter(e.target.value)}
