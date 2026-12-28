@@ -48,7 +48,8 @@ async function certificates(directory) {
   const key = ["-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes"];
   await openssl("req", "-x509", ...key, "-days", "3650", "-subj", "/CN=Intercord harness", "-keyout", file("ca.key"), "-out", file("ca.crt"));
   await openssl("req", ...key, "-subj", "/CN=harness", "-keyout", file("server.key"), "-out", file("server.csr"));
-  const hosts = ["discord.com", "*.discord.com", "discord.gg", "*.discord.gg", "*.discordapp.com", "*.discordapp.net", "badges.vencord.dev", "intercord.test", "id.intercord.test"];
+  const hosts = ["discord.com", "*.discord.com", "discord.gg", "*.discord.gg", "*.discordapp.com", "*.discordapp.net", "badges.vencord.dev",
+    "intercord.test", "id.intercord.test", "garden.intercord.test"];
   await writeFile(file("extensions"), "subjectAltName=" + hosts.map(host => "DNS:" + host).join());
   await openssl("x509", "-req", "-in", file("server.csr"), "-CA", file("ca.crt"), "-CAkey", file("ca.key"), "-CAcreateserial",
     "-days", "3650", "-extfile", file("extensions"), "-out", file("server.crt"));

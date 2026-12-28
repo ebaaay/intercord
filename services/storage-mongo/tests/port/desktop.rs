@@ -2,10 +2,11 @@
 //! In particular, Node never receives the Mongo URI or worker environment.
 use super::{key, persisted, Checked, Fixture, ORIGIN};
 use mongodb::{
-    bson::{doc, DateTime, Document},
+    bson::{doc, DateTime, Document, RawDocumentBuf},
     sync::Database,
 };
 use std::{
+    collections::BTreeMap,
     env,
     io::{self, BufRead, Read, Write},
     os::{fd::OwnedFd, unix::net::UnixStream},
@@ -202,21 +203,53 @@ fn client_harness(public_key: &Path) {
     use std::{fs, os::unix::fs::PermissionsExt};
 
     let mut host = Fixture::create();
+    let neighbour = "https://garden.intercord.test";
+    let second = super::two_communities::SECOND;
+    let both = env::var_os("INTERCORD_HARNESS_TWO_COMMUNITIES").is_some();
+    if both {
+        assert!(host.open_at(neighbour, second, "Fixture Garden"));
+    }
     fs::copy(public_key, host.dir.join("public")).unwrap();
     let admission = host.dir.join("admission");
     let mut key = [0; 32];
     getrandom::fill(&mut key).unwrap();
     fs::write(&admission, key).unwrap();
     fs::set_permissions(admission, fs::Permissions::from_mode(0o400)).unwrap();
-    let launch = |host: &Fixture| {
-        start_gateway_with(host, ORIGIN, "https://id.intercord.test", "1048576", true)
+    let launch = |host: &Fixture, origin, community| {
+        start_gateway_with(
+            host,
+            origin,
+            "https://id.intercord.test",
+            "1048576",
+            true,
+            community,
+        )
     };
-    let (mut service, port) = launch(&host);
+    let (mut service, port) = launch(&host, ORIGIN, super::COMMUNITY);
+    let mut other = both.then(|| launch(&host, neighbour, second));
     let mut processes = process_ids(&mut service, &host);
-    println!("harness-gateway {port}");
+    let mut other_processes = other
+        .as_mut()
+        .map(|(service, _)| process_ids(service, &host));
+    let announce = |port, other: &Option<(Service, u16)>| {
+        println!(
+            "harness-gateway {port} {}",
+            other.as_ref().map_or(0, |(_, port)| *port)
+        );
+    };
+    announce(port, &other);
     for line in io::stdin().lock().lines() {
         match line.unwrap().as_str() {
             "moderation-audit" => moderation_audit(&host.database()),
+            "ownership-state" if both => {
+                println!(
+                    "harness-ownership-state {}",
+                    serde_json::json!([
+                        stored_state(&host.database(), super::COMMUNITY),
+                        stored_state(&host.database(), second)
+                    ])
+                );
+            }
             "forum-counts" => {
                 let db = host.database();
                 let counts = [
@@ -241,28 +274,69 @@ fn client_harness(public_key: &Path) {
             }
             "restart" => {
                 service.finish();
+                if let Some((peer, _)) = other.take() {
+                    peer.finish();
+                }
                 host.stop();
                 host.start();
                 let port;
-                (service, port) = launch(&host);
+                (service, port) = launch(&host, ORIGIN, super::COMMUNITY);
+                other = both.then(|| launch(&host, neighbour, second));
                 let next = process_ids(&mut service, &host);
-                for ((name, old), new) in ["gateway", "worker", "MongoDB"]
-                    .into_iter()
-                    .zip(processes)
-                    .zip(next)
-                {
-                    assert!(
-                        old != new && !Path::new(&format!("/proc/{old}")).exists(),
-                        "The old {name} process must exit and a new one must answer (PID {old} -> {new})"
-                    );
+                assert_restarted(processes, next);
+                if let Some((peer, _)) = other.as_mut() {
+                    let next = process_ids(peer, &host);
+                    assert_restarted(other_processes.replace(next).unwrap(), next);
                 }
                 processes = next;
-                println!("harness-gateway {port}");
+                announce(port, &other);
             }
             _ => panic!("Unexpected harness command"),
         }
     }
     service.finish();
+    if let Some((peer, _)) = other {
+        peer.finish();
+    }
+}
+
+fn assert_restarted(previous: [u32; 3], next: [u32; 3]) {
+    for ((name, old), new) in ["gateway", "worker", "MongoDB"]
+        .into_iter()
+        .zip(previous)
+        .zip(next)
+    {
+        assert!(
+            old != new && !Path::new(&format!("/proc/{old}")).exists(),
+            "The old {name} process must exit and a new one must answer (PID {old} -> {new})"
+        );
+    }
+}
+
+// Hash each collection's full ordered BSON. Proof receipts expire and are added by re-sign-in.
+fn stored_state(db: &Database, community: &str) -> BTreeMap<String, String> {
+    use sha2::{Digest, Sha256};
+    let filter = doc! {"$or":[{"_id.community":community},
+    {"_id.scope.community":community},{"_id.member.community":community}]};
+    db.list_collection_names()
+        .run()
+        .checked()
+        .into_iter()
+        .filter(|name| name != "proofs")
+        .map(|name| {
+            let mut hash = Sha256::new();
+            for row in db
+                .collection::<RawDocumentBuf>(&name)
+                .find(filter.clone())
+                .sort(doc! {"_id":1})
+                .run()
+                .checked()
+            {
+                hash.update(row.checked().as_bytes());
+            }
+            (name, hex::encode(hash.finalize()))
+        })
+        .collect()
 }
 
 // This database holds one community. Its audit keys have several shapes,
@@ -296,7 +370,14 @@ fn start_gateway(
     issuer: &str,
     max_file_bytes: &str,
 ) -> (Service, u16) {
-    start_gateway_with(host, origin, issuer, max_file_bytes, false)
+    start_gateway_with(
+        host,
+        origin,
+        issuer,
+        max_file_bytes,
+        false,
+        super::COMMUNITY,
+    )
 }
 
 fn start_gateway_with(
@@ -305,6 +386,7 @@ fn start_gateway_with(
     issuer: &str,
     max_file_bytes: &str,
     process_ids: bool,
+    community: &str,
 ) -> (Service, u16) {
     let mut cmd = runner("gateway");
     if process_ids {
@@ -322,7 +404,8 @@ fn start_gateway_with(
         .env("INTERCORD_ID_PUBLIC_KEY_FILE", host.dir.join("public"))
         .env("INTERCORD_MEMBER_KEY_FILE", host.dir.join("admission"));
     host.configure(&mut cmd);
-    cmd.env("INTERCORD_ORIGIN", origin);
+    cmd.env("INTERCORD_ORIGIN", origin)
+        .env("INTERCORD_COMMUNITY_ID", community);
     let mut gateway = Service::start(cmd, &host.dir);
     let port = gateway.gateway_port();
     (gateway, port)

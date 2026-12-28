@@ -48,6 +48,7 @@ export async function runScenario(scenario, {assets, build, transport, desktop: 
     stops.push(...operators.map(operator => () => operator.stop()));
     const failed = settled.find(({status}) => status === "rejected");
     if (failed) throw failed.reason;
+    operators = operators.flatMap(operator => [operator, ...(operator.peers ?? [])]);
 
     const bridge = bridgeTo(transport, operators, {extend: scenario.extend});
     stops.unshift(() => bridge.stop());
@@ -90,7 +91,7 @@ export async function runScenario(scenario, {assets, build, transport, desktop: 
     await Promise.all(sessions.map(session => session.finish()));
     if (scenario.operator) {
       if (sessions.some(({errors}) => errors.length)) problems.push("Uncaught member plugin error");
-      const checks = (await Promise.all(operators.map(operator => operator.audit(sessions)))).flat();
+      const checks = (await Promise.all(operators.filter(operator => operator.audit).map(operator => operator.audit(sessions)))).flat();
       if (checks.length) problems.push("Member traffic audit failed");
       const violations = [...new Set(sessions.flatMap(session => [...session.violations]))];
       if (violations.length) {
