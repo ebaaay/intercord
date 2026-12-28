@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
 import {acceptanceTarget} from "../../../apps/vencord/fixtures/desktopAcceptance.mjs";
 import {startMemberOperator} from "./operator.mjs";
+import {memberPageState} from "./screen-cleanup.mjs";
 import {signIn} from "./sign-in.mjs";
 
 export const operator = startMemberOperator;
@@ -102,29 +103,35 @@ export async function run({operators: [host], openSecond, ...first}) {
     await screen.client.page.evaluate(value => { window.memberRolesDocument = value; }, mark);
     await screen.client.page.clock.install();
   }
-  async function liveChange(change, check, probe = () => undefined) {
-    const from = host.events.length;
+  const directoryRead = screen => row => row.via === via(screen) && row.method === "GET" && row.path.split("?")[0] === base + "/directory";
+  async function liveChange(change, check, probe = () => undefined, revocation) {
     const sockets = screens.map(watchedSocket);
     let observed;
     try {
       for (const {client: {page}} of screens) await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
+      if (revocation) {
+        const quiet = host.received.length;
+        await Promise.all(screens.map(({client}) => client.page.clock.runFor(4000)));
+        assert.ok(screens.every(screen => !host.received.slice(quiet).some(directoryRead(screen))),
+          "Live role revocation must have no timed directory reads before the change");
+      }
+      const from = host.events.length, before = host.received.length, started = Date.now();
       await replace(change);
       observed = await probe();
-      for (const screen of screens) {
+      await Promise.all(screens.map(async screen => {
         const {client} = screen;
         await client.eventually(() => !!notice(screen, from, "event", "update"), true,
           "The owner fixture's role change must invalidate both live catalogs");
         const after = notice(screen, from, "event", "update").requests;
-        let elapsed = 0;
-        await client.eventually(async () => {
-          // Run the catalog notice's spread timer. Even the fallback directory poll takes a minute.
-          if (elapsed < 6000) {
-            await client.page.clock.runFor(500);
-            elapsed += 500;
-          }
-          return host.received.slice(after).some(row => row.via === via(screen) &&
-            row.path.split("?")[0] === base + "/directory" && row.status === 200);
-        }, true, "Both screens must read the changed catalog on the live notice");
+        const readsDirectory = directoryRead(screen);
+        assert.ok(!host.received.slice(before, after).some(readsDirectory), "A directory read started before the live role notice");
+        await client.page.clock.runFor(2000);
+        await client.eventually(() => host.received.slice(after).some(row => readsDirectory(row) && row.status === 200),
+          true, "The live role notice must refresh the directory within its two-second spread", 2000);
+      }));
+      if (revocation) {
+        await revocation.check(observed);
+        console.log(`member-roles: rendered ${revocation.label} on both screens in ${Date.now() - started} ms with renderer clocks paused`);
       }
     } finally {
       await Promise.all(screens.map(({client}) => client.page.clock.resume()));
@@ -174,12 +181,8 @@ export async function run({operators: [host], openSecond, ...first}) {
     } else {
       await client.eventually(() => log(client).count(), 0, label + " conversation");
     }
-    const body = client.page.locator("body");
-    await client.eventually(async () => {
-      const contents = await body.evaluate(node => [node.innerHTML, node.textContent,
-        ...Array.from(node.querySelectorAll("input, textarea"), input => input.value)].join("\n"));
-      return !absent.some(value => value && contents.includes(value));
-    }, true, "Role screen cleanup disagreed with the fixture", 5000);
+    await client.eventually(async () => (await memberPageState(client.page, {absent})).hasData,
+      false, "Role screen cleanup disagreed with the fixture", 5000);
     assert.ok(await client.page.evaluate(value => window.memberRolesDocument === value, mark), "Role changes must apply without a reload");
   }
   async function hostAccess(readable, writable, label, draft) {
@@ -204,10 +207,32 @@ export async function run({operators: [host], openSecond, ...first}) {
     await screenAccess(member, readable, writable, label, absent);
     await screenAccess(admin, true, true, label + " owner");
   }
+  async function hiddenControls(absent) {
+    const fallback = '.ic-community [role="region"][aria-label="general (channel)"]';
+    const permitted = [".ic-channel", ".ic-community .ic-members", fallback, `${fallback} :is(.ic-composer, .ic-message, [role=log])`];
+    const extra = [".ic-community :is([role=region], [role=log])", ".ic-message-menu", '[aria-label="Send message"]', '[aria-label="Attach files"]'];
+    const state = () => memberPageState(member.page, {absent, permitted, extra});
+    await member.eventually(async () => (await state()).controls, 0,
+      "Channel revocation must clear the transcript, composer and channel controls from the page", 2000);
+    await member.eventually(async () => (await state()).hasData, false, "Role screen cleanup disagreed with the fixture", 2000);
+  }
   const checkAccess = async (readable, writable, label) =>
     screenPair(readable, writable, label, await hostAccess(readable, writable, label));
-  const liveAccess = (change, readable, writable, label, draft) => liveChange(change,
-    absent => screenPair(readable, writable, label, absent), () => hostAccess(readable, writable, label, draft));
+  function liveAccess(change, readable, writable, label, draft) {
+    async function revoked(absent) {
+      if (readable) {
+        await member.eventually(() => member.composer.count(), 0,
+          "Posting revocation must clear the composer while renderer timers are paused", 2000);
+        await log(member).waitFor({timeout: 2000});
+        await member.eventually(async () => (await memberPageState(member.page, {absent})).hasData, false,
+          "Posting revocation must remove the typed draft from the page", 2000);
+      } else await hiddenControls(absent);
+      await admin.eventually(() => admin.composer.count(), 1, "The owner must keep posting access during revocation", 2000);
+      await log(admin).waitFor({timeout: 2000});
+    }
+    return liveChange(change, absent => screenPair(readable, writable, label, absent),
+      () => hostAccess(readable, writable, label, draft), draft && {label, check: revoked});
+  }
 
   await liveAccess(config => {
     everyone(config, reader | send);
@@ -340,6 +365,7 @@ export async function run({operators: [host], openSecond, ...first}) {
     await member.eventually(() => host.received.slice(notice(second, from, "ready").requests).some(row =>
       row.via === via(second) && row.path.split("?")[0] === base + "/directory" && row.status === 200), true,
     "Reconnect must read the changed directory");
+    if (!readable) await hiddenControls(absent);
     await screenPair(readable, false, label, absent);
     await restore();
   }
