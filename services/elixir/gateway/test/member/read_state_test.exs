@@ -123,6 +123,19 @@ defmodule Intercord.Gateway.Member.ReadStateTest do
     end
   end
 
+  test "a strange answer to a read is a 503 and is not passed on" do
+    good = %{revision: 0, positions: []}
+
+    for bad <- [%{}, Map.delete(good, :positions), Map.put(good, :member, "m_1"), %{good | revision: -1}] do
+      token = random()
+      task = Task.async(fn -> get(auth(token), path()) end)
+      answer(%{"op" => "read_state", "session" => sha(token)}, bad)
+      reply = Task.await(task)
+      assert reply.status == 503, inspect(bad)
+      refute reply.resp_body =~ "m_1"
+    end
+  end
+
   test "the community says whether it keeps read state" do
     for {reply, expected} <- [{%{}, nil}, {%{readState: 1}, %{"version" => 1}}] do
       task = Task.async(fn -> get(request(), community()) end)

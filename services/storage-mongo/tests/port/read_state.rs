@@ -348,7 +348,10 @@ fn an_unclear_mark_does_not_change_another_members_repeat() {
     fixture.start_with(&["--setParameter", "enableTestCommands=1"]);
     let (mut left, mut right) = community(&fixture);
     say(&mut left, "owner", "general", 2);
-    assert_eq!(left.send(marks("owner", 0, &[mark("general", "msg-1")]))["changed"], true);
+    assert_eq!(
+        left.send(marks("owner", 0, &[mark("general", "msg-1")]))["changed"],
+        true
+    );
 
     let request = marks("phone", 0, &[mark("general", "msg-1")]);
     undecided(&fixture, &mut left, request);
@@ -357,7 +360,10 @@ fn an_unclear_mark_does_not_change_another_members_repeat() {
         if state(&mut right, "laptop")["revision"] == 1 {
             break;
         }
-        assert!(start.elapsed() < Duration::from_secs(10), "commit never appeared");
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "commit never appeared"
+        );
         std::thread::sleep(Duration::from_millis(20));
     }
     let reply = left.send(marks("owner", 1, &[mark("general", "msg-1")]));
