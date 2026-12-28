@@ -315,10 +315,15 @@ defmodule Intercord.Gateway.Member.ChannelMessagesTest do
 
   test "the host offers this only with a worker that has it" do
     base = %{origin: @origin, communityId: id(), direct: true, historyPagination: 1}
+    typing = Map.merge(base, %{messageActions: 1, memberDirectory: 1, deadlines: 1})
 
     for {ping, expected} <- [
           {base, nil},
           {Map.put(base, :messageActions, 1), %{"version" => 1}},
+          {Map.delete(typing, :messageActions), nil},
+          {Map.delete(typing, :memberDirectory), %{"version" => 1}},
+          {Map.delete(typing, :deadlines), %{"version" => 1}},
+          {typing, %{"version" => 1}},
           {Map.put(base, :messageActions, 2), :invalid},
           {Map.put(base, :messageActions, nil), :invalid}
         ] do
@@ -329,7 +334,9 @@ defmodule Intercord.Gateway.Member.ChannelMessagesTest do
         assert Task.await(task).status == 503
       else
         answer(%{"op" => "settings"}, %{name: "Retro Games", branding: %{version: 1}})
-        assert json_response(Task.await(task), 200)["memberMessageActions"] == expected
+        metadata = json_response(Task.await(task), 200)
+        assert metadata["memberMessageActions"] == expected
+        assert metadata["memberTyping"] == if(ping == typing, do: expected)
       end
     end
   end

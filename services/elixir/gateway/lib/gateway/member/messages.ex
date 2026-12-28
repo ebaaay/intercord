@@ -43,8 +43,7 @@ defmodule Intercord.Gateway.Member.Messages do
   def dispatch(conn, _, "GET", path) do
     with [channel] <-
            Regex.run(~r/\A\/v1\/channels\/([A-Za-z0-9_-]{1,128})\/messages\z/, path,
-             capture: :all_but_first
-           ),
+             capture: :all_but_first),
          {:ok, session} <- bearer(conn),
          {:ok, %{"members" => members, "messages" => messages}} <-
            MemberStore.request(%{op: "history", channel: channel, session: session}),
@@ -61,8 +60,7 @@ defmodule Intercord.Gateway.Member.Messages do
   def dispatch(conn, config, "POST", path) do
     with [channel] <-
            Regex.run(~r/\A\/v1\/channels\/([A-Za-z0-9_-]{1,128})\/messages\z/, path,
-             capture: :all_but_first
-           ) do
+             capture: :all_but_first) do
       post_message(conn, config, channel)
     else
       _ -> {:error, 404}

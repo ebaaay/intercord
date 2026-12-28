@@ -65,6 +65,44 @@ defmodule Intercord.Gateway.MemberCase do
 
   def community, do: "/v1/communities/" <> id()
 
+  def live_port(transport \\ []) do
+    server = ExUnit.Callbacks.start_supervised!({Bandit,
+      plug: @endpoint, ip: {127, 0, 0, 1}, port: 0, startup_log: false,
+      thousand_island_options: [transport_options: transport]})
+    {:ok, {_, port}} = ThousandIsland.listener_info(server)
+    port
+  end
+
+  def live_socket(port, member) do
+    {:ok, tcp} = :gen_tcp.connect({127, 0, 0, 1}, port, [:binary, active: false, packet: :http_bin, recbuf: 1_024])
+    token = random()
+    sign_in = active(member).sign_in
+    :ok = :gen_tcp.send(tcp, [
+      "GET #{community()}/channels/live HTTP/1.1\r\nhost: intercord.test\r\nx-forwarded-proto: https\r\n",
+      "authorization: Bearer #{token}\r\nconnection: Upgrade\r\nupgrade: websocket\r\n",
+      "sec-websocket-version: 13\r\nsec-websocket-key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+    ])
+
+    for session <- [sha(token), sha(token), sign_in], do: answer(%{"op" => "auth", "session" => session}, active(member))
+    assert {:ok, {:http_response, _, 101, _}} = :gen_tcp.recv(tcp, 0, 5_000)
+    upgrade(tcp)
+    assert %{"op" => "ready"} = live_frame(tcp)
+    {tcp, token, member, sign_in}
+  end
+
+  defp upgrade(tcp) do
+    case :gen_tcp.recv(tcp, 0, 5_000) do
+      {:ok, {:http_header, _, _, _, _}} -> upgrade(tcp)
+      {:ok, :http_eoh} -> :ok = :inet.setopts(tcp, packet: :raw)
+    end
+  end
+
+  def live_frame(tcp) do
+    assert {:ok, <<0x81, size>>} = :gen_tcp.recv(tcp, 2, 5_000)
+    assert {:ok, data} = :gen_tcp.recv(tcp, size, 5_000)
+    Jason.decode!(data)
+  end
+
   def request do
     build_conn()
     |> Map.put(:host, "intercord.test")
