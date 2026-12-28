@@ -37,7 +37,6 @@ export async function run({operators: [host], openSecond, ...desktop}) {
 
 async function pass({client, session, bridge}, host, peer, {from, to, after}, onScreenOwner) {
   const {owner} = host, {page} = client;
-  const button = name => page.getByRole("button", {name, exact: true});
   const settings = page.getByRole("dialog", {name: /Server settings/i});
   const option = label => settings.getByRole("button", {name: label, exact: true});
   const named = onScreenOwner ? "fixture-on-screen-owner" : "fixture-on-screen-member";
@@ -90,6 +89,7 @@ async function pass({client, session, bridge}, host, peer, {from, to, after}, on
       await click(option("Channels"), "The owner must be offered the Channels settings section");
     };
     const closeSettings = async () => {
+      await settings.getByRole("group", {name: "Unsaved changes"}).waitFor({state: "hidden"});
       await page.keyboard.press("Escape");
       await count(settings, 0, "Server settings must close after the saved change");
     };
@@ -101,7 +101,7 @@ async function pass({client, session, bridge}, host, peer, {from, to, after}, on
       old.terminate();
       await wait(() => !!socket() && socket() !== old && !!notice(start, via, "ready"), true, label + " must establish a new live socket");
       await wait(() => host.received.slice(notice(start, via, "ready").requests).some(request =>
-        request.via === via && request.path.split("?")[0] === path + "/directory" && request.status === 200),
+        request.via === via && request.path.split("?")[0] === path + "/directory" && [200, 304].includes(request.status)),
       true, label + " must reread the host catalog after reconnect");
     };
     const reopen = async () => {
@@ -136,6 +136,7 @@ async function pass({client, session, bridge}, host, peer, {from, to, after}, on
       await edit(named);
       await settings.getByLabel("Name", {exact: true}).fill(renamed);
       await save("The owner must be able to save the new channel name");
+      await settings.getByRole("group", {name: "Unsaved changes"}).waitFor({state: "hidden"});
       await click(option("Back to all channels"), "The owner must be able to return to the channel list");
     }, "Renaming the channel");
     assert.equal((await peerChannel())?.name, renamed, "The fixture must see the renamed channel with its original ID");

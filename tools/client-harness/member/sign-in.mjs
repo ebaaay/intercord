@@ -18,7 +18,7 @@ export async function signIn({client, session, operator, actor}) {
   });
   await operator.pair(code, actor);
   const join = button("Join community"), general = client.room("general");
-  await join.or(general).first().waitFor().catch(() => { throw new Error("The signed-in community must open or offer Join"); });
+  await (actor ? join.or(general).first() : join).waitFor().catch(() => { throw new Error("The signed-in community must open or offer Join"); });
   if (await join.isVisible()) await join.click();
   await general.waitFor();
   return discord;
