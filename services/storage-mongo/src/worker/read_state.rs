@@ -215,9 +215,9 @@ impl Reads {
     fn replayed(&self, marks: &[&Mark], seen: i64) -> bool {
         marks.iter().any(|mark| {
             let read = if mark.unread { mark.seq - 1 } else { mark.seq };
-            self.channels.get(&mark.channel).is_some_and(|old| {
-                old.at > seen && old.read == read && old.unread == mark.unread
-            })
+            self.channels
+                .get(&mark.channel)
+                .is_some_and(|old| old.at > seen && old.read == read && old.unread == mark.unread)
         })
     }
 

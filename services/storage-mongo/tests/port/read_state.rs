@@ -299,7 +299,10 @@ fn a_deleted_message_still_advances_read_state() {
     let (mut owner, mut reader) = community(&fixture);
     say(&mut owner, "owner", "general", 2);
     let deleted = owner.send(super::message_actions::delete(
-        "owner", "general", "msg-2", "read-state",
+        "owner",
+        "general",
+        "msg-2",
+        "read-state",
     ));
     assert_eq!(deleted["ok"], true, "{deleted}");
 
@@ -327,7 +330,10 @@ fn a_retry_after_a_lost_mark_reply_is_announced() {
         if state(&mut right, "laptop")["revision"] == 1 {
             break;
         }
-        assert!(start.elapsed() < Duration::from_secs(10), "commit never appeared");
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "commit never appeared"
+        );
         std::thread::sleep(Duration::from_millis(20));
     }
     let reply = left.send(request);
