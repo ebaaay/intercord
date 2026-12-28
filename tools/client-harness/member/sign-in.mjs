@@ -1,9 +1,16 @@
-import {readFile} from "node:fs/promises";
+import {readFile, rm} from "node:fs/promises";
 
 export async function signIn({client, session, operator, actor}) {
-  const button = name => client.page.getByRole("button", {name, exact: true});
   const discord = await client.discordChannel();
   await client.pin().click();
+  await approveSignIn({client, session, operator, actor});
+  await joinIfOffered(client, actor);
+  return discord;
+}
+
+export async function approveSignIn({client, session, operator, actor}) {
+  const button = name => client.page.getByRole("button", {name, exact: true});
+  await rm(session.pairFile, {force: true});
   await button("Sign in to join").click().catch(() => { throw new Error("The community must offer sign-in before joining"); });
   let code;
   await client.eventually(async () => {
@@ -17,9 +24,12 @@ export async function signIn({client, session, operator, actor}) {
     throw new Error(`${error.message.split("\n")[0]} (issuer ${status.join(", ") || "not reached"}, fixture ${marks.join(", ") || "not reached"})`);
   });
   await operator.pair(code, actor);
+}
+
+export async function joinIfOffered(client, actor) {
+  const button = name => client.page.getByRole("button", {name, exact: true});
   const join = button("Join community"), general = client.room("general");
   await (actor ? join.or(general).first() : join).waitFor().catch(() => { throw new Error("The signed-in community must open or offer Join"); });
   if (await join.isVisible()) await join.click();
   await general.waitFor();
-  return discord;
 }
