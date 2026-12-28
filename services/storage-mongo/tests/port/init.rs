@@ -373,7 +373,13 @@ fn the_worker_requires_all_but_five_entries() {
         // The first join creates the ownership collection, the first ban its own,
         // the first edit or deletion the two about messages, and the first mark
         // or departure the one for read state.
-        let later = ["bans", "message_changes", "message_limits", "ownership", "read_states"];
+        let later = [
+            "bans",
+            "message_changes",
+            "message_limits",
+            "ownership",
+            "read_states",
+        ];
         fixture.rename(name, "elsewhere");
         check(&fixture, later.contains(&name));
         fixture.rename("elsewhere", name);
