@@ -33,7 +33,8 @@ function signInScreen() {
 }
 
 test("opening the sign-in screen from the selected pin focuses its heading", async () => {
-    const { ui, document, heading } = signInScreen();
+    const { ui, document, heading, pin } = signInScreen();
+    assert.equal(document.activeElement, pin, "Checking the community must keep focus on the pin");
     await ui.settle();
     assert.ok(ui.button("Sign in to join"));
     assert.equal(document.activeElement, heading);
