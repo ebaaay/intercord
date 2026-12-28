@@ -194,7 +194,7 @@ function CreateChannel({ session, server, guard, onSaved, parent: start, back, p
     const current = useRef(wanted);
     current.current = wanted;
     const touched = !!name.trim() || guidelines !== first.guidelines || tags !== first.tags || hidden;
-    const readOnly = guard.ended || !!lost;
+    const readOnly = guard.ended || guard.revoked || !!lost;
 
     async function save() {
         const channel = lost ?? wanted;
@@ -377,7 +377,7 @@ function EditChannel({ session, server, guard, onSaved, id, back, go }: StepProp
     // The other person's value, where both changed the same one.
     const theirs = conflict && draft && channelChanges(conflict.before, draftOf(conflict.after));
     const other = <K extends "name" | "topic" | "guidelines">(key: K) => theirs?.[key] && changes[key] ? theirs[key].to ?? "" : undefined;
-    const readOnly = refused || guard.ended;
+    const readOnly = refused || guard.ended || guard.revoked;
     const edit = (change: Partial<ChannelDraft>) => setDraft(before => before && { ...before, ...change });
     const problems = base && draft && [
         problemText(draft.name, MAX_CHANNEL_NAME, true), problemText(draft.topic, MAX_TOPIC, false),

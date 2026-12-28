@@ -20,6 +20,7 @@ export interface SettingsGuard {
     // The member has signed out or left, or the community view has closed.
     // Nothing can be saved any more, and nothing stops the window from closing.
     ended: boolean;
+    revoked?: boolean;
 }
 
 export interface SettingsPageProps {
@@ -101,7 +102,7 @@ export function SettingsForm({ guard, status, dirty, saving, blocked, stay, save
     const held = guard.held > 0;
     function submit(event: FormEvent) {
         event.preventDefault();
-        if (!dirty || saving || blocked || guard.ended) return;
+        if (!dirty || saving || blocked || guard.ended || guard.revoked) return;
         guard.release();
         onSave();
     }
@@ -111,8 +112,10 @@ export function SettingsForm({ guard, status, dirty, saving, blocked, stay, save
         {(dirty || saving) && !guard.ended && <div className="ic-settings-bar" role="group" aria-label="Unsaved changes"
             data-held={held ? guard.held % 2 ? "odd" : "even" : undefined}>
             <div>
-                {!held && <span>Careful, you have unsaved changes.</span>}
-                <span role="alert">{held && (saving ? "Still saving. Wait a moment." : "Save or reset your changes first.")}</span>
+                {!held && !guard.revoked && <span>Careful, you have unsaved changes.</span>}
+                <span role="alert">{held && saving ? "Still saving. Wait a moment."
+                    : guard.revoked ? "You no longer have permission to save these changes. You can copy what you entered."
+                        : held && "Save or reset your changes first."}</span>
             </div>
             <Button type="button" variant="secondary" disabled={saving} onClick={() => {
                 // Before this button disappears. Discord would move the focus to
@@ -121,7 +124,7 @@ export function SettingsForm({ guard, status, dirty, saving, blocked, stay, save
                 guard.release();
                 onReset();
             }}>Reset</Button>
-            <Button type="submit" disabled={saving || blocked}>{saving ? "Saving…" : saveLabel}</Button>
+            <Button type="submit" disabled={saving || blocked || !!guard.revoked}>{saving ? "Saving…" : saveLabel}</Button>
         </div>}
     </form>;
 }
