@@ -1,0 +1,35 @@
+
+set -e
+sudo apt-get update -qq
+sudo apt-get install -y -qq --no-install-recommends xvfb libnss3-tools libgtk-3-0t64 libasound2t64 libgbm1
+sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+npm ci --ignore-scripts
+npm ci --prefix services/identity --ignore-scripts
+export INTERCORD_HARNESS_CACHE="$RUNNER_TEMP/member-forum-cache"
+scenario=tools/client-harness/member/member-forum.mjs
+cp "$scenario" "$RUNNER_TEMP/original.mjs"
+printf "%s" aW1wb3J0IHBhdGhsaWIsIHN5cwoKcGF0aCA9IHBhdGhsaWIuUGF0aCgndG9vbHMvY2xpZW50LWhhcm5lc3MvbWVtYmVyL21lbWJlci1mb3J1bS5tanMnKQpzb3VyY2UgPSBwYXRobGliLlBhdGgoc3lzLmFyZ3ZbMV0pLnJlYWRfdGV4dCgpCm1vZGUgPSBzeXMuYXJndlsyXQoKCmRlZiBpbmplY3QoYW5jaG9yLCByZXBsYWNlbWVudCk6CiAgICBnbG9iYWwgc291cmNlCiAgICBhc3NlcnQgc291cmNlLmNvdW50KGFuY2hvcikgPT0gMSwgKG1vZGUsIGFuY2hvcikKICAgIHNvdXJjZSA9IHNvdXJjZS5yZXBsYWNlKGFuY2hvciwgcmVwbGFjZW1lbnQpCgoKaWYgbW9kZSA9PSAncmVxdWlyZWQnOgogICAgIyBTaW11bGF0ZSBhIGRlbmlhbCByZXBvcnRlZCBhZnRlciBhIHZhbGlkIHdyaXRlIGhhcyBjb21taXR0ZWQuCiAgICBpbmplY3QoJ2NvbnN0IGFuc3dlciA9IGF3YWl0IGRpcmVjdCh2aWV3LmF1dGgoKSwgcGF0aCwgbWV0aG9kLCB7bm9uY2U6IHJhbmRvbVVVSUQoKSwgLi4uYm9keX0pOycsCiAgICAgICAgICAgJycnY29uc3Qgc3VibWl0dGVkID0gc3RhdHVzID09PSA0MjIgPyB7Li4uYm9keSwgdGFnczogW3JlcXVpcmVkSWRdfSA6IGJvZHk7CiAgICBjb25zdCByZXN1bHQgPSBhd2FpdCBkaXJlY3Qodmlldy5hdXRoKCksIHBhdGgsIG1ldGhvZCwge25vbmNlOiByYW5kb21VVUlEKCksIC4uLnN1Ym1pdHRlZH0pOwogICAgaWYgKHN0YXR1cyA9PT0gNDIyICYmIHJlc3VsdC5zdGF0dXMgIT09IDIwMCkgdGhyb3cgbmV3IEVycm9yKCJtdXRhbnQgY291bGQgbm90IHBsYW50IGEgY29tbWl0dGVkIHdyaXRlIik7CiAgICBjb25zdCBhbnN3ZXIgPSBzdGF0dXMgPT09IDQyMiA/IG5ldyBSZXNwb25zZShudWxsLCB7c3RhdHVzOiA0MjJ9KSA6IHJlc3VsdDsKICAgIGlmIChzdGF0dXMgPT09IDQyMikgYXdhaXQgcmVzdWx0LmJvZHkuY2FuY2VsKCk7JycnKQplbGlmIG1vZGUgPT0gJ3BhZ2luYXRpb24nOgogICAgaW5qZWN0KCcgIGF3YWl0IG1lbWJlci5saXN0KG5ld2VzdCk7JywgJycnICBhd2FpdCBtZW1iZXIud2FpdCgoKSA9PiBtZW1iZXIucm93cy5jb3VudCgpLCBuZXdlc3QubGVuZ3RoLCAibXV0YW50IG5lZWRzIGJvdGggcGFnZXMiKTsKICBhd2FpdCBtZW1iZXIucm93cy5sYXN0KCkuZXZhbHVhdGUobm9kZSA9PiBub2RlLnJlbW92ZSgpKTsKICBhd2FpdCBtZW1iZXIubGlzdChuZXdlc3QpOycnJykKZWxpZiBtb2RlID09ICdsb2NrZWQnOgogICAgaW5qZWN0KCcgIGZvciAoY29uc3QgdmlldyBvZiBbbWVtYmVyLCBvd25lcl0pIHsnLCAnJycgIGF3YWl0IG1lbWJlci5kZXRhaWwoZmlyc3QudGl0bGUpLmV2YWx1YXRlKG5vZGUgPT4gewogICAgY29uc3QgaW5wdXQgPSBub2RlLm93bmVyRG9jdW1lbnQuY3JlYXRlRWxlbWVudCgidGV4dGFyZWEiKTsKICAgIGlucHV0LnNldEF0dHJpYnV0ZSgiYXJpYS1sYWJlbCIsICJSZXBseSB0byB0aHJlYWQiKTsKICAgIG5vZGUuYXBwZW5kKGlucHV0KTsKICB9KTsKICBmb3IgKGNvbnN0IHZpZXcgb2YgW21lbWJlciwgb3duZXJdKSB7JycnKQplbGlmIG1vZGUgPT0gJ3ByaXZhdGUnOgogICAgaW5qZWN0KCcgICAgYXdhaXQgbWVtYmVyLmFic2VudChbcHJpdmF0ZU93bmVyLnRpdGxlLCcsICcnJyAgICBhd2FpdCBtZW1iZXIucGFnZS5sb2NhdG9yKCJib2R5IikuZXZhbHVhdGUoKG5vZGUsIHRpdGxlKSA9PiBub2RlLmZpcnN0RWxlbWVudENoaWxkLnNldEF0dHJpYnV0ZSgiZGF0YS1zdGFsZS10aHJlYWQiLCB0aXRsZSksIHByaXZhdGVPd25lci50aXRsZSk7CiAgICBhd2FpdCBtZW1iZXIuYWJzZW50KFtwcml2YXRlT3duZXIudGl0bGUsJycnKQplbGlmIG1vZGUgPT0gJ3Jlc3RhcnQnOgogICAgaW5qZWN0KCcgIGFzc2VydC5kZWVwRXF1YWwoYXdhaXQgcHVibGljU3RhdGUoKSwgc2F2ZWQsJywgJycnICBjb25zdCByZWNvdmVyZWQgPSBhd2FpdCBwdWJsaWNTdGF0ZSgpOwogIHJlY292ZXJlZFsxXS5tZXNzYWdlcy5wb3AoKTsKICBhc3NlcnQuZGVlcEVxdWFsKHJlY292ZXJlZCwgc2F2ZWQsJycnKQplbGlmIG1vZGUgPT0gJ3Jldm9jYXRpb24nOgogICAgaW5qZWN0KCcgICAgY29uc3QgZWxhcHNlZCA9IERhdGUubm93KCkgLSBzdGFydGVkOycsICcnJyAgICBhd2FpdCBtZW1iZXIucGFnZS5sb2NhdG9yKCJib2R5IikuZXZhbHVhdGUoKG5vZGUsIHRpdGxlKSA9PiBub2RlLmZpcnN0RWxlbWVudENoaWxkLnNldEF0dHJpYnV0ZSgiZGF0YS1zdGFsZS10aHJlYWQiLCB0aXRsZSksIGZpcnN0LnRpdGxlKTsKICAgIGF3YWl0IG1lbWJlci5hYnNlbnQoW2ZpcnN0LnRpdGxlXSwgIkZvcnVtIHJldm9jYXRpb24gbXVzdCBjbGVhciBpdHMgdGV4dCBhbmQgYXR0cmlidXRlcyBhY3Jvc3MgdGhlIHBhZ2UiLCB0cnVlKTsKICAgIGNvbnN0IGVsYXBzZWQgPSBEYXRlLm5vdygpIC0gc3RhcnRlZDsnJycpCmVsc2U6CiAgICByYWlzZSBWYWx1ZUVycm9yKG1vZGUpCgpwYXRoLndyaXRlX3RleHQoc291cmNlKQo= | base64 -d > "$RUNNER_TEMP/mutations.py"
+(cd tools/client-harness && npm ci --ignore-scripts && npm run setup)
+result=0
+for mode in required pagination locked private restart revocation; do
+  python3 "$RUNNER_TEMP/mutations.py" "$RUNNER_TEMP/original.mjs" "$mode"
+  case "$mode" in
+    required) expected="The host must require the tag must leave no stored rows or receipts" ;;
+    pagination) expected="The forum must show the entire ordered list" ;;
+    locked) expected="A locked thread must remove the reply box" ;;
+    private) expected="The other member must have no private title or starter on its page" ;;
+    restart) expected="Restart must retain forum rows, transcripts, tags and lifecycle flags" ;;
+    revocation) expected="Forum revocation must clear its text and attributes across the page" ;;
+  esac
+  code=0
+  (cd tools/client-harness && npm run check:member -- --jobs 1 --only member-forum) || code=$?
+  if [ "$code" -eq 1 ] && node --input-type=module -e "import fs from \"node:fs\"; const {outcomes} = JSON.parse(fs.readFileSync(process.env.INTERCORD_HARNESS_CACHE+\"/results/results.json\")); if(outcomes.length !== 1 || outcomes[0].passed || !outcomes[0].problems.some(problem => problem.includes(process.argv[1]))) process.exit(1)" "$expected"; then
+    echo "Detected planted fault: $mode"
+  else
+    echo "Missed planted fault: $mode"
+    result=1
+  fi
+  cp "$RUNNER_TEMP/original.mjs" "$scenario"
+done
+exit "$result"
+
