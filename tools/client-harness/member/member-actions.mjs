@@ -79,6 +79,8 @@ export async function run({client, session, bridge, operators: [operator]}) {
   await client.action(byId(own.id), "Edit Message");
   await page.locator(".ic-inline-edit textarea").fill(text.edited);
   await page.keyboard.press("Enter");
+  await client.eventually(() => requests("PATCH").map(({status}) => status >= 200 && status < 300),
+    [true], "The host must accept exactly one edit request");
   await count(row(text.edited), 1, "The member's edit must show exactly once");
   assert.equal(await row(text.own).count(), 0, "The old text must leave the edited row");
   const edited = await stored(text.edited, "The host must store exactly one copy of the edited post");
