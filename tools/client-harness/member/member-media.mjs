@@ -307,9 +307,9 @@ export async function run({operators: [host], openSecond, ...first}) {
   try {
     await moderate("kicks");
     assert.equal(await ended, 1008, "The host must close the member's live connection at the kick");
-    await member.eventually(() => screenRequests(second, afterClose).some(row => directory(row) && row.status === 401),
-      true, "The member must learn the reason for the kick from a read after the live disconnect");
     await see(member.page.getByText("You were kicked from this server", {exact: true}), "The kicked member must see the removal notice");
+    assert.ok(screenRequests(second, afterClose).some(row => row.method === "GET" && route(row).startsWith(base + "/") &&
+      row.headers.authorization === beforeKick && row.status === 401), "A member read after the live disconnect must confirm revocation");
     await clean(member, true);
   } finally {
     await member.page.clock.resume();
