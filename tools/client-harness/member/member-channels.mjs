@@ -51,9 +51,11 @@ export async function run({client, session, operators: [operator]}) {
   await select("arcade-fixture");
   await client.row(own).waitFor();
   await watched(switched);
+  const acceptedWatch = channelNotice(switched, "watching").requests;
   await client.eventually(() => {
     const reads = history(switchRequests);
-    return reads.length >= 2 && reads.every(({status}) => status === 200);
+    return reads.length >= 2 && reads.every(({status}) => status === 200) &&
+      history(acceptedWatch).some(({status}) => status === 200);
   }, true, "The selected channel must finish its initial and live-watch history reads");
 
   // Pause renderer timers before sending. Only a socket notice can trigger the next read.
