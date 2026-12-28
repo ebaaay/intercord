@@ -104,4 +104,3 @@ export async function run({client, bridge}) {
   if (ignored.size) console.log("Discord baseline axe matches: " + [...ignored].sort().join(", "));
   assert.ok(!findings.length, findings.join("\n"));
 }
-

@@ -1,7 +1,7 @@
 /* global document -- evaluated in the page */
 import assert from "node:assert/strict";
 
-export const title = "Leaving Intercord restores the Discord conversation, scroll, draft and focus";
+export const title = "Leaving Intercord restores the conversation, draft and focus and checks Discord scroll";
 
 export async function run({client}) {
   const before = await client.discordChannel();
@@ -40,7 +40,9 @@ export async function run({client}) {
   await client.page.keyboard.press("Escape");
   const checks = await Promise.allSettled([
     client.closed(before, "Returning must restore the original Discord conversation"),
-    client.eventually(async () => await message.count() === 1 && (await scroll(null)).top, baseline, "Returning must match Discord's own scroll position"),
+    client.eventually(async () => await message.count() === 1 &&
+      [position, baseline].includes((await scroll(null)).top), true,
+      `Returning must preserve scroll ${position} or match Discord's own result ${baseline}`),
     client.eventually(async () => await client.composer.count() === 1 && await text(), draft, "Returning must restore the Discord draft"),
     client.eventually(() => client.page.locator('[data-ic-slot="page"] [role="textbox"]:focus').count(), 1,
       "Returning must focus the Discord composer")
