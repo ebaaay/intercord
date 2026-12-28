@@ -320,6 +320,7 @@ async function verifyForum({operators: [host], openSecond, ...primary}) {
       let cursor = null;
       do {
         const params = new URLSearchParams(query);
+        params.set("limit", params.has("visibility") ? "1" : "12");
         if (cursor) params.set("cursor", cursor);
         const answer = await capture(listPath + "?" + params);
         if (expected) assert.ok(isDeepStrictEqual(answer, expected[index][pages.length]),
@@ -351,7 +352,8 @@ async function verifyForum({operators: [host], openSecond, ...primary}) {
     await visiblePages(visible);
     const moderator = await assertList(owner, [privateOwner.title, privateMember.title], "?" + privatePath);
     const [own, other] = moderator.threads.map(({thread}) => pathOf(thread));
-    assert.ok(isDeepStrictEqual(await capture(missingPath), missing) && isDeepStrictEqual(await capture(own), missing),
+    const hidden = await capture(own);
+    assert.ok(isDeepStrictEqual(await capture(missingPath), missing) && isDeepStrictEqual(hidden, missing),
       "The hidden private thread response must match a never-created thread");
     for (const who of [owner, member]) {
       await who.open(privateMember);
