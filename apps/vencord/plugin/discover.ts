@@ -17,6 +17,7 @@ export async function resolveCommunity(address: string, getJson: GetJson) {
     const aliases = communities
         ? Object.keys(communities).filter(key => communities[key] === id).map(key => domain + "/" + key)
         : [];
+    if (record(discovery) && typeof discovery.default === "string" && aliases.includes(domain + "/" + discovery.default)) aliases.push(domain);
     const metadata = await getJson(new URL(origin).hostname, `/v1/communities/${id}`);
     const name = parseMetadata(metadata, id);
     const branding = parseBranding(metadata);
