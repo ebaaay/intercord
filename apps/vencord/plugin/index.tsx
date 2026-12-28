@@ -240,10 +240,10 @@ function Icon({ pin, active, open }: { pin: Pin; active: boolean; open: () => vo
         <div className="ic-rail-item">
             <Tooltip text={label} position="right">
                 {props => (
-                    <button {...props} {...item} role="treeitem" className="ic-rail-icon" aria-label={initials + " " + label} aria-selected={active} onClick={open}
+                    <button {...props} {...item} role="treeitem" className="ic-rail-icon" aria-label={label} aria-selected={active} onClick={open}
                         onFocus={() => { props.onFocus?.(); item.onFocus?.(); }}
                         onContextMenu={event => serverMenu(event, pin)}>
-                        <span aria-hidden="true">{initials}</span>
+                        <span className="ic-rail-initials" aria-hidden="true" data-initials={initials} />
                         <svg aria-hidden="true" viewBox="0 0 16 16">
                             <path d="M4 12 12 4M5 4h7v7" fill="none" stroke="currentColor" strokeWidth="2" />
                         </svg>

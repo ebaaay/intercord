@@ -13,7 +13,7 @@ export async function run({client}, room = "nintendo") {
     return nodes.filter(node => node === active || (descendant && node.id === descendant && active.contains(node))).length;
   });
   const dialog = page.locator('[role="alertdialog"], .ic-member-popout');
-  const visibleFocus = () => page.evaluate(() => {
+  const visibleFocus = (nativeComposer = false) => page.evaluate(nativeComposer => {
     const active = document.activeElement;
     if (!active || active === document.body) return false;
     const descendant = document.getElementById(active.getAttribute("aria-activedescendant") ?? "");
@@ -28,6 +28,16 @@ export async function run({client}, room = "nintendo") {
     // Hit testing handles pointer targets. An opaque pointer-events:none overlay can still obscure the ring.
     const hit = document.elementFromPoint(x, y);
     if (!hit || !(control.contains(hit) || hit.contains(control))) return false;
+    if (nativeComposer) {
+      const style = view.getComputedStyle(active);
+      const selection = document.getSelection();
+      return {
+        outline: style.outlineStyle === "none" ? "none" : style.outline,
+        shadow: style.boxShadow,
+        caret: style.caretColor,
+        selection: selection?.isCollapsed && active.contains(selection.anchorNode)
+      };
+    }
     const ring = element => {
       if (!element) return false;
       const style = view.getComputedStyle(element);
@@ -36,7 +46,7 @@ export async function run({client}, room = "nintendo") {
     };
     return active.matches(":focus-visible") &&
       (ring(node) || ring(control) || ring(node.closest(".ic-search, .ic-editor, .ic-native-editor")));
-  });
+  }, nativeComposer);
   const visible = label => client.eventually(visibleFocus, true, label + " must keep focus visible in the active layer", 2500);
   async function expectFocus(target, label) {
     await client.eventually(() => hasFocus(target), 1, label + " must focus the expected control", 2500);
@@ -63,11 +73,16 @@ export async function run({client}, room = "nintendo") {
 
   const before = await client.discordChannel();
   await client.dismissKeyboardHelp();
+  for (let step = 0; step < 90 && !await hasFocus(client.composer); step++) await press("Tab");
+  assert.equal(await hasFocus(client.composer), 1, "Tab must reach Discord's message box before entering Intercord");
+  const beforeFocus = await visibleFocus(true);
+  assert.ok(beforeFocus?.selection && beforeFocus.caret !== "rgba(0, 0, 0, 0)",
+    "Discord's message box must show a caret before entering Intercord");
   const pin = client.pin();
   const rail = page.locator('[data-list-item-id^="guildsnav___"]').or(pin);
   // Before entering the server list, Tab can pass through browser chrome.
-  for (let step = 0; step < 40 && !await hasFocus(rail); step++) await press("Tab");
-  assert.equal(await hasFocus(rail), 1, "Tab must reach Discord's server list");
+  for (let step = 0; step < 90 && !await hasFocus(rail); step++) await press("Shift+Tab");
+  assert.equal(await hasFocus(rail), 1, "Shift+Tab must reach Discord's server list");
   for (let step = 0; step < 12 && !await hasFocus(pin); step++) await press("ArrowDown");
   await expectFocus(pin, "Intercord pin");
   assert.equal(await pin.evaluate(node => node.ownerDocument.defaultView.getComputedStyle(node).outlineOffset), "-3px",
@@ -179,5 +194,7 @@ export async function run({client}, room = "nintendo") {
   await expectFocus(toggle, "Hiding the member list");
   await press("Escape");
   await client.closed(before, "Escape from the community");
-  await expectFocus(client.composer, "Returning to Discord");
+  await client.eventually(() => hasFocus(client.composer), 1, "Returning to Discord must focus its message box", 2500);
+  await client.eventually(() => visibleFocus(true), beforeFocus,
+    "Returning to Discord must restore its message box caret and focus appearance", 2500);
 }

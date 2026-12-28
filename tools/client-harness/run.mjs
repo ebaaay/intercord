@@ -31,10 +31,10 @@ if (!Number.isInteger(jobs) || jobs < 1) throw new Error("--jobs must be a posit
 if (!["web", "vesktop", "member"].includes(values.client)) throw new Error("--client must be web, vesktop or member");
 const member = values.client === "member";
 const inVesktop = values.client !== "web";
-const memberScenarios = ["member-channels", "member-actions"];
+const memberScenarios = ["member-channels", "member-actions", "keyboard-only"];
 const only = values.only?.split(",");
 const regular = member ? memberScenarios : inVesktop ? ["vesktop-fence", ...sharedWithVesktop, ...own] : ["patch-drift", "network-guard", ...required];
-const extra = member ? ["keyboard-only"] : diagnostics;
+const extra = member ? [] : diagnostics;
 const all = [...regular, ...extra.filter(name => values.diagnostics || only?.includes(name))];
 const unknown = only?.filter(name => !all.includes(name)) ?? [];
 if (unknown.length) throw new Error("Unknown scenario " + unknown.join(", "));

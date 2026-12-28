@@ -69,6 +69,10 @@
     outline-offset: -3px;
 }
 
+.ic-rail-initials::before {
+    content: attr(data-initials);
+}
+
 .ic-rail-icon svg {
     position: absolute;
     bottom: -2px;

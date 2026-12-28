@@ -18,7 +18,6 @@
 .ic-message-menu [role="menu"]:focus-visible [role="menuitem"][class*="focused_"],
 .ic-member-popout [tabindex="0"]:focus-visible,
 [role="alertdialog"]:has(.ic-delete-preview) button:focus-visible,
-[data-ic-slot="page"]:not(:has(.ic-community)) [role="textbox"][contenteditable="true"]:focus-visible,
 .ic-community :is(button, [role="button"], [role="article"], [data-ic-member], [tabindex="0"]):focus-visible {
     outline: 2px solid var(--__adaptive-focus-ring-color, var(--border-focus));
     outline-offset: -2px;
