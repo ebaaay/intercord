@@ -92,6 +92,7 @@ export async function run({operators: [host], openSecond, ...first}) {
   }
   const names = [png, note].map(sample => sample.name);
   host.rememberMedia(...names, large.name, ...queued.map(sample => sample.name));
+  const mediaRow = client => client.page.locator(".ic-history li[id^='ic-post-']").filter({has: client.row(post)});
   const attach = member.page.getByLabel("Attach files", {exact: true});
   const send = button(member.page, "Send with attachments");
   const selected = () => member.page.getByRole("list", {name: "Selected attachments"}).locator("bdi").allTextContents();
@@ -185,8 +186,8 @@ export async function run({operators: [host], openSecond, ...first}) {
       "The message must wait for the upload receipts");
     await live([first], () => resolve(), isMessage, history, async () => {
       await admin.eventually(() => admin.rows.count(), 2, "Exactly one new message must appear live");
-      await see(admin.row(post).getByRole("group", {name: "Attachments"}), "The live post must include its attachment metadata");
-      await see(admin.row(post).locator(".ic-picture"), "The live post must include its inline picture");
+      await see(mediaRow(admin).getByRole("group", {name: "Attachments"}), "The live post must include its attachment metadata");
+      await see(mediaRow(admin).locator(".ic-picture"), "The live post must include its inline picture");
     });
   } finally {
     resolve();
@@ -199,7 +200,7 @@ export async function run({operators: [host], openSecond, ...first}) {
   assert.deepEqual(posts.map(row => [JSON.parse(row.body).content, row.status]), [[post, 200]], "Both uploads must produce one post");
   const ids = JSON.parse(posts[0].body).attachments;
   host.rememberMedia(...ids);
-  const page = await answer(await request(adminAuth, messages + "?attachments=1"), 200, "The owner must read attachment history");
+  const page = await answer(await request(adminAuth, messages), 200, "The owner must read attachment history");
   assert.deepEqual(page.messages.map(row => [row.content, row.authorId]), [[anchor, owner.memberId], [post, target.id]],
     "The complete history must show the anchor and exactly one post by the uploader");
   const [original, sent] = page.messages;
@@ -209,10 +210,10 @@ export async function run({operators: [host], openSecond, ...first}) {
   for (const client of [admin, member]) {
     await client.eventually(() => client.page.locator(".ic-history li[id^='ic-post-']").evaluateAll(rows => rows.map(row => row.id)),
       [seed.id, sent.id].map(id => "ic-post-" + id), "Both screens must show the complete message list in order");
-    await client.eventually(() => client.row(post).locator(".ic-message-attachments .ic-attachment bdi").allTextContents(),
+    await client.eventually(() => mediaRow(client).locator(".ic-message-attachments .ic-attachment bdi").allTextContents(),
       names, "Both screens must list the complete set of attachments in order");
   }
-  const picture = client => client.row(post).locator(".ic-picture img");
+  const picture = client => mediaRow(client).locator(".ic-picture img");
   await see(picture(admin), "The owner must load the posted picture");
   await admin.eventually(() => picture(admin).evaluate(node => node.src.startsWith("blob:") && node.complete && node.naturalWidth === 1),
     true, "The owner must render the original picture through a local blob");
