@@ -6,7 +6,7 @@ import { runInNewContext } from "node:vm";
 import ts from "typescript";
 
 // Capture the local virtualized row and the actual item supplied to the host menu.
-function fixture(preferences = {}) {
+function fixture(preferences = {}, i18n) {
     let menu;
     const saves = [];
     const store = {
@@ -15,6 +15,7 @@ function fixture(preferences = {}) {
     };
     const stub = () => {};
     const host = {
+        i18n,
         findComponentByCodeLazy: stub, findExportedComponentLazy: stub, findCssClassesLazy: () => ({ modeUnreadImportant: "unread" }),
         findByCodeLazy: key => key.includes("GUILD_TEXT") ? channel => channel : stub,
         classes: (...names) => names.filter(Boolean).join(" "), getIntlMessageFromHash: key => key,
@@ -112,8 +113,24 @@ function fixture(preferences = {}) {
         visit(await menu);
         return found;
     }
-    return { createReadTracker, observeReadTail, open, saves, toggles, entries, managed, channels: props => list.GuildChannels({ ...props, ids }).children[0] };
+    return { createReadTracker, observeReadTail, open, saves, toggles, entries, managed, menuName: async () => (await menu)["aria-label"], channels: props => list.GuildChannels({ ...props, ids }).children[0] };
 }
+
+test("the category menu is named in Discord's words, or in English without them", async () => {
+    // Discord's Spanish message "Category". Any other hash has none.
+    for (const [i18n, name] of [
+        [{ t: { vHCZwr: "category" }, intl: { string: key => key === "category" ? "Categoría" : "" } }, "Categoría"],
+        [{ t: {}, intl: { string: () => "" } }, "Category"]
+    ]) {
+        const { managed, menuName } = fixture({}, i18n);
+        const view = await managed({
+            channels: [{ id: "general", name: "general", type: "text" }, { id: "chess", name: "chess", type: "text", categoryId: "games" }],
+            categories: [{ id: "games", name: "Games" }]
+        });
+        await view.category(1);
+        assert.equal(await menuName(), name);
+    }
+});
 
 test("the server menu offers the community's settings only to who may change them", async () => {
     const { entries } = fixture();

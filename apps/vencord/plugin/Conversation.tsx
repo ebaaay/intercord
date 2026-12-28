@@ -13,6 +13,7 @@ import type { LoadAttachment } from "./picture";
 import { handleSearchKey } from "./messageKeys";
 import { changeDraft, hasReplyTarget, type Draft, type DraftChange } from "./draft";
 import { Header, TextIcon, MembersIcon, chat, search } from "./discordParts";
+import { discordText } from "./discordText";
 import type { Room } from "./room";
 import { useHistory } from "./history";
 import { Announcements } from "./Announcements";
@@ -80,12 +81,13 @@ export function Conversation({ markRead, room, draft, update, expanded, toggle, 
     const [query, setFilter] = useState<MessageQuery>("");
     // A member action selects an identity. Only typing starts a free-text search.
     const filter = typeof query === "string" ? query : people.find(m => m.id === query.authorId)?.name ?? "Unknown member";
+    const searchName = discordText("LDZtFO", `Search #${channel.name}`, { name: "#" + channel.name });
     const Icon = channel.type === "announcement" ? AnnouncementsIcon : TextIcon;
     const header = <Header className={chat.title} aria-label={channel.name} toolbar={<>
             <Header.Icon icon={MembersIcon} selected={expanded} onClick={toggle}
                 aria-expanded={expanded} tooltip={expanded ? "Hide Member List" : "Show Member List"} />
             <label className={classes(search.searchBar, "ic-search")}>
-                <input type="search" aria-label="Search recent messages" placeholder={`Search #${channel.name}`}
+                <input type="search" aria-label={searchName} placeholder={searchName}
                     value={filter} onChange={e => setFilter(e.target.value)}
                     onKeyDown={e => handleSearchKey(e, filter, setFilter)} />
                 <SearchIcon size="custom" width={16} height={16} color="currentColor" aria-hidden />

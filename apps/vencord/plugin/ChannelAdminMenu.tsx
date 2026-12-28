@@ -21,7 +21,7 @@ export function manageChannelItems(manage: ManageChannels, id: string, category:
 export function openCategoryMenu(event: MouseEvent, id: string, manage: ManageChannels) {
     event.preventDefault();
     event.stopPropagation();
-    ContextMenuApi.openContextMenu(event, () => <Menu.Menu navId="intercord-category" aria-label="Category" onClose={ContextMenuApi.closeContextMenu}>
+    ContextMenuApi.openContextMenu(event, () => <Menu.Menu navId="intercord-category" aria-label={discordText("vHCZwr", "Category")} onClose={ContextMenuApi.closeContextMenu}>
         <Menu.MenuGroup>
             <Menu.MenuItem id="intercord-create-channel" label={discordText("fUYU+j", "Create Channel")} action={() => manage({ action: "create", id })} />
             <Menu.MenuItem id="intercord-edit-category" label={discordText("zdPFs9", "Edit Category")} action={() => manage({ action: "edit", id })} />
