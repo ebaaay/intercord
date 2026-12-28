@@ -142,7 +142,7 @@ export async function run({operators: [host], openSecond, ...first}) {
         .catch(() => { throw new Error("The Permissions page must offer the fixture role or member"); });
     }
     for (const [permission, choice] of changes) {
-      await settings.getByRole("group", {name: permission, exact: true}).getByRole("radio", {name: choice}).check();
+      await settings.getByRole("group", {name: permission, exact: true}).getByRole("radio", {name: choice, exact: true}).check();
     }
     await option("Save changes").click();
     const confirmation = option("Hide it anyway");
