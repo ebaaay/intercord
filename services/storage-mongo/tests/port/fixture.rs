@@ -206,6 +206,10 @@ impl Fixture {
         self.dir.join(format!("mongodb-{}.sock", self.port))
     }
 
+    pub fn process_id(&self) -> u32 {
+        self.server.as_ref().unwrap().id()
+    }
+
     pub fn start(&mut self) {
         self.start_with(&[]);
     }

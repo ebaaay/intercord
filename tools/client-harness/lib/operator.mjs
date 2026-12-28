@@ -47,6 +47,7 @@ export function openLine(port, memberHost) {
   const received = [], sockets = [], connections = [], events = [];
   return {
     received, sockets, connections, events,
+    setPort(next) { port = next; },
     async request(via, path, {method = "GET", headers = {}, raw = [], body} = {}) {
       // Record before sending, including requests the gateway rejects.
       const record = {at: Date.now(), via, method, path, headers, raw, body: body?.toString(), status: "no answer"};

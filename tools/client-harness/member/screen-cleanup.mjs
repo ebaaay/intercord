@@ -2,7 +2,7 @@ const controls = ".ic-channel, .ic-members, .ic-message, .ic-composer, [contente
 
 export function memberPageState(page, {absent, permitted = [], extra = []}) {
   return page.locator("body").evaluate((body, {absent, permitted, selector}) => {
-    const contents = [body.innerHTML, body.textContent,
+    const contents = [body.ownerDocument.documentElement.outerHTML, body.textContent,
       ...Array.from(body.querySelectorAll("input, textarea"), input => input.value)].join("\n");
     return {
       hasData: absent.some(value => value && contents.includes(value)),
