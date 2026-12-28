@@ -187,10 +187,34 @@ fn client_harness(public_key: &Path) {
     for line in io::stdin().lock().lines() {
         match line.unwrap().as_str() {
             "moderation-audit" => moderation_audit(&host.database()),
+            "media-audit" => media_audit(&host),
             _ => panic!("Unexpected harness command"),
         }
     }
     gateway.finish();
+}
+
+fn media_audit(host: &Fixture) {
+    let db = host.database();
+    let mut state = serde_json::Map::new();
+    for name in ["attachments", "attachment_nonces", "messages", "nonces"] {
+        let rows: Vec<_> = db
+            .collection::<Document>(name)
+            .find(doc! {})
+            .sort(doc! {"_id": 1})
+            .run()
+            .checked()
+            .map(|row| row.checked())
+            .collect();
+        state.insert(name.into(), serde_json::json!(rows));
+    }
+    let mut objects: Vec<_> = std::fs::read_dir(host.dir.join("objects"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    objects.sort();
+    state.insert("objects".into(), serde_json::json!(objects));
+    println!("harness-media {}", serde_json::json!(state));
 }
 
 // This database holds one community. Its audit keys have several shapes,

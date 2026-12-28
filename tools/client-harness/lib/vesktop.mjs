@@ -215,6 +215,7 @@ export async function openVesktop({assets, build, start = "channel", operators, 
     const page = session.page = find();
     page.setDefaultTimeout(15_000);
     watchPage(session, violation);
+    session.downloadDirectory = directory;
     if (issuer) session.pairFile = options.env.INTERCORD_HARNESS_PAIR;
     await session.context.grantPermissions(["clipboard-read", "clipboard-write"], {origin: "https://discord.com"});
     return session;

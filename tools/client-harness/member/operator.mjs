@@ -54,10 +54,11 @@ async function gateway(directory, publicKey, cleanup) {
   }
   const port = Number(await read("harness-gateway "));
   assert.ok(Number.isInteger(port) && port > 0 && port <= 65535, "Invalid fixture gateway port");
-  return {port, async moderationAudit() {
-    child.stdin.write("moderation-audit\n");
-    return JSON.parse(await read("harness-audit "));
-  }};
+  const audit = (command, prefix) => async () => {
+    child.stdin.write(command + "\n");
+    return JSON.parse(await read(prefix));
+  };
+  return {port, moderationAudit: audit("moderation-audit", "harness-audit "), mediaAudit: audit("media-audit", "harness-media ")};
 }
 
 function issuerLine(peer) {
@@ -93,7 +94,7 @@ export async function startMemberOperator(_host, {assets, build, extraPeople}) {
     }
     const [peer] = await once(worker, "message", {signal: AbortSignal.timeout(20_000)});
     cleanup.push(() => call("close"));
-    const {port, moderationAudit} = await gateway(directory, peer.publicKey, cleanup);
+    const {port, moderationAudit, mediaAudit} = await gateway(directory, peer.publicKey, cleanup);
     const line = openLine(port, host);
     const issuer = issuerLine(peer);
     const operator = {...line, host, address, issuer, stop,
@@ -123,9 +124,9 @@ export async function startMemberOperator(_host, {assets, build, extraPeople}) {
       }
       return directory;
     };
-    const openMember = async (actor = "bob") => {
+    const openMember = async (actor = "bob", expectedMember, inactive = false) => {
       const native = await loadDesktop({gateway: {ca, port: front.port}, issuer: peer, pair: code => call("pair", {code, actor})});
-      const member = await client(native, actor === "bob" ? 1 : 2);
+      const member = await client(native, actor === "bob" ? 1 : 2, expectedMember, undefined, inactive);
       cleanup.push(member.close);
       return member;
     };
@@ -158,7 +159,9 @@ export async function startMemberOperator(_host, {assets, build, extraPeople}) {
         return messages.map(remember);
       }};
     }
-    return {...operator, owner, second, hidden, hiddenName, openMember, rememberDirectory, moderationAudit,
+    const media = new Set();
+    return {...operator, owner, second, hidden, hiddenName, openMember, rememberDirectory, moderationAudit, mediaAudit,
+      rememberMedia: (...values) => values.forEach(value => media.add(value)),
       pair: (code, actor = "bob") => call("pair", {code, actor}),
       deny, messages, post: (channel, content) => messages(channel).post(content),
       async audit(sessions) {
@@ -167,6 +170,7 @@ export async function startMemberOperator(_host, {assets, build, extraPeople}) {
         const directory = await owner.directory();
         const data = [["host", host], ["community ID", id], ["community name", directory.name]];
         for (const value of directoryData) data.push(["earlier channel or category data", value]);
+        for (const value of media) data.push(["attachment filename or ID", value]);
         for (const {id, name, topic} of [...directory.channels, ...directory.categories, ...directory.members]) {
           data.push(["directory ID", id], ["directory name", name], ["channel topic", topic]);
         }
