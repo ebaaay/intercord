@@ -311,11 +311,14 @@ export async function run({operators: [host], openSecond, ...first}) {
   ended.catch(() => {});
   await member.page.clock.pauseAt(await member.page.evaluate(() => Date.now() + 1000));
   try {
+    const earlierRefusals = new Set(screenRequests(second).filter(row => row.status === 401));
     await moderate("kicks");
     assert.equal(await ended, 1008, "The host must close the member's live connection at the kick");
     await see(member.page.getByText("You were kicked from this server", {exact: true}), "The kicked member must see the removal notice");
-    const oldSession = screenRequests(second, afterClose).filter(row => row.headers.authorization === beforeKick);
-    assert.ok(oldSession.some(row => row.method === "GET" && row.status === 401), "A member read after the live disconnect must confirm revocation");
+    const authenticated = row => row.headers.authorization && route(row).startsWith(base + "/");
+    assert.ok(screenRequests(second).some(row => authenticated(row) && row.method === "GET" && row.status === 401 && !earlierRefusals.has(row)),
+      "A refused member read must confirm the kick before the notice appears");
+    const oldSession = screenRequests(second, afterClose).filter(authenticated);
     assert.ok(oldSession.every(row => row.status === "no answer" || row.status >= 400), "No old-session request may succeed after the live disconnect");
     await clean(member, true);
   } finally {
