@@ -18,6 +18,8 @@ const button = (scope, name) => scope.getByRole("button", {name, exact: true});
 const role = (id, name, position, color, permissions) => ({id, name, position, color, hoist: true, permissions: String(permissions)});
 const ownerRole = role("fixture-owner", "Fixture Amber", 2, "#ab6209", 0n);
 const memberRole = role("fixture-member", "Fixture Blue", 1, "#235cc7", manageRoles | send);
+const otherRole = {...role("fixture-other", "Fixture Other", 4, null, 0n), hoist: false};
+const rule = (type, id, allow, deny) => ({type, id, allow: String(allow), deny: String(deny)});
 
 export async function run({operators: [host], openSecond, ...first}) {
   const {owner} = host;
@@ -76,12 +78,14 @@ export async function run({operators: [host], openSecond, ...first}) {
   const parent = await create(category, "category");
   const channel = await create(room, "text", parent);
   const messages = "/channels/" + channel + "/messages";
-  const seeded = await host.messages(channel).post(post);
+  await host.messages(channel).post(post);
   const {members} = await owner.directory();
   const bob = members.find(({id}) => id !== owner.memberId);
   const alice = members.find(({id}) => id === owner.memberId);
-  assert.equal(members.length, 2, "The host must have exactly two signed-in members");
+  assert.ok(members.length === 2 && Number.isSafeInteger(alice?.generation) && Number.isSafeInteger(bob?.generation),
+    "The host must have exactly two active membership generations");
   const assign = ({id: member, generation}, roleIds) => ({member, generation, roleIds});
+  const assignments = [assign(alice, [ownerRole.id]), assign(bob, [memberRole.id, otherRole.id])];
   const everyone = (config, bits) => {
     config.roles.find(({id}) => id === "everyone").permissions = String(bits);
   };
@@ -102,14 +106,28 @@ export async function run({operators: [host], openSecond, ...first}) {
     try {
       for (const {client: {page}} of screens) await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
       await replace(change);
-      for (const screen of screens) await screen.client.eventually(() => !!notice(screen, from, "event", "update"), true,
-        "The owner fixture's role change must invalidate both live catalogs");
-      await check();
-      assert.ok(screens.every((screen, index) => sockets[index] && watchedSocket(screen) === sockets[index]),
-        "Connected role changes must apply over the original sockets");
+      for (const screen of screens) {
+        const {client} = screen;
+        await client.eventually(() => !!notice(screen, from, "event", "update"), true,
+          "The owner fixture's role change must invalidate both live catalogs");
+        const after = notice(screen, from, "event", "update").requests;
+        let elapsed = 0;
+        await client.eventually(async () => {
+          // Run the catalog notice's spread timer. Even the fallback directory poll takes a minute.
+          if (elapsed < 6000) {
+            await client.page.clock.runFor(500);
+            elapsed += 500;
+          }
+          return host.received.slice(after).some(row => row.via === via(screen) &&
+            row.path.split("?")[0] === base + "/directory" && row.status === 200);
+        }, true, "Both screens must read the changed catalog on the live notice");
+      }
     } finally {
       await Promise.all(screens.map(({client}) => client.page.clock.resume()));
     }
+    await check();
+    assert.ok(screens.every((screen, index) => sockets[index] && watchedSocket(screen) === sockets[index]),
+      "Connected role changes must apply over the original sockets");
   }
   async function editRules(name, type, target, changes) {
     await openSettings();
@@ -124,8 +142,6 @@ export async function run({operators: [host], openSecond, ...first}) {
     await option("Save changes").click();
     const confirmation = option("Hide it anyway");
     const dirty = settings.getByRole("group", {name: "Unsaved changes"});
-    await confirmation.or(settings.getByRole("heading", {name: `Permissions of ${name}`, exact: true}))
-      .first().waitFor();
     // The confirmation can be shown after the save is requested.
     await admin.eventually(async () => !await dirty.isVisible() || await confirmation.isVisible(), true, "The override edit must save or ask for confirmation");
     if (await confirmation.isVisible()) await confirmation.click();
@@ -136,30 +152,35 @@ export async function run({operators: [host], openSecond, ...first}) {
     if (!await log(client).isVisible()) await client.room(room).click();
     await client.row(post).waitFor();
   };
-  async function screenAccess(client, readable, writable, label, draft) {
-    const expected = ["general", "arcade-fixture", ...(client === admin ? [host.hiddenName] : []), ...readable ? [room] : []].sort();
+  async function screenAccess(client, readable, writable, label, absent = []) {
+    const expected = ["general", "arcade-fixture", ...(client === admin ? [host.hiddenName] : []), ...(readable ? [room] : [])].sort();
     await client.eventually(async () => (await client.rooms()).sort(), expected, label + " channel list");
     if (readable) {
       await openRoom(client);
       await client.eventually(() => client.composer.count(), Number(writable), label + " composer");
       await client.row(post).getByRole("article").click({button: "right"});
-      const reply = client.menu.getByRole("menuitem", {name: "Reply", exact: true});
-      await client.menu.waitFor();
-      assert.equal(await reply.count(), Number(writable), label + " Reply action");
+      const actions = writable ? ["Reply", "Copy Text", "Copy Message ID"] : ["Copy Text", "Copy Message ID"];
+      if (client === admin) {
+        actions.unshift("Edit Message");
+        actions.splice(-1, 0, "Delete Message");
+      }
+      assert.ok(JSON.stringify(await client.menuItems()) === JSON.stringify(actions), "Role message menu disagreed with the fixture");
       await client.closeMenu();
     } else {
       await client.eventually(() => log(client).count(), 0, label + " conversation");
     }
-    const absent = readable ? [draft] : [channel, room, category, seeded.id, post, draft];
     const body = client.page.locator("body");
-    const contents = (await body.innerHTML()) + (await body.textContent());
+    const contents = await body.evaluate(node => [node.innerHTML, node.textContent,
+      ...Array.from(node.querySelectorAll("input, textarea"), input => input.value)].join("\n"));
     assert.ok(!absent.some(value => value && contents.includes(value)), "Role screen cleanup disagreed with the fixture");
     assert.ok(await client.page.evaluate(value => window.memberRolesDocument === value, mark), "Role changes must apply without a reload");
   }
   async function checkAccess(readable, writable, label, draft) {
     const before = await host.messages(channel).history();
     const actor = via(second);
-    await result(await direct(actor, messages), readable ? 200 : 403, "Role history result disagreed with the fixture");
+    const read = await result(await direct(actor, messages), readable ? 200 : 403, "Role history result disagreed with the fixture");
+    if (readable) assert.deepEqual(read.map(({id, content}) => [id, content]), before.map(({id, content}) => [id, content]),
+      "Both member and owner must read the complete channel history");
     const content = "Fixture direct post " + label;
     await result(await direct(actor, messages, "POST", {content, nonce: randomUUID()}), writable ? 200 : 403,
       "Role posting result disagreed with the fixture");
@@ -170,26 +191,39 @@ export async function run({operators: [host], openSecond, ...first}) {
     } else {
       assert.ok(JSON.stringify(after) === JSON.stringify(before), "Role post storage disagreed with the fixture");
     }
-    await screenAccess(member, readable, writable, label, draft);
+    const absent = readable ? [draft] : [channel, room, category, draft, ...after.flatMap(({id, content}) => [id, content])];
+    await screenAccess(member, readable, writable, label, absent);
     await screenAccess(admin, true, true, label + " owner");
   }
 
   await liveChange(config => {
     everyone(config, reader | send);
-    config.roles.push(ownerRole, {...memberRole, permissions: String(manageRoles)});
-    config.assignments = [assign(alice, [ownerRole.id]), assign(bob, [memberRole.id])];
+    config.roles.push(ownerRole, {...memberRole, permissions: String(manageRoles)}, otherRole);
+    config.assignments = assignments;
   }, () => checkAccess(true, true, "Everyone grant"));
   await liveChange(config => everyone(config, reader), () => checkAccess(true, false, "Everyone grant removed"));
   await liveChange(config => { config.roles = config.roles.map(row => row.id === memberRole.id ? memberRole : row); },
     () => checkAccess(true, true, "Assigned role grant"));
 
   await editRules(category, "Category", "role:everyone", [["View Channels", "Deny"], ["Send Messages", "Deny"]]);
-  assert.equal((await owner.permissions(channel)).synced, true, "The channel must inherit the category rules");
+  const categoryRule = rule("role", "everyone", 0n, view | send);
+  async function rulesAre(synced, rules) {
+    const current = await owner.permissions(channel);
+    const sorted = entries => entries.slice().sort((a, b) => a.id.localeCompare(b.id));
+    assert.deepEqual([current.synced, sorted(current.rules)], [synced, sorted(rules)], "The host must store the full set of effective rules");
+  }
+  await rulesAre(true, [categoryRule]);
   await checkAccess(false, false, "Category deny");
   await editRules(room, "Text", "role:" + memberRole.id, [["View Channels", "Allow"], ["Send Messages", "Allow"]]);
-  assert.equal((await owner.permissions(channel)).synced, false, "Editing a synced channel must give it its own rules");
-  await checkAccess(true, true, "Channel role allow");
+  const roleAllow = rule("role", memberRole.id, view | send, 0n);
+  await rulesAre(false, [categoryRule, roleAllow]);
+  await checkAccess(true, true, "Channel role allow over everyone deny");
+  await editRules(room, "Text", "role:" + otherRole.id, [["View Channels", "Deny"]]);
+  const higherDeny = rule("role", otherRole.id, 0n, view);
+  await rulesAre(false, [categoryRule, roleAllow, higherDeny]);
+  await checkAccess(true, true, "Channel role allow over higher role deny");
   await editRules(room, "Text", "member:" + bob.id, [["Send Messages", "Deny"]]);
+  await rulesAre(false, [categoryRule, roleAllow, higherDeny, rule("member", bob.id, 0n, send)]);
   await checkAccess(true, false, "Member deny");
   await openSettings();
   await option(`Edit ${room}, Text`).click();
@@ -202,6 +236,7 @@ export async function run({operators: [host], openSecond, ...first}) {
   }
   await option("Save changes").click();
   await closeSettings();
+  await rulesAre(false, [rule("role", "everyone", 0n, view), rule("role", memberRole.id, view, 0n), higherDeny]);
   await checkAccess(true, true, "Member rule removed");
 
   // The member has Manage Roles, but replacement is owner-only on this host.
@@ -237,14 +272,16 @@ export async function run({operators: [host], openSecond, ...first}) {
   async function typing(label) {
     await openRoom(member);
     const draft = "Fixture unsent " + label;
-    await member.composer.fill(draft);
+    await member.composer.click();
+    await member.composer.press("Control+a");
+    await member.page.keyboard.type(draft);
     assert.equal(await member.composer.innerText(), draft, "The member must be typing in the affected channel");
     return draft;
   }
   const restore = async () => {
     await liveChange(config => {
       config.roles = [...config.roles.filter(({id}) => id !== memberRole.id), memberRole];
-      config.assignments = [assign(alice, [ownerRole.id]), assign(bob, [memberRole.id])];
+      config.assignments = assignments;
       const rules = config.channels.find(({id}) => id === channel).overwrites;
       if (!rules.some(({id}) => id === memberRole.id)) rules.push({type: "role", id: memberRole.id, allow: String(view), deny: "0"});
     }, () => screenAccess(member, true, true, "Role restored"));
@@ -252,8 +289,8 @@ export async function run({operators: [host], openSecond, ...first}) {
   const removeRole = config => {
     config.roles = config.roles.filter(({id}) => id !== memberRole.id);
     config.assignments = config.assignments.filter(({member}) => member !== bob.id);
-    config.channels.find(({id}) => id === channel).overwrites = config.channels.find(({id}) => id === channel).overwrites
-      .filter(({id}) => id !== memberRole.id);
+    const edited = config.channels.find(({id}) => id === channel);
+    edited.overwrites = edited.overwrites.filter(({id}) => id !== memberRole.id);
   };
   const taken = await typing("assignment removed");
   await liveChange(config => { config.assignments = config.assignments.filter(({member}) => member !== bob.id); },
@@ -269,14 +306,19 @@ export async function run({operators: [host], openSecond, ...first}) {
 
   const offline = await typing("role deleted during outage");
   const old = watchedSocket(second);
+  assert.ok(old, "The outage must start with a live member socket");
+  await member.page.clock.pauseAt(await member.page.evaluate(() => Date.now() + 1000));
   second.bridge.faults.holdLiveUpgrade = true;
   try {
     old.terminate();
-    await member.eventually(() => !!watchedSocket(second), false, "The member must be disconnected before the role is deleted");
+    await member.eventually(() => old.readyState, old.CLOSED, "The member must be disconnected before the role is deleted");
     await replace(removeRole);
-    assert.ok(!watchedSocket(second), "The member must miss live delivery during the deletion");
+    assert.equal(await member.composer.innerText(), offline, "The disconnected member must still have its draft before reconnect");
     const resultAfter = host.events.length;
+    // Held attempts may have reached the host but never finished the client upgrade.
+    host.desktopSockets(via(second)).forEach(socket => socket.terminate());
     second.bridge.faults.holdLiveUpgrade = false;
+    await member.page.clock.resume();
     await ready(second, resultAfter, old);
     await member.eventually(() => host.received.slice(notice(second, resultAfter, "ready").requests).some(row =>
       row.via === via(second) && row.path.split("?")[0] === base + "/directory" && row.status === 200), true,
@@ -284,5 +326,6 @@ export async function run({operators: [host], openSecond, ...first}) {
     await checkAccess(false, false, "Role deleted during outage", offline);
   } finally {
     second.bridge.faults.holdLiveUpgrade = false;
+    await member.page.clock.resume();
   }
 }
