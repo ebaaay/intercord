@@ -52,6 +52,8 @@ Install the root and identity dependencies with `npm ci --ignore-scripts` and `n
 
 `member-admin` creates, renames, moves, reorders, hides, restores and deletes a text channel using Server Settings while a signed-in fixture member observes the host. In a fresh Vesktop profile the ordinary member sees the changes made by the fixture owner. The scenario checks the host's refusal of member management requests, the slowmode countdown and preserved draft, the owner's bypass, and the directory across socket reconnects and reopening the community. The fixture prepares the two categories and their anchor channel.
 
+`member-admin-catalog` uses two signed-in Vesktop profiles to check category and announcement management, announcement posting rights, category permission inheritance, and permissions when moving a channel. The owner makes changes through Server Settings and the member sees their effects live and after reconnecting.
+
 `member-moderation` uses the member menu and server settings as the owner, then opens a fresh profile as the affected member. It checks timeout expiry, removal and reconnects, kick and ban notices, sign-in and rejoining after removal, and rank checks in the menu and at the host. It reads the moderation receipts directly from the fixture's MongoDB and checks them against the successful requests.
 
 ## Network rules

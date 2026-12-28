@@ -68,20 +68,28 @@ async function pass({client, session, bridge}, host, peer, {from, to, sourceAnch
     assert.equal(await sub, "refresh", "The fixture observer must connect to the live catalog");
     await wait(() => !!notice(liveFrom, "fixture owner", "ready"), true, "The fixture observer must receive live readiness");
     const update = async (action, ui, label) => {
-      const start = host.events.length;
+      const start = host.events.length, requestStart = host.received.length, began = Date.now();
       const live = peer.native.nextDirectoryUpdate(peer.event, key);
+      const trace = async () => {
+        const fixture = await live;
+        const writes = host.received.slice(requestStart).filter(({method}) => method !== "GET")
+          .map(({via, method, status, at}) => [via, method, status, at - began]);
+        const frames = host.events.slice(Math.max(0, start - 3)).map(({via, op, kind, at}) => [via, op, kind, at - began]);
+        return `fixture ${fixture}, owner on screen ${onScreenOwner}, writes ${JSON.stringify(writes)}, frames ${JSON.stringify(frames)}`;
+      };
       if (onScreenOwner) await ui();
       else {
         // Prevent directory polling from making the member's live assertion pass.
         await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
         try {
           await authorized(action, label);
-          await wait(() => !!notice(start, via, "event", "update"), true, label + " must reach Vesktop over the live socket");
+          await wait(() => !!notice(start, via, "event", "update"), true, label + " must reach Vesktop over the live socket")
+            .catch(async () => { throw new Error(`${label} must reach Vesktop over the live socket (${await trace()})`); });
         } finally {
           await page.clock.resume();
         }
       }
-      assert.equal(await live, "refresh", label + " must refresh the fixture over its live socket");
+      if (await live !== "refresh") throw new Error(`${label} must refresh the fixture over its live socket (${await trace()})`);
     };
     const authorized = async (action, label) => {
       const changed = await saved(owner, action, label + " must succeed through the owner fixture");
@@ -113,8 +121,10 @@ async function pass({client, session, bridge}, host, peer, {from, to, sourceAnch
     const reopen = async () => {
       await client.leaveThroughDiscord();
       await client.closed(discord, "Closing the community must return to Discord");
+      const start = host.events.length;
       await client.pin().click();
       await seen(client.room("general"), "The signed-in community must reopen");
+      await wait(() => !!notice(start, via, "ready"), true, "The reopened community must subscribe before the next catalog change");
     };
     const peerChannel = async () => (await directory(peer)).channels.find(channel => channel.id === id);
     const order = async label => {
@@ -154,8 +164,11 @@ async function pass({client, session, bridge}, host, peer, {from, to, sourceAnch
     }, "Moving the channel between categories");
     assert.equal((await peerChannel())?.categoryId, to, "The fixture must see the new category");
     await screenOrder([anchor, renamed], "The moved channel must appear after the destination anchor");
-    await update({action: "move", id, from: place(to, after), to: place(to)}, () =>
-      click(option("Move " + renamed + " up"), "The owner must be able to reorder the channel"), "Reordering the channel");
+    await update({action: "move", id, from: place(to, after), to: place(to)}, async () => {
+      const destinationList = settings.getByRole("list", {name: "Channels in " + destination, exact: true});
+      await click(destinationList.getByRole("button", {name: "Move " + renamed + " up", exact: true}),
+        "The owner must be able to reorder the channel in its new category");
+    }, "Reordering the channel");
     await order("The reordered channel must precede its destination anchor");
 
     const slowChange = {slowmode: {from: 0, to: slowmode}};
