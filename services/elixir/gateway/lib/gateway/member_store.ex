@@ -62,7 +62,7 @@ defmodule Intercord.Gateway.MemberStore do
   Clients see all three as 503. `{:error, {:rate_limited, wait_ms, slowmode?}}`
   is a 429 whose wait is known.
   """
-  def request(command) do
+  def request(command, priority \\ :normal) do
     forget_removal()
     max_request = request_limit(command)
     max_reply = reply_limit(command)
@@ -73,9 +73,11 @@ defmodule Intercord.Gateway.MemberStore do
          # A stuck process must not collect messages. The exact limit is
          # enforced inside, where callers cannot race each other.
          {:message_queue_len, n} when n < @max_waiting <- Process.info(pid, :message_queue_len) do
-      deadline = System.monotonic_time(:millisecond) + @timeout
+      deadline = System.monotonic_time(:millisecond) + if(priority == :idle, do: 75, else: @timeout)
+      call = {deadline, bytes, max_reply}
+      call = if priority == :idle, do: {:idle, call}, else: call
 
-      case GenServer.call(pid, {deadline, bytes, max_reply}, @call_timeout) do
+      case GenServer.call(pid, call, @call_timeout) do
         %{"ok" => true} = reply -> {:ok, Map.delete(reply, "ok")}
         %{"ok" => false, "error" => "rate_limited"} = reply -> {:error, rate_limit(reply)}
         %{"ok" => false, "error" => "unauthorized", "because" => why} -> removed(why)
@@ -171,6 +173,18 @@ defmodule Intercord.Gateway.MemberStore do
   def handle_info(_, state), do: {:noreply, state}
 
   @impl true
+  def handle_call({:idle, {deadline, bytes, max_reply}}, from, state) do
+    left = remaining(deadline)
+
+    if state.deadlines and state.port != nil and state.current == nil and
+         :queue.is_empty(state.waiting) and left > 0 and
+         Process.info(self(), :message_queue_len) == {:message_queue_len, 0} do
+      {:noreply, start(state, from, timed(bytes, left, state), max_reply, left)}
+    else
+      {:reply, :not_sent, state}
+    end
+  end
+
   def handle_call({deadline, _, _} = command, from, state) do
     cond do
       state.port == nil or remaining(deadline) <= 0 ->

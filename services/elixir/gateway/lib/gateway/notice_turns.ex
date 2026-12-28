@@ -49,6 +49,12 @@ defmodule Intercord.Gateway.NoticeTurns do
   """
   def change(channel), do: GenServer.cast(__MODULE__, {:change, self(), channel})
 
+  def idle?, do: GenServer.call(__MODULE__, :idle?)
+
+  @impl true
+  def handle_call(:idle?, _, state),
+    do: {:reply, state.check == nil and state.asked == %{}, state}
+
   # `asked` has the sockets that wait. `rounds` has, for each kind, the number of
   # the present round and the channels and members that had their turn in it.
   @impl true

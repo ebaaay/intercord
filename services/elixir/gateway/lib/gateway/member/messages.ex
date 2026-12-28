@@ -43,7 +43,8 @@ defmodule Intercord.Gateway.Member.Messages do
   def dispatch(conn, _, "GET", path) do
     with [channel] <-
            Regex.run(~r/\A\/v1\/channels\/([A-Za-z0-9_-]{1,128})\/messages\z/, path,
-             capture: :all_but_first),
+             capture: :all_but_first
+           ),
          {:ok, session} <- bearer(conn),
          {:ok, %{"members" => members, "messages" => messages}} <-
            MemberStore.request(%{op: "history", channel: channel, session: session}),
@@ -60,7 +61,8 @@ defmodule Intercord.Gateway.Member.Messages do
   def dispatch(conn, config, "POST", path) do
     with [channel] <-
            Regex.run(~r/\A\/v1\/channels\/([A-Za-z0-9_-]{1,128})\/messages\z/, path,
-             capture: :all_but_first) do
+             capture: :all_but_first
+           ) do
       post_message(conn, config, channel)
     else
       _ -> {:error, 404}
@@ -84,11 +86,11 @@ defmodule Intercord.Gateway.Member.Messages do
            MemberStore.request(%{op: "auth", session: session}),
          {:ok, fields} <- body(conn),
          {:ok, command} <- post_command(fields) do
-      command
-      |> Map.merge(%{session: session, channel: channel})
-      |> MemberStore.request()
+      raw = MemberStore.request(Map.merge(command, %{session: session, channel: channel}))
+
+      raw
       |> posted(command, author)
-      |> ChannelMessages.announce(config, channel, :create)
+      |> ChannelMessages.announce(raw, config, channel, :create)
     else
       {:error, _} = error -> error
       _ -> {:error, 503}

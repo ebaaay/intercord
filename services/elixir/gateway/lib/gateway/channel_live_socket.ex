@@ -5,7 +5,7 @@ defmodule Intercord.Gateway.ChannelLiveSocket do
   """
   @behaviour WebSock
 
-  alias Intercord.Gateway.{LiveFeed, MemberStore, MessageWatch}
+  alias Intercord.Gateway.{LiveFeed, MemberStore, MessageWatch, Typing}
   alias Intercord.Gateway.Member.Fields
 
   @max_frame 256
@@ -32,7 +32,9 @@ defmodule Intercord.Gateway.ChannelLiveSocket do
         epoch: ready.epoch,
         seq: ready.seq,
         monitor: Process.monitor(feed),
-        watch: MessageWatch.new()
+        watch: MessageWatch.new(),
+        typing: nil,
+        last_typing: nil
       }
 
       {:push, Enum.map(frames, &encode/1), state}
@@ -51,9 +53,13 @@ defmodule Intercord.Gateway.ChannelLiveSocket do
         deliver(%{op: "pong", epoch: state.epoch, seq: state.seq}, state)
 
       {:ok, %{"op" => "watch", "channel" => channel} = watch} when map_size(watch) == 2 ->
-        if is_nil(channel) or Fields.valid_id?(channel),
-          do: {:ok, %{state | watch: MessageWatch.watch(state.watch, channel)}},
-          else: {:stop, :normal, 1008, state}
+        watch(state, channel, false)
+
+      {:ok, %{"op" => "watch", "channel" => channel, "typing" => true} = watch} when map_size(watch) == 3 ->
+        watch(state, channel, true)
+
+      {:ok, %{"op" => "typing", "channel" => channel} = frame} when map_size(frame) == 2 ->
+        if Fields.valid_id?(channel), do: typing_start(state, channel), else: {:stop, :normal, 1008, state}
 
       _ ->
         {:stop, :normal, 1008, state}
@@ -93,10 +99,74 @@ defmodule Intercord.Gateway.ChannelLiveSocket do
   def handle_info({:reauthorize, attempt}, %{pending: frames} = state),
     do: flush(frames, attempt, Map.delete(state, :pending))
 
+  def handle_info(:typing_poll, state) do
+    Process.send_after(self(), :typing_poll, 400)
+
+    if typing_ready?(state) do
+      Typing.poll(scope(state, state.watch.channel), state.sign_in, state.member, state.typing)
+    end
+
+    {:ok, state}
+  end
+
+  def handle_info({:typing_checked, {_, _, channel} = scope, checked, began}, state) do
+    changed = state.watch.changed
+
+    if channel == state.watch.channel and is_integer(state.typing) do
+      marks =
+        if quiet?(state) and (changed == nil or began > changed),
+          do: Enum.filter(Typing.fresh(scope, state.member, state.typing), &(&1 in checked)),
+          else: []
+
+      seen = Enum.reduce(checked, state.typing, fn mark, seen -> max(elem(mark, 2), seen) end)
+
+      frames =
+        for {_, member, _, timestamp, _} <- marks,
+            do: encode(%{op: "typing", channel: channel, member: member, timestamp: timestamp})
+
+      state = %{state | typing: seen}
+      if frames == [], do: {:ok, state}, else: {:push, frames, state}
+    else
+      {:ok, state}
+    end
+  end
+
   def handle_info({:DOWN, ref, :process, _, _}, %{monitor: ref} = state),
     do: {:stop, {:shutdown, :restart}, state}
 
   def handle_info(_, state), do: {:ok, state}
+
+  defp watch(state, channel, typing) do
+    if is_nil(channel) or Fields.valid_id?(channel) do
+      enabled = typing and channel != nil
+      if enabled and state.typing == nil, do: Process.send_after(self(), :typing_poll, 400)
+      seen = if enabled, do: Typing.version(), else: state.typing && false
+      {:ok, %{state | watch: MessageWatch.watch(state.watch, channel), typing: seen}}
+    else
+      {:stop, :normal, 1008, state}
+    end
+  end
+
+  defp typing_start(state, channel) do
+    now = System.monotonic_time(:millisecond)
+
+    if (state.last_typing == nil or now - state.last_typing >= 1_000) and quiet?(state) do
+      Typing.start(scope(state, channel), state.sign_in, state.member)
+      {:ok, %{state | last_typing: now}}
+    else
+      {:ok, state}
+    end
+  end
+
+  defp typing_ready?(state),
+    do: is_integer(state.typing) and is_binary(state.watch.channel) and quiet?(state)
+
+  defp quiet?(state),
+    do:
+      not state.watch.waiting and not Map.has_key?(state, :pending) and
+        Process.info(self(), :message_queue_len) == {:message_queue_len, 0}
+
+  defp scope(state, channel), do: {state.origin, state.community, channel}
 
   defp authorize(session) do
     case MemberStore.request(%{op: "auth", session: session}) do
@@ -104,8 +174,11 @@ defmodule Intercord.Gateway.ChannelLiveSocket do
       when is_binary(member) and is_binary(sign_in) ->
         {:ok, sign_in, member}
 
-      {:error, code} when code in [401, 403] -> {:error, :revoked}
-      _ -> {:error, :temporary}
+      {:error, code} when code in [401, 403] ->
+        {:error, :revoked}
+
+      _ ->
+        {:error, :temporary}
     end
   end
 

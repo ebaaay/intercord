@@ -9,7 +9,7 @@ defmodule Intercord.Gateway.Member.ChannelMessages do
 
   @behaviour Intercord.Gateway.MemberGateway
 
-  alias Intercord.Gateway.{LiveFeed, MemberGateway, MemberHistory, MemberStore}
+  alias Intercord.Gateway.{LiveFeed, MemberGateway, MemberHistory, MemberStore, Typing}
   alias Intercord.Gateway.Member.{Fields, Messages}
   import Intercord.Gateway.Member.Fields, only: [valid_id?: 1, valid_content?: 1, strictly_increasing?: 1]
   import MemberGateway, only: [bearer: 1, body: 1]
@@ -50,7 +50,11 @@ defmodule Intercord.Gateway.Member.ChannelMessages do
   Tell clients that watch the channel that its messages changed. After an
   unclear answer the change may have been saved, so they are told as well.
   """
-  def announce(result, config, channel, kind) do
+  def announce(result, raw, config, channel, kind) do
+    with :create <- kind, {:ok, %{"replay" => false}} <- raw, {:ok, %{"authorId" => member}} <- result do
+      Typing.clear({config.origin, config.community, channel}, member)
+    end
+
     changed =
       case result do
         {:ok, _} -> true
@@ -107,16 +111,16 @@ defmodule Intercord.Gateway.Member.ChannelMessages do
   defp write(conn, config, channel, id, kind) do
     checked(channel, fn ->
       with {:ok, session} <- bearer(conn),
-           true <- is_nil(id) or sequence(id) != nil || {:error, 404},
+           true <- (is_nil(id) or sequence(id) != nil) || {:error, 404},
            {:ok, %{"active" => true, "member" => member}} <-
              MemberStore.request(%{op: "auth", session: session}),
            {:ok, fields} <- body(conn),
            {:ok, command} <- command(kind, fields, id) do
-        command
-        |> Map.merge(%{session: session, channel: channel})
-        |> MemberStore.request()
+        raw = MemberStore.request(Map.merge(command, %{session: session, channel: channel}))
+
+        raw
         |> accepted(kind, command, member)
-        |> announce(config, channel, kind)
+        |> announce(raw, config, channel, kind)
       else
         {:error, _} = error -> error
         _ -> {:error, 503}

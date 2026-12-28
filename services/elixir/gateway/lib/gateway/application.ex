@@ -22,6 +22,7 @@ defmodule Intercord.Gateway.Application do
             {Intercord.Gateway.VoiceLeases, []},
             {Intercord.Gateway.UploadSlots, []},
             NoticeTurns,
+            Intercord.Gateway.Typing,
             LiveFeed,
             Endpoint,
             # Last, so that its end takes nothing else down.
@@ -57,6 +58,6 @@ defmodule Intercord.Gateway.Application do
         lab -> [{LabStore, lab}]
       end
 
-    stores ++ [NoticeTurns, LiveFeed, Endpoint]
+    stores ++ [NoticeTurns, Intercord.Gateway.Typing, LiveFeed, Endpoint]
   end
 end

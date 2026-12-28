@@ -71,6 +71,11 @@ defmodule Intercord.Gateway.Member.Directory do
           else: metadata
 
       metadata =
+        if policy.member_directory and policy.message_actions and policy.deadlines,
+          do: Map.put(metadata, :memberTyping, %{version: 1}),
+          else: metadata
+
+      metadata =
         if policy.attachment_limits,
           do: Map.put(metadata, :attachmentLimits, policy.attachment_limits),
           else: metadata
@@ -166,6 +171,7 @@ defmodule Intercord.Gateway.Member.Directory do
              invites: Map.has_key?(reply, "invites"),
              forum_pagination: Map.has_key?(reply, "forumPagination"),
              member_directory: directory === 1,
+             deadlines: reply["deadlines"] === 1,
              attachment_limits: limits
            }}
         else
