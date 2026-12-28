@@ -92,7 +92,7 @@ export async function run({operators: [host], openSecond, ...first}) {
   }
   const names = [png, note].map(sample => sample.name);
   host.rememberMedia(...names, large.name, ...queued.map(sample => sample.name));
-  const mediaRow = client => client.page.locator(".ic-history li[id^='ic-post-']").filter({has: client.row(post)});
+  const mediaRow = client => client.page.locator(".ic-history li[id^='ic-post-']").filter({hasText: post});
   const attach = member.page.getByLabel("Attach files", {exact: true});
   const send = button(member.page, "Send with attachments");
   const selected = () => member.page.getByRole("list", {name: "Selected attachments"}).locator("bdi").allTextContents();
