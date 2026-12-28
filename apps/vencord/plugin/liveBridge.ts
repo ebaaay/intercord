@@ -1,6 +1,6 @@
 import { createLive, type LiveConnect } from "./live";
 
-type Notice = "refresh" | "resync" | "idle" | "closed" | "revoked";
+type Notice = "refresh" | "resync" | "offline" | "idle" | "closed" | "revoked";
 // "refresh": read the messages now, and the next change will be announced.
 // "offline": no change will be announced, so keep polling.
 type MessageNotice = "refresh" | "offline" | "idle" | "closed";
@@ -63,10 +63,16 @@ export function liveBridge(connect: LiveConnect) {
             if (ready) reconnecting = false;
         },
         status(active) {
-            ready = active;
-            if (active) return;
+            if (active) {
+                const wasReconnecting = reconnecting;
+                ready = true;
+                reconnecting = false;
+                if (wasReconnecting) notify("resync");
+                return;
+            }
+            ready = false;
             reconnecting = true;
-            queueMicrotask(() => notify("refresh"));
+            queueMicrotask(() => notify("offline"));
         },
         revoked: () => notify("revoked"),
         messages(notice) {

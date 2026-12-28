@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { createSpread } from "../plugin/liveSpread.ts";
+import { createDirectoryTimer } from "../plugin/directoryTimer.ts";
 import { createRuntime } from "./componentRuntime.mjs";
 
 test("a read waits one to two seconds, and answers every notice until then", t => {
@@ -24,6 +25,24 @@ test("a read waits one to two seconds, and answers every notice until then", t =
     spread.stop();
     t.mock.timers.tick(5000);
     assert.equal(reads, 1, "nothing is read after the view has closed");
+});
+
+test("the directory timer has no healthy reads, retries offline, and stops on reconnect or close", t => {
+    t.mock.timers.enable({ apis: ["setInterval"] });
+    let reads = 0;
+    const timer = createDirectoryTimer(() => reads++);
+    t.mock.timers.tick(600_000);
+    assert.equal(reads, 0);
+    timer.start();
+    t.mock.timers.tick(600_000);
+    assert.equal(reads, 10);
+    timer.stop();
+    t.mock.timers.tick(600_000);
+    assert.equal(reads, 10);
+    timer.start();
+    timer.stop();
+    t.mock.timers.tick(60_000);
+    assert.equal(reads, 10);
 });
 
 test("only a live notice waits, and a closed view drops it", async () => {

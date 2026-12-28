@@ -164,15 +164,17 @@ test("a reconnect refreshes permissions and history even during a burst of event
     assert.equal(await bridge.wait(), "refresh");
     const waiting = bridge.wait();
     handlers.close();
-    assert.equal(await waiting, "refresh");
+    assert.equal(await waiting, "offline");
     t.mock.timers.tick(1000);
     handlers.message('{"op":"reset","epoch":"second","seq":0}');
     handlers.message('{"op":"ready","epoch":"second","seq":0}');
-    handlers.message('{"op":"event","epoch":"second","seq":1,"kind":"update"}');
     assert.equal(await bridge.wait(), "resync");
     const pending = bridge.wait();
+    handlers.message('{"op":"event","epoch":"second","seq":1,"kind":"update"}');
+    assert.equal(await pending, "refresh");
+    const closed = bridge.wait();
     bridge.stop();
-    assert.equal(await pending, "closed");
+    assert.equal(await closed, "closed");
 });
 
 test("clients that heard the same notice do not go on in step", async t => {
@@ -285,7 +287,7 @@ test("a missed delete waits for ready and a refused upgrade stops only that wind
     assert.deepEqual(await Promise.all(watches), ["refresh", "refresh"]);
 
     offline.emit("close");
-    assert.equal(await next(b), "refresh");
+    assert.equal(await next(b), "offline");
     online.frame("event", 6, "delete");
     assert.equal(await next(a), "refresh");
     assert.deepEqual(await lab.history(a, ...channel), []);
@@ -301,7 +303,7 @@ test("a missed delete waits for ready and a refused upgrade stops only that wind
     }
     const interrupted = await replay(1000);
     interrupted.socket.emit("close");
-    assert.equal(await interrupted.pending, "refresh");
+    assert.equal(await interrupted.pending, "offline");
     const resumed = await replay(2000);
     resumed.socket.frame("ready", 6);
     assert.equal(await resumed.pending, "resync");

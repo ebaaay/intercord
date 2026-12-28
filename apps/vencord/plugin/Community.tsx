@@ -21,6 +21,7 @@ import { keepDrafts, keptDrafts } from "./draftStore";
 import { guardHeldKeys, scrollPage } from "./messageKeys";
 import { focusView } from "./rowFocus";
 import { createDirectoryRefresh, reconcileDirectory } from "./directoryRefresh";
+import { createDirectoryTimer, type DirectoryTimer } from "./directoryTimer";
 import { createSpread } from "./liveSpread";
 import { refreshWhenShown } from "./shownRefresh";
 import { useTimeoutEnd } from "./TimeoutNotice";
@@ -106,6 +107,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
     }, [reads, address, read, server]);
     const [expanded, setExpanded] = useState(() => window.innerWidth >= 1000);
     const refreshDirectory = useRef<() => void>(() => {});
+    const directoryTimer = useRef<DirectoryTimer | undefined>(undefined);
     const spread = useMemo(createSpread, []);
     useEffect(() => spread.stop, []);
     const forumRefresh = useRef<(idle?: boolean) => void>(() => {});
@@ -141,10 +143,12 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
             });
         }, () => document.hidden, resumeDirectory, () => visible.current ?? source);
         refreshDirectory.current = check;
-        const timer = setInterval(check, 60_000);
+        const timer = directoryTimer.current = createDirectoryTimer(() => refreshDirectory.current());
+        if (!session || !directoryLive) timer.start();
         return () => {
             stop();
-            clearInterval(timer);
+            timer.stop();
+            if (directoryTimer.current === timer) directoryTimer.current = undefined;
         };
     }, [address, source, session]);
 
@@ -167,7 +171,12 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
                 let notice = await first;
                 while (!stopped && notice !== "closed" && notice !== "revoked") {
                     pause = 2000;
-                    if (notice !== "idle") {
+                    if (notice === "offline") {
+                        directoryTimer.current?.start();
+                    } else {
+                        directoryTimer.current?.stop();
+                    }
+                    if (notice !== "idle" && notice !== "offline") {
                         spread.run(() => {
                             // The directory does not say who owns the community.
                             readOwnership(true);
@@ -187,6 +196,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
                 }
             } catch {
                 // Polling continues while there is no live route.
+                directoryTimer.current?.start();
             }
             if (stopped) return;
             // The open channel's notices ended with it. It asks again on the new one.
