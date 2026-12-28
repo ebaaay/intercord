@@ -2,21 +2,22 @@ import { Button } from "@components/Button";
 import { classes } from "@utils/misc";
 import { findByCodeLazy, findComponentByCodeLazy, findCssClassesLazy } from "@webpack";
 import type { ScrollerBaseRef } from "@vencord/discord-types";
-import { AccessibilityStore, LocaleStore, ScrollerAuto, useStateFromStores, useLayoutEffect, useMemo, useRef } from "@webpack/common";
+import { AccessibilityStore, LocaleStore, ScrollerAuto, useStateFromStores, useLayoutEffect, useMemo, useRef, useState } from "@webpack/common";
 import type { ComponentProps } from "react";
 
 import type { ViewIds } from "./viewIds";
 import type { ChannelRecord } from "./ChannelView";
-import { observeReadTail, type useReadState } from "./readState";
+import { observeReadTail, unattended, type useReadState } from "./readState";
 import type { FindMessages } from "./MemberRoles";
 import type { Channel, Member, Message } from "./chat";
 import { DiscordMessage } from "./DiscordMessage";
 import { RowNavigatorProvider, useRowNavigator } from "./listNavigator";
 import { createRowMemory, focusComposer, limitTabStops } from "./rowFocus";
-import { MessageAttachments } from "./MessageAttachments";
-import type { LoadAttachment } from "./picture";
+import { MessageAttachments, type LoadAttachment } from "./MessageAttachments";
+import type { Reads } from "./memberReads";
 import { matchesSearch } from "./transcriptSearch";
 import type { useHistory } from "./history";
+import { messageNumber } from "./membershipReadState";
 
 const DateDivider = findComponentByCodeLazy("isBeforeGroup:", "itemId:", 'role:"separator"');
 const list = findCssClassesLazy("messagesWrapper", "scrollerContent", "scrollerInner", "scroller", "scrollerSpacer");
@@ -29,8 +30,11 @@ function groupingRecord(message: Message) {
     };
 }
 
-export function Transcript({ ids, record, messages, channel, people, filter, authorId, actions, find, markRead, older, loadOlder, loadAttachment }: {
+export function Transcript({ ids, record, messages, channel, people, filter, authorId, actions, find, markRead, arrived, newAfter, older, loadOlder, loadAttachment }: {
     markRead: ReturnType<typeof useReadState>["markRead"];
+    arrived?: Reads["arrived"];
+    // The last message that was read when the member opened the channel.
+    newAfter?: bigint;
     find: FindMessages;
     ids: ViewIds;
     record: ChannelRecord;
@@ -45,11 +49,16 @@ export function Transcript({ ids, record, messages, channel, people, filter, aut
     const atEnd = useRef(true);
     const firstRow = useRef<HTMLLIElement>(null);
     const prependAnchor = useRef<{ row: HTMLElement; bottom: number; } | null>(null);
+    const [openGallery, setOpenGallery] = useState<string>();
     const authors = useMemo(() => new Map(people.map(m => [m.id, m])), [people]);
     const needle = filter.trim();
     const visible = authorId ? messages.filter(m => m.authorId === authorId)
         : needle ? messages.filter(m => matchesSearch(needle, m.content, authors.get(m.authorId)?.name))
             : messages;
+
+    useLayoutEffect(() => {
+        if (openGallery && !visible.some(message => message.id === openGallery)) setOpenGallery(undefined);
+    }, [openGallery, visible]);
 
     useLayoutEffect(() => {
         const anchor = prependAnchor.current;
@@ -115,6 +124,15 @@ export function Transcript({ ids, record, messages, channel, people, filter, aut
         if (tail.current && latest) return observeReadTail(tail.current, needle, () => markRead(channel.id, latest, messages));
     }, [channel.id, messages, markRead, needle]);
 
+    useLayoutEffect(() => {
+        const latest = messages.at(-1)?.id;
+        if (unattended() && latest) arrived?.(channel.id, latest);
+    }, [arrived, channel.id, messages]);
+
+    // Search results leave out messages, so a line between them would mislead.
+    const firstNew = needle || newAfter === undefined ? undefined
+        : visible.find(message => (messageNumber(message.id) ?? 0n) > newAfter)?.id;
+
     let groupId = "";
     function capturePosition() {
         const row = firstRow.current;
@@ -122,7 +140,7 @@ export function Transcript({ ids, record, messages, channel, people, filter, aut
     }
     return <div className={classes("ic-history", list.messagesWrapper, "group-spacing-" + spacing)} role="log" aria-live="off"
         aria-label={`Messages in ${channel.name}`}>
-        <ScrollerAuto className={classes(list.scroller, "ic-scroller")} ref={viewport}
+        <ScrollerAuto className={list.scroller} ref={viewport}
             onScroll={scrolled}>
         <div className={list.scrollerContent}>
         <div className={list.scrollerInner}>
@@ -158,18 +176,20 @@ export function Transcript({ ids, record, messages, channel, people, filter, aut
                 const before = visible[index - 1];
                 const date = new Date(message.createdAt);
                 const newDay = !before || date.toDateString() !== new Date(before.createdAt).toDateString();
-                const grouped = !needle && !newDay && !message.replyTo && !startGroup(undefined, groupingRecord(before), groupingRecord(message));
+                const isNew = message.id === firstNew;
+                const grouped = !needle && !newDay && !isNew && !message.replyTo && !startGroup(undefined, groupingRecord(before), groupingRecord(message));
                 if (!grouped) groupId = message.id;
                 const parent = message.replyTo && !message.parentDeleted ? messages.find(m => m.id === message.replyTo) : undefined;
                 const attachmentsId = loadAttachment && message.attachments ? "ic-attachments-" + message.id : undefined;
                 return <li key={message.id} ref={index === 0 ? firstRow : undefined} id={"ic-post-" + message.id}>
-                    {newDay && <DateDivider isBeforeGroup>{dateLabel.format(date)}</DateDivider>}
+                    {(newDay || isNew) && <DateDivider isBeforeGroup isUnread={isNew}>{newDay ? dateLabel.format(date) : undefined}</DateDivider>}
                     <DiscordMessage ids={ids} channel={record} find={find} actions={actions} message={message}
                         member={authors.get(message.authorId)} groupId={groupId} parent={parent} attachmentsId={attachmentsId}
                         limitTabs={limitTabsSoon} restoreFocus={() => memory.afterDialog(rows.current)}
                         parentMember={parent && authors.get(parent.authorId)} />
                     {loadAttachment && message.attachments && <MessageAttachments id={attachmentsId} files={message.attachments} load={loadAttachment}
-                        limitTabs={limitTabsSoon} />}
+                        galleryOpen={openGallery === message.id}
+                        toggleGallery={() => setOpenGallery(open => open === message.id ? undefined : message.id)} />}
                 </li>;
             })}
             </ol>

@@ -1,13 +1,13 @@
 import { createLive, type LiveConnect } from "./live";
 
-type Notice = "refresh" | "resync" | "idle" | "closed" | "revoked";
+type Notice = "refresh" | "resync" | "reads" | "idle" | "closed" | "revoked";
 // "refresh": read the messages now, and the next change will be announced.
 // "offline": no change will be announced, so keep polling.
 type MessageNotice = "refresh" | "offline" | "idle" | "closed";
 
 // Vencord native helpers use request/response IPC. Hold one request until
 // something changes and coalesce bursts while the renderer fetches history.
-export function liveBridge(connect: LiveConnect) {
+export function liveBridge(connect: LiveConnect, follow: { reads?: boolean; } = {}) {
     let pending: Notice | undefined;
     let waiting: ((value: Notice) => void) | undefined;
     let timer: ReturnType<typeof setTimeout>;
@@ -72,9 +72,9 @@ export function liveBridge(connect: LiveConnect) {
         messages(notice) {
             if (channel === undefined) return;
             tell(notice === "watching" || notice === "changed" ? "refresh" : "offline");
-            // The channel may be gone or hidden. The directory knows.
             if (notice === "refused") notify("refresh");
-        }
+        },
+        ...(follow.reads ? { reads: () => notify("reads") } : {})
     });
     return {
         nextMessages,
