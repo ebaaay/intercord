@@ -29,15 +29,17 @@ export async function run({operators: [host], openSecond, ...desktop}) {
   const create = (name, type, parent = null) => saved(owner, {action: "create", channel: {name, type, parent}}, "Fixture setup must create " + name);
   const from = await create(source, "category");
   const to = await create(destination, "category");
+  // The host catalog lists a category only when it has a visible child.
+  const sourceAnchor = await create("fixture-source-anchor", "text", from);
   const after = await create(anchor, "text", to);
   const member = await host.openMember();
-  await pass(desktop, host, member, {from, to, after}, true);
-  await pass(await openSecond(), host, owner, {from, to, after}, false);
+  await pass(desktop, host, member, {from, to, sourceAnchor, after}, true);
+  await pass(await openSecond(), host, owner, {from, to, sourceAnchor, after}, false);
 }
 
-async function pass({client, session, bridge}, host, peer, {from, to, after}, onScreenOwner) {
+async function pass({client, session, bridge}, host, peer, {from, to, sourceAnchor, after}, onScreenOwner) {
   const {owner} = host, {page} = client;
-  const settings = page.getByRole("dialog").filter({has: page.getByRole("heading", {name: "Server settings", exact: true})});
+  const settings = page.getByRole("dialog").filter({hasText: "Server settings"});
   const option = label => settings.getByRole("button", {name: label, exact: true});
   const named = onScreenOwner ? "fixture-on-screen-owner" : "fixture-on-screen-member";
   const renamed = named + "-renamed", first = named + " first post", kept = named + " kept draft";
@@ -98,6 +100,8 @@ async function pass({client, session, bridge}, host, peer, {from, to, after}, on
     };
     const edit = name => click(option("Edit " + name + ", Text"), "The owner must be able to edit " + name);
     const save = label => click(option("Save changes"), label);
+    const select = (name, value, label) => settings.getByLabel(name, {exact: true}).selectOption(value)
+      .catch(() => { throw new Error(label); });
     const reconnect = async label => {
       const old = socket(), start = host.events.length;
       assert.ok(old, label + " must start with an open socket");
@@ -126,7 +130,7 @@ async function pass({client, session, bridge}, host, peer, {from, to, after}, on
       await openSettings();
       await click(option("Create channel or category"), "The owner must be able to open channel creation");
       await settings.getByLabel("Name", {exact: true}).fill(named);
-      await settings.getByLabel("Category", {exact: true}).selectOption(from);
+      await select("Category", from, "The create form must offer the source category");
       await click(option("Create channel"), "The owner must be able to save the new channel");
     }, "Creating the channel");
     const created = (await directory(owner)).channels.find(channel => channel.name === named);
@@ -145,8 +149,8 @@ async function pass({client, session, bridge}, host, peer, {from, to, after}, on
     assert.equal((await peerChannel())?.name, renamed, "The fixture must see the renamed channel with its original ID");
     await screenOrder([renamed, anchor], "The renamed channel must replace the old row in Vesktop");
 
-    await update({action: "move", id, from: place(from), to: place(to, after)}, async () => {
-      await settings.getByLabel("Category of " + renamed).selectOption(to);
+    await update({action: "move", id, from: place(from, sourceAnchor), to: place(to, after)}, async () => {
+      await select("Category of " + renamed, to, "The channel list must offer the destination category");
       await click(option("Move " + renamed + " to " + destination), "The owner must be able to move the channel between categories");
     }, "Moving the channel between categories");
     assert.equal((await peerChannel())?.categoryId, to, "The fixture must see the new category");
@@ -158,7 +162,7 @@ async function pass({client, session, bridge}, host, peer, {from, to, after}, on
     const slowChange = {slowmode: {from: 0, to: slowmode}};
     await update({action: "update", id, changes: slowChange}, async () => {
       await edit(renamed);
-      await settings.getByLabel("Slowmode", {exact: true}).selectOption(String(slowmode));
+      await select("Slowmode", String(slowmode), "The channel editor must offer the slowmode duration");
       await save("The owner must be able to set slowmode in Server Settings");
       await closeSettings();
     }, "Setting slowmode");
@@ -203,7 +207,7 @@ async function pass({client, session, bridge}, host, peer, {from, to, after}, on
       for (const [operation, method, suffix, content] of [
         ["create", "POST", "/channel-settings", {type: "text", name: named + "-denied", parent: to}],
         ["rename", "PATCH", "/channel-settings/" + id, {changes: {name: {from: renamed, to: named}}}],
-        ["move", "POST", "/channel-settings/" + id + "/move", {from: place(to), to: place(from)}],
+        ["move", "POST", "/channel-settings/" + id + "/move", {from: place(to), to: place(from, sourceAnchor)}],
         ["reorder", "POST", "/channel-settings/" + id + "/move", {from: place(to), to: place(to, after)}],
         ["change slowmode", "PATCH", "/channel-settings/" + id, {changes: {slowmode: {from: slowmode, to: 0}}}],
         ["hide", "PATCH", "/channel-permissions/" + id, {changes: [permission(false, true)]}],
@@ -266,8 +270,9 @@ async function pass({client, session, bridge}, host, peer, {from, to, after}, on
     };
     await setHidden(true);
     if (onScreenOwner) {
+      assert.equal(await peer.native.history(peer.event, host.address, origin, community, id, peer.visit), "revoked",
+        "Hiding must revoke the fixture member's message history");
       assert.equal(await peerChannel(), undefined, "Hiding must remove the channel from the fixture member's directory");
-      await assert.rejects(host.messages(id, peer).history(), undefined, "Hiding must revoke the fixture member's message history");
       await seen(log, "The owner must keep their open conversation when the member loses visibility");
     } else {
       await gone("Hiding");
