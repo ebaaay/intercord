@@ -55,7 +55,11 @@ impl View {
         (self.bytes, self.calls) = (0, 0);
         loop {
             let reply = port.send(self.request());
-            assert_eq!((&reply["ok"], &reply["version"]), (&json!(true), &json!(1)));
+            assert_eq!(
+                (&reply["ok"], &reply["version"]),
+                (&json!(true), &json!(1)),
+                "{reply}"
+            );
             self.bytes += reply.to_string().len();
             self.calls += 1;
             if reply["unchanged"] == true {
@@ -507,6 +511,176 @@ fn a_first_discord_binding_reaches_members_who_are_connected() {
         a.member(&older).unwrap()["discordId"],
         json!(canonical(&older))
     );
+}
+
+/// Transactions that the server has not yet committed or aborted.
+fn open_transactions(admin: &Database) -> i64 {
+    let status = admin.run_command(doc! {"serverStatus": 1}).run().checked();
+    let transactions = status.get_document("transactions").unwrap();
+    transactions.get_i64("currentOpen").unwrap()
+}
+
+/// How often the next directory read of this worker goes to the database for
+/// what the cache holds: the whole member list, or the newest messages.
+fn cache_misses(fixture: &Fixture, port: &mut Port, collection: &str) -> usize {
+    fixture
+        .profiled_reads(collection, || {
+            View::new("dir-owner").sync(port);
+        })
+        .iter()
+        .filter(|read| {
+            // One member is read by key, the whole list by a range.
+            collection != "members"
+                || read
+                    .get_document("command")
+                    .and_then(|command| command.get_document("filter"))
+                    .and_then(|filter| filter.get_document("_id"))
+                    .is_ok_and(|key| key.contains_key("$gte"))
+        })
+        .count()
+}
+
+/// A read that passed its deadline still runs and ends late. What it read must
+/// never hide what happened in between, whatever it leaves in the cache.
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn late_reads_do_not_hide_newer_changes() {
+    let fixture = Fixture::create();
+    let admin = server_admin(&fixture);
+    let mut port = Port::start(&fixture);
+    let owner = id("a");
+    join(&mut port, &owner, "dir-owner");
+    let unbound = |member: &str, seed: &str, revision| {
+        let mut request = proof(member, seed, revision);
+        request.as_object_mut().unwrap().remove("discord_id");
+        request
+    };
+    for (letter, seed) in [("b", "dir-b"), ("c", "dir-c")] {
+        let joined = port.send(unbound(&id(letter), seed, Some(0)));
+        assert_eq!(joined["active"], true);
+    }
+    let roles = |revision: i64, held: &[&str]| {
+        let red = role("red", 1, json!("#ff0000"), true, "0");
+        json!({"op":"replace_roles","session":hash("dir-owner"),"revision":revision,
+            "roles":[everyone(), red],
+            "assignments":[{"member":id("b"),"generation":1,"roleIds":held}],
+            "channels":[{"id":"general","overwrites":[]}]})
+    };
+    let post = json!({"op":"post","session":hash("dir-owner"),"channel":"general",
+        "nonce":"late-post","content":"x"});
+    // A field of a member, or the newest message of a channel.
+    let shown = |view: &View, of: &str, field: &str| match field {
+        "latest" => view.latest[of].clone(),
+        _ => view
+            .member(&id(of))
+            .map_or(Value::Null, |member| member[field].clone()),
+    };
+    let mut view = View::new("dir-owner");
+    let bound = |letter: &str| json!(canonical(&id(letter)));
+    // Each change, what the directory must say from then on, a session for a
+    // worker without a cache, and what this worker has to read again once the
+    // late read has put its older answer in the cache.
+    let changes = [
+        // No counter moves for these two. The second one finds a filled cache.
+        // A sign-in makes the worker drop the late read.
+        (
+            proof(&id("b"), "dir-b-2", None),
+            "b",
+            "discordId",
+            bound("b"),
+            "fresh-1",
+            None,
+        ),
+        (
+            proof(&id("c"), "dir-c-2", None),
+            "c",
+            "discordId",
+            bound("c"),
+            "fresh-2",
+            None,
+        ),
+        (
+            proof(&id("d"), "dir-d", Some(0)),
+            "d",
+            "discordId",
+            bound("d"),
+            "fresh-3",
+            None,
+        ),
+        // Roles are computed again from memory, so no read shows this.
+        (
+            roles(0, &["red"]),
+            "b",
+            "roleIds",
+            json!(["red"]),
+            "fresh-4",
+            None,
+        ),
+        (roles(1, &[]), "b", "roleIds", json!([]), "fresh-5", None),
+        (
+            kick("dir-owner", &id("d"), 1, "late-1"),
+            "d",
+            "id",
+            Value::Null,
+            "fresh-6",
+            Some("members"),
+        ),
+        (
+            post,
+            "general",
+            "latest",
+            json!("msg-1"),
+            "fresh-7",
+            Some("messages"),
+        ),
+    ];
+    for (change, of, field, expected, seed, read_again) in changes {
+        if let Some(collection) = read_again {
+            // Without a working cache the count below would prove nothing.
+            assert_eq!(cache_misses(&fixture, &mut port, collection), 0, "{seed}");
+        }
+        // One read has its answer from the database and waits to end. Only one:
+        // a command keeps its place for a moment after its answer, so reads
+        // that fill all but one place can get the next command refused.
+        fixture.fail_commands(
+            doc! {"times": 1},
+            doc! {"failCommands": ["commitTransaction"], "blockConnection": true,
+            "blockTimeMS": 1_500},
+        );
+        let read = json!({"within_ms":250,"command":
+            {"op":"directory","session":hash("dir-owner")}});
+        let late = port.send(read);
+        assert_eq!(late, json!({"ok":false,"error":"unknown"}), "{seed}");
+
+        let done = port.send(change);
+        assert!(done["ok"] == true || done["active"] == true, "{done}");
+        view.sync(&mut port);
+        assert_eq!(shown(&view, of, field), expected, "{seed}");
+        assert_eq!(
+            open_transactions(&admin),
+            1,
+            "{seed}: the late read did not overlap the change"
+        );
+
+        // The late read ends here, and the cache holds what it left.
+        std::thread::sleep(Duration::from_millis(1_800));
+        assert_eq!(open_transactions(&admin), 0, "{seed}");
+        if let Some(collection) = read_again {
+            assert_eq!(
+                cache_misses(&fixture, &mut port, collection),
+                1,
+                "{seed}: the late read did not reach the cache"
+            );
+        }
+        let mut fresh = Port::start(&fixture);
+        assert_eq!(fresh.send(proof(&owner, seed, None))["active"], true);
+        for (seed, port) in [("dir-owner", &mut port), (seed, &mut fresh)] {
+            let mut again = View::new(seed);
+            again.sync(port);
+            assert_eq!(shown(&again, of, field), expected, "{seed}");
+            assert_eq!(again.held, view.held, "{seed}");
+        }
+    }
 }
 
 #[test]
