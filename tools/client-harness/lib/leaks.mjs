@@ -27,11 +27,18 @@ function decodeBase64(text) {
   return runs.map(run => Buffer.from(run, "base64").toString()).filter(decoded => !decoded.includes("\ufffd"));
 }
 
-// Also what a URL or base64 text says. Compressed or encrypted copies would not be found.
+// Digits before the text can move it by half a byte.
+function decodeHex(text) {
+  const runs = [...text.matchAll(/[0-9A-Fa-f]{16,}/g)].flatMap(([run]) => [run, run.slice(1)]);
+  return runs.map(run => Buffer.from(run, "hex").toString()).filter(decoded => !decoded.includes("\ufffd"));
+}
+
+// Also what a URL, base64 or hex text says. Copies that are compressed, encrypted or spread over several
+// messages, headers or requests would not be found.
 function readable(record) {
   const texts = strings(record);
   const plain = [...texts, ...texts.flatMap(decodeUrl)];
-  const decoded = plain.flatMap(decodeBase64);
+  const decoded = plain.flatMap(text => [...decodeBase64(text), ...decodeHex(text)]);
   return [...new Set([...plain, ...decoded, ...decoded.flatMap(decodeUrl)])].join("\n");
 }
 
@@ -80,7 +87,7 @@ export async function operatorData(operator) {
 export function findLeaks({operators, data, sessions, assets}) {
   const secrets = [...new Map([...data, ...names.map(name => ["pin name", name])].map(entry => [entry.join("\0"), entry])).values()];
   return [
-    ...operators.flatMap(({host, received}) => search(received, [
+    ...operators.flatMap(({host, received, connections}) => search([...received, ...connections], [
       ["Discord token", account.token], ["Discord cookie", account.cookie], ["Discord user ID", account.id],
       ["Discord email", account.email], ["Discord username", account.username]
     ], "Discord data at " + host)),

@@ -49,6 +49,21 @@ impl Store<'_> {
         generation: i64,
         event: &str,
     ) -> MongoResult<i64> {
+        // Every new post touches this same document. Without the shared
+        // write, a concurrent post could commit using a pre-leave snapshot.
+        self.departure_fence(session)?;
+        self.depart_after_fence(session, member, generation, event)
+    }
+
+    /// The same for a command that has already written the shared counter in
+    /// this transaction.
+    pub(super) fn depart_after_fence(
+        &self,
+        session: &mut ClientSession,
+        member: Member<'_>,
+        generation: i64,
+        event: &str,
+    ) -> MongoResult<i64> {
         let row = self
             .read(session, "ownership", rows::key(self.scope))?
             .ok_or_else(corrupt)?;
@@ -78,9 +93,6 @@ impl Store<'_> {
                 .filter(|revision| *revision <= roles::MAX_REVISION)
                 .ok_or_else(corrupt)?;
         }
-        // Every new post touches this same document. Without the shared
-        // write, a concurrent post could commit using a pre-leave snapshot.
-        self.departure_fence(session)?;
         let inactive = match discord_id.as_deref() {
             Some(discord_id) => rows::inactive_bound(member, next, discord_id),
             None => rows::inactive(member, next),
@@ -139,6 +151,8 @@ pub(super) const FEATURE: Feature = Feature {
 impl MemberCommand for Leave {
     type Input = Self;
     type Policy = AnyMember;
+    const NEEDS_SETTLED: bool = false;
+    const DURING_TIMEOUT: bool = true;
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {
         Ok((self.session, self))

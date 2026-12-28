@@ -63,10 +63,6 @@
     content: var(--ic-avatar);
 }
 
-.ic-message [class^="username_"] {
-    color: var(--ic-author);
-}
-
 .ic-message-fallback {
     padding: 6px 16px;
     white-space: pre-wrap;

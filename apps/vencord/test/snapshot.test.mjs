@@ -212,7 +212,8 @@ test("member rows and role pills keep hoists, colors and IDs local to each snaps
     // Invoke the plugin's list and popout callbacks, stopping at the props supplied to Discord.
     const host = {
         findComponentByCodeLazy: key => key, findByCodeLazy: () => () => ({}), findCssClassesLazy: () => ({}),
-        classes: () => "", useMemo: make => make(), useCallback: fn => fn, useRef: () => ({}), useStateFromStores: () => false
+        classes: () => "", useMemo: make => make(), useCallback: fn => fn, useRef: () => ({}), useStateFromStores: () => false,
+        useCanModerate: () => false, canChangeOwnership: () => false
     };
     const React = { createElement: (type, props, ...children) => ({ type, ...props, children }) };
     function load(file, modules = {}) {
@@ -240,10 +241,11 @@ test("member rows and role pills keep hoists, colors and IDs local to each snaps
         function row(section, index) {
             const item = view.renderRow({ section, row: index, rowIndex: index });
             const popout = item.type(item);
-            const { name } = popout.children[0]({}, { isShown: false });
-            const slot = popout.renderPopout();
+            // Discord's own component draws the color.
+            const [{ member }] = popout.children[0]({}, { isShown: false }).name.children;
+            const slot = popout.renderPopout({ closePopout() {} });
             const pills = slot.type(slot).children[1]?.children?.[0]?.children?.[0];
-            return { name: name.children[0], color: name.style.color, pills };
+            return { name: member.name, color: member.color, pills };
         }
         const kit = row(1, 0);
         assert.deepEqual([kit.name, kit.color, row(1, 1).name], ["Player 2", color, "Player 10"]);

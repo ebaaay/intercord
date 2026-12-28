@@ -13,11 +13,37 @@ export interface LiveSocket {
     close(): void;
 }
 
+// By name, because a callback in the wrong place would still typecheck.
+export interface LiveEvents {
+    invalidate(): void;
+    status?(ready: boolean): void;
+    revoked?(): void;
+    messages?(notice: MessageNotice): void;
+}
+
 export type LiveConnect = (query: string, handlers: LiveHandlers) => LiveSocket;
 
 const WAIT_MS = 10_000;
 const PING_MS = 15_000;
 const MAX_RETRY_MS = 30_000;
+// A member may get a refused channel back without this client hearing of it.
+const WATCH_AGAIN_MS = 60_000;
+
+// The member socket also reports on the messages of one channel. Those frames
+// have no cursor: after a gap the client asks the host what changed.
+export type MessageNotice = "watching" | "changed" | "lost" | "refused";
+
+function parseNotice(text: string): { op: "watching" | "unwatched" | "message"; channel: string; } | undefined {
+    if (typeof text !== "string" || text.length > 1024) return;
+    try {
+        const { op, channel, kind } = JSON.parse(text);
+        if (typeof channel !== "string" || op !== "message" && op !== "watching" && op !== "unwatched") return;
+        if (op === "message" && !["create", "update", "delete"].includes(kind)) return;
+        return { op, channel };
+    } catch {
+        return;
+    }
+}
 
 function parse(text: string): (Cursor & { op: "ready" | "reset" | "event" | "pong"; }) | undefined {
     if (typeof text !== "string" || text.length > 1024) return;
@@ -36,19 +62,40 @@ function parse(text: string): (Cursor & { op: "ready" | "reset" | "event" | "pon
 
 // One subscription per channel. The socket only signals that the authoritative
 // history may have changed. No message content or credentials pass through it.
-// `reads` asks the host to announce that another device of this member changed
-// what they have read. Pass it only for a host that offers it: an older one ends
-// the connection as if the member had been signed out.
-export function createLive(connect: LiveConnect, invalidate: () => void, status?: (ready: boolean) => void, revoked?: () => void,
-    { reads }: { reads?: () => void; } = {}) {
+export function createLive(connect: LiveConnect, { invalidate, status, revoked, messages }: LiveEvents) {
     let cursor: Cursor | undefined;
     let retry = 1000;
     let timer: ReturnType<typeof setTimeout>;
     let stopped = false;
     let socket: LiveSocket | undefined;
+    let connected = false;
+    let watched: string | undefined;
+    let refused = false;
+    let again: ReturnType<typeof setTimeout>;
+
+    function ask(channel: string | null) {
+        try {
+            socket?.send(JSON.stringify({ op: "watch", channel }));
+        } catch {
+            // The heartbeat finds a broken socket, and the next one asks again.
+        }
+    }
+
+    function settle() {
+        refused = false;
+        clearTimeout(again);
+    }
+
+    function watch(channel?: string) {
+        if (channel === watched) return;
+        settle();
+        watched = channel;
+        if (connected) ask(channel ?? null);
+    }
 
     function stop() {
         stopped = true;
+        settle();
         clearTimeout(timer);
         socket?.close();
         socket = undefined;
@@ -65,9 +112,12 @@ export function createLive(connect: LiveConnect, invalidate: () => void, status?
         function close(code?: number) {
             if (closed || stopped) return;
             closed = true;
+            connected = false;
+            settle();
             clearTimeout(timer);
             socket?.close();
             socket = undefined;
+            if (watched !== undefined) messages?.("lost");
             if (code === 1008) {
                 stopped = true;
                 status?.(false);
@@ -91,8 +141,22 @@ export function createLive(connect: LiveConnect, invalidate: () => void, status?
 
         function message(text: string) {
             if (closed || stopped) return;
-            // Not part of the numbered events, and without anything in it.
-            if (reads && ready && text === '{"op":"reads"}') return reads();
+            const notice = messages && ready ? parseNotice(text) : undefined;
+            if (notice) {
+                // An answer about a channel that was left meanwhile means nothing.
+                if (notice.channel !== watched) return;
+                if (notice.op !== "unwatched") {
+                    settle();
+                    messages?.(notice.op === "message" ? "changed" : "watching");
+                    return;
+                }
+                clearTimeout(again);
+                again = setTimeout(() => ask(notice.channel), WATCH_AGAIN_MS);
+                // Only the first refusal is news. The view closes a lost channel.
+                if (!refused) messages?.("refused");
+                refused = true;
+                return;
+            }
             const frame = parse(text);
             if (!frame) return close();
             const { op, epoch, seq } = frame;
@@ -103,20 +167,14 @@ export function createLive(connect: LiveConnect, invalidate: () => void, status?
             }
             if (op === "ready" && !ready && (!next || matches)) {
                 cursor = next = { epoch, seq };
-                ready = true;
+                ready = connected = true;
                 clearTimeout(timer);
                 timer = setTimeout(ping, PING_MS);
                 status?.(true);
-                if (reads) {
-                    try {
-                        socket?.send('{"op":"reads"}');
-                    } catch {
-                        return close();
-                    }
-                }
                 // Refresh even on the first connection to cover a change
                 // between fetching history and subscribing to this channel.
                 invalidate();
+                if (watched !== undefined) ask(watched);
                 return;
             }
             if (op === "pong" && waiting && matches) {
@@ -133,6 +191,8 @@ export function createLive(connect: LiveConnect, invalidate: () => void, status?
                     if (ready) {
                         cursor = next;
                         invalidate();
+                        // Rights may have changed, perhaps for the better.
+                        if (refused && watched !== undefined) ask(watched);
                     }
                     return;
                 }
@@ -156,5 +216,5 @@ export function createLive(connect: LiveConnect, invalidate: () => void, status?
     }
 
     start();
-    return { stop };
+    return { stop, watch };
 }

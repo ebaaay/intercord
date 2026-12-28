@@ -1,7 +1,7 @@
 //! The ordinary desktop build against the real gateway and worker, signing in
 //! through the ID service's own startup. sign-in.mjs drives both.
 use super::{phase_at, Fixture, Service, TESTS};
-use crate::fixture::{key, Checked, COMMUNITY};
+use crate::fixture::{Checked, COMMUNITY, ORIGIN};
 use mongodb::{
     bson::{doc, Document},
     sync::Database,
@@ -18,11 +18,21 @@ fn seed(db: &Database) {
         "community_settings",
         "chat_counters",
         "role_config",
+        // One row for each upgrade step.
+        "upgrades",
     ] {
         let rows = db.collection::<Document>(name);
-        let mut row = rows.find_one(doc! {"_id":key()}).run().checked().unwrap();
-        row.insert("_id", doc! {"origin":HOST,"community":COMMUNITY});
-        rows.insert_one(row).run().checked();
+        let copies: Vec<_> = rows
+            .find(doc! {"_id.origin":ORIGIN,"_id.community":COMMUNITY})
+            .run()
+            .checked()
+            .map(|row| {
+                let mut row = row.checked();
+                row.get_document_mut("_id").unwrap().insert("origin", HOST);
+                row
+            })
+            .collect();
+        rows.insert_many(copies).run().checked();
     }
 }
 

@@ -5,14 +5,17 @@ import { record } from "./validation";
 
 type GetJson = (hostname: string, path: string) => Promise<unknown>;
 
-function versionOne(capability: unknown): { version: 1; } | undefined {
-    return record(capability) && capability.version === 1 && Object.keys(capability).length === 1 ? { version: 1 } : undefined;
-}
-
 export async function resolveCommunity(address: string, getJson: GetJson) {
     const { domain, slug } = parseAddress(address);
     const discovery = await getJson(domain, "/.well-known/communities");
     const { origin, communityId: id } = parseDiscovery(discovery, slug);
+    // Every entry in this validated document shares its operator origin.
+    const communities = record(discovery) && discovery.communities;
+    const slugs = record(communities)
+        ? Object.keys(communities).filter(key => communities[key] === id)
+        : [];
+    const aliases = slugs.map(key => domain + "/" + key);
+    if (record(discovery) && typeof discovery.default === "string" && slugs.includes(discovery.default)) aliases.push(domain);
     const metadata = await getJson(new URL(origin).hostname, `/v1/communities/${id}`);
     const name = parseMetadata(metadata, id);
     const branding = parseBranding(metadata);
@@ -49,9 +52,14 @@ export async function resolveCommunity(address: string, getJson: GetJson) {
         }
         messageAttachments = { version: 1 };
     }
-    // A version that this client does not know means no read state from the host.
-    // Failing instead would sign every member out.
-    const readState = membership && record(metadata) ? versionOne(metadata.readState) : undefined;
+    let memberMessageActions: { version: 1; } | undefined;
+    if (record(metadata) && "memberMessageActions" in metadata) {
+        const capability = metadata.memberMessageActions;
+        if (!record(capability) || capability.version !== 1 || Object.keys(capability).length !== 1 || !historyPagination) {
+            throw new Error("Unsupported member message actions");
+        }
+        memberMessageActions = { version: 1 };
+    }
     // A version this client does not know means the older directory, which the
     // host still has. Failing instead would sign every member out. Departed
     // authors come only with history pages, so both are needed.
@@ -73,13 +81,20 @@ export async function resolveCommunity(address: string, getJson: GetJson) {
         }
         forumPagination = { version: 1 };
     }
+    // An unknown version hides the invite screens. The rest still works.
+    let invites: { version: 1; } | undefined;
+    if (record(metadata) && record(metadata.invites) && metadata.invites.version === 1 &&
+        Object.keys(metadata.invites).length === 1 && membership) {
+        invites = { version: 1 };
+    }
     return {
         domain, origin, id, name, ...branding && { branding }, ...membership && { membership }, ...signIn && { signIn }, ...guildSnapshot && { guildSnapshot },
+        ...aliases.length > 1 && { aliases },
         ...messageActions && { messageActions }, ...liveDelivery && { liveDelivery },
         ...historyPagination && { historyPagination }, ...messageAttachments && { messageAttachments },
-        ...forumPagination && { forumPagination },
+        ...memberMessageActions && { memberMessageActions }, ...forumPagination && { forumPagination },
+        ...invites && { invites },
         ...memberDirectory && { memberDirectory }, ...voiceChat && { voiceChat },
-        ...readState && { readState },
         ...attachmentLimits && { attachmentLimits }
     };
 }

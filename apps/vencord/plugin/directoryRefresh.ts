@@ -46,6 +46,7 @@ export function createDirectoryRefresh(previous: Directory, read: () => Promise<
             next.guildSnapshot?.id !== previous.guildSnapshot?.id ||
             next.messageActions?.version !== previous.messageActions?.version ||
             next.historyPagination?.version !== previous.historyPagination?.version ||
+            next.memberMessageActions?.version !== previous.memberMessageActions?.version ||
             next.messageAttachments?.version !== previous.messageAttachments?.version)) {
             stopped = true;
             apply(undefined, started);

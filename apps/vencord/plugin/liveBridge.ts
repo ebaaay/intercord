@@ -1,16 +1,18 @@
 import { createLive, type LiveConnect } from "./live";
 
-type Notice = "refresh" | "resync" | "reads" | "idle" | "closed" | "revoked";
+type Notice = "refresh" | "resync" | "idle" | "closed" | "revoked";
+// "refresh": read the messages now, and the next change will be announced.
+// "offline": no change will be announced, so keep polling.
+type MessageNotice = "refresh" | "offline" | "idle" | "closed";
 
 // Vencord native helpers use request/response IPC. Hold one request until
 // something changes and coalesce bursts while the renderer fetches history.
-export function liveBridge(connect: LiveConnect, follow: { reads?: boolean; } = {}) {
+export function liveBridge(connect: LiveConnect) {
     let pending: Notice | undefined;
     let waiting: ((value: Notice) => void) | undefined;
     let timer: ReturnType<typeof setTimeout>;
     let ready = false;
     let reconnecting = false;
-    let reads = false;
     function notify(value: Notice) {
         if (pending === "closed" || pending === "revoked") return;
         if (pending === "resync" && value === "refresh") return;
@@ -21,22 +23,69 @@ export function liveBridge(connect: LiveConnect, follow: { reads?: boolean; } = 
         waiting = undefined;
         resolve(value);
     }
-    const session = createLive(connect, () => {
-        // The operator may have reloaded roles or channels during the outage.
-        notify(ready && reconnecting ? "resync" : "refresh");
-        if (ready) reconnecting = false;
-    }, active => {
-        ready = active;
-        if (!active) {
+    // The messages of one channel have their own waiting request, so that a busy
+    // channel never delays a notice about roles or channels.
+    let channel: string | undefined;
+    let messagePending: MessageNotice | undefined;
+    let messageWaiting: ((value: MessageNotice) => void) | undefined;
+    let messageTimer: ReturnType<typeof setTimeout>;
+    function tell(value: MessageNotice) {
+        const resolve = messageWaiting;
+        messagePending = resolve ? undefined : value;
+        messageWaiting = undefined;
+        clearTimeout(messageTimer);
+        resolve?.(value);
+    }
+    function nextMessages(name: string): Promise<MessageNotice> {
+        if (channel === undefined || name !== channel) return Promise.resolve("closed");
+        if (messageWaiting) throw new Error("Already waiting for message updates");
+        if (messagePending) {
+            const value = messagePending;
+            messagePending = undefined;
+            return Promise.resolve(value);
+        }
+        return new Promise(resolve => {
+            messageWaiting = resolve;
+            messageTimer = setTimeout(() => tell("idle"), 20_000);
+        });
+    }
+    function selectMessages(name?: string) {
+        // End the old channel's request before the new one can wait.
+        if (messageWaiting) tell("closed");
+        messagePending = undefined;
+        channel = name;
+        session.watch(name);
+    }
+    const session = createLive(connect, {
+        invalidate() {
+            // The operator may have reloaded roles or channels during the outage.
+            notify(ready && reconnecting ? "resync" : "refresh");
+            if (ready) reconnecting = false;
+        },
+        status(active) {
+            ready = active;
+            if (active) return;
             reconnecting = true;
             queueMicrotask(() => notify("refresh"));
+        },
+        revoked: () => notify("revoked"),
+        messages(notice) {
+            if (channel === undefined) return;
+            tell(notice === "watching" || notice === "changed" ? "refresh" : "offline");
+            // The channel may be gone or hidden. The directory knows.
+            if (notice === "refused") notify("refresh");
         }
-    }, () => notify("revoked"), follow.reads ? { reads() {
-        // Keep it beside any other notice, so that neither replaces the other.
-        if (waiting) notify("reads");
-        else reads = true;
-    } } : {});
+    });
     return {
+        nextMessages,
+        watchMessages(name: string) {
+            selectMessages();
+            selectMessages(name);
+            return nextMessages(name);
+        },
+        unwatchMessages(name: string) {
+            if (name === channel) selectMessages();
+        },
         wait(): Promise<Notice> {
             if (waiting) throw new Error("Already waiting for live updates");
             if (pending) {
@@ -44,16 +93,15 @@ export function liveBridge(connect: LiveConnect, follow: { reads?: boolean; } = 
                 if (value === "refresh" || value === "resync") pending = undefined;
                 return Promise.resolve(value);
             }
-            if (reads) {
-                reads = false;
-                return Promise.resolve("reads");
-            }
             return new Promise(resolve => {
                 waiting = resolve;
-                timer = setTimeout(() => notify(ready ? "idle" : "refresh"), ready ? 20_000 : 4000);
+                // Every client gets a live notice at the same moment. With one fixed
+                // wait after it, all would read their forum together from then on.
+                timer = setTimeout(() => notify(ready ? "idle" : "refresh"), ready ? 16_000 + Math.random() * 8000 : 4000);
             });
         },
         stop() {
+            selectMessages();
             session.stop();
             notify("closed");
         }

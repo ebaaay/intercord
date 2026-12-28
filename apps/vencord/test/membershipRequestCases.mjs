@@ -2,6 +2,8 @@
 // from it in one way. Add an example here for every new rule.
 const base = "/v1/communities/retro", member = "m_" + "A".repeat(43), lease = { lease: "a".repeat(43) };
 const file = "att-" + "a".repeat(64), messages = "/v1/channels/general/messages";
+const scoped = base + "/channels/general/messages";
+const cursor = "mhc1." + "A".repeat(10) + "E." + "A".repeat(43);
 const upload = { channel: "general", nonce: "n", data: "aGVsbG8=", filename: "a.txt", contentType: "text/plain" };
 
 export const communityId = "retro";
@@ -17,6 +19,14 @@ export const requests = [
     ["chat", "GET", messages + "?limit=50&attachments=1"],
     ["chat", "POST", messages, { content: "hi", nonce: "n" }],
     ["chat", "POST", messages, { content: "", nonce: "n", attachments: [file] }],
+    ["chat", "GET", scoped],
+    ["chat", "GET", scoped + "?since=0"],
+    ["chat", "GET", scoped + "?cursor=" + cursor],
+    ["chat", "GET", scoped + "?cursor=" + cursor + "&since=12.0a"],
+    ["chat", "POST", scoped, { content: "hi", nonce: "n" }],
+    ["chat", "POST", scoped, { content: "", nonce: "n", attachments: [file], replyTo: "msg-1" }],
+    ["chat", "PATCH", scoped + "/msg-1", { content: "hi", nonce: "n" }],
+    ["chat", "DELETE", scoped + "/msg-1", { nonce: "n" }],
     ["attachments", "POST", base + "/attachments", upload],
     ["attachments", "POST", base + "/attachments", { ...upload, scoped: true }],
     ["attachments", "GET", base + "/attachments/" + file],
@@ -34,12 +44,28 @@ export const requests = [
     ["voice", "DELETE", base + "/voice/lease", lease],
     ["channels", "GET", base + "/roles"],
     ["channels", "PUT", base + "/channels", { revision: 1, channels: [] }],
-    ["readState", "GET", base + "/read-state"],
-    ["readState", "POST", base + "/read-state", { revision: 0, marks: [] }],
+    ["invites", "GET", base + "/invites"],
+    ["invites", "POST", base + "/invites", { max_age: 3600, max_uses: 1, request_id: "r" }],
+    ["invites", "POST", base + "/invites/revoke", { id: "inv-" + "a".repeat(32), request_id: "r" }],
     ["moderation", "GET", base + "/moderation/timeouts"],
     ["moderation", "POST", base + "/moderation/timeouts",
         { target: member, target_generation: 1, duration_seconds: 60, request_id: "r" }],
+    ["moderation", "POST", base + "/moderation/timeout-removals", { target: member, target_generation: 1, reason: "x", request_id: "r" }],
     ["moderation", "POST", base + "/moderation/kicks", { target: member, target_generation: 1, request_id: "r" }],
+    ["moderation", "GET", base + "/bans"],
+    ["moderation", "GET", base + "/bans?after=" + member],
+    ["moderation", "POST", base + "/bans", { target: member, reason: "x", request_id: "r" }],
+    ["moderation", "POST", base + "/bans/removals", { target: member, request_id: "r" }],
+    ["channelEditor", "GET", base + "/channel-settings/help"],
+    ["channelEditor", "POST", base + "/channel-settings", { name: "Help", type: "text", parent: null, request_id: "r" }],
+    ["channelEditor", "PATCH", base + "/channel-settings/help", { changes: {}, request_id: "r" }],
+    ["channelEditor", "POST", base + "/channel-settings/help/move", { from: {}, to: {}, request_id: "r" }],
+    ["channelEditor", "POST", base + "/channel-settings/help/delete", { name: "Help", request_id: "r" }],
+    ["channelEditor", "GET", base + "/channel-permissions/help"],
+    ["channelEditor", "PATCH", base + "/channel-permissions/help", { changes: [], request_id: "r" }],
+    ["channelEditor", "POST", base + "/channel-permissions/help/sync", { from: [], request_id: "r" }],
+    ["settings", "GET", base + "/settings"],
+    ["settings", "PUT", base + "/settings", { revision: 1, from: {}, name: "Retro", description: null, direct: true, request_id: "r" }],
     ["ownership", "GET", base + "/ownership"],
     ["ownership", "POST", base + "/ownership/consent", { revision: 1 }],
     ["ownership", "POST", base + "/ownership/transfer", { target: member, target_generation: 1, revision: 1 }]
@@ -103,8 +129,9 @@ export function* nearMisses([, method, path, body]) {
     for (const name of Object.keys(body)) {
         if (name === "scoped") continue;
         const { [name]: _removed, ...rest } = body;
-        yield ["missing " + name, communityId, method, path, rest, loose || name === "attachments"];
-        yield ["renamed " + name, communityId, method, path, { ...rest, [name + "_"]: body[name] }, loose || name === "attachments"];
+        yield ["missing " + name, communityId, method, path, rest, loose || name === "attachments" || name === "replyTo" || name === "reason"];
+        yield ["renamed " + name, communityId, method, path, { ...rest, [name + "_"]: body[name] },
+            loose || name === "attachments" && path === messages];
     }
     for (const value of [undefined, null, [], "body", [body]]) yield ["body is not an object", communityId, method, path, value, false];
 }

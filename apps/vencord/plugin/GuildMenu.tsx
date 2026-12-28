@@ -4,6 +4,7 @@ import { extractAndLoadChunks, findByPropsLazy } from "@webpack";
 import { ContextMenuApi, Menu, React, useMemo } from "@webpack/common";
 import type { MouseEvent, ReactElement, ReactNode } from "react";
 
+import { discordText, leaveServer } from "./discordText";
 import { menuLoader } from "./menuLoader";
 import type { Pin } from "./rail";
 import type { Reads } from "./memberReads";
@@ -14,9 +15,16 @@ interface Actions {
     pin: Pin;
     read?: Reads;
     invite: () => void;
+    // Only for a member who may change the community's settings.
+    settings?: () => void;
+    // Set while a member is signed in to a host with invites.
+    invites?: () => void;
     edit: () => void;
+    add: () => void;
     move: (position: number) => void;
     unpin: () => void;
+    // Only for a signed-in member who may leave. The owner has to transfer first.
+    leave?: () => void;
 }
 
 type Item = ReactElement<{ id?: string; label?: ReactNode; children?: ReactNode; "aria-label"?: string; }>;
@@ -28,18 +36,24 @@ export function bindGuildMenu(render: typeof guildMenu) {
 const loadGuildMenu = menuLoader(() => !!guildMenu, () => extractAndLoadChunks(["guildHeaderDropdownButtonRef"],
     /handleHeaderContextMenu=.{0,240}?Promise\.all\(\[([^\]]+)\]\)\.then\(\i\.bind\(\i,(\d+)\)\)/));
 
-function Management({ edit, move, unpin }: Actions) {
+function Management({ settings, edit, add, move, unpin, invites, leave }: Actions) {
     return <>
         <Menu.MenuGroup>
-            <Menu.MenuItem id="intercord-settings" label={label("154/bL")} action={edit} />
+            {settings && <Menu.MenuItem id="intercord-settings" label={label("154/bL")} action={settings} />}
+            {invites && <Menu.MenuItem id="intercord-invites" label={discordText("ngRFjZ", "Invites")} action={invites} />}
+            <Menu.MenuItem id="intercord-edit" label="Edit sidebar shortcut" action={edit} />
             <Menu.MenuItem id="intercord-move" label={label("A95Fzm")}>
                 <Menu.MenuItem id="intercord-first" label={label("IMqgs9")} action={() => move(0)} />
                 <Menu.MenuItem id="intercord-last" label={label("8fQe3x")} action={() => move(9999)} />
             </Menu.MenuItem>
         </Menu.MenuGroup>
         <Menu.MenuGroup>
+            <Menu.MenuItem id="intercord-add" label="Add another Intercord server" action={add} />
             <Menu.MenuItem id="intercord-unpin" label="Remove from sidebar" color="danger" action={unpin} />
         </Menu.MenuGroup>
+        {leave && <Menu.MenuGroup>
+            <Menu.MenuItem id="intercord-leave" label={leaveServer()} color="danger" action={leave} />
+        </Menu.MenuGroup>}
     </>;
 }
 

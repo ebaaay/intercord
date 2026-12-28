@@ -84,7 +84,7 @@ test("uses anonymous, fixed HTTPS requests and one deadline for both documents",
         { chunks: [json(metadata)] }
     ]);
     assert.deepEqual(await discover(null, "GAMES.EXAMPLE/retro"), {
-        domain: "games.example", origin: example.origin, ...metadata
+        domain: "games.example", origin: example.origin, ...metadata, aliases: ["games.example/retro", "games.example"]
     });
     assert.deepEqual(requests.map(({ hostname, path }) => [hostname, path]), [
         ["games.example", "/.well-known/communities"],
@@ -175,24 +175,31 @@ test("a reconnect refreshes permissions and history even during a burst of event
     assert.equal(await pending, "closed");
 });
 
-test("a read notice is kept beside a refresh, and neither replaces the other", async t => {
+test("clients that heard the same notice do not go on in step", async t => {
     t.mock.timers.enable({ apis: ["setTimeout"] });
-    let handlers;
-    const bridge = liveBridge((_query, callbacks) => {
-        handlers = callbacks;
-        return { close() {}, send() {} };
-    }, { reads: true });
-    t.after(bridge.stop);
-    handlers.message('{"op":"ready","epoch":"first","seq":0}');
-    for (let i = 0; i < 2; i++) handlers.message('{"op":"reads"}');
-    assert.equal(await bridge.wait(), "refresh");
-    assert.equal(await bridge.wait(), "reads");
-    const waiting = bridge.wait();
-    handlers.message('{"op":"reads"}');
-    assert.equal(await waiting, "reads");
-    const idle = bridge.wait();
-    t.mock.timers.tick(20_000);
-    assert.equal(await idle, "idle");
+    const luck = [0, 0.5, 0.999];
+    t.mock.method(Math, "random", () => luck.shift());
+    const waits = [];
+    for (let i = 0; i < 3; i++) {
+        let handlers;
+        const bridge = liveBridge((_query, callbacks) => {
+            handlers = callbacks;
+            return { close() {}, send() {} };
+        });
+        t.after(bridge.stop);
+        handlers.message('{"op":"ready","epoch":"first","seq":0}');
+        assert.equal(await bridge.wait(), "refresh");
+        void bridge.wait().then(notice => waits.push([i, notice]));
+    }
+    const after = async ms => {
+        t.mock.timers.tick(ms);
+        await setImmediate();
+        return waits.splice(0);
+    };
+    assert.deepEqual(await after(15_999), []);
+    assert.deepEqual(await after(1), [[0, "idle"]]);
+    assert.deepEqual(await after(4000), [[1, "idle"]]);
+    assert.deepEqual(await after(4000), [[2, "idle"]]);
 });
 
 function simulateSockets(t) {
@@ -335,7 +342,7 @@ test("polls the verified channel anonymously without repeating discovery", async
     const read = [null, address, example.origin, id, text.id];
     await assert.rejects(history(...read), /Unverified/);
     assert.deepEqual(await community(null, address), {
-        domain: "games.example", origin: example.origin, ...metadata, ...directory, canSend: false
+        domain: "games.example", origin: example.origin, ...metadata, aliases: [address, "games.example"], ...directory, canSend: false
     });
     await assert.rejects(history(null, address, local.origin, id, text.id), /Unverified/);
     await assert.rejects(history(null, address, example.origin, "other", text.id), /Unverified/);
@@ -394,7 +401,7 @@ test("only lab text writes use the guest token, with TLS to the configured host 
     ]);
     const info = await lab.community(null, args[1]);
     assert.deepEqual(info, {
-        domain: "intercord.test", origin: local.origin, ...metadata, ...directory, canSend: true
+        domain: "intercord.test", origin: local.origin, ...metadata, aliases: [args[1], "intercord.test"], ...directory, canSend: true
     });
     info.channels[1].type = "text";
     await assert.rejects(lab.send(null, args[1], local.origin, id, news.id, "hi", "n"), /Read-only/);

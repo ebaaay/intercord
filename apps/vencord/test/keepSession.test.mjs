@@ -133,17 +133,31 @@ test("the host can end a kept session, and the next request shows it", async t =
 });
 
 test("only a working session is kept: leaving during sign-in cancels it", async t => {
-    const { attempts, requests } = fixture(t, { pair: () => new Promise(() => {}) });
+    let pairing = false;
+    const { attempts, requests } = fixture(t, { pair: () => { pairing = true; return new Promise(() => {}); } });
     const event = { sender: new EventEmitter() };
     await native.observe(event, aliceVisit, "101", address);
     await native.signIn(event, aliceVisit, origin, id);
-    while (!attempts.size) await setImmediate();
+    while (!pairing) await setImmediate();
+    assert.equal(attempts.size, 1);
     await native.hide(event, aliceVisit);
     for (let i = 0; i < 5; i++) await setImmediate();
     assert.equal(attempts.size, 0);
     assert.ok(requests.some(r => r.path.endsWith("/cancel")));
     assert.equal((await native.observe(event, bobVisit, "101", address)).state, "ready");
     await native.close(event, bobVisit);
+});
+
+test("the list of signed-in communities has open and kept ones, for this window only, without credentials", async t => {
+    const s = await joined(t);
+    const row = { address, memberId: alice, name: destination.name, origin };
+    assert.deepEqual(await native.signedIn(s.event), [row]);
+    await native.hide(s.event, aliceVisit);
+    assert.deepEqual(await native.signedIn(s.event), [row]);
+    assert.deepEqual(await native.signedIn({ sender: new EventEmitter() }), []);
+    await native.forget(s.event, address);
+    assert.deepEqual(await native.signedIn(s.event), []);
+    assert.equal(s.ended(), 1);
 });
 
 test("signing out and leaving tell the host once and keep nothing", async t => {
@@ -201,4 +215,19 @@ test("dropping drafts removes only what it names", t => {
     // A caller cannot change what is kept.
     keptDrafts(other).clear();
     assert.equal(keptDrafts(other).size, 1);
+});
+
+test("a kept session can still manage invites, for its new visit only", async t => {
+    const code = "c".repeat(42) + "A", asked = [];
+    const host = await joined(t, { invites: request => {
+        asked.push(request);
+        const { max_age: age, max_uses: uses } = request.body;
+        return [200, { invite: { id: "inv-" + "1".repeat(32), inviter: alice, created: 1, expires: 1 + age, remaining: uses, max_uses: uses }, code, retry: false }];
+    } });
+    host.metadata.invites = { version: 1 };
+    await native.hide(host.event, aliceVisit);
+    assert.deepEqual(await host.again(), { ...destination, ...active, invites: true });
+    await assert.rejects(native.createInvite(host.event, aliceVisit, 3600, 1, "r"), /No member session/);
+    const made = await native.createInvite(host.event, bobVisit, 3600, 1, "r");
+    assert.deepEqual([made.state, made.code, asked.length], ["created", code, 1]);
 });

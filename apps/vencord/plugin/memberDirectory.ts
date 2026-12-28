@@ -13,6 +13,8 @@ const DIGEST = 16;
 const NOTHING = "A".repeat(DIGEST);
 const ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 const MAX_MEMBERS = 5000;
+// The last time that a Date can show.
+const LAST_DATE = 8_640_000_000_000_000;
 // 5,000 members fit in a few pages. More rounds mean that the community changes
 // faster than it can be read, or that the host never finishes.
 const MAX_ROUNDS = 16;
@@ -24,16 +26,20 @@ export interface Category {
 }
 
 export interface DirectoryRights {
+    manageCommunity: boolean;
     manageRoles: boolean;
     manageChannels: boolean;
+    managePermissions: boolean;
     moderate: boolean;
     kick: boolean;
+    ban: boolean;
 }
 
 interface Head {
     ownerId: string;
     can: DirectoryRights;
     catalogRevision?: number;
+    timedOutUntil?: number;
     roles: Role[];
     categories: Category[];
     channels: Channel[];
@@ -112,7 +118,8 @@ function parseRole(value: unknown, managed: boolean): Role {
     if ((id === "everyone") !== (position === 0)) invalid("role");
     return {
         id, name: named(doc.name, id), position, hoist: flag(doc.hoist), color: doc.color === null ? null : color(doc.color),
-        ...managed && { permissions: permissionBits(doc.permissions) }
+        ...managed && { permissions: permissionBits(doc.permissions) },
+        ...doc.administrator !== undefined && { administrator: flag(doc.administrator) }
     };
 }
 
@@ -141,7 +148,11 @@ function parseChannel(doc: Record<string, unknown>, categories: Map<string, stri
     switch (doc.type) {
         case "text":
         case "announcement":
-            return { ...base, type: doc.type, canSend: flag(doc.canSend) };
+            // Hosts from before the permission to attach files do not send it.
+            return {
+                ...base, type: doc.type, canSend: flag(doc.canSend),
+                ...doc.canAttach !== undefined && { canAttach: flag(doc.canAttach) }
+            };
         case "forum":
             return {
                 ...base, type: doc.type, canSend: false, canPost: flag(doc.canPost), canModerate: flag(doc.canModerate),
@@ -158,11 +169,16 @@ function parseHead(value: unknown): Head {
     const doc = object(value);
     const rights = object(doc.can);
     const can = {
-        manageRoles: flag(rights.manageRoles), manageChannels: flag(rights.manageChannels),
-        moderate: flag(rights.moderate), kick: flag(rights.kick)
+        // Older hosts do not send these three. The host's own `manageChannels` is
+        // only for clients from before `editChannels`.
+        manageCommunity: rights.manageCommunity === undefined ? false : flag(rights.manageCommunity),
+        managePermissions: rights.managePermissions === undefined ? false : flag(rights.managePermissions),
+        manageChannels: rights.editChannels === undefined ? false : flag(rights.editChannels),
+        manageRoles: flag(rights.manageRoles),
+        moderate: flag(rights.moderate), kick: flag(rights.kick),
+        // Missing from a host that is older than bans.
+        ban: rights.ban !== undefined && flag(rights.ban)
     };
-    // Needed to save a change.
-    const managed = can.manageRoles || can.manageChannels;
     const roles = rows(doc.roles, 250).map(role => parseRole(role, can.manageRoles)).sort((a, b) => b.position - a.position);
     unique(roles, role => role.id);
     unique(roles, role => role.position);
@@ -175,7 +191,10 @@ function parseHead(value: unknown): Head {
     const names = new Map(categories.map(({ id, name }) => [id, name]));
     return {
         ownerId: memberId(doc.owner), can, roles, categories,
-        ...managed && { catalogRevision: whole(doc.revision, 0, Number.MAX_SAFE_INTEGER) },
+        // Missing unless this member is timed out, and from older hosts.
+        ...doc.timedOutUntil !== undefined && { timedOutUntil: whole(doc.timedOutUntil, 1, LAST_DATE) },
+        // Needed to save roles.
+        ...can.manageRoles && { catalogRevision: whole(doc.revision, 0, Number.MAX_SAFE_INTEGER) },
         channels: listed.filter(item => item.type !== "category" && kinds.has(item.type)).map(item => parseChannel(item, names))
     };
 }
@@ -263,9 +282,10 @@ export function projectDirectory({ head, latest, members }: DirectoryState): Dir
     }).sort((a, b) => a.id < b.id ? -1 : 1);
     unique(people.filter(person => person.discordId), person => person.discordId);
     if (!people.some(person => person.id === head.ownerId)) invalid("owner");
-    const { ownerId, can, roles, categories, catalogRevision } = head;
+    const { ownerId, can, roles, categories, catalogRevision, timedOutUntil } = head;
     return {
         ownerId, can, roles, categories, members: people, ...catalogRevision !== undefined && { catalogRevision },
+        ...timedOutUntil !== undefined && { timedOutUntil },
         channels: head.channels.map(channel => {
             const message = latest.get(channel.id);
             return message ? { ...channel, latestMessageId: message } : channel;

@@ -21,12 +21,13 @@ const page = (...numbers) => ({
     threads: numbers.map(number => ({ thread: thread(number), starter: message(number * 10) })), nextCursor: null
 });
 const detail = (number, changes, ...replies) => ({ thread: thread(number, changes), messages: [message(number * 10), ...replies] });
+const threadPage = (replies, nextCursor) => ({ thread: thread(1), starter: message(10), messages: replies.map(number => message(number, "Message " + number)), nextCursor });
 const event = { preventDefault() {} };
 
-function setup() {
+function setup(globals) {
     const ended = [];
     const session = { visit: "visit", memberId: alice, id: "retro", origin: "https://host.test", domain: "host.test",
-        disconnect: () => ended.push("disconnected"), check() {} };
+        disconnect: () => ended.push("disconnected"), check() {}, renamed() {} };
     const directory = channel => ({
         id: session.id, origin: session.origin, domain: session.domain, name: "Retro", canSend: true, memberId: alice,
         members: [{ id: alice, name: "Alice" }, { id: bob, name: "Bob" }], channels: [channel]
@@ -34,11 +35,11 @@ function setup() {
     const refresh = { current() {} };
     const room = channel => ({ ids: {}, address: "host.test", server: directory(channel), channel, session,
         revoked: session.disconnect, refreshDirectory: { current() {} }, forumRefresh: refresh });
-    return { ended, session, directory, room, refresh, ui: createRuntime() };
+    return { ended, session, directory, room, refresh, ui: createRuntime({ globals }) };
 }
 
-async function openForum(forum) {
-    const view = setup();
+async function openForum(forum, globals) {
+    const view = setup(globals);
     const { ui, room } = view;
     const { ForumConversation } = ui.load("ForumConversation.tsx", "ForumConversation", { forum });
     const show = channel => ui.render(ForumConversation, { room: room(channel), expanded: false, toggle() {} });
@@ -101,7 +102,7 @@ test("an unauthorized forum write still ends the session", async () => {
     assert.deepEqual(forum.ended, ["disconnected"]);
 });
 
-test("an idle notice reads nothing and a background refresh keeps the thread list", async () => {
+test("an open forum looks for new threads when nothing else happens, and a refresh keeps the list", async () => {
     const notices = [];
     const notice = () => new Promise(resolve => notices.push(resolve));
     let lists = 0, directories = 0, result = async () => ({ ...page(1), nextCursor: "vfc1.aa" });
@@ -117,7 +118,8 @@ test("an idle notice reads nothing and a background refresh keeps the thread lis
     const before = [lists, directories];
     notices.shift()("idle");
     await ui.settle();
-    assert.deepEqual([lists, directories], before);
+    assert.deepEqual([lists, directories], [before[0] + 1, before[1]], "only the forum is read");
+    before[0]++;
 
     const pending = Promise.withResolvers();
     result = () => pending.promise;
@@ -141,26 +143,251 @@ test("an idle notice reads nothing and a background refresh keeps the thread lis
     assert.doesNotMatch(ui.text(), /Can’t refresh forum threads/);
 });
 
-test("an idle notice rereads the open thread only after a failure", async () => {
-    let reads = 0, offline = false;
+test("the community passes an idle notice on as idle, not as a change", async () => {
+    const notices = [], notice = () => new Promise(resolve => notices.push(resolve));
+    let lists = 0;
+    const { ui, session, directory } = setup();
+    const { Session } = ui.load("Community.tsx", "Session", {
+        api: { community: async () => directory(forumChannel()) },
+        forum: { forumList: async (...args) => { lists++; return args[5].cursor ? page(2) : { ...page(1), nextCursor: "vfc1.aa" }; } },
+        directoryLive: { watchDirectory: notice, nextDirectoryUpdate: notice, unwatchDirectory() {} }
+    });
+    ui.render(Session, { reads: new Map(), address: "host.test", accountId: "1", session, sidebar: {} });
+    await ui.settle();
+    const shown = () => ui.all(({ props }) => props.className === "ic-forum-thread").length;
+    ui.button("Load more threads").props.onClick();
+    await ui.settle();
+    const before = lists;
+    // A change starts the list again. Quiet seconds leave a longer one alone.
+    notices.shift()("idle");
+    await ui.settle();
+    assert.deepEqual([lists, shown()], [before, 2]);
+    notices.shift()("refresh");
+    await ui.settle();
+    assert.deepEqual([lists, shown()], [before + 1, 1]);
+});
+
+test("a quiet check never drops loaded threads or runs in a hidden window", async () => {
+    let lists = 0, more = async () => page(2);
+    const document = { hidden: false };
     const forum = await openForum({
-        forumList: async () => page(1),
+        forumList: (...args) => { lists++; return args[5].cursor ? more() : Promise.resolve({ ...page(1), nextCursor: "vfc1.aa" }); }
+    }, { document });
+    const { ui, refresh } = forum;
+    const quiet = async () => { refresh.current(true); await ui.settle(); return lists; };
+    assert.equal(await quiet(), 2);
+    document.hidden = true;
+    assert.equal(await quiet(), 2);
+    document.hidden = false;
+
+    const pending = Promise.withResolvers();
+    more = () => pending.promise;
+    ui.button("Load more threads").props.onClick();
+    await ui.settle();
+    assert.equal(await quiet(), 3, "a check would cancel the page that is loading");
+    pending.resolve(page(2));
+    await ui.settle();
+    assert.equal(forum.threads().length, 2);
+    assert.equal(await quiet(), 3);
+    assert.equal(forum.threads().length, 2);
+
+    // A notice still starts at the first page, and checks go on after it.
+    refresh.current(false);
+    await ui.settle();
+    assert.equal(forum.threads().length, 1);
+    assert.equal(await quiet(), 5);
+});
+
+test("nothing shows a quiet read, and a page that is asked for meanwhile wins", async () => {
+    let quiet;
+    const forum = await openForum({
+        forumList: (...args) => args[5].cursor ? Promise.resolve(page(2)) : quiet ? quiet.promise : Promise.resolve({ ...page(1), nextCursor: "vfc1.aa" })
+    });
+    const { ui, refresh } = forum, more = () => ui.button("Load more threads");
+    quiet = Promise.withResolvers();
+    refresh.current(true);
+    await ui.settle();
+    // A disabled button would lose the keyboard focus.
+    assert.equal(more().props.disabled, false);
+    more().props.onClick();
+    await ui.settle();
+    assert.equal(forum.threads().length, 2);
+    quiet.resolve(page(1));
+    await ui.settle();
+    assert.equal(forum.threads().length, 2);
+});
+
+test("a failed list is tried again quietly, also in a hidden window or behind more threads", async () => {
+    let lists = 0, offline = false;
+    const document = { hidden: true };
+    const forum = await openForum({ forumList: async (...args) => {
+        lists++;
+        if (offline) throw new Error("offline");
+        return args[5].cursor ? { ...page(2), nextCursor: "vfc1.bb" } : { ...page(1), nextCursor: "vfc1.aa" };
+    } }, { document });
+    const { ui, refresh } = forum;
+    offline = true;
+    refresh.current(false);
+    await ui.settle();
+    assert.match(ui.text(), /Can’t refresh forum threads/);
+    const before = lists;
+    refresh.current(true);
+    await ui.settle();
+    assert.equal(lists, before + 1);
+    assert.match(ui.text(), /Can’t refresh forum threads/);
+    offline = false;
+    refresh.current(true);
+    await ui.settle();
+    assert.equal(lists, before + 2);
+    assert.doesNotMatch(ui.text(), /Can’t refresh forum threads/);
+});
+
+test("quiet reads wait as long as the host says", async t => {
+    let now = 1000;
+    t.mock.method(performance, "now", () => now);
+    let limited = false, lists = 0, threadReads = 0;
+    const refusal = { rateLimited: { retryAfterMs: 45_000, slowmode: false } };
+    const forum = await openForum({
+        forumList: async () => { lists++; return limited ? refusal : page(1); },
+        forumThread: async () => { threadReads++; return limited ? refusal : detail(1); }
+    });
+    const { ui, refresh } = forum;
+    const quiet = async () => { refresh.current(true); await ui.settle(); };
+    async function check(count) {
+        limited = true;
+        await quiet();
+        const refused = count();
+        now += 44_999;
+        await quiet();
+        assert.equal(count(), refused);
+        // Whoever asks for it may always try.
+        refresh.current(false);
+        await ui.settle();
+        assert.equal(count(), refused + 1);
+        now += 44_999;
+        await quiet();
+        assert.equal(count(), refused + 1, "the new refusal counts");
+        limited = false;
+        now += 1;
+        await quiet();
+        assert.equal(count(), refused + 2);
+        assert.doesNotMatch(ui.text(), /Can’t refresh/);
+    }
+    await check(() => lists);
+    await forum.press(forum.threads()[0]);
+    await check(() => threadReads);
+});
+
+// The longest wait that a host may name.
+const hours = { rateLimited: { retryAfterMs: 21_600_000, slowmode: false } };
+
+test("a refused page of older threads or replies also makes quiet reads wait", async () => {
+    let limited = false, reads = 0;
+    const answer = value => { reads++; return limited ? hours : value; };
+    const forum = await openForum({
+        forumList: async (...args) => answer(args[5].cursor ? page(2) : { ...page(1), nextCursor: "vfc1.aa" }),
+        forumThread: async (...args) => answer(threadPage(args[6] ? [11, 12] : [13, 14], args[6] ? null : "older"))
+    });
+    const { ui, refresh } = forum;
+    const quiet = async () => { const before = reads; refresh.current(true); await ui.settle(); return reads - before; };
+    async function check(label) {
+        assert.equal(await quiet(), 1);
+        limited = true;
+        await forum.press(ui.button(label));
+        limited = false;
+        assert.equal(await quiet(), 0);
+    }
+    await check("Load more threads");
+    // The button is still there, and what it brings ends the wait.
+    await forum.press(ui.button("Load more threads"));
+    assert.equal(forum.threads().length, 2);
+    refresh.current(false);
+    await ui.settle();
+    assert.equal(await quiet(), 1);
+
+    await forum.press(forum.threads()[0]);
+    await check("Load older replies");
+    await forum.press(ui.all(({ type }) => type === "button").find(button => /older replies|Retry/i.test(ui.text(button))));
+    assert.match(ui.text(), /Message 11/);
+    assert.equal(await quiet(), 1);
+});
+
+test("an answer ends the wait, so an open forum does not stay without quiet reads", async () => {
+    let answer, reads = 0;
+    const read = usual => async (...args) => { reads++; return answer ? answer() : usual(...args); };
+    const forum = await openForum({ forumList: read(() => ({ ...page(1), nextCursor: "vfc1.aa" })), forumThread: read(() => detail(1)) });
+    const { ui, refresh } = forum;
+    const reload = async idle => { const before = reads; refresh.current(idle); await ui.settle(); return reads - before; };
+    // A notice reads the list behind an open thread as well.
+    async function check(perNotice) {
+        answer = () => hours;
+        assert.equal(await reload(false), perNotice);
+        assert.equal(await reload(true), 0);
+        answer = undefined;
+        // The reader presses Retry, or something else happens.
+        assert.equal(await reload(false), perNotice);
+        assert.equal(await reload(true), 1);
+    }
+    await check(1);
+    // The same when it is more threads that arrive. The next failure is retried.
+    answer = () => hours;
+    await forum.press(ui.button("Load more threads"));
+    answer = () => page(2);
+    await forum.press(ui.button("Load more threads"));
+    assert.equal(forum.threads().length, 2);
+    answer = () => { throw new Error("offline"); };
+    assert.equal(await reload(false), 1);
+    answer = undefined;
+    assert.equal(await reload(true), 1);
+
+    await forum.press(forum.threads()[0]);
+    await check(2);
+});
+
+test("a quiet retry of a thread leaves the message and its button in place", async () => {
+    let answer = async () => detail(1);
+    const forum = await openForum({ forumList: async () => page(1), forumThread: () => answer() });
+    const { ui, refresh } = forum;
+    await forum.press(forum.threads()[0]);
+    answer = async () => { throw new Error("offline"); };
+    refresh.current(false);
+    await ui.settle();
+    assert.match(ui.text(), /Can’t refresh this thread/);
+    const pending = Promise.withResolvers();
+    answer = () => pending.promise;
+    refresh.current(true);
+    await ui.settle();
+    assert.match(ui.text(), /Can’t refresh this thread/);
+    assert.ok(ui.button("Retry"));
+    pending.resolve(detail(1));
+    await ui.settle();
+    assert.doesNotMatch(ui.text(), /Can’t refresh this thread/);
+});
+
+test("an open thread is read again when nothing else happens, and after a failure", async () => {
+    let reads = 0, lists = 0, offline = false;
+    const document = { hidden: false };
+    const forum = await openForum({
+        forumList: async () => { lists++; return page(1); },
         forumThread: async () => {
             reads++;
             if (offline) throw new Error("offline");
             return detail(1);
         }
-    });
+    }, { document });
     const { ui, refresh } = forum;
     await forum.press(forum.threads()[0]);
-    const settle = async failedOnly => { refresh.current(failedOnly); await ui.settle(); return reads; };
-    const before = reads;
-    assert.equal(await settle(true), before);
+    const settle = async idle => { refresh.current(idle); await ui.settle(); return reads; };
+    const before = reads, listed = lists;
+    assert.equal(await settle(true), before + 1);
+    assert.equal(lists, listed, "the list behind the thread waits");
+    document.hidden = true;
+    assert.equal(await settle(true), before + 1);
     offline = true;
-    assert.equal(await settle(false), before + 1);
+    assert.equal(await settle(false), before + 2);
     assert.match(ui.text(), /Can’t refresh this thread/);
     offline = false;
-    assert.equal(await settle(true), before + 2);
+    assert.equal(await settle(true), before + 3);
     assert.doesNotMatch(ui.text(), /Can’t refresh this thread/);
 });
 
@@ -229,26 +456,6 @@ test("a slow older thread read cannot replace a newer one", async () => {
     }
 });
 
-test("recorded ownership consent only hides the action for its own revision", async () => {
-    const { ui, room, session } = setup();
-    const { Composer } = ui.load("Composer.tsx", "Composer");
-    session.consentOwnership = async () => ({ memberId: alice, targetGeneration: 1, revision: 3 });
-    const text = { id: "general", name: "general", type: "text", canSend: true };
-    const show = revision => ui.render(Composer, {
-        room: { ...room(text), ownership: { owner: bob, revision } }, people: [], draft: { text: "" }, update() {}, send() {}, sent() {}
-    });
-    show(3);
-    for (const label of ["Consent to ownership", "Record consent", "Close"]) {
-        ui.button(label).props.onClick();
-        await ui.settle();
-    }
-    assert.equal(ui.button("Consent to ownership"), undefined);
-    show(4);
-    assert.ok(ui.button("Consent to ownership"));
-    show(2); // The consent can be newer than the view that offered it.
-    assert.equal(ui.button("Consent to ownership"), undefined);
-});
-
 test("the composer in an announcement channel follows the host's answer", () => {
     const { ui, room } = setup();
     const { Composer } = ui.load("Composer.tsx", "Composer");
@@ -268,8 +475,113 @@ test("the composer in an announcement channel follows the host's answer", () => 
     assert.match(ui.text(), /You don’t have permission to send messages in this channel/);
 });
 
+test("a live connection that the host closed asks why before the view ends", async () => {
+    const { ui, session, directory } = setup();
+    const order = [];
+    let over = false;
+    Object.assign(session, {
+        ownership: async () => undefined,
+        async check() { await undefined; order.push("shown"); },
+        disconnect: () => order.push("disconnected")
+    });
+    const { Session } = ui.load("Community.tsx", "Session", {
+        findComponentByCodeLazy: () => "discord-part", getUserSettingLazy: () => undefined, live: undefined,
+        directoryLive: { watchDirectory: async () => { over = true; return "revoked"; }, unwatchDirectory() {} },
+        api: {
+            async community() {
+                if (!over) return directory({ id: "general", name: "general", category: "", topic: "", type: "text", canSend: true });
+                order.push("asked");
+                throw new Error("Member access revoked");
+            },
+            history: () => new Promise(() => {})
+        }
+    });
+    ui.render(Session, { reads: new Map(), address: "host.test", accountId: "1", session, sidebar: {} });
+    await ui.settle();
+    assert.deepEqual(order, ["asked", "shown", "disconnected"]);
+});
+
+test("a timed-out member sees until when, keeps the draft and writes again as soon as it is over", async t => {
+    const until = Date.parse("2026-03-04T05:06:00.000Z");
+    t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: until - 60_000 });
+    const { ui, session, directory } = setup({ Date, setTimeout: (...args) => setTimeout(...args), clearTimeout: timer => clearTimeout(timer) });
+    session.ownership = async () => undefined;
+    let muted = false, reads = 0;
+    const { Session } = ui.load("Community.tsx", "Session", {
+        findComponentByCodeLazy: () => "discord-part", getUserSettingLazy: () => undefined,
+        directoryLive: undefined, live: undefined,
+        api: {
+            async community() {
+                reads++;
+                const general = { id: "general", name: "general", category: "", topic: "", type: "text", canSend: !muted };
+                return { ...directory(general), ...muted && { timedOutUntil: until } };
+            },
+            history: () => new Promise(() => {}),
+            send: async () => { throw new Error("Error invoking remote method: Error: Unexpected HTTP status 403"); }
+        }
+    });
+    const editor = () => ui.all(({ props }) => props.onSubmit)[0];
+    const time = () => ui.all(({ type }) => type === "time")[0];
+    ui.render(Session, { reads: new Map(), address: "host.test", accountId: "1", session, sidebar: {} });
+    await ui.settle();
+    editor().props.onChange(undefined, "Half a thought");
+    await ui.settle();
+    muted = true;
+    await editor().props.onSubmit();
+    await ui.settle();
+    assert.equal(editor(), undefined);
+    assert.equal(time().props.dateTime, "2026-03-04T05:06:00.000Z");
+    // In the time zone and words of the person who reads it.
+    const local = new Intl.DateTimeFormat("en", { dateStyle: "medium", timeStyle: "short" }).format(until);
+    assert.ok(ui.text().includes("You are timed out until " + local + ". You can still read here."));
+    assert.doesNotMatch(ui.text(), /don’t have permission/);
+    // Reads that other parts still owe come first.
+    t.mock.timers.tick(10_000);
+    await ui.settle();
+    const before = reads;
+    t.mock.timers.tick(49_999);
+    await ui.settle();
+    assert.equal(reads, before);
+    // This clock is ahead of the host's, which decides. So it asks again.
+    t.mock.timers.tick(101);
+    await ui.settle();
+    assert.equal(reads, before + 1);
+    assert.ok(time());
+    muted = false;
+    t.mock.timers.tick(5000);
+    await ui.settle();
+    assert.equal(reads, before + 2);
+    assert.equal(time(), undefined);
+    assert.equal(editor().props.textValue, "Half a thought");
+    // Discord's editor draws the rich value only, so a kept draft needs both.
+    assert.deepEqual(editor().props.richValue, [{ type: "line", children: [{ text: "Half a thought" }] }]);
+    t.mock.timers.tick(60_000);
+    await ui.settle();
+    assert.equal(reads, before + 2, "nothing is left to ask");
+});
+
+test("someone who is timed out may remove their messages but not correct them", async () => {
+    const own = { id: "msg-1", authorId: alice, content: "Mine", createdAt: at };
+    for (const timedOutUntil of [undefined, Date.parse(at)]) {
+        const { ui, room } = setup();
+        let actions;
+        const { Conversation } = ui.load("Conversation.tsx", "Conversation", {
+            Transcript(props) { ({ actions } = props); return null; }, Composer: () => null,
+            useHistory: () => ({ messages: [own], edit: async () => {}, remove: async () => {} })
+        });
+        const opened = room({ id: "general", name: "general", type: "text", canSend: timedOutUntil === undefined });
+        opened.server = { ...opened.server, timedOutUntil, memberMessageActions: { version: 1 } };
+        ui.render(Conversation, { room: opened, expanded: false, toggle() {}, markRead() {}, draft: { text: "" }, update() {}, send() {} });
+        await ui.settle();
+        assert.equal(typeof actions.remove, "function");
+        assert.equal(typeof actions.edit, timedOutUntil === undefined ? "function" : "undefined");
+        assert.equal(typeof actions.reply, timedOutUntil === undefined ? "function" : "undefined");
+    }
+});
+
 test("a refused post reads the permissions again, but other failures do not", async () => {
-    for (const [status, reads] of [[403, 2], [503, 1]]) {
+    // The last refusal has another cause, so the member may still post.
+    for (const [status, reads, allowed] of [[403, 2, false], [503, 1, true], [403, 2, true]]) {
         const { ui, session, directory } = setup();
         session.ownership = async () => undefined;
         const news = { id: "news", name: "news", category: "News", topic: "", type: "announcement" };
@@ -278,7 +590,7 @@ test("a refused post reads the permissions again, but other failures do not", as
             findComponentByCodeLazy: () => "discord-part", getUserSettingLazy: () => undefined,
             directoryLive: undefined, live: undefined,
             api: {
-                community: async () => directory({ ...news, canSend: ++communities === 1 }),
+                community: async () => directory({ ...news, canSend: ++communities === 1 || allowed }),
                 history: () => new Promise(() => {}),
                 // The error as it arrives through desktop IPC.
                 send: async () => { throw new Error("Error invoking remote method: Error: Unexpected HTTP status " + status); }
@@ -292,13 +604,49 @@ test("a refused post reads the permissions again, but other failures do not", as
         await editor().props.onSubmit();
         await ui.settle();
         assert.equal(communities, reads);
-        assert.equal(!!ui.button("Retry"), status !== 403);
-        assert.equal(/You don’t have permission to post announcements here/.test(ui.text()), status === 403);
+        assert.equal(!!ui.button("Retry"), allowed);
+        assert.equal(/You don’t have permission to post announcements here/.test(ui.text()), !allowed);
+        assert.equal(/Couldn’t confirm delivery/.test(ui.text()), status === 503);
+        assert.equal(/This message wasn’t sent\. The community refused it/.test(ui.text()), status === 403 && allowed);
     }
 });
 
+test("the upload button follows the permission, and chosen files can still be removed without it", () => {
+    const { ui, room } = setup();
+    const { Composer } = ui.load("Composer.tsx", "Composer", {
+        attachmentApi: {}, Tooltip: ({ children: [render] }) => render({})
+    });
+    const file = { file: new File(["hi"], "a.txt"), nonce: "f" };
+    let draft = { text: "", plain: true };
+    const show = canAttach => {
+        const view = room({ id: "general", name: "general", type: "text", canSend: true, canAttach });
+        view.server.messageAttachments = { version: 1 };
+        ui.render(Composer, { room: view, people: [], draft, update(change) { draft = change(draft); }, send() {}, sent() {} });
+    };
+    for (const canAttach of [true, undefined]) {
+        show(canAttach);
+        assert.ok(ui.find("Attach files"));
+    }
+    show(false);
+    assert.equal(ui.find("Attach files"), undefined);
+    assert.doesNotMatch(ui.text(), /attach files/i);
+
+    draft = { text: "With a file", plain: true, attachments: [file] };
+    show(true);
+    assert.equal(ui.button("Send with attachments").props.disabled, false);
+    show(false);
+    assert.match(ui.text(), /You can’t attach files in this channel/);
+    assert.equal(ui.find("Attach files"), undefined);
+    assert.equal(ui.button("Send with attachments"), undefined);
+    assert.equal(ui.find("Send message").props.disabled, true);
+    ui.find("Remove a.txt").props.onClick();
+    show(false);
+    assert.equal(ui.find("Send message").props.disabled, false);
+    assert.doesNotMatch(ui.text(), /attach files/i);
+});
+
 test("a live notice offers consent again after someone else becomes the owner", async () => {
-    const notices = [];
+    const notices = [], offers = [];
     const notice = () => new Promise(resolve => notices.push(resolve));
     const { ui, session, directory } = setup();
     let owner = { owner: bob, revision: 3, targets: [] };
@@ -308,40 +656,23 @@ test("a live notice offers consent again after someone else becomes the owner", 
     const text = { id: "general", name: "general", category: "Text", topic: "", type: "text", canSend: true };
     const { Session } = ui.load("Community.tsx", "Session", {
         api: { community: async () => directory(text), history: () => new Promise(() => {}) },
+        offerOwnership: (_ids, offer) => { offers.push(offer); return () => {}; },
         directoryLive: { watchDirectory: notice, nextDirectoryUpdate: notice, unwatchDirectory() {} }
     });
     ui.render(Session, { reads: new Map(), address: "host.test", accountId: "1", session, sidebar: {} });
     await ui.settle();
-    for (const label of ["Consent to ownership", "Record consent", "Close"]) {
-        ui.button(label).props.onClick();
-        await ui.settle();
-    }
-    assert.equal(ui.button("Consent to ownership"), undefined);
-    owner = { owner: "m_" + "C".repeat(43), revision: 4, targets: [] };
+    const { ownershipItem, offerOwnership } = ui.load("Ownership.tsx", "", { Menu: { MenuGroup: "group", MenuItem: "item" } });
+    const ids = {}, offer = offers.at(-1);
+    offerOwnership(ids, offer);
+    const entry = member => ownershipItem(ids, { id: member, name: "Owner" }, {})?.props.children[0].props.label;
+    assert.equal(entry(bob), "Agree to become the owner");
+    offer.agreed.current = 3;
+    assert.equal(entry(bob), undefined);
+    const carol = "m_" + "C".repeat(43);
+    owner = { owner: carol, revision: 4, targets: [] };
     reads.length = 0;
     notices.shift()("refresh");
     await ui.settle();
     assert.deepEqual(reads, [true]);
-    assert.ok(ui.button("Consent to ownership"));
-});
-
-test("slowmode ignores input that is not a number", async () => {
-    const { ui } = setup();
-    const { ChannelSettings } = ui.load("ChannelSettings.tsx", "draft");
-    const saved = [];
-    const channel = { id: "general", name: "general", type: "text", parentId: null, topic: null, slowmode: 5 };
-    ui.render(ChannelSettings, { modal: {}, session: {
-        ownerChannels: async () => ({ revision: 0, channels: [channel] }),
-        replaceChannels: async (_revision, [edit]) => { saved.push(edit.slowmode); return { state: "unavailable" }; }
-    } });
-    await ui.settle();
-    const field = () => ui.find("Channel general slowmode").props;
-    for (const [value, shown] of [["5s", "5"], ["-5", "5"], ["1e3", "5"], ["", "0"], ["21600", "21600"]]) {
-        field().onChange(value);
-        await ui.settle();
-        assert.equal(field().value, shown);
-    }
-    ui.button("Save channel settings").props.onClick();
-    await ui.settle();
-    assert.deepEqual(saved, [21600]);
+    assert.deepEqual([entry(carol), entry(bob)], ["Agree to become the owner", undefined]);
 });

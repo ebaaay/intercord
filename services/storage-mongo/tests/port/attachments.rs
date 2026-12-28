@@ -1,4 +1,5 @@
 //! Attachments: access, retries and limits.
+use super::attachment_permission::file_id;
 use super::*;
 
 #[test]
@@ -26,7 +27,6 @@ fn attachments_require_current_channel_access_and_replay_nonces() {
     let data = "aGVsbG8=";
     let nonce = test_nonce();
     let digest = hex::encode(Sha256::digest(b"hello"));
-    let attachment_id = format!("att-{digest}");
     let created = port.send(attachment_upload(
         "attachment-uploader",
         "general",
@@ -35,7 +35,9 @@ fn attachments_require_current_channel_access_and_replay_nonces() {
         "text/plain",
         data,
     ));
-    assert_eq!(created["attachment"]["id"], attachment_id);
+    let attachment_id = file_id(&created);
+    // An ID made from the bytes would tell others that they are stored here.
+    assert!(!attachment_id.contains(&digest));
     assert_eq!(created["attachment"]["channelId"], "general");
     assert_eq!(created["attachment"]["size"], 5);
     assert_eq!(created["replay"], false);
@@ -67,10 +69,44 @@ fn attachments_require_current_channel_access_and_replay_nonces() {
         "conflict",
     );
 
+    // No message uses the file yet, so only its uploader can read it.
+    port.reject(attachment_get("attachment-other", &attachment_id), "denied");
     assert_eq!(
-        port.send(attachment_get("attachment-other", &attachment_id))["attachment"]["id"],
+        port.send(attachment_get("attachment-uploader", &attachment_id))["attachment"]["id"],
         attachment_id
     );
+
+    // Files from before that rule keep their ID, also for a repeated upload.
+    let db = fixture.database();
+    let legacy_id = format!("att-{digest}");
+    let mut id = key();
+    id.insert("attachment", &attachment_id);
+    let files = db.collection::<Document>("attachments");
+    let row = files.find_one_and_delete(doc! {"_id":&id}).run();
+    let mut row = row.checked().unwrap();
+    id.insert("attachment", &legacy_id);
+    row.insert("_id", id);
+    files.insert_one(row).run().checked();
+    let receipts = db.collection::<Document>("attachment_nonces");
+    receipts
+        .update_one(
+            doc! {"attachment":&attachment_id},
+            doc! {"$set":{"attachment":&legacy_id}},
+        )
+        .run()
+        .checked();
+    let attachment_id = legacy_id;
+    let legacy = attachment_upload(
+        "attachment-uploader",
+        "general",
+        &nonce,
+        "hello.txt",
+        "text/plain",
+        data,
+    );
+    let legacy = port.send(legacy);
+    assert_eq!(legacy["replay"], true);
+    assert_eq!(legacy["attachment"]["id"], attachment_id);
 
     let scoped_nonce = test_nonce();
     let mut scoped = attachment_upload(
@@ -127,6 +163,10 @@ fn attachments_require_current_channel_access_and_replay_nonces() {
     assert_eq!(replay["message"], sent["message"]);
     port.reject(post("attachment-uploader", "different payload"), "conflict");
     port.reject(missing, "conflict");
+    assert_eq!(
+        port.send(attachment_get("attachment-other", scoped_id))["attachment"],
+        first_scoped["attachment"]
+    );
     let page = port.send(history_page("attachment-other", None));
     assert_eq!(page["messages"], json!([sent["message"]]));
 
@@ -144,7 +184,7 @@ fn attachments_require_current_channel_access_and_replay_nonces() {
         port.send(replace_channels("attachment-owner", 0, channels)),
         json!({"ok":true,"revision":1})
     );
-    port.reject(attachment_get("attachment-other", &attachment_id), "denied");
+    port.reject(attachment_get("attachment-other", scoped_id), "denied");
     let mut wrong_channel = with_attachment.clone();
     wrong_channel["channel"] = json!("files");
     port.reject(wrong_channel, "invalid");
@@ -159,10 +199,20 @@ fn attachments_require_current_channel_access_and_replay_nonces() {
         ))["ok"],
         true
     );
-    port.reject(
-        attachment_get("attachment-victim", &attachment_id),
-        "unauthorized",
+    // Reading goes on, but nothing new can be stored.
+    assert_eq!(
+        port.send(attachment_get("attachment-victim", scoped_id))["ok"],
+        true
     );
+    let late = attachment_upload(
+        "attachment-victim",
+        "general",
+        &test_nonce(),
+        "late.txt",
+        "text/plain",
+        "aGk=",
+    );
+    port.reject(late, "denied");
 
     assert_eq!(
         port.send(json!({"op":"leave","session":hash("attachment-uploader")}))["ok"],

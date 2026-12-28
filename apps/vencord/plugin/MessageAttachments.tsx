@@ -1,21 +1,31 @@
+import { getUserSettingLazy } from "@api/UserSettings";
 import { Button } from "@components/Button";
-import { useLayoutEffect, useRef, useState } from "@webpack/common";
+import { openImageModal } from "@utils/discord";
+import { closeModal, useLayoutEffect, useRef, useState } from "@webpack/common";
 
 import { decodeAttachment } from "./attachment";
-import type { Attachment, AttachmentReference } from "./chat";
-import { imagePreviewSize, isPreviewableImage } from "./imagePreview";
-
-export type LoadAttachment = (id: string) => Promise<Attachment>;
+import type { AttachmentReference } from "./chat";
+import { isPreviewableImage } from "./imagePreview";
+import { returnToRow } from "./rowFocus";
+import { knownSize, loadMatchingAttachment, type LoadAttachment, usePicture } from "./picture";
 
 type AttachmentProps = { file: AttachmentReference; load: LoadAttachment; };
 
-async function loadMatchingAttachment({ file, load }: AttachmentProps) {
-    const result = await load(file.id);
-    if (result.id !== file.id || result.filename !== file.filename || result.size !== file.size ||
-        result.contentType !== file.contentType || result.sha256 !== file.sha256) {
-        throw new Error("Attachment changed");
+// "Display images, videos and embeds: when uploaded directly to Discord". This Discord
+// build either has the setting or not, so the hook order never changes.
+const showPictures = getUserSettingLazy<boolean>("textAndImages", "inlineAttachmentMedia")!;
+function usePicturesShown() {
+    try {
+        return showPictures.useSetting() !== false;
+    } catch {
+        return true;
     }
-    return result;
+}
+
+export function fileSize(bytes: number) {
+    if (bytes < 1024) return bytes + " bytes";
+    const [value, unit] = bytes < 1024 * 1024 ? [bytes / 1024, "KB"] : [bytes / 1024 / 1024, "MB"];
+    return Number(value.toFixed(2)) + " " + unit;
 }
 
 function AttachmentDownload({ file, load }: AttachmentProps) {
@@ -33,7 +43,7 @@ function AttachmentDownload({ file, load }: AttachmentProps) {
         busy.current = true;
         setStatus("loading");
         try {
-            const result = await loadMatchingAttachment({ file, load });
+            const result = await loadMatchingAttachment(file, load);
             if (!active.current) return;
             const url = URL.createObjectURL(new Blob([decodeAttachment(result.data)], { type: "application/octet-stream" }));
             const link = document.createElement("a");
@@ -53,83 +63,79 @@ function AttachmentDownload({ file, load }: AttachmentProps) {
         }
     }
 
-    return <li>
+    return <div className="ic-attachment">
         <Button size="small" variant="secondary" onClick={() => void download()} disabled={status === "loading"}>
-            {status === "loading" ? "Downloading " : "Download "}<bdi>{file.filename}</bdi>
+            <span>{status === "loading" ? "Downloading" : "Download"} <bdi>{file.filename}</bdi> ({fileSize(file.size)})</span>
         </Button>
         {status === "failed" && <span role="alert">Couldn’t download this attachment.</span>}
-    </li>;
+    </div>;
 }
 
-function ImagePreview({ file, load }: AttachmentProps) {
-    const request = useRef({ file, load });
-    const currentUrl = useRef<string | undefined>(undefined);
-    const [preview, setPreview] = useState<{ url: string; width: number; height: number; }>();
-    const [failed, setFailed] = useState(false);
+// Discord's own viewer, which has room for one of these at a time.
+const VIEWER = "Media Viewer Modal";
+let viewed: string | undefined;
 
-    function revoke() {
-        if (currentUrl.current) URL.revokeObjectURL(currentUrl.current);
-        currentUrl.current = undefined;
+function Picture({ file, load, alone, limitTabs }: AttachmentProps & { alone: boolean; limitTabs?: () => void; }) {
+    // Set while the viewer shows this picture.
+    const forget = useRef<(() => void) | undefined>(undefined);
+    const { box, picture, retry, broken } = usePicture(file, load, url => {
+        forget.current?.();
+        if (viewed === url) closeModal(VIEWER);
+    });
+    // Only before the first load, so that the box never changes its size on screen.
+    const [size] = useState(() => alone ? knownSize(file) : undefined);
+    const button = useRef<HTMLButtonElement>(null);
+    useLayoutEffect(() => { limitTabs?.(); }, [picture.state]);
+
+    function open() {
+        if (picture.state !== "ready") return;
+        viewed = picture.url;
+        function closed() {
+            forget.current?.();
+            returnToRow(button.current);
+        }
+        // The viewer doesn't call onClose for this key.
+        function escape(event: KeyboardEvent) {
+            if (event.key === "Escape") closed();
+        }
+        forget.current?.();
+        document.addEventListener("keydown", escape, true);
+        forget.current = () => {
+            document.removeEventListener("keydown", escape, true);
+            forget.current = undefined;
+        };
+        // The address stays inside this window. With a width and no height the viewer uses it as it
+        // is, and without media options it has no button or menu that would report it.
+        openImageModal({ url: picture.url, width: picture.size.width, alt: file.filename }, {
+            shouldHideMediaOptions: true,
+            onClose: closed
+        } as Parameters<typeof openImageModal>[1]);
     }
 
-    useLayoutEffect(() => {
-        let active = true;
-        void loadMatchingAttachment(request.current).then(result => {
-            if (!active) return;
-            const bytes = decodeAttachment(result.data);
-            const size = imagePreviewSize(bytes, result.contentType);
-            const url = URL.createObjectURL(new Blob([bytes], { type: result.contentType }));
-            currentUrl.current = url;
-            setPreview({ url, ...size });
-        }).catch(() => {
-            if (active) setFailed(true);
-        });
-        return () => {
-            active = false;
-            revoke();
-        };
-    }, []);
-
-    if (failed) return <p role="status">Preview unavailable. You can still download the file.</p>;
-    if (!preview) return <p role="status">Loading preview…</p>;
-    return <img src={preview.url} width={preview.width} height={preview.height} alt={file.filename} onError={() => {
-        revoke();
-        setPreview(undefined);
-        setFailed(true);
-    }} />;
+    return <div className="ic-picture" ref={box} data-state={picture.state} style={size && {
+        inlineSize: Math.min(size.width, 550, size.width * 350 / size.height), blockSize: "auto", aspectRatio: size.width + "/" + size.height
+    }}>
+        {picture.state === "failed" ? <div className="ic-picture-failed">
+            <span role="status">Couldn’t show <bdi>{file.filename}</bdi>.</span>
+            <Button size="small" variant="secondary" onClick={retry}>Try again</Button>
+        </div> : <button type="button" ref={button} className="ic-picture-open" aria-label={"Open picture " + file.filename}
+            aria-disabled={picture.state !== "ready"} onClick={open}>
+            {picture.state === "ready" && <img src={picture.url} alt="" decoding="async" draggable={false} onError={broken} />}
+        </button>}
+        <AttachmentDownload file={file} load={load} />
+    </div>;
 }
 
-function ImageGallery({ images, load }: { images: AttachmentReference[]; load: LoadAttachment; }) {
-    const [index, select] = useState(0);
-    const file = images[index];
-    return <figure className="ic-image-gallery">
-        <div className="ic-image-gallery-preview">
-            <ImagePreview key={JSON.stringify(file)} file={file} load={load} />
-        </div>
-        <figcaption>
-            <bdi>{file.filename}</bdi>
-            {images.length > 1 && <div className="ic-image-gallery-navigation">
-                <Button size="small" variant="secondary" aria-label="Previous image" aria-disabled={index === 0}
-                    onClick={() => select(at => Math.max(at - 1, 0))}>Previous</Button>
-                <span aria-live="polite">{index + 1} of {images.length}</span>
-                <Button size="small" variant="secondary" aria-label="Next image" aria-disabled={index === images.length - 1}
-                    onClick={() => select(at => Math.min(at + 1, images.length - 1))}>Next</Button>
-            </div>}
-        </figcaption>
-    </figure>;
-}
-
-export function MessageAttachments({ id, files, load, galleryOpen, toggleGallery }: {
-    id?: string; files: AttachmentReference[]; load: LoadAttachment; galleryOpen: boolean; toggleGallery: () => void;
+export function MessageAttachments({ id, files, load, limitTabs }: {
+    id?: string; files: AttachmentReference[]; load: LoadAttachment; limitTabs?: () => void;
 }) {
-    const images = files.filter(file => isPreviewableImage(file.contentType));
-    return <div className="ic-message-attachments">
-        {images.length > 0 && <Button size="small" variant="secondary" aria-expanded={galleryOpen} onClick={toggleGallery}>
-            {galleryOpen ? "Hide preview" : images.length === 1 ? "Preview image" : `Preview ${images.length} images`}
-        </Button>}
-        {galleryOpen && images.length > 0 && <ImageGallery key={images.map(image => image.id).join(":")} images={images} load={load} />}
-        <ul id={id} className="ic-attachment-list" aria-label="Attachments">
-            {files.map(file => <AttachmentDownload key={file.id} file={file} load={load} />)}
-        </ul>
+    const shown = usePicturesShown();
+    const pictures = shown ? files.filter(file => isPreviewableImage(file.contentType)) : [];
+    const others = files.filter(file => !pictures.includes(file));
+    return <div id={id} className="ic-message-attachments" role="group" aria-label="Attachments">
+        {pictures.length > 0 && <div className="ic-pictures" data-count={pictures.length}>
+            {pictures.map(file => <Picture key={file.id + file.sha256} file={file} load={load} alone={pictures.length === 1} limitTabs={limitTabs} />)}
+        </div>}
+        {others.map(file => <AttachmentDownload key={file.id} file={file} load={load} />)}
     </div>;
 }

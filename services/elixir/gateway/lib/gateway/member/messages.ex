@@ -4,7 +4,7 @@ defmodule Intercord.Gateway.Member.Messages do
   @behaviour Intercord.Gateway.MemberGateway
 
   alias Intercord.Gateway.{MemberGateway, MemberHistory, MemberProof, MemberStore}
-  alias Intercord.Gateway.Member.Fields
+  alias Intercord.Gateway.Member.{ChannelMessages, Fields}
   import Intercord.Gateway.Member.Fields, only: [valid_id?: 1, valid_content?: 1, strictly_increasing?: 1]
   import MemberGateway, only: [bearer: 1, body: 1]
 
@@ -55,13 +55,13 @@ defmodule Intercord.Gateway.Member.Messages do
     end
   end
 
-  def dispatch(conn, _, "POST", @messages), do: post_message(conn, "general")
+  def dispatch(conn, config, "POST", @messages), do: post_message(conn, config, "general")
 
-  def dispatch(conn, _, "POST", path) do
+  def dispatch(conn, config, "POST", path) do
     with [channel] <-
            Regex.run(~r/\A\/v1\/channels\/([A-Za-z0-9_-]{1,128})\/messages\z/, path,
              capture: :all_but_first) do
-      post_message(conn, channel)
+      post_message(conn, config, channel)
     else
       _ -> {:error, 404}
     end
@@ -76,26 +76,38 @@ defmodule Intercord.Gateway.Member.Messages do
   @impl true
   def changes, do: [{"POST", "/v1/channels/:id/messages", :keeps_voice}]
 
-  defp post_message(conn, channel) do
+  defp post_message(conn, config, channel) do
     # Resolve the author before reading content. The worker rechecks the
     # session, channel permissions and attachment ownership in the write transaction.
     with {:ok, session} <- bearer(conn),
          {:ok, %{"active" => true, "member" => author}} <-
            MemberStore.request(%{op: "auth", session: session}),
          {:ok, fields} <- body(conn),
-         {:ok, command} <- post_command(fields, session, channel),
-         {:ok, %{"message" => %{"authorId" => ^author} = message, "replay" => replay}} <-
-           MemberStore.request(command),
-         true <- is_boolean(replay) and message["content"] == command.content and
-                   valid_message?(message),
-         ids <- Enum.map(Map.get(message, "attachments", []), & &1["id"]),
-         true <- ids == Map.get(command, :attachments, []) do
-      {:ok, message}
+         {:ok, command} <- post_command(fields) do
+      command
+      |> Map.merge(%{session: session, channel: channel})
+      |> MemberStore.request()
+      |> posted(command, author)
+      |> ChannelMessages.announce(config, channel, :create)
     else
       {:error, _} = error -> error
       _ -> {:error, 503}
     end
   end
+
+  defp posted({:ok, %{"message" => %{"authorId" => author} = message, "replay" => replay}}, command, author)
+       when is_boolean(replay) do
+    with true <- message["content"] == command.content and valid_message?(message),
+         ids <- Enum.map(Map.get(message, "attachments", []), & &1["id"]),
+         true <- ids == Map.get(command, :attachments, []) do
+      {:ok, message}
+    else
+      _ -> {:error, 503}
+    end
+  end
+
+  defp posted({:error, _} = error, _, _), do: error
+  defp posted(_, _, _), do: {:error, 503}
 
   defp member_history(conn, config, channel) do
     with {:ok, session} <- bearer(conn),
@@ -132,8 +144,9 @@ defmodule Intercord.Gateway.Member.Messages do
 
   defp channel_path?(_), do: false
 
-  defp post_command(%{"content" => content, "nonce" => nonce} = fields, session, channel) do
-    command = %{op: "post", session: session, channel: channel, nonce: nonce, content: content}
+  @doc "The part of a post that comes from the request body."
+  def post_command(%{"content" => content, "nonce" => nonce} = fields) do
+    command = %{op: "post", nonce: nonce, content: content}
 
     case fields do
       %{"attachments" => ids} when map_size(fields) == 3 ->
@@ -148,7 +161,7 @@ defmodule Intercord.Gateway.Member.Messages do
     end
   end
 
-  defp post_command(_, _, _), do: {:error, 422}
+  def post_command(_), do: {:error, 422}
 
   defp valid_attachment_ids?(ids) when is_list(ids) and length(ids) in 1..@max_message_attachments do
     Enum.all?(ids, &valid_attachment_id?/1) and length(Enum.uniq(ids)) == length(ids)
@@ -235,17 +248,21 @@ defmodule Intercord.Gateway.Member.Messages do
     inside_before and next_valid
   end
 
-  defp valid_message?(
+  def valid_message?(
          %{"id" => id, "authorId" => author, "content" => body, "createdAt" => time} = message
        )
-       when is_binary(id) and is_binary(time) do
+       when is_binary(id) do
     MemberProof.member?(author) and valid_message_body?(message, body) and
       Regex.match?(~r/\Amsg-[1-9][0-9]{0,19}\z/, id) and
-      Regex.match?(~r/\A\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z\z/, time) and
-      match?({:ok, _, 0}, DateTime.from_iso8601(time))
+      valid_time?(time)
   end
 
-  defp valid_message?(_), do: false
+  def valid_message?(_), do: false
+
+  def valid_time?(time) do
+    is_binary(time) and Regex.match?(~r/\A\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z\z/, time) and
+      match?({:ok, _, 0}, DateTime.from_iso8601(time))
+  end
 
   defp valid_message_body?(%{"attachments" => attachments} = message, content)
        when map_size(message) == 5 and is_list(attachments) and length(attachments) in 1..@max_message_attachments do
