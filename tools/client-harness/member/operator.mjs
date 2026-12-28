@@ -105,17 +105,25 @@ export async function startMemberOperator(_host, {assets, build, extraPeople}) {
     const backend = await gateway(directory, peer.publicKey, cleanup);
     const line = openLine(backend.port, host);
     const issuer = issuerLine(peer);
+    let restarting;
     const operator = {...line, host, address, issuer, stop,
+      async request(...args) {
+        await restarting;
+        return line.request(...args);
+      },
       desktopSockets: (via = "desktop") => line.sockets.filter((_, index) => line.connections[index].via === via)
     };
-    const ready = AbortSignal.timeout(20_000);
-    for (;;) {
-      const res = await line.request("check", policy);
-      await res.body.cancel();
-      if (res.ok) break;
-      assert.equal(res.status, 503, `Member discovery returned ${res.status}`);
-      await delay(50, undefined, {signal: ready});
+    async function readyGateway() {
+      const ready = AbortSignal.timeout(20_000);
+      for (;;) {
+        const res = await line.request("check", policy);
+        await res.body.cancel();
+        if (res.ok) break;
+        assert.equal(res.status, 503, `Member discovery returned ${res.status}`);
+        await delay(50, undefined, {signal: ready});
+      }
     }
+    await readyGateway();
 
     const ca = await readFile(join(build, "ca.crt"), "utf8");
     const front = await openFront({path: {port: 0, host: "127.0.0.1"}, tls: {
@@ -172,7 +180,15 @@ export async function startMemberOperator(_host, {assets, build, extraPeople}) {
       moderationAudit: backend.moderationAudit, forumCounts: backend.forumCounts,
       rememberForumData: (...values) => values.forEach(value => forumData.add(value)),
       async restart() {
-        line.setPort(await backend.restart());
+        restarting = backend.restart().then(async port => {
+          line.setPort(port);
+          await readyGateway();
+        });
+        try {
+          await restarting;
+        } finally {
+          restarting = undefined;
+        }
         const member = owner.memberId;
         owner.close();
         owner = await client(native, 0, member);

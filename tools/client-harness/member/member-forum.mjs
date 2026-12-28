@@ -313,6 +313,7 @@ export async function run({operators: [host], openSecond, ...primary}) {
   }
   const saved = await publicState();
   const previousBearers = [owner.auth(), member.auth()];
+  const restartRequests = host.received.length;
   await host.restart();
   for (const [index, view] of [owner, member].entries()) {
     const ended = await direct(previousBearers[index], "/directory");
@@ -325,6 +326,8 @@ export async function run({operators: [host], openSecond, ...primary}) {
     await view.forum();
     await view.select("Thread visibility", "private");
   }
+  assert.ok(!host.received.slice(restartRequests).some(row => row.path === base + "/membership/join"),
+    "Returning members must not need to join again");
   assert.deepEqual(await privacy(), evidence, "Restart must retain private threads and their access");
   assert.deepEqual(await publicState(), saved, "Restart must retain forum rows, transcripts, tags and lifecycle flags");
 
