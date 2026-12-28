@@ -49,7 +49,6 @@ defmodule Intercord.Gateway.Member.ReadState do
       end
     else
       {:error, _} = error -> error
-      _ -> {:error, 503}
     end
   end
 
