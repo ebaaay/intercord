@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
 import {acceptanceTarget} from "../../../apps/vencord/fixtures/desktopAcceptance.mjs";
 import {startMemberOperator} from "./operator.mjs";
+import {memberPageState} from "./screen-cleanup.mjs";
 import {approveSignIn, joinIfOffered, signIn} from "./sign-in.mjs";
 
 export const title = "Signed-in moderation in Vesktop as owner and affected member";
@@ -271,12 +272,10 @@ export async function run({operators: [host], openSecond, ...desktop}) {
     try {
       await fixtureAction(kind, target, "Fixture member pass " + kind);
       await see(notice, "The affected member must see the " + code + " outcome live");
-      const body = page.locator("body");
-      const html = await body.innerHTML(), text = await body.textContent();
-      assert.ok(!communityData.some(value => html.includes(value) || text.includes(value)) &&
-        !await page.getByText(/\bgeneral\b/i).count(), "Member removal must clear community messages, channels and names from the page");
-      const controls = ".ic-channel, .ic-members, .ic-message, .ic-composer, [aria-label*='#general'], [contenteditable=true], textarea, [role=textbox]";
-      assert.equal(await page.locator(controls).count(),
+      const gone = await memberPageState(page, {absent: communityData, extra: ["[aria-label*='#general']"]});
+      assert.ok(!gone.hasData && !await page.getByText(/\bgeneral\b/i).count(),
+        "Member removal must clear community messages, channels and names from the page");
+      assert.equal(gone.controls,
         0, "Member removal must clear the transcript, composer and community controls");
       assert.deepEqual(await page.locator(".ic-membership").getByRole("button").allTextContents(), ["Check again", "Close"],
         "The removal notice must offer only Check again and Close");

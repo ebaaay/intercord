@@ -54,6 +54,8 @@ Install the root and identity dependencies with `npm ci --ignore-scripts` and `n
 
 `member-admin-catalog` uses two signed-in Vesktop profiles to check category and announcement management, announcement posting rights, category permission inheritance, and permissions when moving a channel. The owner makes changes through Server Settings and the member sees their effects live and after reconnecting.
 
+`member-roles` opens two signed-in Vesktop profiles. The owner uses Server Settings for category, channel and member overwrites and the signed-in fixture for role changes. It compares both screens with direct history and post requests, checks the owner-only role command, and exercises live revocation, missed revocation on reconnect, and member-list order and colors.
+
 `member-moderation` uses the member menu and server settings as the owner, then opens a fresh profile as the affected member. It checks timeout expiry, removal and reconnects, kick and ban notices, sign-in and rejoining after removal, and rank checks in the menu and at the host. It reads the moderation receipts directly from the fixture's MongoDB and checks them against the successful requests.
 
 ## Network rules
