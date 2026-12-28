@@ -125,19 +125,14 @@ export async function run({operators: [host], openSecond, ...primary}) {
   const bearer = () => host.received.findLast(request => request.via === member.via &&
     request.path.split("?")[0] === path + "/directory")?.headers.authorization;
   assert.ok(bearer()?.startsWith("Bearer "), "The ordinary Vesktop member must authenticate to the host");
-  await member.page.clock.install();
   const catalog = async () => host.rememberDirectory(await host.owner.directory());
   const change = async (label, action, live = true) => {
-    await member.page.clock.pauseAt(await member.page.evaluate(() => Date.now() + 1000));
-    try {
-      const start = host.events.length;
-      await settings.open();
-      await action();
-      await settings.close();
-      if (live) await member.refresh(start, label);
-    } finally {
-      await member.page.clock.resume();
-    }
+    const start = host.events.length;
+    await settings.open();
+    await action();
+    await settings.close();
+    // A healthy socket's next poll is minutes away. Require its notice and the resulting read.
+    if (live) await member.refresh(start, label);
   };
   const create = (name, type, parent) => change("Creating " + name, () => settings.create(name, type, parent), type !== "category");
   const reconnect = label => Promise.all([owner.reconnect(label + " for the owner"), member.reconnect(label + " for the member")]);
