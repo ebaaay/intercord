@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
+import {setTimeout as waitForRetry} from "node:timers/promises";
+import {isDeepStrictEqual} from "node:util";
 import {acceptanceTarget} from "../../../apps/vencord/fixtures/desktopAcceptance.mjs";
 import {startMemberOperator} from "./operator.mjs";
 import {memberPageState} from "./screen-cleanup.mjs";
@@ -18,7 +20,7 @@ const post = (title, tags = [required]) => ({title, content: title + " starter c
 const first = post("Fixture troubleshooting");
 const last = post("Fixture reference", [required, optional]);
 const privateMember = post("Fixture member-only thread");
-const privateOwner = post("Fixture moderator-only thread");
+const privateOwner = post("Fixture moderator-only thread", [required, optional]);
 const replies = ["Fixture reply by the member", "Fixture reply by the owner"];
 const listTitles = page => page.threads.map(({thread}) => thread.title);
 const forumControls = ".ic-forum, .ic-forum-thread, .ic-forum-message, .ic-forum-composer, .ic-forum-toolbar, " +
@@ -204,13 +206,24 @@ async function verifyForum({operators: [host], openSecond, ...primary}) {
   await Promise.all([owner.back(), member.back()]);
 
   console.log("member-forum: verifying filter, order and pagination");
-  // Put more than one default page through the form using both signed-in actors.
   const fillers = Array.from({length: 19}, (_, index) => post("Fixture page post " + (index + 1)));
-  for (const [index, entry] of [...fillers, last].entries()) {
-    const view = index % 2 ? owner : member;
-    await create(view, entry);
-    await view.back();
+  for (const entry of fillers) {
+    host.rememberForumData(entry.title, entry.content);
+    const body = {...entry, tags: [requiredId], nonce: randomUUID()};
+    for (;;) {
+      const response = await direct(member.auth(), listPath, "POST", body);
+      if (response.status !== 429) {
+        await response.body?.cancel();
+        assert.equal(response.status, 200, "The signed-in member must create each pagination fixture");
+        break;
+      }
+      const {retryAfterMs} = await response.json();
+      assert.ok(Number.isInteger(retryAfterMs) && retryAfterMs > 0, "A limited write must say when to retry");
+      await waitForRetry(retryAfterMs);
+    }
   }
+  await create(owner, last);
+  await owner.back();
   const newest = [last.title, ...fillers.map(row => row.title).reverse(), first.title];
   const more = button(member.region, "Load more threads");
   await member.list(newest.slice(0, 20));
@@ -287,19 +300,59 @@ async function verifyForum({operators: [host], openSecond, ...primary}) {
 
   console.log("member-forum: checking private threads across both profiles");
   await create(member, privateMember, true);
+  await member.back();
+  const privatePath = "visibility=private";
+  async function capture(path) {
+    const response = await direct(member.auth(), path);
+    const raw = await response.text();
+    // The server clock is the only variable header on these reads.
+    const headers = [...response.headers].map(([name, value]) =>
+      [name, name === "date" && new Date(value).toUTCString() === value ? "<HTTP date>" : value]);
+    return {status: response.status, headers, raw};
+  }
+  const queries = ["", "tag=" + optionalId, "tag=" + requiredId, privatePath,
+    privatePath + "&tag=" + optionalId, privatePath + "&tag=" + requiredId];
+  const visibleTitles = [active, [], active, [privateMember.title], [], [privateMember.title]];
+  async function visiblePages(expected) {
+    const snapshots = [];
+    for (const [index, query] of queries.entries()) {
+      const pages = [], titles = [];
+      let cursor = null;
+      do {
+        const params = new URLSearchParams(query);
+        if (cursor) params.set("cursor", cursor);
+        const answer = await capture(listPath + "?" + params);
+        if (expected) assert.ok(isDeepStrictEqual(answer, expected[index][pages.length]),
+          "The member's full forum list response must exclude the hidden private thread");
+        assert.equal(answer.status, 200, "The member must be able to list visible forum posts");
+        const page = JSON.parse(answer.raw);
+        assert.deepEqual(Object.keys(page).sort(), ["nextCursor", "threads"]);
+        titles.push(...listTitles(page));
+        pages.push(answer);
+        cursor = page.nextCursor;
+        assert.ok(pages.length <= 2, "The forum fixture must fit within two pages");
+      } while (cursor);
+      snapshots.push(pages);
+      assert.deepEqual(titles, visibleTitles[index], "The member must receive every permitted row in order");
+    }
+    return snapshots;
+  }
+  const visible = await visiblePages();
+  const missingPath = "/threads/thread-999999999";
+  const missing = await capture(missingPath);
+  assert.equal(missing.status, 404, "The comparison thread must never have existed");
+  assert.deepEqual(JSON.parse(missing.raw), {error: "Not Found"});
   await create(owner, privateOwner, true);
-  await Promise.all([owner.back(), member.back()]);
-  const privatePath = "?visibility=private";
+  await owner.back();
   async function privacy() {
     await owner.list([privateOwner.title, privateMember.title]);
     await member.list([privateMember.title]);
     await member.absent([privateOwner.title, privateOwner.content], "The other member must have no private title or starter on its page");
-    const moderator = await assertList(owner, [privateOwner.title, privateMember.title], privatePath);
-    await assertList(member, [privateMember.title], privatePath);
+    await visiblePages(visible);
+    const moderator = await assertList(owner, [privateOwner.title, privateMember.title], "?" + privatePath);
     const [own, other] = moderator.threads.map(({thread}) => pathOf(thread));
-    const hidden = await read(member, own, 404);
-    assert.ok(![privateOwner.title, privateOwner.content].some(value => JSON.stringify(hidden).includes(value)),
-      "An inaccessible thread response must contain no private title or starter");
+    assert.ok(isDeepStrictEqual(await capture(missingPath), missing) && isDeepStrictEqual(await capture(own), missing),
+      "The hidden private thread response must match a never-created thread");
     for (const who of [owner, member]) {
       await who.open(privateMember);
       await who.messages(privateMember, [], ["Private"]);

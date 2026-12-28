@@ -171,6 +171,32 @@ fn gateway_at(host: &Fixture, origin: &str, issuer: &str) -> (Service, u16) {
     start_gateway(host, origin, issuer, "1048576")
 }
 
+fn process_ids(service: &mut Service, host: &Fixture) -> [u32; 3] {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let line: Vec<_> = (0..32)
+        .map(|_| {
+            service
+                .byte(deadline)
+                .expect("missing gateway and worker process IDs")
+        })
+        .take_while(|&byte| byte != b'\n')
+        .collect();
+    let (gateway, worker) = std::str::from_utf8(&line).unwrap().split_once(' ').unwrap();
+    // Confirm MongoDB is answering on the fixture's socket as well.
+    assert!(host
+        .database()
+        .run_command(doc! {"hello": 1})
+        .run()
+        .checked()
+        .get_bool("isWritablePrimary")
+        .unwrap());
+    [
+        gateway.parse().unwrap(),
+        worker.parse().unwrap(),
+        host.process_id(),
+    ]
+}
+
 // Invoked only by the client harness, never by the regular port test set.
 fn client_harness(public_key: &Path) {
     use std::{fs, os::unix::fs::PermissionsExt};
@@ -182,7 +208,11 @@ fn client_harness(public_key: &Path) {
     getrandom::fill(&mut key).unwrap();
     fs::write(&admission, key).unwrap();
     fs::set_permissions(admission, fs::Permissions::from_mode(0o400)).unwrap();
-    let (mut service, port) = gateway(&host);
+    let launch = |host: &Fixture| {
+        start_gateway_with(host, ORIGIN, "https://id.intercord.test", "1048576", true)
+    };
+    let (mut service, port) = launch(&host);
+    let mut processes = process_ids(&mut service, &host);
     println!("harness-gateway {port}");
     for line in io::stdin().lock().lines() {
         match line.unwrap().as_str() {
@@ -214,7 +244,19 @@ fn client_harness(public_key: &Path) {
                 host.stop();
                 host.start();
                 let port;
-                (service, port) = gateway(&host);
+                (service, port) = launch(&host);
+                let next = process_ids(&mut service, &host);
+                for ((name, old), new) in ["gateway", "worker", "MongoDB"]
+                    .into_iter()
+                    .zip(processes)
+                    .zip(next)
+                {
+                    assert!(
+                        old != new && !Path::new(&format!("/proc/{old}")).exists(),
+                        "The old {name} process must exit and a new one must answer (PID {old} -> {new})"
+                    );
+                }
+                processes = next;
                 println!("harness-gateway {port}");
             }
             _ => panic!("Unexpected harness command"),
@@ -254,7 +296,20 @@ fn start_gateway(
     issuer: &str,
     max_file_bytes: &str,
 ) -> (Service, u16) {
+    start_gateway_with(host, origin, issuer, max_file_bytes, false)
+}
+
+fn start_gateway_with(
+    host: &Fixture,
+    origin: &str,
+    issuer: &str,
+    max_file_bytes: &str,
+    process_ids: bool,
+) -> (Service, u16) {
     let mut cmd = runner("gateway");
+    if process_ids {
+        cmd.env("INTERCORD_HARNESS_PROCESS_IDS", "1");
+    }
     cmd.env("ERL_CRASH_DUMP", "/dev/null")
         .env("INTERCORD_MEMBERSHIP", "1")
         .env(
