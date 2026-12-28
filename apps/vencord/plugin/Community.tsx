@@ -169,10 +169,13 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
                 // The open channel asks for its notices on this same socket.
                 setLiveKey(key);
                 let notice = await first;
+                let healthy = false;
                 while (!stopped && notice !== "closed" && notice !== "revoked") {
                     pause = 2000;
-                    directoryTimer.pace(notice !== "offline");
-                    if (notice !== "idle" && notice !== "offline") {
+                    const refresh = notice !== "idle" && (notice !== "offline" || healthy);
+                    healthy = notice !== "offline";
+                    directoryTimer.pace(healthy);
+                    if (refresh) {
                         spread.run(() => {
                             // The directory does not say who owns the community.
                             readOwnership(true);

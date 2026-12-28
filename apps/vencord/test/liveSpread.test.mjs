@@ -66,18 +66,19 @@ async function openDirectory(t, mode = "live", random = () => 0.5) {
     t.after(close);
     ui.render(Session, { reads: new Map(), address: origin, accountId: "101", session, sidebar: {} });
     await ui.settle();
+    async function tick(milliseconds) {
+        t.mock.timers.tick(milliseconds);
+        await ui.settle();
+    }
     async function advance(minutes) {
-        for (let minute = 0; minute < minutes; minute++) {
-            t.mock.timers.tick(60_000);
-            await ui.settle();
-        }
+        for (let minute = 0; minute < minutes; minute++) await tick(60_000);
     }
     async function notice(value) {
         notices.shift()(value);
         await ui.settle();
     }
     return {
-        advance, close, notice, page, timers, reads: () => reads, shown: () => shown.name, role: () => shown.members[0].role,
+        advance, tick, close, notice, page, timers, reads: () => reads, shown: () => shown.name, role: () => shown.members[0].role,
         rename: () => { name = "After"; }, removeRole: () => { role = "Members"; }
     };
 }
@@ -109,17 +110,20 @@ test("a broken connection changes the directory pace and reconnect reads once, t
     const view = await openDirectory(t);
     await view.notice("idle");
     await view.notice("offline");
+    await view.tick(2000);
+    assert.equal(view.reads(), 2, "the first loss queues an immediate refresh");
+    await view.notice("offline");
     await view.advance(2);
-    assert.equal(view.reads(), 3);
+    assert.equal(view.reads(), 4);
     view.rename();
     await view.notice("resync");
     await view.advance(1);
-    assert.equal(view.reads(), 4);
+    assert.equal(view.reads(), 5);
     assert.equal(view.shown(), "After");
     await view.advance(8);
-    assert.equal(view.reads(), 4);
-    await view.advance(1);
     assert.equal(view.reads(), 5);
+    await view.advance(1);
+    assert.equal(view.reads(), 6);
 });
 
 test("a live role removal reaches the community before the next poll", async t => {
