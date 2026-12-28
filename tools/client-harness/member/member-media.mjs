@@ -174,14 +174,18 @@ export async function run({operators: [host], openSecond, ...first}) {
   const started = host.received.length;
   try {
     await send.click();
-    await see(member.page.getByRole("progressbar", {name: /^Upload of fixture-media-/}), "The file upload must show progress");
+    const progress = member.page.getByRole("progressbar", {name: /^Upload of fixture-media-/});
+    await see(progress, "The file upload must show progress");
     await member.eventually(() => screenRequests(second, started).some(row => route(row) === base + attachments && row.status === 200),
       true, "Upload progress must be visible while a real stored receipt is held");
     assert.equal(await member.page.getByRole("progressbar").count(), 1, "The pending upload must expose its progress");
+    await member.eventually(() => progress.evaluate(bar => bar.value > 0 && bar.value <= bar.max),
+      true, "The upload bar must advance before the stored receipt is released", 5000);
     assert.ok(!screenRequests(second, started).some(row => route(row) === base + messages && row.method === "POST"),
       "The message must wait for the upload receipts");
     await live([first], () => resolve(), isMessage, history, async () => {
       await admin.eventually(() => admin.rows.count(), 2, "Exactly one new message must appear live");
+      await see(admin.row(post).getByRole("group", {name: "Attachments"}), "The live post must include its attachment metadata");
       await see(admin.row(post).locator(".ic-picture"), "The live post must include its inline picture");
     });
   } finally {

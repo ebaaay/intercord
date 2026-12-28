@@ -59,7 +59,8 @@ const guildRecord = {
 // UserContentSettings.dismissed_contents in Discord's settings message, with every bit set. Without it
 // Discord opens feature promotions at random moments, and an open dialog rightly takes Escape.
 const dismissed = Buffer.alloc(100, 0xff);
-const settings = Buffer.concat([Buffer.from([0x22, dismissed.length + 2, 0x0a, dismissed.length]), dismissed]).toString("base64");
+const inlineAttachmentMedia = Buffer.from([0x32, 4, 0x4a, 2, 0x08, 1]);
+const settings = Buffer.concat([Buffer.from([0x22, dismissed.length + 2, 0x0a, dismissed.length]), dismissed, inlineAttachmentMedia]).toString("base64");
 const ready = {
   v: 9, user, users: [user], sessions: [], session_type: "normal", session_id: "harness", auth_session_id_hash: "harness",
   static_client_session_id: "harness", resume_gateway_url: "wss://gateway.discord.gg", analytics_token: "harness",
