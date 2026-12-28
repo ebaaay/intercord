@@ -1,4 +1,4 @@
-// node run.mjs [--client web|vesktop] [--plugin DIR] [--only NAME[,NAME]] [--jobs N]
+// node run.mjs [--client web|vesktop|member] [--plugin DIR] [--only NAME[,NAME]] [--jobs N]
 import {appendFile, mkdir, rm, writeFile} from "node:fs/promises";
 import {join, resolve} from "node:path";
 import {parseArgs} from "node:util";
@@ -27,14 +27,16 @@ const started = Date.now();
 const plugin = resolve(values.plugin);
 const jobs = Number(values.jobs);
 if (!Number.isInteger(jobs) || jobs < 1) throw new Error("--jobs must be a positive number");
-if (!["web", "vesktop"].includes(values.client)) throw new Error("--client must be web or vesktop");
-const inVesktop = values.client === "vesktop";
-const all = inVesktop ? ["vesktop-fence", ...sharedWithVesktop, ...own] : ["patch-drift", "network-guard", ...required];
+if (!["web", "vesktop", "member"].includes(values.client)) throw new Error("--client must be web, vesktop or member");
+const member = values.client === "member";
+const inVesktop = values.client !== "web";
+const all = member ? ["member-channels"] : inVesktop ? ["vesktop-fence", ...sharedWithVesktop, ...own] : ["patch-drift", "network-guard", ...required];
 const only = values.only?.split(",");
 const unknown = only?.filter(name => !all.includes(name)) ?? [];
 if (unknown.length) throw new Error("Unknown scenario " + unknown.join(", "));
 
-const scenarios = (await Promise.all([
+const scenarios = member ? [{name: "member-channels", hosts: ["intercord.test"], ...await import("./member/member-channels.mjs")}]
+  : (await Promise.all([
   loadScenarios(new URL("scenarios/", import.meta.url), required), loadScenarios(new URL("vesktop/", import.meta.url), own)
 ])).flat().filter(({name}) => all.includes(name));
 await rm(results, {recursive: true, force: true});
@@ -47,7 +49,8 @@ async function chromium() {
 }
 if (inVesktop) await prepareVesktop();
 const pinned = inVesktop ? {...await versions(), vesktop: vesktop.version} : await versions(await chromium());
-const [build, transport] = await Promise.all([inVesktop ? buildVesktop(plugin) : buildPlugin(plugin), loadTransport(plugin), compileGateway()]);
+const [build, transport] = await Promise.all([inVesktop ? buildVesktop(plugin, member) : buildPlugin(plugin),
+  member ? undefined : loadTransport(plugin), compileGateway(member ? "dev" : "prod")]);
 const git = (...args) => capture("git", args, {cwd: repository});
 const [commit, changes] = await Promise.all([git("rev-parse", "HEAD"), git("status", "--porcelain")]);
 const shared = {assets: new Assets(join(cache, "assets")), build, transport, ...inVesktop && {desktop: openVesktop, createBridge: realBridge}};
@@ -95,7 +98,7 @@ async function fence() {
 }
 
 // The drift check needs the most memory and time, so it starts first.
-const checks = inVesktop ? [["vesktop-fence", fence]] : [["patch-drift", drift], ["network-guard", guard]];
+const checks = member ? [] : inVesktop ? [["vesktop-fence", fence]] : [["patch-drift", drift], ["network-guard", guard]];
 const queue = [...checks, ...scenarios.map(scenario => [scenario.name, () => runScenario(scenario, shared)])]
   .filter(([name]) => !only || only.includes(name)).map(([, task]) => task);
 const outcomes = [];
@@ -119,7 +122,7 @@ const summary = `${outcomes.length - failed} passed, ${failed} failed, ${missing
   `Discord build ${tested.discordBuild}, plugin ${tested.plugin.slice(0, 12)}, commit ${commit.slice(0, 12)}${changes ? " with changes" : ""}, ` +
   `Vencord ${vencord.commit.slice(0, 12)}, ${inVesktop ? "Vesktop " + pinned.vesktop : "Chromium " + pinned.chromium}, ${shared.assets.requests.length} files from Discord.`;
 console.log("\n" + summary);
-if (inVesktop) for (const [name, reason] of Object.entries(leftOut)) console.log(`Left out in Vesktop: ${name}, because ${reason}.`);
+if (inVesktop && !member) for (const [name, reason] of Object.entries(leftOut)) console.log(`Left out in Vesktop: ${name}, because ${reason}.`);
 if (missing.length) console.log("Not run, so this is not a pass: " + missing.join(", "));
 await writeFile(join(results, "results.json"), JSON.stringify({passed, missing, seconds, ...tested, outcomes}, null, 2));
 if (process.env.GITHUB_STEP_SUMMARY) {

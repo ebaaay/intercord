@@ -75,7 +75,7 @@ export async function openFront({path, tls, assets, operators, faults, via, sess
     const raw = headerPairs(incoming);
     // Chromium asks first before some requests to another of Discord's hosts.
     const asked = incoming.method === "OPTIONS" && incoming.headers["access-control-request-method"];
-    const kind = classify(asked || incoming.method, address, incoming.headers["sec-fetch-dest"] === "document" ? "document" : "other");
+    const kind = classify(asked || incoming.method, address, incoming.headers["sec-fetch-dest"] === "document" ? "document" : "other", session.member);
     const reply = ({status, contentType, body}, headers) =>
       outgoing.writeHead(status, {...contentType && {"content-type": contentType}, ...crossOrigin(incoming.headers), ...headers}).end(body);
     if (kind === "local") {
@@ -84,6 +84,7 @@ export async function openFront({path, tls, assets, operators, faults, via, sess
       return reply(answerApi(incoming.method, new URL(address).pathname));
     }
     if (kind !== "document" && kind !== "asset") {
+      if (session.member) session.answered.push({method: incoming.method, url: address, raw, body});
       violation(`${incoming.method} ${address.slice(0, 200)}`);
       return reply({status: 404});
     }
@@ -104,7 +105,10 @@ export async function openFront({path, tls, assets, operators, faults, via, sess
   const server = createServer({
     ...tls,
     SNICallback(name, done) {
-      if (!expected(name, operators)) violation("Connection to " + name);
+      if (!expected(name, operators)) {
+        if (session.member) session.answered.push({servername: name});
+        violation("Connection to " + name);
+      }
       done(null, context);
     }
   }, async (incoming, outgoing) => {
@@ -134,7 +138,7 @@ export async function openFront({path, tls, assets, operators, faults, via, sess
     const {host} = incoming.headers;
     const operator = operatorOf(host);
     const accept = use => sockets.handleUpgrade(incoming, socket, head, use);
-    if (operator) {
+    if (operator?.socket) {
       const messages = [];
       const upstream = operator.socket(incoming.url, {via, raw: headerPairs(incoming), messages});
       // Whatever ends the client's side, also before it got through, ends the operator's.
@@ -152,6 +156,7 @@ export async function openFront({path, tls, assets, operators, faults, via, sess
     }
     const address = `wss://${host}${incoming.url}`;
     if (!isGateway(address)) {
+      if (session.member) session.answered.push({method: "WebSocket", url: address, raw: headerPairs(incoming)});
       violation("WebSocket " + address.slice(0, 200));
       return socket.destroy();
     }
@@ -167,6 +172,7 @@ export async function openFront({path, tls, assets, operators, faults, via, sess
   server.listen(path);
   await once(server, "listening");
   return {
+    port: server.address().port,
     async close() {
       for (const client of sockets.clients) client.terminate();
       server.closeAllConnections();

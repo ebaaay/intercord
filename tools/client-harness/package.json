@@ -10,6 +10,7 @@
     "setup": "node setup.mjs",
     "check": "node run.mjs",
     "check:vesktop": "node run.mjs --client vesktop",
+    "check:member": "node run.mjs --client member",
     "test": "node --test test/*.test.mjs"
   },
   "dependencies": {
