@@ -5,9 +5,11 @@ export const title = "Leaving Intercord restores the Discord conversation, scrol
 
 export async function run({client}) {
   const before = await client.discordChannel();
-  await client.page.getByText("Invented Discord message 50", {exact: true}).waitFor({state: "attached"});
-  const scroller = client.page.locator('[data-ic-slot="page"] [class*="messagesWrapper_"] [class^="scroller_"]:not(.ic-scroller)');
-  const scroll = top => scroller.evaluate((scroller, target) => {
+  const message = client.page.getByText("Invented Discord message 50", {exact: true});
+  await message.waitFor({state: "attached"});
+  const scroll = top => message.evaluate((node, target) => {
+    const scroller = node.closest('[class*="messagesWrapper"]')?.querySelector('[class*="scroller"]');
+    if (!scroller) throw new Error("Discord transcript has no scroller");
     if (target !== null) scroller.scrollTop = target;
     return {top: scroller.scrollTop, max: scroller.scrollHeight - scroller.clientHeight};
   }, top);
@@ -27,7 +29,7 @@ export async function run({client}) {
   await client.page.keyboard.press("Escape");
   const checks = await Promise.allSettled([
     client.closed(before, "Returning must restore the original Discord conversation"),
-    client.eventually(async () => await scroller.count() === 1 && (await scroll(null)).top, position, "Returning must restore the Discord scroll position"),
+    client.eventually(async () => await message.count() === 1 && (await scroll(null)).top, position, "Returning must restore the Discord scroll position"),
     client.eventually(async () => await client.composer.count() === 1 && await text(), draft, "Returning must restore the Discord draft"),
     client.eventually(() => client.page.locator('[data-ic-slot="page"] [role="textbox"]:focus').count(), 1,
       "Returning must focus the Discord composer")

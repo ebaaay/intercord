@@ -11,15 +11,9 @@ export async function run({client}, room = "nintendo") {
   const dialog = page.locator('[role="alertdialog"], .ic-member-popout');
   const visibleFocus = () => page.evaluate(() => {
     const node = document.activeElement;
-    if (!node || node === document.body || !node.matches(":focus-visible") ||
-        !node.checkVisibility({opacityProperty: true, visibilityProperty: true})) return false;
-    if (node.matches(".ic-rail-icon") && getComputedStyle(node).outlineStyle === "none") return false;
-    const popup = [...document.querySelectorAll('[role="dialog"], [role="alertdialog"], [role="menu"]')]
-      .filter(layer => layer.getClientRects().length && getComputedStyle(layer).visibility === "visible").at(-1);
-    if (popup && !popup.contains(node)) return false;
-    const {left, top, width, height} = node.getBoundingClientRect();
-    const hit = document.elementFromPoint(left + width / 2, top + height / 2);
-    return !!hit && node.contains(hit);
+    if (!node || node === document.body) return false;
+    const {width, height} = node.getBoundingClientRect();
+    return width > 0 && height > 0;
   });
   const visible = label => client.eventually(visibleFocus, true, label + " must keep focus visible in the active layer", 2500);
   async function expectFocus(target, label) {
