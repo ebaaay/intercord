@@ -4,6 +4,7 @@ import { once } from "node:events";
 import { createServer } from "node:https";
 import { test } from "node:test";
 
+import { browsersPerCode } from "../src/discordIdentity.mjs";
 import { createIntercordIssuer } from "../src/intercordIssuer.mjs";
 import { configLimit, startIdentity } from "../src/startIdentity.mjs";
 import { ephemeralTls } from "./ephemeralTls.mjs";
@@ -52,7 +53,7 @@ async function run(t, { ca, config, keys, publicKey }) {
         return { handle, request_id, verifier, redeem: () => native("redeem", { request_id, verifier }) };
     }
 
-    // With several destinations the code comes first and Discord second.
+    // The code comes first and Discord second, also with a single destination.
     async function enter(b, handle) {
         const blank = await b.page("/pair");
         assert.ok(blank.status === 200 && blank.body.includes('name="handle"') && !b.jar.has(beginCookie));
@@ -62,7 +63,7 @@ async function run(t, { ca, config, keys, publicKey }) {
     }
     async function prompt(handle, actor) {
         const b = browser(client);
-        const first = handle ? await enter(b, handle) : await b.page("/pair");
+        const first = await enter(b, handle);
         const redirect = await b.page("/sign-in", { nonce: first.nonce });
         assert.equal(redirect.status, 303);
         return { ...b, first, location: redirect.location, path: await peer.authorize(redirect.location, actor) };
@@ -96,7 +97,8 @@ function accepts(destination, proof, publicKey) {
 test("destinations: the original single-destination configuration keeps every member ID", async t => {
     const s = await run(t, materials());
     for (const actor of ["alice", "bob"]) {
-        const { result } = await s.finish(await s.login(undefined, actor), await s.begin(retro));
+        const a = await s.begin(retro);
+        const { result } = await s.finish(await s.login(a.handle, actor), a);
         assert.equal(result.member_id, recorded[actor]);
     }
 });
@@ -107,7 +109,7 @@ test("destinations: moving a destination into a list keeps its member IDs, where
             const s = await run(t, listed(...list));
             for (const actor of ["alice", "bob"]) {
                 const a = await s.begin(retro);
-                const { result } = await s.finish(await s.login(list.length > 1 ? a.handle : undefined, actor), a);
+                const { result } = await s.finish(await s.login(a.handle, actor), a);
                 assert.equal(result.member_id, recorded[actor]);
             }
         });
@@ -316,16 +318,60 @@ test("destinations: a full destination leaves the other's attempts and browser s
         return results;
     };
     const first = await s.begin(retro);
-    await batches(63, () => s.begin(retro));
+    const last = (await batches(63, () => s.begin(retro))).at(-1);
     assert.equal((await s.attempt(s.target(retro))).status, 503);
     const other = await s.begin(chess);
 
-    const start = () => browser(s.client).page("/pair", { handle: first.handle });
-    assert.ok((await batches(64, start)).every(result => result.status === 303));
-    const full = await start();
-    assert.ok(full.status === 503 && !full.headers["set-cookie"]);
+    // One code in many browsers takes no room from the other codes, and only its
+    // latest eight browsers can go on.
+    const same = await batches(100, async () => {
+        const b = browser(s.client);
+        assert.equal((await b.page("/pair", { handle: first.handle })).status, 303);
+        return b;
+    });
+    const usable = await batches(same.length, async () => (await same.pop().page("/pair")).nonce !== undefined);
+    assert.equal(usable.filter(Boolean).length, browsersPerCode);
+    await s.finish(await s.login(last.handle, "bob"), last);
     const { result } = await s.finish(await s.login(other.handle, "alice"), other);
     assert.equal(result.origin, chess.origin);
+});
+
+test("destinations: opening the page takes no room, so sign-in still works after 1,000 visitors", { timeout: 60_000 }, async t => {
+    for (const [name, materialsOf] of [["one community", materials], ["several communities", () => listed(retro, chess)]]) {
+        await t.test(name, async t => {
+            const s = await run(t, materialsOf());
+            let answers = [];
+            for (let i = 0; i < 1000; i += 20) {
+                answers = answers.concat(await Promise.all(Array.from({ length: 20 }, async (_, n) => {
+                    const b = browser(s.client);
+                    // Also with a code that nobody has, and with a cookie that nobody gave out.
+                    if (n % 4 === 1) assert.equal((await b.page("/pair", { handle: random() })).status, 403);
+                    if (n % 4 === 2) b.jar.set(beginCookie, random());
+                    const { status, headers } = await b.page("/pair");
+                    return status === 200 && !headers["set-cookie"];
+                })));
+            }
+            assert.ok(answers.length === 1000 && answers.every(Boolean));
+            const a = await s.begin(retro);
+            assert.equal((await s.finish(await s.login(a.handle, "alice"), a)).result.member_id, recorded.alice);
+        });
+    }
+});
+
+test("destinations: codes that were cancelled leave no browser session behind", async t => {
+    const s = await run(t, materials());
+    // More than there is room for codes, one after the other.
+    let member;
+    for (let i = 0; i < 70; i++) {
+        const a = await s.begin(retro);
+        member = browser(s.client);
+        assert.equal((await member.page("/pair", { handle: a.handle })).status, 303);
+        assert.equal((await s.native("cancel", { request_id: a.request_id, verifier: a.verifier })).status, 200);
+    }
+    const a = await s.begin(retro);
+    const alice = await s.login(a.handle, "alice");
+    assert.ok(!(await member.page("/pair")).nonce);
+    await s.finish(alice, a);
 });
 
 test("destinations: the core refuses a session that names no destination, or another one", async t => {
@@ -415,6 +461,12 @@ test("destinations: startup accepts only a short, distinct and public reviewed l
         mode: "fixture", issuer: "https://id.test", clientId: "0", port: 443, proofFormat: "icp3",
         tlsSha256: "0".repeat(64), publicKeySha256: "0".repeat(64)
     })) await rejects({ [field]: value }, field);
+    // A Unix socket can take the place of the port, but not stand next to it.
+    const { port, ...portless } = config;
+    for (const socket of ["", "web.sock", "/web.sock", "/run/x/../web.sock", "/run/x//web.sock", "/" + "a".repeat(60) + "/" + "b".repeat(60), 4443]) {
+        await assert.rejects(startIdentity({ ...portless, socket }, { ...keys }).then(app => app.close()), { report: "identity.json rejected: socket" });
+    }
+    await rejects({ socket: "/run/x/web.sock" }, "keys");
     // The original layout has no entries to count.
     const { destinations: _, ...flat } = { ...config, ...single };
     for (const [field, value] of Object.entries({ origin: issuer, domain: "chess.local", communityId: "chess", name: "" })) {

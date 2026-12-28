@@ -171,46 +171,62 @@
     overflow-wrap: anywhere;
 }
 
-.ic-consent,
-.ic-transfer {
+.ic-attach {
+    display: flex;
+    align-items: center;
+    color: var(--interactive-text-default);
+    cursor: pointer;
+}
+
+.ic-attach:hover {
+    color: var(--interactive-text-hover);
+}
+
+.ic-attach[aria-disabled="true"] {
+    cursor: not-allowed;
+    opacity: .5;
+}
+
+.ic-ownership,
+.ic-accounts {
+    display: grid;
+    gap: 12px;
+    color: var(--text-default);
+}
+
+.ic-ownership label {
+    display: flex;
+    gap: 8px;
+}
+
+.ic-accounts ul {
     display: grid;
     gap: 8px;
-    margin: 0 8px 8px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.ic-accounts li {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    justify-content: space-between;
     padding: 12px;
     border: 1px solid var(--border-subtle);
     border-radius: var(--radius-md, 8px);
-    background: var(--background-surface-higher);
-    font-size: 14px;
+    overflow-wrap: anywhere;
 }
 
-.ic-consent p,
-.ic-transfer p {
-    margin: 0;
-}
-
-.ic-consent [role="alert"],
-.ic-transfer [role="alert"] {
-    color: var(--text-feedback-critical);
-}
-
-.ic-consent-buttons,
-.ic-transfer-buttons {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
-}
-
-.ic-transfer label {
+.ic-accounts li div {
     display: grid;
     gap: 4px;
+    min-width: 0;
 }
 
-.ic-transfer select {
-    padding: 8px;
-    border: 1px solid var(--border-subtle);
-    border-radius: var(--radius-sm, 4px);
-    background: var(--background-base-lowest);
-    color: var(--text-default);
+.ic-accounts li span {
+    color: var(--text-muted);
+    font-size: 12px;
 }
 
 .ic-loading,
@@ -317,6 +333,25 @@
     }
 }
 
+.ic-invites {
+    display: grid;
+    gap: 8px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.ic-invites li {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 8px 12px;
+    border-radius: var(--radius-md, 8px);
+    background: var(--background-surface-higher);
+    overflow-wrap: anywhere;
+}
+
 .ic-forum {
     display: grid;
     gap: 12px;
@@ -325,10 +360,17 @@
     overflow-wrap: anywhere;
 }
 
-/* Discord clips what does not fit in the chat area. */
+/* Discord clips what does not fit in the chat area. It takes only the room that the footer leaves. */
 .ic-forum-scroller {
-    flex: 1 1 auto;
-    min-height: 0;
+    flex: 1 1 0;
+    min-height: 3rem;
+}
+
+/* Discord turns selecting off for the whole page. */
+.ic-forum-guidelines,
+.ic-forum-header h2,
+.ic-forum-message {
+    user-select: text;
 }
 
 .ic-forum-header {
@@ -343,8 +385,11 @@
     min-width: 0;
 }
 
+/* In a small window it scrolls by itself, so that some replies stay in view. */
 .ic-forum-footer {
-    flex-shrink: 0;
+    flex: 0 1 auto;
+    max-height: 60%;
+    overflow-y: auto;
     padding: 0 16px 16px;
     color: var(--text-default);
     overflow-wrap: anywhere;
@@ -381,6 +426,7 @@
     color: var(--text-default);
     font: inherit;
     resize: vertical;
+    max-height: 40vh;
 }
 
 .ic-forum-post input[type="checkbox"] {
@@ -464,9 +510,26 @@
 .ic-attachment-controls,
 .ic-attachment-list li {
     align-items: center;
+    color: var(--text-default);
     display: flex;
     flex-wrap: wrap;
     gap: 8px;
+}
+
+.ic-upload {
+    align-items: center;
+    color: var(--text-default);
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.ic-upload progress {
+    accent-color: var(--brand-500);
+}
+
+.ic-upload bdi {
+    overflow-wrap: anywhere;
 }
 
 .ic-attachment-list {
@@ -482,58 +545,424 @@
 }
 
 .ic-message-attachments {
-    max-inline-size: 34rem;
     margin-inline: clamp(16px, 9%, 72px) 16px;
 }
 
-.ic-image-gallery {
-    margin: 8px 0;
-    border: 1px solid var(--border-subtle);
-    border-radius: var(--radius-md, 8px);
-    background: var(--background-base-lowest);
-    overflow: hidden;
-}
-
-.ic-image-gallery-preview {
-    display: grid;
-    place-items: center;
-    min-block-size: 6rem;
-    padding: 8px;
-}
-
-.ic-image-gallery-preview img {
-    display: block;
-    max-inline-size: 100%;
-    max-block-size: min(26rem, 56vh);
-    object-fit: contain;
-}
-
-.ic-image-gallery-preview p {
-    margin: 8px;
-    color: var(--text-muted);
-}
-
-.ic-image-gallery figcaption,
-.ic-image-gallery-navigation {
+.ic-attachment {
     display: flex;
     align-items: center;
     flex-wrap: wrap;
     gap: 8px;
-}
-
-.ic-image-gallery figcaption {
-    justify-content: space-between;
-    padding: 8px 12px;
-    border-block-start: 1px solid var(--border-subtle);
+    margin-block: 4px;
     color: var(--text-default);
 }
 
-.ic-image-gallery figcaption bdi {
-    min-inline-size: 0;
+.ic-attachment bdi {
     overflow-wrap: anywhere;
 }
 
-.ic-image-gallery-navigation span {
-    color: var(--text-muted);
+/* Discord shows a single picture in at most 550 by 350, and several of them as tiles. */
+.ic-pictures {
+    display: grid;
+    gap: 4px;
+    margin-block: 4px;
+    max-inline-size: 550px;
+}
+
+.ic-pictures:not([data-count="1"]) {
+    grid-template-columns: 1fr 1fr;
+    grid-auto-rows: 173px;
+}
+
+.ic-pictures[data-count="2"] {
+    grid-auto-rows: 273px;
+}
+
+.ic-pictures[data-count="3"] .ic-picture:first-child {
+    grid-row: span 2;
+}
+
+.ic-picture {
+    position: relative;
+    display: flex;
+    align-items: flex-start;
+    box-sizing: border-box;
+    min-inline-size: 10rem;
+    max-inline-size: 100%;
+}
+
+.ic-pictures[data-count="1"] .ic-picture {
+    block-size: 350px;
+    max-block-size: 350px;
+}
+
+/* Only the width may follow the picture once it is there, because that moves nothing. */
+.ic-pictures[data-count="1"] .ic-picture[data-state="ready"] {
+    inline-size: fit-content;
+}
+
+.ic-picture-open {
+    display: flex;
+    max-inline-size: 100%;
+    max-block-size: 100%;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-sm, 8px);
+    background: none;
+    overflow: hidden;
+    cursor: pointer;
+}
+
+.ic-picture[data-state="waiting"] .ic-picture-open,
+.ic-pictures:not([data-count="1"]) .ic-picture-open {
+    inline-size: 100%;
+    block-size: 100%;
+    background: var(--background-mod-subtle);
+}
+
+.ic-picture[data-state="waiting"] .ic-picture-open {
+    cursor: default;
+}
+
+.ic-picture-open img {
+    display: block;
+    max-inline-size: 100%;
+    max-block-size: 350px;
+    object-fit: contain;
+}
+
+.ic-pictures:not([data-count="1"]) .ic-picture-open img {
+    inline-size: 100%;
+    block-size: 100%;
+    object-fit: cover;
+}
+
+.ic-picture .ic-attachment {
+    position: absolute;
+    inset-block-start: 4px;
+    inset-inline-end: 4px;
+    max-inline-size: calc(100% - 8px);
+    margin: 0;
+    border-radius: var(--radius-sm, 8px);
+    background: var(--background-surface-high);
+}
+
+.ic-picture bdi {
+    display: inline-block;
+    max-inline-size: 10rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    vertical-align: bottom;
     white-space: nowrap;
+}
+
+/* As in Discord, a picture's own button shows only while it is in use. */
+.ic-picture:not([data-state="failed"], :hover, :focus-within) .ic-attachment {
+    opacity: 0;
+}
+
+.ic-picture-failed {
+    display: flex;
+    align-content: center;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    box-sizing: border-box;
+    inline-size: 100%;
+    block-size: 100%;
+    padding: 44px 12px 12px;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm, 8px);
+    color: var(--text-muted);
+    overflow: auto;
+}
+
+/* Discord's modal body clips what sticks out and does not keep anything in
+   view. So the window's content has its own limit, and only the section list and
+   the page's fields scroll inside it. */
+.ic-settings-screen {
+    display: flex;
+    gap: 24px;
+    height: min(560px, calc(100vh - 260px));
+    min-height: 180px;
+}
+
+.ic-settings-screen > nav {
+    display: flex;
+    flex: 0 0 150px;
+    flex-direction: column;
+    gap: 2px;
+    overflow-y: auto;
+}
+
+.ic-settings-screen > nav > button {
+    padding: 8px 10px;
+    border-radius: var(--radius-xs, 4px);
+    background: none;
+    color: var(--text-muted);
+    font: inherit;
+    text-align: start;
+    cursor: pointer;
+}
+
+.ic-settings-screen > nav > button:is(:hover, [aria-current]) {
+    background: var(--interactive-background-selected, #8080803d);
+    color: var(--text-strong);
+}
+
+.ic-settings-screen > nav > button:focus-visible {
+    outline: 2px solid var(--focus-primary, #7acaff);
+    outline-offset: -2px;
+}
+
+.ic-settings-ended {
+    margin-bottom: 16px;
+    padding: 10px 12px;
+    border-inline-start: 4px solid var(--status-danger, #f23f43);
+    background: var(--background-surface-higher, #34363c);
+}
+
+.ic-settings {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    gap: 12px;
+    min-width: 0;
+    color: var(--text-default);
+}
+
+.ic-settings-scroll {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    gap: 20px;
+    min-height: 0;
+    overflow-y: auto;
+    /* Room for the focus ring of a field. */
+    padding: 2px;
+}
+
+.ic-settings-scroll > * {
+    flex-shrink: 0;
+}
+
+.ic-settings h2 {
+    margin: 0;
+    font-size: 20px;
+    font-weight: 600;
+    line-height: 24px;
+    color: var(--text-strong);
+}
+
+.ic-settings-status {
+    border-radius: var(--radius-sm, 8px);
+    overflow-wrap: anywhere;
+}
+
+.ic-settings-status:not(:empty) {
+    padding: 10px 12px;
+    background: var(--background-surface-higher, #34363c);
+}
+
+.ic-settings-status[data-urgent] {
+    border-inline-start: 4px solid var(--status-danger, #f23f43);
+}
+
+.ic-settings-status:focus {
+    outline: none;
+}
+
+.ic-settings-status:focus-visible {
+    outline: 2px solid var(--focus-primary, #7acaff);
+}
+
+.ic-settings-field {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.ic-settings-field > label {
+    font-weight: 600;
+    color: var(--text-strong);
+}
+
+.ic-settings-help {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    font-size: 13px;
+    color: var(--text-muted);
+    overflow-wrap: anywhere;
+}
+
+.ic-settings-problem {
+    color: var(--text-feedback-critical, #fa777c);
+}
+
+.ic-settings select {
+    padding: 6px 8px;
+    border: 1px solid var(--border-subtle, #ffffff1f);
+    border-radius: var(--radius-xs, 4px);
+    background: var(--background-surface-higher, #34363c);
+    color: var(--text-default);
+    font: inherit;
+}
+
+.ic-channel-buttons {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.ic-channel-list,
+.ic-channel-list ul {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.ic-channel-list ul {
+    margin-inline-start: 20px;
+}
+
+.ic-channel-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 0;
+}
+
+.ic-channel-row > button {
+    padding: 6px 8px;
+    border-radius: var(--radius-xs, 4px);
+    background: none;
+    color: var(--text-default);
+    font: inherit;
+    cursor: pointer;
+}
+
+.ic-channel-row > button:first-child {
+    flex: 1 1 auto;
+    min-width: 0;
+    text-align: start;
+    overflow-wrap: anywhere;
+}
+
+.ic-channel-row[data-type="category"] > button:first-child {
+    font-weight: 600;
+}
+
+.ic-channel-row > button:first-child > span {
+    color: var(--text-muted);
+    font-size: 12px;
+    font-weight: 400;
+}
+
+.ic-channel-row > select {
+    flex: 0 1 140px;
+    min-width: 60px;
+}
+
+.ic-channel-row > button:is(:hover, :focus-visible) {
+    background: var(--interactive-background-selected, #8080803d);
+}
+
+.ic-channel-row > button:focus-visible,
+.ic-settings select:focus-visible {
+    outline: 2px solid var(--focus-primary, #7acaff);
+    outline-offset: -2px;
+}
+
+.ic-channel-row > button[aria-disabled="true"] {
+    opacity: .4;
+    cursor: default;
+}
+
+.ic-settings h3 {
+    margin: 0;
+    font-size: 16px;
+    font-weight: 600;
+    line-height: 20px;
+    color: var(--text-strong);
+}
+
+.ic-permission {
+    margin: 0;
+    padding: 0;
+    border: 0;
+}
+
+.ic-permission > legend {
+    font-weight: 600;
+    color: var(--text-strong);
+}
+
+.ic-permission > div:last-child {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 16px;
+    margin-top: 6px;
+}
+
+.ic-permission:disabled {
+    opacity: .7;
+}
+
+.ic-channel-tags {
+    margin: 0;
+    padding: 0;
+    border: 0;
+}
+
+.ic-channel-tags > div:not(.ic-settings-help) {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 12px;
+}
+
+.ic-settings-bar {
+    display: flex;
+    flex-shrink: 0;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 12px;
+    border-radius: var(--radius-sm, 8px);
+    background: var(--background-base-lowest, #1e1f22);
+}
+
+.ic-settings-bar > :first-child {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.ic-settings-bar > button {
+    flex-shrink: 0;
+}
+
+.ic-settings-bar[data-held] {
+    outline: 2px solid var(--status-danger, #f23f43);
+    outline-offset: -2px;
+}
+
+/* Two names, so that each further attempt starts the movement again. */
+@media (prefers-reduced-motion: no-preference) {
+    .ic-settings-bar[data-held="odd"] {
+        animation: ic-settings-odd .3s ease-in-out;
+    }
+
+    .ic-settings-bar[data-held="even"] {
+        animation: ic-settings-even .3s ease-in-out;
+    }
+}
+
+@keyframes ic-settings-odd {
+    25% { transform: translateX(-6px); }
+    75% { transform: translateX(6px); }
+}
+
+@keyframes ic-settings-even {
+    25% { transform: translateX(-6px); }
+    75% { transform: translateX(6px); }
 }

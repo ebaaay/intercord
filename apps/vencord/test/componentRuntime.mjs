@@ -9,7 +9,7 @@ const hooks = registerHooks({
     }
 });
 export const modules = {};
-for (const name of ["attachment", "chat", "directoryRefresh", "draft", "forum", "forumThreadPages", "historySync", "messageKeys", "rateLimit", "validation", "viewIds"]) {
+for (const name of ["attachment", "chat", "directoryRefresh", "draft", "forum", "forumThreadPages", "historySync", "inviteActions", "inviteCodes", "messageKeys", "rateLimit", "validation", "viewIds"]) {
     modules["./" + name] = await import("../plugin/" + name + ".ts");
 }
 hooks.deregister();
@@ -111,7 +111,7 @@ export function createRuntime({ commit = () => {}, globals: extra } = {}) {
     const cloneElement = (element, props) => ({ ...element, props: { ...element.props, ...props } });
 
     return {
-        text, all,
+        text, all, element: createElement,
         find: name => all(({ props }) => props["aria-label"] === name)[0],
         button: label => all(({ type }) => type === "button").find(node => text(node).trim() === label),
         render(type, props) {
@@ -137,7 +137,7 @@ export function createRuntime({ commit = () => {}, globals: extra } = {}) {
                 ChannelView: ({ header, chat }) => [header, chat], useChannelRecord: () => ({}),
                 useReadState: () => ({ markRead: stub, beginDelete: () => stub }),
                 createSpread: () => ({ run: read => read(), stop() {} }),
-                GuildSidebar: empty, MemberList: empty, ScrollerAuto: children,
+                LocaleStore: { locale: "en" }, GuildSidebar: empty, MemberList: empty, ScrollerAuto: children,
                 useRowNavigator: ({ id }) => ({ id, setFocus: stub, containerProps: { tabIndex: 0, onKeyDown: stub, ref: {} } }), useKeptFocus: stub,
                 RowList: ({ id, label, listRef, children: rows }) => createElement("ol", { id, "aria-label": label, ref: listRef }, ...rows),
                 RowNavigatorProvider: children, useListItem: id => ({ role: "listitem", tabIndex: -1, "data-list-item-id": id }),
@@ -145,7 +145,7 @@ export function createRuntime({ commit = () => {}, globals: extra } = {}) {
             };
             const document = { hidden: false, addEventListener: stub, removeEventListener: stub, getElementById: empty };
             const globals = {
-                document, crypto, Error, window: { innerWidth: 500, document, addEventListener: stub, removeEventListener: stub },
+                document, crypto, performance, URL, Error, window: { innerWidth: 500, document, addEventListener: stub, removeEventListener: stub },
                 requestAnimationFrame: stub, cancelAnimationFrame: stub,
                 setInterval: stub, clearInterval: stub, setTimeout: stub, clearTimeout: stub,
                 React: { createElement, Fragment: children }, ...extra

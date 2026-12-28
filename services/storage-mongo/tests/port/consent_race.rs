@@ -1,6 +1,5 @@
 //! An ownership consent must not survive a timeout or departure it raced.
 use super::*;
-use mongodb::sync::Client;
 use std::time::{Duration, Instant};
 
 fn member(name: &str) -> String {
@@ -132,11 +131,11 @@ fn a_consent_waits_for_a_timeout_or_departure() {
         let resumed = right.send(proof(id, &format!("{name}-2"), None));
         assert_eq!(resumed["active"], true);
     }
-    let refused = json!({"ok": false, "error": "unauthorized"});
+    let refused = json!({"ok": false, "error": "denied"});
 
     // There is no consent to delete yet, so only the fence can make these
     // transactions meet.
-    let (timeout, reply, met) = consent_during(
+    let (timeout, reply, met) = while_committing(
         &admin,
         (
             &mut left,
@@ -174,18 +173,18 @@ fn a_consent_waits_for_a_timeout_or_departure() {
         ),
     ] {
         let (departed, reply, met) =
-            consent_during(&admin, (&mut left, first), (&mut right, consent(seed, 0)));
+            while_committing(&admin, (&mut left, first), (&mut right, consent(seed, 0)));
         assert_eq!(departed["ok"], true, "{seed}: {departed}");
-        assert_eq!(
-            (reply, met, consents(&db, id)),
-            (refused.clone(), true, 0),
-            "{seed}"
-        );
+        let mut told = json!({"ok": false, "error": "unauthorized"});
+        if seed == "kicked-2" {
+            told["because"] = json!("kicked");
+        }
+        assert_eq!((reply, met, consents(&db, id)), (told, true, 0), "{seed}");
     }
 
     // Repeating a stored consent does not wait, and does not save it either.
     assert_eq!(right.send(consent("early-2", 0))["ok"], true);
-    let (timeout, reply, met) = consent_during(
+    let (timeout, reply, met) = while_committing(
         &admin,
         (
             &mut left,
@@ -241,7 +240,7 @@ fn a_repeated_consent_writes_nothing() {
     // still removed and still usable only once.
     let timeout = left.send(apply_timeout("owner", &target, 1, 1, &test_nonce()));
     assert_eq!(timeout["ok"], true, "{timeout}");
-    right.reject(consent("target-2", 0), "unauthorized");
+    right.reject(consent("target-2", 0), "denied");
     assert_eq!((departures(&db), consents(&db, &target)), (start + 2, 0));
     std::thread::sleep(Duration::from_millis(1_300));
     assert_eq!(right.send(consent("target-2", 0)), accepted);
@@ -302,7 +301,7 @@ fn a_consent_racing_a_timeout_never_outlives_it() {
         assert_eq!(timeout["ok"], true, "round {round}: {timeout}");
         let ok = consented["ok"] == true;
         assert!(
-            ok || consented["error"] == "unauthorized",
+            ok || consented["error"] == "denied",
             "round {round}: {consented}"
         );
         if !repeated && began < finished && started < ended {
@@ -433,7 +432,7 @@ fn a_repeat_cannot_restore_a_consent_that_is_being_removed() {
     ] {
         assert_eq!(right.send(consent(seed, 0))["ok"], true);
         let (reply, repeated, met) =
-            consent_during(&admin, (&mut left, first), (&mut right, consent(seed, 0)));
+            while_committing(&admin, (&mut left, first), (&mut right, consent(seed, 0)));
         assert_eq!(reply["ok"], true, "{seed}: {reply}");
         assert_eq!(
             (repeated["ok"].clone(), met, stored(&db, id)),
@@ -447,7 +446,7 @@ fn a_repeat_cannot_restore_a_consent_that_is_being_removed() {
     assert_eq!(right.send(consent("last-2", 1))["ok"], true);
     let to_last = json!({"op":"transfer_ownership","session":hash("heir"),
         "target":&last,"target_generation":1,"revision":1});
-    let (reply, refused, met) = consent_during(
+    let (reply, refused, met) = while_committing(
         &admin,
         (&mut left, to_last),
         (&mut right, consent("late-2", 1)),

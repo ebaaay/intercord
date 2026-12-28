@@ -127,7 +127,7 @@ test("issuer: pairing is not consent, browser sessions and nonces stay bound, an
     const review = await s.post("/pair", a, { handle });
     assert.equal(review.status, 200);
     assert.ok(review.result.includes(scope.origin) && review.result.includes(scope.community_id));
-    assert.ok(review.result.includes("Retro Games") && review.result.includes("Alice") && review.result.includes("separate confirmation"));
+    assert.ok(review.result.includes("Retro Games") && review.result.includes("Alice") && review.result.includes("join you yet"));
     assert.ok(![handle, fields.request_id, fields.verifier, "810000000000000001", "icp1.", "icp2."].some(v => review.result.includes(v)));
     const entry = review.headers["set-cookie"][0];
     assert.ok(entry.includes("Secure; HttpOnly; SameSite=Strict"));
@@ -221,7 +221,9 @@ test("issuer: explicit decline, re-pairing and provider logout invalidate an unf
     const active = await review(old.bound);
     assert.equal((await old.submit("approve")).status, 403);
     assert.equal((await s.redeem(old.fields)).status, 403);
-    assert.equal((await active.submit("approve")).status, 200);
+    const approved = await active.submit("approve");
+    assert.equal(approved.status, 200);
+    assert.match(approved.result, /Last step: go back to Discord.*press Join/);
     const pending = await review();
     controller.abort();
     assert.equal((await s.redeem(active.fields)).status, 403);

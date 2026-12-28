@@ -196,7 +196,7 @@ test("the open view shows a new name, and never an invalid one", async t => {
         GuildSidebar: ({ name }) => { shown.push(name); return null; },
         ChannelView: ({ header }) => header
     });
-    const session = { visit: aliceVisit, memberId: alice, id, origin, domain: first.domain, check() {}, disconnect: () => ended.push("disconnected") };
+    const session = { visit: aliceVisit, memberId: alice, id, origin, domain: first.domain, check() {}, renamed() {}, disconnect: () => ended.push("disconnected") };
     ui.render(Session, { reads: new Map(), address, accountId: "101", session, sidebar: {} });
     await ui.settle();
     assert.equal(shown.at(-1), first.name);
@@ -212,6 +212,159 @@ test("the open view shows a new name, and never an invalid one", async t => {
     notices.pop()("refresh");
     await ui.settle();
     assert.deepEqual([...new Set(shown)].filter(name => name !== address), [first.name, "Renamed Games"]);
+});
+
+test("each change is read once, over one live socket", async () => {
+    const reads = { directory: 0, ownership: 0, sockets: 0 };
+    let name = "Retro Games", closed = 0;
+    const notices = [];
+    const notice = () => new Promise(resolve => notices.push(resolve));
+    const ui = createRuntime();
+    const { Session } = ui.load("Community.tsx", "Session", {
+        api: {
+            community: async () => {
+                reads.directory++;
+                return {
+                    id, origin, name, domain: first.domain, memberId: alice, ownerId: alice, membership: { version: 1, direct: true },
+                    channels: [{ id: "general", name: "general", category: "Text", topic: "", type: "text" }],
+                    members: [{ id: alice, name: "Member", role: "Members", color: "#C0C5CE" }]
+                };
+            },
+            history: async () => []
+        },
+        directoryLive: {
+            watchDirectory() { reads.sockets++; return notice(); }, nextDirectoryUpdate: notice, unwatchDirectory() { closed++; }
+        },
+        Conversation: () => null
+    });
+    const ownership = async () => { reads.ownership++; return { owner: alice, revision: 0, targets: [] }; };
+    ui.render(Session, { reads: new Map(), address, accountId: "101", sidebar: {}, session: {
+        visit: aliceVisit, memberId: alice, id, origin, domain: first.domain, check() {}, renamed() {}, disconnect: assert.fail, ownership
+    } });
+    await ui.settle();
+    assert.deepEqual(reads, { directory: 1, ownership: 1, sockets: 1 });
+    for (let n = 1; n <= 20; n++) {
+        name = "Name " + n;
+        notices.pop()("refresh");
+        await ui.settle();
+        assert.deepEqual(reads, { directory: 1 + n, ownership: 1 + n, sockets: 1 });
+    }
+    assert.equal(closed, 0);
+});
+
+// The view of a member with a live socket and a clock that the test moves.
+function liveView(live, { owner = () => alice, ownership } = {}) {
+    const timers = new Map(), reads = { directory: 0 };
+    let minute;
+    let next = 0;
+    const ui = createRuntime({ globals: {
+        setInterval: (call, wait) => { if (wait === 60_000) minute = call; },
+        setTimeout: (call, wait) => { timers.set(++next, { call, wait }); return next; },
+        clearTimeout: timer => timers.delete(timer)
+    } });
+    const { Session } = ui.load("Community.tsx", "Session", {
+        api: {
+            community: async () => {
+                reads.directory++;
+                return {
+                    id, origin, name: first.name, domain: first.domain, memberId: alice, ownerId: owner(),
+                    membership: { version: 1, direct: true },
+                    channels: [{ id: "general", name: "general", category: "Text", topic: "", type: "text" }],
+                    members: [{ id: alice, name: "Member", role: "Members", color: "#C0C5CE" }]
+                };
+            },
+            history: async () => []
+        },
+        directoryLive: live,
+        Conversation: () => null
+    });
+    const ended = [];
+    const session = {
+        visit: aliceVisit, memberId: alice, id, origin, domain: first.domain, check() {}, disconnect: () => ended.push(true), ownership, renamed() {}
+    };
+    const show = visit => ui.render(Session, { reads: new Map(), address, accountId: "101", sidebar: {}, session: visit });
+    show(session);
+    return {
+        ui, reads, ended, timers, leave: () => ui.render(() => null, {}),
+        poll: () => minute(),
+        // Ends the one wait that is running, and says how long it was.
+        async pass() {
+            assert.equal(timers.size, 1);
+            const [[timer, { call, wait }]] = timers;
+            timers.delete(timer);
+            call();
+            await ui.settle();
+            return wait;
+        }
+    };
+}
+
+test("a live watch that ends is opened again after a pause", async () => {
+    const answers = [], opened = [], closed = [];
+    const answer = () => {
+        const next = answers.shift();
+        if (next instanceof Error) throw next;
+        return next === undefined ? new Promise(() => {}) : Promise.resolve(next);
+    };
+    const live = {
+        watchDirectory(key, ...rest) { opened.push(rest); return answer(); },
+        async nextDirectoryUpdate() { return answer(); },
+        unwatchDirectory: key => closed.push(key)
+    };
+    answers.push("closed");
+    const view = liveView(live);
+    await view.ui.settle();
+    assert.equal(opened.length, 1);
+    const { directory } = view.reads;
+
+    // The new watch says so at once, and the change that was missed is read.
+    answers.push("refresh", "closed");
+    assert.equal(await view.pass(), 2000);
+    assert.deepEqual(opened, [[aliceVisit, origin, id], [aliceVisit, origin, id]]);
+    assert.equal(view.reads.directory, directory + 1);
+    // Failures wait longer each time, up to a minute.
+    const waits = [];
+    for (let n = 0; n < 7; n++) {
+        answers.push(n % 2 ? "closed" : new Error("No live route"));
+        waits.push(await view.pass());
+    }
+    assert.deepEqual(waits, [2000, 4000, 8000, 16_000, 32_000, 60_000, 60_000]);
+    // One notice, and the next pause is short again.
+    answers.push("idle", new Error("Asleep"));
+    await view.pass();
+    assert.equal(await view.pass(), 2000);
+    assert.equal(view.timers.size, 0);
+    assert.deepEqual(view.ended, []);
+});
+
+test("a live watch stays closed after a revoked session and after leaving", async () => {
+    const live = answer => ({ watchDirectory: async () => answer, nextDirectoryUpdate: async () => answer, unwatchDirectory() {} });
+    const revoked = liveView(live("revoked"));
+    await revoked.ui.settle();
+    assert.deepEqual(revoked.ended, [true]);
+    assert.equal(revoked.timers.size, 0);
+
+    const left = liveView(live("closed"));
+    await left.ui.settle();
+    assert.equal(left.timers.size, 1);
+    left.leave();
+    await left.ui.settle();
+    assert.equal(left.timers.size, 0);
+});
+
+test("without a live socket, a directory with another owner reads the ownership", async () => {
+    let owner = alice, asked = 0;
+    const ownership = async () => { asked++; return { owner, revision: 0, targets: [] }; };
+    const view = liveView(undefined, { owner: () => owner, ownership });
+    await view.ui.settle();
+    assert.equal(asked, 1);
+    view.poll();
+    await view.ui.settle();
+    assert.deepEqual([view.reads.directory, asked], [2, 1]);
+    owner = bob;
+    view.poll();
+    await view.ui.settle();
+    assert.deepEqual([view.reads.directory, asked], [3, 2]);
 });
 
 test("an expired directory is reloaded after an edit, but not from another community", async t => {
@@ -242,6 +395,57 @@ test("an expired directory is reloaded after an edit, but not from another commu
     now += 5 * 60_000;
     await assert.rejects(chat.history(...room), /Membership changed/);
     assert.deepEqual(invalidated, [true]);
+});
+
+test("a changed origin ends the visit, in a fresh directory and in an expired one", async t => {
+    let now = Date.now();
+    t.mock.method(Date, "now", () => now);
+    for (const expired of [false, true]) {
+        const discovery = { version: 1, default: "retro", communities: { retro: id }, origin };
+        const invalidated = [], asked = [];
+        const chat = createChat(() => ({
+            canSend: true,
+            member: { domain: first.domain, origin, id, memberId: alice, trusts: () => true, current: () => true, invalidate: () => invalidated.push(true) },
+            async request(host, path) {
+                asked.push(host + path);
+                if (path === "/.well-known/communities") return structuredClone(discovery);
+                if (path === messages) return [];
+                if (path !== channels) return { id, name: first.name, membership: { version: 1, direct: true } };
+                return {
+                    channels: [{ id: "general", name: "general", category: "Text", topic: "", type: "text" }],
+                    members: [{ id: alice, name: "Member " + alice.slice(2, 10), role: "Members", color: "#C0C5CE" }]
+                };
+            }
+        }));
+        await chat.community(address);
+        discovery.origin = "https://other.test";
+        asked.length = 0;
+        if (expired) now += 5 * 60_000;
+        await assert.rejects(expired ? chat.history(...room) : chat.community(address), /Membership changed/);
+        assert.deepEqual(invalidated, [true]);
+        assert.deepEqual(asked, [first.domain + "/.well-known/communities", "other.test" + base]);
+    }
+});
+
+test("a guest view closes when nothing but the membership requirement appears", async () => {
+    let metadata = { id, name: first.name };
+    const chat = createChat(() => ({
+        canSend: true,
+        async request(_host, path) {
+            if (path === "/.well-known/communities") return { version: 1, default: "retro", communities: { retro: id }, origin };
+            if (path === messages) return [];
+            if (path !== channels) return metadata;
+            return {
+                channels: [{ id: "general", name: "general", category: "Text", topic: "", type: "text" }],
+                members: [{ id: "guest", name: "Guest", role: "Members", color: "#C0C5CE" }]
+            };
+        }
+    }));
+    await chat.community(address);
+    assert.deepEqual(await chat.history(...room), []);
+    metadata = { ...metadata, membership: { version: 1, direct: true } };
+    await chat.discover(address);
+    await assert.rejects(chat.history(...room), /Unverified community/);
 });
 
 test("an unknown voice capability means no voice and keeps the member signed in", async () => {

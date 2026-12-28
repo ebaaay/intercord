@@ -153,8 +153,8 @@ export class Client {
   }
 
   // Polls, because the client applies a change after the operator has answered.
-  async eventually(read, expected, label) {
-    const deadline = Date.now() + 15_000;
+  async eventually(read, expected, label, milliseconds = 15_000) {
+    const deadline = Date.now() + milliseconds;
     for (;;) {
       const value = await read();
       try {

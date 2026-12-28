@@ -1,0 +1,60 @@
+name: Discord API
+
+# Compares the lab gateway's Discord-shaped answers with its v1 API and decodes
+# them in Serein, an independent client, at the commit pinned in tools/check-serein.mjs.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: &paths
+      - .github/workflows/discord-api.yml
+      - services/elixir/gateway/lib/**
+      - config/**
+      - services/elixir/gateway/mix.exs
+      - mix.exs
+      - mix.lock
+      # The check reads both hosts through the plugin's client.
+      - apps/vencord/plugin/*.ts
+      - tools/check-discord-api.mjs
+      - tools/check-serein.mjs
+      - tools/check-serein.rs
+      - tools/lab-gateway.mjs
+  push:
+    branches: [main]
+    paths: *paths
+
+permissions:
+  contents: read
+
+concurrency:
+  group: discord-api-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  serein:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      # The version in Serein's own rust-toolchain.toml. It does not build with older ones.
+      RUSTUP_TOOLCHAIN: '1.100.1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
+        with:
+          otp-version: '27'
+          elixir-version: '1.18'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: mix deps.get --check-locked
+      - run: MIX_ENV=prod mix compile --warnings-as-errors
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+      - name: Get Serein at the pinned commit
+        run: |
+          revision=$(sed -n 's/^const revision = "\([0-9a-f]\{40\}\)";$/\1/p' tools/check-serein.mjs)
+          git init -q "$RUNNER_TEMP/serein"
+          git -C "$RUNNER_TEMP/serein" fetch -q --depth 1 https://github.com/ViceVerse-cz/Serein "$revision"
+          git -C "$RUNNER_TEMP/serein" checkout -q FETCH_HEAD
+      - run: node tools/check-discord-api.mjs "$RUNNER_TEMP/serein" --fetch

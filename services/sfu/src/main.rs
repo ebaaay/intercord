@@ -44,11 +44,11 @@ fn run() -> Result<(), String> {
         .map_err(|error| format!("cannot read the configuration: {}", error.kind()))?;
     let config = Config::parse(&json).map_err(|why| format!("invalid configuration: {why}"))?;
 
-    if !testing && config.gateway_uid == rustix::process::geteuid().as_raw() {
-        return Err(
-            "refusing to run as the gateway's user, because this service could then read \
-             the gateway's secrets. Give it a user of its own"
-                .into(),
+    config.check_user(rustix::process::geteuid().as_raw(), testing)?;
+    if testing {
+        eprintln!(
+            "sfu: warning: started with --same-user-for-tests, so it may run as the \
+             gateway's user. Never use this outside of tests"
         );
     }
 

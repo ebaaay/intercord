@@ -9,6 +9,9 @@ const browserCookie = "__Host-IntercordBegin";
 const identityCookie = "__Host-IntercordIdentity";
 const reviewCookie = "__Host-IntercordReview";
 const lifetime = 120_000;
+// How many browsers may use one pairing code before they are signed in. Another
+// one replaces the oldest, so a code never takes room from other codes.
+export const browsersPerCode = 8;
 const nonce = () => randomBytes(32).toString("base64url");
 const hash = value => createHash("sha256").update(value).digest("hex");
 const single = (headers, name) => headers[name]?.length === 1 ? headers[name][0] : undefined;
@@ -57,16 +60,19 @@ const codeAdvice = "<p>Only enter the one-time code from your own device. It exp
 // Someone else may have used this browser first. Say so wherever the person
 // would otherwise continue with a code they did not type.
 const codeEntered = action => "<p>A code was already entered in this browser. If you did not enter it, " + action + ".</p>";
-// With several destinations nothing is chosen until a code names one. Never
-// list the communities here.
+// The first page, also with a single destination. It needs no code yet, so the
+// service keeps nothing for it. Never list the communities here.
 const enterCode = "<h1>Sign in with Intercord ID</h1>" + codeAdvice +
     '<form method="post" action="/pair">' + codeField + "<button>Continue</button></form>";
 
 // This adapter owns the authenticated browser session only. The issuer still
 // requires a separate native verifier, pairing handle and destination consent.
-// Every session belongs to one destination from its first page. Pass either one
+// Every session starts with a live pairing code, which names its destination, so
+// a visitor without one takes no room that others need. Pass either one
 // `destination` or a list of `destinations`.
-export function createDiscordIdentity({ issuer, destination, destinations, clientId, signingSeed, memberKey, sessionKey, clock, proofFormat = "icp2" }) {
+export function createDiscordIdentity({ issuer, destination, destinations, clientId, signingSeed, memberKey, sessionKey, clock, proofFormat = "icp2", unixSocket = false }) {
+    // A Unix socket has no addresses. Any other connection without them is broken.
+    const peer = unixSocket ? undefined : "127.0.0.1";
     const key = createSecretKey(sessionKey);
     const sessions = new Map();
     const revoker = createRevoker(clientId);
@@ -109,12 +115,22 @@ export function createDiscordIdentity({ issuer, destination, destinations, clien
         ])).digest("base64url");
     }
 
-    // `handle` is the pairing code this browser entered before signing in.
+    // `handle` is the pairing code this browser entered before signing in. Only
+    // people who are signed in count towards the capacity. The others are bounded
+    // by their codes, of which each destination has as many at most.
     function mint(destination, person, handle) {
         const start = now();
         const deadline = person?.deadline ?? start + lifetime;
-        const held = [...sessions.values()].filter(entry => entry.destination === destination).length;
-        if (start >= deadline || held >= destinationCapacity) return;
+        if (start >= deadline) return;
+        const held = [...sessions.values()].filter(entry => entry.destination === destination && Boolean(entry.person) === Boolean(person));
+        if (person) {
+            if (held.length >= destinationCapacity) return;
+        } else {
+            // A code that is used, cancelled or expired cannot sign in any more.
+            for (const entry of held) if (entry.phase !== "exchanging" && !core.locate(entry.handle)) revoke(entry);
+            const same = held.filter(entry => entry.handle === handle && sessions.has(entry.index));
+            if (same.length >= browsersPerCode) revoke(same[0]);
+        }
         const entry = { id: nonce(), csrf: nonce(), controller: new AbortController(), destination, deadline, person, handle };
         const value = mac(entry);
         entry.index = hash(value);
@@ -153,17 +169,16 @@ export function createDiscordIdentity({ issuer, destination, destinations, clien
             return "<h1>Pair your Intercord app</h1><p>Signed in as <bdi>" + escape(entry.person.displayName) + "</bdi>.</p>" +
                 requested + (known ? codeEntered("sign out of Intercord ID") : codeAdvice) + '<form method="post" action="/pair">' +
                 (known ? '<input type="hidden" name="handle" value="' + entry.handle + '">' : codeField) +
-                "<button>Review community</button></form>" +
+                "<button>Continue</button></form>" +
                 (sole ? "" : "<p>This sign-in is only for this community. To join another one, sign out first.</p>") +
                 form("/sign-out", entry.csrf, "Sign out of Intercord ID");
         }
         if (entry.phase) return "<h1>Waiting for Discord</h1>" + form("/sign-out", entry.csrf, "Cancel sign-in");
-        return "<h1>Sign in with Intercord ID</h1>" + requested + (entry.handle ? codeEntered("cancel") : "") +
+        return "<h1>Sign in with Intercord ID</h1>" + requested + codeEntered("cancel") +
             "<p>Discord shares your basic profile with Intercord ID. Your Discord user ID is the canonical public identity; " +
             "this community binds it to a community-local membership key, and we show your username here so you can check the account. " +
             "Signing in does not join you or share your Discord credentials.</p>" +
-            form("/sign-in", entry.csrf, "Continue to Discord") +
-            (sole ? "" : form("/sign-out", entry.csrf, "Cancel"));
+            form("/sign-in", entry.csrf, "Continue to Discord") + form("/sign-out", entry.csrf, "Cancel");
     }
 
     async function handler(req, res) {
@@ -189,14 +204,14 @@ export function createDiscordIdentity({ issuer, destination, destinations, clien
             const socket = req.socket;
             if (!(socket instanceof TLSSocket) || !socket.encrypted || socket.getProtocol() !== "TLSv1.3" ||
                 (socket.alpnProtocol !== false && socket.alpnProtocol !== "http/1.1") || req.httpVersion !== "1.1" ||
-                socket.localAddress !== "127.0.0.1" || socket.remoteAddress !== "127.0.0.1" ||
+                socket.localAddress !== peer || socket.remoteAddress !== peer ||
                 socket.servername !== issuer.slice(8) || single(headers, "host") !== socket.servername ||
                 headers.authorization || headers.expect || headers.upgrade || headers["transfer-encoding"] ||
                 headers["content-encoding"]) return reply(403, "Sign-in unavailable.");
             now();
             const pairing = method === "POST" && url === "/pair";
-            if ((pairing && sole) || (method === "POST" &&
-                ["/v1/native/attempts", "/v1/native/cancel", "/v1/native/redeem", "/consent"].includes(url))) {
+            if (method === "POST" &&
+                ["/v1/native/attempts", "/v1/native/cancel", "/v1/native/redeem", "/consent"].includes(url)) {
                 return await core.handler(req, res);
             }
             const values = cookies(headers);
@@ -219,11 +234,7 @@ export function createDiscordIdentity({ issuer, destination, destinations, clien
                 return reply(200, '<h1>Sign-in not completed</h1><p>If this keeps happening, start again in the app.</p><a href="/pair">Return to Intercord ID</a>');
             }
             if (method === "GET" && (url === "/pair" || url === "/")) {
-                if (active || login) return reply(200, review(active ?? login));
-                if (!sole) return reply(200, enterCode);
-                const fresh = mint(sole);
-                if (!fresh) return reply(503, "Sign-in unavailable.");
-                return reply(200, review(fresh.entry), [set(browserCookie, fresh.value)]);
+                return reply(200, active || login ? review(active ?? login) : enterCode);
             }
             if (method === "POST" && url === "/sign-out") {
                 const entry = active ?? login;
@@ -262,7 +273,7 @@ export function createDiscordIdentity({ issuer, destination, destinations, clien
             login.state = login.verifier = undefined;
             res.once("close", () => { if (!res.writableFinished) revoke(login); });
             // No request to Discord for a code that is spent, expired or cancelled.
-            if (login.handle && !core.spend(login.handle)) throw new Error("Pairing code unavailable");
+            if (!core.spend(login.handle)) throw new Error("Pairing code unavailable");
             const person = await finishGrant({ clientId, issuer, state, verifier, signal: login.controller.signal, now, revoker }, query);
             if (lookup(values[browserCookie], false) !== login || res.destroyed) {
                 revoke(login);
