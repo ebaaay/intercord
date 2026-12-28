@@ -54,6 +54,8 @@ Install the root and identity dependencies with `npm ci --ignore-scripts` and `n
 
 `member-admin-catalog` uses two signed-in Vesktop profiles to check category and announcement management, announcement posting rights, category permission inheritance, and permissions when moving a channel. The owner makes changes through Server Settings and the member sees their effects live and after reconnecting.
 
+`member-moderation` uses the member menu and server settings as the owner, then opens a fresh profile as the affected member. It checks timeout expiry, removal and reconnects, kick and ban notices, sign-in and rejoining after removal, and rank checks in the menu and at the host. It reads the moderation receipts directly from the fixture's MongoDB and checks them against the successful requests.
+
 ## Network rules
 
 Node downloads the app page and files under `https://discord.com/assets/` for Chromium, without cookies, headers or a token. REST and Gateway calls are answered locally, as are the few background requests listed in [network.mjs](lib/network.mjs). Any other request is blocked and fails the scenario.

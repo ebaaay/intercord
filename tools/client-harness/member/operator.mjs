@@ -43,11 +43,21 @@ async function gateway(directory, publicKey, cleanup) {
     const [status] = await closed;
     assert.equal(status, 0, "Member gateway fixture failed");
   });
-  for await (const line of createInterface({input: child.stdout})) {
-    const port = /\bharness-gateway (\d+)$/.exec(line)?.[1];
-    if (port) return Number(port);
+  const output = createInterface({input: child.stdout})[Symbol.asyncIterator]();
+  async function read(prefix) {
+    for (;;) {
+      const {done, value} = await output.next();
+      if (done) throw new Error("Member gateway fixture stopped before answering");
+      const start = value.indexOf(prefix);
+      if (start !== -1) return value.slice(start + prefix.length);
+    }
   }
-  throw new Error("Member gateway fixture did not start");
+  const port = Number(await read("harness-gateway "));
+  assert.ok(Number.isInteger(port) && port > 0 && port <= 65535, "Invalid fixture gateway port");
+  return {port, async moderationAudit() {
+    child.stdin.write("moderation-audit\n");
+    return JSON.parse(await read("harness-audit "));
+  }};
 }
 
 function issuerLine(peer) {
@@ -62,7 +72,7 @@ function issuerLine(peer) {
   }};
 }
 
-export async function startMemberOperator(_host, {assets, build}) {
+export async function startMemberOperator(_host, {assets, build, extraPeople}) {
   assert.ok(process.env.INTERCORD_TEST_MONGOD, "Set INTERCORD_TEST_MONGOD to the pinned MongoDB executable");
   const directory = await mkdtemp(join(tmpdir(), "ic-member-harness-"));
   const cleanup = [() => rm(directory, {recursive: true, force: true})];
@@ -72,7 +82,7 @@ export async function startMemberOperator(_host, {assets, build}) {
     assert.ok(!failed, "Member fixture cleanup failed");
   }
   try {
-    const worker = new Worker(new URL("issuer.mjs", import.meta.url));
+    const worker = new Worker(new URL("issuer.mjs", import.meta.url), {workerData: {extraPeople}});
     cleanup.push(() => worker.terminate());
     async function call(command, fields) {
       const answer = once(worker, "message", {signal: AbortSignal.timeout(30_000)});
@@ -83,7 +93,7 @@ export async function startMemberOperator(_host, {assets, build}) {
     }
     const [peer] = await once(worker, "message", {signal: AbortSignal.timeout(20_000)});
     cleanup.push(() => call("close"));
-    const port = await gateway(directory, peer.publicKey, cleanup);
+    const {port, moderationAudit} = await gateway(directory, peer.publicKey, cleanup);
     const line = openLine(port, host);
     const issuer = issuerLine(peer);
     const operator = {...line, host, address, issuer, stop,
@@ -113,9 +123,9 @@ export async function startMemberOperator(_host, {assets, build}) {
       }
       return directory;
     };
-    const openMember = async () => {
-      const native = await loadDesktop({gateway: {ca, port: front.port}, issuer: peer, pair: code => call("pair", {code, actor: "bob"})});
-      const member = await client(native, 1);
+    const openMember = async (actor = "bob") => {
+      const native = await loadDesktop({gateway: {ca, port: front.port}, issuer: peer, pair: code => call("pair", {code, actor})});
+      const member = await client(native, actor === "bob" ? 1 : 2);
       cleanup.push(member.close);
       return member;
     };
@@ -148,7 +158,7 @@ export async function startMemberOperator(_host, {assets, build}) {
         return messages.map(remember);
       }};
     }
-    return {...operator, owner, second, hidden, hiddenName, openMember, rememberDirectory,
+    return {...operator, owner, second, hidden, hiddenName, openMember, rememberDirectory, moderationAudit,
       pair: (code, actor = "bob") => call("pair", {code, actor}),
       deny, messages, post: (channel, content) => messages(channel).post(content),
       async audit(sessions) {
@@ -162,8 +172,9 @@ export async function startMemberOperator(_host, {assets, build}) {
         }
         for (const {id} of directory.roles) data.push(["role ID", id]);
         for (const {body, headers} of line.received) {
-          const {content, proof} = body ? JSON.parse(body) : {};
-          data.push(["message", content], ["community proof", proof], ["member bearer", headers.authorization?.split(" ")[1]]);
+          const {content, proof, reason} = body ? JSON.parse(body) : {};
+          data.push(["message", content], ["community proof", proof], ["moderation reason", reason],
+            ["member bearer", headers.authorization?.split(" ")[1]]);
         }
         for (const channel of directory.channels) {
           for (const message of await messages(channel.id).history()) data.push(["message", message.content]);

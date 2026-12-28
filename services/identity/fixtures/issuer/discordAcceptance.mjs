@@ -22,9 +22,9 @@ const destination = Object.freeze({
     origin: "https://intercord.test", communityId: "0194ad36-298f-7b7a-aee5-a860e50fef23"
 });
 
-export async function startDiscordIssuer({ received, discordRequests, bobId, usernames } = {}) {
+export async function startDiscordIssuer({ received, discordRequests, bobId, usernames, extraPeople } = {}) {
     const cleanup = [];
-    const peer = await provider({ mock, after: run => cleanup.push(run) }, clientId, issuer, { received: discordRequests, bobId, usernames });
+    const peer = await provider({ mock, after: run => cleanup.push(run) }, clientId, issuer, { received: discordRequests, bobId, usernames, extraPeople });
     const app = createDiscordIdentity({
         issuer, destination, clientId, clock: Date.now,
         signingSeed: randomBytes(32), memberKey: randomBytes(32), sessionKey: randomBytes(32)
