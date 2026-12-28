@@ -162,7 +162,7 @@ async function pass({client, session, bridge}, host, peer, {from, to, sourceAnch
     const slowChange = {slowmode: {from: 0, to: slowmode}};
     await update({action: "update", id, changes: slowChange}, async () => {
       await edit(renamed);
-      await select(/^Slowmode/, String(slowmode), "The channel editor must offer the slowmode duration");
+      await select(/^Slowmode/, String(slowmode), "The channel editor must offer the slowmode duration");
       await save("The owner must be able to set slowmode in Server Settings");
       await closeSettings();
     }, "Setting slowmode");
