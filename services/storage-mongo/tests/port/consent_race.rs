@@ -1,5 +1,6 @@
 //! An ownership consent must not survive a timeout or departure it raced.
 use super::*;
+use mongodb::sync::Client;
 use std::time::{Duration, Instant};
 
 fn member(name: &str) -> String {

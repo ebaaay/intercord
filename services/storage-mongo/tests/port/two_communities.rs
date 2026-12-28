@@ -33,7 +33,7 @@ pub const WORKER_RIGHTS: &[&str] = &[
 
 /// Everything a community stores. The second community must have a row in each,
 /// or an unchanged snapshot would say nothing about that collection.
-const COLLECTIONS: [&str; 24] = [
+const COLLECTIONS: [&str; 25] = [
     "attachment_nonces",
     "attachments",
     "audit",
@@ -232,6 +232,7 @@ fn read(seed: &str, channel: &str) -> Value {
 fn mark(seed: &str, revision: i64, message: &str) -> Value {
     json!({"op":"mark_read","session":hash(seed),"revision":revision,
         "marks":[{"channel":"news","message":message,"unread":false}]})
+}
 fn ban(seed: &str, target: &str) -> Value {
     json!({"op":"ban","session":hash(seed),"target":target,"request_id":"request"})
 }

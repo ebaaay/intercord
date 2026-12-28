@@ -769,9 +769,11 @@ mod tests {
                 "history",
                 "history_page",
                 "leave",
+                "mark_read",
                 "message_delete",
                 "message_page",
                 "ownership",
+                "read_state",
                 "renew"
             ]
         );

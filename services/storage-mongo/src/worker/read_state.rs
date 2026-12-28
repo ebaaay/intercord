@@ -339,6 +339,9 @@ fn positions(reads: &Reads, readable: &[String]) -> Vec<Value> {
 impl MemberCommand for ReadState {
     type Input = Self;
     type Policy = AnyMember;
+    const NEEDS_SETTLED: bool = false;
+    const MAY_TAKE_RIGHTS: bool = false;
+    const DURING_TIMEOUT: bool = true;
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {
         Ok((self.session, self))
@@ -364,6 +367,9 @@ impl MemberCommand for ReadState {
 impl MemberCommand for MarkRead {
     type Input = Marks;
     type Policy = AnyMember;
+    const NEEDS_SETTLED: bool = false;
+    const MAY_TAKE_RIGHTS: bool = false;
+    const DURING_TIMEOUT: bool = true;
 
     fn prepare(self) -> Result<(Digest, Marks), Failure> {
         let count = self.marks.len();
