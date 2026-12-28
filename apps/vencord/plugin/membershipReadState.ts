@@ -1,10 +1,13 @@
-import { ForbiddenResponse, InvalidResponse, UnauthorizedResponse } from "./chat";
+import { ForbiddenResponse, FullResponse, InvalidResponse, UnauthorizedResponse, UnavailableResponse } from "./chat";
 import { type FeatureSession, fields, noBody, requestTable, route, validRevision } from "./membershipFeature";
+import { RateLimitedResponse, UntimedLimitResponse } from "./rateLimit";
 import { record } from "./validation";
 
 // Only this member can read or change these. docs/read-state.md has the rules.
 export type HostReads = { revision: number; positions: { channel: string; message: string | null; }[]; };
 export type ReadMark = { channel: string; message: string; unread: boolean; };
+export type ReadLoad = HostReads | { retryAfterMs: number; };
+export type ReadSave = ReadLoad | "refused";
 
 export const MAX_MARKS = 200;
 export const READ_FLUSH_MS = 5000;
@@ -45,7 +48,7 @@ function validMarks(marks: unknown): marks is ReadMark[] {
 }
 
 export function createReadState({ base, status, stop, currentMember, send }: FeatureSession) {
-    async function request(memberId: string, body?: { revision: number; marks: ReadMark[]; }, signal?: AbortSignal) {
+    async function request(memberId: string, body?: { revision: number; marks: ReadMark[]; }, signal?: AbortSignal): Promise<ReadLoad> {
         if (!currentMember(memberId)) throw new Error("No member session");
         const response = send({
             path: base + "/read-state", method: body ? "POST" : "GET", body, limit: 64 * 1024, signal
@@ -61,6 +64,9 @@ export function createReadState({ base, status, stop, currentMember, send }: Fea
             return parseReads(result);
         } catch (error) {
             if (error instanceof UnauthorizedResponse && status().state === "active") stop("disconnected");
+            if (error instanceof RateLimitedResponse) return { retryAfterMs: error.limited.retryAfterMs };
+            if (error instanceof FullResponse || error instanceof UntimedLimitResponse ||
+                error instanceof UnavailableResponse && error.message === "Unexpected HTTP status 503") return { retryAfterMs: 0 };
             throw error;
         }
     }
@@ -68,7 +74,7 @@ export function createReadState({ base, status, stop, currentMember, send }: Fea
     return {
         readState: (memberId: string) => request(memberId),
         // "refused" means that sending the same marks again cannot work.
-        async markRead(memberId: string, revision: number, marks: ReadMark[], signal?: AbortSignal): Promise<HostReads | "refused"> {
+        async markRead(memberId: string, revision: number, marks: ReadMark[], signal?: AbortSignal): Promise<ReadSave> {
             if (!validRevision(revision) || !validMarks(marks)) return "refused";
             try {
                 return await request(memberId, {

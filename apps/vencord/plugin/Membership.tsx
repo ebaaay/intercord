@@ -145,6 +145,9 @@ interface Props {
 
 // The native bridge owns verification, proof, admission and host credentials.
 // Each prompt, click and asynchronous result also belongs to one visible visit.
+const closingReads = new Map<string, Promise<void>>();
+const readKey = (accountId: string, origin: string, id: string) => JSON.stringify([accountId, origin, id]);
+
 function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLeft }: Omit<Props, "children">,
     display: (view: View) => void, retry: () => void, required: { current: boolean; },
     beginFocus?: (owner: Parameters<typeof captureAdmissionFocus>[1]) => ReturnType<typeof captureAdmissionFocus>) {
@@ -180,11 +183,16 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
         clearTimeout(timer);
         if (retired) return;
         retired = true;
-        if (flush && screen) {
+        if (flush && screen?.state === "active") {
             const hidden = bridge.hide(visit, true);
             flushing = { screen, hidden };
             void hidden.catch(() => {});
-            void flush.finish().finally(stopReads).catch(() => {});
+            const key = readKey(accountId, screen.session.origin, screen.session.id);
+            const done = flush.finish().finally(stopReads).catch(() => {});
+            const queued = Promise.all([closingReads.get(key), done]).then(() => {
+                if (closingReads.get(key) === queued) closingReads.delete(key);
+            });
+            closingReads.set(key, queued);
         } else {
             stopReads();
             (keep ? bridge.hide(visit) : bridge.close(visit)).catch(() => {});
@@ -331,6 +339,9 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
         const screen: Extract<View, { state: "active"; }> = { state: "active", session: {
             reads: {
                 async load() {
+                    // A returning visit starts with the previous visit's final position.
+                    const earlier = closingReads.get(readKey(accountId, host.origin, host.id));
+                    if (earlier) await earlier;
                     if (current !== screen) throw new Error("No member session");
                     return bridge.readState(visit).catch(reconcileSession);
                 },

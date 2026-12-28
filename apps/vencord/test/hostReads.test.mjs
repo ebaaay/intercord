@@ -58,7 +58,7 @@ function device(t, host, latest = { general: 5, news: 3 }, overrides = {}) {
     const show = numbers => reads.updateChannels(Object.entries(numbers).map(([id, number]) =>
         ({ id, latestMessageId: number ? ids(number) : undefined })));
     show(latest);
-    t.after(reads.finish);
+    t.after(reads.stop);
     return {
         ...reads, show, renders: () => renders,
         unread: () => [...reads.snapshot().unread],
@@ -302,7 +302,8 @@ for (const status of [429, 503]) {
         await phone.start();
         phone.see("general", 5);
         await tick(1000);
-        phone.see("news", 3);
+        phone.snapshot().markRead("news", "msg-3");
+        assert.deepEqual(phone.unread(), [], "manual marks update the screen immediately");
         await tick(14_999);
         assert.equal(attempts.length, 1);
         assert.deepEqual(phone.unread(), [], "pending marks still count locally");
@@ -311,6 +312,67 @@ for (const status of [429, 503]) {
         assert.deepEqual(host.requests, [[0, [["general", "msg-5", false], ["news", "msg-3", false]]]]);
     });
 }
+
+test("manual marks and polling wait for the host's retry interval", async t => {
+    const tick = clock(t), host = createHost();
+    let attempts = 0;
+    const phone = device(t, host, undefined, { async save(revision, marks) {
+        if (++attempts === 1) return { retryAfterMs: 30_000 };
+        return host.apply(revision, marks);
+    } });
+    await phone.start();
+    phone.see("general", 5);
+    await tick(1000);
+    phone.snapshot().markRead("news", "msg-3");
+    await phone.snapshot().reload();
+    await tick(29_999);
+    assert.equal(attempts, 1);
+    assert.equal(host.loads, 1);
+    assert.deepEqual(phone.unread(), []);
+    await tick(1);
+    assert.equal(attempts, 2);
+    assert.deepEqual(host.requests, [[0, [["general", "msg-5", false], ["news", "msg-3", false]]]]);
+});
+
+test("a read-state GET refusal defers manual writes without delaying the local mark", async t => {
+    const tick = clock(t), host = createHost();
+    let answered = false;
+    const phone = device(t, host, undefined, { async load() {
+        if (!answered) {
+            answered = true;
+            return host.state();
+        }
+        return { retryAfterMs: 0 };
+    } });
+    await phone.start();
+    await phone.snapshot().reload();
+    phone.snapshot().markRead("general", "msg-5");
+    assert.deepEqual(phone.unread(), ["news"]);
+    await tick(14_999);
+    assert.deepEqual(host.requests, []);
+    await tick(1);
+    assert.deepEqual(host.requests, [[0, [["general", "msg-5", false]]]]);
+});
+
+test("closing sends a deferred mark only if backoff ends within the close deadline", async t => {
+    const tick = clock(t), host = createHost();
+    let attempts = 0;
+    const phone = device(t, host, undefined, { async save(revision, marks) {
+        if (++attempts === 1) return { retryAfterMs: 0 };
+        return host.apply(revision, marks);
+    } });
+    await phone.start();
+    phone.see("general", 5);
+    await tick(1000);
+    await tick(12_000);
+    const closed = phone.finish();
+    await tick(2999);
+    assert.equal(attempts, 1);
+    await tick(1);
+    await closed;
+    assert.equal(attempts, 2);
+    assert.equal(host.read("general"), 5);
+});
 
 test("closing sends what is left once", async t => {
     const tick = clock(t), host = createHost(), phone = device(t, host);
@@ -463,6 +525,35 @@ test("a page that comes before the read state counts as read now", async t => {
     await tick(6000);
     assert.deepEqual(host.requests, [[1, [["general", "msg-5", false]]]], "and what was read already is not sent");
     assert.equal(host.read("general"), 5);
+});
+
+test("closing before the first host reply waits for its revision and sends the mark once", async t => {
+    const tick = clock(t), host = createHost(), first = Promise.withResolvers();
+    host.apply(0, [{ channel: "general", message: "msg-4", unread: false }]);
+    host.requests.length = 0;
+    const phone = device(t, host, { general: 5 }, { load: () => first.promise });
+    void phone.start();
+    phone.see("general", 5);
+    const closed = phone.finish();
+    await tick(4999);
+    assert.deepEqual(host.requests, []);
+    first.resolve(host.state());
+    await closed;
+    assert.deepEqual(host.requests, [[1, [["general", "msg-5", false]]]]);
+    assert.equal(host.read("general"), 5);
+});
+
+test("the close deadline also applies to the first host reply", async t => {
+    const tick = clock(t), host = createHost(), first = Promise.withResolvers();
+    const phone = device(t, host, { general: 5 }, { load: () => first.promise });
+    void phone.start();
+    phone.see("general", 5);
+    const closed = phone.finish();
+    await tick(5000);
+    await closed;
+    first.resolve(host.state());
+    await settle();
+    assert.deepEqual(host.requests, []);
 });
 
 test("a change of mind just before closing comes after the mark on its way", async t => {

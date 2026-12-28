@@ -317,13 +317,15 @@ test("a read state that breaks the format is refused", async () => {
 test("only an ended session signs out over a read-state request failure", async () => {
     for (const [error, result, after] of [
         [new InvalidResponse(), "refused", "active"], [new ForbiddenResponse(), "refused", "active"],
-        [new UntimedLimitResponse("Unexpected HTTP status 429"), undefined, "active"],
-        [new UnavailableResponse("Unexpected HTTP status 503"), undefined, "active"],
+        [new RateLimitedResponse({ retryAfterMs: 30_000, slowmode: false }), { retryAfterMs: 30_000 }, "active"],
+        [new FullResponse("Unexpected HTTP status 429"), { retryAfterMs: 0 }, "active"],
+        [new UntimedLimitResponse("Unexpected HTTP status 429"), { retryAfterMs: 0 }, "active"],
+        [new UnavailableResponse("Unexpected HTTP status 503"), { retryAfterMs: 0 }, "active"],
         [new Error("offline"), undefined, "active"], [new UnauthorizedResponse(), undefined, "disconnected"]
     ]) {
         const { call, state } = await signedIn(fail(error));
         const marked = call("markRead", 0, [mark]);
-        if (result) assert.equal(await marked, result);
+        if (result) assert.deepEqual(await marked, result);
         else await assert.rejects(marked);
         assert.equal(state(), after);
     }
@@ -353,13 +355,17 @@ const otherAddress = "intercord.test/other";
 async function closeWhileSaving(t) {
     t.mock.timers.enable({ apis: ["setTimeout"] });
     t.mock.method(Math, "random", () => 0);
-    const held = Promise.withResolvers(), marks = [];
+    const held = Promise.withResolvers(), marks = [], reads = [];
     const before = { revision: 0, positions: [{ channel: "general", message: "msg-4" }] };
     const after = { revision: 1, positions: [{ channel: "general", message: "msg-5" }] };
     const client = await signedIn(({ method, path, body }, signal) => {
         if (method === "DELETE") return;
         assert.equal(path, base + "/read-state");
-        if (method === "GET") return before;
+        if (method === "GET") {
+            const state = marks.length === 2 ? { ...before, revision: 2 } : before;
+            reads.push(state.revision);
+            return state;
+        }
         marks.push({ body: structuredClone(body), signal });
         if (marks.length === 1) return held.promise;
         return { ...before, revision: 2 };
@@ -395,21 +401,28 @@ async function closeWhileSaving(t) {
     tracker.snapshot().markUnread("general");
     normal.hide();
     t.after(() => sender.emit("destroyed"));
-    return { ...client, open, oldVisit: session.visit, marks, reply: () => held.resolve(after) };
+    return { ...client, open, oldVisit: session.visit, marks, reads, reply: () => held.resolve(after) };
 }
 
-test("reopening during a hanging save reuses the kept sign-in and retires the hidden visit's writes", async t => {
-    const { open, membership, sender, oldVisit, marks, reply, signIns } = await closeWhileSaving(t);
+test("reopening during a hanging save reuses the sign-in and sends the last queued mark once", async t => {
+    const { open, membership, sender, oldVisit, marks, reads, reply, signIns } = await closeWhileSaving(t);
     const statusWhenHidden = membership.status(sender, oldVisit).state;
     const reopened = await open(address);
     assert.equal(reopened.view.state, "active");
     assert.equal(signIns(), 1);
     assert.deepEqual(membership.signedIn(sender).map(row => row.memberId), [alice]);
     assert.notEqual(reopened.view.session.visit, oldVisit);
-    reply();
+    const resumed = reopened.view.session.reads.load();
     await setImmediate();
+    const early = reads.slice();
+    reply();
+    assert.equal((await resumed).revision, 2);
+    assert.deepEqual(early, [0], "the returning visit waits for the previous mark before reading");
     assert.equal(membership.status(sender, reopened.view.session.visit).state, "active");
-    assert.equal(marks.length, 1, "the return visit owns subsequent marks");
+    assert.deepEqual(marks.map(({ body }) => body), [
+        { revision: 0, marks: [mark] },
+        { revision: 1, marks: [{ ...mark, unread: true }] }
+    ]);
     assert.equal(statusWhenHidden, "disconnected", "the old visit was released as soon as it closed");
 });
 
@@ -462,7 +475,7 @@ test("the native read-only flush window ends in five seconds on a kept sign-in",
     assert.equal(client.membership.signedIn(client.sender).length, 1);
 });
 
-test("reopening aborts an already dispatched kept mark without signing out the new visit", async () => {
+test("an already dispatched kept mark can finish when the sign-in is reopened", async () => {
     const pending = Promise.withResolvers();
     const client = await signedIn(() => pending.promise);
     client.call("hide", true);
@@ -472,7 +485,7 @@ test("reopening aborts an already dispatched kept mark without signing out the n
     const next = crypto.randomUUID();
     assert.equal((await client.membership.observe({ sender: client.sender }, next, "101", address)).state, "active");
     pending.resolve(readState);
-    await assert.rejects(save, { name: "AbortError" });
+    assert.deepEqual(await save, readState);
     assert.equal(client.membership.status(client.sender, next).state, "active");
     assert.equal(client.signIns(), 1);
 });

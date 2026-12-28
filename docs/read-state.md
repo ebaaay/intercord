@@ -40,7 +40,7 @@ Only the member can read or change their state. No route, notice or audit entry 
 
 On its first visit with read state, the client treats existing messages as read and sends their positions. Later messages appear as unread until the member reads them.
 
-Closing the community keeps the sign-in and gives the client up to five seconds to send pending marks in order. Reopening the community gives the new visit control of further marks. Signing out, changing accounts, and closing the page stop any pending writes.
+Closing the community keeps the sign-in and gives the client up to five seconds to send pending marks in order, including time spent waiting for its first read-state reply. A returning visit loads positions after the previous flush ends. Signing out, changing accounts, and closing the page stop any pending writes. After a 429 or 503, marks still appear immediately on this device and wait for the retry delay before being sent.
 
 ## Live notice
 

@@ -1,9 +1,9 @@
 import type { Channel, Message } from "./chat";
-import { type HostReads, MAX_MARKS, messageNumber, READ_FLUSH_MS, type ReadMark } from "./membershipReadState";
+import { type HostReads, MAX_MARKS, messageNumber, READ_FLUSH_MS, type ReadLoad, type ReadMark, type ReadSave } from "./membershipReadState";
 
 export interface ReadsHost {
-    load(): Promise<HostReads>;
-    save(revision: number, marks: ReadMark[]): Promise<HostReads | "refused">;
+    load(): Promise<ReadLoad>;
+    save(revision: number, marks: ReadMark[]): Promise<ReadSave>;
 }
 
 export type ReadLifetime = Pick<ReturnType<typeof createHostReads>, "finish" | "stop">;
@@ -35,12 +35,13 @@ export function createHostReads(host: ReadsHost, notify: () => void) {
     // member reads on. `fresh` waits for the first look at the newest message.
     let line: { channel: string; after?: bigint; fresh: boolean; } | undefined;
 
-    let loading = false;
+    let loading: Promise<void> | undefined;
     let loadAgain = false;
     let sending: Promise<boolean> | undefined;
     let finishing: Promise<void> | undefined;
     let finishWait: (() => void) | undefined;
     let nextGap = 0;
+    let retryAt = 0;
     let due = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let loadTimer: ReturnType<typeof setTimeout> | undefined;
@@ -107,32 +108,48 @@ export function createHostReads(host: ReadsHost, notify: () => void) {
         }
     }
 
-    async function load() {
-        if (phase !== "open") return;
+    function load() {
+        if (phase !== "open" || Date.now() < retryAt) return;
         if (loading) {
             loadAgain = true;
             return;
         }
         clearTimeout(loadTimer);
-        loading = true;
         loadAgain = false;
+        const task = loading = fetchReads().finally(() => {
+            loading = undefined;
+            if (loadAgain) void load();
+        });
+        return task;
+    }
+
+    function backoff(wait: number) {
+        retryAt = Math.max(retryAt, Date.now() + Math.max(wait, about(RETRY_MS)));
+    }
+
+    async function fetchReads() {
         try {
             const next = await host.load();
-            if (phase !== "open") return;
+            if (phase === "stopped") return;
+            if ("retryAfterMs" in next) {
+                backoff(next.retryAfterMs);
+                if (phase === "open" && !loaded) loadTimer = setTimeout(load, retryAt - Date.now());
+                return;
+            }
             adopt(next);
-            schedule(about(FIRST_MS, SPREAD_MS));
-            notify();
+            if (phase === "open") {
+                schedule(about(FIRST_MS, SPREAD_MS));
+                notify();
+            }
         } catch {
             if (phase === "open" && !loaded) loadTimer = setTimeout(load, about(RETRY_MS));
-        } finally {
-            loading = false;
         }
-        if (loadAgain) void load();
     }
 
     // A mark that may wait never moves the time that is already set.
     function schedule(delay: number, urgent = false) {
         if (phase !== "open" || !pending.size || timer !== undefined && !urgent) return;
+        delay = Math.max(delay, retryAt - Date.now());
         const at = Date.now() + delay;
         if (timer !== undefined && at >= due) return;
         clearTimeout(timer);
@@ -154,6 +171,10 @@ export function createHostReads(host: ReadsHost, notify: () => void) {
         try {
             const next = await host.save(base, marks);
             if (phase === "stopped") return false;
+            if (next !== "refused" && "retryAfterMs" in next) {
+                backoff(next.retryAfterMs);
+                return false;
+            }
             const wanted = entries.map(([channel]) => [channel, position(channel)] as const);
             for (const [channel, mark] of entries) {
                 const now = pending.get(channel);
@@ -179,11 +200,15 @@ export function createHostReads(host: ReadsHost, notify: () => void) {
     async function send() {
         timer = undefined;
         if (phase !== "open" || !loaded || sending || !pending.size) return;
+        if (Date.now() < retryAt) {
+            schedule(0);
+            return;
+        }
         nextGap = Date.now() + about(GAP_MS);
         const sent = await (sending = sendBatch());
         sending = undefined;
         if (phase !== "open") return;
-        if (!sent) nextGap = Date.now() + about(RETRY_MS);
+        if (!sent && Date.now() >= retryAt) retryAt = Date.now() + about(RETRY_MS);
         schedule(Math.max(nextGap - Date.now(), 0));
         notify();
     }
@@ -203,18 +228,28 @@ export function createHostReads(host: ReadsHost, notify: () => void) {
         clearTimeout(timer);
         clearTimeout(loadTimer);
         const done = new Promise<void>(resolve => { finishWait = resolve; });
+        const end = Date.now() + READ_FLUSH_MS;
         const deadline = setTimeout(stop, READ_FLUSH_MS);
+        let retryTimer: ReturnType<typeof setTimeout> | undefined;
         async function flush() {
+            if (!loaded && pending.size) await loading;
             // Use the acknowledged revision for a newer mark on the same
             // channel. If the save rejects, its result is unknown, so keep
             // the original revision and let the host reject a stale mark.
             await sending;
             while (phase === "finishing" && loaded && pending.size) {
+                const delay = retryAt - Date.now();
+                if (delay > 0) {
+                    if (retryAt >= end) break;
+                    await Promise.race([done, new Promise<void>(resolve => { retryTimer = setTimeout(resolve, delay); })]);
+                    if (phase !== "finishing") break;
+                }
                 if (!await sendBatch()) break;
             }
         }
         finishing = Promise.race([flush(), done]).finally(() => {
             clearTimeout(deadline);
+            clearTimeout(retryTimer);
             finishWait = undefined;
             stop();
         });
