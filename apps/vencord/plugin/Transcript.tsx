@@ -122,7 +122,7 @@ export function Transcript({ ids, record, messages, channel, people, filter, aut
     }
     return <div className={classes("ic-history", list.messagesWrapper, "group-spacing-" + spacing)} role="log" aria-live="off"
         aria-label={`Messages in ${channel.name}`}>
-        <ScrollerAuto className={list.scroller} ref={viewport}
+        <ScrollerAuto className={classes(list.scroller, "ic-scroller")} ref={viewport}
             onScroll={scrolled}>
         <div className={list.scrollerContent}>
         <div className={list.scrollerInner}>

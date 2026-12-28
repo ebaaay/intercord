@@ -18,7 +18,7 @@ import type { MemberVisit } from "./Membership";
 import type { Channel } from "./chat";
 import { channelDraftKey, syncChannelDrafts, updateChannelDraft, type ChannelDrafts, type DraftAttachment } from "./draft";
 import { keepDrafts, keptDrafts } from "./draftStore";
-import { guardHeldKeys } from "./messageKeys";
+import { guardHeldKeys, scrollPage } from "./messageKeys";
 import { focusView } from "./rowFocus";
 import { createDirectoryRefresh, reconcileDirectory } from "./directoryRefresh";
 import { createSpread } from "./liveSpread";
@@ -327,6 +327,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
                     chosen.current = next.id;
                 }} />} />, sidebar)}
         <div className="ic-community" ref={page} onKeyDownCapture={event => {
+        scrollPage(event);
         if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f") {
             const field = event.currentTarget.querySelector<HTMLInputElement>(".ic-search input");
             if (field) {
