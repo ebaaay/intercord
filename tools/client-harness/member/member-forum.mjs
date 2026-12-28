@@ -97,11 +97,22 @@ async function postFields(view, fixture, isPrivate = false) {
   if (isPrivate) await tag(view.region, "Private thread (only you and moderators)").check();
 }
 
-export async function run({operators: [host], openSecond, ...primary}) {
+export async function run(options) {
+  try {
+    await verifyForum(options);
+  } catch (error) {
+    if (error.name !== "TimeoutError") throw error;
+    const location = /member-forum\.mjs:(\d+):\d+/.exec(error.stack)?.[1];
+    throw new Error(`Timed out during the forum scenario${location ? ` at line ${location}` : ""}`);
+  }
+}
+
+async function verifyForum({operators: [host], openSecond, ...primary}) {
   const owner = screen(primary, host, "alice");
   const member = screen(await openSecond(), host, "bob");
   await signIn(owner.signInArgs);
   await signIn(member.signInArgs);
+  console.log("member-forum: configuring the forum in Server Settings");
   const dialog = await settings(owner);
   await button(dialog, "Create channel or category").click();
   await dialog.getByRole("combobox", {name: /^Type/}).selectOption("forum").catch(() => {
@@ -162,6 +173,7 @@ export async function run({operators: [host], openSecond, ...primary}) {
     return result;
   };
 
+  console.log("member-forum: validating posts and replies in both profiles");
   await Promise.all([owner.forum(), member.forum()]);
   await Promise.all([owner.list([]), member.list([])]);
   const invalid = post("Fixture post refused without tags", []);
@@ -189,6 +201,7 @@ export async function run({operators: [host], openSecond, ...primary}) {
   await member.messages(first, replies);
   await Promise.all([owner.back(), member.back()]);
 
+  console.log("member-forum: verifying filter, order and pagination");
   // Put more than one default page through the form using both signed-in actors.
   const fillers = Array.from({length: 19}, (_, index) => post("Fixture page post " + (index + 1)));
   for (const [index, entry] of [...fillers, last].entries()) {
@@ -226,6 +239,7 @@ export async function run({operators: [host], openSecond, ...primary}) {
   await owner.select("Sort threads", "latest");
   await owner.list(latest.slice(0, 20));
 
+  console.log("member-forum: verifying pin, lock and archive");
   await member.list(latest.slice(0, 20));
   await Promise.all([member.open(first), owner.open(first)]);
   const transcript = [...replies, followUp];
@@ -269,6 +283,7 @@ export async function run({operators: [host], openSecond, ...primary}) {
   await owner.select("Thread view", "open");
   await owner.list(active);
 
+  console.log("member-forum: checking private threads across both profiles");
   await create(member, privateMember, true);
   await create(owner, privateOwner, true);
   await Promise.all([owner.back(), member.back()]);
@@ -314,6 +329,7 @@ export async function run({operators: [host], openSecond, ...primary}) {
   const saved = await publicState();
   const previousBearers = [owner.auth(), member.auth()];
   const restartRequests = host.received.length;
+  console.log("member-forum: restarting the gateway, worker and database");
   await host.restart();
   for (const [index, view] of [owner, member].entries()) {
     const ended = await direct(previousBearers[index], "/directory");
@@ -334,6 +350,7 @@ export async function run({operators: [host], openSecond, ...primary}) {
   await member.list(active);
   await member.open(first);
   await member.messages(first, transcript, ["Pinned", "Locked"]);
+  console.log("member-forum: removing the member forum permission");
   const permissions = await settings(owner);
   await button(permissions, "Edit " + forum + ", Forum").click();
   await button(permissions, "Permissions").click();
