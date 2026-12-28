@@ -107,10 +107,7 @@ export async function startMemberOperator(_host, {assets, build, extraPeople}) {
     const issuer = issuerLine(peer);
     let restarting;
     const operator = {...line, host, address, issuer, stop,
-      async request(...args) {
-        await restarting;
-        return line.request(...args);
-      },
+      request: (...args) => restarting ? restarting.then(() => line.request(...args)) : line.request(...args),
       desktopSockets: (via = "desktop") => line.sockets.filter((_, index) => line.connections[index].via === via)
     };
     async function readyGateway() {

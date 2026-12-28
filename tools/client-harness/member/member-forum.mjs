@@ -150,22 +150,24 @@ async function verifyForum({operators: [host], openSecond, ...primary}) {
     assert.equal(answer.status, status, label);
     assert.deepEqual(await counts(), before, label + " must leave no stored rows or receipts");
   }
+  async function submit(scope, name, accepted) {
+    const send = button(scope, name);
+    const retry = scope.getByText("You can send again.", {exact: true});
+    await send.click();
+    await accepted.or(retry).waitFor();
+    if (await retry.isVisible()) await send.click();
+    await accepted.waitFor();
+  }
   async function create(view, fixture, isPrivate = false) {
-    await postFields(view, fixture, isPrivate);
-    const submit = button(view.region, "Create post");
-    await submit.click();
-    const throttled = view.region.getByText("You can send again.", {exact: true});
-    const heading = view.detail(fixture.title).getByRole("heading");
-    await heading.or(throttled).waitFor();
-    if (await throttled.isVisible()) await submit.click();
-    await view.messages(fixture, [], isPrivate ? ["Private"] : []);
     host.rememberForumData(fixture.title, fixture.content);
+    await postFields(view, fixture, isPrivate);
+    await submit(view.region, "Create post", view.detail(fixture.title).getByRole("heading"));
+    await view.messages(fixture, [], isPrivate ? ["Private"] : []);
   }
   async function reply(view, fixture, content) {
     const detail = view.detail(fixture.title);
     await detail.getByRole("textbox", {name: "Reply to thread"}).fill(content);
-    await button(detail, "Reply").click();
-    await detail.getByText(content, {exact: true}).waitFor();
+    await submit(detail, "Reply", detail.getByText(content, {exact: true}));
   }
   const assertList = async (view, titles, query = "") => {
     const result = await read(view, listPath + query);
