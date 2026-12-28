@@ -148,6 +148,7 @@ function editor({client, page, wait}) {
 }
 
 export async function run({operators: [host], openSecond, ...primary}) {
+  const peer = await host.openMember();
   await signIn({...primary, operator: host, actor: "alice"});
   const secondary = await openSecond();
   await signIn({...secondary, operator: host, actor: "bob"});
@@ -282,7 +283,6 @@ export async function run({operators: [host], openSecond, ...primary}) {
 
   await visibility(survivor, "Text", "Allow");
   await member.room(survivor, true, "The member must see the permitted child before deletion");
-  const peer = await host.openMember();
   const profiles = [[owner, catalog], [member, async () => host.rememberDirectory(await peer.directory())]];
   const before = await Promise.all(profiles.map(([, read]) => read()));
   const permissions = async ({channels, categories}) => {
@@ -294,8 +294,17 @@ export async function run({operators: [host], openSecond, ...primary}) {
     }));
   };
   const rules = (await permissions(before[0])).map(rule => rule.parent === from ? {...rule, parent: null, synced: false} : rule);
+  const checkSidebar = async (view, expected, label) => {
+    await view.sidebar(expected, label);
+    for (const {name, canSend} of expected.channels) {
+      await view.client.room(name).click();
+      await view.log(name).waitFor();
+      await view.wait(() => view.client.composer.count(), Number(canSend),
+        "Every visible channel must keep its posting permissions in Vesktop");
+    }
+  };
   for (const [index, [view]] of profiles.entries()) {
-    await view.sidebar(before[index], "Each sidebar must show its entire catalog before deletion");
+    await checkSidebar(view, before[index], "Each sidebar must show its entire catalog before deletion");
   }
   await change("Deleting the populated category", () => settings.remove(source, "Category", "category",
     /The 2 channels in it will stay, without a category, and with the same permissions/));
@@ -305,7 +314,7 @@ export async function run({operators: [host], openSecond, ...primary}) {
       const expected = catalogAfterDeletion(before[index], from);
       const {channels, categories} = index === 0 ? ownerCatalog : await read();
       assert.deepEqual({channels, categories}, expected, "Deleting a category must preserve the rest of the host catalog");
-      await view.sidebar(expected, "Deleting a category must preserve the rest of each Vesktop sidebar");
+      await checkSidebar(view, expected, "Deleting a category must preserve the rest of each Vesktop sidebar");
     }
     assert.deepEqual(await permissions(ownerCatalog), rules, "Deleting a category must preserve permissions on all remaining entries");
   };
