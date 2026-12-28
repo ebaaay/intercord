@@ -86,9 +86,11 @@ function fixture(overrides = {}, api = {}, accountId = "123", room = {}) {
         screen = next?.state === "active" && next.confirmation
             ? { ...next.confirmation, session: next.session } : next;
     }
-    const required = { current: false }, left = [];
+    const required = { current: false }, left = [], closed = [];
     function start() {
-        close = openVisit(client, { accountId, address: room.address ?? address, onClose: () => display(undefined), onLeft: host => left.push(host.name) }, display, start, required);
+        // As the real Membership does, end the last visit before the next one.
+        close?.();
+        close = openVisit(client, { accountId, address: room.address ?? address, onClose: () => { closed.push(true); display(undefined); }, onLeft: host => left.push(host.name) }, display, start, required);
     }
     start();
     function find(node, match) {
@@ -100,7 +102,7 @@ function fixture(overrides = {}, api = {}, accountId = "123", room = {}) {
     }
     return {
         get screen() { return screen; },
-        calls, apiCalls, left, chat, timers, states, ownershipSummary, ownershipView,
+        calls, apiCalls, left, closed, chat, timers, states, ownershipSummary, ownershipView,
         close() { close(); display(undefined); cleanup.splice(0).forEach(fn => fn?.()); },
         directory: () => loadDirectory(address, screen.session),
         // The list of names and values above the text, as shown.
@@ -365,9 +367,86 @@ test("cancellation and account changes invalidate old prompts and late identity 
         delayed.resolve(active);
         await setImmediate();
         assert.equal(ui.screen?.session, undefined);
+        assert.equal(ui.screen?.title, cancel ? "Intercord ID test sign-in" : undefined);
         assert.equal(ui.timers.size, 0);
-        assert.deepEqual(ui.calls.map(([key]) => key), cancel ? ["observe", "signIn", "cancel", "close"] : ["observe", "signIn", "close"]);
+        assert.deepEqual(ui.calls.map(([key]) => key), cancel ? ["observe", "signIn", "cancel", "close", "observe"] : ["observe", "signIn", "close"]);
     }
+});
+
+test("cancelling a sign-in shows the sign-in screen again, and a late answer changes nothing", async () => {
+    for (const late of [active, inactive, { state: "failed", reason: "cancelled" }, { state: "expired" }]) {
+        // The answer comes late to the request itself, or to a check while the browser or the code prompt waits.
+        for (const polling of [false, true]) {
+            const delayed = Promise.withResolvers();
+            const ui = fixture(polling ? { signIn: () => ({ state: "pending" }), status: () => delayed.promise } : { signIn: () => delayed.promise });
+            await setImmediate();
+            ui.action("Sign in to join")();
+            await setImmediate();
+            const poll = polling ? ui.tick(750) : undefined;
+            const cancel = ui.action("Cancel");
+            cancel();
+            await setImmediate();
+            cancel();
+            const shown = ui.screen;
+            assert.equal(shown.title, "Intercord ID test sign-in");
+            delayed.resolve(late);
+            await poll;
+            await setImmediate();
+            assert.equal(ui.screen, shown);
+            assert.equal(ui.timers.size, 0);
+            assert.equal(ui.closed.length, 0);
+            const visits = ui.calls.filter(([key]) => key === "observe").map(([, visit]) => visit);
+            assert.equal(visits.length, 2);
+            assert.notEqual(visits[0], visits[1]);
+            assert.deepEqual(ui.calls.filter(([key]) => key === "cancel" || key === "close"), [["cancel", visits[0]], ["close", visits[0]]]);
+            ui.close();
+        }
+    }
+});
+
+test("after a cancelled sign-in one can start over", async t => {
+    const lab = hostFixture(t);
+    const ui = desktop("123");
+    await settle(ui);
+    ui.action("Sign in to join")();
+    ui.action("Cancel")();
+    await settle(ui);
+    for (let i = 0; i < 32 && ui.screen.title === "Checking community"; i++) await setImmediate();
+    assert.equal(ui.screen.title, "Intercord ID test sign-in");
+    assert.ok(!lab.requests.some(r => r.path.endsWith("/membership/resume")));
+    ui.action("Sign in to join")();
+    await settle(ui);
+    assert.equal(ui.screen.title, "You're not a member yet");
+    ui.close();
+});
+
+test("the other screens still close the community, and so does leaving it while signing in", async () => {
+    const never = () => new Promise(() => {});
+    for (const [overrides, steps, label] of [
+        [{ observe: never }, [], "Cancel"],
+        [{}, [], "Cancel"],
+        [{}, ["Sign in to join"], "Cancel"],
+        [{ join: never }, ["Sign in to join", "Join community"], "Close"]
+    ]) {
+        const ui = fixture(overrides);
+        await setImmediate();
+        for (const step of steps) {
+            ui.action(step)();
+            await setImmediate();
+        }
+        ui.action(label)();
+        assert.equal(ui.closed.length, 1);
+        assert.equal(ui.screen, undefined);
+        assert.equal(ui.calls.filter(([key]) => key === "observe").length, 1);
+    }
+    // Escape and the rail end the visit without pressing Cancel.
+    const ui = fixture({ signIn: () => ({ state: "pending" }) });
+    await setImmediate();
+    ui.action("Sign in to join")();
+    await setImmediate();
+    ui.close();
+    assert.deepEqual(ui.calls.map(([key]) => key), ["observe", "signIn", "close"]);
+    assert.equal(ui.timers.size, 0);
 });
 
 test("only an inactive member after consent can submit an invite, once", async t => {

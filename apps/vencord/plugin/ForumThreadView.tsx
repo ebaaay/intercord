@@ -248,7 +248,7 @@ export function ForumThreadView({ room, thread, tags, onBack, onUpdated, threadR
             <Button size="small" variant="secondary" onClick={onBack}>Back to threads</Button>
             <h2 className="ic-ellipsis" ref={heading}>{shown.title}</h2>
         </div>
-        <ScrollerAuto className="ic-forum-scroller" ref={scroller} onScroll={measureEnd}>
+        <ScrollerAuto className="ic-forum-scroller ic-scroller" ref={scroller} onScroll={measureEnd}>
         <div className="ic-forum">
         <div className="ic-forum-meta">
             {shown.tags.map(tag => <span className="ic-forum-tag" key={tag}>{tagName(tag)}</span>)}
