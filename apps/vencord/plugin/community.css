@@ -13,7 +13,7 @@
 .ic-channel:has([data-list-item-id]:focus-visible),
 .ic-guild-header [tabindex="0"]:focus-visible,
 [data-ic-slot="sidebar"] [data-list-item-id^="intercord-channels___"]:not(.ic-channel *):focus-visible,
-.ic-native-editor:has([contenteditable="true"]:focus-visible),
+.ic-composer > .ic-native-editor:has([contenteditable="true"]:focus-visible),
 .ic-message-menu [role="menu"]:focus-visible [role="menuitem"][class*="focused_"],
 .ic-member-popout [tabindex="0"]:focus-visible,
 [role="alertdialog"]:has(.ic-delete-preview) button:focus-visible,
