@@ -45,6 +45,7 @@ export async function proxyRequest(connect, options, body) {
 // ones the gateway gets, raw all that the client sent, for a client that connects by itself.
 export function openLine(port, memberHost) {
   const received = [], sockets = [], connections = [], events = [];
+  let sequence = 0;
   return {
     received, sockets, connections, events,
     setPort(next) { port = next; },
@@ -55,6 +56,11 @@ export function openLine(port, memberHost) {
       const response = memberHost
         ? await proxyRequest(httpRequest, {port, path, method, headers: {...headers, ...hostHeaders(memberHost)}}, body)
         : await fetch(`http://127.0.0.1:${port}${path}`, {method, headers, body, redirect: "error", signal: AbortSignal.timeout(15_000)});
+      record.answered = ++sequence;
+      if (memberHost && response.ok && method === "GET" && path.split("?")[0].endsWith("/directory")) {
+        const answer = await response.clone().json();
+        record.directoryDigests = answer.digests ?? (answer.unchanged === true ? new URLSearchParams(path.split("?")[1]).get("known") : undefined);
+      }
       record.status = response.status;
       return response;
     },
@@ -66,7 +72,7 @@ export function openLine(port, memberHost) {
       const headers = {...hostHeaders(memberHost), ...authorization && {authorization}};
       const socket = memberHost ? new WebSocket(url, {headers}) : new globalThis.WebSocket(url);
       sockets.push(socket);
-      socket.addEventListener("message", ({data}) => events.push({at: Date.now(), requests: received.length, via, ...JSON.parse(data)}));
+      socket.addEventListener("message", ({data}) => events.push({at: Date.now(), sequence: ++sequence, requests: received.length, via, ...JSON.parse(data)}));
       const send = socket.send.bind(socket);
       socket.send = data => {
         messages.push(data);

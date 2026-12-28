@@ -244,11 +244,18 @@ fn client_harness(public_key: &Path) {
     for line in io::stdin().lock().lines() {
         match line.unwrap().as_str() {
             "moderation-audit" => moderation_audit(&host.database()),
-            "ownership-state" if both => {
+            command @ ("ownership-state" | "pin-ownership-proofs") if both => {
                 let db = host.database();
+                if command == "pin-ownership-proofs" {
+                    super::two_communities::keep_proofs(&db);
+                }
                 println!(
                     "harness-ownership-state {}",
-                    serde_json::json!(scopes.map(|(_, id)| stored_state(&db, id)))
+                    serde_json::json!([
+                        stored_state(&db, super::COMMUNITY),
+                        stored_state(&db, second),
+                        document_digests(&db, "proofs", doc! {"_id.community":second})
+                    ])
                 );
             }
             "forum-counts" => {
@@ -302,7 +309,8 @@ fn assert_restarted(previous: [u32; 3], next: [u32; 3]) {
     }
 }
 
-// Hash each collection's full ordered BSON. Proof receipts expire and are added by re-sign-in.
+// Hash each collection's full ordered BSON. Keep a separate list of the proof receipts
+// so re-sign-in can add its own without hiding a change to an earlier receipt.
 fn stored_state(db: &Database, community: &str) -> BTreeMap<String, String> {
     use sha2::{Digest, Sha256};
     let filter = doc! {"$or":[{"_id.community":community},
@@ -314,17 +322,31 @@ fn stored_state(db: &Database, community: &str) -> BTreeMap<String, String> {
         .filter(|name| name != "proofs")
         .map(|name| {
             let mut hash = Sha256::new();
-            for row in db
-                .collection::<RawDocumentBuf>(&name)
-                .find(filter.clone())
-                .sort(doc! {"_id":1})
-                .run()
-                .checked()
-            {
-                hash.update(row.checked().as_bytes());
+            for row in ordered_rows(db, &name, filter.clone()) {
+                hash.update(row.as_bytes());
             }
             (name, hex::encode(hash.finalize()))
         })
+        .collect()
+}
+
+fn ordered_rows(
+    db: &Database,
+    name: &str,
+    filter: Document,
+) -> impl Iterator<Item = RawDocumentBuf> {
+    db.collection::<RawDocumentBuf>(name)
+        .find(filter)
+        .sort(doc! {"_id":1})
+        .run()
+        .checked()
+        .map(Checked::checked)
+}
+
+fn document_digests(db: &Database, name: &str, filter: Document) -> Vec<String> {
+    use sha2::{Digest, Sha256};
+    ordered_rows(db, name, filter)
+        .map(|row| hex::encode(Sha256::digest(row.as_bytes())))
         .collect()
 }
 

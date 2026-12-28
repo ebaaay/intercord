@@ -104,43 +104,26 @@ export async function run({operators: [host], openSecond, ...first}) {
     await screen.client.page.clock.install();
   }
   const directoryRead = screen => row => row.via === via(screen) && row.method === "GET" && row.path.split("?")[0] === base + "/directory";
-  async function settleDirectory(screen) {
-    const readsDirectory = directoryRead(screen);
-    let count = -1, quietSince;
-    await screen.client.eventually(() => {
-      const reads = host.received.filter(readsDirectory);
-      if (reads.length !== count || reads.some(({status}) => status === "no answer")) quietSince = Date.now();
-      count = reads.length;
-      return Date.now() - quietSince >= 250;
-    }, true, "Earlier directory requests must settle before the role change");
-  }
   async function liveChange(change, check, probe = () => undefined, revocation) {
     const sockets = screens.map(watchedSocket);
     let observed;
     try {
       for (const {client: {page}} of screens) await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
       await Promise.all(screens.map(({client}) => client.page.clock.runFor(2000)));
-      await Promise.all(screens.map(settleDirectory));
-      if (revocation) {
-        const quiet = host.received.length;
-        await Promise.all(screens.map(({client}) => client.page.clock.runFor(4000)));
-        assert.ok(screens.every(screen => !host.received.slice(quiet).some(directoryRead(screen))),
-          "Live role revocation must have no timed directory reads before the change");
-        await Promise.all(screens.map(settleDirectory));
-      }
-      const from = host.events.length, before = host.received.length, started = Date.now();
+      const from = host.events.length, started = Date.now();
       await replace(change);
       observed = await probe();
       await Promise.all(screens.map(async screen => {
         const {client} = screen;
         await client.eventually(() => !!notice(screen, from, "event", "update"), true,
           "The owner fixture's role change must invalidate both live catalogs");
-        const after = notice(screen, from, "event", "update").requests;
-        const readsDirectory = directoryRead(screen);
-        assert.ok(!host.received.slice(before, after).some(readsDirectory), "A directory read started before the live role notice");
+        const after = notice(screen, from, "event", "update").sequence;
+        const fresh = await result(await direct(via(screen), "/directory"), 200, "The changed directory must be readable");
+        assert.ok(fresh.digests, "The full directory must have digests");
         await client.page.clock.runFor(2000);
-        await client.eventually(() => host.received.slice(after).some(row => readsDirectory(row) && row.status === 200),
-          true, "The live role notice must refresh the directory within its two-second spread", 2000);
+        await client.eventually(() => host.received.filter(directoryRead(screen)).some(row =>
+          row.answered > after && row.status === 200 && row.directoryDigests === fresh.digests),
+        true, "A directory answer after the role notice must match the changed directory", 2000);
       }));
       if (revocation) {
         await revocation.check(observed);

@@ -67,7 +67,7 @@ async function gateway(directory, publicKey, cleanup, twoCommunities) {
   }
   return {ports: await ports(), moderationAudit: () => command("moderation-audit", "harness-audit "),
     forumCounts: () => command("forum-counts", "harness-forum-counts "),
-    ownershipState: () => command("ownership-state", "harness-ownership-state "),
+    ownershipState: (pinProofs = false) => command(pinProofs ? "pin-ownership-proofs" : "ownership-state", "harness-ownership-state "),
     async restart() {
       child.stdin.write("restart\n");
       return ports();

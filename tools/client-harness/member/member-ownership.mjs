@@ -17,6 +17,7 @@ const brand = {name: "Fixture Lantern Arcade", description: "Fixture lanterns an
 const staff = '[role="menuitem"]:is([id$="intercord-transfer"], [id$="ic-timeout"], [id$="ic-endTimeout"], [id$="ic-kick"], [id$="ic-ban"])';
 const denied = {error: "Forbidden"};
 const transferTitle = "Transfer Ownership";
+const ownerControls = /^(?:server settings|overview|channels|bans|transfer ownership|confirm transfer|save changes|permissions|use the category’s permissions|hide it anyway|(?:create|edit|delete) (?:channel|category|role)(?: .*)?|(?:timeout|change timeout of|remove timeout from|kick|ban|unban) .+)$/i;
 
 async function confirm({page}, control) {
   await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
@@ -181,7 +182,14 @@ export async function run({operators: [host, garden], openSecond, ...primary}) {
     await request(alice.auth(1), general, "POST", {content: gardenPost, nonce: randomUUID()}, 200, 1);
     const gardenAnswers = () => Promise.all(users.flatMap(view => ["/directory", "/ownership", general, ...(view === alice ? ["/roles", "/settings"] : [])]
       .map(path => request(view.auth(1), path, "GET", undefined, 200, 1))));
-    const other = await gardenAnswers(), [, otherRows] = await host.ownershipState();
+    const other = await gardenAnswers(), [, otherRows, otherProofs] = await host.ownershipState(true);
+    assert.ok(otherProofs.length >= 2, "Both signed-in second-community members must leave proof receipts");
+    const [primaryMember, gardenRecipient] = [
+      (await host.owner.directory()).members.find(({id}) => id === b.member),
+      other[0].buckets.flatMap(({members}) => members).find(({id}) => id === gardenMember)
+    ];
+    assert.ok(primaryMember?.discordId && primaryMember.discordId === gardenRecipient?.discordId,
+      "The second-community consent must come from the same signed-in Discord account");
     assert.deepEqual(other[2].messages.map(message => message.content), [gardenPost]);
     for (const {head: {channels, roles}, buckets} of [other[0], other[5]]) {
       host.rememberDirectory({channels, categories: []});
@@ -227,7 +235,7 @@ export async function run({operators: [host, garden], openSecond, ...primary}) {
     await move(third, a, 1);
     // The worker retires stale consent and advances its transaction fence.
     await unchanged(async () => assert.deepEqual(await transfer(alice.auth(), b, 2, 403), denied),
-      ([{ownership_consents: _consents, chat_counters: _fence, ...one}, two]) => [one, two]);
+      ([{ownership_consents: _consents, chat_counters: _fence, ...one}, two, proofs]) => [one, two, proofs]);
     assert.deepEqual(await ownership(bob.auth()), {owner: a.member, revision: 2, targets: []});
     for (const view of users) await view.wait(() => host.received.slice(back).some(row => row.via === view.via &&
       row.path === base[0] + "/ownership" && row.status === 200), "Both profiles must read the restored owner");
@@ -259,8 +267,9 @@ export async function run({operators: [host, garden], openSecond, ...primary}) {
     await live(() => move(alice.auth(), b, 2), async () => {
       await editor.getByRole("status").filter({hasText: "You can no longer change these settings."}).waitFor();
       const state = await memberPageState(alice.page, {absent: ["Server name", "Require an invite to join"],
-        extra: [".ic-settings-screen"], permitted: [".ic-channel", ".ic-members", ".ic-message", ".ic-composer", "[contenteditable=true]", "[role=textbox]:not(.ic-settings-screen *)"]});
-      assert.deepEqual(state, {hasData: false, controls: 0}, "The open settings page must lose its owner controls");
+        controlLabels: ownerControls.source, extra: [".ic-settings-screen", staff, '[id$="intercord-settings"], [id*="intercord-edit-channel"], [id*="intercord-create-channel"], [id*="intercord-delete-channel"]'],
+        permitted: [".ic-channel", ".ic-members", ".ic-message", ".ic-composer", "[contenteditable=true]", "[role=textbox]:not(.ic-settings-screen *)"]});
+      assert.deepEqual(state, {hasData: false, controls: 0}, "The entire former-owner page must lose its owner controls");
     });
     await close(alice);
     async function permissions() {
@@ -306,11 +315,13 @@ export async function run({operators: [host, garden], openSecond, ...primary}) {
     assert.deepEqual(await gardenAnswers(), other, "Both second-community sessions must still see the full original state");
     const stored = await host.ownershipState();
     assert.deepEqual(stored[1], otherRows, "All second-community collections must remain unchanged");
+    assert.deepEqual(stored[2], otherProofs, "Second-community proof receipts must remain unchanged");
 
     stage = "restart and re-sign-in";
     const previous = users.map(view => [view.auth(), view.auth(1)]);
     const beforeRestart = [host, garden].map(line => line.received.length);
     await host.restart();
+    assert.deepEqual(await host.ownershipState(), stored, "Restart must retain stored data and the original proof receipts");
     for (const [position, view] of users.entries()) {
       for (const [index, token] of previous[position].entries()) {
         await request(token, "/directory", "GET", undefined, 401, index);
@@ -329,7 +340,9 @@ export async function run({operators: [host, garden], openSecond, ...primary}) {
     await serverMenu(alice, true, 1);
     await Promise.all(users.map(view => connect(view, 0)));
     await Promise.all(users.map(view => view.branding(brand)));
-    assert.deepEqual(await host.ownershipState(), stored, "Both communities' complete stored state must survive the restart");
+    const [one, two, proofs] = await host.ownershipState();
+    assert.deepEqual([one, two], stored.slice(0, 2), "Both communities' stored state must survive re-sign-in");
+    assert.deepEqual(proofs.filter(proof => otherProofs.includes(proof)), otherProofs, "Re-sign-in must preserve every original proof receipt");
     await permissions();
     await bob.openMenu(c.member);
     await bob.client.choose(transferTitle);

@@ -419,17 +419,23 @@ async function verifyForum({operators: [host], openSecond, ...primary}) {
   await member.page.clock.install();
   await member.page.clock.pauseAt(await member.page.evaluate(() => Date.now() + 1000));
   try {
-    const after = host.events.length, before = host.received.length, auth = member.auth(), started = Date.now();
+    await member.page.clock.runFor(2000);
+    const auth = member.auth();
+    const forumRead = row => row.headers.authorization === auth && row.method === "GET" &&
+      [base + listPath, base + pathOf(thread)].some(path => path === row.path.split("?")[0]);
+    await member.wait(() => host.received.filter(forumRead).every(row => row.answered !== undefined), true,
+      "The member's earlier forum reads must finish");
+    const after = host.events.length, before = host.received.length, started = Date.now();
     await button(permissions, "Hide it anyway").click();
+    const applied = () => host.received.slice(before).find(row => row.via === owner.via && row.method === "PATCH" &&
+      row.path === base + "/channel-permissions/" + channel.id && row.status === 200);
+    await member.wait(() => !!applied(), true, "The channel permission change must succeed");
     const notice = () => host.events.slice(after).find(event => event.via === member.via && event.op === "event" && event.kind === "update");
     await member.wait(() => !!notice(), true, "The forum permission change must send a live catalog notice");
-    await member.wait(() => !!(member.request(notice().requests, listPath, 403) ||
-      member.request(notice().requests, pathOf(thread), 403)),
-    true, "The member must reread the forum after the live notice and be refused");
-    assert.ok(!host.received.slice(before, notice().requests).some(row => row.via === member.via &&
-      row.method === "GET" && row.path.split("?")[0] === base + "/directory"),
-    "The directory must not start refreshing before the notice");
+    const fresh = await read(member, "/directory");
     await member.page.clock.runFor(2000);
+    await member.wait(() => host.received.some(row => row.via === member.via && row.answered > notice().sequence &&
+      row.directoryDigests === fresh.digests && !!fresh.digests), true, "The live directory answer must contain the changed permissions");
     await member.wait(() => member.page.locator(forumControls).count(), 0, "The live update must remove the forum with the page clock paused");
     await member.absent([forum, channel.id, guidelines, required, optional, ...newest, ...newest.map(name => name + " starter content"),
       ...transcript, privateMember.title, privateMember.content, privateOwner.title, privateOwner.content],
@@ -438,10 +444,12 @@ async function verifyForum({operators: [host], openSecond, ...primary}) {
     assert.ok(elapsed < 5000, "The forum must disappear within five seconds of saving");
     console.log(`member-forum: the live notice cleared the forum in ${elapsed} ms with renderer timers paused`);
     for (const path of [listPath, pathOf(thread)]) {
-      const denied = await direct(auth, path);
-      await denied.body?.cancel();
-      assert.equal(denied.status, 403, "The host must stop serving the hidden forum");
+      await read(member, path, 403);
     }
+    await member.wait(() => host.received.filter(forumRead).every(row => row.answered !== undefined), true,
+      "The member's later forum reads must finish");
+    assert.ok(host.received.filter(forumRead).filter(row => row.answered > applied().answered)
+      .every(row => row.status === 403), "Every forum read answered after the permission change must be refused");
   } finally {
     await member.page.clock.resume();
   }
