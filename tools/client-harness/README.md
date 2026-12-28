@@ -56,6 +56,8 @@ Install the root and identity dependencies with `npm ci --ignore-scripts` and `n
 
 `member-roles` opens two signed-in Vesktop profiles. The owner uses Server Settings for category, channel and member overwrites and the signed-in fixture for role changes. It compares both screens with direct history and post requests, checks the owner-only role command, and exercises live revocation, missed revocation on reconnect, and member-list order and colors.
 
+`member-media` uses two signed-in Vesktop profiles to send a picture and a file through the picker, see the live post, and verify the downloaded bytes. It checks picker and host refusals against MongoDB and the private object directory, including upload refusals during a timeout. It checks download access after a channel is hidden, a member is kicked and the message is deleted. The leak audit includes attachment filenames and IDs. The fixture uses a 1 MiB file limit and a two-file message limit; the host checks file count at posting, not during separate uploads.
+
 `member-moderation` uses the member menu and server settings as the owner, then opens a fresh profile as the affected member. It checks timeout expiry, removal and reconnects, kick and ban notices, sign-in and rejoining after removal, and rank checks in the menu and at the host. It reads the moderation receipts directly from the fixture's MongoDB and checks them against the successful requests.
 
 ## Network rules

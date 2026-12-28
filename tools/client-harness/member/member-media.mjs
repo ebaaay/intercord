@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import {randomUUID} from "node:crypto";
+import {randomBytes, randomUUID} from "node:crypto";
 import {once} from "node:events";
 import {readFile} from "node:fs/promises";
 import {join} from "node:path";
@@ -18,12 +18,14 @@ export const operator = (host, options) => startMemberOperator(host, {
 const base = "/v1/communities/" + acceptanceTarget.id;
 const room = "arcade-fixture", anchor = "Fixture media room", post = "Fixture message with two files";
 const button = (page, name) => page.getByRole("button", {name, exact: typeof name === "string"});
+const see = (locator, label, options) => locator.waitFor(options).catch(() => { throw new Error(label); });
 const route = row => row.path.split("?")[0];
 const file = (name, buffer, mimeType = "text/plain") => ({name, buffer, mimeType});
 const png = file("fixture-media-pixel.png", Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==", "base64"), "image/png");
-const note = file("fixture-media-note.txt", Buffer.from("Attachment bytes, not the message text.\n"));
-const large = file("fixture-media-oversize.txt", Buffer.alloc(1_048_577, 65));
+const maxBytes = 1_048_576;
+const note = file("fixture-media-note.txt", Buffer.alloc(maxBytes, "Attachment bytes, not the message text.\n"));
+const large = file("fixture-media-oversize.txt", Buffer.alloc(maxBytes + 1, 65));
 const queued = [1, 2, 3].map(number => file(`fixture-media-count-${number}.txt`, Buffer.from(`Count sample ${number}`)));
 
 export async function run({operators: [host], openSecond, ...first}) {
@@ -65,6 +67,8 @@ export async function run({operators: [host], openSecond, ...first}) {
   const history = row => row.method === "GET" && route(row) === base + messages;
   const isMessage = event => event.op === "message" && event.channel === channel;
   const isCatalog = event => event.op === "event" && event.kind === "update";
+  const watching = (screen, from = 0) => screen.client.eventually(() => host.events.slice(from).some(event =>
+    event.via === screen.bridge.via && event.op === "watching" && event.channel === channel), true, "The live socket must watch the media room");
   async function live(screens, write, kind, read, check, spread = 0) {
     const sockets = screens.map(screen => host.desktopSockets(screen.bridge.via).find(socket => socket.readyState === socket.OPEN));
     assert.ok(sockets.every(Boolean), "Live media assertions need established sockets");
@@ -88,24 +92,25 @@ export async function run({operators: [host], openSecond, ...first}) {
   }
   const names = [png, note].map(sample => sample.name);
   host.rememberMedia(...names, large.name, ...queued.map(sample => sample.name));
-  const attach = button(member.page, "Attach files");
+  const attach = member.page.getByLabel("Attach files", {exact: true});
   const send = button(member.page, "Send with attachments");
   const selected = () => member.page.getByRole("list", {name: "Selected attachments"}).locator("bdi").allTextContents();
   const complaint = member.page.getByRole("alert").filter({hasText: /Choose up to 2 nonempty files, each no larger than 1 MiB/});
   async function choose(samples) {
     const dialog = member.page.waitForEvent("filechooser");
+    dialog.catch(() => {});
     await attach.click();
-    await (await dialog).setFiles(samples);
+    const picker = await dialog.catch(() => { throw new Error("Attach files must open the native file picker"); });
+    await picker.setFiles(samples);
   }
   async function openRoom(client) {
-    await client.openRoom(room);
+    await client.openRoom(room).catch(() => { throw new Error("The signed-in client must open the seeded media room"); });
     await client.eventually(() => client.rows.count(), 1, "The media room must start with just its anchor");
   }
   await Promise.all([openRoom(admin), openRoom(member)]);
-  await attach.waitFor();
+  await see(attach, "The signed-in member must be offered Attach files in the media room");
   for (const screen of [first, second]) {
-    await screen.client.eventually(() => host.events.some(event => event.via === screen.bridge.via && event.op === "ready"),
-      true, "Both members must receive live notices");
+    await watching(screen);
     await screen.client.page.clock.install();
   }
   await member.composer.click();
@@ -114,7 +119,7 @@ export async function run({operators: [host], openSecond, ...first}) {
   for (const samples of [[large], queued]) {
     const before = host.received.length;
     await choose(samples);
-    await complaint.waitFor();
+    await see(complaint, samples.length === 1 ? "The picker must explain the size limit" : "The picker must explain the file-count limit");
     assert.deepEqual(await selected(), [], "The picker must reject the entire invalid selection");
     assert.equal(await member.composer.innerText(), post, "A rejected selection must keep the typed draft");
     assert.ok(!screenRequests(second, before).some(row => row.method === "POST" && [base + attachments, base + messages].includes(route(row))),
@@ -122,7 +127,7 @@ export async function run({operators: [host], openSecond, ...first}) {
     await unchanged(initial, "A rejected selection must leave MongoDB and the object directory unchanged");
     await choose([note]);
     await button(member.page, "Remove " + note.name).click();
-    await complaint.waitFor({state: "hidden"});
+    await see(complaint, "Choosing and removing a valid file must clear the previous picker alert", {state: "hidden"});
   }
   await answer(await upload(large), 422, "The host must reject a file one byte over the operator limit");
   await unchanged(initial, "An oversized host request must not store an attachment, receipt or object");
@@ -169,7 +174,7 @@ export async function run({operators: [host], openSecond, ...first}) {
   const started = host.received.length;
   try {
     await send.click();
-    await member.page.getByRole("progressbar", {name: /^Upload of fixture-media-/}).waitFor();
+    await see(member.page.getByRole("progressbar", {name: /^Upload of fixture-media-/}), "The file upload must show progress");
     await member.eventually(() => screenRequests(second, started).some(row => route(row) === base + attachments && row.status === 200),
       true, "Upload progress must be visible while a real stored receipt is held");
     assert.equal(await member.page.getByRole("progressbar").count(), 1, "The pending upload must expose its progress");
@@ -177,10 +182,7 @@ export async function run({operators: [host], openSecond, ...first}) {
       "The message must wait for the upload receipts");
     await live([first], () => resolve(), isMessage, history, async () => {
       await admin.eventually(() => admin.rows.count(), 2, "Exactly one new message must appear live");
-      const image = admin.row(post).locator(".ic-picture img");
-      await image.waitFor();
-      await admin.eventually(() => image.evaluate(node => node.src.startsWith("blob:") && node.complete && node.naturalWidth === 1),
-        true, "The owner must render the original picture through a local blob");
+      await see(admin.row(post).locator(".ic-picture"), "The live post must include its inline picture");
     });
   } finally {
     resolve();
@@ -194,10 +196,22 @@ export async function run({operators: [host], openSecond, ...first}) {
   const ids = JSON.parse(posts[0].body).attachments;
   host.rememberMedia(...ids);
   const page = await answer(await request(adminAuth, messages + "?attachments=1"), 200, "The owner must read attachment history");
-  const [sent, original] = page.messages;
-  assert.deepEqual(page.messages.map(row => [row.id, row.content]), [[sent.id, post], [seed.id, anchor]], "The host must store the complete two-message history");
+  assert.deepEqual(page.messages.map(row => [row.content, row.authorId]), [[anchor, owner.memberId], [post, target.id]],
+    "The complete history must show the anchor and exactly one post by the uploader");
+  const [original, sent] = page.messages;
+  assert.equal(original.id, seed.id, "The anchor must retain its original ID");
   assert.equal(original.attachments?.length ?? 0, 0, "The original message must be unchanged");
   assert.deepEqual(sent.attachments.map(row => [row.id, row.filename]), ids.map((id, index) => [id, names[index]]));
+  for (const client of [admin, member]) {
+    await client.eventually(() => client.page.locator(".ic-history li[id^='ic-post-']").evaluateAll(rows => rows.map(row => row.id)),
+      [seed.id, sent.id].map(id => "ic-post-" + id), "Both screens must show the complete message list in order");
+    await client.eventually(() => client.row(post).locator(".ic-message-attachments .ic-attachment bdi").allTextContents(),
+      names, "Both screens must list the complete set of attachments in order");
+  }
+  const picture = client => client.row(post).locator(".ic-picture img");
+  await see(picture(admin), "The owner must load the posted picture");
+  await admin.eventually(() => picture(admin).evaluate(node => node.src.startsWith("blob:") && node.complete && node.naturalWidth === 1),
+    true, "The owner must render the original picture through a local blob");
   assert.ok(screenRequests(first).some(row => row.path === base + get(ids[0]) && row.method === "GET" && row.status === 200),
     "Vesktop's preview must fetch the picture from this community's host");
   const verifyBytes = async (auth, index) => {
@@ -216,7 +230,7 @@ export async function run({operators: [host], openSecond, ...first}) {
     const [{guid, suggestedFilename}] = await started;
     assert.equal(suggestedFilename, note.name, "The downloaded file must keep its name");
     await admin.eventually(() => downloads.get(guid), "completed", "Vesktop must complete the file download");
-    assert.deepEqual(await readFile(join(first.session.downloadDirectory, guid)), note.buffer, "The saved file must match byte for byte");
+    assert.ok((await readFile(join(first.session.downloadDirectory, guid))).equals(note.buffer), "The saved file must match byte for byte");
   } finally {
     await cdp.detach();
   }
@@ -230,7 +244,11 @@ export async function run({operators: [host], openSecond, ...first}) {
     }
     assert.ok(responses.every(([code]) => code === status) && isDeepStrictEqual(...responses), label);
   };
-  const absent = [post, sent.id, ...names, ...ids];
+  const absent = [post, ...names, ...ids];
+  async function capturePicture(client) {
+    await see(picture(client), "The current reader must have the picture before revocation");
+    absent.push(await picture(client).getAttribute("src"));
+  }
   const clean = (client, kicked = false) => client.eventually(() => memberPageState(client.page, {
     absent, permitted: kicked ? [] : [".ic-channel", ".ic-members", ".ic-message", ".ic-composer", "[contenteditable=true]", "textarea", "[role=textbox]"],
     extra: [".ic-message-attachments", ".ic-picture", '[aria-label^="Open picture "]']
@@ -252,26 +270,38 @@ export async function run({operators: [host], openSecond, ...first}) {
   };
   await refused(undefined, 401, "A stranger must not distinguish a known file from a nonexistent one");
   await inactive("charlie");
-  await refused(`Bearer ${"0".repeat(64)}`, 401, "An unknown session must not distinguish attachment IDs");
-  await member.row(post).locator(".ic-picture img").waitFor();
+  await refused(undefined, 401, "An account without any membership must not distinguish attachment IDs");
+  await refused(`Bearer ${randomBytes(32).toString("base64url")}`, 401, "An unknown session must not distinguish attachment IDs");
+  await capturePicture(member);
   assert.ok(screenRequests(second).some(row => row.path === base + get(known) && row.status === 200), "The uploader must previously retrieve the captured picture ID");
   const beforeView = memberAuth();
-  await rights(() => deny(0, viewBit), false, () => clean(member));
+  await live([second], () => deny(0, viewBit), isCatalog, directory, () => clean(member), 2000);
   await refused(beforeView, 403, "The previous member session must lose access to the hidden picture");
   const hidden = await fresh();
   await refused(hidden.auth, 403, "A new member session must not recover hidden media");
   hidden.close();
   await verifyBytes(adminAuth, 0);
   await live([second], () => deny(viewBit, 0), isCatalog, directory,
-    () => member.room(room).waitFor(), 2000);
+    () => see(member.room(room), "Restored view permission must make the media room visible again"), 2000);
   await member.openRoom(room);
-  await member.row(post).locator(".ic-picture img").waitFor();
+  await capturePicture(member);
 
   const beforeKick = memberAuth();
+  const socket = host.desktopSockets(second.bridge.via).find(socket => socket.readyState === socket.OPEN);
+  assert.ok(socket, "The affected member must be connected before the kick");
+  let afterClose;
+  const ended = once(socket, "close", {signal: AbortSignal.timeout(15_000)}).then(([code]) => {
+    afterClose = host.received.length;
+    return code;
+  });
+  ended.catch(() => {});
   await member.page.clock.pauseAt(await member.page.evaluate(() => Date.now() + 1000));
   try {
     await moderate("kicks");
-    await member.page.getByText("You were kicked from this server", {exact: true}).waitFor();
+    assert.equal(await ended, 1008, "The host must close the member's live connection at the kick");
+    await member.eventually(() => screenRequests(second, afterClose).some(row => directory(row) && row.status === 401),
+      true, "The member must learn the reason for the kick from a read after the live disconnect");
+    await see(member.page.getByText("You were kicked from this server", {exact: true}), "The kicked member must see the removal notice");
     await clean(member, true);
   } finally {
     await member.page.clock.resume();
@@ -280,11 +310,14 @@ export async function run({operators: [host], openSecond, ...first}) {
   await inactive("bob");
   await refused(undefined, 401, "Signing in after a kick without rejoining must not restore attachment access");
   await verifyBytes(adminAuth, 0);
+  const rejoinedFrom = host.events.length;
   await button(member.page, "Check again").click();
   await approveSignIn(memberSignIn);
   await joinIfOffered(member, "bob");
   await member.openRoom(room);
-  await member.row(post).locator(".ic-picture img").waitFor();
+  await watching(second, rejoinedFrom);
+  await capturePicture(member);
+  await capturePicture(admin);
   const beforeDelete = memberAuth();
   await live([first, second], () => stored.remove(sent.id), isMessage, history, () => Promise.all([clean(admin), clean(member)]));
   assert.deepEqual((await stored.history()).map(row => [row.id, row.content]), [[seed.id, anchor]], "Deleting the message must leave only the anchor");
