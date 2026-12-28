@@ -242,12 +242,15 @@ export async function run({operators: [host], openSecond, ...first}) {
 
   const known = ids[0], unknown = "att-" + "0".repeat(64);
   const refused = async (auth, status, label) => {
+    const before = await host.mediaAudit();
     const responses = [];
     for (const id of [known, unknown]) {
       const response = await request(auth, get(id));
       responses.push([response.status, response.headers.get("content-type"), await response.text()]);
     }
-    assert.ok(responses.every(([code]) => code === status) && isDeepStrictEqual(...responses), label);
+    assert.ok(responses.every(([code]) => code >= 400) && isDeepStrictEqual(...responses), "Attachment privacy invariant failed");
+    assert.equal(responses[0][0], status, label);
+    await unchanged(before, "A refused retrieval must not change MongoDB or the object directory");
   };
   const absent = [post, ...names, ...ids];
   async function capturePicture(client) {
