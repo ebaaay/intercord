@@ -48,6 +48,8 @@ Install the root and identity dependencies with `npm ci --ignore-scripts` and `n
 
 `member-channels` uses the MongoDB port fixture for a real worker and member gateway. The generated Vencord build pins a test issuer and trusts the harness's certificate authority in Node. The harness answers the Electron consent prompt, captures the clipboard write and intercepts the browser launch. It passes the code to the issuer fixture's simulated browser, so no system browser opens. The invented account signs in and joins from the page. A second member sets up the channels and sends the live post. The leak check also searches the issuer and its simulated Discord peer's request records, the host's authenticated socket, and the fixture owner's requests.
 
+`member-actions` signs in the same way. It uses Discord's message toolbar, context menu and keyboard to reply, edit and delete, checks the results against the fixture owner's history, and drops an acknowledgement to exercise Retry. It pauses renderer timers to check live edits and parent deletion, then measures 12 quiet seconds with the socket open. The proxy can cut just the member's socket, so the scenario can check that polling removes a missed deletion. Finally, the fixture owner revokes posting and then viewing, and the scenario checks that the composer, channel and messages disappear without a reload.
+
 ## Network rules
 
 Node downloads the app page and files under `https://discord.com/assets/` for Chromium, without cookies, headers or a token. REST and Gateway calls are answered locally, as are the few background requests listed in [network.mjs](lib/network.mjs). Any other request is blocked and fails the scenario.

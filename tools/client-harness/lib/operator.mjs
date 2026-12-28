@@ -32,7 +32,9 @@ export function headerPairs({rawHeaders, rawTrailers}) {
 }
 
 export async function proxyRequest(connect, options, body) {
-  const req = connect({host: "127.0.0.1", agent: false, signal: AbortSignal.timeout(15_000), ...options});
+  // The front strips framing headers, and Node does not frame a DELETE body by itself.
+  const headers = {...options.headers, ...body !== undefined && {"content-length": Buffer.byteLength(body)}};
+  const req = connect({host: "127.0.0.1", agent: false, signal: AbortSignal.timeout(15_000), ...options, headers});
   req.end(body);
   const [res] = await once(req, "response");
   const bytes = await buffer(res);

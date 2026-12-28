@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import {randomUUID} from "node:crypto";
 import {once} from "node:events";
 import {mkdtemp, readFile, rm, writeFile} from "node:fs/promises";
 import {request as httpsRequest} from "node:https";
@@ -9,6 +8,7 @@ import {createInterface} from "node:readline";
 import {setTimeout as delay} from "node:timers/promises";
 import {Worker} from "node:worker_threads";
 import {acceptanceTarget, client, loadDesktop} from "../../../apps/vencord/fixtures/desktopAcceptance.mjs";
+import {memberMessages} from "../../../apps/vencord/fixtures/messageAcceptance.mjs";
 import {callback} from "../../../services/identity/test/productPeer.mjs";
 import {repository} from "../lib/config.mjs";
 import {start} from "../lib/exec.mjs";
@@ -86,7 +86,9 @@ export async function startMemberOperator(_host, {assets, build}) {
     const port = await gateway(directory, peer.publicKey, cleanup);
     const line = openLine(port, host);
     const issuer = issuerLine(peer);
-    const operator = {...line, host, address, issuer, stop};
+    const operator = {...line, host, address, issuer, stop,
+      desktopSockets: () => line.sockets.filter((_, index) => line.connections[index].via === "desktop")
+    };
     const ready = AbortSignal.timeout(20_000);
     for (;;) {
       const res = await line.request("check", policy);
@@ -112,12 +114,26 @@ export async function startMemberOperator(_host, {assets, build}) {
     const second = await create("arcade-fixture");
     const hiddenName = "crew-only-fixture";
     const hidden = await create(hiddenName);
-    assert.deepEqual(await owner.change({action: "permissions", id: hidden, changes: [{type: "role", id: "everyone",
-      from: {allow: "0", deny: "0"}, to: {allow: "0", deny: "1024"}}]}), {state: "saved", channel: hidden}, "The host must save the fixture channel's deny rule");
+    async function deny(channel, from, to) {
+      const rule = deny => ({allow: "0", deny});
+      const result = await owner.change({action: "permissions", id: channel, changes: [{type: "role", id: "everyone",
+        from: rule(from), to: rule(to)}]});
+      assert.deepEqual(result, {state: "saved", channel}, "The host must save the fixture channel's deny rule");
+    }
+    await deny(hidden, "0", "1024");
+    // The owner's native client learned its channel list before the fixture created these rooms.
+    await owner.directory();
+    const seen = new Set();
+    function messages(channel) {
+      const actions = memberMessages(owner, channel);
+      const remember = message => { seen.add(message.id); return message; };
+      return {...actions, post: async content => remember(await actions.post(content)), async history() {
+        const {messages} = await actions.history();
+        return messages.map(remember);
+      }};
+    }
     return {...operator, owner, second, hidden, hiddenName, pair: code => call("pair", {code, actor: "bob"}),
-      async post(channel, content) {
-        return native.send(owner.event, address, origin, id, channel, content, randomUUID(), undefined, undefined, owner.visit);
-      },
+      deny, messages, post: (channel, content) => messages(channel).post(content),
       async audit(sessions) {
         const {received, discordRequests, secrets} = await call("traffic");
         assert.ok(received.length && discordRequests.length && secrets.length, "The issuer and Discord peer must both record an OAuth exchange");
@@ -132,9 +148,9 @@ export async function startMemberOperator(_host, {assets, build}) {
           data.push(["message", content], ["community proof", proof], ["member bearer", headers.authorization?.split(" ")[1]]);
         }
         for (const channel of directory.channels) {
-          const {messages} = await native.history(owner.event, address, origin, id, channel.id, owner.visit);
-          for (const message of messages) data.push(["message ID", message.id], ["message", message.content]);
+          for (const message of await messages(channel.id).history()) data.push(["message", message.content]);
         }
+        for (const message of seen) data.push(["message ID", message]);
         return findLeaks({operators: [operator], data, sessions: [...sessions, {answered: discordRequests.map(oauthTraffic), frames: []}], assets,
           member: {issuer: {received: [...issuer.received, ...received]}, secrets}});
       }};

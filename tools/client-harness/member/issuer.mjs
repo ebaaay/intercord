@@ -4,7 +4,8 @@ import {startDiscordIssuer} from "../../../services/identity/fixtures/issuer/dis
 import {account} from "../lib/discord.mjs";
 
 const received = [], discordRequests = [];
-const issuer = await startDiscordIssuer({received, discordRequests, bobId: account.id});
+const issuer = await startDiscordIssuer({received, discordRequests, bobId: account.id,
+  usernames: {alice: "starlight-fixture-owner", bob: "cinder-fixture-member"}});
 parentPort.postMessage({ca: issuer.ca, port: issuer.port, publicKey: issuer.publicKey});
 parentPort.on("message", async ({command, code, actor}) => {
   try {

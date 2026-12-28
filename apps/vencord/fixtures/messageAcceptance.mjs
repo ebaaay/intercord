@@ -23,6 +23,15 @@ async function until(what, check, limit = 20_000) {
     }
 }
 
+export function memberMessages({ native, event, visit }, channelId = channel) {
+    return {
+        history: () => native.history(event, address, origin, id, channelId, visit),
+        post: content => native.send(event, address, origin, id, channelId, content, randomUUID(), undefined, undefined, visit),
+        edit: (message, content) => native.edit(event, address, origin, id, channelId, message, content, undefined, visit, randomUUID()),
+        remove: message => native.remove(event, address, origin, id, channelId, message, undefined, visit, randomUUID())
+    };
+}
+
 // The open channel of one member: the hook, and the directory's live loop as
 // Community.tsx runs it.
 function openChannel(member) {
@@ -187,7 +196,7 @@ export async function createMessageAcceptance({ gatewayCA, gatewayPort, issuer, 
             // A refusal seen by Bob could also be a saved change with a bad answer,
             // so look at what the host has now.
             async function unchanged(message, content) {
-                const page = await alice.native.history(alice.event, address, origin, id, channel, alice.visit);
+                const page = await memberMessages(alice).history();
                 assert.equal(page.messages.find(item => item.id === message)?.content, content);
             }
 
@@ -271,7 +280,7 @@ export async function createMessageAcceptance({ gatewayCA, gatewayPort, issuer, 
                 alice.moderate({ kind: "kick", target: bob.memberId, generation: 1 }, randomUUID())
             ]);
             await until("Bob's session to end", async () => (await bob.status()).state === "disconnected");
-            await assert.rejects(bob.native.remove(bob.event, address, origin, id, channel, answer.id, undefined, bob.visit, randomUUID()));
+            await assert.rejects(memberMessages(bob).remove(answer.id));
             a.view().refresh();
             await until("Alice's view of the answer", () =>
                 a.find(answer.id).content === (late.status === "fulfilled" ? "last words" : "answer"));
