@@ -9,7 +9,7 @@ import { createLoader } from "./pluginLoader.mjs";
 
 // Render the conversation and transcript with one already loaded page. Stop at
 // the controls supplied to Discord: no host, network, timers or effects.
-function fixture(messages, requestAnimationFrame = assert.fail, attachmentLimits) {
+function fixture(messages, requestAnimationFrame = assert.fail, attachmentLimits, i18n) {
     const state = [messages];
     let cursor, input, menu, opened, rows, row;
     const stub = () => {};
@@ -29,7 +29,7 @@ function fixture(messages, requestAnimationFrame = assert.fail, attachmentLimits
         useChannelRecord: stub, createHistorySync: stub, guardHistoryWrite: stub, hasReplyTarget, handleSearchKey, matchesSearch,
         // The menu asks who may act on the author. Without a session, nobody.
         React: { createElement: (type, props) => ({ type, ...props }) },
-        ReplyBar: "bar", i18n: { intl: { formatToPlainString: stub }, t: {} }, getIntlMessageFromHash: stub
+        ReplyBar: "bar", i18n: i18n ?? { intl: { formatToPlainString: stub }, t: {} }, getIntlMessageFromHash: stub
     };
     const React = {
         createElement(type, props, ...children) {
@@ -45,7 +45,7 @@ function fixture(messages, requestAnimationFrame = assert.fail, attachmentLimits
     const { DiscordMessage } = load("DiscordMessage.tsx");
     const { openMemberMenu } = load("MemberRoles.tsx");
     const { Conversation } = load("Conversation.tsx", "Conversation");
-    return (members, draft = { text: "" }, update) => {
+    const render = (members, draft = { text: "" }, update) => {
         cursor = 0;
         rows = [];
         const room = { server: { members, canSend: !!update }, channel: { id: "general", name: "general", canSend: true } };
@@ -80,7 +80,19 @@ function fixture(messages, requestAnimationFrame = assert.fail, attachmentLimits
         }
         return { select, composer, rows: rows.map(props => props.message.id), input, openReply, menuAuthor, clear: () => transcript.find("") };
     };
+    return render;
 }
+
+test("the search box takes Discord's words as both its visible text and its name", () => {
+    // Discord's Spanish message "Search {name}". Any other hash has none.
+    const message = Symbol("search");
+    const spanish = { t: { LDZtFO: message }, intl: { formatToPlainString: (key, { name }) => key === message ? "Buscar " + name : "" } };
+    const searchBox = i18n => fixture([], assert.fail, undefined, i18n)([]).input;
+    const translated = searchBox(spanish);
+    assert.deepEqual([translated.placeholder, translated["aria-label"]], ["Buscar #general", "Buscar #general"]);
+    const unknown = searchBox({ ...spanish, t: {} });
+    assert.deepEqual([unknown.placeholder, unknown["aria-label"]], ["Search #general", "Search #general"]);
+});
 
 test("the desktop file picker honors the host's byte and count limits", async () => {
     const render = fixture([], assert.fail, { maxFileBytes: 3, maxFilesPerMessage: 1 });
