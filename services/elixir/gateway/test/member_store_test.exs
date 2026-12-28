@@ -200,6 +200,25 @@ defmodule Intercord.Gateway.MemberStoreTest do
     assert within in (5_000 - passed)..4_700
   end
 
+  test "idle checks have a shorter budget during regular traffic and never wait for a busy worker" do
+    pid = store()
+    fake(pid, true)
+    assert MemberStore.request(%{op: "echo"}, :idle) == {:error, :not_sent}
+    :sys.replace_state(pid, &%{&1 | last_reply: System.monotonic_time(:millisecond) - 100})
+    assert {:ok, %{"received" => wire}} = MemberStore.request(%{op: "echo"}, :idle)
+    assert Jason.decode!(wire)["within_ms"] in 1..12
+
+    :sys.replace_state(pid, &%{&1 | last_reply: nil, ordinary_until: System.monotonic_time(:millisecond)})
+    assert {:ok, %{"received" => wire}} = MemberStore.request(%{op: "echo"}, :idle)
+    assert Jason.decode!(wire)["within_ms"] in 13..75
+
+    worker = Task.async(fn -> MemberStore.request(%{op: "never"}) end)
+    assert eventually(fn -> :sys.get_state(pid).current end)
+    :sys.replace_state(pid, &%{&1 | last_reply: nil})
+    assert MemberStore.request(%{op: "echo"}, :idle) == {:error, :not_sent}
+    Task.shutdown(worker, :brutal_kill)
+  end
+
   test "a worker that misses its deadline is given up and cannot answer later" do
     pid = store()
     fake(pid, true)

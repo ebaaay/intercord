@@ -18,7 +18,7 @@ defmodule Intercord.Gateway.ChannelLiveSocket do
     # Keep the sign-in's ID instead of the bearer's digest. The bearer is
     # replaced during the socket's life, and using an old one ends the sign-in.
     with {:ok, sign_in, member} <- authorize(session),
-         {:ok, frames, feed} <- LiveFeed.subscribe_catalog(origin, community, cursor, member),
+         {:ok, frames, feed} <- LiveFeed.subscribe_catalog(origin, community, cursor, member, session),
          {:ok, _, _} <- authorize(sign_in) do
       ready = List.last(frames)
 
@@ -27,14 +27,11 @@ defmodule Intercord.Gateway.ChannelLiveSocket do
         community: community,
         sign_in: sign_in,
         member: member,
-        # To recognize a sign-out: of the newest bearer and the one before.
-        fingerprints: [LiveFeed.fingerprint(session)],
         epoch: ready.epoch,
         seq: ready.seq,
         monitor: Process.monitor(feed),
         watch: MessageWatch.new(),
-        typing: nil,
-        last_typing: nil
+        typing: nil
       }
 
       {:push, Enum.map(frames, &encode/1), state}
@@ -59,7 +56,12 @@ defmodule Intercord.Gateway.ChannelLiveSocket do
         watch(state, channel, true)
 
       {:ok, %{"op" => "typing", "channel" => channel} = frame} when map_size(frame) == 2 ->
-        if Fields.valid_id?(channel), do: typing_start(state, channel), else: {:stop, :normal, 1008, state}
+        if Fields.valid_id?(channel) do
+          if quiet?(state), do: Typing.start(scope(state, channel), state.sign_in, state.member)
+          {:ok, state}
+        else
+          {:stop, :normal, 1008, state}
+        end
 
       _ ->
         {:stop, :normal, 1008, state}
@@ -79,11 +81,7 @@ defmodule Intercord.Gateway.ChannelLiveSocket do
   def handle_info({:message, channel, kind}, %{watch: watch} = state),
     do: {:ok, %{state | watch: MessageWatch.message(watch, channel, kind)}}
 
-  def handle_info({:session_ended, old}, state),
-    do: if(old in state.fingerprints, do: {:stop, :normal, 1008, state}, else: {:ok, state})
-
-  def handle_info({:session_renewed, old, new}, state),
-    do: {:ok, if(old in state.fingerprints, do: %{state | fingerprints: [new, old]}, else: state)}
+  def handle_info(:session_ended, state), do: {:stop, :normal, 1008, state}
 
   def handle_info(:ask_notice_turn, state),
     do: {:ok, %{state | watch: MessageWatch.ask(state.watch, {state.sign_in, state.member})}}
@@ -99,36 +97,30 @@ defmodule Intercord.Gateway.ChannelLiveSocket do
   def handle_info({:reauthorize, attempt}, %{pending: frames} = state),
     do: flush(frames, attempt, Map.delete(state, :pending))
 
-  def handle_info(:typing_poll, state) do
-    Process.send_after(self(), :typing_poll, 400)
-
-    if typing_ready?(state) do
-      Typing.poll(scope(state, state.watch.channel), state.sign_in, state.member, state.typing)
+  def handle_info({:timeout, timer, :typing_poll}, %{typing: {seen, timer}} = state) do
+    if quiet?(state) do
+      Typing.poll(scope(state, state.watch.channel), state.sign_in, state.member, seen)
     end
 
-    {:ok, state}
+    {:ok, %{state | typing: {seen, typing_timer()}}}
   end
 
-  def handle_info({:typing_checked, {_, _, channel} = scope, checked, began}, state) do
-    changed = state.watch.changed
+  def handle_info(
+        {:typing_checked, {_, _, channel} = scope, checked, allowed},
+        %{typing: {seen, timer}, watch: %{channel: channel}} = state
+      ) do
+    marks =
+      if allowed and quiet?(state),
+        do: Enum.filter(Typing.fresh(scope, state.member, seen), &(&1 in checked)),
+        else: []
 
-    if channel == state.watch.channel and is_integer(state.typing) do
-      marks =
-        if quiet?(state) and (changed == nil or began > changed),
-          do: Enum.filter(Typing.fresh(scope, state.member, state.typing), &(&1 in checked)),
-          else: []
+    frames =
+      for {_, member, _, timestamp, _} <- marks,
+          do: encode(%{op: "typing", channel: channel, member: member, timestamp: timestamp})
 
-      seen = Enum.reduce(checked, state.typing, fn mark, seen -> max(elem(mark, 2), seen) end)
-
-      frames =
-        for {_, member, _, timestamp, _} <- marks,
-            do: encode(%{op: "typing", channel: channel, member: member, timestamp: timestamp})
-
-      state = %{state | typing: seen}
-      if frames == [], do: {:ok, state}, else: {:push, frames, state}
-    else
-      {:ok, state}
-    end
+    seen = Enum.reduce(checked, seen, fn mark, last -> max(elem(mark, 2), last) end)
+    state = %{state | typing: {seen, timer}}
+    if frames == [], do: {:ok, state}, else: {:push, frames, state}
   end
 
   def handle_info({:DOWN, ref, :process, _, _}, %{monitor: ref} = state),
@@ -138,28 +130,15 @@ defmodule Intercord.Gateway.ChannelLiveSocket do
 
   defp watch(state, channel, typing) do
     if is_nil(channel) or Fields.valid_id?(channel) do
-      enabled = typing and channel != nil
-      if enabled and state.typing == nil, do: Process.send_after(self(), :typing_poll, 400)
-      seen = if enabled, do: Typing.version(), else: state.typing && false
-      {:ok, %{state | watch: MessageWatch.watch(state.watch, channel), typing: seen}}
+      if state.typing, do: Process.cancel_timer(elem(state.typing, 1))
+      next = if typing and channel != nil, do: {Typing.version(), typing_timer()}
+      {:ok, %{state | watch: MessageWatch.watch(state.watch, channel), typing: next}}
     else
       {:stop, :normal, 1008, state}
     end
   end
 
-  defp typing_start(state, channel) do
-    now = System.monotonic_time(:millisecond)
-
-    if (state.last_typing == nil or now - state.last_typing >= 1_000) and quiet?(state) do
-      Typing.start(scope(state, channel), state.sign_in, state.member)
-      {:ok, %{state | last_typing: now}}
-    else
-      {:ok, state}
-    end
-  end
-
-  defp typing_ready?(state),
-    do: is_integer(state.typing) and is_binary(state.watch.channel) and quiet?(state)
+  defp typing_timer, do: :erlang.start_timer(400, self(), :typing_poll)
 
   defp quiet?(state),
     do:
@@ -174,11 +153,8 @@ defmodule Intercord.Gateway.ChannelLiveSocket do
       when is_binary(member) and is_binary(sign_in) ->
         {:ok, sign_in, member}
 
-      {:error, code} when code in [401, 403] ->
-        {:error, :revoked}
-
-      _ ->
-        {:error, :temporary}
+      {:error, code} when code in [401, 403] -> {:error, :revoked}
+      _ -> {:error, :temporary}
     end
   end
 

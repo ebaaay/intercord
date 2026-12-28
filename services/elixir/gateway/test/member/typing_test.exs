@@ -1,93 +1,139 @@
 defmodule Intercord.Gateway.Member.TypingTest do
   use ExUnit.Case, async: false, parameterize: [%{community: "7c9e6679-7425-40de-944b-e07fc1f90ae7"}]
   use Intercord.Gateway.MemberCase
-
   alias Intercord.Gateway.{LiveFeed, Typing}
   @origin "https://intercord.test"
 
-  setup %{test: test, config: config} do
-    suffix = test |> :erlang.phash2() |> Integer.to_string(16) |> String.downcase() |> String.pad_leading(12, "0")
-    Application.put_env(:gateway, :membership, %{config | community: "7c9e6679-7425-40de-944b-" <> suffix})
-    server = start_supervised!({Bandit, plug: @endpoint, ip: {127, 0, 0, 1}, port: 0, startup_log: false})
+  setup do
+    clock = :atomics.new(1, signed: true)
+    :atomics.put(clock, 1, System.monotonic_time(:millisecond))
+    Process.put(:clock, clock)
+    Application.put_env(:gateway, :typing_clock, fn -> :atomics.get(clock, 1) end)
+    on_exit(fn -> Application.delete_env(:gateway, :typing_clock) end)
+
+    :sys.replace_state(Typing, fn state ->
+      :ets.delete_all_objects(Typing)
+      %{state | next: Typing.now(), members: %{}, channels: %{}}
+    end)
+
+    tcp = [sndbuf: 1_024, send_timeout: 500, send_timeout_close: true]
+
+    server =
+      start_supervised!(
+        {Bandit,
+         plug: @endpoint, ip: {127, 0, 0, 1}, port: 0, startup_log: false, thousand_island_options: [transport_options: tcp]}
+      )
+
     {:ok, {_, port}} = ThousandIsland.listener_info(server)
     %{port: port}
   end
 
-  defp socket(port, member \\ "m_" <> random()) do
-    {:ok, socket} = :gen_tcp.connect({127, 0, 0, 1}, port, [:binary, active: false])
+  defp socket(port, options \\ []) do
+    {:ok, tcp} = :gen_tcp.connect({127, 0, 0, 1}, port, [:binary, active: false, recbuf: 1_024, packet: :http_bin])
+    member = options[:member] || "m_" <> random()
     token = random()
     sign_in = active(member).sign_in
 
     :ok =
-      :gen_tcp.send(socket, [
+      :gen_tcp.send(tcp, [
         "GET #{community()}/channels/live HTTP/1.1\r\nhost: intercord.test\r\nx-forwarded-proto: https\r\n",
         "authorization: Bearer #{token}\r\nconnection: Upgrade\r\nupgrade: websocket\r\n",
         "sec-websocket-version: 13\r\nsec-websocket-key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
       ])
 
     for session <- [sha(token), sha(token), sign_in], do: answer(%{"op" => "auth", "session" => session}, active(member))
-    assert "HTTP/1.1 101" <> _ = headers(socket, "")
-    assert %{"op" => "ready"} = frame(socket)
-    {socket, token, member, sign_in}
+    assert {:ok, {:http_response, _, 101, _}} = :gen_tcp.recv(tcp, 0, 5_000)
+    upgrade(tcp)
+    assert %{"op" => "ready"} = frame(tcp)
+    if Keyword.has_key?(options, :watch), do: watch(tcp, sign_in, options[:watch])
+    {tcp, token, member, sign_in}
   end
 
-  defp headers(socket, bytes) do
-    if String.ends_with?(bytes, "\r\n\r\n") do
-      bytes
-    else
-      {:ok, byte} = :gen_tcp.recv(socket, 1, 5_000)
-      headers(socket, bytes <> byte)
+  defp upgrade(tcp) do
+    case :gen_tcp.recv(tcp, 0, 5_000) do
+      {:ok, {:http_header, _, _, _, _}} -> upgrade(tcp)
+      {:ok, :http_eoh} -> :ok = :inet.setopts(tcp, packet: :raw)
     end
   end
 
-  defp say(socket, frame) do
+  defp say(tcp, frame) do
     data = Jason.encode!(frame)
-    :ok = :gen_tcp.send(socket, <<0x81, 1::1, byte_size(data)::7, 0::32, data::binary>>)
+    :ok = :gen_tcp.send(tcp, <<0x81, 1::1, byte_size(data)::7, 0::32, data::binary>>)
   end
 
-  defp frame(socket) do
-    assert {:ok, <<0x81, size>>} = :gen_tcp.recv(socket, 2, 5_000)
-    assert {:ok, data} = :gen_tcp.recv(socket, size, 5_000)
+  defp frame(tcp) do
+    assert {:ok, <<0x81, size>>} = :gen_tcp.recv(tcp, 2, 5_000)
+    assert {:ok, data} = :gen_tcp.recv(tcp, size, 5_000)
     Jason.decode!(data)
   end
 
-  defp watch(port, typing, member \\ "m_" <> random()) do
-    {socket, token, _, sign_in} = socket(port, member)
-    watch = %{op: "watch", channel: "general"}
-    say(socket, if(typing, do: Map.put(watch, :typing, true), else: watch))
-    answer(%{"op" => "channel_read", "session" => sign_in, "channel" => "general"}, %{})
-    assert frame(socket) == %{"op" => "watching", "channel" => "general"}
-    {socket, token, member, sign_in}
+  defp watch(tcp, session, typing) do
+    options = if typing, do: %{typing: true}, else: %{}
+    say(tcp, Map.merge(%{op: "watch", channel: "general"}, options))
+    answer(read(session), %{})
+    assert %{"op" => "watching", "channel" => "general"} = frame(tcp)
   end
 
-  defp idle(expected) do
+  defp idle do
     assert_receive {:"$gen_call", from, {:idle, {_, bytes, _}}}, 5_000
-    assert Jason.decode!(bytes) == expected
-    from
+    {from, Jason.decode!(bytes)}
   end
 
-  defp trigger(socket, sign_in, reply, channel \\ "general") do
-    say(socket, %{op: "typing", channel: channel})
-    idle(%{"op" => "directory", "session" => sign_in}) |> respond(reply)
+  defp start(tcp, session, channel, reply) do
+    advance()
+    say(tcp, %{op: "typing", channel: channel})
+    {from, %{"op" => "directory", "session" => ^session}} = idle()
+    respond(from, reply)
+    finished()
   end
 
+  defp finished, do: await(fn -> :sys.get_state(Typing).job == nil end)
+
+  defp advance(ms \\ 400) do
+    finished()
+    :atomics.add(Process.get(:clock), 1, ms)
+  end
+
+  defp await(condition, left \\ 500)
+  defp await(_, 0), do: flunk("condition never became true")
+
+  defp await(condition, left) do
+    condition.() ||
+      receive do
+      after
+        10 -> await(condition, left - 1)
+      end
+  end
+
+  defp read(session), do: %{"op" => "channel_read", "session" => session, "channel" => "general"}
   defp directory(channels), do: %{version: 1, head: %{channels: channels}}
-  defp allowed(channel \\ "general"), do: directory([%{id: channel, canSend: true}])
+  defp allowed(channel), do: directory([%{id: channel, canSend: true}])
   defp scope(channel), do: {@origin, id(), channel}
   defp marks(channel \\ "general"), do: :ets.lookup(Typing, scope(channel))
+  defp listeners, do: :sys.get_state(LiveFeed)[{:catalog, {@origin, id()}}].listeners
+  defp pid(member), do: Enum.find_value(listeners(), fn {_, {pid, owner, _}} -> if owner == member, do: pid end)
 
   test "only opted-in readers outside the typist's devices receive the exact event", %{port: port} do
     {sender, _, member, sign_in} = socket(port)
-    {own, _, _, _} = watch(port, true, member)
-    {old, _, _, _} = watch(port, false)
-    {reader, _, _, reads} = watch(port, true)
-    {hidden, _, _, denied} = watch(port, true)
-    trigger(sender, sign_in, allowed())
+    {own, _, _, _} = socket(port, member: member, watch: true)
+    {old, _, old_member, old_session} = socket(port, watch: true)
+    old_pid = pid(old_member)
+    {_, %{connection: %{websock_state: %{typing: {_, timer}}}}} = :sys.get_state(old_pid)
+    say(old, %{op: "watch", channel: "general"})
+    await(fn -> match?({_, %{connection: %{websock_state: %{typing: nil}}}}, :sys.get_state(old_pid)) end)
+    assert Process.read_timer(timer) == false
+    answer(read(old_session), %{})
+    assert %{"op" => "watching"} = frame(old)
+
+    {reader, _, _, reads} = socket(port, watch: true)
+    {hidden, _, _, denied} = socket(port, watch: true)
+    start(sender, sign_in, "general", allowed("general"))
 
     sessions =
       for _ <- 1..2 do
-        assert_receive {:"$gen_call", from, {:idle, {_, bytes, _}}}, 5_000
-        assert %{"op" => "channel_read", "session" => session, "channel" => "general"} = Jason.decode!(bytes)
+        advance()
+        {from, %{"session" => session} = command} = idle()
+        assert command == read(session)
         respond(from, if(session == reads, do: %{}, else: %{ok: false, error: "denied"}))
         session
       end
@@ -96,95 +142,172 @@ defmodule Intercord.Gateway.Member.TypingTest do
     assert %{"timestamp" => timestamp} = event = frame(reader)
     assert event == %{"op" => "typing", "channel" => "general", "member" => member, "timestamp" => timestamp}
     assert abs(System.system_time(:second) - timestamp) <= 2
-    for socket <- [own, old, hidden], do: assert(:gen_tcp.recv(socket, 0, 50) == {:error, :timeout})
+    for tcp <- [own, old, hidden], do: assert(:gen_tcp.recv(tcp, 0, 50) == {:error, :timeout})
   end
 
   test "missing send, hidden, timed out, kicked, banned and signed out cannot start", %{port: port} do
-    for {channel, reply} <- [
-          {"no-send", directory([%{id: "no-send", canSend: false}])},
-          {"hidden", directory([])},
-          {"timeout", put_in(allowed("timeout"), [:head, :timedOutUntil], 9_999_999_999_999)},
-          {"kick", %{ok: false, error: "unauthorized", because: "kicked"}},
-          {"ban", %{ok: false, error: "unauthorized", because: "banned"}},
-          {"signout", %{ok: false, error: "unauthorized"}}
-        ] do
+    denied = for reason <- ["kicked", "banned", nil], do: %{ok: false, error: "unauthorized", because: reason}
+
+    replies = [
+      directory([%{id: "general", canSend: false}]),
+      directory([]),
+      put_in(allowed("general"), [:head, :timedOutUntil], 9_999_999_999_999) | denied
+    ]
+
+    for reply <- replies do
       {sender, _, _, sign_in} = socket(port)
-      trigger(sender, sign_in, reply, channel)
-      Process.sleep(40)
-      assert marks(channel) == []
+      start(sender, sign_in, "general", reply)
+      assert marks() == []
+      advance(1_001)
     end
   end
 
-  test "a post ends its author's mark and another mark expires from memory", %{port: port} do
-    {sender, token, member, sign_in} = socket(port)
-    trigger(sender, sign_in, allowed())
-    Process.sleep(50)
-    assert [_] = marks()
-    send_message(member, token, "hello", "msg-1")
-    assert marks() == []
+  test "post, expiry, catalog, sign-out and the last disconnect clear marks", %{port: port} do
+    for event <- [:post, :expire, :catalog, :session, :disconnect] do
+      {sender, token, member, sign_in} = socket(port)
+      start(sender, sign_in, "general", allowed("general"))
+      assert [_] = marks()
 
-    {second, _, _, second_sign_in} = socket(port)
-    trigger(second, second_sign_in, allowed("other"), "other")
-    Process.sleep(50)
-    assert [_] = marks("other")
-    Process.sleep(11_000)
-    assert :ets.lookup(Typing, scope("other")) == []
+      case event do
+        :post ->
+          send_message(member, token, "hello", "msg-1")
+
+        :expire ->
+          advance(10_001)
+
+        :catalog ->
+          LiveFeed.publish_catalog(@origin, id())
+          answer(%{"op" => "auth", "session" => sign_in}, active(member))
+
+        :session ->
+          LiveFeed.end_session(@origin, id(), sha(random()))
+          assert [_] = marks()
+          LiveFeed.end_session(@origin, id(), sha(token))
+
+        :disconnect ->
+          {other, _, _, _} = socket(port, member: member)
+          assert :ok = :gen_tcp.close(sender)
+          await(fn -> Enum.count(listeners(), fn {_, {_, owner, _}} -> owner == member end) == 1 end)
+          assert [_] = marks()
+          :gen_tcp.close(other)
+      end
+
+      await(fn -> marks() == [] end)
+      :gen_tcp.close(sender)
+      advance(1_001)
+    end
   end
 
-  test "member and channel limits apply across sockets and normal notices take priority", %{port: port} do
+  test "a busy typing worker, shared cooldowns and normal notices take priority", %{port: port} do
     {sender, _, member, sign_in} = socket(port)
-    {device, _, _, _} = socket(port, member)
-    {other, _, _, other_sign_in} = socket(port)
-    {reader, _, _, reads} = watch(port, false)
-    trigger(sender, sign_in, allowed())
-    Process.sleep(50)
-    for index <- 1..20, do: say(device, %{op: "typing", channel: "channel-#{index}"})
+    {device, _, _, _} = socket(port, member: member)
+    {other, _, _, _} = socket(port)
+    {reader, _, _, reads} = socket(port, watch: false)
+    say(sender, %{op: "typing", channel: "general"})
+    {from, %{"op" => "directory", "session" => ^sign_in}} = idle()
+    say(other, %{op: "typing", channel: "other"})
+    refute_receive {:"$gen_call", _, {:idle, _}}, 150
+    respond(from, allowed("general"))
+    finished()
+    say(other, %{op: "typing", channel: "other"})
+    refute_receive {:"$gen_call", _, {:idle, _}}, 150
+    advance()
+    for i <- 1..20, do: say(device, %{op: "typing", channel: "channel-#{i}"})
     say(other, %{op: "typing", channel: "general"})
     refute_receive {:"$gen_call", _, {:idle, _}}, 150
-
-    {free, _, _, _} = socket(port)
-    LiveFeed.publish_message(@origin, id(), "general", :create)
-    {from, %{"op" => "channel_read", "session" => ^reads}} = command()
-    say(free, %{op: "typing", channel: "free"})
+    advance(5_001)
+    say(device, %{op: "typing", channel: "general"})
     refute_receive {:"$gen_call", _, {:idle, _}}, 150
-    respond(from, %{})
-    assert frame(reader) == %{"op" => "message", "channel" => "general", "kind" => "create"}
 
-    Process.sleep(1_000)
-    trigger(other, other_sign_in, allowed("available"), "available")
+    LiveFeed.publish_message(@origin, id(), "general", :create)
+    {normal, %{"op" => "channel_read", "session" => ^reads}} = command()
+    say(other, %{op: "typing", channel: "other"})
+    refute_receive {:"$gen_call", _, {:idle, _}}, 150
+    respond(normal, %{})
+    assert %{"op" => "message", "kind" => "create"} = frame(reader)
   end
 
-  test "a socket drops a checked typing frame when a message notice waits behind it", %{port: port} do
-    {sender, _, _, sign_in} = socket(port)
-    {reader, _, member, reads} = watch(port, true)
-    listeners = :sys.get_state(LiveFeed)[{:catalog, {@origin, id()}}].listeners
-    [{pid, ^member}] = Enum.filter(Map.values(listeners), fn {_, owner} -> owner == member end)
-    trigger(sender, sign_in, allowed())
-    from = idle(%{"op" => "channel_read", "session" => reads, "channel" => "general"})
+  test "catalog invalidation cancels an unfinished start and marks are bounded", %{port: port} do
+    {sender, _, member, sign_in} = socket(port)
+    say(sender, %{op: "typing", channel: "general"})
+    {from, %{"op" => "directory", "session" => ^sign_in}} = idle()
+    LiveFeed.publish_catalog(@origin, id())
+    respond(from, allowed("general"))
+    answer(%{"op" => "auth", "session" => sign_in}, active(member))
+    finished()
+    assert marks() == []
 
-    :erlang.suspend_process(pid)
+    advance(5_001)
+    full = scope("full")
 
-    try do
-      respond(from, %{})
-      assert_receive_after_check(pid)
-      LiveFeed.publish_message(@origin, id(), "general", :create)
-      :sys.get_state(LiveFeed)
-    after
-      :erlang.resume_process(pid)
-    end
+    :sys.replace_state(Typing, fn state ->
+      :ets.insert(Typing, for(n <- 1..128, do: {full, n, n, 0, Typing.now() + 5_000}))
+      state
+    end)
 
-    answer(%{"op" => "channel_read", "session" => reads, "channel" => "general"}, %{})
-    assert frame(reader) == %{"op" => "message", "channel" => "general", "kind" => "create"}
-    assert :gen_tcp.recv(reader, 0, 500) == {:error, :timeout}
+    start(sender, sign_in, "other", allowed("other"))
+    assert marks("other") == []
   end
 
-  defp assert_receive_after_check(pid, tries \\ 100) do
-    {:messages, messages} = Process.info(pid, :messages)
+  test "a mailbox backlog or unread TCP socket cannot hold up another reader", %{port: port} do
+    for stall <- [:mailbox, :tcp] do
+      {slow, _, member, slow_reads} = socket(port, watch: true)
+      {reader, _, _, reads} = socket(port, watch: false)
+      {sender, _, _, sign_in} = socket(port)
+      slow_pid = pid(member)
+      monitor = Process.monitor(slow_pid)
+      start(sender, sign_in, "general", allowed("general"))
+      advance()
+      {from, command} = idle()
+      assert command == read(slow_reads)
 
-    unless Enum.any?(messages, &match?({:typing_checked, _, _, _}, &1)) do
-      assert tries > 0
-      Process.sleep(10)
-      assert_receive_after_check(pid, tries - 1)
+      if stall == :mailbox do
+        :erlang.suspend_process(slow_pid)
+
+        try do
+          respond(from, %{})
+
+          await(fn ->
+            {:messages, messages} = Process.info(slow_pid, :messages)
+            Enum.any?(messages, &match?({:typing_checked, _, _, _}, &1))
+          end)
+
+          LiveFeed.publish_message(@origin, id(), "general", :create)
+          :sys.get_state(LiveFeed)
+        after
+          :erlang.resume_process(slow_pid)
+        end
+
+        for _ <- 1..2 do
+          {check, %{"op" => "channel_read"}} = command()
+          respond(check, %{})
+        end
+
+        assert %{"op" => "message"} = frame(slow)
+        :gen_tcp.close(slow)
+      else
+        flood = Task.async(fn -> :gen_tcp.send(slow, :binary.copy(<<0x89, 0xFD, 0::32, 0::1_000>>, 1_000)) end)
+
+        await(fn ->
+          {:current_stacktrace, stack} = Process.info(slow_pid, :current_stacktrace)
+          Enum.any?(stack, &match?({:prim_inet, :send, _, _}, &1))
+        end)
+
+        assert {:memory, bytes} = Process.info(slow_pid, :memory)
+        assert bytes < 2_000_000
+        respond(from, %{})
+        began = System.monotonic_time(:millisecond)
+        LiveFeed.publish_message(@origin, id(), "general", :create)
+        answer(read(reads), %{})
+        assert System.monotonic_time(:millisecond) - began < 1_500
+        Task.shutdown(flood)
+      end
+
+      assert %{"op" => "message", "kind" => "create"} = frame(reader)
+      assert_receive {:DOWN, ^monitor, :process, ^slow_pid, _}, 5_000
+      assert :ets.info(Typing, :size) <= 128
+      Enum.each([sender, slow, reader], &:gen_tcp.close/1)
+      advance(10_001)
     end
   end
 
@@ -204,28 +327,6 @@ defmodule Intercord.Gateway.Member.TypingTest do
       answer(%{"op" => "ping"}, Map.delete(base, omitted))
       answer(%{"op" => "settings"}, %{name: "Retro Games", branding: %{version: 1}})
       assert json_response(Task.await(task), 200)["memberTyping"] == if(omitted, do: nil, else: %{"version" => 1})
-    end
-  end
-
-  test "the mark table refuses new entries at its hard limit", %{port: port} do
-    {sender, _, _, sign_in} = socket(port)
-    expires = System.monotonic_time(:millisecond) + 5_000
-    full = scope("full")
-
-    :sys.replace_state(Typing, fn state ->
-      for member <- 1..128, do: :ets.insert(Typing, {full, member, member, 0, expires})
-      state
-    end)
-
-    try do
-      trigger(sender, sign_in, allowed())
-      Process.sleep(50)
-      assert marks() == []
-    after
-      :sys.replace_state(Typing, fn state ->
-        :ets.delete(Typing, full)
-        state
-      end)
     end
   end
 end

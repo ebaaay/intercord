@@ -111,7 +111,7 @@ defmodule Intercord.Gateway.Member.ChannelMessages do
   defp write(conn, config, channel, id, kind) do
     checked(channel, fn ->
       with {:ok, session} <- bearer(conn),
-           true <- (is_nil(id) or sequence(id) != nil) || {:error, 404},
+           true <- is_nil(id) or sequence(id) != nil || {:error, 404},
            {:ok, %{"active" => true, "member" => member}} <-
              MemberStore.request(%{op: "auth", session: session}),
            {:ok, fields} <- body(conn),

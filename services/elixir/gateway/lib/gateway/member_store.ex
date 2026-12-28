@@ -8,6 +8,7 @@ defmodule Intercord.Gateway.MemberStore do
   require Logger
 
   @timeout 5_000
+  @idle_timeout 75
   # The worker answers by the deadline that it was given. Giving it up ends
   # every session, so allow for a busy machine.
   @grace 2_000
@@ -73,7 +74,7 @@ defmodule Intercord.Gateway.MemberStore do
          # A stuck process must not collect messages. The exact limit is
          # enforced inside, where callers cannot race each other.
          {:message_queue_len, n} when n < @max_waiting <- Process.info(pid, :message_queue_len) do
-      deadline = System.monotonic_time(:millisecond) + if(priority == :idle, do: 75, else: @timeout)
+      deadline = System.monotonic_time(:millisecond) + if(priority == :idle, do: @idle_timeout, else: @timeout)
       call = {deadline, bytes, max_reply}
       call = if priority == :idle, do: {:idle, call}, else: call
 
@@ -124,7 +125,10 @@ defmodule Intercord.Gateway.MemberStore do
     send(self(), :connect)
 
     {:ok,
-     Map.merge(config, %{port: nil, current: nil, waiting: :queue.new(), deadlines: false, told: nil})}
+     Map.merge(config, %{
+       port: nil, current: nil, waiting: :queue.new(), deadlines: false, told: nil,
+       last_reply: nil, ordinary_until: System.monotonic_time(:millisecond)
+     })}
   end
 
   @impl true
@@ -174,10 +178,12 @@ defmodule Intercord.Gateway.MemberStore do
 
   @impl true
   def handle_call({:idle, {deadline, bytes, max_reply}}, from, state) do
-    left = remaining(deadline)
+    # Leave room for follow-up work, such as the notice check after a post.
+    quiet = if state.last_reply, do: System.monotonic_time(:millisecond) - state.last_reply, else: 1_000
+    left = min(remaining(deadline), if(remaining(state.ordinary_until) > 0, do: 12, else: @idle_timeout))
 
     if state.deadlines and state.port != nil and state.current == nil and
-         :queue.is_empty(state.waiting) and left > 0 and
+         :queue.is_empty(state.waiting) and left > 0 and quiet >= 50 and
          Process.info(self(), :message_queue_len) == {:message_queue_len, 0} do
       {:noreply, start(state, from, timed(bytes, left, state), max_reply, left)}
     else
@@ -194,6 +200,7 @@ defmodule Intercord.Gateway.MemberStore do
         {:reply, :not_sent, state}
 
       true ->
+        state = %{state | ordinary_until: System.monotonic_time(:millisecond) + 1_000}
         {:noreply, next(%{state | waiting: :queue.in({from, command}, state.waiting)})}
     end
   end
@@ -218,7 +225,7 @@ defmodule Intercord.Gateway.MemberStore do
 
   defp answered(from, reply, state) do
     GenServer.reply(from, reply)
-    {:noreply, next(state)}
+    {:noreply, next(%{state | last_reply: System.monotonic_time(:millisecond)})}
   end
 
   defp failed(from, state) do
