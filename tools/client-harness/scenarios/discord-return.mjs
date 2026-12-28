@@ -21,15 +21,26 @@ export async function run({client}) {
   const {max} = await scroll(null);
   assert.ok(max > 20, "The Discord transcript must be scrollable");
   const position = Math.floor(max / 2);
-  await scroll(position);
-  await client.eventually(async () => (await scroll(null)).top, position, "The Discord transcript must start midway");
-  assert.ok(await client.composer.evaluate(node => node === document.activeElement), "The Discord composer must start focused");
+  const setPosition = async () => {
+    await scroll(position);
+    await client.eventually(async () => (await scroll(null)).top, position, "The Discord transcript must start midway");
+  };
+  await setPosition();
+  await client.openFriends();
+  await client.leaveThroughDiscord();
+  await client.closed(before, "Discord must return to its original conversation from Friends");
+  await message.waitFor({state: "attached"});
+  const baseline = (await scroll(null)).top;
+  console.log(`Discord's Friends round trip moved the transcript from ${position} to ${baseline}`);
 
+  await client.composer.click();
+  assert.ok(await client.composer.evaluate(node => node === document.activeElement), "The Discord composer must start focused");
+  await setPosition();
   await client.open();
   await client.page.keyboard.press("Escape");
   const checks = await Promise.allSettled([
     client.closed(before, "Returning must restore the original Discord conversation"),
-    client.eventually(async () => await message.count() === 1 && (await scroll(null)).top, position, "Returning must restore the Discord scroll position"),
+    client.eventually(async () => await message.count() === 1 && (await scroll(null)).top, baseline, "Returning must match Discord's own scroll position"),
     client.eventually(async () => await client.composer.count() === 1 && await text(), draft, "Returning must restore the Discord draft"),
     client.eventually(() => client.page.locator('[data-ic-slot="page"] [role="textbox"]:focus').count(), 1,
       "Returning must focus the Discord composer")

@@ -12,8 +12,15 @@ export async function run({client}, room = "nintendo") {
   const visibleFocus = () => page.evaluate(() => {
     const node = document.activeElement;
     if (!node || node === document.body) return false;
-    const {width, height} = node.getBoundingClientRect();
-    return width > 0 && height > 0;
+    const {left, top, width, height} = node.getBoundingClientRect();
+    const x = left + width / 2, y = top + height / 2;
+    const view = document.defaultView;
+    if (width <= 0 || height <= 0 || x < 0 || y < 0 || x >= view.innerWidth || y >= view.innerHeight) return false;
+    const hit = document.elementFromPoint(x, y);
+    if (!hit || !(node.contains(hit) || hit.contains(node))) return false;
+    const style = view.getComputedStyle(node);
+    return node.matches(":focus-visible") &&
+      ((style.outlineStyle !== "none" && parseFloat(style.outlineWidth) > 0) || style.boxShadow !== "none");
   });
   const visible = label => client.eventually(visibleFocus, true, label + " must keep focus visible in the active layer", 2500);
   async function expectFocus(target, label) {

@@ -119,6 +119,7 @@ await Promise.all(Array.from({length: jobs}, worker));
 const {missing, passed: complete} = verdict(all, outcomes);
 const passed = complete && !only;
 const failed = outcomes.filter(outcome => !outcome.passed).length;
+const omittedDiagnostics = extra.filter(name => !outcomes.some(outcome => outcome.name === name));
 const seconds = (Date.now() - started) / 1000;
 const tested = {
   plugin: pluginHash(plugin), commit, uncommittedChanges: changes !== "", discordBuild: shared.assets.discordBuild ?? null, vencord, ...pinned
@@ -128,11 +129,12 @@ const summary = `${outcomes.length - failed} passed, ${failed} failed, ${missing
   `Vencord ${vencord.commit.slice(0, 12)}, ${inVesktop ? "Vesktop " + pinned.vesktop : "Chromium " + pinned.chromium}, ${shared.assets.requests.length} files from Discord.`;
 console.log("\n" + summary);
 if (inVesktop && !member) for (const [name, reason] of Object.entries(leftOut)) console.log(`Left out in Vesktop: ${name}, because ${reason}.`);
+for (const name of omittedDiagnostics) console.log(`Diagnostic left out: ${name}`);
 if (missing.length) console.log("Not run, so this is not a pass: " + missing.join(", "));
-await writeFile(join(results, "results.json"), JSON.stringify({passed, missing, seconds, ...tested, outcomes}, null, 2));
+await writeFile(join(results, "results.json"), JSON.stringify({passed, missing, omittedDiagnostics, seconds, ...tested, outcomes}, null, 2));
 if (process.env.GITHUB_STEP_SUMMARY) {
   const cell = text => text.replaceAll("|", "\\|").replace(/\s+/g, " ").slice(0, 600);
   const rows = outcomes.map(outcome => `| ${outcome.name} | ${outcome.passed ? "pass" : "FAIL"} | ${cell(outcome.problems.join(" "))} |`);
-  await appendFile(process.env.GITHUB_STEP_SUMMARY, [`## Client harness, ${values.client}`, "", "| Scenario | Result | Problems |", "| --- | --- | --- |", ...rows, "", summary, ""].join("\n"));
+  await appendFile(process.env.GITHUB_STEP_SUMMARY, [`## Client harness, ${values.client}`, "", "| Scenario | Result | Problems |", "| --- | --- | --- |", ...rows, ...omittedDiagnostics.map(name => `| ${name} | diagnostic left out | |`), "", summary, ""].join("\n"));
 }
 finish(passed);

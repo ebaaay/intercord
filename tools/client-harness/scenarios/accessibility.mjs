@@ -16,41 +16,47 @@ export function extend(methods) {
   };
 }
 
-function inspect(page) {
-  return page.evaluate(async () => {
+function inspect(page, scope = null) {
+  return page.evaluate(async scope => {
     const {violations} = await window.axe.run({resultTypes: ["violations"]});
-    const inside = ([selector]) => typeof selector === "string" && !!document.querySelector(selector)?.closest('[class*="ic-"],[data-ic-slot]');
-    return violations.flatMap(({id, nodes}) => nodes.map(({target, any, all, none}) => {
+    const inside = ([selector]) => {
+      if (typeof selector !== "string") return false;
+      const element = document.querySelector(selector);
+      const owned = '[class*="ic-"]' + (scope ? ", " + scope : "");
+      return !!element?.closest(owned);
+    };
+    return violations.flatMap(({id, nodes}) => nodes.map(({target, html, any, all, none}) => {
       const checks = [...any, ...all, ...none];
       return {
         id, target,
-        checks: checks.map(check => JSON.stringify([check.id, check.relatedNodes.map(node => node.target)])).sort(),
+        signature: JSON.stringify([id, target, html, checks.map(check =>
+          JSON.stringify([check.id, check.relatedNodes.map(node => [node.target, node.html])])).sort()]),
         owned: inside(target) || checks.some(check => check.relatedNodes.some(node => inside(node.target)))
       };
     }));
-  });
+  }, scope);
 }
 
 export async function run({client, bridge}) {
   const {page} = client;
   const memberFixture = !!bridge.calls;
-  const owned = '.ic-community, .ic-rail-item, .ic-window-title, [data-ic-slot="sidebar"]:has(.ic-channel)';
+  const slots = '[data-ic-slot="sidebar"], [data-ic-slot="page"]';
   await client.discordChannel();
   // Inject the locally installed dependency. No browser fetch or external axe service.
   await page.evaluate(axe.source);
-  const baseline = new Set((await inspect(page, owned)).filter(node => !node.owned).map(({id}) => id));
+  const baseline = new Set((await inspect(page)).filter(node => !node.owned).map(({signature}) => signature));
   const findings = [];
   const ignored = new Set();
-  async function scan(label) {
-    for (const {id, target, owned: intercord} of await inspect(page)) {
-      if (!intercord && baseline.has(id)) ignored.add(id);
+  async function scan(label, scope = slots) {
+    for (const {id, target, signature, owned: intercord} of await inspect(page, scope)) {
+      if (!intercord && baseline.has(signature)) ignored.add(id);
       else findings.push(`${label}: axe ${id} at ${target.join(" > ")}`);
     }
   }
   async function surface(label, open, scope, close) {
     try {
       await open();
-      await scan(label, owned + ", " + scope);
+      await scan(label, slots + ", " + scope);
     } catch (error) {
       findings.push(`${label}: ${error.message.split("\n")[0]}`);
     } finally {
