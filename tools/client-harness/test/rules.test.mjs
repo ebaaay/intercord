@@ -21,7 +21,7 @@ import {Assets, buildNumber, classify} from "../lib/network.mjs";
 import {loadScenarios, verdict} from "../lib/scenarios.mjs";
 import {expectedWhileLeaving, fromPlugin, launchFailure, requireQuiet, requireSandbox} from "../lib/session.mjs";
 import {openTrap} from "../lib/trap.mjs";
-import {required} from "../scenarios/index.mjs";
+import {diagnostics, required} from "../scenarios/index.mjs";
 
 test("only the app document and plain asset GETs may reach Discord", () => {
   assert.equal(classify("GET", "https://discord.com/assets/web.0123456789abcdef.js", "script"), "asset");
@@ -63,8 +63,9 @@ test("a run passes only when every listed name has a passing result", () => {
 });
 
 test("the scenario list and files must agree", async t => {
-  const loaded = await loadScenarios(new URL("../scenarios/", import.meta.url), required);
-  assert.deepEqual(loaded.map(({name}) => name), required);
+  const listed = [...required, ...diagnostics];
+  const loaded = await loadScenarios(new URL("../scenarios/", import.meta.url), listed);
+  assert.deepEqual(loaded.map(({name}) => name), listed);
 
   const directory = await mkdtemp(join(tmpdir(), "harness-scenarios-"));
   t.after(() => rm(directory, {recursive: true, force: true}));
