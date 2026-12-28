@@ -87,7 +87,7 @@ export async function startMemberOperator(_host, {assets, build}) {
     const line = openLine(port, host);
     const issuer = issuerLine(peer);
     const operator = {...line, host, address, issuer, stop,
-      desktopSockets: () => line.sockets.filter((_, index) => line.connections[index].via === "desktop")
+      desktopSockets: (via = "desktop") => line.sockets.filter((_, index) => line.connections[index].via === via)
     };
     const ready = AbortSignal.timeout(20_000);
     for (;;) {
@@ -106,6 +106,19 @@ export async function startMemberOperator(_host, {assets, build}) {
     const native = await loadDesktop({gateway: {ca, port: front.port}, issuer: peer, pair: code => call("pair", {code, actor: "alice"})});
     const owner = await client(native, 0);
     cleanup.push(owner.close);
+    const directoryData = new Set();
+    const rememberDirectory = directory => {
+      for (const {id, name, topic} of [...directory.channels, ...directory.categories]) {
+        for (const value of [id, name, topic]) if (value) directoryData.add(value);
+      }
+      return directory;
+    };
+    const openMember = async () => {
+      const native = await loadDesktop({gateway: {ca, port: front.port}, issuer: peer, pair: code => call("pair", {code, actor: "bob"})});
+      const member = await client(native, 1);
+      cleanup.push(member.close);
+      return member;
+    };
     const create = async name => {
       const {state, channel} = await owner.change({action: "create", channel: {name, type: "text", parent: null}});
       assert.equal(state, "saved", "Member fixture could not create a channel");
@@ -124,21 +137,26 @@ export async function startMemberOperator(_host, {assets, build}) {
     // The owner's native client learned its channel list before the fixture created these rooms.
     await owner.directory();
     const seen = new Set();
-    function messages(channel) {
-      const actions = memberMessages(owner, channel);
+    function messages(channel, actor = owner) {
+      const actions = memberMessages(actor, channel);
       const remember = message => { seen.add(message.id); return message; };
-      return {...actions, post: async content => remember(await actions.post(content)), async history() {
+      return {...actions, async post(content) {
+        const result = await actions.post(content);
+        return result.rateLimited ? result : remember(result);
+      }, async history() {
         const {messages} = await actions.history();
         return messages.map(remember);
       }};
     }
-    return {...operator, owner, second, hidden, hiddenName, pair: code => call("pair", {code, actor: "bob"}),
+    return {...operator, owner, second, hidden, hiddenName, openMember, rememberDirectory,
+      pair: (code, actor = "bob") => call("pair", {code, actor}),
       deny, messages, post: (channel, content) => messages(channel).post(content),
       async audit(sessions) {
         const {received, discordRequests, secrets} = await call("traffic");
         assert.ok(received.length && discordRequests.length && secrets.length, "The issuer and Discord peer must both record an OAuth exchange");
         const directory = await owner.directory();
         const data = [["host", host], ["community ID", id], ["community name", directory.name]];
+        for (const value of directoryData) data.push(["earlier channel or category data", value]);
         for (const {id, name, topic} of [...directory.channels, ...directory.categories, ...directory.members]) {
           data.push(["directory ID", id], ["directory name", name], ["channel topic", topic]);
         }

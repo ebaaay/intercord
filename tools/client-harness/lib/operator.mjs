@@ -65,7 +65,7 @@ export function openLine(port, memberHost) {
       const headers = {...hostHeaders(memberHost), ...authorization && {authorization}};
       const socket = memberHost ? new WebSocket(url, {headers}) : new globalThis.WebSocket(url);
       sockets.push(socket);
-      socket.addEventListener("message", ({data}) => events.push({at: Date.now(), requests: received.length, ...JSON.parse(data)}));
+      socket.addEventListener("message", ({data}) => events.push({at: Date.now(), requests: received.length, via, ...JSON.parse(data)}));
       const send = socket.send.bind(socket);
       socket.send = data => {
         messages.push(data);

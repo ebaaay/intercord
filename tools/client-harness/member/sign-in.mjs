@@ -1,6 +1,6 @@
 import {readFile} from "node:fs/promises";
 
-export async function signIn({client, session, operator}) {
+export async function signIn({client, session, operator, actor}) {
   const button = name => client.page.getByRole("button", {name, exact: true});
   const discord = await client.discordChannel();
   await client.pin().click();
@@ -16,8 +16,10 @@ export async function signIn({client, session, operator}) {
     const marks = session.log.flatMap(line => /^app: member-fixture: (dialog|browser|refused browser)$/.exec(line)?.[1] ?? []);
     throw new Error(`${error.message.split("\n")[0]} (issuer ${status.join(", ") || "not reached"}, fixture ${marks.join(", ") || "not reached"})`);
   });
-  await operator.pair(code);
-  await button("Join community").click().catch(() => { throw new Error("A signed-in visitor must be able to join as a member"); });
-  await client.room("general").waitFor();
+  await operator.pair(code, actor);
+  const join = button("Join community"), general = client.room("general");
+  await (actor ? join.or(general).first() : join).waitFor().catch(() => { throw new Error("The signed-in community must open or offer Join"); });
+  if (await join.isVisible()) await join.click();
+  await general.waitFor();
   return discord;
 }
