@@ -107,7 +107,7 @@ function editor({client, page, wait}) {
     },
     async visibility(name, type, setting) {
       await permissions(name, type);
-      await dialog.getByRole("group", {name: "View Channels", exact: true}).getByRole("radio", {name: setting}).check();
+      await dialog.getByRole("group", {name: "View Channels", exact: true}).getByRole("radio", {name: setting, exact: typeof setting === "string"}).check();
       await click("Save changes");
       if (setting === "Deny") await click("Hide it anyway");
       await clean();
