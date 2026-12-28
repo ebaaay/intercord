@@ -40,7 +40,7 @@ Only the member can read or change their state. No route, notice or audit entry 
 
 On its first visit with read state, the client treats existing messages as read and sends their positions. Later messages appear as unread until the member reads them.
 
-Closing the community gives the client up to five seconds to send pending marks in order. Signing out or changing accounts ends that account's pending writes.
+Closing the community keeps the sign-in and gives the client up to five seconds to send pending marks in order. Reopening the community gives the new visit control of further marks. Signing out, changing accounts, and closing the page stop any pending writes.
 
 ## Live notice
 

@@ -155,7 +155,7 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
     let timer: ReturnType<typeof setTimeout>;
     let admissionFocus: ReturnType<typeof captureAdmissionFocus>;
     let readLifetime: ReadLifetime | undefined;
-    let flushing: View | undefined;
+    let flushing: { screen: View; hidden: Promise<void>; } | undefined;
 
     function stopReads() {
         flushing = undefined;
@@ -172,19 +172,19 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
     // Leaving the view keeps a working session for the next visit. Anything
     // else ends it.
     function close(leaving = false) {
-        const keep = leaving && current?.state === "active";
+        const screen = current;
+        const keep = leaving && screen?.state === "active";
         const flush = keep ? readLifetime : undefined;
-        if (flush) flushing = current;
         admissionFocus?.cancel();
         current = undefined;
         clearTimeout(timer);
         if (retired) return;
         retired = true;
-        if (flush) {
-            void flush.finish().finally(() => {
-                stopReads();
-                return bridge.hide(visit);
-            }).catch(() => {});
+        if (flush && screen) {
+            const hidden = bridge.hide(visit, true);
+            flushing = { screen, hidden };
+            void hidden.catch(() => {});
+            void flush.finish().finally(stopReads).catch(() => {});
         } else {
             stopReads();
             (keep ? bridge.hide(visit) : bridge.close(visit)).catch(() => {});
@@ -335,7 +335,8 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
                     return bridge.readState(visit).catch(reconcileSession);
                 },
                 async save(revision, marks) {
-                    if (current !== screen && flushing !== screen) throw new Error("No member session");
+                    if (flushing?.screen === screen) await flushing.hidden;
+                    if (current !== screen && flushing?.screen !== screen) throw new Error("No member session");
                     return bridge.markRead(visit, revision, marks).catch(reconcileSession);
                 }
             },

@@ -1,5 +1,5 @@
 import type { Channel, Message } from "./chat";
-import { type HostReads, MAX_MARKS, messageNumber, type ReadMark } from "./membershipReadState";
+import { type HostReads, MAX_MARKS, messageNumber, READ_FLUSH_MS, type ReadMark } from "./membershipReadState";
 
 export interface ReadsHost {
     load(): Promise<HostReads>;
@@ -16,7 +16,6 @@ const FIRST_MS = 1000;
 const SPREAD_MS = 5000;
 const GAP_MS = 5000;
 const RETRY_MS = 15_000;
-const FINISH_MS = 5000;
 const about = (ms: number, extra = ms) => ms + Math.random() * extra;
 
 // What the host says this member has read, plus the marks it has not heard of
@@ -204,7 +203,7 @@ export function createHostReads(host: ReadsHost, notify: () => void) {
         clearTimeout(timer);
         clearTimeout(loadTimer);
         const done = new Promise<void>(resolve => { finishWait = resolve; });
-        const deadline = setTimeout(stop, FINISH_MS);
+        const deadline = setTimeout(stop, READ_FLUSH_MS);
         async function flush() {
             // Use the acknowledged revision for a newer mark on the same
             // channel. If the save rejects, its result is unknown, so keep

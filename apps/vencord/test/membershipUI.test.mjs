@@ -1673,7 +1673,7 @@ test("file names are cleaned the same way on every upload attempt", async () => 
     harness.unmount();
 });
 
-test("an ordinary close releases the native visit after the last read marks settle", async t => {
+test("an ordinary close releases the visit before sending the last read marks", async t => {
     const mark = [{ channel: "general", message: "msg-5", unread: false }];
     const pending = Promise.withResolvers();
     const ui = await activeVisit(t, { markRead: () => pending.promise });
@@ -1682,10 +1682,11 @@ test("an ordinary close releases the native visit after the last read marks sett
     onEnding(Object.assign(finish, { finish, stop() {} }));
     ui.close();
     const actions = () => ui.calls.map(([key]) => key).filter(key => ["markRead", "hide", "close"].includes(key));
-    assert.deepEqual(actions(), ["markRead"]);
+    await setImmediate();
+    assert.deepEqual(actions(), ["hide", "markRead"]);
     pending.resolve();
     await setImmediate();
-    assert.deepEqual(actions(), ["markRead", "hide"]);
+    assert.deepEqual(actions(), ["hide", "markRead"]);
     await assert.rejects(reads.save(0, mark), /No member session/);
     await assert.rejects(reads.load(), /No member session/);
 });

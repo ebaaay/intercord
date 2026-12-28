@@ -7,6 +7,7 @@ export type HostReads = { revision: number; positions: { channel: string; messag
 export type ReadMark = { channel: string; message: string; unread: boolean; };
 
 export const MAX_MARKS = 200;
+export const READ_FLUSH_MS = 5000;
 
 export const readStateRequests = requestTable(
     route("GET", "/read-state", noBody),
@@ -44,10 +45,10 @@ function validMarks(marks: unknown): marks is ReadMark[] {
 }
 
 export function createReadState({ base, status, stop, currentMember, send }: FeatureSession) {
-    async function request(memberId: string, body?: { revision: number; marks: ReadMark[]; }) {
+    async function request(memberId: string, body?: { revision: number; marks: ReadMark[]; }, signal?: AbortSignal) {
         if (!currentMember(memberId)) throw new Error("No member session");
         const response = send({
-            path: base + "/read-state", method: body ? "POST" : "GET", body, limit: 64 * 1024
+            path: base + "/read-state", method: body ? "POST" : "GET", body, limit: 64 * 1024, signal
         });
         if (!response) {
             stop("expired");
@@ -55,6 +56,7 @@ export function createReadState({ base, status, stop, currentMember, send }: Fea
         }
         try {
             const result = await response;
+            signal?.throwIfAborted();
             if (status().state !== "active") throw new Error("No member session");
             return parseReads(result);
         } catch (error) {
@@ -66,12 +68,12 @@ export function createReadState({ base, status, stop, currentMember, send }: Fea
     return {
         readState: (memberId: string) => request(memberId),
         // "refused" means that sending the same marks again cannot work.
-        async markRead(memberId: string, revision: number, marks: ReadMark[]): Promise<HostReads | "refused"> {
+        async markRead(memberId: string, revision: number, marks: ReadMark[], signal?: AbortSignal): Promise<HostReads | "refused"> {
             if (!validRevision(revision) || !validMarks(marks)) return "refused";
             try {
                 return await request(memberId, {
                     revision, marks: marks.map(({ channel, message, unread }) => ({ channel, message, unread }))
-                });
+                }, signal);
             } catch (error) {
                 if (error instanceof InvalidResponse || error instanceof ForbiddenResponse) return "refused";
                 throw error;

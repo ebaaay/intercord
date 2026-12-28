@@ -96,8 +96,8 @@ export async function close({ sender }: Event, visit: string) {
     membership.close(sender, visit);
 }
 
-export async function hide({ sender }: Event, visit: string) {
-    membership.hide(sender, visit);
+export async function hide({ sender }: Event, visit: string, flushReads?: boolean) {
+    membership.hide(sender, visit, flushReads === true);
 }
 
 export async function account({ sender }: Event, accountId?: string) {

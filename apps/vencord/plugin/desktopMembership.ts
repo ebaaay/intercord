@@ -14,7 +14,7 @@ import { validInviteCode } from "./inviteCodes";
 import { createInvites } from "./membershipInvites";
 import { createModeration, type ModerationAction } from "./membershipModeration";
 import { createOwnership } from "./membershipOwnership";
-import { createReadState, type ReadMark } from "./membershipReadState";
+import { createReadState, READ_FLUSH_MS, type ReadMark } from "./membershipReadState";
 import { createRenewal } from "./membershipRenewal";
 import { allowedLivePath, allowedMemberRequest, allowedRequest, memberRequests } from "./membershipRequests";
 import { type CommunitySettings, createSettings, type SettingsValues } from "./membershipSettings";
@@ -349,7 +349,10 @@ function session(route: Driver, owner: Owner, target: Destination) {
                 stop("disconnected");
                 throw new Error("Unsupported member request");
             }
-            const deadline = AbortSignal.any([signal, AbortSignal.timeout(5000)]);
+            const signals = [signal, AbortSignal.timeout(5000)];
+            if (request.signal) signals.push(request.signal);
+            const deadline = AbortSignal.any(signals);
+            deadline.throwIfAborted();
             let response: Promise<unknown> | undefined;
             if (!withBearer(credential => {
                 response = driver.request(origin, { path, method, body, limit, credential, signal: deadline });
@@ -389,7 +392,8 @@ export function createDesktopMembership(driver: Driver) {
     type Session = ReturnType<typeof session>;
     // `release` gives up the visit without ending its session.
     type Slot = Owner & { release: () => void; close: (told?: boolean) => void; session?: Session; };
-    type Kept = { accountId: string; address: string; session: Session; };
+    type ReadFlush = { visit: string; cancel: AbortController; signal: AbortSignal; };
+    type Kept = { accountId: string; address: string; session: Session; readFlush?: ReadFlush; };
     const owners = new WeakMap<Sender, Slot>();
     const kept = new WeakMap<Sender, { entries: Map<string, Kept>; stopWatching: () => void; }>();
     const keptKey = (accountId: string, { domain, origin, id }: CommunityLocation) => JSON.stringify([accountId, domain, origin, id]);
@@ -409,6 +413,7 @@ export function createDesktopMembership(driver: Driver) {
             mine.stopWatching();
             kept.delete(sender);
         }
+        entry?.readFlush?.cancel.abort();
         return entry;
     }
 
@@ -420,7 +425,7 @@ export function createDesktopMembership(driver: Driver) {
     }
 
     // Leave the view but stay signed in.
-    function hide(sender: Sender, visit: string) {
+    function hide(sender: Sender, visit: string, flushReads = false) {
         const owner = find(sender, visit);
         const { session, accountId, address } = owner ?? {};
         if (!owner || !session || session.status().state !== "active") return owner?.close();
@@ -433,7 +438,12 @@ export function createDesktopMembership(driver: Driver) {
         let mine = kept.get(sender);
         // One set of listeners for all of them.
         if (!mine) kept.set(sender, mine = { entries: new Map(), stopWatching: onPageEnd(sender, () => endKept(sender, () => true)) });
-        mine.entries.set(key, { accountId: accountId!, address: address!, session });
+        const entry: Kept = { accountId: accountId!, address: address!, session };
+        if (flushReads) {
+            const cancel = new AbortController();
+            entry.readFlush = { visit, cancel, signal: AbortSignal.any([cancel.signal, AbortSignal.timeout(READ_FLUSH_MS)]) };
+        }
+        mine.entries.set(key, entry);
     }
 
     function find(sender: Sender, visit: string) {
@@ -647,10 +657,16 @@ export function createDesktopMembership(driver: Driver) {
             return session.readState(status.memberId);
         },
         markRead(sender: Sender, visit: string, revision: number, marks: ReadMark[]) {
-            const session = find(sender, visit)?.session;
+            const owner = find(sender, visit);
+            // A hidden visit can finish its read marks until its deadline or
+            // until the session is claimed again. Other routes require an open visit.
+            const entry = owner ? undefined : [...kept.get(sender)?.entries.values() ?? []].find(
+                kept => kept.readFlush?.visit === visit && !kept.readFlush.signal.aborted
+            );
+            const session = owner?.session ?? entry?.session;
             const status = session?.status();
             if (!session || status?.state !== "active") return Promise.reject(new Error("No member session"));
-            return session.markRead(status.memberId, revision, marks);
+            return session.markRead(status.memberId, revision, marks, entry?.readFlush?.signal);
         },
         watch(sender: Sender, visit: string, path: string, handlers: MemberLiveHandlers) {
             const owner = find(sender, visit);
