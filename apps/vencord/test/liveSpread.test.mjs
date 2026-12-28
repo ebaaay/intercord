@@ -49,15 +49,15 @@ async function openDirectory(t, mode = "live", random = () => 0.5) {
     };
     const notices = [];
     const watch = () => new Promise(resolve => notices.push(resolve));
-    let reads = 0, name = "Before", shown;
+    let reads = 0, name = "Before", role = "Moderator", shown;
     const { Session } = ui.load("Community.tsx", "Session", {
         directoryLive: mode === "live" ? { watchDirectory: watch, nextDirectoryUpdate: watch, unwatchDirectory() {} } : undefined,
-        Conversation: ({ room }) => { shown = room.server.name; return null; },
+        Conversation: ({ room }) => { shown = room.server; return null; },
         api: { async community() {
             reads++;
             return {
                 id: "retro", origin, name, domain: "intercord.test", memberId: session?.memberId,
-                members: [{ id: memberId, name: "Member" }],
+                members: [{ id: memberId, name: "Member", role }],
                 channels: [{ id: "general", name: "general", type: "text" }]
             };
         } }
@@ -76,7 +76,10 @@ async function openDirectory(t, mode = "live", random = () => 0.5) {
         notices.shift()(value);
         await ui.settle();
     }
-    return { advance, close, notice, page, timers, reads: () => reads, shown: () => shown, rename: () => { name = "After"; } };
+    return {
+        advance, close, notice, page, timers, reads: () => reads, shown: () => shown.name, role: () => shown.members[0].role,
+        rename: () => { name = "After"; }, removeRole: () => { role = "Members"; }
+    };
 }
 
 for (const mode of ["live", "offline", "older", "guest"]) {
@@ -117,6 +120,17 @@ test("a broken connection changes the directory pace and reconnect reads once, t
     assert.equal(view.reads(), 4);
     await view.advance(1);
     assert.equal(view.reads(), 5);
+});
+
+test("a live role removal reaches the community before the next poll", async t => {
+    const view = await openDirectory(t);
+    await view.notice("idle");
+    assert.equal(view.role(), "Moderator");
+    view.removeRole();
+    await view.notice("refresh");
+    await view.advance(1);
+    assert.equal(view.role(), "Members");
+    assert.equal(view.reads(), 2);
 });
 
 test("a hidden community checks when shown and leaves no directory timer after closing", async t => {

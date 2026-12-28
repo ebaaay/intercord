@@ -146,8 +146,6 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
         return stop;
     }, [address, source, session]);
 
-    // One socket for the whole visit. Opening it again after each new directory
-    // would read the directory a second time.
     const origin = source?.origin;
     const communityId = source?.id;
     useEffect(() => {
@@ -156,6 +154,8 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
         return directoryTimer.stop;
     }, [address, origin, communityId, session, directoryTimer]);
 
+    // One socket for the whole visit. Opening it again after each new directory
+    // would read the directory a second time.
     useEffect(() => {
         const live = directoryLive;
         if (origin === undefined || communityId === undefined || !session || !live) return;

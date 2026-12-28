@@ -1,23 +1,28 @@
 export function createDirectoryTimer(read: () => void) {
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    let cancel: (() => void) | undefined;
     let live: boolean | undefined;
-    function schedule(healthy: boolean) {
+    function schedule() {
         // Operator and other gateway writes can bypass this gateway's live feed.
-        const delay = healthy ? 480_000 + Math.random() * 240_000 : 60_000;
-        timer = setTimeout(() => {
-            schedule(healthy);
+        const timer = setTimeout(() => {
+            schedule();
             read();
-        }, delay);
+        }, 480_000 + Math.random() * 240_000);
+        cancel = () => clearTimeout(timer);
     }
     return {
         pace(healthy: boolean) {
             if (live === healthy) return;
-            clearTimeout(timer);
+            cancel?.();
             live = healthy;
-            schedule(healthy);
+            if (healthy) schedule();
+            else {
+                const timer = setInterval(read, 60_000);
+                cancel = () => clearInterval(timer);
+            }
         },
         stop() {
-            clearTimeout(timer);
+            cancel?.();
+            cancel = undefined;
             live = undefined;
         }
     };
