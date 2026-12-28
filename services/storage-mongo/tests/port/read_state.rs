@@ -339,7 +339,10 @@ fn a_departed_member_leaves_no_positions() {
     assert_eq!(kicked["ok"], true, "{kicked}");
     assert_eq!(
         (marked, met),
-        (json!({"ok":false,"error":"unauthorized","because":"kicked"}), true)
+        (
+            json!({"ok":false,"error":"unauthorized","because":"kicked"}),
+            true,
+        )
     );
     empty(4);
 
