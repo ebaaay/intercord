@@ -298,6 +298,7 @@ async function pass({client, session, bridge}, host, peer, {from, to, sourceAnch
       await click(option("Delete channel"), "The owner must be offered channel deletion");
       await seen(settings.getByRole("heading", {name: "Delete channel " + renamed + "?"}), "Deleting must name the channel and ask for confirmation");
       await click(option("Delete channel"), "The owner must be able to confirm deletion");
+      await seen(settings.getByRole("heading", {name: "Channels", exact: true}), "A saved deletion must return to the channel list");
       await closeSettings();
     }, "Deleting the channel");
     await gone("Deleting");
