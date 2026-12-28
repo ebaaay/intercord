@@ -30,12 +30,13 @@ if (!Number.isInteger(jobs) || jobs < 1) throw new Error("--jobs must be a posit
 if (!["web", "vesktop", "member"].includes(values.client)) throw new Error("--client must be web, vesktop or member");
 const member = values.client === "member";
 const inVesktop = values.client !== "web";
-const all = member ? ["member-channels"] : inVesktop ? ["vesktop-fence", ...sharedWithVesktop, ...own] : ["patch-drift", "network-guard", ...required];
+const memberScenarios = ["member-channels", "member-actions"];
+const all = member ? memberScenarios : inVesktop ? ["vesktop-fence", ...sharedWithVesktop, ...own] : ["patch-drift", "network-guard", ...required];
 const only = values.only?.split(",");
 const unknown = only?.filter(name => !all.includes(name)) ?? [];
 if (unknown.length) throw new Error("Unknown scenario " + unknown.join(", "));
 
-const scenarios = member ? [{name: "member-channels", hosts: ["intercord.test"], ...await import("./member/member-channels.mjs")}]
+const scenarios = member ? await Promise.all(memberScenarios.map(async name => ({name, hosts: ["intercord.test"], ...await import(`./member/${name}.mjs`)})))
   : (await Promise.all([
   loadScenarios(new URL("scenarios/", import.meta.url), required), loadScenarios(new URL("vesktop/", import.meta.url), own)
 ])).flat().filter(({name}) => all.includes(name));

@@ -141,17 +141,22 @@ export async function openFront({path, tls, assets, operators, faults, via, sess
     if (operator?.socket) {
       const messages = [];
       const upstream = operator.socket(incoming.url, {via, raw: headerPairs(incoming), messages});
+      // Record the attempt and its headers even when the client will get no answer to the upgrade.
+      const hold = faults.holdLiveUpgrade;
       // Whatever ends the client's side, also before it got through, ends the operator's.
       socket.on("error", () => {});
       socket.on("close", () => upstream.close());
       upstream.onerror = () => socket.end("HTTP/1.1 502 Bad Gateway\r\n\r\n");
-      upstream.onopen = () => accept(client => {
-        record(client, messages, violation);
-        upstream.onmessage = ({data}) => client.send(data);
-        upstream.onerror = () => client.terminate();
-        upstream.onclose = () => client.terminate();
-        client.on("message", data => upstream.send(data.toString()));
-      });
+      upstream.onopen = () => {
+        if (hold) return;
+        accept(client => {
+          record(client, messages, violation);
+          upstream.onmessage = ({data}) => client.send(data);
+          upstream.onerror = () => client.terminate();
+          upstream.onclose = () => client.terminate();
+          client.on("message", data => upstream.send(data.toString()));
+        });
+      };
       return;
     }
     const address = `wss://${host}${incoming.url}`;

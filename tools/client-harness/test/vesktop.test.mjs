@@ -6,6 +6,7 @@ import {mkdtemp, rm} from "node:fs/promises";
 import {connect} from "node:net";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
+import {text} from "node:stream/consumers";
 import test from "node:test";
 import {connect as connectTls} from "node:tls";
 import WebSocket, {WebSocketServer} from "ws";
@@ -125,6 +126,20 @@ test("a client that does not get through leaves no connection to the gateway ope
     for (const deadline = Date.now() + 2000; gatewaySockets.size && Date.now() < deadline;) await new Promise(resolve => setTimeout(resolve, 20));
     assert.equal(gatewaySockets.size, 0);
   });
+});
+
+test("member DELETE bodies reach the gateway after the front strips framing headers", async () => {
+  const gateway = createServer(async (incoming, outgoing) => outgoing.end(await text(incoming)));
+  try {
+    await once(gateway.listen(0, "127.0.0.1"), "listening");
+    const operator = openLine(gateway.address().port, "intercord.test");
+    const body = Buffer.from('{"nonce":"delete-request"}');
+    const answer = await operator.request("desktop", "/messages/one", {method: "DELETE", body});
+    assert.equal(await answer.text(), body.toString());
+    assert.equal(operator.received[0].body, body.toString());
+  } finally {
+    gateway.close();
+  }
 });
 
 // The scenario itself, with the real front and records and a stand-in for the app.
