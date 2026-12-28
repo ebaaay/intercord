@@ -44,6 +44,8 @@ A client that wants to hear of changes from the member's other devices sends `{"
 
 A notice reaches only devices on the same gateway. Clients therefore also read the state from time to time.
 
+An unclear commit can trigger a notice before the new state is visible, so clients also reread it periodically. Repeated notices do not count as writes. If the worker disconnects before the gateway can confirm the member's identity, the gateway cannot send that notice.
+
 ## Leaving
 
 Leaving, or being kicked, removes the positions in the same transaction. Someone who rejoins starts without any. A timeout keeps them.

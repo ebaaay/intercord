@@ -123,6 +123,34 @@ defmodule Intercord.Gateway.Member.ReadStateTest do
     end
   end
 
+  test "an unclear mark tells the member's other devices to reread" do
+    member = "m_" <> random()
+    token = random()
+    socket = sha("other")
+    changer = sha("changer")
+    other = device(member, sha(random()), socket)
+
+    task = Task.async(fn -> send_marks(token, %{revision: 0, marks: [mark()]}) end)
+    {from, %{"op" => "mark_read"}} = command()
+    respond(from, %{ok: false, error: "unknown"})
+    {from, %{"op" => "auth", "session" => session}} = command()
+    assert session == sha(token)
+    respond(from, Map.put(active(member), :sign_in, changer))
+
+    assert Task.await(task).status == 503
+    answer(%{"op" => "auth", "session" => socket}, active(member))
+    assert_receive {:pushed, ^other, frame}
+    assert frame == %{"op" => "reads"}
+
+    task = Task.async(fn -> send_marks(token, %{revision: 0, marks: [mark()]}) end)
+    {from, %{"op" => "mark_read"}} = command()
+    GenServer.reply(from, nil)
+    {from, %{"op" => "auth", "session" => ^session}} = command()
+    GenServer.reply(from, :not_sent)
+    assert Task.await(task).status == 503
+    refute_receive {:pushed, ^other, _}, 50
+  end
+
   test "a strange answer to a read is a 503 and is not passed on" do
     good = %{revision: 0, positions: []}
 
