@@ -62,6 +62,7 @@ async function gateway(directory, publicKey, cleanup) {
     return JSON.parse(await read(prefix));
   }
   return {port: await port(), moderationAudit: () => command("moderation-audit", "harness-audit "),
+    mediaAudit: () => command("media-audit", "harness-media "),
     forumCounts: () => command("forum-counts", "harness-forum-counts "),
     async restart() {
       child.stdin.write("restart\n");
@@ -137,9 +138,9 @@ export async function startMemberOperator(_host, {assets, build, extraPeople}) {
       }
       return directory;
     };
-    const openMember = async (actor = "bob") => {
+    const openMember = async (actor = "bob", expectedMember, inactive = false) => {
       const native = await loadDesktop({gateway: {ca, port: front.port}, issuer: peer, pair: code => call("pair", {code, actor})});
-      const member = await client(native, actor === "bob" ? 1 : 2);
+      const member = await client(native, actor === "bob" ? 1 : 2, expectedMember, undefined, inactive);
       cleanup.push(member.close);
       return member;
     };
@@ -172,9 +173,10 @@ export async function startMemberOperator(_host, {assets, build, extraPeople}) {
         return messages.map(remember);
       }};
     }
-    const forumData = new Set();
+    const forumData = new Set(), media = new Set();
     return {...operator, owner, second, hidden, hiddenName, openMember, rememberDirectory,
       moderationAudit: backend.moderationAudit, forumCounts: backend.forumCounts,
+      mediaAudit: backend.mediaAudit, rememberMedia: (...values) => values.forEach(value => media.add(value)),
       rememberForumData: (...values) => values.forEach(value => forumData.add(value)),
       async restart() {
         restarting = backend.restart().then(async port => {
@@ -200,6 +202,7 @@ export async function startMemberOperator(_host, {assets, build, extraPeople}) {
         const data = [["host", host], ["community ID", id], ["community name", directory.name]];
         for (const value of directoryData) data.push(["earlier channel or category data", value]);
         for (const value of forumData) data.push(["forum data", value]);
+        for (const value of media) data.push(["attachment filename or ID", value]);
         for (const {id, name, topic} of [...directory.channels, ...directory.categories, ...directory.members]) {
           data.push(["directory ID", id], ["directory name", name], ["channel topic", topic]);
         }
