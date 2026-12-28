@@ -181,6 +181,7 @@ defmodule Intercord.Gateway.Member.TypingTest do
 
         :session ->
           LiveFeed.end_session(@origin, id(), sha(random()))
+          :sys.get_state(LiveFeed)
           assert [_] = marks()
           LiveFeed.end_session(@origin, id(), sha(token))
 

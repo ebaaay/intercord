@@ -36,7 +36,7 @@ defmodule Intercord.Gateway.LiveFeed do
 
   @doc "Close the sockets of a session that its member ended."
   def end_session(origin, community, session),
-    do: GenServer.call(__MODULE__, {:end_session, {origin, community}, fingerprint(session)})
+    do: GenServer.cast(__MODULE__, {:end_session, {origin, community}, fingerprint(session)})
 
   @doc "The worker has replaced a session's bearer, so a sign-out can come with the new one."
   def renew_session(origin, community, session, next),
@@ -88,14 +88,6 @@ defmodule Intercord.Gateway.LiveFeed do
       else: {:reply, {:error, :full}, state}
   end
 
-  def handle_call({:end_session, scope, fingerprint}, _, state) do
-    sockets = for {_, {pid, member, fingerprints}} <- stream(state, {:catalog, scope}).listeners,
-      fingerprint in fingerprints, do: {pid, member}
-    for {_, member} <- Enum.uniq_by(sockets, &elem(&1, 1)), do: Typing.invalidate(scope, member)
-    for {pid, _} <- sockets, do: send(pid, :session_ended)
-    {:reply, :ok, state}
-  end
-
   defp subscribe_stream(state, key, cursor, pid, {member, fingerprints} \\ {nil, []}) do
     current = stream(state, key)
     ready = %{op: "ready", epoch: current.epoch, seq: current.seq}
@@ -126,6 +118,17 @@ defmodule Intercord.Gateway.LiveFeed do
   def handle_cast({:message, scope, channel, kind}, state) do
     for {_, {pid, _, _}} <- stream(state, {:catalog, scope}).listeners,
       do: send(pid, {:message, channel, Atom.to_string(kind)})
+    {:noreply, state}
+  end
+
+  def handle_cast({:end_session, scope, fingerprint}, state) do
+    sockets =
+      for {_, {pid, member, fingerprints}} <- stream(state, {:catalog, scope}).listeners,
+          fingerprint in fingerprints,
+          do: {pid, member}
+
+    for {_, member} <- Enum.uniq_by(sockets, &elem(&1, 1)), do: Typing.invalidate(scope, member)
+    for {pid, _} <- sockets, do: send(pid, :session_ended)
     {:noreply, state}
   end
 
