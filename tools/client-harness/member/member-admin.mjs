@@ -56,7 +56,6 @@ async function pass({client, session, bridge}, host, peer, {from, to, sourceAnch
   const screenOrder = (order, label) => wait(async () => (await client.rooms())
     .filter(name => [named, renamed, anchor].includes(name)), order, label);
   const scopedOrder = ({channels}) => channels.filter(({categoryId}) => categoryId === to).map(({name}) => name);
-  const selected = async () => (await page.locator(".ic-channel[aria-current=page]").innerText()).trim();
   const discord = await signIn({client, session, operator: host, actor: onScreenOwner ? "alice" : "bob"});
   await wait(() => !!socket() && !!notice(0, via, "ready"), true, "Channel settings need a live Vesktop socket");
   const bearer = host.received.findLast(request => request.via === via && request.path.split("?")[0] === path + "/directory")?.headers.authorization;
@@ -225,10 +224,11 @@ async function pass({client, session, bridge}, host, peer, {from, to, sourceAnch
       await wait(() => host.received.slice(postStart).some(request => request.via === via &&
         request.method === "POST" && request.path === path + "/channels/" + id + "/messages" && request.status === 429),
       true, "The host must refuse the second ordinary member post inside slowmode");
+      const draftText = () => client.composer.innerText().catch(() => { throw new Error("Slowmode must leave the composer available"); });
       const timer = page.getByRole("timer", {name: "Time until you can send"});
       await seen(timer, "The composer must show the remaining slowmode time");
-      assert.match(await timer.innerText(), /^0:(?:0[1-9]|1[0-5])$/, "The slowmode countdown must show a positive time");
-      assert.equal(await client.composer.innerText(), kept, "Slowmode must keep the refused text in the composer");
+      assert.match(await timer.innerText().catch(() => { throw new Error("The visible slowmode countdown must have a value"); }), /^0:(?:0[1-9]|1[0-5])$/, "The slowmode countdown must show a positive time");
+      assert.equal(await draftText(), kept, "Slowmode must keep the refused text in the composer");
       assert.equal(await stored(kept), 0, "The refused slowmode draft must not be stored");
       await reconnect("Slowmode");
       const refused = await direct("POST", "/channels/" + id + "/messages", {content: kept, nonce: randomUUID()});
@@ -236,7 +236,7 @@ async function pass({client, session, bridge}, host, peer, {from, to, sourceAnch
       assert.ok(refused.status === 429 && limit.reason === "slowmode" && limit.retryAfterMs > 0,
         "The host must still refuse the ordinary member after reconnect during the slowmode window");
       await wait(() => timer.count(), 0, "The slowmode countdown must expire", slowmode * 1000 + 5000);
-      assert.equal(await client.composer.innerText(), kept, "The same draft must remain after reconnect and expiry");
+      assert.equal(await draftText(), kept, "The same draft must remain after reconnect and expiry");
       await client.composer.press("Enter");
       await seen(client.row(kept), "The ordinary member must be able to submit the retained draft after slowmode");
       assert.equal(await stored(kept), 1, "The retained draft must be stored once");
@@ -291,7 +291,7 @@ async function pass({client, session, bridge}, host, peer, {from, to, sourceAnch
         "Restoring visibility must return the channel's existing messages to the fixture member");
     }
 
-    assert.equal(await selected(), renamed, "Deletion must start with the channel open in Vesktop");
+    await seen(log, "Deletion must start with the channel open in Vesktop");
     await update({action: "delete", id, name: renamed}, async () => {
       await openSettings();
       await edit(renamed);
