@@ -141,7 +141,8 @@ export async function run({client}, room = "nintendo") {
   await expectFocus(post(edited), "Saving the edit");
 
   const remove = async () => {
-    await choose("Delete Message");
+    // Discord's focused-message shortcut opens the same confirmation as the menu.
+    await press("Backspace");
     await shown(dialog, "Delete confirmation");
     await visible("Opening the delete confirmation");
   };

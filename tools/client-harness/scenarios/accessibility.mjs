@@ -68,7 +68,7 @@ export async function run({client, bridge}) {
   }
 
   if (memberFixture) await client.signIn();
-  else await client.open();
+  else await client.pin().evaluate(pin => pin.click());
   await client.rows.first().waitFor();
   // Audit the idle community after moving off the server shortcut's tooltip.
   await page.locator(".ic-history").hover({position: {x: 5, y: 5}});
