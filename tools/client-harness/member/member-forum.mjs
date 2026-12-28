@@ -1,8 +1,8 @@
-/* global document -- selectors run inside Vesktop */
 import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
 import {acceptanceTarget} from "../../../apps/vencord/fixtures/desktopAcceptance.mjs";
 import {startMemberOperator} from "./operator.mjs";
+import {memberPageState} from "./screen-cleanup.mjs";
 import {approveSignIn, signIn} from "./sign-in.mjs";
 
 export const operator = startMemberOperator;
@@ -22,7 +22,8 @@ const privateOwner = post("Fixture moderator-only thread");
 const replies = ["Fixture reply by the member", "Fixture reply by the owner"];
 const listTitles = page => page.threads.map(({thread}) => thread.title);
 const forumControls = ".ic-forum, .ic-forum-thread, .ic-forum-message, .ic-forum-composer, .ic-forum-toolbar, " +
-  "[aria-label='Filter by tag'], [aria-label='Sort threads'], [aria-label='Thread visibility'], [aria-label='Thread view']";
+  "[aria-label='Filter by tag'], [aria-label='Sort threads'], [aria-label='Thread visibility'], [aria-label='Thread view'], " +
+  "[aria-label='Reply to thread'], [aria-label='New thread title'], [aria-label='Starter message']";
 
 function screen(desktop, host, actor) {
   const {client, bridge: {via}} = desktop, {page} = client;
@@ -33,8 +34,11 @@ function screen(desktop, host, actor) {
   const region = page.getByRole("region", {name: forum + " (forum)", exact: true});
   const rows = region.locator(".ic-forum-thread");
   const detail = title => page.getByRole("region", {name: title + " (thread)", exact: true});
-  const select = name => page.getByRole("combobox", {name, exact: true});
-  return {page, client, via, signInArgs, wait, request, region, rows, detail, select,
+  const selector = name => page.getByRole("combobox", {name, exact: true});
+  const select = (name, value) => selector(name).selectOption(value).catch(() => {
+    throw new Error(`The forum must offer ${name} option ${value}`);
+  });
+  return {page, client, via, signInArgs, wait, request, region, rows, detail, select, selector,
     auth() {
       const value = request(0, "/directory")?.headers.authorization;
       assert.ok(value?.startsWith("Bearer "), "The Vesktop profile must have a member bearer");
@@ -69,16 +73,11 @@ function screen(desktop, host, actor) {
       await wait(() => !!socket() && socket() !== previous &&
         host.events.slice(after).some(event => event.via === via && event.op === "ready"), true, "Vesktop must reconnect");
     },
-    async absent(values, label, clearControls = false) {
-      const {html, text, inputs, controls} = await page.evaluate(selector => ({
-        html: document.documentElement.outerHTML,
-        text: document.documentElement.textContent,
-        inputs: Array.from(document.querySelectorAll("input, textarea, select"), input => input.value),
-        controls: document.querySelectorAll(selector).length
-      }), forumControls);
-      assert.ok(!values.some(value => html.includes(value) || text.includes(value) || inputs.some(input => input.includes(value))),
-        label);
-      if (clearControls) assert.equal(controls, 0, "Losing the forum must remove all its controls");
+    async absent(absent, label, clearControls = false) {
+      const state = await memberPageState(page, {absent, extra: [forumControls], permitted: [".ic-channel:not([id$='" + forum + "'])", ".ic-members", ".ic-message", ".ic-composer",
+        "[contenteditable=true]", "[role=textbox]:not([aria-label='Starter message'], [aria-label='Reply to thread'])"]});
+      assert.equal(state.hasData, false, label);
+      if (clearControls) assert.equal(state.controls, 0, "Losing the forum must remove all its controls");
     }
   };
 }
@@ -105,7 +104,9 @@ export async function run({operators: [host], openSecond, ...primary}) {
   await signIn(member.signInArgs);
   const dialog = await settings(owner);
   await button(dialog, "Create channel or category").click();
-  await dialog.getByLabel("Type", {exact: true}).selectOption("forum");
+  await dialog.getByRole("combobox", {name: /^Type/}).selectOption("forum").catch(() => {
+    throw new Error("Channel creation must offer the Forum type");
+  });
   await dialog.getByLabel("Name", {exact: true}).fill(forum);
   await dialog.getByLabel("Post guidelines", {exact: true}).fill(guidelines);
   await dialog.getByLabel("Name of tag 1", {exact: true}).fill(required);
@@ -205,10 +206,10 @@ export async function run({operators: [host], openSecond, ...primary}) {
   await more.click();
   await member.list(newest);
   await more.waitFor({state: "hidden"});
-  await member.select("Filter by tag").selectOption(optionalId);
+  await member.select("Filter by tag", optionalId);
   await member.list([last.title]);
   assert.equal((await assertList(member, [last.title], "?tag=" + optionalId)).nextCursor, null);
-  await member.select("Filter by tag").selectOption("");
+  await member.select("Filter by tag", "");
   await owner.list(newest.slice(0, 20));
   const followUp = "Fixture later activity";
   await button(owner.region, "Load more threads").click();
@@ -219,10 +220,10 @@ export async function run({operators: [host], openSecond, ...primary}) {
   const latest = [first.title, ...newest.slice(0, -1)];
   await owner.list(latest.slice(0, 20));
   await assertList(owner, latest.slice(0, 20));
-  await owner.select("Sort threads").selectOption("created");
+  await owner.select("Sort threads", "created");
   await owner.list(newest.slice(0, 20));
   await assertList(owner, newest.slice(0, 20), "?sort=created");
-  await owner.select("Sort threads").selectOption("latest");
+  await owner.select("Sort threads", "latest");
   await owner.list(latest.slice(0, 20));
 
   await member.list(latest.slice(0, 20));
@@ -247,11 +248,11 @@ export async function run({operators: [host], openSecond, ...primary}) {
   assert.deepEqual((await read(owner, pathOf(thread))).messages, state.messages);
   await Promise.all([owner.back(), member.back()]);
   await owner.list(latest.slice(0, 20));
-  await owner.select("Sort threads").selectOption("created");
+  await owner.select("Sort threads", "created");
   await owner.region.getByRole("img", {name: "Pinned", exact: true}).waitFor();
   await owner.list(latest.slice(0, 20));
   await assertList(owner, latest.slice(0, 20), "?sort=created");
-  await owner.select("Sort threads").selectOption("latest");
+  await owner.select("Sort threads", "latest");
   await owner.list(latest.slice(0, 20));
   await owner.open(last);
   await button(owner.detail(last.title), "Archive").click();
@@ -260,12 +261,12 @@ export async function run({operators: [host], openSecond, ...primary}) {
   const active = latest.filter(name => name !== last.title);
   await owner.list(active);
   await member.list(active);
-  await owner.select("Thread view").selectOption("archived");
+  await owner.select("Thread view", "archived");
   await owner.list([last.title]);
   await assertList(owner, [last.title], "?archived=true");
   await read(member, listPath + "?archived=true", 403);
-  assert.equal(await member.select("Thread view").count(), 0);
-  await owner.select("Thread view").selectOption("open");
+  assert.equal(await member.selector("Thread view").count(), 0);
+  await owner.select("Thread view", "open");
   await owner.list(active);
 
   await create(member, privateMember, true);
@@ -296,14 +297,14 @@ export async function run({operators: [host], openSecond, ...primary}) {
   async function publicState() {
     const saved = [];
     for (const view of [owner, member]) {
-      await view.select("Thread visibility").selectOption("public");
+      await view.select("Thread visibility", "public");
       await view.list(active);
       await view.open(first);
       await view.messages(first, transcript, ["Pinned", "Locked"]);
       await view.back();
       saved.push(await assertList(view, active), await read(view, pathOf(thread)));
     }
-    await owner.select("Thread view").selectOption("archived");
+    await owner.select("Thread view", "archived");
     await owner.list([last.title]);
     await owner.open(last);
     await owner.messages(last, [], ["Archived"]);
@@ -322,7 +323,7 @@ export async function run({operators: [host], openSecond, ...primary}) {
     await view.client.room("general").waitFor();
     assert.ok(view.auth() !== previousBearers[index], "The same member must return with a new session");
     await view.forum();
-    await view.select("Thread visibility").selectOption("private");
+    await view.select("Thread visibility", "private");
   }
   assert.deepEqual(await privacy(), evidence, "Restart must retain private threads and their access");
   assert.deepEqual(await publicState(), saved, "Restart must retain forum rows, transcripts, tags and lifecycle flags");
