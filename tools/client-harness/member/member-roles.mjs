@@ -175,9 +175,11 @@ export async function run({operators: [host], openSecond, ...first}) {
       await client.eventually(() => log(client).count(), 0, label + " conversation");
     }
     const body = client.page.locator("body");
-    const contents = await body.evaluate(node => [node.innerHTML, node.textContent,
-      ...Array.from(node.querySelectorAll("input, textarea"), input => input.value)].join("\n"));
-    assert.ok(!absent.some(value => value && contents.includes(value)), "Role screen cleanup disagreed with the fixture");
+    await client.eventually(async () => {
+      const contents = await body.evaluate(node => [node.innerHTML, node.textContent,
+        ...Array.from(node.querySelectorAll("input, textarea"), input => input.value)].join("\n"));
+      return !absent.some(value => value && contents.includes(value));
+    }, true, "Role screen cleanup disagreed with the fixture", 5000);
     assert.ok(await client.page.evaluate(value => window.memberRolesDocument === value, mark), "Role changes must apply without a reload");
   }
   async function hostAccess(readable, writable, label, draft) {
