@@ -196,7 +196,11 @@ fn client_harness(public_key: &Path) {
 // Only the selected receipt fields leave the disposable MongoDB fixture.
 fn moderation_audit(db: &Database) {
     let events = [
-        "timeout_applied", "timeout_removed", "member_kicked", "member_banned", "member_unbanned",
+        "timeout_applied",
+        "timeout_removed",
+        "member_kicked",
+        "member_banned",
+        "member_unbanned",
     ];
     let receipts: Vec<_> = db
         .collection::<Document>("audit")

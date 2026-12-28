@@ -18,6 +18,7 @@ const actions = {
   ban: ["/bans", "member_banned", "Ban", "Ban"],
   unban: ["/bans/removals", "member_unbanned", "Remove ban of", "Remove ban"]
 };
+const menuLabels = {timeout: /^(Time out|Timeout|Change timeout of) /i, endTimeout: /^Remove timeout/i, kick: /^Kick /i, ban: /^Ban /i};
 const general = "/channels/general/messages";
 const memberName = id => "Member " + id.slice(2, 10);
 const minimum = 1;
@@ -78,7 +79,8 @@ export async function run({operators: [host], openSecond, ...desktop}) {
     await member.click({button: "right"}).catch(() => { throw new Error("The target must be in the member list"); });
     await see(client.menu, "The member menu must open");
   }
-  const menuAction = (client, kind) => client.menu.locator(`[role="menuitem"][id$="-ic-${kind}"]`);
+  const menuAction = (client, kind) => client.menu.getByRole("menuitem", {name: menuLabels[kind]})
+    .or(client.menu.locator(`[role="menuitem"][id$="ic-${kind}"]`));
   async function uiAction(kind, target, reason) {
     const {client, bridge} = desktop, {page} = client;
     const name = memberName(target), [suffix, , heading, confirm] = actions[kind];
@@ -111,13 +113,14 @@ export async function run({operators: [host], openSecond, ...desktop}) {
   let member = await host.openMember();
   const target = member.memberId;
   const readable = "Fixture message retained through moderation";
-  await host.post("general", readable);
+  await host.messages("general", member).post(readable);
   await signIn({...desktop, operator: host, actor: "alice"});
   const ownerAuth = await fixtureBearer(owner);
   let memberAuth = await fixtureBearer(member);
   await uiAction("timeout", target, "Fixture owner timeout");
   await send(memberAuth, 403, "The host must refuse a post during the owner's timeout");
   assert.ok((await host.messages("general", member).history()).some(row => row.content === readable), "A timed-out member must still read");
+  assert.ok((await owner.timeouts())?.timeouts.some(row => row.member === target), "The host must list the running timeout for the owner");
   await uiAction("endTimeout", target, "Fixture owner restores posting");
   await send(memberAuth, 200, "The owner can restore posting early");
   await uiAction("kick", target, "Fixture owner kick");
@@ -155,11 +158,13 @@ export async function run({operators: [host], openSecond, ...desktop}) {
     const {revision} = await (await direct(ownerAuth, "/roles")).json();
     const assignments = await Promise.all([[target, held], [peer.memberId, peerRole]].filter(([, role]) => role)
       .map(async ([member, role]) => ({member, generation: await generation(member), roleIds: [role.id]})));
+    const after = host.received.length;
     await status(await direct(ownerAuth, "/roles", "PUT", {
       revision, roles: [common, plain, mod, senior], channels: initialRoles.channels, assignments
     }), 200, "The fixture must set the ranks through the host");
+    await client.eventually(() => !!bearer(bridge.via, after), true, "Vesktop must refresh after a rank change");
     for (const named of new Set([held, peerRole].filter(Boolean))) {
-      await see(page.getByText(named.name, {exact: true}), "Vesktop must show the new member rank");
+      await see(page.locator(".ic-members").getByText(named.name).first(), "Vesktop must show the new member rank");
     }
   }
   async function denied(target, label) {
@@ -175,6 +180,7 @@ export async function run({operators: [host], openSecond, ...desktop}) {
   }
   await setRanks(plain);
   await denied(peer.memberId, "An ordinary member acting on a lower-ranked member");
+  await status(await direct(auth(), "/bans"), 403, "An ordinary member must be refused the ban list");
   await setRanks(mod);
   await openMenu(client, peer.memberId);
   for (const kind of ["timeout", "kick", "ban"]) await see(menuAction(client, kind), "A moderator must be offered " + kind + " for a lower rank");
@@ -201,6 +207,7 @@ export async function run({operators: [host], openSecond, ...desktop}) {
     await see(client.row(readable), label + " must leave existing messages readable");
   };
   await ready(0);
+  const appliedAt = Date.now();
   const {until} = await fixtureAction("timeout", target, "Fixture timeout to expire in Vesktop", uiSeconds);
   await checkTimeout(until, "A running timeout");
   const during = "Fixture live post during timeout";
@@ -213,6 +220,7 @@ export async function run({operators: [host], openSecond, ...desktop}) {
   await checkTimeout(until, "A timeout after reconnect");
   await see(client.composer, "The composer must return after 60 measured seconds", Math.max(1, until - Date.now()) + 10_000);
   assert.ok(Date.now() >= until, "The composer must not return before the host deadline");
+  console.log(`member-moderation: composer restored after ${((Date.now() - appliedAt) / 1000).toFixed(1)} seconds`);
   await send(auth(), 200, "The host must allow posting after expiry");
   const {until: manualEnd} = await fixtureAction("timeout", target, "Fixture timeout to lift early", uiSeconds);
   await checkTimeout(manualEnd, "A second timeout");
@@ -240,19 +248,27 @@ export async function run({operators: [host], openSecond, ...desktop}) {
     await button(page, "Check again").click();
     await approveSignIn(signInArgs);
   };
+  async function rejoin(label) {
+    assert.ok(!(await owner.directory()).members.some(row => row.id === target), "The member must have left before rejoining");
+    const start = host.events.length, before = host.received.length;
+    await retry();
+    await joinIfOffered(client, "bob");
+    await ready(start);
+    assert.ok(request(bridge.via, "/membership/join", before, "POST"), "Vesktop must submit a new join to the host");
+    await see(client.row(readable), label);
+  }
   await remove("kick", "kicked", page.getByText("You were kicked from this server", {exact: true}));
-  await retry();
-  await joinIfOffered(client, "bob");
-  await see(client.row(readable), "The kicked member must regain access after joining");
+  await rejoin("The kicked member must regain access after joining");
   const banned = page.getByText("You are banned from this server", {exact: true});
   await remove("ban", "banned", banned);
+  const bannedSignIn = host.received.length;
   await retry();
   await see(banned, "A new sign-in must be refused while the ban holds");
+  assert.ok(host.received.slice(bannedSignIn).some(row => row.via === bridge.via && row.method === "POST" &&
+    row.path === base + "/membership/resume" && row.status === 403), "The host must refuse the new sign-in");
   assert.equal(await button(page, "Join community").count(), 0, "A banned account must have no join action");
   await fixtureAction("unban", target, "Fixture member pass unban");
-  await retry();
-  await joinIfOffered(client, "bob");
-  await see(client.row(readable), "The unbanned member must regain access after joining");
+  await rejoin("The unbanned member must regain access after joining");
 
   const audit = await host.moderationAudit();
   assert.equal(audit.length, expected.size, "MongoDB must store one receipt per success and none per refusal or natural expiry");

@@ -123,9 +123,9 @@ export async function startMemberOperator(_host, {assets, build, extraPeople}) {
       }
       return directory;
     };
-    const openMember = async (actor = "bob", expectedMember) => {
+    const openMember = async (actor = "bob") => {
       const native = await loadDesktop({gateway: {ca, port: front.port}, issuer: peer, pair: code => call("pair", {code, actor})});
-      const member = await client(native, actor === "bob" ? 1 : 2, expectedMember);
+      const member = await client(native, actor === "bob" ? 1 : 2);
       cleanup.push(member.close);
       return member;
     };
