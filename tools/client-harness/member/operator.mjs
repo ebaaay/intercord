@@ -52,12 +52,21 @@ async function gateway(directory, publicKey, cleanup) {
       if (start !== -1) return value.slice(start + prefix.length);
     }
   }
-  const port = Number(await read("harness-gateway "));
-  assert.ok(Number.isInteger(port) && port > 0 && port <= 65535, "Invalid fixture gateway port");
-  return {port, async moderationAudit() {
-    child.stdin.write("moderation-audit\n");
-    return JSON.parse(await read("harness-audit "));
-  }};
+  const port = async () => {
+    const number = Number(await read("harness-gateway "));
+    assert.ok(Number.isInteger(number) && number > 0 && number <= 65535, "Invalid fixture gateway port");
+    return number;
+  };
+  async function command(name, prefix) {
+    child.stdin.write(name + "\n");
+    return JSON.parse(await read(prefix));
+  }
+  return {port: await port(), moderationAudit: () => command("moderation-audit", "harness-audit "),
+    forumCounts: () => command("forum-counts", "harness-forum-counts "),
+    async restart() {
+      child.stdin.write("restart\n");
+      return port();
+    }};
 }
 
 function issuerLine(peer) {
@@ -93,8 +102,8 @@ export async function startMemberOperator(_host, {assets, build, extraPeople}) {
     }
     const [peer] = await once(worker, "message", {signal: AbortSignal.timeout(20_000)});
     cleanup.push(() => call("close"));
-    const {port, moderationAudit} = await gateway(directory, peer.publicKey, cleanup);
-    const line = openLine(port, host);
+    const backend = await gateway(directory, peer.publicKey, cleanup);
+    const line = openLine(backend.port, host);
     const issuer = issuerLine(peer);
     const operator = {...line, host, address, issuer, stop,
       desktopSockets: (via = "desktop") => line.sockets.filter((_, index) => line.connections[index].via === via)
@@ -114,7 +123,7 @@ export async function startMemberOperator(_host, {assets, build, extraPeople}) {
     }, assets, operators: [operator], via: "fixture owner", faults: {}, activity() {}, violation() {}});
     cleanup.push(() => front.close());
     const native = await loadDesktop({gateway: {ca, port: front.port}, issuer: peer, pair: code => call("pair", {code, actor: "alice"})});
-    const owner = await client(native, 0);
+    let owner = await client(native, 0);
     cleanup.push(owner.close);
     const directoryData = new Set();
     const rememberDirectory = directory => {
@@ -158,7 +167,17 @@ export async function startMemberOperator(_host, {assets, build, extraPeople}) {
         return messages.map(remember);
       }};
     }
-    return {...operator, owner, second, hidden, hiddenName, openMember, rememberDirectory, moderationAudit,
+    const forumData = new Set();
+    return {...operator, owner, second, hidden, hiddenName, openMember, rememberDirectory,
+      moderationAudit: backend.moderationAudit, forumCounts: backend.forumCounts,
+      rememberForumData: (...values) => values.forEach(value => forumData.add(value)),
+      async restart() {
+        line.setPort(await backend.restart());
+        const member = owner.memberId;
+        owner.close();
+        owner = await client(native, 0, member);
+        cleanup.push(owner.close);
+      },
       pair: (code, actor = "bob") => call("pair", {code, actor}),
       deny, messages, post: (channel, content) => messages(channel).post(content),
       async audit(sessions) {
@@ -167,6 +186,7 @@ export async function startMemberOperator(_host, {assets, build, extraPeople}) {
         const directory = await owner.directory();
         const data = [["host", host], ["community ID", id], ["community name", directory.name]];
         for (const value of directoryData) data.push(["earlier channel or category data", value]);
+        for (const value of forumData) data.push(["forum data", value]);
         for (const {id, name, topic} of [...directory.channels, ...directory.categories, ...directory.members]) {
           data.push(["directory ID", id], ["directory name", name], ["channel topic", topic]);
         }
@@ -177,7 +197,9 @@ export async function startMemberOperator(_host, {assets, build, extraPeople}) {
             ["member bearer", headers.authorization?.split(" ")[1]]);
         }
         for (const channel of directory.channels) {
-          for (const message of await messages(channel.id).history()) data.push(["message", message.content]);
+          if (channel.type !== "forum") {
+            for (const message of await messages(channel.id).history()) data.push(["message", message.content]);
+          }
         }
         for (const message of seen) data.push(["message ID", message]);
         return findLeaks({operators: [operator], data, sessions: [...sessions, {answered: discordRequests.map(oauthTraffic), frames: []}], assets,

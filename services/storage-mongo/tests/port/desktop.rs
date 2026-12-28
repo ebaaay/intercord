@@ -175,22 +175,46 @@ fn gateway_at(host: &Fixture, origin: &str, issuer: &str) -> (Service, u16) {
 fn client_harness(public_key: &Path) {
     use std::{fs, os::unix::fs::PermissionsExt};
 
-    let host = Fixture::create();
+    let mut host = Fixture::create();
     fs::copy(public_key, host.dir.join("public")).unwrap();
     let admission = host.dir.join("admission");
     let mut key = [0; 32];
     getrandom::fill(&mut key).unwrap();
     fs::write(&admission, key).unwrap();
     fs::set_permissions(admission, fs::Permissions::from_mode(0o400)).unwrap();
-    let (gateway, port) = gateway(&host);
+    let (mut service, port) = gateway(&host);
     println!("harness-gateway {port}");
     for line in io::stdin().lock().lines() {
         match line.unwrap().as_str() {
             "moderation-audit" => moderation_audit(&host.database()),
+            "forum-counts" => {
+                let db = host.database();
+                let counts = ["forum_threads", "forum_messages", "forum_nonces", "audit", "outbox"]
+                    .map(|name| {
+                        let filter = match name {
+                            "audit" => doc! {"event": {"$regex": "^forum_"}},
+                            "outbox" => doc! {"type": {"$regex": "^forum_"}},
+                            _ => doc! {},
+                        };
+                        db.collection::<Document>(name)
+                            .count_documents(filter)
+                            .run()
+                            .checked()
+                    });
+                println!("harness-forum-counts {}", serde_json::json!(counts));
+            }
+            "restart" => {
+                service.finish();
+                host.stop();
+                host.start();
+                let port;
+                (service, port) = gateway(&host);
+                println!("harness-gateway {port}");
+            }
             _ => panic!("Unexpected harness command"),
         }
     }
-    gateway.finish();
+    service.finish();
 }
 
 // This database holds one community. Its audit keys have several shapes,
