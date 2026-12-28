@@ -110,10 +110,10 @@ export async function startMemberOperator(_host, {assets, build, extraPeople, tw
     const backend = await gateway(directory, peer.publicKey, cleanup, twoCommunities);
     const line = openLine(backend.ports[0], host);
     const peers = twoCommunities ? [{...openLine(backend.ports[1], neighbour.domain), host: neighbour.domain,
-      address: neighbour.domain + "/retro"}] : [];
+      address: neighbour.domain + "/retro", pinName: neighbour.name}] : [];
     const issuer = issuerLine(peer);
     let restarting;
-    const operator = {...line, host, address, issuer, stop, peers,
+    const operator = {...line, host, address, issuer, stop, peers, pinName: twoCommunities ? "Retro Games" : undefined,
       request: (...args) => restarting ? restarting.then(() => line.request(...args)) : line.request(...args),
       desktopSockets: (via = "desktop") => line.sockets.filter((_, index) => line.connections[index].via === via)
     };

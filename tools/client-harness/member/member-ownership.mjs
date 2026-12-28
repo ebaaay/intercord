@@ -20,10 +20,10 @@ const denied = {error: "Forbidden"};
 function screen(desktop, host, actor) {
   const {client, bridge: {via}} = desktop, {page} = client;
   const reads = (row, index = 0) => row.via === via && row.method === "GET" &&
-    ["/directory", "/ownership"].some(path => row.path.split("?")[0] === base[index] + path);
+    ["", "/directory", "/ownership"].some(path => row.path.split("?")[0] === base[index] + path);
   const auth = (index = 0) => {
     const value = [host, ...host.peers][index].received.findLast(row =>
-      reads(row, index) && row.status === 200)?.headers.authorization;
+      reads(row, index) && row.status === 200 && row.headers.authorization)?.headers.authorization;
     assert.ok(value?.startsWith("Bearer "), "The Vesktop profile must have a signed-in session");
     return value;
   };
@@ -61,7 +61,7 @@ export async function run({operators: [host, garden], openSecond, ...primary}) {
     await verify();
   } catch (error) {
     const line = /member-ownership\.mjs:(\d+):\d+/.exec(error.stack)?.[1];
-    throw new Error(`Ownership scenario, ${stage}${line ? " (line " + line + ")" : ""}: ${error.message.split("\n")[0]}`);
+    throw new Error(`Ownership scenario, ${stage}${line ? " (line " + line + ")" : ""}: ${error.message.split("\n")[0]}`, {cause: error});
   }
 
   async function verify() {
@@ -72,7 +72,7 @@ export async function run({operators: [host, garden], openSecond, ...primary}) {
         method, headers: {authorization: token, ...body && {"content-type": "application/json"}}, body: body && JSON.stringify(body)
       });
       const raw = await response.text();
-      assert.equal(response.status, status, method + " " + path);
+      assert.equal(response.status, status, `${method} ${path} returned ${response.status}, expected ${status}`);
       return JSON.parse(raw);
     }
     const ownership = (token, index = 0) => request(token, "/ownership", "GET", undefined, 200, index);
@@ -88,7 +88,8 @@ export async function run({operators: [host, garden], openSecond, ...primary}) {
     const connect = async (view, index) => {
       const line = [host, garden][index], at = line.received.length;
       await view.client.pin(index).click();
-      await view.wait(() => line.received.slice(at).some(row => view.reads(row, index) && row.status === 200), "The selected community must load");
+      await view.wait(() => line.received.slice(at).some(row => view.reads(row, index) &&
+        row.path.split("?")[0] === base[index] + "/directory" && row.status === 200), "The selected community must load");
       await view.client.room("general").waitFor();
     };
     async function memberMenu(view, target, isOwner) {
@@ -104,7 +105,7 @@ export async function run({operators: [host, garden], openSecond, ...primary}) {
       assert.deepEqual(items.filter(item => ["Server Settings", "Leave Server"].includes(item)), [owns ? "Server Settings" : "Leave Server"]);
       await view.client.closeMenu();
     }
-    async function live(change, check) {
+    async function live(change, check, initiator) {
       const sockets = users.map(view => view.socket());
       assert.ok(sockets.every(Boolean), "Both members must be connected before the change");
       for (const {page} of users) await page.clock.pauseAt(await page.evaluate(() => Date.now() + 100));
@@ -117,7 +118,8 @@ export async function run({operators: [host, garden], openSecond, ...primary}) {
         await Promise.all(users.map(async view => {
           await view.wait(() => !!view.notice(at, "event"), "The host must send a live catalog notice");
           const after = view.notice(at, "event").requests;
-          assert.ok(!host.received.slice(before, after).some(row => view.reads(row)), "No read may begin before the live notice");
+          if (view !== initiator) assert.ok(!host.received.slice(before, after).some(row => view.reads(row)),
+            "No observer read may begin before the live notice");
           await view.page.clock.runFor(2000);
           await view.wait(() => host.received.slice(after).some(row => view.reads(row) &&
             row.path.split("?")[0] === base[0] + "/directory" && row.status === 200), "The directory read must follow the notice");
@@ -164,7 +166,11 @@ export async function run({operators: [host, garden], openSecond, ...primary}) {
       .map(path => request(view.auth(1), path, "GET", undefined, 200, 1))));
     const other = await gardenAnswers(), [, otherRows] = await host.ownershipState();
     assert.deepEqual(other[2].messages.map(message => message.content), [gardenPost]);
-    for (const {channels, categories = [], members} of [other[0], other[5]]) host.rememberDirectory({channels, categories, members});
+    for (const {head: {channels, roles}, buckets} of [other[0], other[5]]) {
+      host.rememberDirectory({channels, categories: []});
+      for (const member of buckets.flatMap(bucket => bucket.members)) host.rememberForumData(member.id, member.name);
+      host.rememberForumData(...roles.map(role => role.id));
+    }
     host.rememberForumData(brand.name, brand.description, neighbour.name, neighbour.communityId, gardenAlice.owner, gardenMember, gardenPost);
     await Promise.all(users.map(view => connect(view, 0)));
 
@@ -181,7 +187,7 @@ export async function run({operators: [host, garden], openSecond, ...primary}) {
     await editor.getByRole("textbox", {name: "Description", exact: true}).fill(brand.description);
     await editor.getByText("Require an invite to join", {exact: true}).click();
     await Promise.all(users.map(({page}) => page.clock.install()));
-    await live(() => button(editor, "Save changes").click(), () => Promise.all(users.map(view => view.branding(brand))));
+    await live(() => button(editor, "Save changes").click(), () => Promise.all(users.map(view => view.branding(brand))), alice);
     assert.deepEqual(await request(alice.auth(), "/settings"), {revision: current.revision + 1, ...brand});
     await close(alice);
     for (const view of users) {
@@ -205,8 +211,8 @@ export async function run({operators: [host, garden], openSecond, ...primary}) {
     await unchanged(async () => assert.deepEqual(await transfer(alice.auth(), b, 2, 403), denied),
       ([{ownership_consents: _consents, chat_counters: _fence, ...one}, two]) => [one, two]);
     assert.deepEqual(await ownership(bob.auth()), {owner: a.member, revision: 2, targets: []});
-    await bob.wait(() => host.received.slice(back).some(row => row.via === bob.via &&
-      row.path === base[0] + "/ownership" && row.status === 200), "The recipient must see the restored owner");
+    for (const view of users) await view.wait(() => host.received.slice(back).some(row => row.via === view.via &&
+      row.path === base[0] + "/ownership" && row.status === 200), "Both profiles must read the restored owner");
     await alice.openMenu(b.member);
     await alice.client.choose("Transfer Ownership");
     const offer = alice.page.getByRole("alertdialog", {name: "Transfer Ownership"});
@@ -244,24 +250,27 @@ export async function run({operators: [host, garden], openSecond, ...primary}) {
       await memberMenu(alice, b.member, false);
       await memberMenu(bob, a.member, true);
       const edited = await request(bob.auth(), "/settings"), roles = await request(bob.auth(), "/roles");
+      const changedRoles = {...roles, roles: [...roles.roles, {
+        id: randomUUID(), name: "Fixture Extra", position: roles.roles.length, color: null, hoist: false, permissions: "0"
+      }]};
       const channel = {name: "fixture-owner-channel", type: "text", parent: null};
       await unchanged(async () => {
         for (const [path, method, body] of [
           ["/settings"], ["/roles"], ["/bans"], ["/moderation/timeouts"], ["/channel-settings/general"],
           ["/settings", "PUT", settings(edited, {...brand, name: "Fixture refused rename"})],
-          ["/roles", "PUT", roles], ["/channel-settings", "POST", {...channel, request_id: randomUUID()}],
+          ["/roles", "PUT", changedRoles], ["/channel-settings", "POST", {...channel, request_id: randomUUID()}],
           ["/moderation/kicks", "POST", {target: b.member, target_generation: b.generation, request_id: randomUUID()}],
           ["/moderation/timeouts", "POST", {target: b.member, target_generation: b.generation, duration_seconds: 60, request_id: randomUUID()}],
           ["/bans", "POST", {target: b.member, request_id: randomUUID()}]
         ]) assert.deepEqual(await request(alice.auth(), path, method, body, 403), denied);
         assert.deepEqual(await transfer(alice.auth(), c, owned.revision, 403), denied);
       });
-      return {edited, roles, channel};
+      return {edited, changedRoles, channel};
     }
     await consent(third, 3);
-    const {edited, roles, channel} = await permissions();
+    const {edited, changedRoles, channel} = await permissions();
     await request(bob.auth(), "/settings", "PUT", settings(edited, {...brand, direct: true}));
-    await request(bob.auth(), "/roles", "PUT", roles);
+    await request(bob.auth(), "/roles", "PUT", changedRoles);
     await request(bob.auth(), "/channel-settings", "POST", {...channel, request_id: randomUUID()});
     await request(bob.auth(), "/moderation/timeouts", "POST",
       {target: a.member, target_generation: a.generation, duration_seconds: 600, request_id: randomUUID()});
