@@ -184,7 +184,7 @@ export async function run({operators: [host], openSecond, ...first}) {
     const before = await host.messages(channel).history();
     const actor = via(second);
     const read = await result(await direct(actor, messages), readable ? 200 : 403, "Role history result disagreed with the fixture");
-    if (readable) assert.deepEqual(read.map(({id, content}) => [id, content]), before.map(({id, content}) => [id, content]),
+    if (readable) assert.deepEqual(read.messages.map(({id, content}) => [id, content]), before.map(({id, content}) => [id, content]),
       "Both member and owner must read the complete channel history");
     const content = "Fixture direct post " + label;
     await result(await direct(actor, messages, "POST", {content, nonce: randomUUID()}), writable ? 200 : 403,
