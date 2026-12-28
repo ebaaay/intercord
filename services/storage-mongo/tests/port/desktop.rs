@@ -215,39 +215,40 @@ fn client_harness(public_key: &Path) {
     getrandom::fill(&mut key).unwrap();
     fs::write(&admission, key).unwrap();
     fs::set_permissions(admission, fs::Permissions::from_mode(0o400)).unwrap();
-    let launch = |host: &Fixture, origin, community| {
-        start_gateway_with(
-            host,
-            origin,
-            "https://id.intercord.test",
-            "1048576",
-            true,
-            community,
-        )
+    let scopes = [(ORIGIN, super::COMMUNITY), (neighbour, second)];
+    let launch = |host: &Fixture, previous: &[[u32; 3]]| {
+        let (mut services, mut ports, mut processes) = (Vec::new(), Vec::new(), Vec::new());
+        for (index, (origin, community)) in
+            scopes.into_iter().take(1 + usize::from(both)).enumerate()
+        {
+            let (mut service, port) = start_gateway_with(
+                host,
+                origin,
+                "https://id.intercord.test",
+                "1048576",
+                true,
+                community,
+            );
+            let pids = process_ids(&mut service, host);
+            if let Some(old) = previous.get(index) {
+                assert_restarted(*old, pids);
+            }
+            services.push(service);
+            ports.push(port.to_string());
+            processes.push(pids);
+        }
+        println!("harness-gateway {}", ports.join(" "));
+        (services, processes)
     };
-    let (mut service, port) = launch(&host, ORIGIN, super::COMMUNITY);
-    let mut other = both.then(|| launch(&host, neighbour, second));
-    let mut processes = process_ids(&mut service, &host);
-    let mut other_processes = other
-        .as_mut()
-        .map(|(service, _)| process_ids(service, &host));
-    let announce = |port, other: &Option<(Service, u16)>| {
-        println!(
-            "harness-gateway {port} {}",
-            other.as_ref().map_or(0, |(_, port)| *port)
-        );
-    };
-    announce(port, &other);
+    let (mut services, mut processes) = launch(&host, &[]);
     for line in io::stdin().lock().lines() {
         match line.unwrap().as_str() {
             "moderation-audit" => moderation_audit(&host.database()),
             "ownership-state" if both => {
+                let db = host.database();
                 println!(
                     "harness-ownership-state {}",
-                    serde_json::json!([
-                        stored_state(&host.database(), super::COMMUNITY),
-                        stored_state(&host.database(), second)
-                    ])
+                    serde_json::json!(scopes.map(|(_, id)| stored_state(&db, id)))
                 );
             }
             "forum-counts" => {
@@ -273,30 +274,18 @@ fn client_harness(public_key: &Path) {
                 println!("harness-forum-counts {}", serde_json::json!(counts));
             }
             "restart" => {
-                service.finish();
-                if let Some((peer, _)) = other.take() {
-                    peer.finish();
+                for service in services.drain(..) {
+                    service.finish();
                 }
                 host.stop();
                 host.start();
-                let port;
-                (service, port) = launch(&host, ORIGIN, super::COMMUNITY);
-                other = both.then(|| launch(&host, neighbour, second));
-                let next = process_ids(&mut service, &host);
-                assert_restarted(processes, next);
-                if let Some((peer, _)) = other.as_mut() {
-                    let next = process_ids(peer, &host);
-                    assert_restarted(other_processes.replace(next).unwrap(), next);
-                }
-                processes = next;
-                announce(port, &other);
+                (services, processes) = launch(&host, &processes);
             }
             _ => panic!("Unexpected harness command"),
         }
     }
-    service.finish();
-    if let Some((peer, _)) = other {
-        peer.finish();
+    for service in services {
+        service.finish();
     }
 }
 

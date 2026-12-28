@@ -104,7 +104,8 @@ async function profile(directory, build, operators) {
   await write("state.json", {firstLaunch: false, vencordDir: build, windowBounds: {x: 0, y: 0, width: 1400, height: 900}});
   await write("settings.json", {tray: false, minimizeToTray: false, arRPC: false, enableSplashScreen: false, hardwareAcceleration: false});
   await write("settings/settings.json", {autoUpdate: false, notifyAboutUpdates: false, plugins: {
-    Intercord: {enabled: true, pins: operators.map(({address, pinName}, index) => ({name: pinName ?? names[index], address, after: index}))}, NoTrack: {enabled: true}
+    Intercord: {enabled: true, joinedCommunities: {},
+      pins: operators.map(({address, pinName}, index) => ({name: pinName ?? names[index], address, after: index}))}, NoTrack: {enabled: true}
   }});
   return {home, data};
 }

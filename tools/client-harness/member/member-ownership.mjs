@@ -16,6 +16,17 @@ const general = "/channels/general/messages";
 const brand = {name: "Fixture Lantern Arcade", description: "Fixture lanterns and high scores", direct: false};
 const staff = '[role="menuitem"]:is([id$="intercord-transfer"], [id$="ic-timeout"], [id$="ic-endTimeout"], [id$="ic-kick"], [id$="ic-ban"])';
 const denied = {error: "Forbidden"};
+const transferTitle = "Transfer Ownership";
+
+async function confirm({page}, control) {
+  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
+  try {
+    await page.clock.runFor(600);
+    await control.click();
+  } finally {
+    await page.clock.resume();
+  }
+}
 
 function screen(desktop, host, actor) {
   const {client, bridge: {via}} = desktop, {page} = client;
@@ -49,8 +60,10 @@ function screen(desktop, host, actor) {
     },
     async branding({name, description}) {
       await page.locator(".ic-guild-header").filter({hasText: name}).and(page.getByLabel(description, {exact: true})).waitFor();
-      await client.eventually(() => client.pin().getAttribute("aria-label"),
-        name + " · Intercord · " + acceptanceTarget.address, "The full sidebar label must reflect the server name");
+      await client.eventually(() => page.locator(".ic-rail-icon").evaluateAll(pins => pins.map(pin =>
+        [pin.getAttribute("aria-label"), pin.querySelector(".ic-rail-initials")?.getAttribute("data-initials")])), [
+        [name + " · Intercord · " + acceptanceTarget.address, "FL"], [neighbour.name + " · Intercord · " + host.peers[0].address, "FG"]
+      ], actor + " must see both server labels and their initials");
     }
   };
 }
@@ -81,9 +94,9 @@ export async function run({operators: [host, garden], openSecond, ...primary}) {
       request(token, "/ownership/transfer", "POST", {target, target_generation, revision, request_id: randomUUID()}, status);
     const move = async (owner, target, revision) => assert.deepEqual(await transfer(owner, target, revision),
       {member_id: target.member, revision: revision + 1, retry: false});
-    const close = async view => {
+    const close = async (view, dialog = view.dialog) => {
       await view.page.keyboard.press("Escape");
-      await view.dialog.waitFor({state: "hidden"});
+      await dialog.waitFor({state: "hidden"});
     };
     const connect = async (view, index) => {
       const line = [host, garden][index], at = line.received.length;
@@ -108,7 +121,7 @@ export async function run({operators: [host, garden], openSecond, ...primary}) {
     async function live(change, check, initiator) {
       const sockets = users.map(view => view.socket());
       assert.ok(sockets.every(Boolean), "Both members must be connected before the change");
-      for (const {page} of users) await page.clock.pauseAt(await page.evaluate(() => Date.now() + 100));
+      for (const {page} of users) await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
       try {
         await Promise.all(users.map(({page}) => page.clock.runFor(2000)));
         await alice.wait(() => host.received.every(row => !users.some(view => view.reads(row)) || row.status !== "no answer"),
@@ -141,6 +154,8 @@ export async function run({operators: [host, garden], openSecond, ...primary}) {
     const c = aa.targets.find(target => target.member === charlie.memberId);
     assert.deepEqual(aa, {owner: a.member, revision: 0, targets: [b, c].sort((x, y) => x.member < y.member ? -1 : 1)});
     assert.deepEqual(bb, {owner: a.member, revision: 0, targets: []});
+    assert.equal(a.member, host.owner.memberId);
+    assert.deepEqual([b.generation, c.generation], [1, 1]);
     const unchanged = async (work, keep = states => states) => {
       const before = keep(await host.ownershipState());
       await work();
@@ -157,7 +172,8 @@ export async function run({operators: [host, garden], openSecond, ...primary}) {
     }
     const [gardenAlice, gardenBob] = await Promise.all(users.map(view => ownership(view.auth(1), 1)));
     assert.deepEqual(gardenBob, {owner: gardenAlice.owner, revision: 0, targets: []});
-    assert.equal(gardenAlice.targets.length, 1);
+    assert.deepEqual(gardenAlice, {owner: gardenAlice.owner, revision: 0,
+      targets: [{member: gardenAlice.targets[0]?.member, generation: 1}]});
     const {member: gardenMember} = gardenAlice.targets[0];
     assert.deepEqual(await consent(bob.auth(1), 0, 1), {member_id: gardenMember, target_generation: 1, revision: 0});
     const gardenPost = "Fixture second community retained message";
@@ -188,7 +204,8 @@ export async function run({operators: [host, garden], openSecond, ...primary}) {
     await editor.getByText("Require an invite to join", {exact: true}).click();
     await Promise.all(users.map(({page}) => page.clock.install()));
     await live(() => button(editor, "Save changes").click(), () => Promise.all(users.map(view => view.branding(brand))), alice);
-    assert.deepEqual(await request(alice.auth(), "/settings"), {revision: current.revision + 1, ...brand});
+    const updated = {revision: current.revision + 1, ...brand};
+    assert.deepEqual(await request(alice.auth(), "/settings"), updated);
     await close(alice);
     for (const view of users) {
       const socket = view.socket(), at = host.events.length;
@@ -214,22 +231,23 @@ export async function run({operators: [host, garden], openSecond, ...primary}) {
     for (const view of users) await view.wait(() => host.received.slice(back).some(row => row.via === view.via &&
       row.path === base[0] + "/ownership" && row.status === 200), "Both profiles must read the restored owner");
     await alice.openMenu(b.member);
-    await alice.client.choose("Transfer Ownership");
-    const offer = alice.page.getByRole("alertdialog", {name: "Transfer Ownership"});
+    await alice.client.choose(transferTitle);
+    const offer = alice.page.getByRole("alertdialog", {name: transferTitle});
     assert.ok(await button(offer, "Confirm transfer").isDisabled());
-    await button(offer, "Cancel").click();
-    await offer.waitFor({state: "hidden"});
+    await offer.getByRole("checkbox").check();
+    await unchanged(async () => {
+      await confirm(alice, button(offer, "Confirm transfer"));
+      await offer.getByText(/the member may not have agreed yet/i).waitFor();
+    });
+    await close(alice, offer);
     await bob.openMenu(a.member);
     await bob.client.choose("Agree to become the owner");
     const prompt = bob.page.getByRole("alertdialog", {name: "Agree to become the owner"});
     await prompt.getByText(new RegExp(brand.name)).waitFor();
-    await bob.page.clock.pauseAt(await bob.page.evaluate(() => Date.now() + 100));
-    await bob.page.clock.runFor(600);
-    await button(prompt, "Agree").click();
+    await confirm(bob, button(prompt, "Agree"));
     await prompt.getByRole("status").filter({hasText: "You agreed."}).waitFor();
     assert.deepEqual(await ownership(bob.auth()), {owner: a.member, revision: 2, targets: []});
-    await button(prompt, "Close").click();
-    await bob.page.clock.resume();
+    await close(bob, prompt);
 
     stage = "live transfer and revocation";
     await memberMenu(alice, b.member, true);
@@ -250,6 +268,7 @@ export async function run({operators: [host, garden], openSecond, ...primary}) {
       await memberMenu(alice, b.member, false);
       await memberMenu(bob, a.member, true);
       const edited = await request(bob.auth(), "/settings"), roles = await request(bob.auth(), "/roles");
+      assert.deepEqual(edited, updated);
       const changedRoles = {...roles, roles: [...roles.roles, {
         id: randomUUID(), name: "Fixture Extra", position: roles.roles.length, color: null, hoist: false, permissions: "0"
       }]};
@@ -270,16 +289,20 @@ export async function run({operators: [host, garden], openSecond, ...primary}) {
     await consent(third, 3);
     const {edited, changedRoles, channel} = await permissions();
     await request(bob.auth(), "/settings", "PUT", settings(edited, {...brand, direct: true}));
+    Object.assign(updated, {revision: edited.revision + 1, direct: true});
     await request(bob.auth(), "/roles", "PUT", changedRoles);
     await request(bob.auth(), "/channel-settings", "POST", {...channel, request_id: randomUUID()});
     await request(bob.auth(), "/moderation/timeouts", "POST",
       {target: a.member, target_generation: a.generation, duration_seconds: 600, request_id: randomUUID()});
+    await request(bob.auth(), "/moderation/timeout-removals", "POST",
+      {target: a.member, target_generation: a.generation, request_id: randomUUID()});
     assert.deepEqual(await gardenAnswers(), other, "Both second-community sessions must still see the full original state");
     const stored = await host.ownershipState();
     assert.deepEqual(stored[1], otherRows, "All second-community collections must remain unchanged");
 
     stage = "restart and re-sign-in";
     const previous = users.map(view => [view.auth(), view.auth(1)]);
+    const beforeRestart = [host, garden].map(line => line.received.length);
     await host.restart();
     for (const [position, view] of users.entries()) {
       for (const [index, token] of previous[position].entries()) {
@@ -293,13 +316,21 @@ export async function run({operators: [host, garden], openSecond, ...primary}) {
           row.status === 200 && row.headers.authorization !== token), "Re-sign-in must open a new session");
       }
     }
+    assert.ok([host, garden].every((line, index) => !line.received.slice(beforeRestart[index])
+      .some(row => row.path === base[index] + "/membership/join")), "Both memberships must resume without joining again");
     assert.deepEqual(await gardenAnswers(), other, "Second-community answers must survive the restart");
     await serverMenu(alice, true, 1);
     await Promise.all(users.map(view => connect(view, 0)));
     await Promise.all(users.map(view => view.branding(brand)));
     assert.deepEqual(await host.ownershipState(), stored, "Both communities' complete stored state must survive the restart");
     await permissions();
-    await move(bob.auth(), c, 3);
+    await bob.openMenu(c.member);
+    await bob.client.choose(transferTitle);
+    const accepted = bob.page.getByRole("alertdialog", {name: transferTitle});
+    await accepted.getByRole("checkbox").check();
+    await confirm(bob, button(accepted, "Confirm transfer"));
+    await accepted.waitFor({state: "hidden"});
+    assert.deepEqual(await ownership(bob.auth()), {owner: c.member, revision: 4, targets: []});
     assert.deepEqual((await host.ownershipState())[1], otherRows, "The second community must remain unchanged");
   }
 }
