@@ -625,3 +625,4 @@ test("refusals, limits and lost answers to invite requests stay apart, and only 
     }
     assert.ok(logs.every(log => log.mock.callCount() === 0), "nothing is logged");
 });
+

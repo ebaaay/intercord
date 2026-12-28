@@ -210,6 +210,17 @@ impl Reads {
         changed
     }
 
+    /// A late exact retry can be the second answer to a commit whose first
+    /// reply was lost. An extra notice is harmless and prevents a missed one.
+    fn replayed(&self, marks: &[&Mark], seen: i64) -> bool {
+        marks.iter().any(|mark| {
+            let read = if mark.unread { mark.seq - 1 } else { mark.seq };
+            self.channels.get(&mark.channel).is_some_and(|old| {
+                old.at > seen && old.read == read && old.unread == mark.unread
+            })
+        })
+    }
+
     fn count_write(&mut self, now: i64) {
         if !self.in_window(now) {
             self.window_at = now;
@@ -431,6 +442,7 @@ impl MemberCommand for MarkRead {
             .filter(|mark| readable.contains(&mark.channel))
             .collect();
         let marks = store.stored_marks(ctx.session, marks)?;
+        let replayed = reads.replayed(&marks, input.revision);
         let changed = reads.apply(&marks, input.revision);
         if changed {
             // Deleted channels never come back. Hidden ones may.
@@ -443,7 +455,8 @@ impl MemberCommand for MarkRead {
         // The gateway tells the member's other devices, and needs to know which
         // one this was. It keeps both names to itself.
         Ok(Ok(json!({"ok":true, "member":member.id,
-            "sign_in":hex::encode(ctx.actor.id), "changed":changed,
+            "sign_in":hex::encode(ctx.actor.id),
+            "changed":changed || replayed || store.commit_was_unclear(),
             "revision":reads.revision, "positions":positions(&reads, &readable)})))
     }
 }

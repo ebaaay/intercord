@@ -336,6 +336,7 @@ pub(super) struct Worker<'a> {
     /// By sign-in, so that a retry still finds its receipt after a renewal.
     completed_transfers: Mutex<HashMap<Key, TransferReceipt>>,
     directory_cache: Mutex<directory::Cache>,
+    unclear_mark: Mutex<bool>,
 }
 
 impl<'a> Worker<'a> {
@@ -351,6 +352,7 @@ impl<'a> Worker<'a> {
             grants: Mutex::default(),
             completed_transfers: Mutex::default(),
             directory_cache: Mutex::default(),
+            unclear_mark: Mutex::new(false),
         }
     }
 }
@@ -381,6 +383,19 @@ impl Worker<'_> {
     pub(super) fn dispatch(&self, attempt: &Attempt, op: &str, body: &[u8]) -> Reply {
         let command = commands().find(|command| command.op == op);
         let reply = (command.ok_or(Failure::Invalid)?.run)(self, &self.store.during(attempt), body);
+        let reply = match reply {
+            Err(failure) if op == "mark_read" && attempt.may_have_committed() => {
+                *self.unclear_mark.lock().unwrap() = true;
+                Err(failure)
+            }
+            Ok(mut answer) if op == "mark_read" => {
+                if std::mem::take(&mut *self.unclear_mark.lock().unwrap()) {
+                    answer["changed"] = json!(true);
+                }
+                Ok(answer)
+            }
+            reply => reply,
+        };
         // Once the answer to a commit was lost, the transaction runs again and
         // may refuse what it has already saved. No refusal is certain then. The
         // only exception is about the bearer and not about the database.

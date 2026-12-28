@@ -208,7 +208,7 @@ fn the_first_marks_create_the_collection() {
         assert_eq!(positions(&first), read, "{round}");
         assert_eq!(positions(&second), read, "{round}");
         let changes = [&first, &second].map(|reply| usize::from(reply["changed"] == true));
-        assert_eq!(changes[0] + changes[1], 2 - round % 2, "{round}");
+        assert_eq!(changes[0] + changes[1], 2, "{round}");
         assert_eq!(positions(&state(&mut left, "phone")), read);
         // Renaming needs more rights than the worker has.
         fixture.grant(None);
@@ -290,6 +290,48 @@ fn marks_name_only_stored_messages_in_visible_channels() {
     let row = stored(&db, READER).unwrap();
     let kept: Vec<_> = row.get_document("channels").unwrap().keys().collect();
     assert_eq!(kept, ["general"]);
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn a_deleted_message_still_advances_read_state() {
+    let fixture = Fixture::create();
+    let (mut owner, mut reader) = community(&fixture);
+    say(&mut owner, "owner", "general", 2);
+    let deleted = owner.send(super::message_actions::delete(
+        "owner", "general", "msg-2", "read-state",
+    ));
+    assert_eq!(deleted["ok"], true, "{deleted}");
+
+    let reply = reader.send(marks("laptop", 0, &[mark("general", "msg-2")]));
+    assert_eq!(positions(&reply), json!({"general":"msg-2"}));
+    assert_eq!(reply["positions"][0].as_object().unwrap().len(), 2);
+
+    let reply = reader.send(marks("laptop", 1, &[mark("general", "msg-3")]));
+    assert_eq!(reply["changed"], false);
+    assert_eq!(positions(&reply), json!({"general":"msg-2"}));
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn a_retry_after_a_lost_mark_reply_is_announced() {
+    let mut fixture = Fixture::create();
+    fixture.stop();
+    fixture.start_with(&["--setParameter", "enableTestCommands=1"]);
+    let (mut left, mut right) = community(&fixture);
+    say(&mut left, "owner", "general", 2);
+    let request = marks("phone", 0, &[mark("general", "msg-1")]);
+    undecided(&fixture, &mut left, request.clone());
+    let start = Instant::now();
+    loop {
+        if state(&mut right, "laptop")["revision"] == 1 {
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(10), "commit never appeared");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let reply = left.send(request);
+    assert_eq!(reply["changed"], true, "{reply}");
 }
 
 #[test]
