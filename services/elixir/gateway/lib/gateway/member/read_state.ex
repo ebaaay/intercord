@@ -24,21 +24,29 @@ defmodule Intercord.Gateway.Member.ReadState do
       {:ok, reply}
     else
       {:error, _} = error -> error
-      _ -> {:error, 503}
     end
   end
 
   def dispatch(conn, config, "POST", @route) do
     with {:ok, session} <- bearer(conn),
          {:ok, fields} <- body(conn),
-         {:ok, command} <- command(fields, session),
-         {:ok, reply} <- MemberStore.request(command),
-         {%{"member" => member, "sign_in" => sign_in, "changed" => changed}, state}
-         when is_binary(sign_in) and is_boolean(changed) <-
-           Map.split(reply, ["member", "sign_in", "changed"]),
-         true <- MemberProof.member?(member) and map_size(state) == 2 and valid_state?(state) do
-      if changed, do: ReadFeed.publish({config.origin, config.community}, member, sign_in)
-      {:ok, state}
+         {:ok, command} <- command(fields, session) do
+      case MemberStore.request(command) do
+        {:ok, reply} ->
+          with {%{"member" => member, "sign_in" => sign_in, "changed" => changed}, state}
+                 when is_binary(sign_in) and is_boolean(changed) <-
+                 Map.split(reply, ["member", "sign_in", "changed"]),
+               true <- MemberProof.member?(member) and map_size(state) == 2 and valid_state?(state) do
+            if changed, do: ReadFeed.publish({config.origin, config.community}, member, sign_in)
+            {:ok, state}
+          else
+            _ -> {:error, 503}
+          end
+
+        {:error, code} = error ->
+          if not Intercord.Gateway.MemberGateway.refusal?(code), do: publish_unclear(config, session)
+          error
+      end
     else
       {:error, _} = error -> error
       _ -> {:error, 503}
@@ -52,6 +60,13 @@ defmodule Intercord.Gateway.Member.ReadState do
 
   @impl true
   def changes, do: [{"POST", @route, :keeps_voice}]
+
+  defp publish_unclear(config, session) do
+    with {:ok, %{"active" => true, "member" => member, "sign_in" => sign_in}} <-
+           MemberStore.request(%{op: "auth", session: session}) do
+      ReadFeed.publish({config.origin, config.community}, member, sign_in)
+    end
+  end
 
   defp command(%{"revision" => revision, "marks" => marks} = fields, session)
        when map_size(fields) == 2 and is_integer(revision) and revision in 0..@max_revision and

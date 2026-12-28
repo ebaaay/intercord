@@ -342,6 +342,30 @@ fn a_retry_after_a_lost_mark_reply_is_announced() {
 
 #[test]
 #[ignore = "supply a pinned local mongod for the private temporary server"]
+fn an_unclear_mark_does_not_change_another_members_repeat() {
+    let mut fixture = Fixture::create();
+    fixture.stop();
+    fixture.start_with(&["--setParameter", "enableTestCommands=1"]);
+    let (mut left, mut right) = community(&fixture);
+    say(&mut left, "owner", "general", 2);
+    assert_eq!(left.send(marks("owner", 0, &[mark("general", "msg-1")]))["changed"], true);
+
+    let request = marks("phone", 0, &[mark("general", "msg-1")]);
+    undecided(&fixture, &mut left, request);
+    let start = Instant::now();
+    loop {
+        if state(&mut right, "laptop")["revision"] == 1 {
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(10), "commit never appeared");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let reply = left.send(marks("owner", 1, &[mark("general", "msg-1")]));
+    assert_eq!(reply["changed"], false, "{reply}");
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
 fn a_departed_member_leaves_no_positions() {
     let mut fixture = Fixture::create();
     fixture.stop();
