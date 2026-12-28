@@ -29,7 +29,7 @@ export async function run({operators: [host], openSecond, ...desktop}) {
   const create = (name, type, parent = null) => saved(owner, {action: "create", channel: {name, type, parent}}, "Fixture setup must create " + name);
   const from = await create(source, "category");
   const to = await create(destination, "category");
-  // The host catalog lists a category only when it has a visible child.
+  // An ordinary member only sees categories with a visible child.
   const sourceAnchor = await create("fixture-source-anchor", "text", from);
   const after = await create(anchor, "text", to);
   const member = await host.openMember();
@@ -100,7 +100,7 @@ async function pass({client, session, bridge}, host, peer, {from, to, sourceAnch
     };
     const edit = name => click(option("Edit " + name + ", Text"), "The owner must be able to edit " + name);
     const save = label => click(option("Save changes"), label);
-    const select = (name, value, label) => settings.getByLabel(name, {exact: true}).selectOption(value)
+    const select = (name, value, label) => settings.getByRole("combobox", {name}).selectOption(value)
       .catch(() => { throw new Error(label); });
     const reconnect = async label => {
       const old = socket(), start = host.events.length;
@@ -130,7 +130,7 @@ async function pass({client, session, bridge}, host, peer, {from, to, sourceAnch
       await openSettings();
       await click(option("Create channel or category"), "The owner must be able to open channel creation");
       await settings.getByLabel("Name", {exact: true}).fill(named);
-      await select("Category", from, "The create form must offer the source category");
+      await select(/^Category$/, from, "The create form must offer the source category");
       await click(option("Create channel"), "The owner must be able to save the new channel");
     }, "Creating the channel");
     const created = (await directory(owner)).channels.find(channel => channel.name === named);
@@ -162,7 +162,7 @@ async function pass({client, session, bridge}, host, peer, {from, to, sourceAnch
     const slowChange = {slowmode: {from: 0, to: slowmode}};
     await update({action: "update", id, changes: slowChange}, async () => {
       await edit(renamed);
-      await select("Slowmode", String(slowmode), "The channel editor must offer the slowmode duration");
+      await select(/^Slowmode/, String(slowmode), "The channel editor must offer the slowmode duration");
       await save("The owner must be able to set slowmode in Server Settings");
       await closeSettings();
     }, "Setting slowmode");
