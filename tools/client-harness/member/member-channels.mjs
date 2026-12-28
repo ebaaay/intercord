@@ -75,7 +75,13 @@ export async function run({client, session, operators: [operator]}) {
     await client.eventually(() => !!messageNotice(), true,
       "The gateway must announce the other member's post over the socket");
     const beforeNotice = messageNotice().requests;
-    assert.equal(history(postedAfter, beforeNotice).length, 0, "No history read may start before the live notice");
+    const early = history(postedAfter, beforeNotice);
+    if (early.length) {
+      const sent = operator.received[postedAfter].at;
+      const reads = history(switchRequests, beforeNotice).map(({at, path, status}) => [at - sent, path.includes("since="), status]);
+      const frames = notices.slice(switched).map(({op, kind, at}) => [op, kind, at - sent]);
+      throw new Error(`No history read may start before the live notice (reads ${JSON.stringify(reads)}, frames ${JSON.stringify(frames)})`);
+    }
     await client.eventually(() => history(beforeNotice).some(({status}) => status === 200), true,
       "The live notice must trigger a history read while polling is paused", 10_000);
     await client.eventually(() => client.row(live).count(), 1, "The other member's live post must appear without switching channels");
