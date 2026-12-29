@@ -1,9 +1,9 @@
 /* global document -- evaluated in the page */
 import assert from "node:assert/strict";
 
-export const title = "Leaving Intercord restores the conversation, draft and focus and checks Discord scroll";
+export const title = "Leaving Intercord restores the conversation, draft, focus and Discord menus, with native scroll comparison";
 
-export async function run({client}) {
+export async function run({client}, enter = () => client.open()) {
   const before = await client.discordChannel();
   const message = client.page.getByText("Invented Discord message 50", {exact: true});
   await message.waitFor({state: "attached"});
@@ -21,6 +21,14 @@ export async function run({client}) {
   const {max} = await scroll(null);
   assert.ok(max > 20, "The Discord transcript must be scrollable");
   const position = Math.floor(max / 2);
+  const discordMenu = async () => {
+    await client.page.getByRole("article").last().click({button: "right"});
+    const items = await client.menuItems();
+    assert.ok(items.includes("Copy Text"), "Discord's own message menu must offer Copy Text");
+    await client.closeMenu();
+    return items;
+  };
+  const menu = await discordMenu();
   const setPosition = async () => {
     await scroll(position);
     await client.eventually(async () => (await scroll(null)).top, position, "The Discord transcript must start midway");
@@ -36,7 +44,7 @@ export async function run({client}) {
   await client.composer.click();
   assert.ok(await client.composer.evaluate(node => node === document.activeElement), "The Discord composer must start focused");
   await setPosition();
-  await client.open();
+  await enter();
   await client.page.keyboard.press("Escape");
   const checks = await Promise.allSettled([
     client.closed(before, "Returning must restore the original Discord conversation"),
@@ -48,5 +56,7 @@ export async function run({client}) {
       "Returning must focus the Discord composer")
   ]);
   const failures = checks.flatMap(result => result.status === "rejected" ? [result.reason.message] : []);
+  await client.closed(before, "The Discord conversation must be visible before reopening its menu");
+  assert.deepEqual(await discordMenu(), menu, "Returning must restore Discord's own message menu");
   assert.equal(failures.length, 0, failures.join("\n"));
 }
