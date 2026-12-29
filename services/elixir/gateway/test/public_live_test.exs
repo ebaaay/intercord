@@ -74,12 +74,27 @@ defmodule Intercord.Gateway.PublicLiveTest do
     assert %{"op" => "ready", "epoch" => epoch, "seq" => seq} = frame(socket)
     assert {:ok, _} = LabStore.post("general", "catalog", "New in another public channel")
     assert {:ok, _} = LabStore.post("general", "coalesce", "Another update in the same interval")
+    tick(LiveFeed)
     for reader <- [socket, catalog], do: assert(frame(reader)["op"] == "activity")
-    hide(original, "general")
+    [pid] = web_readers("nintendo")
+    :erlang.suspend_process(pid)
+    try do
+      for nonce <- ["stale-1", "stale-2"] do
+        assert {:ok, _} = LabStore.post("general", nonce, "Public when sampled")
+        tick(LiveFeed)
+        assert frame(catalog)["op"] == "activity"
+      end
+      hide(original, "general")
+    after
+      :erlang.resume_process(pid)
+    end
     assert frame(socket) == %{"op" => "catalog", "epoch" => epoch, "seq" => seq}
+    assert frame(socket)["op"] == "pong"
+    tick(LiveFeed)
     assert frame(catalog)["op"] == "catalog"
     # Even a store write while hidden cannot change the public projection.
     assert {:ok, _} = LabStore.post("general", "hidden", "A private test fixture")
+    tick(LiveFeed)
     assert frame(catalog)["op"] == "pong"
   end
 

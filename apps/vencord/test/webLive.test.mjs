@@ -8,12 +8,12 @@ const line = (op, seq, extra = {}) => JSON.stringify({ op, seq, epoch: "epoch", 
 const stub = () => {};
 
 function mount(t, publicStream = 1) {
-    t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+    t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"] });
     const document = Object.assign(new EventTarget(), { hidden: false });
     const requests = [], health = [];
     let history = 0, directory = 0, messages = [];
     const ui = createRuntime({ globals: {
-        AbortController, TextDecoder, document, setTimeout, clearTimeout, setInterval, clearInterval,
+        AbortController, Date, TextDecoder, document, setTimeout, clearTimeout, setInterval, clearInterval,
         Math: Object.assign(Object.create(Math), { random: () => 0 }),
         async fetch(url, options) {
             const body = new ReadableStream({
@@ -31,7 +31,7 @@ function mount(t, publicStream = 1) {
     } });
     const { watchWebLive } = ui.load("webLive.ts", "watchWebLive");
     const { createDirectoryTimer } = ui.load("directoryTimer.ts", "createDirectoryTimer");
-    const timer = createDirectoryTimer(() => directory++);
+    const timer = createDirectoryTimer(() => directory++, true);
     t.after(timer.stop);
     const { useHistory } = ui.load("history.ts", "useHistory", {
         api: { async history() { history++; return messages; } },
@@ -40,9 +40,12 @@ function mount(t, publicStream = 1) {
     const room = {
         address: "intercord.test/retro", server: { origin, id: "retro", liveDelivery: { version: 1, publicStream } },
         channel: { id: "general" }, revoked: assert.fail, refreshDirectory: { current() { directory++; } },
-        pacePublicDirectory(healthy, poll) {
-            health.push(healthy);
-            timer.pace(healthy, poll);
+        publicDirectory: {
+            pace(healthy, poll) {
+                health.push(healthy);
+                timer.pace(healthy, poll);
+            },
+            notice: timer.notice
         },
         beginDelete: stub
     };
@@ -109,6 +112,8 @@ test("healthy fetch delivery replaces timed reads and reconnect commits replay w
     resumed.send(line("catalog", 6));
     await view.ui.settle();
     assert.equal(view.history(), 5);
+    assert.equal(view.directory(), 4, "channel-list notices are staggered");
+    await view.tick(1000);
     assert.equal(view.directory(), 5);
     await view.hidden(true);
     assert.ok(resumed.options.signal.aborted);
@@ -120,6 +125,43 @@ test("healthy fetch delivery replaces timed reads and reconnect commits replay w
     assert.ok(view.requests[2].options.signal.aborted);
     await view.tick(60_000);
     assert.equal(view.requests.length, 3);
+});
+
+test("256 readers spread activity refreshes and stay within the old five-minute read budget", t => {
+    t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"] });
+    let random = 0;
+    const ui = createRuntime({ globals: {
+        Date, setTimeout, clearTimeout, setInterval, clearInterval,
+        Math: Object.assign(Object.create(Math), { random: () => (random++ % 256) / 256 })
+    } });
+    const { createDirectoryTimer } = ui.load("directoryTimer.ts", "createDirectoryTimer");
+    const readers = Array.from({ length: 256 }, () => {
+        const reads = [];
+        const timer = createDirectoryTimer(() => reads.push(Date.now()), true);
+        timer.pace(true);
+        t.after(timer.stop);
+        return { timer, reads };
+    });
+    for (let tick = 0; tick < 60; tick++) {
+        for (const { timer } of readers) timer.notice("activity");
+        for (let elapsed = 0; elapsed < 5000; elapsed += 50) t.mock.timers.tick(50);
+    }
+    for (const { reads } of readers) {
+        assert.equal(reads.length, 5);
+        assert.ok(reads.every((at, index) => index === 0 || at - reads[index - 1] >= 60_000));
+    }
+    const firstReads = new Set(readers.map(({ reads }) => reads[0]));
+    assert.ok(firstReads.size > 20, "the first burst must be spread across the jitter window");
+
+    const { timer, reads } = readers[0];
+    timer.notice("activity");
+    timer.notice("catalog");
+    t.mock.timers.tick(3000);
+    assert.equal(reads.length, 6, "a channel-list change takes priority");
+    timer.notice("activity");
+    timer.pace(false);
+    t.mock.timers.tick(3000);
+    assert.equal(reads.length, 6, "going offline cancels queued live refreshes");
 });
 
 test("a silent or discontinuous stream falls back and unverified origins never connect", async t => {

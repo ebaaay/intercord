@@ -4,6 +4,7 @@ import type { api as Native, OwnershipState } from "./api";
 import type { MemberVisit } from "./Membership";
 import type { Channel } from "./chat";
 import type { DraftAttachment } from "./draft";
+import type { createDirectoryTimer } from "./directoryTimer";
 
 export type Directory = Awaited<ReturnType<typeof Native.community>>;
 export type OwnershipSummary = Pick<OwnershipState, "owner" | "revision">;
@@ -15,6 +16,6 @@ export type Room = {
     attachmentReceipts?: WeakMap<DraftAttachment, string>;
     liveKey?: string;
     messageRefresh?: React.MutableRefObject<() => void>;
-    pacePublicDirectory?: (healthy: boolean, history?: () => void) => void;
+    publicDirectory?: Pick<ReturnType<typeof createDirectoryTimer>, "pace" | "notice">;
     beginDelete: ReturnType<typeof useReadState>["beginDelete"];
 };

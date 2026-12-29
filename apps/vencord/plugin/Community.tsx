@@ -109,7 +109,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
     }, [reads, address, read, server]);
     const [expanded, setExpanded] = useState(() => window.innerWidth >= 1000);
     const refreshDirectory = useRef<() => void>(() => {});
-    const directoryTimer = useMemo(() => createDirectoryTimer(() => refreshDirectory.current()), []);
+    const directoryTimer = useMemo(() => createDirectoryTimer(() => refreshDirectory.current(), !!webLive), []);
     const spread = useMemo(createSpread, []);
     useEffect(() => spread.stop, []);
     const forumRefresh = useRef<(idle?: boolean) => void>(() => {});
@@ -163,7 +163,8 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
         if (!origin || !publicWeb || publicHistory) return;
         const stop = publicWeb(origin, "catalog", notice => {
             directoryTimer.pace(notice !== "offline");
-            if (!document.hidden) refreshDirectory.current();
+            if (notice === "catalog" || notice === "activity") directoryTimer.notice(notice);
+            else if (!document.hidden) refreshDirectory.current();
         });
         return () => {
             stop?.();
@@ -401,7 +402,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
                     }, channel, title))} />
                 : <Conversation markRead={read.markRead} key={draftKey} room={{ ids, server, address, channel, session, refreshDirectory,
                 attachmentReceipts, liveKey, messageRefresh,
-                pacePublicDirectory: publicHistory ? directoryTimer.pace : undefined,
+                publicDirectory: publicHistory ? directoryTimer : undefined,
                 beginDelete: read.beginDelete,
                 revoked: session && !server.memberMessageActions ? session.disconnect : () => {
                     // Losing one channel does not end a visit. If the session is

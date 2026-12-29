@@ -1,6 +1,6 @@
 import { parseLiveFrame } from "./live";
 
-type Notice = "resync" | "event" | "catalog" | "offline";
+type Notice = "resync" | "event" | "catalog" | "activity" | "offline";
 type Cursor = Pick<NonNullable<ReturnType<typeof parseLiveFrame>>, "epoch" | "seq">;
 const FRAME_LIMIT = 1024;
 const TIMEOUT = 12_000;
@@ -52,9 +52,9 @@ export function watchWebLive(host: string, origin: string, scope: string, notify
                     cursor = next;
                     notify("event");
                 }
-            } else if (ready && matches && (op === "pong" || op === "catalog")) {
+            } else if (ready && matches && (op === "pong" || op === "catalog" || op === "activity")) {
                 delay = 1000;
-                if (op === "catalog") notify("catalog");
+                if (op !== "pong") notify(op);
             } else {
                 throw new Error("Discontinuous live stream");
             }

@@ -10,7 +10,7 @@ import type { Room } from "./room";
 import { refreshWhenShown } from "./shownRefresh";
 
 export function useHistory({ address, server: { origin, id, liveDelivery, memberMessageActions, members }, session, channel, revoked, refreshDirectory,
-    attachmentReceipts, beginDelete, liveKey, messageRefresh, pacePublicDirectory }: Room) {
+    attachmentReceipts, beginDelete, liveKey, messageRefresh, publicDirectory }: Room) {
     const [messages, setMessages] = useState<Message[]>();
     const [offline, setOffline] = useState(false);
     const [older, setOlder] = useState<"idle" | "loading" | "failed" | "restarted" | "end">("idle");
@@ -67,7 +67,7 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
             setOffline(true);
             if (streaming) live?.unwatch(key).catch(() => {});
             stopWeb?.();
-            pacePublicDirectory?.(false);
+            publicDirectory?.pace(false);
             streaming = false;
             onRevoked.current();
         }
@@ -237,13 +237,13 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
         pollNow.current = poll;
         poll();
         subscribe();
-        if (pacePublicDirectory && liveDelivery?.publicStream === 1) {
+        if (publicDirectory && liveDelivery?.publicStream === 1) {
             stopWeb = webLive?.(origin, channel.id, notice => {
                 if (stopped) return;
                 webHealthy = notice !== "offline";
-                pacePublicDirectory(webHealthy, poll);
+                publicDirectory.pace(webHealthy, poll);
+                if (notice === "catalog" || notice === "activity") return publicDirectory.notice(notice);
                 if (notice !== "event" && !document.hidden) refreshDirectory.current();
-                if (notice === "catalog") return;
                 // Guest history has no change cursor for older pages. Start them
                 // again after an invalidation so stale edits or deletions cannot survive.
                 if (expanded.current && !document.hidden) {
@@ -262,11 +262,11 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
             if (streaming) live?.unwatch(key).catch(() => {});
             clearTimeout(timer);
             stopWeb?.();
-            pacePublicDirectory?.(false);
+            publicDirectory?.pace(false);
             stopShown?.();
         };
     }, [address, origin, id, channel.id, sync, liveDelivery?.version, liveDelivery?.publicStream,
-        refreshDirectory, session, pacePublicDirectory]);
+        refreshDirectory, session, publicDirectory]);
 
     // A member's live socket belongs to the directory. While it announces this
     // channel's changes, one read a minute is enough. Otherwise the four-second
