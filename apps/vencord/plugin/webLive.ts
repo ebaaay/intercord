@@ -4,6 +4,9 @@ type Notice = "resync" | "event" | "catalog" | "activity" | "offline";
 type Cursor = Pick<NonNullable<ReturnType<typeof parseLiveFrame>>, "epoch" | "seq">;
 const FRAME_LIMIT = 1024;
 const TIMEOUT = 12_000;
+// The host replays at most 32 notices, and the lab accepts one write a second.
+const WINDOW = 5000;
+const MAX_FRAMES = 256;
 
 export function watchWebLive(host: string, origin: string, scope: string, notify: (notice: Notice) => void) {
     if (origin !== "https://" + host || !/^[a-z0-9-]{1,128}$/.test(scope)) return;
@@ -26,6 +29,8 @@ export function watchWebLive(host: string, origin: string, scope: string, notify
         let next = cursor;
         let ready = false;
         let reset = false;
+        let started = performance.now();
+        let frames = 0;
         let watchdog: ReturnType<typeof setTimeout> | undefined;
         attempt.signal.addEventListener("abort", () => clearTimeout(watchdog), { once: true });
         function expectFrame() {
@@ -34,6 +39,12 @@ export function watchWebLive(host: string, origin: string, scope: string, notify
         }
         function receive(line: string) {
             if (!current() || attempt.signal.aborted) throw new Error("Stream ended");
+            // Each notice costs work here, so a flood ends the stream.
+            if (performance.now() - started >= WINDOW) {
+                started = performance.now();
+                frames = 0;
+            }
+            if (++frames > MAX_FRAMES) throw new Error("Too many live frames");
             const frame = parseLiveFrame(line);
             if (!frame) throw new Error("Invalid live frame");
             const { op, epoch, seq } = frame;

@@ -211,6 +211,28 @@ test("a silent or discontinuous stream falls back and unverified origins never c
     view.ui.render(() => null, {});
 });
 
+test("a flood of valid notices ends the stream and leaves timed reads", async t => {
+    const view = mount(t);
+    let seq = 1;
+    const events = count => Array.from({ length: count }, () => line("event", ++seq, { kind: "create" })).join("");
+    view.requests[0].send(line("ready", 1));
+    // A full window of notices is fine, again and again.
+    for (let i = 0; i < 3; i++) {
+        view.requests[0].send(events(200));
+        await view.ui.settle();
+        await view.tick(5000);
+        assert.equal(view.health.at(-1), true);
+    }
+    view.requests[0].send(events(300));
+    await view.ui.settle();
+    assert.ok(view.requests[0].options.signal.aborted);
+    assert.equal(view.health.at(-1), false);
+    const before = view.history();
+    await view.tick(4000);
+    assert.ok(view.history() > before);
+    view.ui.render(() => null, {});
+});
+
 test("showing the tab reads history immediately even if the replacement stream stalls", async t => {
     const view = mount(t);
     view.requests[0].send(line("ready", 1));
