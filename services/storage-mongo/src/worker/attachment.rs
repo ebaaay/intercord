@@ -14,8 +14,8 @@ use std::{
 };
 
 pub(super) const MAX_BYTES: usize = 8 * 1024 * 1024;
-const MAX_FILENAME: usize = 255;
-const MAX_CONTENT_TYPE: usize = 128;
+pub(super) const MAX_FILENAME: usize = 255;
+pub(super) const MAX_CONTENT_TYPE: usize = 128;
 pub(super) const MAX_REFERENCES: usize = 4;
 const OBJECT_STORAGE: &str = "object-v1";
 /// Uploaded, but in no message yet. Only the uploader may read it.
@@ -36,9 +36,9 @@ pub(super) struct UploadRequest {
 #[serde(rename_all = "camelCase")]
 pub(super) struct Reference {
     pub(super) id: String,
-    filename: String,
-    content_type: String,
-    size: i64,
+    pub(super) filename: String,
+    pub(super) content_type: String,
+    pub(super) size: i64,
     sha256: String,
 }
 
@@ -68,7 +68,7 @@ impl Reference {
     }
 }
 
-fn valid_text(value: &str, max: usize) -> bool {
+pub(super) fn valid_text(value: &str, max: usize) -> bool {
     !value.is_empty()
         && value.chars().count() <= max
         && !value
