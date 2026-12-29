@@ -229,11 +229,13 @@ pub fn populate(fixture: &Fixture) -> Port {
         {"channel":news,"message":"msg-2","unread":false},
         {"channel":"general","message":"msg-1","unread":true}]}),
     );
-    send(
-        json!({"op":"update_settings","session":hash("ann"),"revision":0,
-        "from":{"name":"Retro Games","description":DESCRIPTION,"direct":true},
-        "name":"Retro Arcade","description":DESCRIPTION,"direct":true,"request_id":"rename"}),
-    );
+    for (revision, from, to) in [(0, "Games", "Arcade"), (1, "Arcade", "Games")] {
+        send(
+            json!({"op":"update_settings","session":hash("ann"),"revision":revision,
+            "from":{"name":format!("Retro {from}"),"description":DESCRIPTION,"direct":true},
+            "name":format!("Retro {to}"),"description":DESCRIPTION,"direct":true,"request_id":to}),
+        );
+    }
 
     // One invite that works, and one that was revoked.
     for request in ["keep", "drop"] {
@@ -527,6 +529,29 @@ fn a_community_in_use_is_sound() {
     message["nonce"] = json!(test_nonce());
     send(message);
     sound(&fixture);
+
+    // The counter no longer counts, so only its number tells that a message is
+    // gone together with its receipt.
+    let lose = |name: &str, field: &str| {
+        let rows = db.collection::<Document>(name);
+        let place = doc! {"_id.channel":"general", field:2_i64};
+        let found = rows.find(place.clone()).run().checked();
+        let found: Vec<_> = found.map(Checked::checked).collect();
+        assert_eq!(found.len(), 1);
+        rows.delete_many(place).run().checked();
+        found
+    };
+    let (message, receipt) = (lose("messages", "_id.seq"), lose("nonces", "seq"));
+    damaged(
+        &fixture,
+        "messages: channels with a gap between messages: 1",
+    );
+    for (name, rows) in [("messages", message), ("nonces", receipt)] {
+        db.collection::<Document>(name)
+            .insert_many(rows)
+            .run()
+            .checked();
+    }
 }
 
 #[test]
@@ -1264,6 +1289,12 @@ fn changed_details_are_found() {
         &transfer,
         &set("expectedRevision", 1_i64.into()),
     );
+    each(
+        "audit",
+        differs,
+        &transfer,
+        &set("actor", member('c').into()),
+    );
     spoil(
         &fixture,
         &db,
@@ -1286,6 +1317,23 @@ fn changed_details_are_found() {
     );
     each("invites", differs, &made, &set("expires", 9_i64.into()));
     let created = event("invite_created");
+    each("invites", differs, &made, &later("createdAt"));
+    let ended = event("invite_revoked");
+    let unreadable = "audit: rows that the worker cannot read: 1";
+    for (field, value) in [
+        ("invite", Bson::from("x")),
+        ("actor", "x".into()),
+        ("actorGeneration", 0_i64.into()),
+        ("maxAge", 1_i64.into()),
+        ("maxUses", 0_i32.into()),
+    ] {
+        each("audit", unreadable, &created, &set(field, value));
+    }
+    for (field, value) in [("invite", "x"), ("actor", "x"), ("inviter", "x")] {
+        each("audit", unreadable, &ended, &set(field, value.into()));
+    }
+    let posted = event("forum_post_created");
+    each("audit", unreadable, &posted, &set("starterId", "x".into()));
     let unmade = "audit: new invites that are missing";
     spoil(&fixture, &db, "audit", unmade, |rows| {
         rows.retain(|row| !created(row))
@@ -1340,7 +1388,7 @@ fn changed_details_are_found() {
     let longer = "member_timeouts: timeouts that differ from their receipt";
     each("member_timeouts", longer, &frank, &|row| {
         let until = row.get_i64("until").unwrap();
-        row.insert("until", until + 3_600_000);
+        row.insert("until", until + 7_200_000);
     });
     let kicked = event("kicked");
     let departure = "audit: kicks without their departure";
@@ -1468,16 +1516,11 @@ fn changed_messages(fixture: &Fixture, db: &Database) {
         let id = row.get("_id").cloned();
         *row = doc! {"_id":id,"author":member('c'),"content":CONTENT,"createdAt":DateTime::now()};
     });
-    spoil_each(
-        fixture,
-        db,
-        "messages",
-        "messages: channels with a gap between messages: 1",
-        |row| row.get_document("_id").unwrap().get_i64("seq") == Ok(1),
-        |row| {
-            row.get_document_mut("_id").unwrap().insert("seq", 90_i64);
-        },
-    );
+    // The first message of a channel that has more.
+    let gap = "messages: channels with a gap between messages: 1";
+    spoil(fixture, db, "messages", gap, |rows| {
+        rows.remove(0);
+    });
     let deletion = "nonces: deletions without a receipt: 1";
     spoil(fixture, db, "nonces", deletion, |rows| {
         let place = rows.iter().position(kind("delete")).unwrap();
@@ -1571,7 +1614,7 @@ fn changed_messages(fixture: &Fixture, db: &Database) {
     assert!(sound(fixture).contains("Note community_settings: values that differ from the last"));
     name("Re\u{202e}tro");
     assert!(sound(fixture).contains("Note community_settings: values that clients cannot show"));
-    name("Retro Arcade");
+    name("Retro Games");
     assert!(!sound(fixture).contains("community_settings"));
     spoil(
         fixture,
