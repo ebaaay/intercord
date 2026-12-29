@@ -246,8 +246,9 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
                 if (notice !== "event" && notice !== "create" && !document.hidden) refreshDirectory.current();
                 // Guest history has no change cursor for older pages. Start them
                 // again after an invalidation so stale edits or deletions cannot survive.
-                // A new message changes none of them.
-                if (notice !== "create" && expanded.current && !document.hidden) {
+                // A new message changes none of them, and after a lost connection
+                // the stream says whether it missed anything.
+                if ((notice === "event" || notice === "resync") && expanded.current && !document.hidden) {
                     expanded.current = false;
                     sync.invalidate();
                     setOlder("restarted");

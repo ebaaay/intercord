@@ -264,6 +264,74 @@ test("a flood of valid notices ends the stream and leaves timed reads", async t 
     view.ui.render(() => null, {});
 });
 
+test("the wait grows after each flood and only a quiet stream resets it", async t => {
+    const view = mount(t);
+    let seq = 1;
+    async function flood() {
+        const stream = view.requests.at(-1);
+        stream.send(line("ready", seq) + line("pong", seq) +
+            Array.from({ length: 300 }, () => line("event", ++seq, { kind: "create" })).join(""));
+        await view.ui.settle();
+        assert.ok(stream.options.signal.aborted);
+    }
+    async function reconnectsAfter(wait) {
+        const count = view.requests.length, reads = view.history();
+        await view.tick(wait - 1);
+        assert.equal(view.requests.length, count, "not before " + wait);
+        assert.ok(view.history() > reads, "timed reads go on");
+        await view.tick(1);
+        assert.equal(view.requests.length, count + 1, "after " + wait);
+        seq = Number(new URL(view.requests.at(-1).url).searchParams.get("seq"));
+    }
+    for (const wait of [10_000, 20_000, 40_000, 80_000, 160_000, 300_000, 300_000]) {
+        await flood();
+        await reconnectsAfter(wait);
+    }
+    const quiet = view.requests.at(-1);
+    quiet.send(line("ready", seq));
+    for (let i = 0; i < 12; i++) {
+        await view.tick(5000);
+        quiet.send(line("pong", seq));
+        await view.ui.settle();
+    }
+    quiet.end();
+    await view.ui.settle();
+    await view.tick(1000);
+    assert.notEqual(view.requests.at(-1), quiet);
+    await flood();
+    await reconnectsAfter(10_000);
+    view.ui.render(() => null, {});
+});
+
+test("a reconnect keeps the older pages unless an edit or deletion was missed", async t => {
+    const view = mount(t);
+    const page = first => Array.from({ length: 50 }, (_, i) => ({
+        id: "m" + (first + i), discordId: String(1000 + first + i), content: "m", createdAt: "2026-01-01T00:00:00.000Z"
+    }));
+    view.setMessages(page(50));
+    view.setOlder(page(0));
+    view.requests[0].send(line("ready", 1));
+    await view.ui.settle();
+    const missed = [
+        [line("ready", 1), 100],
+        [line("event", 2, { kind: "create" }) + line("ready", 2), 100],
+        [line("event", 3, { kind: "update" }) + line("ready", 3), 50],
+        [line("event", 4, { kind: "delete" }) + line("ready", 4), 50],
+        [line("reset", 9) + line("ready", 9), 50]
+    ];
+    for (const [frames, left] of missed) {
+        if (view.state().messages.length === 50) view.state().loadOlder(stub);
+        await view.ui.settle();
+        await view.hidden(true);
+        await view.hidden(false);
+        assert.equal(view.state().messages.length, 100, "coming back alone changes nothing");
+        view.requests.at(-1).send(frames);
+        await view.ui.settle();
+        assert.equal(view.state().messages.length, left, frames);
+    }
+    view.ui.render(() => null, {});
+});
+
 test("showing the tab reads history immediately even if the replacement stream stalls", async t => {
     const view = mount(t);
     view.requests[0].send(line("ready", 1));

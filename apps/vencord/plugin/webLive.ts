@@ -1,12 +1,16 @@
 import { parseLiveFrame } from "./live";
 
-type Notice = "resync" | "create" | "event" | "catalog" | "activity" | "offline";
+// "resume" is a reconnect that missed no edit or deletion.
+type Notice = "resync" | "resume" | "create" | "event" | "catalog" | "activity" | "offline";
 type Cursor = Pick<NonNullable<ReturnType<typeof parseLiveFrame>>, "epoch" | "seq">;
 const FRAME_LIMIT = 1024;
 const TIMEOUT = 12_000;
 // The host replays at most 32 notices, and the lab accepts one write a second.
 const WINDOW = 5000;
 const MAX_FRAMES = 256;
+const FLOOD_WAIT = 10_000;
+const MAX_FLOOD_WAIT = 300_000;
+const QUIET = 60_000;
 
 export function watchWebLive(host: string, origin: string, scope: string, notify: (notice: Notice) => void) {
     if (origin !== "https://" + host || !/^[a-z0-9-]{1,128}$/.test(scope)) return;
@@ -15,6 +19,7 @@ export function watchWebLive(host: string, origin: string, scope: string, notify
     let retryTimer: ReturnType<typeof setTimeout>;
     let cursor: Cursor | undefined;
     let delay = 1000;
+    let floodWait = 0;
     let offline = false;
 
     function lose() {
@@ -31,6 +36,8 @@ export function watchWebLive(host: string, origin: string, scope: string, notify
         let reset = false;
         let started = performance.now();
         let frames = 0;
+        let changed = !cursor;
+        const opened = started;
         let watchdog: ReturnType<typeof setTimeout> | undefined;
         attempt.signal.addEventListener("abort", () => clearTimeout(watchdog), { once: true });
         function expectFrame() {
@@ -44,7 +51,10 @@ export function watchWebLive(host: string, origin: string, scope: string, notify
                 started = performance.now();
                 frames = 0;
             }
-            if (++frames > MAX_FRAMES) throw new Error("Too many live frames");
+            if (++frames > MAX_FRAMES) {
+                floodWait = Math.min(Math.max(floodWait * 2, FLOOD_WAIT), MAX_FLOOD_WAIT);
+                throw new Error("Too many live frames");
+            }
             const frame = parseLiveFrame(line);
             if (!frame) throw new Error("Invalid live frame");
             const { op, epoch, seq, kind } = frame;
@@ -53,18 +63,21 @@ export function watchWebLive(host: string, origin: string, scope: string, notify
                 cursor = next = { epoch, seq };
                 ready = true;
                 reset = offline = false;
-                notify("resync");
+                notify(changed ? "resync" : "resume");
             } else if (op === "reset" && !ready && !reset) {
-                reset = true;
+                reset = changed = true;
                 next = { epoch, seq };
             } else if (op === "event" && !reset && next?.epoch === epoch && seq === next.seq + 1) {
                 next = { epoch, seq };
+                if (kind !== "create") changed = true;
                 if (ready) {
                     cursor = next;
                     notify(kind === "create" ? kind : "event");
                 }
             } else if (ready && matches && (op === "pong" || op === "catalog" || op === "activity")) {
                 delay = 1000;
+                // One heartbeat between two floods is not a quiet stream.
+                if (performance.now() - opened >= QUIET) floodWait = 0;
                 if (op !== "pong") notify(op);
             } else {
                 throw new Error("Discontinuous live stream");
@@ -108,7 +121,7 @@ export function watchWebLive(host: string, origin: string, scope: string, notify
         controller = undefined;
         lose();
         if (stopped) return;
-        retryTimer = setTimeout(connect, delay);
+        retryTimer = setTimeout(connect, Math.max(delay, floodWait));
         delay = Math.min(delay * 2, 60_000);
     }
 
