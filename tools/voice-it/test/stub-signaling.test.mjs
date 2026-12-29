@@ -1,0 +1,51 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import createSignaling from "../parts/stub-signaling.mjs";
+
+const answer = { sdp: "v=0\r\n", hears: [], heard_by: [] };
+const settle = () => new Promise(setImmediate);
+const create = control => createSignaling({
+    turnSecret: "fixture", turnUrls: ["turn:turn.example.org:3478?transport=udp"]
+}, { control });
+
+function connect(signaling) {
+    const frames = [];
+    let closes = 0, seq = 0;
+    const connection = signaling.connect({ user: "alice", send: text => frames.push(JSON.parse(text)), closed: () => { closes += 1; } });
+    const send = (type, fields) => connection.receive(JSON.stringify({ version: 1, seq: ++seq, type, ...fields }));
+    return {
+        frames, get closes() { return closes; }, close: connection.close,
+        join: (resume = false, channel_id = "voice", seat = "publish") =>
+            send("join", { channel_id, seat, muted: false, deafened: false, takeover: !resume, resume }),
+        offer: () => send("offer", { sdp: answer.sdp })
+    };
+}
+
+test("a resume leaves the live owner and the held seat alone", async t => {
+    const removed = [];
+    const signaling = create({ admit: async () => answer, remove: async seat => { removed.push(seat); } });
+    await signaling.start();
+    t.after(() => signaling.kill());
+    const owner = connect(signaling);
+    owner.join();
+    owner.offer();
+    await settle();
+    assert.ok(owner.frames.some(frame => frame.type === "answer"));
+
+    for (const [room, seat, drop] of [["voice", "publish", false], ["other", "publish", true], ["voice", "listen", false]]) {
+        if (drop) owner.close();
+        const requester = connect(signaling);
+        requester.join(true, room, seat);
+        await settle();
+        assert.deepEqual(requester.frames, []);
+        assert.equal(requester.closes, 1);
+        assert.equal(owner.closes, room === "voice" && seat === "publish" ? 0 : 1);
+        assert.deepEqual(removed, []);
+    }
+
+    const resumed = connect(signaling);
+    resumed.join(true);
+    await settle();
+    assert.deepEqual(resumed.frames.map(frame => frame.type), ["ready", "participants", "speaking"]);
+    assert.equal(resumed.frames[0].resumed, true);
+});
