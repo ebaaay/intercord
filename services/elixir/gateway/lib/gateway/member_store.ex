@@ -147,6 +147,16 @@ defmodule Intercord.Gateway.MemberStore do
     end
   end
 
+  # The port delivers whole frames, so this one is over and the next answer
+  # belongs to the next command. Only this caller goes without one. What it
+  # asked for may have been carried out.
+  def handle_info({port, {:data, data}}, %{port: port, current: %{from: from} = current} = state)
+      when is_port(port) and from != :connect do
+    Process.cancel_timer(current.timer)
+    Logger.error("Refused an answer of #{byte_size(data)} bytes. The limit is #{current.max_reply}.")
+    answered(from, nil, %{state | current: nil})
+  end
+
   # The worker looked at the community and refused to serve it.
   def handle_info(
         {port, {:exit_status, code}},
