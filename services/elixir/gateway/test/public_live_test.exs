@@ -2,7 +2,7 @@ defmodule Intercord.Gateway.PublicLiveTest do
   use ExUnit.Case, async: false
 
   import ExUnit.CaptureLog
-  alias Intercord.Gateway.{Endpoint, LiveFeed, PublicLiveSlots}
+  alias Intercord.Gateway.{Endpoint, LabStore, LiveFeed, PublicLiveSlots}
 
   @path "/v1/public/live/"
   @tcp [ip: {127, 0, 0, 1}, port: 0]
@@ -61,15 +61,25 @@ defmodule Intercord.Gateway.PublicLiveTest do
     assert frame(restored) == %{"op" => "ready", "epoch" => epoch, "seq" => first + 33}
   end
 
-  test "a public channel list change reaches the catalog and other channels", %{directory: original} do
+  test "catalog heartbeats coalesce latest-message changes in another public channel", %{
+    directory: original
+  } do
+    path = temp("catalog")
+    on_exit(fn -> File.rm(path) end)
+    start_supervised!({LabStore, path: path, origin: "https://intercord.test"})
     address = server(@tcp)
     {socket, _} = request(address, "nintendo")
     {catalog, _} = request(address, "catalog")
     assert frame(catalog)["op"] == "ready"
     assert %{"op" => "ready", "epoch" => epoch, "seq" => seq} = frame(socket)
+    assert {:ok, _} = LabStore.post("general", "catalog", "New in another public channel")
+    assert {:ok, _} = LabStore.post("general", "coalesce", "Another update in the same interval")
+    for reader <- [socket, catalog], do: assert(frame(reader)["op"] == "catalog")
     hide(original, "general")
     assert frame(socket) == %{"op" => "catalog", "epoch" => epoch, "seq" => seq}
     assert frame(catalog)["op"] == "catalog"
+    # Even a store write while hidden cannot change the public projection.
+    assert {:ok, _} = LabStore.post("general", "hidden", "A private test fixture")
     assert frame(catalog)["op"] == "pong"
   end
 

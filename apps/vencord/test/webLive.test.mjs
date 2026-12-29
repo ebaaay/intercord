@@ -137,6 +137,20 @@ test("a silent or discontinuous stream falls back and unverified origins never c
     view.ui.render(() => null, {});
 });
 
+test("showing the tab reads history immediately even if the replacement stream stalls", async t => {
+    const view = mount(t);
+    view.requests[0].send(line("ready", 1));
+    await view.ui.settle();
+    await view.hidden(true);
+    const before = view.history();
+    view.setMessages([{ id: "after", content: "Arrived while hidden" }]);
+    await view.hidden(false);
+    assert.equal(view.requests.length, 2);
+    assert.equal(view.history(), before + 1);
+    assert.equal(view.ui.text(), "Arrived while hidden");
+    view.ui.render(() => null, {});
+});
+
 test("an old host keeps polling without trying the newer route", async t => {
     const view = mount(t, 0);
     await view.ui.settle();

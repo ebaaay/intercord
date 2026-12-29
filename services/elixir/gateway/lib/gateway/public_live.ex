@@ -35,7 +35,7 @@ defmodule Intercord.Gateway.PublicLive do
           ref: ref,
           monitor: monitor,
           cursor: List.last(frames),
-          catalog: Retro.directory().channels,
+          catalog: catalog(feed),
           deadline: now() + @heartbeat
         }
 
@@ -107,10 +107,18 @@ defmodule Intercord.Gateway.PublicLive do
   end
 
   defp heartbeat(state) do
-    current = Retro.directory().channels
+    current = catalog(state.feed)
     op = if current == state.catalog, do: "pong", else: "catalog"
     frame = %{op: op, epoch: state.cursor.epoch, seq: state.cursor.seq}
     {frame, %{state | catalog: current, deadline: now() + @heartbeat}}
+  end
+
+  # The five-second heartbeat batches catalog invalidations.
+  # The feed returns in-memory revisions for the public projection, and no IDs
+  # or channel names are included in the frame.
+  defp catalog(feed) do
+    channels = Retro.directory().channels
+    {channels, LiveFeed.web_latest(feed, Enum.map(channels, & &1.id))}
   end
 
   defp deliver(conn, frame, state) do

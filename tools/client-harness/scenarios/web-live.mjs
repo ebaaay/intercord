@@ -16,6 +16,8 @@ export async function run({operators: [operator], openWeb}) {
   };
   await client.discordChannel();
   await client.open();
+  await client.openRoom("nintendo");
+  await client.eventually(async () => (await client.roomState("nintendo")).unread, false, "Nintendo must start read");
   await client.openRoom("general");
   await client.eventually(() => streams().some(r => r.status === 200), true, "The read-only client must stream from the operator");
   assert.ok((await session.context.cookies("https://" + operator.host)).length, "The operator must have a browser cookie");
@@ -24,6 +26,10 @@ export async function run({operators: [operator], openWeb}) {
     for (const name of ["cookie", "authorization", "referer"]) assert.ok(!(name in headers), name);
   }
   await client.eventually(quiet, true, "Healthy live delivery must stop history polls");
+
+  await operator.post("nintendo", "Unread in another public channel");
+  await client.eventually(async () => (await client.roomState("nintendo")).unread, true,
+    "Another public channel must become unread on a catalog heartbeat", 12_000);
 
   const {id} = await operator.post("general", "Public stream create");
   await client.row("Public stream create").waitFor({timeout: 3000});

@@ -15,8 +15,8 @@ defmodule Intercord.Gateway.LiveFeed do
 
   def start_link(_opts), do: GenServer.start_link(__MODULE__, %{}, name: __MODULE__)
 
-  def publish(channel, kind) when kind in [:create, :update, :delete] do
-    GenServer.cast(__MODULE__, {:publish, channel, kind})
+  def publish(channel, kind, latest_changed \\ false) when kind in [:create, :update, :delete] do
+    GenServer.cast(__MODULE__, {:publish, channel, kind, latest_changed})
   end
 
   # Only tells clients to reload. It takes nobody out of a call: a route that
@@ -53,6 +53,7 @@ defmodule Intercord.Gateway.LiveFeed do
 
   def subscribe(channel, cursor), do: GenServer.call(__MODULE__, {:subscribe, channel, cursor, nil})
   def subscribe_web(channel, cursor), do: GenServer.call(__MODULE__, {:subscribe, channel, cursor, :web})
+  def web_latest(feed, channels), do: GenServer.call(feed, {:web_latest, channels})
   def web_written(feed, channel, ref), do: GenServer.cast(feed, {:web_written, channel, ref})
 
   @doc "`{:error, :full}` when the member has too many sockets already."
@@ -66,7 +67,7 @@ defmodule Intercord.Gateway.LiveFeed do
   defp stream(state, channel) do
     Map.get_lazy(state, channel, fn ->
       epoch = Base.url_encode64(:crypto.strong_rand_bytes(16), padding: false)
-      %{epoch: epoch, seq: 0, recent: [], listeners: %{}}
+      %{epoch: epoch, seq: 0, recent: [], listeners: %{}, latest: nil}
     end)
   end
 
@@ -78,6 +79,9 @@ defmodule Intercord.Gateway.LiveFeed do
       error -> {:reply, error, state}
     end
   end
+
+  def handle_call({:web_latest, channels}, _, state),
+    do: {:reply, Enum.map(channels, &get_in(state, [&1, :latest])), state}
 
   def handle_call({:subscribe_catalog, scope, cursor, member}, {pid, _}, state) do
     sockets = Enum.count(stream(state, {:catalog, scope}).listeners, fn {_, {_, owner}} -> owner == member end)
@@ -110,10 +114,10 @@ defmodule Intercord.Gateway.LiveFeed do
   defp replay(_, _, ready), do: [%{ready | op: "reset"}, ready]
 
   @impl true
-  def handle_cast({:publish, channel, kind}, state) when is_binary(channel) do
+  def handle_cast({:publish, channel, kind, latest_changed}, state) do
     # Do not even assign a sequence to a write outside the public feed.
     case Retro.authorize(channel, :history) do
-      :ok -> publish_to(state, channel, kind)
+      :ok -> publish_to(state, channel, kind, latest_changed)
       _ -> {:noreply, state}
     end
   end
@@ -138,7 +142,7 @@ defmodule Intercord.Gateway.LiveFeed do
 
   def handle_cast({:tell, scope, message}, state), do: tell(state, scope, message)
 
-  defp publish_to(state, channel, kind) do
+  defp publish_to(state, channel, kind, latest_changed \\ false) do
     current = stream(state, channel)
     seq = current.seq + 1
     event = %{op: "event", epoch: current.epoch, seq: seq, kind: Atom.to_string(kind)}
@@ -150,6 +154,7 @@ defmodule Intercord.Gateway.LiveFeed do
       current
       | seq: seq,
         listeners: listeners,
+        latest: if(latest_changed, do: seq, else: current.latest),
         recent: Enum.take([event | current.recent], @window)
     }
 

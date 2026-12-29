@@ -111,8 +111,9 @@ export function watchWebLive(host: string, origin: string, scope: string, notify
         cancel();
         if (document.hidden) lose();
         else {
-            offline = false;
-            void connect();
+            offline = true;
+            notify("offline");
+            if (!stopped) void connect();
         }
     }
     document.addEventListener("visibilitychange", visibility);
