@@ -9,14 +9,15 @@ defmodule Intercord.Gateway.LiveFeed do
   alias Intercord.Gateway.Retro
 
   @window 32
+  @heartbeat 5_000
   # Of one member, with all their sign-ins together. A client has one socket for
   # each open community, and a lost connection keeps its own for up to 45 seconds.
   @max_member_sockets 20
 
   def start_link(_opts), do: GenServer.start_link(__MODULE__, %{}, name: __MODULE__)
 
-  def publish(channel, kind) when kind in [:create, :update, :delete] do
-    GenServer.cast(__MODULE__, {:publish, channel, kind})
+  def publish(channel, kind, latest_changed \\ false) when kind in [:create, :update, :delete] do
+    GenServer.cast(__MODULE__, {:publish, channel, kind, latest_changed})
   end
 
   # Only tells clients to reload. It takes nobody out of a call: a route that
@@ -97,7 +98,8 @@ defmodule Intercord.Gateway.LiveFeed do
         do: {{:web, length(frames) - 1}, {:ok, frames, self(), ref}},
         else: {member, {:ok, frames, self()}}
 
-    {:reply, answer, Map.put(state, key, put_in(current.listeners[ref], {pid, owner}))}
+    state = Map.put(state, key, put_in(current.listeners[ref], {pid, owner}))
+    {:reply, answer, if(member == :web, do: Map.put_new_lazy(state, :web_tick, &tick/0), else: state)}
   end
 
   defp replay(_, nil, ready), do: [ready]
@@ -110,10 +112,16 @@ defmodule Intercord.Gateway.LiveFeed do
   defp replay(_, _, ready), do: [%{ready | op: "reset"}, ready]
 
   @impl true
-  def handle_cast({:publish, channel, kind}, state) when is_binary(channel) do
+  def handle_cast({:publish, channel, kind, latest_changed}, state) do
     # Do not even assign a sequence to a write outside the public feed.
-    case Retro.authorize(channel, :history) do
-      :ok -> publish_to(state, channel, kind)
+    case Intercord.Gateway.PublicLive.authorize(channel) do
+      :ok ->
+        state =
+          if latest_changed and Map.has_key?(state, :web_tick),
+            do: update_in(state.web_tick.dirty, &MapSet.put(&1, channel)),
+            else: state
+
+        publish_to(state, channel, kind)
       _ -> {:noreply, state}
     end
   end
@@ -178,7 +186,30 @@ defmodule Intercord.Gateway.LiveFeed do
     {:noreply, state}
   end
 
+  defp tick do
+    %{timer: :erlang.start_timer(@heartbeat, self(), :web_tick), dirty: MapSet.new(), listeners: %{}}
+  end
+
   @impl true
+  def handle_info({:timeout, timer, :web_tick}, %{web_tick: %{timer: timer, dirty: dirty}} = state) do
+    streams = Map.delete(state, :web_tick)
+    readers = for {key, stream} <- streams, {ref, {_, {:web, n}} = reader} <- stream.listeners,
+                  is_integer(n), do: {key, ref, reader}
+
+    if readers == [] do
+      {:noreply, streams}
+    else
+      {revision, public} = Retro.public_index()
+      beat = {:beat, revision, not MapSet.disjoint?(dirty, public)}
+      next = Enum.reduce(readers, streams, fn {key, ref, reader}, acc ->
+        put_in(acc[key].listeners[ref], enqueue(ref, reader, beat))
+      end)
+      {:noreply, Map.put(next, :web_tick, tick())}
+    end
+  end
+
+  def handle_info({:timeout, _, :web_tick}, state), do: {:noreply, state}
+
   def handle_info({:DOWN, ref, :process, _, _}, state) do
     # The lab has a fixed set of channels. No state is kept for a dead socket.
     {:noreply,

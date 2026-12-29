@@ -3,7 +3,6 @@ defmodule Intercord.Gateway.PublicLive do
   use Phoenix.Controller, formats: [:json]
   alias Intercord.Gateway.{LiveFeed, LiveSocket, PublicLiveSlots, Retro}
 
-  @heartbeat 5_000
   @missing {:error, :not_found}
 
   def stream(conn, %{"scope" => scope}) do
@@ -23,22 +22,21 @@ defmodule Intercord.Gateway.PublicLive do
   end
 
   defp open(conn, channel) do
-    with :ok <- authorize(channel),
+    with {:ok, revision} <- current_public(channel),
          {:ok, cursor} <- LiveSocket.cursor(conn.query_string),
          {:ok, frames, feed, ref} <- LiveFeed.subscribe_web(channel, cursor) do
       monitor = Process.monitor(feed)
 
-      try do
-        state = %{
-          channel: channel,
-          feed: feed,
-          ref: ref,
-          monitor: monitor,
-          cursor: List.last(frames),
-          catalog: Retro.directory().channels,
-          deadline: now() + @heartbeat
-        }
+      state = %{
+        channel: channel,
+        feed: feed,
+        ref: ref,
+        monitor: monitor,
+        cursor: List.last(frames),
+        revision: revision
+      }
 
+      try do
         conn =
           conn
           |> put_resp_content_type("application/x-ndjson")
@@ -60,68 +58,72 @@ defmodule Intercord.Gateway.PublicLive do
   end
 
   def authorize(channel) do
-    cond do
-      Application.get_env(:gateway, :membership) -> @missing
-      channel == :web_catalog or Retro.authorize(channel, :history) == :ok -> :ok
-      true -> @missing
+    with {:ok, _} <- current_public(channel), do: :ok
+  end
+
+  defp current_public(channel) do
+    if Application.get_env(:gateway, :membership) do
+      @missing
+    else
+      {revision, public} = Retro.public_index()
+
+      if channel == :web_catalog or MapSet.member?(public, channel),
+        do: {:ok, revision},
+        else: @missing
     end
   end
 
   defp replay(frame, {:ok, conn}, state) do
-    case deliver(conn, frame, state) do
-      {:ok, _} = sent -> {:cont, sent}
-      ended -> {:halt, ended}
+    with :ok <- authorize(state.channel), {:ok, _} = sent <- write(conn, frame, state) do
+      {:cont, sent}
+    else
+      _ -> {:halt, {:end, conn}}
     end
   end
 
   defp loop(conn, state) do
-    with {frame, next} <- next_frame(state),
-         {:ok, updated} <- deliver(conn, frame, state) do
+    with {:notice, notice} <- next_notice(state.ref, state.monitor),
+         {:ok, revision} <- current_public(state.channel),
+         {frame, next} <- frame(notice, state, revision),
+         {:ok, updated} <- write(conn, frame, state) do
       loop(updated, next)
     else
-      :end -> conn
-      {:end, last} -> last
+      _ -> conn
     end
   end
 
-  defp next_frame(%{ref: ref, monitor: monitor, deadline: deadline} = state) do
+  defp next_notice(ref, monitor) do
     # Skip the remaining queue when the feed has marked this reader as stalled.
     receive do
       {:web_end, ^ref} -> :end
       {:DOWN, ^monitor, :process, _, _} -> :end
     after
-      0 -> wait(state, deadline - now())
+      0 ->
+        receive do
+          {:web_live, ^ref, notice} -> {:notice, notice}
+          {:web_end, ^ref} -> :end
+          {:DOWN, ^monitor, :process, _, _} -> :end
+        end
     end
   end
 
-  defp wait(state, delay) when delay <= 0, do: heartbeat(state)
+  defp frame({:beat, sampled, activity}, state, current) do
+    op =
+      cond do
+        current != state.revision -> "catalog"
+        sampled == current and activity -> "activity"
+        true -> "pong"
+      end
 
-  defp wait(%{ref: ref, monitor: monitor} = state, delay) do
-    receive do
-      {:web_live, ^ref, event} -> {event, %{state | cursor: event}}
-      {:web_end, ^ref} -> :end
-      {:DOWN, ^monitor, :process, _, _} -> :end
-    after
-      delay -> heartbeat(state)
-    end
+    {%{op: op, epoch: state.cursor.epoch, seq: state.cursor.seq}, %{state | revision: current}}
   end
 
-  defp heartbeat(state) do
-    current = Retro.directory().channels
-    op = if current == state.catalog, do: "pong", else: "catalog"
-    frame = %{op: op, epoch: state.cursor.epoch, seq: state.cursor.seq}
-    {frame, %{state | catalog: current, deadline: now() + @heartbeat}}
-  end
+  defp frame(event, state, _), do: {event, %{state | cursor: event}}
 
-  defp deliver(conn, frame, state) do
-    with :ok <- authorize(state.channel),
-         {:ok, next} <- chunk(conn, [Jason.encode!(frame), "\n"]) do
-      if frame.op in ["event", "reset"],
-        do: LiveFeed.web_written(state.feed, state.channel, state.ref)
-
+  defp write(conn, frame, state) do
+    with {:ok, next} <- chunk(conn, [Jason.encode!(frame), "\n"]) do
+      if frame.op != "ready", do: LiveFeed.web_written(state.feed, state.channel, state.ref)
       {:ok, next}
-    else
-      {:error, _} -> {:end, conn}
     end
   end
 
@@ -145,6 +147,4 @@ defmodule Intercord.Gateway.PublicLive do
     code = Plug.Conn.Status.code(status)
     conn |> put_status(code) |> json(%{error: Plug.Conn.Status.reason_phrase(code)})
   end
-
-  defp now, do: System.monotonic_time(:millisecond)
 end

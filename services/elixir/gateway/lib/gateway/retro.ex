@@ -144,11 +144,24 @@ defmodule Intercord.Gateway.Retro do
     |> DiscordGuild.identify(guild())
   end
 
-  def directory(latest \\ %{}) do
-    directory = Application.fetch_env!(:gateway, :retro_directory)
+  def put_directory(directory) do
+    public = for c <- directory.channels, Roles.allowed?(c.publicPermissions, :history), do: c
+    {_, previous, revision, _} = :persistent_term.get(__MODULE__, {nil, nil, nil, nil})
+    revision = if public == previous, do: revision, else: make_ref()
+    :persistent_term.put(__MODULE__, {directory, public, revision, MapSet.new(public, & &1.id)})
+  end
 
+  def configured_directory, do: elem(:persistent_term.get(__MODULE__), 0)
+
+  def public_index do
+    {_, _, revision, channels} = :persistent_term.get(__MODULE__)
+    {revision, channels}
+  end
+
+  def directory(latest \\ %{}) do
+    {directory, public, _, _} = :persistent_term.get(__MODULE__)
     channels =
-      for channel <- directory.channels, Roles.allowed?(channel.publicPermissions, :history) do
+      for channel <- public do
         fixture = List.last(messages(channel.id))
         Map.put(channel, :latestMessageId, Map.get(latest, channel.id, fixture.id))
       end
@@ -157,7 +170,7 @@ defmodule Intercord.Gateway.Retro do
   end
 
   def authorize(id, action) do
-    directory = Application.fetch_env!(:gateway, :retro_directory)
+    directory = configured_directory()
 
     case Enum.find(directory.channels, &(&1.id == id)) do
       nil ->
