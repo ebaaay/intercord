@@ -2,7 +2,7 @@
 //! no grants, no expiry, no limits. Never deploy it.
 //!
 //! One JSON object per line. In: `{"id":1,"op":"admit","seat":"a-1","sdp":"..."}` or
-//! `{"id":2,"op":"remove","seat":"a-1"}`. Out: `{"id":1,"sdp":"...","hears":[],"heard_by":[]}`, `{"id":2}` or
+//! `{"id":2,"op":"remove","seat":"a-1"}`. `restart` takes the same fields as `admit` and answers a new offer of a live seat. Out: `{"id":1,"sdp":"...","hears":[],"heard_by":[]}`, `{"id":2}` or
 //! `{"id":1,"error":"..."}`. Both lists hold `{"seat":"b-1","slot":0}`: whom the new seat hears, and who hears it.
 //! The reply to `remove` is written after the seat is gone.
 
@@ -25,7 +25,7 @@ use str0m::{
 
 type Error = Box<dyn std::error::Error>;
 
-/// `MAX_VOICE_SLOTS` in packages/protocol/voice.ts.
+/// `MAX_VOICE_SLOTS` in apps/vencord/plugin/voiceSignal.ts.
 const SLOTS: usize = 16;
 
 struct Seat {
@@ -77,6 +77,15 @@ fn command(command: &Value, seats: &mut Vec<Seat>, socket: &UdpSocket) -> Result
             }
             seats.push(seat);
             Ok(json!({ "sdp": sdp, "hears": hears, "heard_by": heard_by }))
+        }
+        Some("restart") => {
+            let seat = seats
+                .iter_mut()
+                .find(|seat| seat.name == name)
+                .ok_or("no such seat")?;
+            let offer = SdpOffer::from_sdp_string(command["sdp"].as_str().ok_or("no sdp")?)?;
+            let answer = seat.rtc.sdp_api().accept_offer(offer)?;
+            Ok(json!({ "sdp": answer.to_sdp_string() }))
         }
         Some("remove") => {
             seats.retain(|seat| seat.name != name);

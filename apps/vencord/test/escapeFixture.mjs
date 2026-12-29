@@ -29,7 +29,7 @@ export function workspace() {
     };
     const pin = { contains: node => node === pin, focus: () => events.push("focus") };
     const rail = {
-        querySelector: selector => selector === '.ic-rail-icon[aria-pressed="true"]' ? pin : null
+        querySelector: selector => selector === '.ic-rail-icon[aria-selected="true"]' ? pin : null
     };
     const stop = workspaceEscape(page, sidebar, rail, () => events.push("close"));
     function emit(type, capture, event, registry = listeners) {

@@ -86,7 +86,7 @@ export class Browser {
 
     #wireCall({ id, open, send, close }) {
         if (open) {
-            const wire = { held: false, ended: false };
+            const wire = { held: false, ended: false, drop: () => { tell("closed"); wire.ended = true; } };
             // Frames and closes travel as data. They never become part of the code that runs in the page.
             const tell = (method, ...values) => {
                 if (wire.held || wire.ended) return;
@@ -98,7 +98,7 @@ export class Browser {
             this.frames = [];
             this.#latest = wire;
             this.#wires.set(id, wire);
-            wire.connection = this.connect({ send: text => tell("deliver", text), closed: () => { tell("closed"); wire.ended = true; } });
+            wire.connection = this.connect({ send: text => tell("deliver", text), closed: wire.drop });
         }
         const wire = this.#wires.get(id);
         if (send !== undefined) {
@@ -110,6 +110,12 @@ export class Browser {
             this.#wires.delete(id);
             wire.connection.close();
         }
+    }
+
+    // The page's current connection breaks, and both ends notice.
+    cut() {
+        this.#latest.connection.close();
+        this.#latest.drop();
     }
 
     // From now on the page learns nothing on its current connection, not even that it closed.
@@ -137,8 +143,8 @@ export class Browser {
         await this.run(`(${installProbe})();`);
         this.#host = (await this.#send("Runtime.evaluate", { expression: `(${installWire})()` })).result.objectId;
         await this.run(voiceCode);
-        if (await this.run("return ['join', 'setMuted', 'leave'].some(name => typeof window.voiceClient?.[name] !== 'function')")) {
-            throw new Error("the page part did not define voiceClient.join, setMuted and leave");
+        if (await this.run("return ['join', 'setMuted', 'setDeafened', 'leave', 'state'].some(name => typeof window.voiceClient?.[name] !== 'function')")) {
+            throw new Error("the page part did not define voiceClient.join, setMuted, setDeafened, leave and state");
         }
     }
 

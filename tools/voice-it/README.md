@@ -11,11 +11,11 @@ This is the media harness for milestone 15. Two real Chromium browsers sit in se
 
 Both clients get the same TURN addresses, UDP first. The network of client b drops UDP, so b has to fall back to TCP. The browsers are driven through pipes, so no control traffic crosses the networks.
 
-**A green run does not accept milestone 15 today.** The SFU, the signaling, the page code and the TURN configuration are test-only stubs. Everything the [voice contract](../../docs/voice-chat.md) also requires of a real call is reported as `not implemented`.
+**A green run does not accept milestone 15 today.** The page runs the plugin's own call engine. The SFU, the signaling and the TURN configuration are test-only stubs. Everything the [voice contract](../../docs/voice-chat.md) also requires of a real call is reported as `not implemented`.
 
 ## Run it
 
-You need Linux on x86_64, Node 24, Rust, a C compiler, `make`, `curl`, `unzip`, iproute2, util-linux and unprivileged user namespaces. Root is not needed and nothing is installed. Ubuntu 24.04 also needs `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`. Do that only on a machine you will throw away.
+You need Linux on x86_64, Node 24, Rust, a C compiler, `make`, `curl`, `unzip`, iproute2, util-linux and unprivileged user namespaces. Root is not needed and nothing is installed. The kernel module `sch_netem` must be loaded for the packet loss check, for example with `sudo modprobe sch_netem`. Ubuntu 24.04 also needs `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`. Do that only on a machine you will throw away.
 
 | Command | What it does |
 | --- | --- |
@@ -27,6 +27,10 @@ You need Linux on x86_64, Node 24, Rust, a C compiler, `make`, `curl`, `unzip`, 
 
 The first run downloads Chrome for Testing 152 (the Chromium major in Discord desktop 1.0.9275) and builds coturn 4.19.2 and libevent 2.1.13 from source. [pins.txt](pins.txt) and [debian13-libs.txt](debian13-libs.txt) hold the URL and SHA-256 of every download. They are kept in `~/.cache/intercord-voice-it`, or in `VOICE_IT_CACHE`.
 
+## Production SFU component run
+
+On a disposable hosted Linux runner, `bash real-sfu.sh` runs the production Rust SFU as a non-root user in the same isolated networks. The test signaling part signs synthetic grants and sends control messages over a Unix socket. The run checks relay selection, bidirectional tones, mute, signaling resume, acknowledged removal and capture cleanup. It still uses synthetic signaling and a test TURN configuration.
+
 ## How a run is judged
 
 [lib/checks.mjs](lib/checks.mjs) lists the exact names. [lib/verdict.mjs](lib/verdict.mjs) runs outside the sandbox and reads only the result lines. A name that is missing, repeated, skipped or unknown fails the run. So does a run that stops early, an unfinished check that claims a pass, a run that does not name its four parts exactly once, and an implemented check without an entry in `proofs`. Milestone 15 counts as accepted only when no name is left in `NOT_IMPLEMENTED` and no part is a stub. The verdict prints the file of each part.
@@ -35,7 +39,7 @@ To implement an unfinished check, move its name to `IMPLEMENTED`, add its functi
 
 ## Replaceable parts
 
-Set a variable to the path of a module to replace a stub. Each module exports a default function. It counts as a stub unless it exports `stub = false` and is the reviewed file for its kind in this repository: `parts/sfu.mjs`, `parts/signaling.mjs`, `parts/page.mjs` or `parts/turn.mjs`. None of them exists yet.
+`parts/page.mjs` is the real page part and the default. Set a variable to the path of a module to replace a stub. Each module exports a default function. It counts as a stub unless it exports `stub = false` and is the reviewed file for its kind in this repository: `parts/sfu.mjs`, `parts/signaling.mjs`, `parts/page.mjs` or `parts/turn.mjs`. Only the page exists so far.
 
 | Variable | Default export | Must return |
 | --- | --- | --- |
@@ -52,19 +56,20 @@ Every `env` has `spawnIn(network, command, args, options)`, `kill(child)`, `log(
 
 **SFU.** `env` also has `sfu` from the TURN part. The process must run in `sfu.network` through `spawnIn` and listen on `sfu.address`. `control` is private to the SFU and signaling parts.
 
-**Signaling.** This is the gateway. `env` also has `sfu`, `turnSecret` and `turnUrls`. `connect` opens one client connection for `a` or `b` and returns `receive(text)` and `close()`. The part calls `send(text)` for each frame and `closed()` when the connection ends on its side, also when the gateway dies. The harness never interprets frames. It only looks for ICE candidates in what the page sends. `remove(user)` ends the seat and resolves on the acknowledgement that the check is timed from.
+**Signaling.** This is the gateway. `env` also has `sfu`, `turnSecret` and `turnUrls`. `connect` opens one client connection for `a` or `b` and returns `receive(text)` and `close()`. The part calls `send(text)` for each frame and `closed()` when the connection ends on its side, also when the gateway dies. `close()` means that the connection dropped, so the part must hold the seat as the contract says and let a `join` with `resume` continue it. The harness never interprets frames. It only looks for ICE candidates in what the page sends. `remove(user)` ends the seat and resolves on the acknowledgement that the check is timed from.
 
-**Page.** `window.voiceWire.open()` opens a signaling connection and returns an object with `send(text)`, `close()`, `onmessage` and `onclose`, like a small WebSocket. The page may open a new one at any time, for example when `onclose` tells it that the last one ended. It defines `window.voiceClient` with three async functions:
+**Page.** `window.voiceWire.open()` opens a signaling connection and returns an object with `send(text)`, `close()`, `onmessage` and `onclose`, like a small WebSocket. The page may open a new one at any time, for example when `onclose` tells it that the last one ended. It defines `window.voiceClient` with these functions, all async except `state()`:
 - `join(channel)` drops any earlier seat, joins, and resolves once media is connected. It rejects if that fails.
-- `setMuted(muted)` resolves when the control has been applied.
+- `setMuted(muted)` and `setDeafened(deafened)` resolve when the control has been applied. The next call keeps both.
 - `leave()` ends the call.
+- `state()` returns `phase`, `ended`, `muted`, `deafened`, `microphone`, `participants` and `speaking`.
 
-The harness wraps `RTCPeerConnection` and `getUserMedia` before the page code loads. Readings and faults therefore stay outside the parts, and the same proofs apply to the real ones. The interface was tested only with the stubs so far. The first real part may show that it needs a change.
+The harness wraps `RTCPeerConnection` and `getUserMedia` before the page code loads. Readings and faults therefore stay outside the parts, and the same proofs apply to the real ones. The component run also verifies this interface with the production SFU.
 
 ## What it does not show
 
-- Levels are read from the received track, before the page's own playback. Checks for deafen and slots must also look at what is played.
-- After a restart the harness calls `join` again. It does not show that a client reconnects by itself.
-- The stubs speak the real signaling format through its decoder, but admit every member and offer. Nothing here tests grants, seats, expiry or limits. Room size, rate limits and message sizes belong to the tests of the gateway and the SFU.
+- Levels are read from the received track, before the page's own playback. The deafen check also counts the audio elements that are playing and not muted, but nothing listens to a real speaker.
+- The packet loss check uses a steady tone, which Chromium can repair well. It does not show how speech sounds.
+- The stubs speak the real signaling format through its decoder, but admit every member and offer. The production SFU component run uses synthetic grants and tests seat removal. Membership authorization, expiry and limits still need an end-to-end run. Room size, rate limits and message sizes belong to the tests of the gateway and the SFU.
 - coturn's peer rule covers an address, not a port. A client with a TURN password can reach any port of the SFU address, so the SFU must expose nothing else there. The relay check reads the settings of the running coturn, which must deny every address and allow only the SFU's. It also asks for a relay to fixed addresses and to new random ones from the private, loopback, link-local, metadata and CGNAT ranges, and prints them. coturn 4.19.2 always refuses 169.254.0.0/16, so no fault shows that this part of the check can fail.
-- There is no IPv6, no public network and no real microphone. Packet loss, long calls, a full room, TURN over TLS and clock skew are on the list of open checks.
+- There is no IPv6, no public network and no real microphone. Long calls, a full room, TURN over TLS and clock skew are still open.

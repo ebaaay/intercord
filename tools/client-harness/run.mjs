@@ -1,4 +1,4 @@
-// node run.mjs [--client web|vesktop|member] [--plugin DIR] [--only NAME[,NAME]] [--jobs N]
+// node run.mjs [--client web|vesktop|member] [--plugin DIR] [--only NAME[,NAME]] [--jobs N] [--diagnostics]
 import {appendFile, mkdir, rm, writeFile} from "node:fs/promises";
 import {join, resolve} from "node:path";
 import {parseArgs} from "node:util";
@@ -15,13 +15,14 @@ import {loadScenarios, runScenario, verdict, versions} from "./lib/scenarios.mjs
 import {startOperator} from "./lib/operator.mjs";
 import {launch} from "./lib/session.mjs";
 import {buildVesktop, checkFence, openVesktop, prepareVesktop, realBridge, vesktop} from "./lib/vesktop.mjs";
-import {required} from "./scenarios/index.mjs";
+import {diagnostics, required} from "./scenarios/index.mjs";
 import {leftOut, own, shared as sharedWithVesktop} from "./vesktop/index.mjs";
 
 // A scenario that ends the process must not look like a pass.
 const finish = failUnlessFinished(process);
 const {values} = parseArgs({options: {
-  client: {type: "string", default: "web"}, plugin: {type: "string", default: pluginDirectory}, only: {type: "string"}, jobs: {type: "string", default: "3"}
+  client: {type: "string", default: "web"}, plugin: {type: "string", default: pluginDirectory}, only: {type: "string"}, jobs: {type: "string", default: "3"},
+  diagnostics: {type: "boolean"}
 }});
 const started = Date.now();
 const plugin = resolve(values.plugin);
@@ -30,14 +31,18 @@ if (!Number.isInteger(jobs) || jobs < 1) throw new Error("--jobs must be a posit
 if (!["web", "vesktop", "member"].includes(values.client)) throw new Error("--client must be web, vesktop or member");
 const member = values.client === "member";
 const inVesktop = values.client !== "web";
-const all = member ? ["member-channels"] : inVesktop ? ["vesktop-fence", ...sharedWithVesktop, ...own] : ["patch-drift", "network-guard", ...required];
+const memberScenarios = ["member-channels", "member-actions", "member-admin", "keyboard-only", "member-moderation",
+  "member-admin-catalog", "member-roles", "member-forum", "member-ownership", "member-media", "discord-return", "accessibility"];
 const only = values.only?.split(",");
+const regular = member ? memberScenarios : inVesktop ? ["vesktop-fence", ...sharedWithVesktop, ...own] : ["patch-drift", "network-guard", ...required];
+const extra = member ? [] : diagnostics;
+const all = [...regular, ...extra.filter(name => values.diagnostics || only?.includes(name))];
 const unknown = only?.filter(name => !all.includes(name)) ?? [];
 if (unknown.length) throw new Error("Unknown scenario " + unknown.join(", "));
 
-const scenarios = member ? [{name: "member-channels", hosts: ["intercord.test"], ...await import("./member/member-channels.mjs")}]
+const scenarios = member ? await Promise.all(all.map(async name => ({name, hosts: ["intercord.test"], ...await import(`./member/${name}.mjs`)})))
   : (await Promise.all([
-  loadScenarios(new URL("scenarios/", import.meta.url), required), loadScenarios(new URL("vesktop/", import.meta.url), own)
+  loadScenarios(new URL("scenarios/", import.meta.url), [...required, ...diagnostics]), loadScenarios(new URL("vesktop/", import.meta.url), own)
 ])).flat().filter(({name}) => all.includes(name));
 await rm(results, {recursive: true, force: true});
 await mkdir(results, {recursive: true});
@@ -112,8 +117,10 @@ async function worker() {
 }
 await Promise.all(Array.from({length: jobs}, worker));
 
-const {missing, passed} = verdict(all, outcomes);
+const {missing, passed: complete} = verdict(all, outcomes);
+const passed = complete && !only;
 const failed = outcomes.filter(outcome => !outcome.passed).length;
+const omittedDiagnostics = extra.filter(name => !outcomes.some(outcome => outcome.name === name));
 const seconds = (Date.now() - started) / 1000;
 const tested = {
   plugin: pluginHash(plugin), commit, uncommittedChanges: changes !== "", discordBuild: shared.assets.discordBuild ?? null, vencord, ...pinned
@@ -123,11 +130,12 @@ const summary = `${outcomes.length - failed} passed, ${failed} failed, ${missing
   `Vencord ${vencord.commit.slice(0, 12)}, ${inVesktop ? "Vesktop " + pinned.vesktop : "Chromium " + pinned.chromium}, ${shared.assets.requests.length} files from Discord.`;
 console.log("\n" + summary);
 if (inVesktop && !member) for (const [name, reason] of Object.entries(leftOut)) console.log(`Left out in Vesktop: ${name}, because ${reason}.`);
+for (const name of omittedDiagnostics) console.log(`Diagnostic left out: ${name}`);
 if (missing.length) console.log("Not run, so this is not a pass: " + missing.join(", "));
-await writeFile(join(results, "results.json"), JSON.stringify({passed, missing, seconds, ...tested, outcomes}, null, 2));
+await writeFile(join(results, "results.json"), JSON.stringify({passed, missing, omittedDiagnostics, seconds, ...tested, outcomes}, null, 2));
 if (process.env.GITHUB_STEP_SUMMARY) {
   const cell = text => text.replaceAll("|", "\\|").replace(/\s+/g, " ").slice(0, 600);
   const rows = outcomes.map(outcome => `| ${outcome.name} | ${outcome.passed ? "pass" : "FAIL"} | ${cell(outcome.problems.join(" "))} |`);
-  await appendFile(process.env.GITHUB_STEP_SUMMARY, [`## Client harness, ${values.client}`, "", "| Scenario | Result | Problems |", "| --- | --- | --- |", ...rows, "", summary, ""].join("\n"));
+  await appendFile(process.env.GITHUB_STEP_SUMMARY, [`## Client harness, ${values.client}`, "", "| Scenario | Result | Problems |", "| --- | --- | --- |", ...rows, ...omittedDiagnostics.map(name => `| ${name} | diagnostic left out | |`), "", summary, ""].join("\n"));
 }
 finish(passed);

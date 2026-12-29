@@ -40,14 +40,15 @@ export async function runScenario(scenario, {assets, build, transport, desktop: 
   const stops = [];
   const problems = [];
   let client;
-  let operators = [];
+  let operators = [], primaries = [];
   try {
     const starting = scenario.hosts.map(host => (scenario.operator ?? startOperator)(host, {assets, build}));
     const settled = await Promise.allSettled(starting);
-    operators = settled.filter(({status}) => status === "fulfilled").map(({value}) => value);
-    stops.push(...operators.map(operator => () => operator.stop()));
+    primaries = settled.filter(({status}) => status === "fulfilled").map(({value}) => value);
+    stops.push(...primaries.map(operator => () => operator.stop()));
     const failed = settled.find(({status}) => status === "rejected");
     if (failed) throw failed.reason;
+    operators = primaries.flatMap(operator => [operator, ...(operator.peers ?? [])]);
 
     const bridge = bridgeTo(transport, operators, {extend: scenario.extend});
     stops.unshift(() => bridge.stop());
@@ -60,6 +61,7 @@ export async function runScenario(scenario, {assets, build, transport, desktop: 
     // The gateway has its own limit for starting.
     await withLimit((async () => {
       const desktop = await start(open, {bridge});
+      let webPort;
       client = desktop.client;
       await scenario.run({
         ...desktop, bridge, operators,
@@ -70,7 +72,7 @@ export async function runScenario(scenario, {assets, build, transport, desktop: 
           return {...await start(open, {bridge: second}), bridge: second};
         },
         // Vencord Web: no desktop helpers, and the browser reaches the operator over TLS.
-        openWeb: async () => start(openDiscord, {webPort: await operators[0].listen()})
+        openWeb: async () => start(openDiscord, {webPort: await (webPort ??= operators[0].listen())})
       });
     })(), scenario.limit);
   } catch (error) {
@@ -90,7 +92,7 @@ export async function runScenario(scenario, {assets, build, transport, desktop: 
     await Promise.all(sessions.map(session => session.finish()));
     if (scenario.operator) {
       if (sessions.some(({errors}) => errors.length)) problems.push("Uncaught member plugin error");
-      const checks = (await Promise.all(operators.map(operator => operator.audit(sessions)))).flat();
+      const checks = (await Promise.all(primaries.map(operator => operator.audit(sessions)))).flat();
       if (checks.length) problems.push("Member traffic audit failed");
       const violations = [...new Set(sessions.flatMap(session => [...session.violations]))];
       if (violations.length) {

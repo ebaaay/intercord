@@ -1,6 +1,9 @@
+// SPDX-License-Identifier: AGPL-3.0-only OR GPL-3.0-or-later
+// Contributions to this file are made under both licenses, see docs/licensing.md.
+//
 // docs/voice-chat.md defines these messages. The gateway's VoiceSignal module
 // has the same limits, and voice-signal-vectors.json tests both decoders.
-// Limits count UTF-8 bytes.
+// Sizes are what a text takes on the wire, in UTF-8.
 
 /** Receive slots in every offer, and the most people who can publish in a room. */
 export const MAX_VOICE_SLOTS = 16;
@@ -27,7 +30,7 @@ const closedReasons = [
     "leave", "session", "denied", "expired", "authority", "full", "replaced", "unavailable", "protocol",
 ] as const;
 
-type VoiceSeat = "listen" | "publish";
+export type VoiceSeat = "listen" | "publish";
 export type VoiceClosedReason = typeof closedReasons[number];
 
 export interface VoiceTurn {
@@ -47,7 +50,7 @@ export interface VoiceParticipant {
 type Signal<Type extends string, Fields = unknown> = { version: 1; seq: number; type: Type; } & Fields;
 
 export type ClientVoiceSignal =
-    | Signal<"join", { channel_id: string; seat: VoiceSeat; muted: boolean; deafened: boolean; takeover: boolean; }>
+    | Signal<"join", { channel_id: string; seat: VoiceSeat; muted: boolean; deafened: boolean; takeover: boolean; resume: boolean; }>
     | Signal<"offer", { sdp: string; }>
     | Signal<"candidate", { candidate: string; sdp_mid?: string; sdp_mline_index?: number; }>
     | Signal<"mute", { muted: boolean; }>
@@ -56,7 +59,7 @@ export type ClientVoiceSignal =
     | Signal<"leave">;
 
 export type GatewayVoiceSignal =
-    | Signal<"ready", { expires_in_ms: number; turn: VoiceTurn; }>
+    | Signal<"ready", { expires_in_ms: number; resumed: boolean; turn: VoiceTurn; }>
     | Signal<"answer", { sdp: string; }>
     | Signal<"candidate", { candidate: string; sdp_mid?: string; sdp_mline_index?: number; }>
     | Signal<"participants", { set: VoiceParticipant[]; left: string[]; }>
@@ -81,14 +84,22 @@ function exact(value: unknown, keys: string[]): value is Record<string, unknown>
         keys.every(key => Object.prototype.hasOwnProperty.call(value, key));
 }
 
-function byteLength(value: string): number {
-    return new TextEncoder().encode(value).length;
+// Stops at the first character too many, so a huge text costs no more than a
+// text at the limit.
+function fits(text: string, limit: number): boolean {
+    let room = limit;
+    for (const character of text) {
+        const code = character.codePointAt(0)!;
+        room -= code > 0xffff ? 4 : code > 0x7ff ? 3 : code > 0x7f ? 2 : 1;
+        if (room < 0) return false;
+    }
+    return true;
 }
 
 function boundedText(value: unknown, maximum: number): value is string {
+    if (typeof value !== "string" || value === "" || !fits(value, maximum)) return false;
     // Unpaired surrogates have no UTF-8 form, so the gateway cannot receive them.
-    return typeof value === "string" && value.length > 0 && byteLength(value) <= maximum &&
-        !/\p{Surrogate}/u.test(value) && ![...value].some(character => {
+    return !/\p{Surrogate}/u.test(value) && ![...value].some(character => {
         const code = character.codePointAt(0) ?? 0;
         return code < 0x20 && code !== 0x09 && code !== 0x0a && code !== 0x0d;
     });
@@ -153,9 +164,10 @@ function validBody(value: Record<string, unknown>, from: keyof VoiceSignals): bo
     if (typeof value.type !== "string") return false;
     switch (`${from} ${value.type}`) {
         case "client join":
-            return fields("channel_id", "seat", "muted", "deafened", "takeover") && matches(value.channel_id, /^[A-Za-z0-9_-]{1,128}$/) &&
+            return fields("channel_id", "seat", "muted", "deafened", "takeover", "resume") && matches(value.channel_id, /^[A-Za-z0-9_-]{1,128}$/) &&
                 (value.seat === "listen" || value.seat === "publish") &&
-                typeof value.muted === "boolean" && typeof value.deafened === "boolean" && typeof value.takeover === "boolean";
+                typeof value.muted === "boolean" && typeof value.deafened === "boolean" && typeof value.takeover === "boolean" &&
+                typeof value.resume === "boolean" && !(value.takeover && value.resume);
         case "client offer":
         case "gateway answer":
             return fields("sdp") && boundedText(value.sdp, MAX_VOICE_SDP_BYTES);
@@ -170,7 +182,8 @@ function validBody(value: Record<string, unknown>, from: keyof VoiceSignals): bo
         case "client leave":
             return fields();
         case "gateway ready":
-            return fields("expires_in_ms", "turn") && integer(value.expires_in_ms, 1, MAX_LEASE_MS) && validTurn(value.turn, value.expires_in_ms);
+            return fields("expires_in_ms", "resumed", "turn") && typeof value.resumed === "boolean" &&
+                integer(value.expires_in_ms, 1, MAX_LEASE_MS) && validTurn(value.turn, value.expires_in_ms);
         case "gateway participants":
             return fields("set", "left") && validParticipants(value.set, value.left);
         case "gateway speaking":
@@ -251,7 +264,7 @@ function jsonArrayEnd(value: string, start: number, depth: number): number {
  * on any error.
  */
 export function parseVoiceSignalJson<From extends keyof VoiceSignals>(value: unknown, from: From, seq: number): VoiceSignals[From] {
-    if (typeof value !== "string" || value.length === 0 || byteLength(value) > MAX_VOICE_SIGNAL_BYTES) invalid();
+    if (typeof value !== "string" || value === "" || !fits(value, MAX_VOICE_SIGNAL_BYTES)) invalid();
     const end = jsonValueEnd(value, whitespace(value, 0), 0);
     if (whitespace(value, end) !== value.length) invalid();
     let parsed: unknown;

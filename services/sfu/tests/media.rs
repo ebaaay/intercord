@@ -273,14 +273,42 @@ fn a_seat_ends_with_its_grant_unless_the_same_seat_renews() {
     let mut later = renewed_claims.clone();
     later["issued_at"] = json!(now_ms());
     later["expires_at"] = json!(now_ms() + 30_000);
-    // Only the exact seat, member, generation, session, role and room.
+    // The SFU only sees grants, so exercise the facts it can check itself.
+    let vectors: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../packages/protocol/voice-signal-vectors.json"
+    ))
+    .unwrap();
+    let (_, another_offer) = Client::new(4, true);
+    for vector in vectors["resume"].as_array().unwrap() {
+        let changes = &vector["changes"];
+        let mut wrong = later.clone();
+        let mut changed = false;
+        for claim in ["member", "session", "generation", "seat", "channel_id"] {
+            if let Some(value) = changes.get(claim) {
+                wrong[claim] = match claim {
+                    "member" | "session" => short_claims[claim].clone(),
+                    _ => value.clone(),
+                };
+                changed = true;
+            }
+        }
+        if changed {
+            assert_eq!(vector["outcome"], "refuse");
+            assert_eq!(
+                renew(&mut gateway, &clients[1].seat, &wrong)["code"],
+                "grant"
+            );
+        } else if changes
+            .get("hold_until")
+            .is_some_and(|until| until.is_null())
+        {
+            assert_eq!(vector["outcome"], "refuse");
+            assert_eq!(gateway.open(&later, &another_offer)["code"], "ended");
+        }
+    }
+
     for (claim, other) in [
         ("seat_id", short_claims["seat_id"].clone()),
-        ("member", short_claims["member"].clone()),
-        ("session", short_claims["session"].clone()),
-        ("generation", json!(2)),
-        ("seat", json!("listen")),
-        ("channel_id", json!("other")),
         ("community", json!("two")),
     ] {
         let mut wrong = later.clone();
@@ -322,6 +350,22 @@ fn a_seat_ends_with_its_grant_unless_the_same_seat_renews() {
     });
     assert_eq!(clients[2].count_note(1, 1), 0);
     assert_eq!(renew(&mut gateway, &seat, &short_claims)["code"], "unknown");
+
+    // A signaling hold expires at the gateway. After its close is acknowledged,
+    // the SFU must refuse both renewal and reopening of the old transport.
+    let expired_hold = vectors["resume"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|vector| vector["name"] == "hold expired")
+        .unwrap();
+    assert_eq!(expired_hold["outcome"], "admit");
+    gateway.close(&clients[1]);
+    assert_eq!(
+        renew(&mut gateway, &clients[1].seat, &later)["code"],
+        "unknown"
+    );
+    assert_eq!(gateway.open(&later, &another_offer)["code"], "ended");
 }
 
 #[test]

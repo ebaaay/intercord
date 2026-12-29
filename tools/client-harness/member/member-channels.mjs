@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import {readFile} from "node:fs/promises";
+import {signIn} from "./sign-in.mjs";
 export {startMemberOperator as operator} from "./operator.mjs";
 
 export const title = "A signed-in member sees the host's channels and members, chats live, and signs out";
@@ -8,23 +8,7 @@ export async function run({client, session, operators: [operator]}) {
   const {page} = client;
   const button = name => page.getByRole("button", {name, exact: true});
   const click = (locator, label) => locator.click().catch(() => { throw new Error(label); });
-  const discord = await client.discordChannel();
-  await client.pin().click();
-  await click(button("Sign in to join"), "The community must offer sign-in before joining");
-  let code;
-  await client.eventually(async () => {
-    code = await readFile(session.pairFile, "utf8").catch(error => {
-      if (error.code !== "ENOENT") throw error;
-    });
-    return !!code;
-  }, true, "The native consent prompt must copy a code and open the sign-in page").catch(error => {
-    const status = operator.issuer.received.map(request => request.status ?? "no response");
-    const marks = session.log.flatMap(line => /^app: member-fixture: (dialog|browser|refused browser)$/.exec(line)?.[1] ?? []);
-    throw new Error(`${error.message.split("\n")[0]} (issuer ${status.join(", ") || "not reached"}, fixture ${marks.join(", ") || "not reached"})`);
-  });
-  await operator.pair(code);
-  await click(button("Join community"), "A signed-in visitor must be able to join as a member");
-  await client.room("general").waitFor();
+  const discord = await signIn({client, session, operator});
 
   const directory = await operator.owner.directory();
   assert.equal(directory.members.length, 2, "Two distinct members must have joined");
@@ -67,9 +51,11 @@ export async function run({client, session, operators: [operator]}) {
   await select("arcade-fixture");
   await client.row(own).waitFor();
   await watched(switched);
+  const acceptedWatch = channelNotice(switched, "watching").requests;
   await client.eventually(() => {
     const reads = history(switchRequests);
-    return reads.length >= 2 && reads.every(({status}) => status === 200);
+    return reads.length >= 2 && reads.every(({status}) => status === 200) &&
+      history(acceptedWatch).some(({status}) => status === 200);
   }, true, "The selected channel must finish its initial and live-watch history reads");
 
   // Pause renderer timers before sending. Only a socket notice can trigger the next read.
@@ -91,7 +77,13 @@ export async function run({client, session, operators: [operator]}) {
     await client.eventually(() => !!messageNotice(), true,
       "The gateway must announce the other member's post over the socket");
     const beforeNotice = messageNotice().requests;
-    assert.equal(history(postedAfter, beforeNotice).length, 0, "No history read may start before the live notice");
+    const early = history(postedAfter, beforeNotice);
+    if (early.length) {
+      const sent = operator.received[postedAfter].at;
+      const reads = history(switchRequests, beforeNotice).map(({at, path, status}) => [at - sent, path.includes("since="), status]);
+      const frames = notices.slice(switched).map(({op, kind, at}) => [op, kind, at - sent]);
+      throw new Error(`No history read may start before the live notice (reads ${JSON.stringify(reads)}, frames ${JSON.stringify(frames)})`);
+    }
     await client.eventually(() => history(beforeNotice).some(({status}) => status === 200), true,
       "The live notice must trigger a history read while polling is paused", 10_000);
     await client.eventually(() => client.row(live).count(), 1, "The other member's live post must appear without switching channels");

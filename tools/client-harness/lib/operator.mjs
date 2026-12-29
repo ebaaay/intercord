@@ -32,7 +32,9 @@ export function headerPairs({rawHeaders, rawTrailers}) {
 }
 
 export async function proxyRequest(connect, options, body) {
-  const req = connect({host: "127.0.0.1", agent: false, signal: AbortSignal.timeout(15_000), ...options});
+  // The front strips framing headers, and Node does not frame a DELETE body by itself.
+  const headers = {...options.headers, ...body !== undefined && {"content-length": Buffer.byteLength(body)}};
+  const req = connect({host: "127.0.0.1", agent: false, signal: AbortSignal.timeout(15_000), ...options, headers});
   req.end(body);
   const [res] = await once(req, "response");
   const bytes = await buffer(res);
@@ -43,8 +45,10 @@ export async function proxyRequest(connect, options, body) {
 // ones the gateway gets, raw all that the client sent, for a client that connects by itself.
 export function openLine(port, memberHost) {
   const received = [], sockets = [], connections = [], events = [];
+  let sequence = 0;
   return {
     received, sockets, connections, events,
+    setPort(next) { port = next; },
     async request(via, path, {method = "GET", headers = {}, raw = [], body} = {}) {
       // Record before sending, including requests the gateway rejects.
       const record = {at: Date.now(), via, method, path, headers, raw, body: body?.toString(), status: "no answer"};
@@ -52,6 +56,11 @@ export function openLine(port, memberHost) {
       const response = memberHost
         ? await proxyRequest(httpRequest, {port, path, method, headers: {...headers, ...hostHeaders(memberHost)}}, body)
         : await fetch(`http://127.0.0.1:${port}${path}`, {method, headers, body, redirect: "error", signal: AbortSignal.timeout(15_000)});
+      record.answered = ++sequence;
+      if (memberHost && response.ok && method === "GET" && path.split("?")[0].endsWith("/directory")) {
+        const answer = await response.clone().json();
+        record.directoryDigests = answer.digests ?? (answer.unchanged === true ? new URLSearchParams(path.split("?")[1]).get("known") : undefined);
+      }
       record.status = response.status;
       return response;
     },
@@ -63,7 +72,7 @@ export function openLine(port, memberHost) {
       const headers = {...hostHeaders(memberHost), ...authorization && {authorization}};
       const socket = memberHost ? new WebSocket(url, {headers}) : new globalThis.WebSocket(url);
       sockets.push(socket);
-      socket.addEventListener("message", ({data}) => events.push({at: Date.now(), requests: received.length, ...JSON.parse(data)}));
+      socket.addEventListener("message", ({data}) => events.push({at: Date.now(), sequence: ++sequence, requests: received.length, via, ...JSON.parse(data)}));
       const send = socket.send.bind(socket);
       socket.send = data => {
         messages.push(data);

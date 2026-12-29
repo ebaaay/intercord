@@ -15,6 +15,15 @@ const showMessageBox = dialog.showMessageBox.bind(dialog);
 dialog.showMessageBox = async (...args) => {
   const options = args.at(-1);
   if (options.title !== "Sign in to Intercord") return showMessageBox(...args);
+  if (options.message === "You signed in with a different Discord account") {
+    const expected = "Signed in: Discord user ID 810000000000000001\nThis app: Discord user ID 111111111111111111\nCommunity operator: https://";
+    if (!["intercord.test", "garden.intercord.test"].some(host => options.detail?.startsWith(expected + host + "\n")) || options.defaultId !== 1 ||
+        options.buttons?.join() !== "Use the other account,Cancel" || !env.INTERCORD_HARNESS_PAIR) {
+      throw new Error("Unexpected fixture account consent prompt");
+    }
+    stderr.write("member-fixture: account\n");
+    return {response: 0};
+  }
   stderr.write("member-fixture: dialog\n");
   const handle = options.detail?.match(/\n\n([\w-]{43})\n\n/)?.[1];
   if (options.message !== "Continue in your browser" || !handle || options.defaultId !== 1 ||

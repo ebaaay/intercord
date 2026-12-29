@@ -1,3 +1,5 @@
+export const activePinSelector = '.ic-rail-icon[aria-selected="true"]';
+
 type Key = Pick<KeyboardEvent, "key" | "shiftKey" | "ctrlKey" | "altKey" | "metaKey" | "repeat" | "isComposing">;
 
 // Only a focused message row owns the destructive shortcut. Its descendants
@@ -118,7 +120,7 @@ const dialogs = '[aria-modal="true"]';
 // Installs the Escape shortcut while a community is open and returns its cleanup.
 export function workspaceEscape(page: HTMLElement, sidebar: HTMLElement, rail: Element, onClose: () => void) {
     const { ownerDocument: document } = page;
-    const activePin = () => rail.querySelector<HTMLElement>('.ic-rail-icon[aria-pressed="true"]');
+    const activePin = () => rail.querySelector<HTMLElement>(activePinSelector);
     const surface = (path: EventTarget[]) => [page, sidebar, activePin()].find(slot => slot && path.includes(slot));
     // Clicking a channel can leave focus on body. That focus belongs to whichever
     // side the user last touched. Opening a community counts as touching it.
@@ -134,6 +136,7 @@ export function workspaceEscape(page: HTMLElement, sidebar: HTMLElement, rail: E
     const before = (e: KeyboardEvent) => {
         popup = !!document.querySelector(popups);
         if (e.key === "Escape" && document.querySelector(dialogs)) dialogEscape = e.timeStamp;
+        if (!popup && !e.repeat && (e.key === "Tab" || e.key === "Enter")) dialogEscape = -Infinity;
     };
     const escape = (e: KeyboardEvent) => {
         if (e.key !== "Escape" || e.isComposing || e.defaultPrevented) return;

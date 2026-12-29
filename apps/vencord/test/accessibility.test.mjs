@@ -121,6 +121,16 @@ test("channels join their own list and say their type, unread state and selectio
     assert.equal(context.onKeyDown, "keys");
 });
 
+test("the channel overlay forwards current-page state to the focus target", () => {
+    const { channelCurrentPatch } = createRuntime().load("GuildChannels.tsx", "channelCurrentPatch");
+    const { match, replace } = channelCurrentPatch.replacement;
+    const source = 'e=>{let{id,showUnread:s=!1,ref:r,"aria-label":name,...rest}=e;' +
+        'const keys={tabIndex:-1};return {buttonProps:{...keys,id:id,role:"button"}}}';
+    const row = new Function("return " + source.replace(new RegExp(match.source.replaceAll("\\i", "[$\\w]+")), replace))();
+    assert.equal(row({ id: "general", "aria-current": "page" }).buttonProps["aria-current"], "page");
+    assert.equal(row({ id: "news" }).buttonProps["aria-current"], undefined);
+});
+
 function announcements() {
     const said = [], timers = [];
     const announcer = createAnnouncer(text => said.push(text), run => timers.push(run));
@@ -307,8 +317,8 @@ test("Discord's rail arrows include a community", () => {
     assert.equal(props["data-list-item-id"], "guildsnav___intercord-host.test/retro");
     assert.equal(props.tabIndex, -1);
     // Escape and Back find the open community by this state, which a tree item may not have.
-    assert.equal(props.role, undefined);
-    assert.equal(props["aria-pressed"], true);
+    assert.equal(props.role, "treeitem");
+    assert.equal(props["aria-selected"], true);
     props.onFocus();
     assert.deepEqual(joined, ["intercord-host.test/retro"]);
 });

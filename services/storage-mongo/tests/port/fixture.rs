@@ -157,12 +157,18 @@ impl Fixture {
     /// Run `--init`, then remove the owner invite. That leaves exactly what a
     /// community made before owner invites has.
     pub fn open(&self, community: &str, name: &str) -> bool {
-        self.init(community, name).status.success()
+        self.open_at(ORIGIN, community, name)
+    }
+
+    pub fn open_at(&self, origin: &str, community: &str, name: &str) -> bool {
+        let mut cmd = self.init_command(community, name);
+        cmd.env("INTERCORD_ORIGIN", origin);
+        self.show(cmd).status.success()
             && self
                 .database()
                 .collection::<Document>("policies")
                 .update_one(
-                    doc! {"_id":{"origin":ORIGIN,"community":community}},
+                    doc! {"_id":{"origin":origin,"community":community}},
                     doc! {"$unset":{"owner_invite":""}},
                 )
                 .run()
@@ -204,6 +210,10 @@ impl Fixture {
 
     pub fn socket(&self) -> PathBuf {
         self.dir.join(format!("mongodb-{}.sock", self.port))
+    }
+
+    pub fn process_id(&self) -> u32 {
+        self.server.as_ref().unwrap().id()
     }
 
     pub fn start(&mut self) {
