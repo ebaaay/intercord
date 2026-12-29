@@ -301,7 +301,7 @@ The snapshot rule applies to every subscription, including the first: the SFU re
 
 If the lease process restarts, every seat has ended. The subscriber sees the process stop, closes all seats and subscribes again. An SFU that loses its link to the gateway cannot hear cancellations. It opens no new seat, and after 10 seconds it closes every seat that the gateway has not named in the `keep` list of a new connection. See the [SFU protocol](sfu-protocol.md#starting-a-connection).
 
-A committed kick, ban, timeout, departure, role, channel or ownership change triggers a private worker review. Each batch uses a MongoDB snapshot and checks the same seat rules as admission. Only refused seats end when all batches answer within the deadline. A missing or late review, or an unclear mutation result, ends every seat in the scope.
+A committed kick, ban, timeout, departure, role, channel or ownership change triggers a private worker review. A channel change that names no affected voice channel needs none. Each batch uses a MongoDB snapshot and checks the same seat rules as admission. Only refused seats end when all batches answer within the deadline. A missing or late review, or an unclear mutation result, ends every seat in the scope.
 
 The gateway serializes voice authority writes per community through one lease process and its single worker connection. While a write is open, the scope accepts no new leases or grants. A completed review invalidates admissions and renewal answers already in flight. Each review has a five-second budget, uses batches of up to 64 seats and gives each batch up to 750 ms including queue time. The worker connection can serve other requests between batches.
 

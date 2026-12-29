@@ -204,6 +204,9 @@ defmodule Intercord.Gateway.VoiceLeases do
       {reply, state} = finish(state, scope, result)
       {:reply, reply, state}
     else
+      # This process has restarted since the change began. It may have admitted
+      # a seat on an answer from before the commit.
+      state = if result == :unchanged, do: state, else: end_scope(state, scope)
       {:reply, {:error, :unavailable}, state}
     end
   end

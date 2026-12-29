@@ -290,9 +290,9 @@ defmodule Intercord.Gateway.Member.ChangesTest do
                {200, 1, :told},
              label
 
-      assert outcome(method, route, body, [%{reply | voice: []}, %{allowed: [true]}]) ==
-               {200, 1, :told},
-             label
+      # No voice channel is affected, so the worker is not asked and no slow
+      # answer can end a call.
+      assert outcome(method, route, body, %{reply | voice: []}) == {200, 1, :told}, label
 
       same = %{reply | changed: false, voice: []}
       # Anyone with the right can send these as often as they like.

@@ -612,6 +612,8 @@ defmodule Intercord.Gateway.VoiceGatewayTest do
     Process.exit(server, :kill)
     assert_receive {:DOWN, ^monitor, :process, _, :killed}
     wait_until(fn -> is_pid(Process.whereis(VoiceLeases)) end)
+    # The new process does not know of the change and admits a seat before it.
+    {_, _} = join(context)
     respond(from, reply)
     assert Task.await(change).status == 503
     refuse_lease(context, lease)

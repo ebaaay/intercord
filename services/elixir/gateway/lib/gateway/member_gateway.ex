@@ -357,12 +357,16 @@ defmodule Intercord.Gateway.MemberGateway do
     end
   end
 
-  defp authority_changed(config, %{"changed" => changed} = data, :channels, scope, ref) do
+  # A change that names no voice channel takes no seat, so it needs no review.
+  defp authority_changed(config, %{"changed" => changed, "voice" => channels} = data, :channels, scope, ref) do
     reply = ChannelChange.reply(data)
 
-    if changed,
-      do: changed(config, reply, VoiceReview.run(scope, ref, nil)),
-      else: with(:ok <- VoiceLeases.finish_change(scope, ref, :unchanged), do: {:ok, reply})
+    ended =
+      if channels == [],
+        do: VoiceLeases.finish_change(scope, ref, :unchanged),
+        else: VoiceReview.run(scope, ref, nil)
+
+    if changed, do: changed(config, reply, ended), else: with(:ok <- ended, do: {:ok, reply})
   end
 
   defp authority_changed(config, data, _, scope, ref),
