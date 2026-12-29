@@ -43,7 +43,15 @@ defmodule Intercord.Gateway.VoiceTurnTest do
       lease = %{lease | expires_at: now + 60_000}
       assert {:ok, turn} = VoiceTurn.issue(config, lease, VoiceTurn.new_relay_id())
 
-      message = %{version: 1, seq: 1, type: "ready", expires_in_ms: 60_000, turn: turn}
+      message = %{
+        version: 1,
+        seq: 1,
+        type: "ready",
+        expires_in_ms: 60_000,
+        resumed: false,
+        turn: turn
+      }
+
       assert {:ok, %{"type" => "ready"}} = VoiceSignal.decode(Jason.encode!(message), :gateway, 1)
 
       # The same check notices a field it does not know.
