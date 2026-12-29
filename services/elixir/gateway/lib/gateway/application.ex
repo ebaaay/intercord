@@ -49,7 +49,7 @@ defmodule Intercord.Gateway.Application do
 
   defp demo_children do
     directory = Retro.load!(Application.get_env(:gateway, :retro_roles_path))
-    Application.put_env(:gateway, :retro_directory, directory)
+    Retro.put_directory(directory)
 
     stores =
       case Application.get_env(:gateway, :lab) do
