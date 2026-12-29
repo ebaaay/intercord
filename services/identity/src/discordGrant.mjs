@@ -1,8 +1,10 @@
 import * as oauth from "oauth4webapi";
 
+import { profileOf } from "./profile.mjs";
+
 // https://discord.com/.well-known/oauth-authorization-server
 // Same S256/identify exchange as discordBroker, not the staging or fixture
-// constructor. Only the ID service gets the name for its account review.
+// constructor. Only the ID service gets the profile. The access token stays here.
 const provider = Object.freeze({
     issuer: "https://discord.com",
     authorization_endpoint: "https://discord.com/api/oauth2/authorize",
@@ -10,7 +12,7 @@ const provider = Object.freeze({
     revocation_endpoint: "https://discord.com/api/oauth2/token/revoke",
     authorization_response_iss_parameter_supported: true
 });
-const profile = "https://discord.com/api/v10/users/@me";
+const me = "https://discord.com/api/v10/users/@me";
 export const callbackPath = "/oauth/discord/callback";
 export const authorize = provider.authorization_endpoint;
 const limit = 65_536;
@@ -65,7 +67,7 @@ async function exchange(url, init, { signal, clientId, redirectUri, slot, timeou
         if (init.headers.authorization || !(body instanceof URLSearchParams) || body.size !== 3 ||
             body.get("client_id") !== clientId || !body.get("token") || !body.get("token_type_hint")) denied();
         headers["content-type"] = "application/x-www-form-urlencoded";
-    } else if (url === profile && method === "GET" && body === undefined && init.headers.authorization?.startsWith("Bearer ")) {
+    } else if (url === me && method === "GET" && body === undefined && init.headers.authorization?.startsWith("Bearer ")) {
         headers.authorization = init.headers.authorization;
     } else denied();
 
@@ -185,7 +187,7 @@ async function readIdentity({ clientId, issuer, state, verifier, signal, now }, 
     if (now() >= deadline) denied();
     signal.throwIfAborted();
     const result = await oauth.protectedResourceRequest(
-        grant.access_token, "GET", new URL(profile), { accept: "application/json" }, undefined, options
+        grant.access_token, "GET", new URL(me), { accept: "application/json" }, undefined, options
     );
     const person = await result.json();
     signal.throwIfAborted();
@@ -194,5 +196,6 @@ async function readIdentity({ clientId, issuer, state, verifier, signal, now }, 
         ![undefined, false].includes(person.system) || "error" in person ||
         typeof person.username !== "string" || !person.username.trim() || person.username.length > 99 ||
         /[\p{Cc}\p{Bidi_Control}\p{Cs}\p{Zl}\p{Zp}]/u.test(person.username) || person.username.includes(person.id)) denied();
-    return { subject: person.id, displayName: "@" + person.username, deadline };
+    const profile = profileOf({ name: person.global_name, username: person.username, avatar: person.avatar });
+    return { subject: person.id, displayName: "@" + person.username, profile, deadline };
 }

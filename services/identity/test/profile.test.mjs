@@ -1,0 +1,127 @@
+import assert from "node:assert/strict";
+import { verify } from "node:crypto";
+import { test } from "node:test";
+
+import { profileOf } from "../src/profile.mjs";
+import { startIdentity } from "../src/startIdentity.mjs";
+import { browser, challenge, enterCode, local, materials, provider, random, scope } from "./productPeer.mjs";
+
+const aliceId = "810000000000000001";
+const avatar = "0123456789abcdef0123456789abcdef";
+
+test("a profile field that does not fit is left out", () => {
+    const of = fields => profileOf({ name: "Ann", username: "ann", avatar, ...fields });
+    assert.deepEqual(of({}), { name: "Ann", username: "ann", avatar });
+    for (const name of ["a", "x".repeat(32), "🙂".repeat(32), "Ann 🙂", "👨\u200d👩\u200d👧", "Ann\u200cSmith", "アン"]) {
+        assert.equal(of({ name }).name, name, JSON.stringify(name));
+    }
+    for (const name of [undefined, null, 5, ["Ann"], "", " ", "x".repeat(33), "An\nn", "An\u0000n", "Ann\u202e", "\u2066Ann",
+        "\u200eAnn", "\u061cAnn", "An\u2028n", "An\u2029n", "An\ud800n", "\u200b\u200d", "\u3164", " \u2060 "]) {
+        assert.equal(of({ name }).name, null, JSON.stringify(name));
+    }
+    for (const username of ["an", "ann.smith_9", "a".repeat(32)]) assert.equal(of({ username }).username, username);
+    for (const username of [undefined, "a", "a".repeat(33), "Ann", "@ann", "ann smith", "ann\n", "аnn"]) {
+        assert.equal(of({ username }).username, null, JSON.stringify(username));
+    }
+    assert.equal(of({ avatar: "a_" + avatar }).avatar, "a_" + avatar);
+    for (const bad of [undefined, null, "", avatar.slice(1), avatar + "0", avatar.toUpperCase(), "../../" + avatar.slice(6),
+        "https://example.test/a.png", avatar + ".png", avatar + "?x=1", "a_a_" + avatar, avatar + "\n"]) {
+        assert.equal(of({ avatar: bad }).avatar, null, JSON.stringify(bad));
+    }
+});
+
+// One sign-in with the real product server. `asks` is the header of an app that
+// can carry a profile.
+async function signIn(t, person, asks) {
+    const { ca, config, keys, publicKey } = materials();
+    const peer = await provider(t, config.clientId, config.issuer, {
+        extraPeople: [["alice", { id: aliceId, username: "alice", ...person }]]
+    });
+    const app = await startIdentity(config, keys);
+    t.after(app.close);
+    const client = { ca, port: app.port };
+    const native = (route, fields, headers = {}) => local(client, "/v1/native/" + route,
+        { "content-type": "application/json", ...headers }, JSON.stringify(fields));
+
+    const verifier = random();
+    const started = await native("attempts", { ...scope, challenge: challenge(verifier), intent: "join" },
+        asks === undefined ? {} : { "intercord-profile": asks });
+    assert.equal(started.status, 200);
+    const { request_id, pairing_handle: handle } = JSON.parse(started.body);
+    const b = browser(client);
+    const first = await enterCode(b, handle);
+    const redirect = await b.page("/sign-in", { nonce: first.nonce });
+    const done = await b.page(await peer.authorize(redirect.location, "alice"));
+    assert.equal(done.status, 303);
+    const review = await b.page("/pair", { handle });
+    assert.ok(review.status === 200 && review.nonce);
+    const approved = await b.page("/consent", { nonce: review.nonce, action: "approve" });
+    assert.equal(approved.status, 200);
+    const redeemed = await native("redeem", { request_id, verifier });
+    assert.equal(redeemed.status, 200);
+
+    // Discord's tokens stay in the service, whatever else now leaves it.
+    const seen = [first.body, review.body, approved.body, redeemed.body,
+        ...[...review.body, redeemed.body].join("").matchAll(/[\w-]{100,}/g)].join("\n") +
+        Buffer.from(redeemed.body.split(".").join("\n"), "base64url").toString();
+    assert.ok(peer.secrets.size > 2 && ![...peer.secrets].some(secret => seen.includes(secret)));
+    return { review: review.body, answer: JSON.parse(redeemed.body), publicKey };
+}
+
+function claimsOf(token, prefix, publicKey) {
+    const [head, payload, signature] = token.split(".");
+    assert.equal(head, prefix);
+    const valid = input => verify(null, Buffer.from(input), publicKey, Buffer.from(signature, "base64url"));
+    assert.ok(valid(head + "." + payload));
+    assert.ok(!valid("icp2." + payload) || prefix === "icp2");
+    assert.ok(!valid("ipr1." + payload) || prefix === "ipr1");
+    return JSON.parse(Buffer.from(payload, "base64url"));
+}
+
+const person = { global_name: "Ann <b>&\"Smith\"", avatar };
+const fourFields = ["community_id", "member_id", "origin", "proof"];
+
+test("the consent page names what the community receives, and exactly that is signed beside the proof", async t => {
+    const { review, answer, publicKey } = await signIn(t, person, "1");
+    assert.ok(review.includes("This community also receives"));
+    assert.ok(review.includes("display name: <bdi>Ann &lt;b&gt;&amp;\"Smith\"</bdi>") && !review.includes("<b>"));
+    assert.ok(review.includes("user name: <bdi>@alice</bdi>") && review.includes("Your Discord picture"));
+    assert.ok(review.includes("when you leave or are removed") && review.includes("could keep a copy"));
+    assert.deepEqual(Object.keys(answer).sort(), [...fourFields, "profile"].sort());
+
+    const proof = claimsOf(answer.proof, "icp2", publicKey);
+    // The proof is what it was: no new claim that an older gateway would refuse.
+    assert.deepEqual(Object.keys(proof), ["iss", "aud", "community_id", "discord_id", "sub", "jti", "iat", "exp", "intent"]);
+    const profile = claimsOf(answer.profile, "ipr1", publicKey);
+    assert.deepEqual(Object.entries(profile), [
+        ["iss", proof.iss], ["aud", proof.aud], ["community_id", proof.community_id], ["discord_id", aliceId],
+        ["sub", proof.sub], ["jti", proof.jti], ["name", person.global_name], ["username", "alice"], ["avatar", avatar]
+    ]);
+});
+
+test("an app from before gets the answer and the page of before", async t => {
+    const { review, answer } = await signIn(t, person, undefined);
+    assert.deepEqual(Object.keys(answer).sort(), fourFields);
+    assert.ok(!review.includes("also receives") && !review.includes("Smith"));
+});
+
+test("any other value of the header asks for nothing", async t => {
+    const { review, answer } = await signIn(t, person, "true");
+    assert.deepEqual(Object.keys(answer).sort(), fourFields);
+    assert.ok(!review.includes("also receives"));
+});
+
+test("a hostile name and picture are neither shown nor signed", async t => {
+    const hostile = { global_name: "Admin\u202eevil", avatar: "../../" + avatar.slice(6) };
+    const { review, answer, publicKey } = await signIn(t, hostile, "1");
+    assert.ok(!review.includes("evil") && !review.includes("display name") && !review.includes("Your Discord picture"));
+    const profile = claimsOf(answer.profile, "ipr1", publicKey);
+    assert.deepEqual([profile.name, profile.username, profile.avatar], [null, "alice", null]);
+});
+
+test("with no field that fits, nothing is said and nothing is signed", async t => {
+    // A name that the sign-in accepts for its own page, but not as a user name.
+    const { review, answer } = await signIn(t, { username: "Old Style#1", global_name: null, avatar: null }, "1");
+    assert.ok(review.includes("@Old Style#1") && !review.includes("also receives"));
+    assert.deepEqual(Object.keys(answer).sort(), fourFields);
+});

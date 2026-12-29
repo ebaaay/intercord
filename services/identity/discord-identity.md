@@ -6,7 +6,7 @@ This is a separate ID service. One process serves one community or a [short revi
 
 1. The native app starts an attempt for a pinned operator, community and intent. It keeps the request ID and verifier private. Open only the issuer’s fixed `/pair` page in the system browser. The one-use code stays out of URLs.
 2. The person enters the one-use code from **their own app**. The page then names the community, domain and operator before the person chooses **Continue to Discord**. The [Discord authorization flow](https://docs.discord.com/developers/topics/oauth2) requests only `identify`, using S256 and an exact callback at the issuer origin plus `/oauth/discord/callback`. The [provider endpoints](https://discord.com/.well-known/oauth-authorization-server) are fixed. No discovery override, client secret, alternate provider or guest flow is supported.
-3. A valid browser-bound callback is consumed before the exchange. The service calls [Get Current User](https://docs.discord.com/developers/resources/user#get-current-user) once. It does not persist or refresh provider tokens, and then [revokes them](#provider-token-revocation). It keeps the immutable ID and a username for this browser session only. The username is shown for account confirmation; the community does not receive it. The immutable Discord user snowflake is the canonical public identity.
+3. A valid browser-bound callback is consumed before the exchange. The service calls [Get Current User](https://docs.discord.com/developers/resources/user#get-current-user) once. It does not persist or refresh provider tokens, and then [revokes them](#provider-token-revocation). It keeps the immutable ID, the username and the [profile](#profile-statement) for this browser session only. The username is shown for account confirmation. The community receives a name or picture only as described there. The immutable Discord user snowflake is the canonical public identity.
 4. The person confirms the code. The browser shows who is signing in, to which community and for what purpose. Approval allows a single native redemption. A join-capable sign-in still requires separate confirmation in the app. A resume-only sign-in cannot authorize joining.
 5. The host must verify the signed proof, issuer, audience, community, intent and expiry, and consume the proof ID once before issuing any session. The current canonical `icp2` proof carries the canonical positive uint64 decimal Discord user ID as `discord_id` and the community-local membership key as `sub`. The host binds `discord_id` one-to-one within its scope and never authorizes from the public ID alone. The `m_...` membership key remains host-local and is not a second account. It is stable only with the same issuer, operator, community, account and member key.
 
@@ -75,6 +75,29 @@ uint64 decimal string, and explicit `null` or malformed values are rejected
 before dispatch. Legacy commands never invent or clear a mapping, and an
 existing canonical mapping is preserved. The selected version and digest stay
 fixed across retries rather than downgrading.
+
+## Profile statement
+
+An app that can carry a display name, user name and picture sends the header
+`Intercord-Profile: 1` with `/v1/native/attempts`. The consent page then lists
+what the community receives, and `/v1/native/redeem` answers with one more
+field, `profile`. Without the header the page and the answer are unchanged, and
+an older service ignores the header.
+
+`profile` is `ipr1.<payload>.<signature>`, encoded and signed like a proof, with
+the ordered claims `iss, aud, community_id, discord_id, sub, jti, name,
+username, avatar`. It counts only together with the proof that has the same
+`jti`, so it needs no times of its own. The proof itself does not change.
+
+| Claim | Value, or `null` if Discord's does not fit |
+| --- | --- |
+| `name` | Discord's `global_name`: 1 to 32 characters, no control, direction or line break characters, and not invisible as a whole |
+| `username` | 2 to 32 of `a-z`, `0-9`, `_` and `.` |
+| `avatar` | The ID of the picture, `[a_]` and 32 lower-case hex digits. Never an address or a file |
+
+The Discord user ID alone decides who somebody is. The names are not unique
+proof of anything, and whoever shows them must treat them as untrusted text.
+Discord's tokens stay in this service.
 
 ## Atomic rollout, rollback and retirement
 
