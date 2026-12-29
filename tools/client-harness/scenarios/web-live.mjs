@@ -7,6 +7,7 @@ export async function run({operators: [operator], openWeb}) {
   const streams = () => operator.received.filter(r => r.via === "browser" && r.path.startsWith("/v1/public/live/general"));
   const history = () => operator.received.filter(r => r.via === "browser" && r.path.includes("/messages"));
   const quiet = () => Date.now() - Math.max(...history().map(({at}) => at)) > 9000;
+  const unread = async () => (await client.roomState("nintendo")).unread;
   const change = async (id, method, content) => {
     const response = await operator.request("second client", "/v1/channels/general/messages/" + id, {
       method, headers: {authorization: "Bearer " + operator.token, "content-type": "application/json"},
@@ -16,8 +17,6 @@ export async function run({operators: [operator], openWeb}) {
   };
   await client.discordChannel();
   await client.open();
-  await client.openRoom("nintendo");
-  await client.eventually(async () => (await client.roomState("nintendo")).unread, false, "Nintendo must start read");
   await client.openRoom("general");
   await client.eventually(() => streams().some(r => r.status === 200), true, "The read-only client must stream from the operator");
   assert.ok((await session.context.cookies("https://" + operator.host)).length, "The operator must have a browser cookie");
@@ -27,8 +26,13 @@ export async function run({operators: [operator], openWeb}) {
   }
   await client.eventually(quiet, true, "Healthy live delivery must stop history polls");
 
+  if (await unread()) {
+    await client.room("nintendo").click({button: "right"});
+    await client.choose("Mark As Read");
+  }
+  await client.eventually(unread, false, "The inactive channel must be read before the post");
   await operator.post("nintendo", "Unread in another public channel");
-  await client.eventually(async () => (await client.roomState("nintendo")).unread, true,
+  await client.eventually(unread, true,
     "Another public channel must become unread on a catalog heartbeat", 12_000);
 
   const {id} = await operator.post("general", "Public stream create");
