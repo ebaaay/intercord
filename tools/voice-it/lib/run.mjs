@@ -7,7 +7,7 @@ import { resolve } from "node:path";
 import { IMPLEMENTED, NOT_IMPLEMENTED } from "./checks.mjs";
 import { Browser } from "./browser.mjs";
 import { relayOnlyTo, startCoturn } from "./coturn.mjs";
-import { PLACES, TURN_ADDRESS, addCable, blockUdp, createHost, kill, spawnIn } from "./net.mjs";
+import { PLACES, TURN_ADDRESS, addCable, badLine, blockUdp, createHost, kill, spawnIn } from "./net.mjs";
 import { RANGES, randomAddress, runningPolicyProblems } from "./policy.mjs";
 import { deadline, readJson, sleep, until } from "./util.mjs";
 
@@ -17,7 +17,7 @@ const libraries = `${programs}/root/usr/lib/x86_64-linux-gnu`;
 const here = name => fileURLToPath(new URL(name, import.meta.url));
 const started = Date.now();
 const say = text => console.log(`${((Date.now() - started) / 1000).toFixed(1).padStart(5)}s  ${text}`);
-const report = line => writeSync(3, JSON.stringify(line) + "\n");
+const report = line => { if (mode !== "real-sfu") writeSync(3, JSON.stringify(line) + "\n"); };
 const log = name => openSync(`${work}/${name}.log`, "a");
 
 const AUDIBLE = -50;
@@ -132,8 +132,17 @@ let sfu, signaling, turn;
 const join = name => deadline(`${name} joining`, PATIENCE.join,
     browsers[name].run(`await window.voiceClient.join(${JSON.stringify(CHANNEL)})`));
 const controls = {
-    mute: (name, muted) => browsers[name].run(`await window.voiceClient.setMuted(${muted})`)
+    mute: (name, muted) => browsers[name].run(`await window.voiceClient.setMuted(${muted})`),
+    deafen: (name, deafened) => browsers[name].run(`await window.voiceClient.setDeafened(${deafened})`),
+    leave: name => browsers[name].run("await window.voiceClient.leave()")
 };
+const state = name => browsers[name].run("return window.voiceClient.state()");
+const live = name => browsers[name].run("return window.voiceProbe.live()");
+const bothTones = ms => Promise.all([waitForTone("a", TONE.b, ms), waitForTone("b", TONE.a, ms)]);
+const inPhase = (name, phase, ms) => until(`${name} being ${phase}`, ms, async () => {
+    const now = await state(name);
+    return now.phase === phase || `${now.phase} ${now.ended ?? ""}`;
+});
 const joinBoth = () => Promise.all([join("a"), join("b")]);
 
 // ---- checks ----
@@ -279,14 +288,184 @@ const checks = {
 
     media_returns_after_an_sfu_restart: () => survives("the SFU", sfu),
     media_returns_after_a_coturn_restart: () => survives("coturn", turn),
-    media_returns_after_a_gateway_restart: () => survives("the gateway", signaling)
+    media_returns_after_a_gateway_restart: () => survives("the gateway", signaling),
+
+    async a_dropped_socket_keeps_the_call() {
+        await joinBoth();
+        await bothTones();
+        const before = await Promise.all([transport("a"), transport("b")]);
+        const members = ({ participants }) => participants.map(({ member }) => member).sort();
+        const original = members(await state("a"));
+        if (original.length !== 2) fail("the call began without both members in the roster");
+        const stale = `m_${randomBytes(32).toString("base64url")}`;
+        signaling.seedResumeState("a", stale);
+        await until("the stale room and speaking state", 3000, async () => {
+            const beforeResume = await state("a");
+            return members(beforeResume).includes(stale) && beforeResume.speaking.includes(stale);
+        });
+        const from = Date.now();
+        await cut("a");
+        await sleep(3000);
+        for (const [name, tone] of [["a", TONE.b], ["b", TONE.a]]) {
+            const tracks = await browsers[name].run(`return window.voiceProbe.samples(${from})`);
+            const best = Math.max(...tracks.map(samples => samples.findIndex(sample => !isTone(sample, tone)) === -1 && samples.length
+                ? samples.at(-1).at - samples[0].at : 0));
+            if (best < 2500) fail(`the tone at ${name} did not go on: ${longestTone(tracks, tone)}`);
+        }
+        await inPhase("a", "connected", 3000);
+        const after = await Promise.all([transport("a"), transport("b")]);
+        if (after.some((call, index) => call.peers !== before[index].peers)) fail("a client built a new connection");
+        const [first] = browsers.a.frames.map(frame => JSON.parse(frame));
+        if (first.type !== "join" || !first.resume) fail("a never opened a second socket to resume");
+        const refreshed = await state("a");
+        if (JSON.stringify(members(refreshed)) !== JSON.stringify(original)) fail("the resume participants snapshot did not replace the stale roster");
+        if (refreshed.speaking.includes(stale)) fail("the resume speaking snapshot did not clear the stale speaker");
+        return "both tones without a gap for 3 s, same connections, whole room known again";
+    },
+
+    async deafen_stops_playback_and_sending() {
+        await joinBoth();
+        await bothTones();
+        const audible = () => browsers.a.run("return window.voiceProbe.audible()");
+        if (await audible() !== 1) fail(`a plays ${await audible()} voices, not 1`);
+        await controls.deafen("a", true);
+        await waitForSilence("b").catch(error => fail(`deafen did not stop a from sending: ${error.message}`));
+        if (await audible() !== 0) fail("a still plays a voice while deafened");
+        await controls.deafen("a", false);
+        await bothTones(5000).catch(error => fail(`undeafen did not restore the call: ${error.message}`));
+        if (await audible() !== 1) fail("a plays nobody after undeafening");
+        return "silent both ways while deafened, both tones back";
+    },
+
+    async undeafen_keeps_an_earlier_mute() {
+        await joinBoth();
+        await bothTones();
+        await controls.mute("a", true);
+        await controls.deafen("a", true);
+        await controls.deafen("a", false);
+        await sleep(1000);
+        await waitForSilence("b").catch(error => fail(`undeafening also unmuted a: ${error.message}`));
+        await waitForTone("a", TONE.b);
+        await controls.mute("a", false);
+        await waitForTone("b", TONE.a);
+        return "still muted after deafen and undeafen";
+    },
+
+    async joining_muted_sends_nothing() {
+        await controls.leave("a");
+        await controls.mute("a", true);
+        await joinBoth();
+        await waitForTone("a", TONE.b);
+        const from = Date.now();
+        await sleep(1500);
+        const peak = Math.max(...(await browsers.b.run(`return window.voiceProbe.samples(${from})`)).flat().map(sample => sample.db));
+        const shown = (await state("b")).participants.filter(entry => entry.muted).length;
+        await controls.mute("a", false);
+        if (peak > SILENT) fail(`a joined muted and was heard at ${peak} dB`);
+        if (shown !== 1) fail("b does not see that a is muted");
+        await waitForTone("b", TONE.a);
+        return `b heard at most ${peak} dB and saw a as muted`;
+    },
+
+    async packet_loss_and_jitter_leave_the_call_audible() {
+        await joinBoth();
+        await bothTones();
+        const results = [];
+        for (const [loss, least] of [[2, 0.95], [5, 0.9], [10, 0.8]]) {
+            const repair = [PLACES.a, PLACES.b].map(place => badLine(place, { loss: faults.loss ?? loss }));
+            try {
+                await sleep(1500);
+                const from = Date.now();
+                const before = await Promise.all([transport("a"), transport("b")]);
+                await sleep(6000);
+                // Client a uses UDP, so its receiver counts what is missing. TCP repeats lost packets for b.
+                const [lost, received] = await transport("a").then(now => [now.lost - before[0].lost, now.received - before[0].received]);
+                const share = 100 * lost / (lost + received);
+                if (share < loss * 0.3) fail(`only ${share.toFixed(1)} % of the packets to a were lost at ${loss} %, so this shows nothing`);
+                const heard = {};
+                for (const [name, tone] of [["a", TONE.b], ["b", TONE.a]]) {
+                    const tracks = await browsers[name].run(`return window.voiceProbe.samples(${from})`);
+                    heard[name] = Math.max(0, ...tracks.map(samples => samples.length < 60 ? 0
+                        : samples.filter(sample => sample.db > AUDIBLE && close(sample.hz, tone)).length / samples.length));
+                }
+                results.push(`${loss} % (a missed ${share.toFixed(1)} %): a ${Math.round(heard.a * 100)} %, b ${Math.round(heard.b * 100)} %`);
+                if (Math.min(heard.a, heard.b) < least) fail(`too little of the tone is left at ${results.at(-1)}, at least ${least * 100} % wanted`);
+            } finally {
+                for (const undo of repair) undo();
+            }
+        }
+        await bothTones();
+        return `share of the time with the right tone, 100 ms delay and 10 ms jitter: ${results.join("; ")}`;
+    },
+
+    client_reconnects_by_itself_after_an_sfu_restart: () => recovers("the SFU", sfu),
+    client_reconnects_by_itself_after_a_coturn_restart: () => recovers("coturn", turn),
+    client_reconnects_by_itself_after_a_gateway_restart: () => recovers("the gateway", signaling),
+
+    async client_stays_out_after_leaving() {
+        await joinBoth();
+        await bothTones();
+        await controls.leave("a");
+        await waitForSilence("b");
+        const before = await browsers.a.run("return { peers: window.voiceProbe.peers.length, captures: window.voiceProbe.captures() }");
+        await stay();
+        const after = await browsers.a.run("return { peers: window.voiceProbe.peers.length, captures: window.voiceProbe.captures() }");
+        if (JSON.stringify(before) !== JSON.stringify(after) || (await state("a")).phase !== "idle") fail("a came back by itself after leaving");
+        return "no connection and no microphone for 6 s after leaving";
+    },
+
+    async every_end_stops_the_microphone() {
+        const ends = { leaving: () => controls.leave("a"), "a kick": () => signaling.remove("a"), "a dead gateway": () => signaling.kill() };
+        for (const [what, end] of Object.entries(ends)) {
+            await join("a");
+            if (await live("a") !== 1) fail(`a has ${await live("a")} open microphones in a call, not 1`);
+            await end();
+            // A dead gateway first counts as a lost socket, and the microphone stays open for up to 10 seconds.
+            await until(`the microphone closing after ${what}`, what === "a dead gateway" ? 12_000 : 500, async () => await live("a") === 0 || "still open")
+                .catch(error => fail(error.message));
+            // It must also stay closed while the client tries again. After a kick the first try comes after half a second,
+            // and this gateway admits it. The other two ends never let a back in.
+            const captures = await browsers.a.run("return window.voiceProbe.captures()");
+            const watched = what === "a kick" ? 400 : 4000;
+            for (const until = Date.now() + watched; Date.now() < until; await sleep(50)) {
+                if (await live("a") !== 0) fail(`the microphone opened again after ${what}`);
+            }
+            if (what !== "a kick" && await browsers.a.run("return window.voiceProbe.captures()") !== captures) fail(`the microphone opened for a moment after ${what}`);
+            await controls.leave("a");
+        }
+        await signaling.start();
+        return `closed after ${Object.keys(ends).join(", ")}, and closed while trying to reach a dead gateway`;
+    }
 };
+let cut = async name => browsers[name].cut();
+let stay = () => sleep(6000);
+
+// Unlike survives(), nobody calls join again.
+async function recovers(what, service) {
+    await joinBoth();
+    await bothTones();
+    await service.kill();
+    await Promise.all([waitForSilence("a"), waitForSilence("b")]).catch(error => fail(`killing ${what} did not stop the audio: ${error.message}`));
+    if (!faults.keepDown) await service.start();
+    const from = Date.now();
+    await bothTones(faults.keepDown ? 8000 : 40_000).catch(error => fail(`no recovery after a restart of ${what}: ${error.message}`));
+    const microphones = await Promise.all([live("a"), live("b")]);
+    if (microphones.some(count => count !== 1)) fail(`${microphones.join(" and ")} microphones are open after the recovery`);
+    return `both tones back ${Date.now() - from} ms after the restart, without joining again`;
+}
 
 // Block UDP for b, and only for media: the checks before the first call need it to show what UDP cannot reach.
 let allowUdp = null;
-async function joinWithoutUdp() {
+async function joinWithoutUdp({ delayUdpForA = false } = {}) {
     allowUdp ??= blockUdp(PLACES.b);
-    await joinBoth();
+    if (!delayUdpForA) return joinBoth();
+
+    // Make the TCP allocation win the gathering race, then allow UDP to retry.
+    const restore = blockUdp(PLACES.a);
+    await Promise.all([joinBoth(), until("a gathering a TCP relay", 3000, async () => {
+        const { candidates } = await browsers.a.run("return window.voiceProbe.offered()");
+        return candidates.some(candidate => candidate.includes(" typ relay"));
+    }, 10).finally(restore)]);
 }
 
 async function hearsOver(name, tone, protocol) {
@@ -324,7 +503,12 @@ async function survives(what, service) {
 const mic = (name, microphone) => browsers[name].run(`window.voiceProbe.microphone = ${JSON.stringify(microphone)}`);
 const policy = value => browsers.a.run(`window.voiceProbe.policy = ${JSON.stringify(value)}`);
 const replaceMute = body => browsers.a.run(`window.realMute = window.voiceClient.setMuted; window.voiceClient.setMuted = ${body}`);
-const restoreMute = () => browsers.a.run("window.voiceClient.setMuted = window.realMute");
+const replaceControl = async (control, body) => {
+    await browsers.a.run(`window.realControl = window.voiceClient.${control}; window.voiceClient.${control} = ${body}`);
+    return () => browsers.a.run(`window.voiceClient.${control} = window.realControl; void window.realControl(false)`);
+};
+// The client remembers its mute for the next call, so the repair must also unmute.
+const restoreMute = () => browsers.a.run("window.voiceClient.setMuted = window.realMute; await window.voiceClient.setMuted(false)");
 const replaceRemoval = remove => {
     const real = signaling.remove;
     const removeSeat = name => real.call(signaling, name);
@@ -374,6 +558,11 @@ const proofs = () => [
         await joinBoth();
         return () => policy(null);
     }, /contains host/],
+    [TONE_A, "UDP is blocked for a as well as b", async () => {
+        const restore = blockUdp(PLACES.a);
+        await joinBoth();
+        return restore;
+    }, /a is connected through relay over tcp, not relay over udp/],
     [TONE_A, "b sends 660 Hz", async () => {
         await mic("b", [{ hz: 660, gain: 0.3 }]);
         await joinBoth();
@@ -452,11 +641,11 @@ const proofs = () => [
     [REMOVAL, "removing a also throws b out", async () => {
         await joinBoth();
         return replaceRemoval(async (real, remove) => { await real(); await remove("b"); });
-    }, /the call of b did not survive/],
+    }, /the call of b did not survive|b had to join again/],
     [REMOVAL, "removing a restarts the whole SFU", async () => {
         await joinBoth();
         return replaceRemoval(async () => { await sfu.kill(); await sfu.start(); });
-    }, /the call of b did not survive/],
+    }, /the call of b did not survive|b had to join again/],
     [REMOVAL, "b joins again to get its call back", async () => {
         await joinBoth();
         return replaceRemoval(async (real, remove) => {
@@ -465,6 +654,42 @@ const proofs = () => [
             await join("b");
         });
     }, /b had to join again/],
+    ["a_dropped_socket_keeps_the_call", "the gateway drops the seat together with the socket", async () => {
+        const real = cut;
+        cut = async name => { await real(name); await signaling.remove(name); };
+        return () => { cut = real; };
+    }, /the tone at . did not go on/],
+    ["deafen_stops_playback_and_sending", "the deafen button does nothing", () => replaceControl("setDeafened", "async () => {}"),
+        /deafen did not stop a/],
+    ["undeafen_keeps_an_earlier_mute", "undeafening also unmutes", () => replaceControl("setDeafened",
+        "async deafened => { await window.realControl(deafened); if (!deafened) await window.voiceClient.setMuted(false); }"), /also unmuted a/],
+    ["joining_muted_sends_nothing", "a mute before joining is forgotten", () => replaceControl("setMuted", "async () => {}"),
+        /joined muted and was heard/],
+    ["packet_loss_and_jitter_leave_the_call_audible", "70 % of all packets are lost", () => {
+        faults.loss = 70;
+        return () => { delete faults.loss; };
+    }, /too little of the tone is left/],
+    ["client_reconnects_by_itself_after_an_sfu_restart", "the SFU stays down", staysDown(sfu), /no recovery/],
+    ["client_reconnects_by_itself_after_a_coturn_restart", "coturn stays down", staysDown(turn), /no recovery/],
+    ["client_reconnects_by_itself_after_a_gateway_restart", "the gateway stays down", staysDown(signaling), /no recovery/],
+    ["client_stays_out_after_leaving", "a joins again after leaving", () => {
+        const real = stay;
+        stay = () => join("a");
+        return () => { stay = real; };
+    }, /came back by itself/],
+    ["every_end_stops_the_microphone", "stopping a track does nothing", async () => {
+        await browsers.a.run("window.realStop = MediaStreamTrack.prototype.stop; MediaStreamTrack.prototype.stop = () => {}");
+        return () => browsers.a.run(`MediaStreamTrack.prototype.stop = window.realStop;
+            for (const { connection } of window.voiceProbe.peers) for (const { track } of connection.getSenders()) track?.stop();`);
+    }, /has 2 open microphones in a call, not 1|microphone closing after leaving/],
+    ["every_end_stops_the_microphone", "the page opens the microphone again two seconds after leaving", async () => {
+        await browsers.a.run(`window.realLeave = window.voiceClient.leave; window.voiceClient.leave = async () => {
+            await window.realLeave();
+            window.reopen = setTimeout(async () => { window.reopened = await navigator.mediaDevices.getUserMedia({ audio: true }); }, 2000);
+        }`);
+        return () => browsers.a.run(`window.voiceClient.leave = window.realLeave; clearTimeout(window.reopen);
+            window.reopened?.getTracks().forEach(track => track.stop())`);
+    }, /microphone opened again after leaving/],
     ["media_returns_after_an_sfu_restart", "the SFU stays down", staysDown(sfu), /could not rejoin/],
     ["media_returns_after_a_coturn_restart", "coturn stays down", staysDown(turn), /could not rejoin/],
     ["media_returns_after_a_gateway_restart", "the gateway stays down", staysDown(signaling), /could not rejoin/]
@@ -502,7 +727,7 @@ async function check() {
     for (const name of IMPLEMENTED) {
         let result;
         try {
-            if (name === "offers_contain_only_relay_candidates") await joinWithoutUdp();
+            if (name === "offers_contain_only_relay_candidates") await joinWithoutUdp({ delayUdpForA: true });
             result = { status: "pass", detail: await checks[name]() };
         } catch (error) {
             result = { status: "fail", detail: error.message.split("\n")[0] };
@@ -516,6 +741,22 @@ async function check() {
     }
 }
 
+// Component proof using the production SFU and synthetic signaling.
+async function checkRealSfu() {
+    if (parts.sfu.stub) fail("expected the real SFU");
+    const selected = [
+        "clients_cannot_reach_the_sfu_directly", "offers_contain_only_relay_candidates",
+        "a_hears_b_over_turn_udp", "b_falls_back_to_turn_tcp_when_udp_is_blocked",
+        "mute_silences_and_unmute_restores", "a_dropped_socket_keeps_the_call",
+        "removal_stops_media_at_the_sfu_and_only_for_that_seat", "every_end_stops_the_microphone"
+    ];
+    for (const name of selected) {
+        if (name === "offers_contain_only_relay_candidates") await joinWithoutUdp({ delayUdpForA: true });
+        const detail = await checks[name]();
+        say(`pass  ${name}: ${detail}`);
+    }
+}
+
 // ---- memory ----
 
 const memory = { peak: 0, chrome: 0, coturn: 0, sfu: 0, available: Infinity };
@@ -525,7 +766,7 @@ function sampleMemory() {
     for (const pid of readdirSync("/proc").filter(name => /^\d+$/.test(name))) {
         try {
             const name = readFileSync(`/proc/${pid}/comm`, "utf8").trim();
-            const kind = name.startsWith("chrome") ? "chrome" : name === "turnserver" ? "coturn" : name.startsWith("voice-it-stub") ? "sfu" : "other";
+            const kind = name.startsWith("chrome") ? "chrome" : name === "turnserver" ? "coturn" : (name.startsWith("voice-it-stub") || name === "intercord-sfu") ? "sfu" : "other";
             now[kind] += Number(/^Pss:\s+(\d+)/m.exec(readFileSync(`/proc/${pid}/smaps_rollup`, "utf8"))?.[1] ?? 0) / 1024;
         } catch { /* The process ended while it was read. */ }
     }
@@ -542,7 +783,8 @@ const load = async (kind, fallback) => {
     const module = await import(pathToFileURL(file).href);
     return { create: module.default, info: { path: file, stub: module.stub !== false } };
 };
-const [sfuPart, signalingPart, pagePart, turnPart] = await Promise.all(["sfu", "signaling", "page", "turn"].map(kind => load(kind, `../parts/stub-${kind}.mjs`)));
+const [sfuPart, signalingPart, pagePart, turnPart] = await Promise.all(["sfu", "signaling", "page", "turn"].map(kind =>
+    load(kind, kind === "page" ? "../parts/page.mjs" : `../parts/stub-${kind}.mjs`)));
 const parts = { sfu: sfuPart.info, signaling: signalingPart.info, page: pagePart.info, turn: turnPart.info };
 report({ parts });
 
@@ -575,7 +817,7 @@ try {
     await Promise.all([turn.start(), sfu.start().then(() => signaling.start()), ...Object.values(browsers).map(browser => browser.open(voiceCode))]);
     say("coturn, the SFU and both browsers are up");
     const sampler = setInterval(sampleMemory, 1000);
-    await (mode === "prove" ? prove() : check());
+    await (mode === "prove" ? prove() : mode === "real-sfu" ? checkRealSfu() : check());
     sampleMemory();
     clearInterval(sampler);
     const mb = value => `${Math.round(value)} MB`;
