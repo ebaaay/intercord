@@ -85,14 +85,14 @@ field, `profile`. Without the header the page and the answer are unchanged, and
 an older service ignores the header.
 
 `profile` is `ipr1.<payload>.<signature>`, encoded and signed like a proof, with
-the ordered claims `iss, aud, community_id, discord_id, sub, jti, name,
-username, avatar`. It counts only together with the proof that has the same
+the ordered claims `iss, aud, community_id, discord_id, sub, jti, username,
+global_name, avatar`. It counts only together with the proof that has the same
 `jti`, so it needs no times of its own. The proof itself does not change.
 
 | Claim | Value, or `null` if Discord's does not fit |
 | --- | --- |
-| `name` | Discord's `global_name`: 1 to 32 characters, no control, direction or line break characters, and not invisible as a whole |
 | `username` | 2 to 32 of `a-z`, `0-9`, `_` and `.` |
+| `global_name` | The display name: 1 to 32 characters, no control, direction or line break characters, and not invisible as a whole |
 | `avatar` | The ID of the picture, `[a_]` and 32 lower-case hex digits. Never an address or a file |
 
 The Discord user ID alone decides who somebody is. The names are not unique

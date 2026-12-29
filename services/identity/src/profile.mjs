@@ -11,11 +11,11 @@ const blank = /^[\p{White_Space}\p{Default_Ignorable_Code_Point}]*$/u;
 
 const fit = (value, pattern) => typeof value === "string" && pattern.test(value) ? value : null;
 
-export function profileOf({ name, username, avatar }) {
+export function profileOf({ username, global_name, avatar }) {
     return Object.freeze({
-        name: typeof name === "string" && Array.from(name).length <= 32 && !hidden.test(name) && !blank.test(name)
-            ? name : null,
         username: fit(username, /^[a-z0-9_.]{2,32}$/),
+        global_name: typeof global_name === "string" && Array.from(global_name).length <= 32 && !hidden.test(global_name) &&
+            !blank.test(global_name) ? global_name : null,
         // A picture is only ever an ID. Discord's server holds the file.
         avatar: fit(avatar, /^(?:a_)?[0-9a-f]{32}$/)
     });
@@ -23,9 +23,9 @@ export function profileOf({ name, username, avatar }) {
 
 // The words for the consent page, or nothing if there is nothing to pass on.
 // `escape` makes outside text safe for the page.
-export function disclosure({ name, username, avatar }, escape) {
+export function disclosure({ username, global_name, avatar }, escape) {
     const items = [
-        name !== null && "Your Discord display name: " + escape(name),
+        global_name !== null && "Your Discord display name: " + escape(global_name),
         username !== null && "Your Discord user name: " + escape("@" + username),
         avatar !== null && "Your Discord picture"
     ].filter(Boolean);

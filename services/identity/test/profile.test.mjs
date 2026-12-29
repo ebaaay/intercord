@@ -10,14 +10,14 @@ const aliceId = "810000000000000001";
 const avatar = "0123456789abcdef0123456789abcdef";
 
 test("a profile field that does not fit is left out", () => {
-    const of = fields => profileOf({ name: "Ann", username: "ann", avatar, ...fields });
-    assert.deepEqual(of({}), { name: "Ann", username: "ann", avatar });
+    const of = fields => profileOf({ username: "ann", global_name: "Ann", avatar, ...fields });
+    assert.deepEqual(of({}), { username: "ann", global_name: "Ann", avatar });
     for (const name of ["a", "x".repeat(32), "🙂".repeat(32), "Ann 🙂", "👨\u200d👩\u200d👧", "Ann\u200cSmith", "アン"]) {
-        assert.equal(of({ name }).name, name, JSON.stringify(name));
+        assert.equal(of({ global_name: name }).global_name, name, JSON.stringify(name));
     }
     for (const name of [undefined, null, 5, ["Ann"], "", " ", "x".repeat(33), "An\nn", "An\u0000n", "Ann\u202e", "\u2066Ann",
         "\u200eAnn", "\u061cAnn", "An\u2028n", "An\u2029n", "An\ud800n", "\u200b\u200d", "\u3164", " \u2060 "]) {
-        assert.equal(of({ name }).name, null, JSON.stringify(name));
+        assert.equal(of({ global_name: name }).global_name, null, JSON.stringify(name));
     }
     for (const username of ["an", "ann.smith_9", "a".repeat(32)]) assert.equal(of({ username }).username, username);
     for (const username of [undefined, "a", "a".repeat(33), "Ann", "@ann", "ann smith", "ann\n", "аnn"]) {
@@ -95,7 +95,7 @@ test("the consent page names what the community receives, and exactly that is si
     const profile = claimsOf(answer.profile, "ipr1", publicKey);
     assert.deepEqual(Object.entries(profile), [
         ["iss", proof.iss], ["aud", proof.aud], ["community_id", proof.community_id], ["discord_id", aliceId],
-        ["sub", proof.sub], ["jti", proof.jti], ["name", person.global_name], ["username", "alice"], ["avatar", avatar]
+        ["sub", proof.sub], ["jti", proof.jti], ["username", "alice"], ["global_name", person.global_name], ["avatar", avatar]
     ]);
 });
 
@@ -116,7 +116,7 @@ test("a hostile name and picture are neither shown nor signed", async t => {
     const { review, answer, publicKey } = await signIn(t, hostile, "1");
     assert.ok(!review.includes("evil") && !review.includes("display name") && !review.includes("Your Discord picture"));
     const profile = claimsOf(answer.profile, "ipr1", publicKey);
-    assert.deepEqual([profile.name, profile.username, profile.avatar], [null, "alice", null]);
+    assert.deepEqual([profile.username, profile.global_name, profile.avatar], ["alice", null, null]);
 });
 
 test("with no field that fits, nothing is said and nothing is signed", async t => {

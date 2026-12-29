@@ -201,10 +201,10 @@ export function createIntercordIssuer(options) {
         if (!a.profile) return answer;
         // A second statement, so that the proof stays as every gateway and client
         // knows it. It counts only together with the proof that has this `jti`.
-        const { name, username, avatar } = a.profile;
+        const { username, global_name, avatar } = a.profile;
         const statement = {
             iss: issuer, aud: origin, community_id: communityId, discord_id: result.subject,
-            sub, jti: claims.jti, name, username, avatar
+            sub, jti: claims.jti, username, global_name, avatar
         };
         return { ...answer, profile: signed("ipr1", statement) };
     }

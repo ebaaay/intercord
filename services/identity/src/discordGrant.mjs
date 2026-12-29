@@ -196,6 +196,6 @@ async function readIdentity({ clientId, issuer, state, verifier, signal, now }, 
         ![undefined, false].includes(person.system) || "error" in person ||
         typeof person.username !== "string" || !person.username.trim() || person.username.length > 99 ||
         /[\p{Cc}\p{Bidi_Control}\p{Cs}\p{Zl}\p{Zp}]/u.test(person.username) || person.username.includes(person.id)) denied();
-    const profile = profileOf({ name: person.global_name, username: person.username, avatar: person.avatar });
+    const profile = profileOf(person);
     return { subject: person.id, displayName: "@" + person.username, profile, deadline };
 }
