@@ -47,6 +47,7 @@ export interface VoiceSnapshot {
 export type Timer = "answer" | "lease" | "renew" | "resume" | "hold" | "connect" | "disconnected" | "restart" | "steady" | "retry";
 
 export interface Link {
+    abort: AbortController;
     wire?: VoiceWire;
     sent: number;
     received: number;

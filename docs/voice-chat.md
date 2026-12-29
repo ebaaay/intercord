@@ -212,6 +212,8 @@ The client restarts ICE at once when the connection state is `failed` or the net
 
 ### Relay only
 
+When the host offers both UDP and TCP or TLS TURN, the client gathers before sending the offer. It sends as soon as a UDP relay candidate is available or gathering finishes, with a two-second cap for TCP fallback. This gives UDP allocation time to retry before Chromium can select TCP and stop gathering.
+
 The client sets `iceTransportPolicy` to `relay`, so it offers only relay candidates. A modified client can change that, so nothing depends on it. The SFU uses only the private address of the relay as a remote address. It ignores every candidate inside the SDP, gets none from `candidate` messages, and never sends to another address. Network isolation is what enforces the rule: the SFU has a private address that only the relay can reach.
 
 ### Rate limits

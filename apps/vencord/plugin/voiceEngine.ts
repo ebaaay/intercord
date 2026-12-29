@@ -15,8 +15,18 @@ const RENEW_GAP_MS = 15_000;
 const STEADY_MS = 60_000;
 const MAX_RETRIES = 10;
 const MAX_CANDIDATES = 32;
+// Let UDP allocation retry before an early TCP pair can stop Chromium's gathering.
+const UDP_RELAY_GRACE_MS = 2000;
 /** Waits before each try to get the seat back. The first is random, so a restarted host is not hit by everyone at once. */
 const RESUME_MS = [0, 300, 1200, 2700];
+
+const isUdpTurn = (url: string) => url.endsWith("?transport=udp");
+
+function isUdpRelay(candidate: RTCIceCandidate & { url?: string | null; }): boolean {
+    // Chromium includes the TURN URL on local relay events. The SDP protocol
+    // is UDP for both TURN transports because the relay sends UDP to the SFU.
+    return candidate.type === "relay" && isUdpTurn(candidate.url ?? "");
+}
 
 export function createVoiceEngine(devices: VoiceDevices, changed: (snapshot: VoiceSnapshot) => void) {
     let call: Call | undefined;
@@ -60,6 +70,7 @@ export function createVoiceEngine(devices: VoiceDevices, changed: (snapshot: Voi
     function drop(link: Link | undefined) {
         if (!link || link.closed) return;
         link.closed = true;
+        link.abort.abort();
         try { link.wire?.close(); } catch { /* It is gone already. */ }
     }
 
@@ -167,7 +178,7 @@ export function createVoiceEngine(devices: VoiceDevices, changed: (snapshot: Voi
     function open(current: Call, resume: boolean, takeover: boolean) {
         if (call !== current) return;
         const link: Link = current.link = {
-            sent: 0, received: 0, ready: false, resume, closed: false, readyAt: 0, fail: () => { if (active()) lost(current, link); }
+            abort: new AbortController(), sent: 0, received: 0, ready: false, resume, closed: false, readyAt: 0, fail: () => { if (active()) lost(current, link); }
         };
         const active = () => call === current && current.link === link && !link.closed;
         after(current, "answer", ANSWER_MS, () => lost(current, link));
@@ -325,7 +336,10 @@ export function createVoiceEngine(devices: VoiceDevices, changed: (snapshot: Voi
         const active = () => call === current && current.peer === peer && current.link === link && !link?.closed;
         if (!link) return;
         current.offering = true;
-        current.offeredAt = devices.now();
+        const urls = current.turn?.urls ?? [];
+        let udpGathered: (() => void) | undefined;
+        const udp = urls.some(isUdpTurn) && urls.some(url => !isUdpTurn(url))
+            ? new Promise<void>(resolve => { udpGathered = resolve; }) : undefined;
         const waiting: RTCIceCandidate[] = [];
         let offered = false;
         let count = 0;
@@ -337,7 +351,9 @@ export function createVoiceEngine(devices: VoiceDevices, changed: (snapshot: Voi
             });
         };
         peer.onicecandidate = ({ candidate }) => {
-            if (!candidate || !active()) return;
+            if (!active()) return;
+            if (!candidate || isUdpRelay(candidate)) udpGathered?.();
+            if (!candidate) return;
             if (offered) tell(candidate);
             else if (waiting.length < MAX_CANDIDATES) waiting.push(candidate);
         };
@@ -345,6 +361,17 @@ export function createVoiceEngine(devices: VoiceDevices, changed: (snapshot: Voi
         if (!active()) return;
         await peer.setLocalDescription(description);
         if (!active()) return;
+        if (udp && peer.iceGatheringState !== "complete") {
+            const signal = link.abort.signal;
+            const ready = () => udpGathered?.();
+            const timer = setTimeout(ready, UDP_RELAY_GRACE_MS);
+            signal.addEventListener("abort", ready, { once: true });
+            await udp;
+            clearTimeout(timer);
+            signal.removeEventListener("abort", ready);
+            if (!active()) return;
+        }
+        current.offeredAt = devices.now();
         send(link, "offer", { sdp: description.sdp ?? "" });
         offered = true;
         for (const candidate of waiting) tell(candidate);

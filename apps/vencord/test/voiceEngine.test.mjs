@@ -329,3 +329,36 @@ for (const { name, outcome } of vectors.resume) {
         }
     });
 }
+
+for (const udpArrives of [true, false]) {
+    test(`mixed TURN waits briefly for UDP and ${udpArrives ? "offers as soon as it gathers" : "falls back to TCP"}`, async t => {
+        const world = setup(t);
+        await world.join();
+        world.wire().ready({ turn: { ...turn, urls: [turn.urls[0], "turn:turn.example.org:3478?transport=tcp"] } });
+        await settle();
+        assert.deepEqual(world.wire().types(), ["join"]);
+        await world.wait(1790);
+        assert.deepEqual(world.wire().types(), ["join"]);
+        if (udpArrives) {
+            world.peer().onicecandidate({ candidate: {
+                candidate: "candidate:1 1 udp 1 10.0.0.1 9 typ relay",
+                sdpMid: "0", sdpMLineIndex: 0, type: "relay", url: turn.urls[0]
+            } });
+            await settle();
+        } else {
+            await world.wait(210);
+        }
+        assert.deepEqual(world.wire().types().slice(0, 2), ["join", "offer"]);
+    });
+}
+
+test("leaving while gathering TURN candidates cancels the deferred offer", async t => {
+    const world = setup(t);
+    await world.join();
+    world.wire().ready({ turn: { ...turn, urls: [turn.urls[0], "turn:turn.example.org:3478?transport=tcp"] } });
+    await settle();
+    world.engine.leave();
+    await world.wait(2000);
+    world.silent();
+    assert.deepEqual(world.wire().types(), ["join", "leave"]);
+});

@@ -456,9 +456,16 @@ async function recovers(what, service) {
 
 // Block UDP for b, and only for media: the checks before the first call need it to show what UDP cannot reach.
 let allowUdp = null;
-async function joinWithoutUdp() {
+async function joinWithoutUdp({ delayUdpForA = false } = {}) {
     allowUdp ??= blockUdp(PLACES.b);
-    await joinBoth();
+    if (!delayUdpForA) return joinBoth();
+
+    // Make the TCP allocation win the gathering race, then allow UDP to retry.
+    const restore = blockUdp(PLACES.a);
+    await Promise.all([joinBoth(), until("a gathering a TCP relay", 3000, async () => {
+        const { candidates } = await browsers.a.run("return window.voiceProbe.offered()");
+        return candidates.some(candidate => candidate.includes(" typ relay"));
+    }, 10).finally(restore)]);
 }
 
 async function hearsOver(name, tone, protocol) {
@@ -551,6 +558,11 @@ const proofs = () => [
         await joinBoth();
         return () => policy(null);
     }, /contains host/],
+    [TONE_A, "UDP is blocked for a as well as b", async () => {
+        const restore = blockUdp(PLACES.a);
+        await joinBoth();
+        return restore;
+    }, /a is connected through relay over tcp, not relay over udp/],
     [TONE_A, "b sends 660 Hz", async () => {
         await mic("b", [{ hz: 660, gain: 0.3 }]);
         await joinBoth();
@@ -715,7 +727,7 @@ async function check() {
     for (const name of IMPLEMENTED) {
         let result;
         try {
-            if (name === "offers_contain_only_relay_candidates") await joinWithoutUdp();
+            if (name === "offers_contain_only_relay_candidates") await joinWithoutUdp({ delayUdpForA: true });
             result = { status: "pass", detail: await checks[name]() };
         } catch (error) {
             result = { status: "fail", detail: error.message.split("\n")[0] };
@@ -739,7 +751,7 @@ async function checkRealSfu() {
         "removal_stops_media_at_the_sfu_and_only_for_that_seat", "every_end_stops_the_microphone"
     ];
     for (const name of selected) {
-        if (name === "offers_contain_only_relay_candidates") await joinWithoutUdp();
+        if (name === "offers_contain_only_relay_candidates") await joinWithoutUdp({ delayUdpForA: true });
         const detail = await checks[name]();
         say(`pass  ${name}: ${detail}`);
     }
