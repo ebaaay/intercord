@@ -257,7 +257,7 @@ defmodule Intercord.Gateway.Member.ChangesTest do
   test "every route that ends voice seats does so when it changed something or may have" do
     ends = for {method, route, effect} <- listed(), effect != :keeps_voice, do: {method, route}
 
-        assert Enum.sort(ends) == Enum.sort(for {method, route, _, _} <- samples(), do: {method, route})
+    assert Enum.sort(ends) == Enum.sort(for {method, route, _, _} <- samples(), do: {method, route})
     {:ok, _, _} = LiveFeed.subscribe_catalog("https://intercord.test", id(), nil)
 
     for {method, route, body, reply} <- samples() do
