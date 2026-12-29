@@ -44,3 +44,15 @@ export function playVoice(track: MediaStreamTrack): VoicePlayback {
         }
     };
 }
+
+export function wireVoiceMedia(
+    peer: RTCPeerConnection, stream: MediaStream | undefined, playbacks: VoicePlayback[],
+    play: (track: MediaStreamTrack) => VoicePlayback, slots: number
+): void {
+    const [track] = stream?.getAudioTracks() ?? [];
+    if (track) peer.addTransceiver(track, { direction: "sendonly", sendEncodings: [{ maxBitrate: 64_000 }] });
+    else peer.addTransceiver("audio", { direction: "inactive" });
+    for (let slot = 0; slot < slots; slot += 1) {
+        playbacks.push(play(peer.addTransceiver("audio", { direction: "recvonly" }).receiver.track));
+    }
+}

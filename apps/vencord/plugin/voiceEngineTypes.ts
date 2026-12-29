@@ -1,5 +1,5 @@
 import type { VoicePlayback } from "./voiceAudio";
-import type { GatewayVoiceSignal, VoiceClosedReason, VoiceParticipant, VoiceSeat } from "./voiceSignal";
+import type { GatewayVoiceSignal, VoiceClosedReason, VoiceParticipant, VoiceSeat, VoiceTurn } from "./voiceSignal";
 
 export interface VoiceWire {
     send(text: string): void;
@@ -42,4 +42,46 @@ export interface VoiceSnapshot {
     /** Why the last call ended, or why the next try waits. */
     ended?: VoiceEnd;
     error?: unknown;
+}
+
+export type Timer = "answer" | "lease" | "renew" | "resume" | "hold" | "connect" | "disconnected" | "restart" | "steady" | "retry";
+
+export interface Link {
+    wire?: VoiceWire;
+    sent: number;
+    received: number;
+    ready: boolean;
+    resume: boolean;
+    closed: boolean;
+    readyAt: number;
+    /** Treats the connection as lost. */
+    fail(): void;
+}
+
+export interface Call {
+    channelId: string;
+    seat: VoiceSeat;
+    link?: Link;
+    stream?: MediaStream;
+    peer?: RTCPeerConnection;
+    playbacks: VoicePlayback[];
+    /** The offer whose answer is missing. */
+    offering: boolean;
+    /** Its answer is here and being applied. */
+    applying: boolean;
+    /** The socket was lost before the answer came, so the host may have used the offer already. */
+    unanswered: boolean;
+    /** The gateway keeps a seat only once it has answered the first offer. */
+    answered: boolean;
+    offeredAt: number;
+    renewedAt: number;
+    restart: boolean;
+    turn?: VoiceTurn;
+    /** The next `participants` is the whole room, not a change. */
+    wholeRoom: boolean;
+    resumes: number;
+    /** Counts the choices of a microphone. Only the last one is used. */
+    choice: number;
+    /** Candidates that came before the answer they belong to. */
+    early: RTCIceCandidateInit[];
 }
