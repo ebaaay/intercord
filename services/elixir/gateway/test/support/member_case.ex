@@ -43,6 +43,7 @@ defmodule Intercord.Gateway.MemberCase do
     {public, private} = :crypto.generate_key(:eddsa, :ed25519)
 
     config = %{
+      voice_enabled: true,
       origin: @origin,
       community: community,
       slug: "retro",
@@ -232,6 +233,7 @@ defmodule Intercord.Gateway.MemberCase do
     assert_receive {:"$gen_call", from, {deadline, bytes, _max_reply}}, 5000
     deadline = case deadline do
       {:voice, deadline} -> deadline
+      {:authority, deadline, _} -> deadline
       deadline -> deadline
     end
     assert deadline > System.monotonic_time(:millisecond)

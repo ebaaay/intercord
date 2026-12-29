@@ -90,7 +90,7 @@ defmodule Intercord.Gateway.Member.Moderation do
   def changes do
     [
       {"POST", {:community, "/moderation/timeouts"}, :ends_voice},
-      {"POST", {:community, "/moderation/timeout-removals"}, :restores_voice},
+      {"POST", {:community, "/moderation/timeout-removals"}, :keeps_voice},
       {"POST", {:community, "/moderation/kicks"}, :ends_voice}
     ]
   end

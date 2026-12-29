@@ -22,7 +22,7 @@ defmodule Intercord.Gateway.Member.ChangesTest do
     {"PATCH", {:community, "/channel-permissions/:id"}, :channels},
     {"POST", {:community, "/channel-permissions/:id/sync"}, :channels},
     {"POST", {:community, "/moderation/timeouts"}, :ends_voice},
-    {"POST", {:community, "/moderation/timeout-removals"}, :restores_voice},
+    {"POST", {:community, "/moderation/timeout-removals"}, :keeps_voice},
     {"POST", {:community, "/moderation/kicks"}, :ends_voice},
     {"POST", {:community, "/bans"}, :ends_voice},
     {"POST", {:community, "/bans/removals"}, :keeps_voice},
@@ -216,7 +216,7 @@ defmodule Intercord.Gateway.Member.ChangesTest do
   # answer, or `nil` when it never comes.
   defp outcome(method, route, body, replies) do
     scope = {"https://intercord.test", id()}
-    :ok = VoiceLeases.revoke_scope(scope)
+    :ok = VoiceLeases.cancel_authority(scope)
     {:ok, reservation} = VoiceLeases.reserve(scope, "another session")
 
     {:ok, _} =
@@ -255,20 +255,16 @@ defmodule Intercord.Gateway.Member.ChangesTest do
   end
 
   test "every route that ends voice seats does so when it changed something or may have" do
-    ends = for {method, route, effect} <- listed(), effect not in [:keeps_voice, :restores_voice], do: {method, route}
+    ends = for {method, route, effect} <- listed(), effect != :keeps_voice, do: {method, route}
 
-    assert Enum.sort(ends) ==
-             Enum.sort(for {method, route, _, _} <- samples(), do: {method, route})
-
+        assert Enum.sort(ends) == Enum.sort(for {method, route, _, _} <- samples(), do: {method, route})
     {:ok, _, _} = LiveFeed.subscribe_catalog("https://intercord.test", id(), nil)
 
     for {method, route, body, reply} <- samples() do
       label = "#{method} #{inspect(route)}"
       # Saved: seats end and connected clients are told.
       status = if method == "DELETE", do: 204, else: 200
-
-      assert outcome(method, route, body, [reply, %{allowed: [false]}]) == {status, 0, :told},
-             label
+      assert outcome(method, route, body, [reply, %{allowed: [false]}]) == {status, 0, :told}, label
 
       # Unclear: no answer, an unknown error, or a success that makes no sense.
       # Live connections check their rights again, as the change may be saved.
@@ -285,15 +281,8 @@ defmodule Intercord.Gateway.Member.ChangesTest do
 
     for {method, route, body, reply} <- samples(), {method, route} in named do
       label = "#{method} #{inspect(route)}"
-
-      assert outcome(method, route, body, [%{reply | voice: ["another"]}, %{allowed: [true]}]) ==
-               {200, 1, :told},
-             label
-
-      # No voice channel is affected, so the worker is not asked and no slow
-      # answer can end a call.
+      assert outcome(method, route, body, %{reply | voice: ["another"]}) == {200, 1, :told}, label
       assert outcome(method, route, body, %{reply | voice: []}) == {200, 1, :told}, label
-
       same = %{reply | changed: false, voice: []}
       # Anyone with the right can send these as often as they like.
       assert outcome(method, route, body, same) == {200, 1, :not_told}, label
@@ -311,13 +300,7 @@ defmodule Intercord.Gateway.Member.ChangesTest do
     target = "m_" <> random()
 
     transfer = fn revision, reply, reviewed ->
-      body = %{
-        target: target,
-        target_generation: 3,
-        revision: revision - 1,
-        request_id: "t-#{revision}"
-      }
-
+      body = %{target: target, target_generation: 3, revision: revision - 1, request_id: "t-#{revision}"}
       replies = if reviewed, do: [reply, %{allowed: [false]}], else: [reply]
       outcome("POST", {:community, "/ownership/transfer"}, body, replies)
     end
@@ -350,7 +333,7 @@ defmodule Intercord.Gateway.Member.ChangesTest do
   # Runs `request` while another member is in a call, and counts the seats left.
   defp seats_after(request, replies \\ []) do
     scope = {"https://intercord.test", id()}
-    :ok = VoiceLeases.revoke_scope(scope)
+    :ok = VoiceLeases.cancel_authority(scope)
     {:ok, reservation} = VoiceLeases.reserve(scope, "another session")
     expires = System.system_time(:millisecond) + 60_000
     seat = %{member: "m_" <> random(), generation: 1, channel: "voice", seat: "listen", session_expires: expires}
@@ -472,7 +455,7 @@ defmodule Intercord.Gateway.Member.ChangesTest do
   test "a join, a forum post and every other route that takes no rights keeps calls alive", context do
     {:ok, _, _} = LiveFeed.subscribe_catalog("https://intercord.test", id(), nil)
     samples = keeping(context)
-    keeps = for {method, route, effect} <- listed(), effect in [:keeps_voice, :restores_voice], do: {method, route}
+    keeps = for {method, route, :keeps_voice} <- listed(), do: {method, route}
     voice = for {_, {:community, "/voice/" <> _}} = route <- keeps, do: route
     assert Enum.sort(keeps -- voice) == Enum.sort(for {method, route, _, _, _} <- samples, do: {method, route})
 

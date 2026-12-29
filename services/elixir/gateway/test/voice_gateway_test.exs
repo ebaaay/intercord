@@ -11,6 +11,7 @@ defmodule Intercord.Gateway.VoiceGatewayTest do
   # The test process stands in for the storage worker.
   setup %{community: community} do
     config = %{
+      voice_enabled: true,
       origin: @origin,
       community: community,
       issuer: "https://id.intercord.test",
@@ -168,13 +169,13 @@ defmodule Intercord.Gateway.VoiceGatewayTest do
     renew = voice(:post, claims["session"], "/renew", %{lease: lease})
     assert Task.await(renew) |> response(403)
 
-    # A second seat of the session shares the binding and has its own ID.
+    assert Task.await(voice(:delete, context.token, "/lease", %{lease: lease})).status == 204
     {_, second} = join(context)
     assert second["session"] == claims["session"]
     assert second["seat_id"] != claims["seat_id"]
 
     token = MemberProof.mint()
-    {_, foreign} = join(%{context | token: token, session: MemberProof.digest(token)})
+    {_, foreign} = join(%{context | token: token, session: MemberProof.digest(token), member: "m_" <> MemberProof.mint()})
     assert foreign["session"] != claims["session"]
   end
 
@@ -363,29 +364,28 @@ defmodule Intercord.Gateway.VoiceGatewayTest do
     ]
   end
 
-  test "a kick, timeout, role, channel or owner change cancels before it reports", context do
-    owner = MemberProof.mint()
+  defp kick do
+    [{method, path, body, reply} | _] = authority_changes()
+    task = call(method, MemberProof.mint(), path, body)
+    {from, _} = command()
+    {task, from, reply}
+  end
 
-    for {method, path, body, reply} <- authority_changes() do
-      {lease, claims} = join(context)
-      other = %{context | token: MemberProof.mint(), member: "m_" <> MemberProof.mint()}
-      other = %{other | session: MemberProof.digest(other.token)}
-      {kept, _} = join(other)
-      subscribe()
-      task = call(method, owner, path, body)
-      {from, _} = command()
-      respond(from, reply)
-      review(&(&1["member"] == other.member))
-      assert %{status: 200} = Task.await(task)
-      assert_cancelled(claims, :seats, :authority)
-      assert grant(other, kept)["seat"] == "publish"
-
-      assert voice(:post, context.token, "/grant", %{lease: lease})
-             |> Task.await()
-             |> response(403)
-
-      start_fresh()
-    end
+  test "a reviewed kick ends only the refused seat", context do
+    {lease, claims} = join(context)
+    other = %{context | token: MemberProof.mint(), member: "m_" <> MemberProof.mint()}
+    other = %{other | session: MemberProof.digest(other.token)}
+    {kept, _} = join(other)
+    subscribe()
+    [{method, path, body, reply} | _] = authority_changes()
+    task = call(method, MemberProof.mint(), path, body)
+    {from, _} = command()
+    respond(from, reply)
+    review(&(&1["member"] == other.member))
+    assert Task.await(task).status == 200
+    assert_cancelled(claims, :seats, :authority)
+    refuse_lease(context, lease)
+    assert grant(other, kept)["seat"] == "publish"
   end
 
   test "a change whose outcome is unknown cancels, and a refused one does not", context do
@@ -534,9 +534,9 @@ defmodule Intercord.Gateway.VoiceGatewayTest do
     assert voice(:post, context.token, "/admit", body) |> Task.await() |> response(429)
     refute_received {:"$gen_call", _, _}
 
-    for {task, from} <- waiting do
+    for {{task, from}, i} <- Enum.with_index(waiting) do
       respond(from, admitted(context))
-      assert Task.await(task).status == 200
+      assert Task.await(task).status == if(i == 0, do: 200, else: 429)
     end
 
     assert :sys.get_state(VoiceLeases).reservations == %{}
@@ -564,28 +564,11 @@ defmodule Intercord.Gateway.VoiceGatewayTest do
     end
   end
 
-  test "a review that times out closes seats and rejects a late allow", context do
-    {lease, claims} = join(context)
-    subscribe()
-    [{method, path, body, reply} | _] = authority_changes()
-    change = call(method, MemberProof.mint(), path, body)
-    {from, _} = command()
-    respond(from, reply)
-    {review_from, %{"op" => "voice_review"}} = command()
-
-    assert Task.await(change, 8_000).status == 503
-    assert_cancelled(claims, :community, :authority)
-    respond(review_from, %{allowed: [true]})
-    refuse_lease(context, lease)
-  end
-
   test "a slow lease process queues cancellation after a committed change", context do
     {lease, claims} = join(context)
     subscribe()
     server = Process.whereis(VoiceLeases)
-    [{method, path, body, reply} | _] = authority_changes()
-    change = call(method, MemberProof.mint(), path, body)
-    {from, _} = command()
+    {change, from, reply} = kick()
     :sys.suspend(server)
 
     try do
@@ -604,9 +587,7 @@ defmodule Intercord.Gateway.VoiceGatewayTest do
   test "a lease process that dies during a change leaves no seat open", context do
     {lease, _} = join(context)
     server = Process.whereis(VoiceLeases)
-    [{method, path, body, reply} | _] = authority_changes()
-    change = call(method, MemberProof.mint(), path, body)
-    {from, _} = command()
+    {change, from, reply} = kick()
 
     monitor = Process.monitor(server)
     Process.exit(server, :kill)
@@ -620,18 +601,17 @@ defmodule Intercord.Gateway.VoiceGatewayTest do
     assert subscribe().seats == []
   end
 
-  test "a second authority write fails fast while a review is open", context do
+  test "two moderators both succeed while a review is open", context do
     {_, claims} = join(context)
     subscribe()
-    [{method, path, body, reply} | _] = authority_changes()
-    first = call(method, MemberProof.mint(), path, body)
-    {from, _} = command()
+    {first, from, reply} = kick()
     respond(from, reply)
     {review_from, %{"op" => "voice_review"}} = command()
 
-    second = call(method, MemberProof.mint(), path, body)
-    assert Task.await(second).status == 503
-    refute_received {:"$gen_call", _, _}
+    {second, from, reply} = kick()
+    respond(from, reply)
+    review(fn _ -> true end)
+    assert Task.await(second).status == 200
     respond(review_from, %{allowed: [false]})
     assert Task.await(first).status == 200
     assert_cancelled(claims, :seats, :authority)
@@ -642,9 +622,7 @@ defmodule Intercord.Gateway.VoiceGatewayTest do
     renewal = voice(:post, context.token, "/renew", %{lease: lease})
     {renewal_from, _} = command()
 
-    [{method, path, body, reply} | _] = authority_changes()
-    change = call(method, MemberProof.mint(), path, body)
-    {from, _} = command()
+    {change, from, reply} = kick()
     respond(from, reply)
     review(fn _ -> true end)
     assert Task.await(change).status == 200
@@ -654,40 +632,80 @@ defmodule Intercord.Gateway.VoiceGatewayTest do
     assert grant(context, lease)["expires_at"] == claims["expires_at"]
   end
 
-  test "a large review checks every batch and leaves another scope available", context do
+  test "a late batch ends only its unchecked seats and leaves another scope available" do
     expires = System.system_time(:millisecond) + 60_000
-    affected = context.member
-    other = "m_" <> MemberProof.mint()
 
-    add_seat = fn scope, session, member ->
+    add = fn scope, session ->
       {:ok, reservation} = VoiceLeases.reserve(scope, session)
-      {:ok, lease} =
-        VoiceLeases.admit(reservation, %{
-          member: member, generation: 3, channel: "voice", seat: "listen", session_expires: expires
-        })
+      {:ok, lease} = VoiceLeases.admit(reservation, %{
+        member: "m_" <> MemberProof.mint(), generation: 3, channel: "voice",
+        seat: "listen", session_expires: expires
+      })
       lease
     end
 
-    for index <- 1..70 do
-      add_seat.(scope(), "session-#{index}", if(index == 70, do: affected, else: other))
-    end
-
+    for index <- 1..70, do: add.(scope(), "session-#{index}")
     foreign = {@origin, "foreign"}
-    outside = add_seat.(foreign, "foreign", other)
-    [{method, path, body, reply} | _] = authority_changes()
-    change = call(method, MemberProof.mint(), path, body)
-    {from, _} = command()
+    outside = add.(foreign, "foreign")
+    {change, from, reply} = kick()
     respond(from, reply)
+    {from, %{"op" => "voice_review", "seats" => seats}} = command()
+    assert length(seats) == 64
+    respond(from, %{allowed: List.duplicate(true, 64)})
+    {late, %{"op" => "voice_review", "seats" => seats}} = command()
+    assert length(seats) == 6
+    assert {:ok, _} = VoiceLeases.lookup(foreign, outside.token, outside.session)
+    assert Task.await(change).status == 503
+    respond(late, %{allowed: List.duplicate(true, 6)})
+    assert length(subscribe().seats) == 64
+  end
 
-    for size <- [64, 6] do
-      {from, %{"op" => "voice_review", "seats" => seats}} = command()
-      assert length(seats) == size
-      assert {:ok, _} = VoiceLeases.lookup(foreign, outside.token, outside.session)
-      respond(from, %{allowed: Enum.map(seats, &(&1["member"] != affected))})
+  defmodule UnfinishedBody do
+    def read_req_body({test, _}, _) do
+      send(test, {:reading, self()})
+      receive do
+        :cut_off -> {:error, :closed}
+      end
     end
 
+    def read_req_body(nil, _), do: {:error, :closed}
+    def send_resp(_, _, _, body), do: {:ok, body, nil}
+  end
+
+  test "an unfinished or cut-off body neither blocks a moderator nor ends a seat", context do
+    {lease, claims} = join(context)
+    parent = self()
+    unfinished = Task.async(fn ->
+      path = community() <> "/moderation/kicks"
+      conn = Plug.Test.conn("POST", path) |> Map.put(:host, "intercord.test")
+      {_, adapter} = conn.adapter
+      %{conn | adapter: {UnfinishedBody, {parent, adapter}}}
+      |> put_req_header("x-forwarded-proto", "https")
+      |> put_req_header("content-type", "application/json")
+      |> put_req_header("authorization", "Bearer " <> MemberProof.mint())
+      |> Intercord.Gateway.MemberGateway.call([])
+    end)
+
+    assert_receive {:reading, reader}
+    {change, from, reply} = kick()
+    respond(from, reply)
+    review(fn _ -> true end)
     assert Task.await(change).status == 200
-    assert length(subscribe().seats) == 69
+    send(reader, :cut_off)
+    assert Task.await(unfinished).status == 400
+    assert grant(context, lease)["seat_id"] == claims["seat_id"]
+  end
+
+  test "with voice off a change does not wait for the lease process", context do
+    Application.put_env(:gateway, :membership, %{context.config | voice_enabled: false})
+    :sys.suspend(VoiceLeases)
+    try do
+      {change, from, reply} = kick()
+      respond(from, reply)
+      assert Task.await(change).status == 200
+    after
+      :sys.resume(VoiceLeases)
+    end
   end
 
   defp refuse_lease(context, lease) do

@@ -13,9 +13,7 @@ defmodule Intercord.Gateway.MemberStore do
   @grace 2_000
   # The caller waits longer than that, so that it hears what happened.
   @call_timeout @timeout + @grace + 1_000
-  # An old port may have left an authority write in the database. Wait out
-  # MongoDB's 60-second lifetime and 30-second cleanup interval before
-  # trusting a new port. Allow for the old worker's five-second budget too.
+  # Allow the old worker's budget plus MongoDB's lifetime and cleanup interval.
   @voice_quiet_ms 95_000
   @max_waiting 32
   @max_request 262_144
@@ -53,6 +51,24 @@ defmodule Intercord.Gateway.MemberStore do
 
   def start_link(config), do: GenServer.start_link(__MODULE__, config, name: __MODULE__)
 
+  def with_voice_authority(effect, fun) do
+    Process.put(:voice_authority, {:pending, effect})
+
+    try do
+      result = fun.()
+      case Process.get(:voice_authority) do
+        {pid, monitor} when is_pid(pid) -> GenServer.cast(pid, {:authority_done, monitor})
+        _ -> :ok
+      end
+      result
+    after
+      Process.delete(:voice_authority)
+      Process.delete(:voice_lease_process)
+    end
+  end
+
+  def lease_process, do: Process.get(:voice_lease_process)
+
   @doc """
   Send one command and give it five seconds, queue included. Only a worker that
   is late with its answer makes the caller wait longer. Without an
@@ -81,15 +97,20 @@ defmodule Intercord.Gateway.MemberStore do
       within = if deadline, do: min(deadline - now, @timeout), else: @timeout
       wait = if deadline, do: within, else: @call_timeout
 
-      timing =
-        if Map.get(command, :op) in ["voice_admit", "voice_review"],
-          do: {:voice, now + within},
-          else: now + within
+      timing = timing(command, now + within)
 
       reply =
         if wait > 0, do: GenServer.call(pid, {timing, bytes, max_reply}, wait), else: :not_sent
 
-      reply = if is_tuple(timing) and remaining(now + within) <= 0, do: nil, else: reply
+      reply =
+        case reply do
+          {:authority, monitor, result} ->
+            Process.put(:voice_authority, {pid, monitor})
+            result
+
+          other ->
+            if match?({:voice, _}, timing) and remaining(now + within) <= 0, do: nil, else: other
+        end
 
       case reply do
         %{"ok" => true} = reply -> {:ok, Map.delete(reply, "ok")}
@@ -106,6 +127,19 @@ defmodule Intercord.Gateway.MemberStore do
   catch
     :exit, {:noproc, _} -> {:error, :not_sent}
     :exit, _ -> {:error, 503}
+  end
+
+  defp timing(%{op: op}, deadline) when op in ["voice_admit", "voice_review"], do: {:voice, deadline}
+
+  defp timing(_, deadline) do
+    case Process.get(:voice_authority) do
+      {:pending, effect} ->
+        Process.put(:voice_lease_process, Process.whereis(Intercord.Gateway.VoiceLeases))
+        {:authority, deadline, effect}
+
+      _ ->
+        deadline
+    end
   end
 
   @doc """
@@ -165,7 +199,11 @@ defmodule Intercord.Gateway.MemberStore do
     state = %{state | current: nil}
 
     case Jason.decode(data) do
-      {:ok, %{"ok" => ok} = reply} when is_boolean(ok) -> answered(current.from, reply, state)
+      {:ok, %{"ok" => ok} = reply} when is_boolean(ok) ->
+        reply = if not state.deadlines and reply["error"] == "unavailable",
+          do: %{reply | "error" => "unknown"}, else: reply
+        answered(current.from, watch_authority(current, reply), state)
+
       _ -> failed(current.from, state)
     end
   end
@@ -191,7 +229,18 @@ defmodule Intercord.Gateway.MemberStore do
   def handle_info({:expired, id}, %{current: %{id: id}} = state),
     do: {:noreply, disconnect(state)}
 
+  def handle_info({:DOWN, _, :process, _, _}, state) do
+    Intercord.Gateway.VoiceLeases.worker_down({state.origin, state.community})
+    {:noreply, state}
+  end
+
   def handle_info(_, state), do: {:noreply, state}
+
+  @impl true
+  def handle_cast({:authority_done, monitor}, state) do
+    Process.demonitor(monitor, [:flush])
+    {:noreply, state}
+  end
 
   @impl true
   def handle_call({{:voice, deadline}, bytes, max_reply}, from, state) do
@@ -202,9 +251,9 @@ defmodule Intercord.Gateway.MemberStore do
     end
   end
 
-  def handle_call({deadline, _, _} = command, from, state) do
+  def handle_call({timing, _, _} = command, from, state) do
     cond do
-      state.port == nil or remaining(deadline) <= 0 ->
+      state.port == nil or remaining(deadline(timing)) <= 0 ->
         {:reply, :not_sent, state}
 
       :queue.len(state.waiting) >= @max_waiting ->
@@ -214,6 +263,23 @@ defmodule Intercord.Gateway.MemberStore do
         {:noreply, next(%{state | waiting: :queue.in({from, command}, state.waiting)})}
     end
   end
+
+  defp deadline({:authority, deadline, _}), do: deadline
+  defp deadline(deadline), do: deadline
+
+  # A caller may disappear after the worker wrote. A refusal and a confirmed
+  # text-only edit need no follow-up, even if their caller is already gone.
+  defp watch_authority(%{authority: :channels}, %{"ok" => true, "voice" => [], "changed" => changed,
+       "retry" => retry, "channel" => channel} = reply)
+       when map_size(reply) == 5 and is_boolean(changed) and is_boolean(retry) and is_binary(channel),
+       do: reply
+  defp watch_authority(_, %{"ok" => false, "error" => error} = reply)
+       when is_map_key(@errors, error) or error == "rate_limited", do: reply
+
+  defp watch_authority(%{authority: effect, from: {pid, _}}, reply) when not is_nil(effect),
+    do: {:authority, Process.monitor(pid), reply}
+
+  defp watch_authority(_, reply), do: reply
 
   defp answered(:connect, reply, state) do
     case reply do
@@ -227,11 +293,6 @@ defmodule Intercord.Gateway.MemberStore do
         {:noreply, disconnect(state)}
     end
   end
-
-  # An older worker also said `unavailable` when it could not tell whether its
-  # commit had happened.
-  defp answered(from, %{"error" => "unavailable"} = reply, %{deadlines: false} = state),
-    do: answered(from, %{reply | "error" => "unknown"}, state)
 
   defp answered(from, reply, state) do
     GenServer.reply(from, reply)
@@ -249,27 +310,27 @@ defmodule Intercord.Gateway.MemberStore do
       {:empty, _} ->
         state
 
-      {{:value, {from, {deadline, bytes, max_reply}}}, waiting} ->
+      {{:value, {{pid, _} = from, {timing, bytes, max_reply}}}, waiting} ->
         state = %{state | waiting: waiting}
+        left = remaining(deadline(timing))
 
-        case remaining(deadline) do
-          left when left > 0 ->
-            start(state, from, timed(bytes, left, state), max_reply, left)
-
-          _ ->
-            GenServer.reply(from, :not_sent)
-            next(state)
+        if left > 0 and Process.alive?(pid) do
+          effect = if match?({:authority, _, _}, timing), do: elem(timing, 2)
+          start(state, from, timed(bytes, left, state), max_reply, left, effect)
+        else
+          GenServer.reply(from, :not_sent)
+          next(state)
         end
     end
   end
 
   defp next(state), do: state
 
-  defp start(state, from, bytes, max_reply, left) do
+  defp start(state, from, bytes, max_reply, left, authority \\ nil) do
     if send_frame(state.port, bytes) do
       id = make_ref()
       timer = Process.send_after(self(), {:expired, id}, left + @grace)
-      %{state | current: %{from: from, id: id, timer: timer, max_reply: max_reply}}
+      %{state | current: %{from: from, id: id, timer: timer, max_reply: max_reply, authority: authority}}
     else
       if from != :connect, do: GenServer.reply(from, :not_sent)
       disconnect(state)

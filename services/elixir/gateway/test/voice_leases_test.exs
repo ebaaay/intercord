@@ -26,7 +26,7 @@ defmodule Intercord.Gateway.VoiceLeasesTest do
 
   defp admit(scope, session, now, fields \\ %{}) do
     {:ok, reservation} = VoiceLeases.reserve(scope, session, now)
-    {:ok, lease} = VoiceLeases.admit(reservation, seat(fields), now)
+    {:ok, lease} = VoiceLeases.admit(reservation, seat(Map.put_new(fields, :member, session)), now)
     lease
   end
 
@@ -54,13 +54,24 @@ defmodule Intercord.Gateway.VoiceLeasesTest do
   end
 
   test "every lease has its own seat ID, unrelated to the lease token" do
-    leases = for _ <- 1..3, do: admit(@scope, "session-a", 1_000)
+    leases = for i <- 1..3, do: admit(@scope, "session-a", 1_000, %{member: "m_#{i}"})
     assert leases |> Enum.uniq_by(& &1.seat_id) |> length() == 3
 
     for lease <- leases do
       assert {:ok, <<_::128>>} = Base.url_decode64(lease.seat_id, padding: false)
       assert {:error, :expired} = VoiceLeases.lookup(@scope, lease.seat_id, "session-a", 1_001)
     end
+  end
+
+  test "one member occupies one seat across sessions and the scope has a cap" do
+    first = admit(@scope, "first", 1000, %{member: "m_same"})
+    {:ok, duplicate} = VoiceLeases.reserve(@scope, "second", 1000)
+    assert {:error, :busy} = VoiceLeases.admit(duplicate, seat(%{member: first.member}), 1000)
+    for i <- 1..255, do: admit(@scope, "member#{i}", 1000)
+    {:ok, extra} = VoiceLeases.reserve(@scope, "extra", 1000)
+    assert {:error, :busy} = VoiceLeases.admit(extra, seat(), 1000)
+    :ok = VoiceLeases.revoke(@scope, first.token, "first")
+    assert %{member: "m_same"} = admit(@scope, "second", 1000, %{member: first.member})
   end
 
   test "a lease never outlives the member session" do
@@ -80,7 +91,7 @@ defmodule Intercord.Gateway.VoiceLeasesTest do
 
   test "a revocation during an admission in flight refuses the lease" do
     for revoke <- [
-          fn -> VoiceLeases.revoke_scope(@scope) end,
+          fn -> VoiceLeases.cancel_authority(@scope) end,
           fn -> VoiceLeases.revoke_session(@scope, "session-a") end
         ] do
       {:ok, reservation} = VoiceLeases.reserve(@scope, "session-a", 1_000)
@@ -92,7 +103,7 @@ defmodule Intercord.Gateway.VoiceLeasesTest do
 
   test "unrelated revocations do not refuse an admission in flight" do
     {:ok, reservation} = VoiceLeases.reserve(@scope, "session-a", 1_000)
-    :ok = VoiceLeases.revoke_scope(@other)
+    :ok = VoiceLeases.cancel_authority(@other)
     :ok = VoiceLeases.revoke_session(@scope, "session-b")
     :ok = VoiceLeases.revoke_session(@other, "session-a")
     assert {:ok, _} = VoiceLeases.admit(reservation, seat(), 1_001)
@@ -110,7 +121,7 @@ defmodule Intercord.Gateway.VoiceLeasesTest do
 
   test "a subscriber learns the exact seats that a session or lease ends" do
     first = admit(@scope, "session-a", 1_000)
-    second = admit(@scope, "session-a", 1_000, %{seat: "publish"})
+    second = admit(@scope, "session-a", 1_000, %{member: "m_second", seat: "publish"})
     kept = admit(@scope, "session-b", 1_000)
     foreign = admit(@other, "session-a", 1_000)
 
@@ -142,17 +153,16 @@ defmodule Intercord.Gateway.VoiceLeasesTest do
   test "a changed channel cancels its own seats and every admission under way" do
     first = admit(@scope, "session-a", 1_000)
     second = admit(@scope, "session-b", 1_000)
-    kept = admit(@scope, "session-a", 1_000, %{channel: "lounge"})
+    kept = admit(@scope, "session-a", 1_000, %{member: "m_kept", channel: "lounge"})
     foreign = admit(@other, "session-a", 1_000)
     {:ok, joining} = VoiceLeases.reserve(@scope, "session-c", 1_000)
     {:ok, _, _} = VoiceLeases.subscribe(@scope)
 
-    # No channel, nothing to do, not even for the one that is joining.
-    :ok = VoiceLeases.revoke_channels(@scope, [])
     {:ok, late} = VoiceLeases.reserve(@scope, "session-d", 1_000)
     assert {:ok, joined} = VoiceLeases.admit(joining, seat(%{channel: "lounge"}), 1_001)
 
-    :ok = VoiceLeases.revoke_channels(@scope, ["voice", "gone"])
+    assert {:ok, reviewed} = VoiceLeases.review(@scope, Process.whereis(VoiceLeases), ["voice"], nil)
+    :ok = VoiceLeases.finish_review(@scope, Enum.map(reviewed, &elem(&1, 0)), nil)
     assert_received {:voice_cancel, %{target: :seats, reason: :authority, seats: seats}}
     assert Enum.sort(seats) == Enum.sort([entry(first), entry(second)])
     assert {:error, :expired} = VoiceLeases.lookup(@scope, first.token, "session-a", 1_002)
@@ -162,7 +172,6 @@ defmodule Intercord.Gateway.VoiceLeasesTest do
 
     # The worker may have admitted this one before the change.
     assert {:error, :revoked} = VoiceLeases.admit(late, seat(), 1_002)
-    :ok = VoiceLeases.revoke_channels(@scope, ["voice"])
     refute_received {:voice_cancel, _}
   end
 
@@ -176,7 +185,7 @@ defmodule Intercord.Gateway.VoiceLeasesTest do
     assert {:ok, _} = VoiceLeases.lookup(@scope, lease.token, "session-a", 1_001)
     refute_received {:voice_cancel, _}
 
-    :ok = VoiceLeases.revoke_scope(@scope)
+    :ok = VoiceLeases.cancel_authority(@scope)
     assert_received {:voice_cancel, event}
 
     assert event == %{
@@ -190,7 +199,7 @@ defmodule Intercord.Gateway.VoiceLeasesTest do
     assert {:ok, _} = VoiceLeases.lookup(@other, foreign.token, "session-a", 1_002)
 
     # An SFU may hold a seat this process no longer knows, so say it anyway.
-    :ok = VoiceLeases.revoke_scope(@scope)
+    :ok = VoiceLeases.cancel_authority(@scope)
     assert_received {:voice_cancel, %{target: :community, seats: []}}
   end
 
@@ -221,7 +230,7 @@ defmodule Intercord.Gateway.VoiceLeasesTest do
              VoiceLeases.renew(@scope, lease.token, "session-a", 900_000, 1_020)
 
     {:ok, _, _} = VoiceLeases.subscribe(@scope)
-    :ok = VoiceLeases.revoke_scope(@scope)
+    :ok = VoiceLeases.cancel_authority(@scope)
     assert_received {:voice_cancel, %{seats: [%{expires_at: 61_040}]}}
   end
 
@@ -288,8 +297,7 @@ defmodule Intercord.Gateway.VoiceLeasesTest do
           VoiceLeases.renew(@scope, "token", "session-a", 900_000),
           VoiceLeases.revoke(@scope, "token", "session-a"),
           VoiceLeases.revoke_session(@scope, "session-a"),
-          VoiceLeases.revoke_scope(@scope),
-          VoiceLeases.revoke_transfer(@scope, 1, false),
+          VoiceLeases.cancel_authority(@scope),
           VoiceLeases.subscribe(@scope)
         ] do
       assert result == unavailable

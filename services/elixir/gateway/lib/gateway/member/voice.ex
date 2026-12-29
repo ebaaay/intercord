@@ -138,7 +138,7 @@ defmodule Intercord.Gateway.Member.Voice do
          {:ok, admitted} <- renew_authorization(scope, token, session, lease),
          true <- admitted.member == lease.member and admitted.generation == lease.generation,
          {:ok, renewed} <-
-           VoiceLeases.renew_checked(scope, token, session, admitted.session_expires, lease.stamp) do
+           VoiceLeases.renew(scope, token, session, admitted.session_expires, System.system_time(:millisecond), lease.stamp) do
       {:ok, voice_lease_response(renewed)}
     else
       {:error, :expired} -> {:error, 403}

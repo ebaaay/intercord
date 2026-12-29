@@ -81,12 +81,11 @@ defmodule Intercord.Gateway.MemberGateway do
 
   @doc """
   Every route that is not a GET, and whether it affects voice authority.
-  `:id` stands for one path segment. Ownership and channel changes account for
-  idempotent replies. Timeout removal shares the fence with timeout application.
+  `:id` stands for one path segment. Ownership and channel changes account for idempotent replies.
   """
   @callback changes() :: [
               {method :: String.t(), path,
-               :ends_voice | :transfers | :channels | :restores_voice | :keeps_voice}
+               :ends_voice | :transfers | :channels | :keeps_voice}
             ]
 
   @max_revision Fields.max_revision()
@@ -263,39 +262,25 @@ defmodule Intercord.Gateway.MemberGateway do
 
   defp serve(conn, config, method, path, :keeps_voice), do: dispatch(conn, config, method, path)
 
-  # All seat-affecting writes for this scope share the gateway's lease fence.
   defp serve(conn, config, method, path, effect) do
-    scope = {config.origin, config.community}
+    enabled = voice_enabled?(config)
+    write = fn -> authority_write(dispatch(conn, config, method, path), config, effect, enabled) end
 
-    case VoiceLeases.begin_change(scope) do
-      {:ok, ref} -> authority_write(conn, config, method, path, effect, scope, ref)
-      {:error, _} -> {:error, :unavailable}
-    end
+    if enabled, do: MemberStore.with_voice_authority(effect, write), else: write.()
   end
 
-  defp authority_write(conn, config, method, path, effect, scope, ref) do
-    case dispatch(conn, config, method, path) do
-      reply when effect == :restores_voice ->
-        with :ok <- VoiceLeases.finish_change(scope, ref, :unchanged), do: reply
+  defp voice_enabled?(config), do: Map.get(config, :voice_enabled) == true
 
-      {:ok, data} ->
-        authority_changed(config, data, effect, scope, ref)
+  defp authority_write({:ok, data}, config, effect, enabled),
+    do: authority_changed(config, data, effect, enabled)
 
-      {:error, code} = refused when code in @refusals ->
-        VoiceLeases.finish_change(scope, ref, :unchanged)
-        refused
+  defp authority_write({:error, code} = refused, _, _, _) when code in @refusals, do: refused
+  defp authority_write({:error, {:rate_limited, _, _}} = refused, _, _, _), do: refused
 
-      {:error, {:rate_limited, _, _}} = refused ->
-        VoiceLeases.finish_change(scope, ref, :unchanged)
-        refused
-
-      unclear ->
-        VoiceLeases.finish_change(scope, ref, :unclear)
-        # Every live connection asks the worker for its rights before it passes
-        # the notice on. One that has lost them closes.
-        LiveFeed.publish_catalog(config.origin, config.community)
-        unclear
-    end
+  defp authority_write(unclear, config, _, enabled) do
+    if enabled, do: VoiceLeases.cancel_authority({config.origin, config.community})
+    LiveFeed.publish_catalog(config.origin, config.community)
+    unclear
   end
 
   defp effect("GET", _), do: :keeps_voice
@@ -337,40 +322,28 @@ defmodule Intercord.Gateway.MemberGateway do
 
   defp matches?(_, _), do: false
 
-  # Seats end first, whatever happens to the notice. An error from that means
-  # they may still be live, so it is not a success.
-  #
-  # The former owner can repeat a transfer from any session, long after it. Only
-  # the first answer that arrives here counts, also when it is a repeat because
-  # the one before it was lost.
-  defp authority_changed(
-         config,
-         %{revision: revision, retry: repeat} = data,
-         :transfers,
-         scope,
-         ref
-       ) do
-    case VoiceReview.run(scope, ref, {revision, repeat}) do
+  defp authority_changed(_, %{retry: true} = data, :transfers, false), do: {:ok, data}
+  defp authority_changed(config, %{revision: revision, retry: repeat} = data, :transfers, enabled) do
+    case review(config, enabled, nil, {revision, repeat}) do
       :repeat -> {:ok, data}
-      :ok -> changed(config, data, :ok)
-      error -> changed(config, data, error)
+      ended -> changed(config, data, ended)
     end
   end
 
-  # A change that names no voice channel takes no seat, so it needs no review.
-  defp authority_changed(config, %{"changed" => changed, "voice" => channels} = data, :channels, scope, ref) do
+  # Text-only changes do not need a seat review.
+  defp authority_changed(config, %{"changed" => changed, "voice" => channels} = data, :channels, enabled) do
     reply = ChannelChange.reply(data)
-
-    ended =
-      if channels == [],
-        do: VoiceLeases.finish_change(scope, ref, :unchanged),
-        else: VoiceReview.run(scope, ref, nil)
-
-    if changed, do: changed(config, reply, ended), else: with(:ok <- ended, do: {:ok, reply})
+    ended = if channels == [], do: :ok, else: review(config, enabled, channels, nil)
+    if changed, do: changed(config, reply, ended), else: {:ok, reply}
   end
 
-  defp authority_changed(config, data, _, scope, ref),
-    do: changed(config, data, VoiceReview.run(scope, ref, nil))
+  defp authority_changed(config, data, _, enabled),
+    do: changed(config, data, review(config, enabled, nil, nil))
+
+  defp review(config, true, channels, transfer),
+    do: VoiceReview.run({config.origin, config.community}, channels, transfer)
+
+  defp review(_, false, _, _), do: :ok
 
   defp changed(config, data, ended) do
     LiveFeed.publish_catalog(config.origin, config.community)
@@ -413,7 +386,7 @@ defmodule Intercord.Gateway.MemberGateway do
           # same request, and the worker answers it again.
           with true <- MemberProof.member?(member),
                {:ok, metadata} <- metadata(config, member, expires),
-               :ok <- VoiceLeases.follow(scope, session, next) do
+               :ok <- if(voice_enabled?(config), do: VoiceLeases.follow(scope, session, next), else: :ok) do
             LiveFeed.renew_session(config.origin, config.community, session, next)
             {:ok, %{metadata: metadata}}
           else
@@ -425,10 +398,12 @@ defmodule Intercord.Gateway.MemberGateway do
         # the call of whoever holds the sign-in now.
         {:error, :reused} ->
           LiveFeed.end_session(config.origin, config.community, session)
-          with :ok <- VoiceLeases.revoke_session(scope, session), do: {:error, 401}
+          revoked = if voice_enabled?(config), do: VoiceLeases.revoke_session(scope, session), else: :ok
+          with :ok <- revoked, do: {:error, 401}
 
         {:error, 401} = error ->
-          with :ok <- VoiceLeases.revoke_unknown(scope, session), do: error
+          revoked = if voice_enabled?(config), do: VoiceLeases.revoke_unknown(scope, session), else: :ok
+          with :ok <- revoked, do: error
 
         {:error, _} = error ->
           error
@@ -455,11 +430,12 @@ defmodule Intercord.Gateway.MemberGateway do
       # of this bearer, even if the worker did not get to answer. See
       # `VoiceLeases.revoke_unknown/2` for one that the worker does not know.
       revoked =
-        case {op, result} do
-          {"leave", {:error, reason}} when reason in [:not_sent, :not_committed] -> :ok
-          {_, {:error, 403}} -> :ok
-          {_, {:error, 401}} -> VoiceLeases.revoke_unknown(scope, session)
-          {"revoke", {:ok, reply}} when reply == %{} -> VoiceLeases.revoke_unknown(scope, session)
+        case {voice_enabled?(config), op, result} do
+          {disabled, _, _} when disabled != true -> :ok
+          {true, "leave", {:error, reason}} when reason in [:not_sent, :not_committed] -> :ok
+          {true, _, {:error, 403}} -> :ok
+          {true, _, {:error, 401}} -> VoiceLeases.revoke_unknown(scope, session)
+          {true, "revoke", {:ok, reply}} when reply == %{} -> VoiceLeases.revoke_unknown(scope, session)
           _ -> VoiceLeases.revoke_session(scope, session)
         end
 
@@ -485,6 +461,7 @@ defmodule Intercord.Gateway.MemberGateway do
 
   defp dispatch(conn, config, method, path) do
     case feature(path) do
+      {:ok, Voice} -> if voice_enabled?(config), do: Voice.dispatch(conn, config, method, path), else: {:error, 404}
       {:ok, module} -> module.dispatch(conn, config, method, path)
       :error -> {:error, 404}
     end
