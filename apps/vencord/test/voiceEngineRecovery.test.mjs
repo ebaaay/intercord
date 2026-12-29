@@ -90,17 +90,19 @@ test("only a steady minute gives the retries back", async t => {
         return waited;
     };
     await world.connect();
+    const steady = async ms => {
+        world.wire().ready();
+        await settle();
+        world.wire().give("answer", { sdp: "v=0\r\n" });
+        world.peer().become("connected");
+        await world.wait(30_000);
+        world.wire().ready({ resumed: true });
+        await world.wait(ms - 30_000);
+    };
     assert.equal(await delay(), 1000);
-    world.wire().ready();
-    await world.wait(5000);
+    await steady(59_999);
     assert.equal(await delay(), 2000);
-    world.wire().ready();
-    await settle();
-    world.wire().give("answer", { sdp: "v=0\r\n" });
-    world.peer().become("connected");
-    await world.wait(30_000);
-    world.wire().ready({ resumed: true });
-    await world.wait(30_000);
+    await steady(60_000);
     assert.equal(await delay(), 1000);
 });
 
@@ -128,6 +130,9 @@ test("a socket lost before the first answer cannot be resumed", async t => {
     world.wire().drop();
     world.silent();
     assert.equal(world.state().phase, "waiting");
+    await world.wait(1000);
+    assert.equal(world.wires.length, 2);
+    assert.equal(world.wire().sent[0].resume, false);
 });
 
 test("a lost answer to an ICE restart is asked for again after the resume", async t => {
@@ -153,9 +158,9 @@ test("a lost media path restarts ICE with the newest relay password and keeps it
     world.wire().ready({ resumed: true, turn: { ...turn, username: "1798300060:next" } });
     world.peer().become("disconnected");
     assert.equal(world.state().phase, "reconnecting");
-    await world.wait(2000);
+    await world.wait(4999);
     assert.equal(world.peer().offers.length, 1, "Six seconds must lie between two offers");
-    await world.wait(3000);
+    await world.wait(1);
     assert.equal(world.peer().offers.length, 2);
     assert.equal(world.peer().configurations.at(-1).iceServers[0].username, "1798300060:next");
     world.wire().give("answer", { sdp: "v=0\r\n" });
@@ -163,15 +168,20 @@ test("a lost media path restarts ICE with the newest relay password and keeps it
     assert.equal(world.state().phase, "connected");
 });
 
-test("a short interruption restarts nothing", async t => {
+test("only an interruption of two seconds restarts ICE", async t => {
     const world = setup(t);
     await world.connect();
     await world.wait(6000);
     world.peer().become("disconnected");
-    await world.wait(1900);
+    await world.wait(1999);
     world.peer().become("connected");
     await world.wait(5000);
     assert.equal(world.peer().offers.length, 1);
+    world.peer().become("disconnected");
+    await world.wait(1999);
+    assert.equal(world.peer().offers.length, 1);
+    await world.wait(1);
+    assert.equal(world.peer().offers.length, 2);
 });
 
 test("media that never connects ends the seat", async t => {
@@ -240,7 +250,10 @@ test("an ICE restart never ends a connection that stays up", async t => {
     // If the restart breaks it after all, the deadline counts from there.
     world.peer().become("failed");
     await settle();
-    await world.wait(20_000);
+    world.wire().give("answer", { sdp: "v=0\r\n" });
+    await world.wait(19_999);
+    assert.equal(world.state().phase, "reconnecting");
+    await world.wait(1);
     world.silent();
 });
 
@@ -293,6 +306,10 @@ test("a socket that fails while sending counts as lost", async t => {
     await settle();
     assert.equal(world.state().phase, "reconnecting");
     assert.equal(world.state().microphone, true);
+    await world.wait(500);
+    assert.equal(world.wires.length, 2);
+    const [{ resume, muted }] = world.wire().sent;
+    assert.deepEqual({ resume, muted }, { resume: true, muted: true });
 });
 
 test("leaving from inside a notice opens nothing afterwards", async t => {
@@ -399,7 +416,7 @@ test("a host that resumes and drops again at once gets no flood of sockets", asy
         wire.ready({ resumed: true });
         wire.drop();
     }
-    assert.ok(world.wires.length < 18, `${world.wires.length} sockets in 30 seconds`);
+    assert.ok(world.wires.length > 8 && world.wires.length < 18, `${world.wires.length} sockets in 30 seconds`);
 });
 
 test("ten steady seconds make the next resume quick again", async t => {
