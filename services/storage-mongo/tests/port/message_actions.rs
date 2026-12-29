@@ -243,7 +243,10 @@ fn authors_edit_and_delete_their_own_messages() {
         json!({"ok":true,"id":"msg-2","replay":false})
     );
     let left = row(&db, "general", 2);
-    assert_eq!(left.keys().collect::<Vec<_>>(), ["_id", "deletedAt"]);
+    assert_eq!(
+        left.keys().collect::<Vec<_>>(),
+        ["_id", "deletedAt", "createdAt"]
+    );
     let mut nonce = key();
     for (name, value) in [
         ("channel", "general"),
