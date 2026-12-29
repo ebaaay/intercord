@@ -252,6 +252,11 @@ impl<'a> Store<'a> {
         }
     }
 
+    /// An earlier transaction in this command may have committed.
+    pub(crate) fn commit_was_unclear(&self) -> bool {
+        self.attempt.as_ref().is_some_and(Attempt::is_unclear)
+    }
+
     /// The same store for one command with a deadline.
     pub(crate) fn during(&self, attempt: &Attempt) -> Self {
         Self {
