@@ -3,13 +3,38 @@ import { Flex } from "@components/Flex";
 import { Paragraph } from "@components/Paragraph";
 import { copyWithToast, getIntlMessageFromHash } from "@utils/discord";
 import type { RenderModalProps } from "@vencord/discord-types";
-import { Modal, openModal, Select, TextInput, useEffect, useRef, useState } from "@webpack/common";
+import { Modal, openModal, React, Select, TextInput, useEffect, useRef, useState } from "@webpack/common";
 
 import type { Invite, InviteCreated } from "./api";
 import { inviteText } from "./inviteCodes";
 import type { InviteActions } from "./inviteActions";
 import type { Pin } from "./rail";
 import { formatWait } from "./rateLimit";
+
+const choiceIdPrefix = "ic-invite-choice-";
+
+// The overlay overwrites buttonProps' aria-expanded with its top-level value.
+// Supply that value for our choices so a closed popup is announced as closed.
+export const inviteChoicePatch = {
+    find: '"data-mana-component":"select"',
+    group: true,
+    replacement: [{
+        match: /("aria-label":\i,buttonRef:\i,)(?=buttonProps:\{\.\.\.null!=(\i)\?\{id:\2\}:\{\},.{0,80}?role:"combobox","aria-haspopup":"listbox","aria-controls":\i\?\i:void 0,"aria-expanded":(\i))/,
+        replace: '$1"aria-expanded":$2?.startsWith("' + choiceIdPrefix + '")?$3:void 0,'
+    }, {
+        match: /(\{id:(\i),required:\i,label:\i,disabled:\i\}=\i,\{isOpen:[^{}]+\}=\(0,\i\.\i\)\(\),\i=)(\i\.useId\(\))(?=,\{options:\i,groups:\i,loading:\i\})/,
+        replace: '$1($2?.startsWith("' + choiceIdPrefix + '")?$2+"-options-":"")+$3'
+    }]
+};
+
+// The listbox uses its ID for keyboard navigation without putting it on the DOM node.
+export const inviteListboxPatch = {
+    find: '"data-mana-component":"listbox"',
+    replacement: {
+        match: /(\.\.\.(\i),role:"listbox",tabIndex:\i,"aria-multiselectable":"multiple"===\i,)/,
+        replace: '$1id:$2["data-list-id"]?.startsWith("' + choiceIdPrefix + '")?$2["data-list-id"]:void 0,'
+    }
+};
 
 const HOUR = 3600;
 // Discord's choices, without "Never" and "No limit", which hosts refuse.
@@ -26,11 +51,12 @@ function ended() {
 function Choice({ label, options, value, change, disabled }: {
     label: string; options: { label: string; value: number; }[]; value: number; change: (value: number) => void; disabled: boolean;
 }) {
+    const id = choiceIdPrefix + React.useId();
     // Vencord types the label of a Select as a boolean.
     return <section>
         <Paragraph weight="medium">{label}</Paragraph>
         <Select options={options} isDisabled={disabled} isSelected={option => option === value} select={change} serialize={String}
-            closeOnSelect {...{ "aria-label": label } as object} />
+            closeOnSelect {...{ id, "aria-label": label } as object} />
     </section>;
 }
 
