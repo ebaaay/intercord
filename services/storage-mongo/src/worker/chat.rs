@@ -794,6 +794,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_deleted_message_may_keep_when_it_was_written() {
+        let now = DateTime::from_millis(5);
+        assert!(!deleted(&doc! {"_id":1, "author":"a", "createdAt":now}).unwrap());
+        assert!(deleted(&doc! {"_id":1, "deletedAt":now}).unwrap());
+        assert!(deleted(&doc! {"_id":1, "deletedAt":now, "createdAt":now}).unwrap());
+        for bad in [
+            doc! {"_id":1, "deletedAt":1},
+            doc! {"_id":1, "deletedAt":now, "createdAt":1},
+            doc! {"_id":1, "deletedAt":now, "content":"text"},
+            doc! {"_id":1, "deletedAt":now, "createdAt":now, "content":"text"},
+        ] {
+            assert!(deleted(&bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
     fn the_wait_runs_from_the_counted_write_and_never_exceeds_its_limit() {
         let limit = |wait_ms, slowmode| Some(RateLimit { wait_ms, slowmode });
         let now = 1_000_000;
