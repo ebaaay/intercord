@@ -22,4 +22,4 @@ export const required = [
 ];
 
 // These assertions currently expose client faults. Run them with --diagnostics or --only.
-export const diagnostics = ["discord-return"];
+export const diagnostics = ["discord-return", "vencord-web"];

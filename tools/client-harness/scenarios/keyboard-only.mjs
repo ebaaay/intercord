@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 
 export const title = "Use the community and return to Discord with just the keyboard";
 
-export async function run({client}, room = "nintendo") {
+export async function run({client}, room = "nintendo", readOnly = false) {
   const {page} = client;
   const press = key => page.keyboard.press(key);
   const focused = page.locator(":focus");
@@ -99,6 +99,21 @@ export async function run({client}, room = "nintendo") {
   await seek(client.room(room).locator("[data-list-item-id]"), "ArrowDown", "The " + room + " channel", 12);
   await press("Enter");
   await shown(page.getByRole("log", {name: "Messages in " + room}), "The selected channel");
+  if (readOnly) {
+    await client.rows.first().waitFor();
+    await seek(articles.last(), "Tab", "Read-only transcript");
+    const previous = articles.nth(await articles.count() - 2);
+    await press("ArrowUp");
+    await expectFocus(previous, "Moving to the previous read-only message");
+    await press("ArrowDown");
+    await expectFocus(articles.last(), "Moving back to the newest read-only message");
+    await openMenu();
+    assert.deepEqual(await client.menuItems(), ["Copy Text", "Copy Message ID"]);
+    await press("Escape");
+    await gone(client.menu, "Escape from the read-only message menu");
+    await expectFocus(articles.last(), "Escape from the read-only message menu");
+    return membersAndReturn();
+  }
   await expectFocus(client.composer, "Switching channels");
   await page.keyboard.type(own);
   await visible("Typing a message");
@@ -175,30 +190,34 @@ export async function run({client}, room = "nintendo") {
   await gone(post(edited), "The deleted message");
   await expectFocus(post(own), "Deleting the newest message");
 
-  await seek(toggle, "Shift+Tab", "Member list toggle");
-  if (await member.first().isVisible()) {
+  await membersAndReturn();
+
+  async function membersAndReturn() {
+    await seek(toggle, "Shift+Tab", "Member list toggle");
+    if (await member.first().isVisible()) {
+      await press("Enter");
+      await gone(member.first(), "The initially open member list");
+      await expectFocus(toggle, "Closing the initially open member list");
+    }
     await press("Enter");
-    await gone(member.first(), "The initially open member list");
-    await expectFocus(toggle, "Closing the initially open member list");
+    await shown(member.first(), "The member list");
+    await expectFocus(toggle, "Showing the member list");
+    await seek(member, "Tab", "Member row");
+    const selected = page.locator("[data-ic-member=" + JSON.stringify(await member.and(focused).getAttribute("data-ic-member")) + "]");
+    await press("Enter");
+    await shown(popout, "The member popout");
+    await visible("Opening the member popout");
+    await press("Escape");
+    await gone(popout, "Escape from the member popout");
+    await expectFocus(selected, "Closing the member popout");
+    await seek(toggle, "Shift+Tab", "Hide Member List");
+    await press("Enter");
+    await gone(member.first(), "The member list");
+    await expectFocus(toggle, "Hiding the member list");
+    await press("Escape");
+    await client.closed(before, "Escape from the community");
+    await client.eventually(() => hasFocus(client.composer), 1, "Returning to Discord must focus its message box", 2500);
+    await client.eventually(() => visibleFocus(true), beforeFocus,
+      "Returning to Discord must restore its message box caret and focus appearance", 2500);
   }
-  await press("Enter");
-  await shown(member.first(), "The member list");
-  await expectFocus(toggle, "Showing the member list");
-  await seek(member, "Tab", "Member row");
-  const selected = page.locator("[data-ic-member=" + JSON.stringify(await member.and(focused).getAttribute("data-ic-member")) + "]");
-  await press("Enter");
-  await shown(popout, "The member popout");
-  await visible("Opening the member popout");
-  await press("Escape");
-  await gone(popout, "Escape from the member popout");
-  await expectFocus(selected, "Closing the member popout");
-  await seek(toggle, "Shift+Tab", "Hide Member List");
-  await press("Enter");
-  await gone(member.first(), "The member list");
-  await expectFocus(toggle, "Hiding the member list");
-  await press("Escape");
-  await client.closed(before, "Escape from the community");
-  await client.eventually(() => hasFocus(client.composer), 1, "Returning to Discord must focus its message box", 2500);
-  await client.eventually(() => visibleFocus(true), beforeFocus,
-    "Returning to Discord must restore its message box caret and focus appearance", 2500);
 }

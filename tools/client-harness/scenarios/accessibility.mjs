@@ -38,9 +38,8 @@ function inspect(page, scope = null) {
   }, scope);
 }
 
-export async function run({client, bridge}) {
+export async function audit(client) {
   const {page} = client;
-  const memberFixture = !!bridge.calls;
   const slots = '[data-ic-slot="sidebar"], [data-ic-slot="page"]';
   const discord = await client.discordChannel();
   // Inject the locally installed dependency. No browser fetch or external axe service.
@@ -67,22 +66,12 @@ export async function run({client, bridge}) {
     }
   }
 
-  if (memberFixture) await client.signIn();
-  else await client.pin().evaluate(pin => pin.click());
-  await client.rows.first().waitFor();
-  // Audit the idle community after moving off the server shortcut's tooltip.
-  await page.locator(".ic-history").hover({position: {x: 5, y: 5}});
-  await page.getByRole("tooltip").waitFor({state: "hidden"});
-  await scan("open community");
   const menu = (label, target) => surface(label, async () => {
     await target.click({button: "right"});
     await client.menu.waitFor();
   }, '[role="menu"]', async () => {
     if (await client.menu.isVisible()) await client.closeMenu();
   });
-  await menu("channel menu", client.room("nintendo"));
-  await menu("message menu", client.lastRow);
-
   const dialog = page.getByRole("dialog");
   const modal = (label, open) => surface(label, async () => {
     await open();
@@ -92,10 +81,39 @@ export async function run({client, bridge}) {
     await page.keyboard.press("Escape");
     await dialog.waitFor({state: "hidden"});
   });
-  await modal("invite window", async () => {
-    await client.room("nintendo").click({button: "right"});
+  const invite = room => modal("invite window", async () => {
+    await client.room(room).click({button: "right"});
     await client.choose("Invite to Server");
   });
+  async function finish() {
+    // Discord may mount reusable overlay infrastructure on first use.
+    await client.leaveThroughDiscord();
+    await client.closed(discord, "The axe comparison must return to Discord");
+    for (const node of await inspect(page)) if (!node.owned) baseline.add(node.signature);
+    for (const {id, signature, message} of nativeCandidates) {
+      if (baseline.has(signature)) ignored.add(id);
+      else findings.push(message);
+    }
+    if (ignored.size) console.log("Discord baseline axe matches: " + [...ignored].sort().join(", "));
+    assert.ok(!findings.length, findings.join("\n"));
+  }
+  return {scan, surface, menu, modal, invite, finish};
+}
+
+export async function run({client, bridge}) {
+  const {page} = client;
+  const memberFixture = !!bridge?.calls;
+  const {scan, surface, menu, modal, invite, finish} = await audit(client);
+  if (memberFixture) await client.signIn();
+  else await client.pin().evaluate(pin => pin.click());
+  await client.rows.first().waitFor();
+  // Audit the idle community after moving off the server shortcut's tooltip.
+  await page.locator(".ic-history").hover({position: {x: 5, y: 5}});
+  await page.getByRole("tooltip").waitFor({state: "hidden"});
+  await scan("open community");
+  await menu("channel menu", client.room("nintendo"));
+  await menu("message menu", client.lastRow);
+  await invite("nintendo");
   if (memberFixture) {
     await modal("community settings", async () => {
       await client.pin().click({button: "right"});
@@ -107,14 +125,5 @@ export async function run({client, bridge}) {
       await page.locator(".ic-forum-thread").first().waitFor();
     }, ".ic-forum-scroller");
   }
-  // Some Discord overlay infrastructure is mounted lazily and survives closing a view.
-  await client.leaveThroughDiscord();
-  await client.closed(discord, "The axe comparison must return to Discord");
-  for (const node of await inspect(page)) if (!node.owned) baseline.add(node.signature);
-  for (const {id, signature, message} of nativeCandidates) {
-    if (baseline.has(signature)) ignored.add(id);
-    else findings.push(message);
-  }
-  if (ignored.size) console.log("Discord baseline axe matches: " + [...ignored].sort().join(", "));
-  assert.ok(!findings.length, findings.join("\n"));
+  await finish();
 }

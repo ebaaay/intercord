@@ -35,7 +35,7 @@ const memberScenarios = ["member-channels", "member-actions", "member-admin", "k
   "member-admin-catalog", "member-roles", "member-forum", "member-ownership", "member-media"];
 const only = values.only?.split(",");
 const regular = member ? memberScenarios : inVesktop ? ["vesktop-fence", ...sharedWithVesktop, ...own] : ["patch-drift", "network-guard", ...required];
-const extra = member ? ["discord-return"] : diagnostics;
+const extra = member ? ["discord-return", "accessibility"] : diagnostics.filter(name => !inVesktop || name !== "vencord-web");
 const all = [...regular, ...extra.filter(name => values.diagnostics || only?.includes(name))];
 const unknown = only?.filter(name => !all.includes(name)) ?? [];
 if (unknown.length) throw new Error("Unknown scenario " + unknown.join(", "));
