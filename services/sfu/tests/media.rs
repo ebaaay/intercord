@@ -350,6 +350,22 @@ fn a_seat_ends_with_its_grant_unless_the_same_seat_renews() {
     });
     assert_eq!(clients[2].count_note(1, 1), 0);
     assert_eq!(renew(&mut gateway, &seat, &short_claims)["code"], "unknown");
+
+    // A signaling hold expires at the gateway. After its close is acknowledged,
+    // the SFU must refuse both renewal and reopening of the old transport.
+    let expired_hold = vectors["resume"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|vector| vector["name"] == "hold expired")
+        .unwrap();
+    assert_eq!(expired_hold["outcome"], "admit");
+    gateway.close(&clients[1]);
+    assert_eq!(
+        renew(&mut gateway, &clients[1].seat, &later)["code"],
+        "unknown"
+    );
+    assert_eq!(gateway.open(&later, &another_offer)["code"], "ended");
 }
 
 #[test]
