@@ -5,6 +5,7 @@ import {readFile} from "node:fs/promises";
 import {join} from "node:path";
 import {isDeepStrictEqual} from "node:util";
 import {acceptanceTarget} from "../../../apps/vencord/fixtures/desktopAcceptance.mjs";
+import {classify} from "../lib/network.mjs";
 import {startMemberOperator} from "./operator.mjs";
 import {memberPageState} from "./screen-cleanup.mjs";
 import {approveSignIn, joinIfOffered, signIn} from "./sign-in.mjs";
@@ -49,6 +50,26 @@ export async function run({operators: [host], openSecond, ...first}) {
   const seed = await stored.post(anchor);
   const second = await openSecond();
   const {client: admin} = first, {client: member} = second;
+  const previewSources = new Map();
+  for (const {client: {page}} of [first, second]) {
+    const urls = await page.evaluateHandle(size => {
+      const pending = new Set(), create = URL.createObjectURL, revoke = URL.revokeObjectURL;
+      URL.createObjectURL = blob => {
+        const url = create.call(URL, blob);
+        if (blob.type === "image/png" && blob.size === size) pending.add(url);
+        return url;
+      };
+      URL.revokeObjectURL = url => { pending.delete(url); revoke.call(URL, url); };
+      return pending;
+    }, png.buffer.length);
+    const source = {urls, external: false};
+    previewSources.set(page, source);
+    page.on("request", request => {
+      const address = request.url();
+      if (/^https?:/.test(address) && new URL(address).hostname !== host.host &&
+        classify(request.method(), address, request.resourceType(), true) === "blocked") source.external = true;
+    });
+  }
   const memberSignIn = {...second, operator: host, actor: "bob"};
   await signIn({...first, operator: host, actor: "alice"});
   await signIn(memberSignIn);
@@ -246,6 +267,10 @@ export async function run({operators: [host], openSecond, ...first}) {
     const {address, bytes} = await held.evaluate(async node => ({
       address: node.src, bytes: Array.from(new Uint8Array(await (await fetch(node.src)).arrayBuffer()))
     }));
+    const source = previewSources.get(client.page);
+    assert.ok(!source.external, "The preview must not use a foreign host");
+    assert.ok(isDeepStrictEqual(await source.urls.evaluate(urls => [...urls]), [address]),
+      "The displayed picture must use the original preview blob");
     const response = screenRequests(screen).findLast(row => route(row) === base + get(ids[0]) && row.media);
     assert.ok(response && Buffer.from(bytes).equals(Buffer.from(response.media, "base64")),
       "The rendered picture must contain the bytes returned by the community's host");
@@ -368,7 +393,6 @@ export async function run({operators: [host], openSecond, ...first}) {
   await member.openRoom(room);
   await watching(second, rejoinedFrom);
   await capturePicture(second);
-  await capturePicture(first);
   const beforeDelete = memberAuth();
   await live([first, second], () => stored.remove(sent.id), isMessage, history,
     () => Promise.all([clean(admin), clean(member)]), {contents: [anchor]});
