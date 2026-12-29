@@ -174,7 +174,7 @@ fn every_command_during_a_timeout() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:?}");
-    assert_eq!(works.len(), 15, "{works:?}");
+    assert_eq!(works.len(), 17, "{works:?}");
 
     // The session renews, and they may leave. Coming back does not help.
     let mut renew = session("renew", "muted");
