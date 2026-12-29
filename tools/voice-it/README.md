@@ -27,6 +27,10 @@ You need Linux on x86_64, Node 24, Rust, a C compiler, `make`, `curl`, `unzip`, 
 
 The first run downloads Chrome for Testing 152 (the Chromium major in Discord desktop 1.0.9275) and builds coturn 4.19.2 and libevent 2.1.13 from source. [pins.txt](pins.txt) and [debian13-libs.txt](debian13-libs.txt) hold the URL and SHA-256 of every download. They are kept in `~/.cache/intercord-voice-it`, or in `VOICE_IT_CACHE`.
 
+## Production SFU component run
+
+On a disposable hosted Linux runner, `bash real-sfu.sh` runs the production Rust SFU as a non-root user in the same isolated networks. The test signaling part signs synthetic grants and sends control messages over a Unix socket. The run checks relay selection, bidirectional tones, mute, signaling resume, acknowledged removal and capture cleanup. It still uses synthetic signaling and a test TURN configuration.
+
 ## How a run is judged
 
 [lib/checks.mjs](lib/checks.mjs) lists the exact names. [lib/verdict.mjs](lib/verdict.mjs) runs outside the sandbox and reads only the result lines. A name that is missing, repeated, skipped or unknown fails the run. So does a run that stops early, an unfinished check that claims a pass, a run that does not name its four parts exactly once, and an implemented check without an entry in `proofs`. Milestone 15 counts as accepted only when no name is left in `NOT_IMPLEMENTED` and no part is a stub. The verdict prints the file of each part.
@@ -60,12 +64,12 @@ Every `env` has `spawnIn(network, command, args, options)`, `kill(child)`, `log(
 - `leave()` ends the call.
 - `state()` returns `phase`, `ended`, `muted`, `deafened`, `microphone`, `participants` and `speaking`.
 
-The harness wraps `RTCPeerConnection` and `getUserMedia` before the page code loads. Readings and faults therefore stay outside the parts, and the same proofs apply to the real ones. The interface was tested only with the stubs so far. The first real part may show that it needs a change.
+The harness wraps `RTCPeerConnection` and `getUserMedia` before the page code loads. Readings and faults therefore stay outside the parts, and the same proofs apply to the real ones. The component run also verifies this interface with the production SFU.
 
 ## What it does not show
 
 - Levels are read from the received track, before the page's own playback. The deafen check also counts the audio elements that are playing and not muted, but nothing listens to a real speaker.
 - The packet loss check uses a steady tone, which Chromium can repair well. It does not show how speech sounds.
-- The stubs speak the real signaling format through its decoder, but admit every member and offer. Nothing here tests grants, seats, expiry or limits. Room size, rate limits and message sizes belong to the tests of the gateway and the SFU.
+- The stubs speak the real signaling format through its decoder, but admit every member and offer. The production SFU component run uses synthetic grants and tests seat removal. Membership authorization, expiry and limits still need an end-to-end run. Room size, rate limits and message sizes belong to the tests of the gateway and the SFU.
 - coturn's peer rule covers an address, not a port. A client with a TURN password can reach any port of the SFU address, so the SFU must expose nothing else there. The relay check reads the settings of the running coturn, which must deny every address and allow only the SFU's. It also asks for a relay to fixed addresses and to new random ones from the private, loopback, link-local, metadata and CGNAT ranges, and prints them. coturn 4.19.2 always refuses 169.254.0.0/16, so no fault shows that this part of the check can fail.
-- There is no IPv6, no public network and no real microphone. Packet loss, long calls, a full room, TURN over TLS and clock skew are on the list of open checks.
+- There is no IPv6, no public network and no real microphone. Long calls, a full room, TURN over TLS and clock skew are still open.

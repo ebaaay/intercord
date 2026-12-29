@@ -49,3 +49,31 @@ test("a resume leaves the live owner and the held seat alone", async t => {
     assert.deepEqual(resumed.frames.map(frame => frame.type), ["ready", "participants", "speaking"]);
     assert.equal(resumed.frames[0].resumed, true);
 });
+
+test("an admission that succeeds after the browser disconnects is closed again", async t => {
+    const began = Promise.withResolvers(), mayFinish = Promise.withResolvers();
+    const live = new Set(), closes = [];
+    const signaling = create({
+        async admit(seat) {
+            began.resolve(seat);
+            await mayFinish.promise;
+            live.add(seat);
+            return answer;
+        },
+        async remove(seat) { closes.push(seat); live.delete(seat); }
+    });
+    await signaling.start();
+    t.after(() => signaling.kill());
+    const browser = connect(signaling);
+    browser.join();
+    browser.offer();
+    const seat = await began.promise;
+    browser.close();
+    await settle();
+    assert.deepEqual(closes, [seat]);
+    mayFinish.resolve();
+    await settle();
+    assert.deepEqual([...live], []);
+    assert.deepEqual(closes, [seat, seat]);
+    assert.ok(!browser.frames.some(frame => frame.type === "answer"));
+});

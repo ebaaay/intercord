@@ -17,7 +17,7 @@ const libraries = `${programs}/root/usr/lib/x86_64-linux-gnu`;
 const here = name => fileURLToPath(new URL(name, import.meta.url));
 const started = Date.now();
 const say = text => console.log(`${((Date.now() - started) / 1000).toFixed(1).padStart(5)}s  ${text}`);
-const report = line => writeSync(3, JSON.stringify(line) + "\n");
+const report = line => { if (mode !== "real-sfu") writeSync(3, JSON.stringify(line) + "\n"); };
 const log = name => openSync(`${work}/${name}.log`, "a");
 
 const AUDIBLE = -50;
@@ -729,6 +729,22 @@ async function check() {
     }
 }
 
+// Component proof using the production SFU and synthetic signaling.
+async function checkRealSfu() {
+    if (parts.sfu.stub) fail("expected the real SFU");
+    const selected = [
+        "clients_cannot_reach_the_sfu_directly", "offers_contain_only_relay_candidates",
+        "a_hears_b_over_turn_udp", "b_falls_back_to_turn_tcp_when_udp_is_blocked",
+        "mute_silences_and_unmute_restores", "a_dropped_socket_keeps_the_call",
+        "removal_stops_media_at_the_sfu_and_only_for_that_seat", "every_end_stops_the_microphone"
+    ];
+    for (const name of selected) {
+        if (name === "offers_contain_only_relay_candidates") await joinWithoutUdp();
+        const detail = await checks[name]();
+        say(`pass  ${name}: ${detail}`);
+    }
+}
+
 // ---- memory ----
 
 const memory = { peak: 0, chrome: 0, coturn: 0, sfu: 0, available: Infinity };
@@ -738,7 +754,7 @@ function sampleMemory() {
     for (const pid of readdirSync("/proc").filter(name => /^\d+$/.test(name))) {
         try {
             const name = readFileSync(`/proc/${pid}/comm`, "utf8").trim();
-            const kind = name.startsWith("chrome") ? "chrome" : name === "turnserver" ? "coturn" : name.startsWith("voice-it-stub") ? "sfu" : "other";
+            const kind = name.startsWith("chrome") ? "chrome" : name === "turnserver" ? "coturn" : (name.startsWith("voice-it-stub") || name === "intercord-sfu") ? "sfu" : "other";
             now[kind] += Number(/^Pss:\s+(\d+)/m.exec(readFileSync(`/proc/${pid}/smaps_rollup`, "utf8"))?.[1] ?? 0) / 1024;
         } catch { /* The process ended while it was read. */ }
     }
@@ -789,7 +805,7 @@ try {
     await Promise.all([turn.start(), sfu.start().then(() => signaling.start()), ...Object.values(browsers).map(browser => browser.open(voiceCode))]);
     say("coturn, the SFU and both browsers are up");
     const sampler = setInterval(sampleMemory, 1000);
-    await (mode === "prove" ? prove() : check());
+    await (mode === "prove" ? prove() : mode === "real-sfu" ? checkRealSfu() : check());
     sampleMemory();
     clearInterval(sampler);
     const mb = value => `${Math.round(value)} MB`;

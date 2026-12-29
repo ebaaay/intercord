@@ -105,8 +105,8 @@ export default function createSignaling({ turnSecret, turnUrls }, sfu) {
 
         async on_join({ channel_id, seat, muted, deafened, resume }) {
             this.#joined = true;
-            const earlier = calls.get(this.user);
             this.request = { channel_id, member: this.member, seat };
+            const earlier = calls.get(this.user);
             if (resume && earlier?.open) {
                 if (!earlier.#hold || earlier.request.channel_id !== channel_id || earlier.request.seat !== seat) {
                     this.open = false;
@@ -115,6 +115,7 @@ export default function createSignaling({ turnSecret, turnUrls }, sfu) {
                 const changed = earlier.muted !== muted || earlier.deafened !== deafened;
                 earlier.#handOver(this);
                 Object.assign(this, { muted, deafened });
+                await sfu.control.set?.(this.seat, muted, deafened);
                 this.ready(true);
                 this.emit("participants", { set: [...calls.values()].map(call => call.entryFor(this)), left: [] });
                 this.emit("speaking", { members: [] });
@@ -129,10 +130,17 @@ export default function createSignaling({ turnSecret, turnUrls }, sfu) {
         }
 
         async on_offer({ sdp }) {
-            const asked = this.#answered ? sfu.control.restart(this.seat, sdp) : sfu.control.admit(this.seat, sdp);
+            const restarting = this.#answered;
+            const asked = restarting ? sfu.control.restart(this.seat, sdp)
+                : sfu.control.admit(this.seat, sdp, { ...this.request, muted: this.muted, deafened: this.deafened });
             const reply = await asked.catch(() => null);
             if (!reply) return this.end("unavailable");
-            if (this.#answered) return this.emit("answer", { sdp: reply.sdp });
+            if (!this.open) {
+                // Teardown can reach the SFU before this admission finishes.
+                if (!restarting) await sfu.control.remove(this.seat);
+                return;
+            }
+            if (restarting) return this.emit("answer", { sdp: reply.sdp });
             const { sdp: answer, hears, heard_by: heardBy } = reply;
             const bySeat = new Map([...calls.values()].map(call => [call.seat, call]));
             for (const { seat, slot } of hears) this.slots.set(bySeat.get(seat)?.member, slot);
@@ -145,9 +153,9 @@ export default function createSignaling({ turnSecret, turnUrls }, sfu) {
 
         // The SFU learns where a client is from the relay, never from what the client says.
         async on_candidate() {}
-        async on_mute({ muted }) { this.muted = muted; this.announce(); }
-        async on_deafen({ deafened }) { this.deafened = deafened; this.announce(); }
-        async on_renew() { this.ready(true); }
+        async on_mute({ muted }) { this.muted = muted; if (this.#answered) await sfu.control.set?.(this.seat, muted, this.deafened); this.announce(); }
+        async on_deafen({ deafened }) { this.deafened = deafened; if (this.#answered) await sfu.control.set?.(this.seat, this.muted, deafened); this.announce(); }
+        async on_renew() { if (this.#answered) await sfu.control.renew?.(this.seat); this.ready(true); }
         async on_leave() { await this.end("leave"); }
     }
 
