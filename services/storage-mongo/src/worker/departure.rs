@@ -125,6 +125,7 @@ impl Store<'_> {
                     .run()?,
             )?;
         }
+        self.forget_reads(session, member, next)?;
         // Nobody lets themselves back in with an invite of their own.
         self.end_invites_of(session, member.id)?;
         // A departure revokes any pending offer to receive ownership.

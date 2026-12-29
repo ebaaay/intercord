@@ -31,7 +31,7 @@ const SEEDED: [&str; 5] = [
 /// Every collection and index that a community needs, by the server's names.
 /// Written out by hand on purpose. The table in schema.rs drives `--init`, the
 /// checks and the other tests, so an entry lost there would go unnoticed.
-const EXPECTED: [(&str, &[&str]); 24] = [
+const EXPECTED: [(&str, &[&str]); 25] = [
     ("attachment_nonces", &[]),
     ("attachments", &[]),
     (
@@ -74,6 +74,7 @@ const EXPECTED: [(&str, &[&str]); 24] = [
     ("ownership_consents", &[]),
     ("policies", &[]),
     ("proofs", &["expires_1 expiry"]),
+    ("read_states", &[]),
     ("role_config", &[]),
     ("upgrades", &[]),
 ];
@@ -370,8 +371,15 @@ fn the_worker_requires_all_but_five_entries() {
     let db = fixture.database();
     for (name, indexes) in EXPECTED {
         // The first join creates the ownership collection, the first ban its own,
-        // and the first edit or deletion the two about messages.
-        let later = ["bans", "message_changes", "message_limits", "ownership"];
+        // the first edit or deletion the two about messages, and the first mark
+        // or departure the one for read state.
+        let later = [
+            "bans",
+            "message_changes",
+            "message_limits",
+            "ownership",
+            "read_states",
+        ];
         fixture.rename(name, "elsewhere");
         check(&fixture, later.contains(&name));
         fixture.rename("elsewhere", name);
