@@ -60,6 +60,8 @@ Install the root and identity dependencies with `npm ci --ignore-scripts` and `n
 
 `member-moderation` uses the member menu and server settings as the owner, then opens a fresh profile as the affected member. It checks timeout expiry, removal and reconnects, kick and ban notices, sign-in and rejoining after removal, and rank checks in the menu and at the host. It reads the moderation receipts directly from the fixture's MongoDB and checks them against the successful requests.
 
+`member-ownership` puts both signed-in profiles in two communities, with one gateway and worker per community and a shared MongoDB database. It compares the second community's complete responses and stored rows across a transfer and restart. The fixture extends the original proof receipts' expiry for comparison, then allows new receipts when the profiles sign in again. The real issuer scopes member IDs to each community. The [two-community worker test](../../services/storage-mongo/tests/port/two_communities.rs) also checks consent for the identical recipient ID and generation in both communities.
+
 ## Network rules
 
 Node downloads the app page and files under `https://discord.com/assets/` for Chromium, without cookies, headers or a token. REST and Gateway calls are answered locally, as are the few background requests listed in [network.mjs](lib/network.mjs). Any other request is blocked and fails the scenario.

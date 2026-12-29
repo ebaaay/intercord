@@ -32,7 +32,7 @@ if (!["web", "vesktop", "member"].includes(values.client)) throw new Error("--cl
 const member = values.client === "member";
 const inVesktop = values.client !== "web";
 const memberScenarios = ["member-channels", "member-actions", "member-admin", "keyboard-only", "member-moderation",
-  "member-admin-catalog", "member-roles", "member-forum", "member-media"];
+  "member-admin-catalog", "member-roles", "member-forum", "member-ownership", "member-media"];
 const only = values.only?.split(",");
 const regular = member ? memberScenarios : inVesktop ? ["vesktop-fence", ...sharedWithVesktop, ...own] : ["patch-drift", "network-guard", ...required];
 const extra = member ? [] : diagnostics;

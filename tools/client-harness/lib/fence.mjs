@@ -32,7 +32,7 @@ export function answerName(query, member = false) {
   const address = query.readUInt16BE(at + 1) === 1;
   const header = Buffer.from([query[0], query[1], 0x81, 0x80, 0, 1, 0, address ? 1 : 0, 0, 0, 0, 0]);
   const name = labels.join(".").toLowerCase();
-  const ip = member && ["intercord.test", "id.intercord.test"].includes(name) ? memberAddress : [127, 0, 0, 1];
+  const ip = member && ["intercord.test", "id.intercord.test", "garden.intercord.test"].includes(name) ? memberAddress : [127, 0, 0, 1];
   const answer = Buffer.from([0xc0, 0x0c, 0, 1, 0, 1, 0, 0, 0, 0, 0, 4, ...ip]);
   return {name, reply: Buffer.concat([header, question, ...address ? [answer] : []])};
 }

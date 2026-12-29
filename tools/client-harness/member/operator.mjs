@@ -20,6 +20,8 @@ const {address, origin, id} = acceptanceTarget;
 const host = new URL(origin).hostname;
 const issuerHost = "id.intercord.test";
 const policy = "/v1/communities/" + id;
+export const neighbour = {name: "Fixture Garden", domain: "garden.intercord.test", origin: "https://garden.intercord.test",
+  communityId: "0194ad36-298f-7b7a-aee5-a860e50fef24"};
 
 // Discord must receive this issuer callback. Search every other field, including other redirect_uri values.
 function oauthTraffic([method, path, headers, tails, body]) {
@@ -30,12 +32,13 @@ function oauthTraffic([method, path, headers, tails, body]) {
     route === "/api/oauth2/token" ? removeRedirect(body) : body];
 }
 
-async function gateway(directory, publicKey, cleanup) {
+async function gateway(directory, publicKey, cleanup, twoCommunities) {
   const key = join(directory, "public");
   await writeFile(key, publicKey, {mode: 0o400});
   const child = start("cargo", ["test", "--locked", "--manifest-path", "services/storage-mongo/Cargo.toml", "--test", "port", "--",
     "--ignored", "--exact", "desktop::supervisor::gateway", "--nocapture"], {
-    cwd: repository, env: {...process.env, INTERCORD_TEST_RUNNER: "client-harness", INTERCORD_HARNESS_ID_KEY: key}, stdio: ["pipe", "pipe", "inherit"]
+    cwd: repository, env: {...process.env, INTERCORD_TEST_RUNNER: "client-harness", INTERCORD_HARNESS_ID_KEY: key,
+      ...twoCommunities && {INTERCORD_HARNESS_TWO_COMMUNITIES: "1"}}, stdio: ["pipe", "pipe", "inherit"]
   });
   const closed = once(child, "close");
   cleanup.push(async () => {
@@ -52,21 +55,23 @@ async function gateway(directory, publicKey, cleanup) {
       if (start !== -1) return value.slice(start + prefix.length);
     }
   }
-  const port = async () => {
-    const number = Number(await read("harness-gateway "));
-    assert.ok(Number.isInteger(number) && number > 0 && number <= 65535, "Invalid fixture gateway port");
-    return number;
+  const ports = async () => {
+    const values = (await read("harness-gateway ")).split(" ").map(Number).slice(0, twoCommunities ? 2 : 1);
+    assert.ok(values.length === (twoCommunities ? 2 : 1) &&
+      values.every(port => Number.isInteger(port) && port > 0 && port <= 65535), "Invalid fixture gateway ports");
+    return values;
   };
   async function command(name, prefix) {
     child.stdin.write(name + "\n");
     return JSON.parse(await read(prefix));
   }
-  return {port: await port(), moderationAudit: () => command("moderation-audit", "harness-audit "),
+  return {ports: await ports(), moderationAudit: () => command("moderation-audit", "harness-audit "),
     mediaAudit: () => command("media-audit", "harness-media "),
     forumCounts: () => command("forum-counts", "harness-forum-counts "),
+    ownershipState: (pinProofs = false) => command(pinProofs ? "pin-ownership-proofs" : "ownership-state", "harness-ownership-state "),
     async restart() {
       child.stdin.write("restart\n");
-      return port();
+      return ports();
     }};
 }
 
@@ -82,7 +87,7 @@ function issuerLine(peer) {
   }};
 }
 
-export async function startMemberOperator(_host, {assets, build, extraPeople}) {
+export async function startMemberOperator(_host, {assets, build, extraPeople, twoCommunities}) {
   assert.ok(process.env.INTERCORD_TEST_MONGOD, "Set INTERCORD_TEST_MONGOD to the pinned MongoDB executable");
   const directory = await mkdtemp(join(tmpdir(), "ic-member-harness-"));
   const cleanup = [() => rm(directory, {recursive: true, force: true})];
@@ -92,7 +97,7 @@ export async function startMemberOperator(_host, {assets, build, extraPeople}) {
     assert.ok(!failed, "Member fixture cleanup failed");
   }
   try {
-    const worker = new Worker(new URL("issuer.mjs", import.meta.url), {workerData: {extraPeople}});
+    const worker = new Worker(new URL("issuer.mjs", import.meta.url), {workerData: {extraPeople, neighbour: twoCommunities && neighbour}});
     cleanup.push(() => worker.terminate());
     async function call(command, fields) {
       const answer = once(worker, "message", {signal: AbortSignal.timeout(30_000)});
@@ -103,11 +108,13 @@ export async function startMemberOperator(_host, {assets, build, extraPeople}) {
     }
     const [peer] = await once(worker, "message", {signal: AbortSignal.timeout(20_000)});
     cleanup.push(() => call("close"));
-    const backend = await gateway(directory, peer.publicKey, cleanup);
-    const line = openLine(backend.port, host);
+    const backend = await gateway(directory, peer.publicKey, cleanup, twoCommunities);
+    const line = openLine(backend.ports[0], host);
+    const peers = twoCommunities ? [{...openLine(backend.ports[1], neighbour.domain), host: neighbour.domain,
+      address: neighbour.domain + "/retro", pinName: neighbour.name}] : [];
     const issuer = issuerLine(peer);
     let restarting;
-    const operator = {...line, host, address, issuer, stop,
+    const operator = {...line, host, address, issuer, stop, peers, pinName: twoCommunities ? "Retro Games" : undefined,
       request: (...args) => restarting ? restarting.then(() => line.request(...args)) : line.request(...args),
       desktopSockets: (via = "desktop") => line.sockets.filter((_, index) => line.connections[index].via === via)
     };
@@ -140,7 +147,7 @@ export async function startMemberOperator(_host, {assets, build, extraPeople}) {
     };
     const openMember = async (actor = "bob", expectedMember, inactive = false) => {
       const native = await loadDesktop({gateway: {ca, port: front.port}, issuer: peer, pair: code => call("pair", {code, actor})});
-      const member = await client(native, actor === "bob" ? 1 : 2, expectedMember, undefined, inactive);
+      const member = await client(native, actor === "bob" ? 1 : 2, expectedMember, undefined, undefined, inactive);
       cleanup.push(member.close);
       return member;
     };
@@ -173,14 +180,17 @@ export async function startMemberOperator(_host, {assets, build, extraPeople}) {
         return messages.map(remember);
       }};
     }
-    const forumData = new Set(), media = new Set();
-    return {...operator, owner, second, hidden, hiddenName, openMember, rememberDirectory,
+    const forumData = new Set();
+    const media = new Set();
+    return {...operator, owner, second, hidden, hiddenName, openMember, rememberDirectory, ownershipState: backend.ownershipState,
       moderationAudit: backend.moderationAudit, forumCounts: backend.forumCounts,
       mediaAudit: backend.mediaAudit, rememberMedia: (...values) => values.forEach(value => media.add(value)),
       rememberForumData: (...values) => values.forEach(value => forumData.add(value)),
       async restart() {
-        restarting = backend.restart().then(async port => {
+        const {name, membership: {direct}} = await (await line.request("check", policy)).json();
+        restarting = backend.restart().then(async ([port, other]) => {
           line.setPort(port);
+          peers[0]?.setPort(other);
           await readyGateway();
         });
         try {
@@ -190,10 +200,10 @@ export async function startMemberOperator(_host, {assets, build, extraPeople}) {
         }
         const member = owner.memberId;
         owner.close();
-        owner = await client(native, 0, member);
+        owner = await client(native, 0, member, name, direct);
         cleanup.push(owner.close);
       },
-      pair: (code, actor = "bob") => call("pair", {code, actor}),
+      pair: (code, actor = "bob", index) => call("pair", {code, actor, index}),
       deny, messages, post: (channel, content) => messages(channel).post(content),
       async audit(sessions) {
         const {received, discordRequests, secrets} = await call("traffic");
@@ -207,7 +217,7 @@ export async function startMemberOperator(_host, {assets, build, extraPeople}) {
           data.push(["directory ID", id], ["directory name", name], ["channel topic", topic]);
         }
         for (const {id} of directory.roles) data.push(["role ID", id]);
-        for (const {body, headers} of line.received) {
+        for (const {body, headers} of [line, ...peers].flatMap(peer => peer.received)) {
           const {content, proof, reason} = body ? JSON.parse(body) : {};
           data.push(["message", content], ["community proof", proof], ["moderation reason", reason],
             ["member bearer", headers.authorization?.split(" ")[1]]);
@@ -218,7 +228,7 @@ export async function startMemberOperator(_host, {assets, build, extraPeople}) {
           }
         }
         for (const message of seen) data.push(["message ID", message]);
-        return findLeaks({operators: [operator], data, sessions: [...sessions, {answered: discordRequests.map(oauthTraffic), frames: []}], assets,
+        return findLeaks({operators: [operator, ...peers], data, sessions: [...sessions, {answered: discordRequests.map(oauthTraffic), frames: []}], assets,
           member: {issuer: {received: [...issuer.received, ...received]}, secrets}});
       }};
   } catch (error) {

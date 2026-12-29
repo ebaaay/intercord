@@ -196,7 +196,7 @@ fn assert_unchanged(before: &Rows, after: &Rows) {
 }
 
 /// MongoDB deletes spent proofs once they expire. Keep them for the test.
-fn keep_proofs(db: &Database) {
+pub(super) fn keep_proofs(db: &Database) {
     db.collection::<Document>("proofs")
         .update_many(
             doc! {},
@@ -645,6 +645,15 @@ fn communities_sharing_a_database_stay_separate() {
     }
 
     // Ownership of the first community moves from Ann to Bob.
+    // Bob already consented in the second community with the identical ID and generation.
+    let before_foreign_consent = snapshot(&fixture, &db, COMMUNITY);
+    assert_eq!(
+        one.send(transfer("ann-1", &bob, 0)),
+        json!({"ok":false,"error":"denied"}),
+        "Other-community consent must be refused for the identical recipient"
+    );
+    assert_unchanged(&before_foreign_consent, &snapshot(&fixture, &db, COMMUNITY));
+    assert_unchanged(&second, &snapshot(&fixture, &db, SECOND));
     assert_eq!(one.send(consent("cara-1", 0))["ok"], true);
     not_owner(&mut one, ("bob-1", &bob), 1, &cara_one, 0);
     assert_eq!(one.send(consent("bob-1", 0))["ok"], true);

@@ -32,6 +32,7 @@ export async function run({operators: [host], openSecond, ...first}) {
   const {owner, second: channel} = host;
   const messages = `/channels/${channel}/messages`, attachments = "/attachments";
   const history = row => row.method === "GET" && route(row) === base + messages;
+  const get = id => attachments + "/" + id;
   const sendRequest = host.request;
   host.request = async (...args) => {
     const reply = sendRequest(...args), row = host.received.at(-1), response = await reply;
@@ -39,9 +40,11 @@ export async function run({operators: [host], openSecond, ...first}) {
       const body = await response.clone().json();
       row.contents = (body.messages ?? body).map(message => message.content);
     }
+    if (response.ok && row.method === "GET" && route(row).startsWith(base + attachments + "/")) {
+      row.media = (await response.clone().json()).attachment.data;
+    }
     return response;
   };
-  const get = id => attachments + "/" + id;
   const stored = host.messages(channel);
   const seed = await stored.post(anchor);
   const second = await openSecond();
@@ -232,11 +235,26 @@ export async function run({operators: [host], openSecond, ...first}) {
       names, "Both screens must list the complete set of attachments in order");
   }
   const picture = client => mediaRow(client).locator(".ic-picture img");
-  await see(picture(admin), "The owner must load the posted picture");
-  await admin.eventually(() => picture(admin).evaluate(node => node.src.startsWith("blob:") && node.complete && node.naturalWidth === 1),
-    true, "The owner must render the original picture through a local blob");
-  assert.ok(screenRequests(first).some(row => row.path === base + get(ids[0]) && row.method === "GET" && row.status === 200),
-    "Vesktop's preview must fetch the picture from this community's host");
+  const absent = [post, ...names, ...ids], heldPictures = new Map();
+  async function capturePicture(screen) {
+    const {client} = screen;
+    const image = picture(client);
+    await see(image, "The current reader must have the picture before revocation");
+    await client.eventually(() => image.evaluate(node => node.src.startsWith("blob:") && node.complete && node.naturalWidth === 1),
+      true, "The preview must render a local picture blob");
+    const held = await image.evaluateHandle(node => node.cloneNode());
+    const {address, bytes} = await held.evaluate(async node => ({
+      address: node.src, bytes: Array.from(new Uint8Array(await (await fetch(node.src)).arrayBuffer()))
+    }));
+    const response = screenRequests(screen).findLast(row => route(row) === base + get(ids[0]) && row.media);
+    assert.ok(response && Buffer.from(bytes).equals(Buffer.from(response.media, "base64")),
+      "The rendered picture must contain the bytes returned by the community's host");
+    assert.ok(Buffer.from(bytes).equals(png.buffer), "The preview must have the original picture bytes");
+    await heldPictures.get(client)?.held.dispose();
+    heldPictures.set(client, {held, address});
+    absent.push(address);
+  }
+  await capturePicture(first);
   const verifyBytes = async (auth, index) => {
     const {attachment} = await answer(await request(auth, get(ids[index])), 200, "The owner must retain access to the posted file");
     assert.deepEqual(Buffer.from(attachment.data, "base64"), [png, note][index].buffer, "The host must return the original bytes");
@@ -258,27 +276,30 @@ export async function run({operators: [host], openSecond, ...first}) {
     await cdp.detach();
   }
 
-  const known = ids[0], unknown = "att-" + "0".repeat(64);
+  const unknown = "att-" + "0".repeat(64);
   const refused = async (auth, status, label) => {
     const before = await host.mediaAudit();
     const responses = [];
-    for (const id of [known, unknown]) {
+    for (const id of [...ids, unknown]) {
       const response = await request(auth, get(id));
-      responses.push([response.status, response.headers.get("content-type"), await response.text()]);
+      const headers = [...response.headers].filter(([name]) => name !== "date");
+      responses.push({status: response.status, headers, raw: Buffer.from(await response.arrayBuffer())});
     }
-    assert.ok(responses.every(([code]) => code >= 400) && isDeepStrictEqual(...responses), "Attachment privacy invariant failed");
-    assert.equal(responses[0][0], status, label);
+    assert.ok(responses.every(response => isDeepStrictEqual(response, responses.at(-1))), "Both files must have the same complete refusal as an unknown ID");
+    assert.equal(responses.at(-1).status, status, label);
     await unchanged(before, "A refused retrieval must not change MongoDB or the object directory");
   };
-  const absent = [post, ...names, ...ids];
-  async function capturePicture(client) {
-    await see(picture(client), "The current reader must have the picture before revocation");
-    absent.push(await picture(client).getAttribute("src"));
+  async function clean(client, kicked = false) {
+    await client.eventually(() => memberPageState(client.page, {
+      absent, permitted: kicked ? [] : [".ic-channel", ".ic-members", ".ic-message", ".ic-composer", "[contenteditable=true]", "textarea", "[role=textbox]"],
+      extra: [".ic-message-attachments", ".ic-picture", '[aria-label^="Open picture "]']
+    }), {hasData: false, controls: 0}, "Revocation must remove media data and controls everywhere on the page");
+    const {held, address} = heldPictures.get(client);
+    await client.eventually(() => held.evaluate((node, address) => node.src === address &&
+      fetch(address).then(() => false, () => true), address), true, "The old picture blob must be unreadable even while an element retains it");
+    await held.dispose();
+    heldPictures.delete(client);
   }
-  const clean = (client, kicked = false) => client.eventually(() => memberPageState(client.page, {
-    absent, permitted: kicked ? [] : [".ic-channel", ".ic-members", ".ic-message", ".ic-composer", "[contenteditable=true]", "textarea", "[role=textbox]"],
-    extra: [".ic-message-attachments", ".ic-picture", '[aria-label^="Open picture "]']
-  }), {hasData: false, controls: 0}, "Revocation must remove media data and controls everywhere on the page");
   const fresh = async () => {
     const from = host.received.length;
     const session = await host.openMember("bob", target.id);
@@ -298,8 +319,7 @@ export async function run({operators: [host], openSecond, ...first}) {
   await inactive("charlie");
   await refused(undefined, 401, "An account without any membership must not distinguish attachment IDs");
   await refused(`Bearer ${randomBytes(32).toString("base64url")}`, 401, "An unknown session must not distinguish attachment IDs");
-  await capturePicture(member);
-  assert.ok(screenRequests(second).some(row => row.path === base + get(known) && row.status === 200), "The uploader must previously retrieve the captured picture ID");
+  await capturePicture(second);
   const beforeView = memberAuth();
   await live([second], () => deny(0, viewBit), isCatalog, directory, () => clean(member), {spread: 2000});
   await refused(beforeView, 403, "The previous member session must lose access to the hidden picture");
@@ -310,29 +330,30 @@ export async function run({operators: [host], openSecond, ...first}) {
   await live([second], () => deny(viewBit, 0), isCatalog, directory,
     () => see(member.room(room), "Restored view permission must make the media room visible again"), {spread: 2000});
   await member.openRoom(room);
-  await capturePicture(member);
+  await capturePicture(second);
 
   const beforeKick = memberAuth();
   const socket = host.desktopSockets(second.bridge.via).find(socket => socket.readyState === socket.OPEN);
   assert.ok(socket, "The affected member must be connected before the kick");
-  let afterClose;
-  const ended = once(socket, "close", {signal: AbortSignal.timeout(15_000)}).then(([code]) => {
-    afterClose = host.received.length;
-    return code;
-  });
+  const ended = once(socket, "close", {signal: AbortSignal.timeout(15_000)});
   ended.catch(() => {});
   await member.page.clock.pauseAt(await member.page.evaluate(() => Date.now() + 1000));
   try {
     const earlierRefusals = new Set(screenRequests(second).filter(row => row.status === 401));
     await moderate("kicks");
-    assert.equal(await ended, 1008, "The host must close the member's live connection at the kick");
+    const kicked = host.received.findLast(row => row.method === "POST" && route(row) === base + "/moderation/kicks");
+    assert.ok(kicked?.answered, "The host must acknowledge the kick");
+    assert.equal((await ended)[0], 1008, "The host must close the member's live connection at the kick");
     await see(member.page.getByText("You were kicked from this server", {exact: true}), "The kicked member must see the removal notice");
     const authenticated = row => row.headers.authorization && route(row).startsWith(base + "/");
     assert.ok(screenRequests(second).some(row => authenticated(row) && row.method === "GET" && row.status === 401 && !earlierRefusals.has(row)),
       "A refused member read must confirm the kick before the notice appears");
-    const oldSession = screenRequests(second, afterClose).filter(authenticated);
-    assert.ok(oldSession.every(row => row.status === "no answer" || row.status >= 400), "No old-session request may succeed after the live disconnect");
     await clean(member, true);
+    const oldSession = () => screenRequests(second).filter(row => row.headers.authorization === beforeKick);
+    await member.eventually(() => oldSession().every(row => row.answered !== undefined && row.status !== "no answer"), true,
+      "Every old-session request must finish before checking the kick");
+    assert.ok(oldSession().filter(row => row.answered > kicked.answered).every(row => row.status >= 400),
+      "Every old-session request answered after the kick must be refused");
   } finally {
     await member.page.clock.resume();
   }
@@ -346,8 +367,8 @@ export async function run({operators: [host], openSecond, ...first}) {
   await joinIfOffered(member, "bob");
   await member.openRoom(room);
   await watching(second, rejoinedFrom);
-  await capturePicture(member);
-  await capturePicture(admin);
+  await capturePicture(second);
+  await capturePicture(first);
   const beforeDelete = memberAuth();
   await live([first, second], () => stored.remove(sent.id), isMessage, history,
     () => Promise.all([clean(admin), clean(member)]), {contents: [anchor]});
