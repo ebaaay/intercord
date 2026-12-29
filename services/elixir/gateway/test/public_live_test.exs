@@ -258,6 +258,47 @@ defmodule Intercord.Gateway.PublicLiveTest do
     assert headers =~ " 429 "
   end
 
+  test "places are counted for an IPv6 /64 and /48, and come back" do
+    {:ok, slots} = GenServer.start_link(PublicLiveSlots, [])
+
+    take = fn address ->
+      parent = self()
+
+      pid =
+        spawn(fn ->
+          send(parent, {:answer, self(), GenServer.call(slots, {:take, address})})
+          Process.sleep(:infinity)
+        end)
+
+      assert_receive {:answer, ^pid, answer}
+      {pid, answer}
+    end
+
+    full = {:error, :too_many_requests}
+    # One person who takes another address of the same /64 for each stream.
+    held = for i <- 1..10, do: take.({0x2001, 0xDB8, 1, 1, 0, 0, 0, i})
+    assert Enum.all?(held, &match?({_, :ok}, &1))
+    assert {_, ^full} = take.({0x2001, 0xDB8, 1, 1, 9, 9, 9, 9})
+
+    # One customer who has a whole /48 gets four times as many.
+    for net <- 2..4, i <- 1..10, do: assert({_, :ok} = take.({0x2001, 0xDB8, 1, net, 0, 0, 0, i}))
+    assert {_, ^full} = take.({0x2001, 0xDB8, 1, 5, 0, 0, 0, 1})
+    assert {_, :ok} = take.({0x2001, 0xDB8, 2, 1, 0, 0, 0, 1})
+
+    # IPv4 addresses stay apart, also when a listener for IPv6 reports them.
+    for i <- 1..50 do
+      assert {_, :ok} = take.({0, 0, 0, 0, 0, 0xFFFF, 0xC000, i})
+      assert {_, :ok} = take.({192, 0, 2, i})
+    end
+
+    {pid, :ok} = hd(held)
+    :erlang.trace(slots, true, [:receive])
+    Process.exit(pid, :kill)
+    assert_receive {:trace, ^slots, :receive, {:DOWN, _, :process, ^pid, _}}
+    assert {_, :ok} = take.({0x2001, 0xDB8, 1, 1, 9, 9, 9, 9})
+    assert {_, ^full} = take.({0x2001, 0xDB8, 1, 1, 9, 9, 9, 9})
+  end
+
   test "an abnormal stop redacts admission data from the crash report" do
     {:ok, pid} = GenServer.start(PublicLiveSlots, [])
     address = {192, 0, 2, 123}
