@@ -19,7 +19,7 @@ Read the [code of conduct](CODE_OF_CONDUCT.md) and [AI policy](AI_POLICY.md) bef
 
 ## Contribution terms
 
-You retain copyright in your contributions. By submitting a change for inclusion, you agree to license it under the [terms of the component you change](docs/licensing.md). Code and documentation in `apps/vencord/` use `GPL-3.0-or-later`. Other original project files use `AGPL-3.0-only`. If a PR touches both, the appropriate license applies to each part separately.
+You retain copyright in your contributions. By submitting a change for inclusion, you agree to license it under the [terms of the component you change](docs/licensing.md). Code and documentation in `apps/vencord/` use `GPL-3.0-or-later`. Other original project files use `AGPL-3.0-only`. One shared file, named in that guide, uses both, and so do contributions to it. If a PR touches both parts, the appropriate license applies to each part separately.
 
 You must have permission to contribute the work under those terms, including any necessary employer approval. Identify third-party material and preserve its notices. We require neither a separate contributor license agreement (CLA) nor a Developer Certificate of Origin (DCO) sign-off.
 

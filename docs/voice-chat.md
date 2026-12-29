@@ -55,7 +55,7 @@ The SFU receives only a short-lived audience-bound room grant. It never receives
 
 The voice signaling endpoint is the WebSocket `/v1/communities/{id}/voice/live`. It is separate from `/v1/channels/{id}/live`. The existing channel socket remains content-free catalog invalidation and must not carry SDP, ICE, room controls or media secrets.
 
-Each message is one JSON object in one WebSocket text frame. Two strict decoders check it: `packages/protocol/voice.ts` for the client and `Intercord.Gateway.VoiceSignal` for the gateway. `packages/protocol/voice-signal-vectors.json` holds the frames that both test suites run. The decoders check wire shape only. They do not admit a member, issue a lease or select an SFU, and no socket uses them yet.
+Each message is one JSON object in one WebSocket text frame. Two strict decoders check it: `apps/vencord/plugin/voiceSignal.ts` for the client and `Intercord.Gateway.VoiceSignal` for the gateway. `packages/protocol/voice-signal-vectors.json` holds the frames that both test suites run. The decoders check wire shape only. They do not admit a member, issue a lease or select an SFU, and no socket uses them yet.
 
 This section covers the client and the gateway. The protocol between the gateway and the SFU is separate.
 

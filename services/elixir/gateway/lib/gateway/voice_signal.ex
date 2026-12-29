@@ -4,8 +4,8 @@ defmodule Intercord.Gateway.VoiceSignal do
 
   This module validates wire shape only. It does not admit a member, issue a
   lease, or select an SFU. `docs/voice-chat.md` defines the messages. The
-  client decoder in `packages/protocol/voice.ts` has the same limits, and
-  `voice-signal-vectors.json` beside it tests both. Limits count UTF-8 bytes.
+  client decoder in `apps/vencord/plugin/voiceSignal.ts` has the same limits, and
+  `packages/protocol/voice-signal-vectors.json` tests both. Limits count UTF-8 bytes.
   """
 
   # Receive slots in every offer, and the most people who can publish in a room.
