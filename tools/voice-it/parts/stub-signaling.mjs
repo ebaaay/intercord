@@ -1,7 +1,7 @@
 // TEST ONLY. Stands in for the gateway's voice socket (15E). It speaks the real format in both directions through
 // the real decoder, but checks no member, lease or grant, and enforces no expiry or rate limit.
 import { createHmac, randomBytes } from "node:crypto";
-import { parseVoiceSignalJson } from "../../../packages/protocol/voice.ts";
+import { parseVoiceSignalJson } from "../../../apps/vencord/plugin/voiceSignal.ts";
 
 export const stub = true;
 

@@ -89,7 +89,7 @@ async function installClient(decoder) {
 }
 
 export default async () => {
-    const source = stripTypeScriptTypes(await readFile(new URL("../../../packages/protocol/voice.ts", import.meta.url), "utf8"));
+    const source = stripTypeScriptTypes(await readFile(new URL("../../../apps/vencord/plugin/voiceSignal.ts", import.meta.url), "utf8"));
     const decoder = `data:text/javascript;base64,${Buffer.from(source).toString("base64")}`;
     return `await (${installClient})(${JSON.stringify(decoder)});`;
 };
