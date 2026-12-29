@@ -1,7 +1,16 @@
 defmodule Intercord.Gateway.Application do
   use Application
 
-  alias Intercord.Gateway.{Endpoint, LabStore, LiveFeed, MemberConfig, MemberStore, NoticeTurns, Retro, WebSocketFile}
+  alias Intercord.Gateway.{
+    Endpoint,
+    LabStore,
+    LiveFeed,
+    MemberConfig,
+    MemberStore,
+    NoticeTurns,
+    Retro,
+    WebSocketFile
+  }
 
   @impl true
   def start(_type, _args) do
@@ -17,6 +26,7 @@ defmodule Intercord.Gateway.Application do
 
         config ->
           Application.put_env(:gateway, :membership, config)
+
           [
             {MemberStore, Map.take(config, [:origin, :community, :executable])},
             {Intercord.Gateway.VoiceLeases, []},
@@ -57,6 +67,6 @@ defmodule Intercord.Gateway.Application do
         lab -> [{LabStore, lab}]
       end
 
-    stores ++ [NoticeTurns, LiveFeed, Endpoint]
+    stores ++ [NoticeTurns, Intercord.Gateway.PublicLiveSlots, LiveFeed, Endpoint]
   end
 end

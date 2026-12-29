@@ -35,7 +35,11 @@ defmodule Intercord.Gateway.LiveFeed do
 
   @doc "Close the sockets of a session that its member ended."
   def end_session(origin, community, session),
-    do: GenServer.cast(__MODULE__, {:tell, {origin, community}, {:session_ended, fingerprint(session)}})
+    do:
+      GenServer.cast(
+        __MODULE__,
+        {:tell, {origin, community}, {:session_ended, fingerprint(session)}}
+      )
 
   @doc "The worker has replaced a session's bearer, so a sign-out can come with the new one."
   def renew_session(origin, community, session, next),
@@ -54,6 +58,11 @@ defmodule Intercord.Gateway.LiveFeed do
   def subscribe(channel, cursor) do
     GenServer.call(__MODULE__, {:subscribe, channel, cursor})
   end
+
+  def subscribe_web(channel, cursor),
+    do: GenServer.call(__MODULE__, {:subscribe_web, channel, cursor})
+
+  def web_written(feed, channel, ref), do: GenServer.cast(feed, {:web_written, channel, ref})
 
   @doc "`{:error, :full}` when the member has too many sockets already."
   def subscribe_catalog(origin, community, cursor, member \\ nil) do
@@ -81,8 +90,26 @@ defmodule Intercord.Gateway.LiveFeed do
     end
   end
 
+  def handle_call({:subscribe_web, channel, cursor}, {pid, _}, state) do
+    case Intercord.Gateway.PublicLive.authorize(channel) do
+      :ok ->
+        current = stream(state, channel)
+        ready = %{op: "ready", epoch: current.epoch, seq: current.seq}
+        frames = replay(current, cursor, ready)
+        ref = Process.monitor(pid)
+        next = put_in(current.listeners[ref], {pid, {:web, length(frames) - 1}})
+        {:reply, {:ok, frames, self(), ref}, Map.put(state, channel, next)}
+
+      error ->
+        {:reply, error, state}
+    end
+  end
+
   def handle_call({:subscribe_catalog, scope, cursor, member}, {pid, _}, state) do
-    sockets = Enum.count(stream(state, {:catalog, scope}).listeners, fn {_, {_, owner}} -> owner == member end)
+    sockets =
+      Enum.count(stream(state, {:catalog, scope}).listeners, fn {_, {_, owner}} ->
+        owner == member
+      end)
 
     if member == nil or sockets < @max_member_sockets,
       do: subscribe_stream(state, {:catalog, scope}, cursor, pid, member),
@@ -107,13 +134,26 @@ defmodule Intercord.Gateway.LiveFeed do
   defp replay(_, _, ready), do: [%{ready | op: "reset"}, ready]
 
   @impl true
+  def handle_cast({:publish, channel, kind}, state) when is_binary(channel) do
+    # Do not even assign a sequence to a write outside the public feed.
+    case Retro.authorize(channel, :history) do
+      :ok -> publish_to(state, channel, kind)
+      _ -> {:noreply, state}
+    end
+  end
+
   def handle_cast({:publish, channel, kind}, state) do
-    current = stream(state, channel)
-    seq = current.seq + 1
-    event = %{op: "event", epoch: current.epoch, seq: seq, kind: Atom.to_string(kind)}
-    for {_, {pid, _}} <- current.listeners, do: send(pid, {:live, event})
-    next = %{current | seq: seq, recent: Enum.take([event | current.recent], @window)}
-    {:noreply, Map.put(state, channel, next)}
+    publish_to(state, channel, kind)
+  end
+
+  def handle_cast({:web_written, channel, ref}, state) do
+    case get_in(state, [channel, :listeners, ref]) do
+      {pid, {:web, n}} when is_integer(n) and n > 0 ->
+        {:noreply, put_in(state[channel].listeners[ref], {pid, {:web, n - 1}})}
+
+      _ ->
+        {:noreply, state}
+    end
   end
 
   def handle_cast({:message, scope, channel, kind}, state) do
@@ -121,6 +161,41 @@ defmodule Intercord.Gateway.LiveFeed do
   end
 
   def handle_cast({:tell, scope, message}, state), do: tell(state, scope, message)
+
+  defp publish_to(state, channel, kind) do
+    current = stream(state, channel)
+    seq = current.seq + 1
+    event = %{op: "event", epoch: current.epoch, seq: seq, kind: Atom.to_string(kind)}
+
+    listeners =
+      Map.new(current.listeners, fn {ref, listener} -> {ref, enqueue(ref, listener, event)} end)
+
+    next = %{
+      current
+      | seq: seq,
+        listeners: listeners,
+        recent: Enum.take([event | current.recent], @window)
+    }
+
+    {:noreply, Map.put(state, channel, next)}
+  end
+
+  defp enqueue(ref, {pid, {:web, n}}, event) when is_integer(n) and n < @window do
+    send(pid, {:web_live, ref, event})
+    {pid, {:web, n + 1}}
+  end
+
+  defp enqueue(ref, {pid, {:web, @window}}, _) do
+    send(pid, {:web_end, ref})
+    {pid, {:web, :ended}}
+  end
+
+  defp enqueue(_ref, {_pid, {:web, :ended}} = listener, _), do: listener
+
+  defp enqueue(_ref, {pid, _} = listener, event) do
+    send(pid, {:live, event})
+    listener
+  end
 
   defp tell(state, scope, message) do
     for {_, {pid, _}} <- stream(state, {:catalog, scope}).listeners, do: send(pid, message)
