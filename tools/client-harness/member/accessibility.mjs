@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import {randomUUID} from "node:crypto";
 import {audit} from "../scenarios/accessibility.mjs";
 import {approveSignIn, joinIfOffered} from "./sign-in.mjs";
 export {startMemberOperator as operator} from "./operator.mjs";
@@ -8,9 +9,10 @@ export const title = "Axe compares signed-in Vesktop member surfaces with Discor
 export async function run({client, session, operators: [operator]}) {
   const forum = "accessibility-forum";
   const created = await operator.owner.change({action: "create", channel: {
-    name: forum, parent: null, type: "forum", forum: {guidelines: "Describe your question.", tags: [{id: "question", name: "Question", required: false}]}
+    name: forum, parent: null, type: "forum",
+    forum: {guidelines: "Describe your question.", tags: [{id: "tag-" + randomUUID(), name: "Question", required: false, restricted: false}]}
   }});
-  assert.equal(created.state, "saved", "The fixture must create a real forum");
+  assert.equal(created.state, "saved", "The fixture must create a real forum (" + created.state + ")");
   const general = (await operator.owner.directory()).channels.find(channel => channel.name === "general");
   await operator.post(general.id, "Member accessibility fixture");
 

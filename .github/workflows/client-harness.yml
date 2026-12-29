@@ -90,5 +90,5 @@ jobs:
           elixir-version: '1.18'
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npm run setup
-      - run: node node_modules/playwright-core/cli.js install chromium
+      - run: node --import ./lib/config.mjs node_modules/playwright-core/cli.js install chromium
       - run: ./nvda.ps1

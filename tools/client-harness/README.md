@@ -16,7 +16,7 @@ You need Node.js 24, Elixir 1.18 with OTP 27, Git and OpenSSL. Downloads, builds
 
 - Vencord's web build with the plugin from `apps/vencord/plugin`, in a new Chromium profile for each scenario. `--plugin DIR` tests another copy.
 - The repository's real gateway, once per host, with its own store and guest token.
-- The plugin's own `chat.ts` and `liveBridge.ts` in Node, in place of the desktop app's IPC. One scenario also covers Vencord Web, where the browser contacts the operator itself over TLS.
+- The plugin's own `chat.ts` and `liveBridge.ts` in Node, in place of the desktop app's IPC. The harness also opens Vencord Web over direct TLS to the operator.
 
 It does not cover `native.ts`, Electron, real member sessions or a real account's data. The next section covers the first two. The lab gateway has no members or forums, so `forum-scroll` answers those calls itself, from [member.mjs](lib/member.mjs). It covers the plugin's views in Discord's layout, not a server.
 
@@ -82,7 +82,11 @@ The page runs Discord's live code, so Chromium must start with its own sandbox. 
 
 The run exits with 0 only if every required scenario in [scenarios/index.mjs](scenarios/index.mjs) and the applicable patch and network checks ran and passed. A scenario or check also fails after three minutes, not counting the gateway's start, or if the plugin leaves an error uncaught. `results.json` names the plugin's hash, the repository commit, the Discord build and the pinned versions. `--only NAME,NAME` runs part of the list for development and always exits with 1. `--jobs N` sets how many run at once, 3 by default.
 
-Use `npm run check -- --diagnostics` or `npm run check:vesktop -- --diagnostics` to include the Discord-return diagnostic. A failure in that check fails the run. The axe check compares with Discord's own page in the same session and prints the rule IDs of matching Discord findings. The web harness uses its member bridge fixture for settings and forums. The guest Vesktop run covers the open community, channel and message menus, and the address-sharing dialog. `npm run check:member` includes the keyboard path after fixture sign-in.
+The web and guest Vesktop suites require `discord-return`. It checks the Discord draft, conversation, focus and menu against the original view and scroll against Discord's own Friends round trip. Use `npm run check -- --diagnostics` to add direct Vencord Web hover, menus, keyboard, axe and return checks. Use `npm run check:member -- --diagnostics` to add member axe and return checks. Diagnostic failures fail the selected run.
+
+The axe check compares with Discord's own page in the same session and prints matching Discord rule IDs. The web bridge uses fixtures for settings and forums. The member diagnostic scans real signed-in surfaces, including consent, pending sign-in, settings, invites, the forum and the member popout.
+
+For the screen reader comparison, dispatch **Client harness** with **Compare NVDA speech on hosted Windows** enabled. On a disposable hosted Windows desktop, run setup, install headed Chromium with `node --import ./lib/config.mjs node_modules/playwright-core/cli.js install chromium`, then run `./nvda.ps1` from this directory. The script checks logged NVDA speech by action using the invented Discord account and the lab's writable web bridge. It downloads a signed portable copy for the run and prints its speech log before cleanup.
 
 `patch-drift` loads all of Discord's modules. Each patch must match exactly one module, and each replacement must change it and still parse. A patch that matches several modules fails, because Vencord patches whichever loads first.
 

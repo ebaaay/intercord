@@ -6,15 +6,20 @@ import {run as keyboard} from "./keyboard-only.mjs";
 export const title = "Read-only Vencord Web hover, menus, keyboard, axe and Discord return";
 export const limit = 300_000;
 
-async function readerControls({client}) {
+async function openReader(client) {
   await client.discordChannel();
   await client.open();
-  const row = client.rows.last(), article = row.getByRole("article");
-  const writing = /^(Reply|Edit Message|Delete Message|Attach files|Send message|Server Settings|Create Channel)$/i;
+  return client.rows.last();
+}
+
+const writing = /^(Reply|Edit Message|Delete Message|Attach files|Send message|Server Settings|Create Channel)$/i;
+
+async function hover({client}) {
+  const row = await openReader(client);
   const denied = client.page.getByRole("button", {name: writing}).or(client.page.getByRole("textbox"));
   assert.equal(await denied.count(), 0, "Read-only Web must not offer message writing controls");
 
-  await article.hover();
+  await row.getByRole("article").hover();
   const toolbar = row.getByRole("group").locator("[aria-label]");
   const labels = () => toolbar.evaluateAll(items => items.map(item => item.getAttribute("aria-label")));
   await client.eventually(labels, ["More"], "Read-only hover must offer More");
@@ -27,8 +32,11 @@ async function readerControls({client}) {
   await row.getByRole("group").getByLabel("More", {exact: true}).click();
   assert.deepEqual(await client.menuItems(), ["Copy Text", "Copy Message ID"]);
   await client.closeMenu();
+}
 
-  await article.click({button: "right"});
+async function menus({client}) {
+  const row = await openReader(client);
+  await row.getByRole("article").click({button: "right"});
   assert.deepEqual(await client.menuItems(), ["Copy Text", "Copy Message ID"]);
   const content = await row.locator('[id^="message-content-"]').innerText();
   assert.ok(content, "The copied message must have text");
@@ -49,7 +57,8 @@ export async function run({openWeb, operators: [operator]}) {
   await operator.post("nintendo", "Second reading fixture");
   const failures = [];
   for (const [label, work] of [
-    ["hover and menus", readerControls],
+    ["hover", hover],
+    ["menus", menus],
     ["keyboard", web => keyboard(web, "nintendo", true)],
     ["axe", accessibility],
     ["Discord return", discordReturn]

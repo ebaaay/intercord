@@ -17,7 +17,8 @@ try {
     if (!$installed.WaitForExit(60000)) { $installed.Kill(); throw 'The portable NVDA installer stalled' }
     $exe = Join-Path $portable 'nvda.exe'
     if (!$([IO.File]::Exists($exe))) { throw "Portable NVDA was not created ($($installed.ExitCode))" }
-    @('[general]', 'language = en', 'showWelcomeDialog = False') | Set-Content (Join-Path $config.FullName 'nvda.ini')
+    @('[general]', 'language = en', 'showWelcomeDialogAtStartup = False', '[update]', 'autoCheck = False',
+        'startupNotification = False', '[speech]', 'synth = espeak') | Set-Content (Join-Path $config.FullName 'nvda.ini')
     $nvda = Start-Process $exe -ArgumentList "--disable-addons --log-level 10 --log-file `"$env:INTERCORD_NVDA_LOG`" --config-path `"$($config.FullName)`"" -PassThru
     Write-Host "NVDA $($nvda.Id) in session $($nvda.SessionId), interactive=$([Environment]::UserInteractive)"
     for ($attempt = 0; $attempt -lt 30 -and !(Test-Path $env:INTERCORD_NVDA_LOG); $attempt++) { Start-Sleep -Seconds 1 }
@@ -25,7 +26,10 @@ try {
     node nvda.mjs
     if ($LASTEXITCODE -ne 0) { throw "NVDA comparison failed ($LASTEXITCODE)" }
 } finally {
-    if ($nvda -and !$nvda.HasExited) { Stop-Process -Id $nvda.Id }
+    if ($nvda -and !$nvda.HasExited) {
+        Start-Process $exe -ArgumentList '--quit' -Wait
+        if (!$nvda.WaitForExit(10000)) { Stop-Process -Id $nvda.Id }
+    }
     if (Test-Path $env:INTERCORD_NVDA_LOG) {
         Get-Content $env:INTERCORD_NVDA_LOG | Select-String 'Speaking |^ERROR|^CRITICAL|^Starting NVDA'
     }
