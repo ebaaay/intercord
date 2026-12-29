@@ -4,6 +4,7 @@ import {join} from "node:path";
 import {loadTransport} from "./lib/bridge.mjs";
 import {build} from "./lib/build.mjs";
 import {cache, pluginDirectory} from "./lib/config.mjs";
+import {channel, guild} from "./lib/discord.mjs";
 import {failUnlessFinished} from "./lib/finish.mjs";
 import {Assets} from "./lib/network.mjs";
 import {runScenario} from "./lib/scenarios.mjs";
@@ -35,14 +36,14 @@ const outcome = await runScenario({
     const before = await client.discordChannel();
     await page.bringToFront();
     const failures = [];
-    async function hear(label, action, expected) {
+    async function hear(label, action, expected, sameUtterance = false) {
       const offset = (await speech()).length;
       await action();
       const spoken = async () => (await speech()).slice(offset);
       try {
         await client.eventually(async () => {
-          const text = (await spoken()).join(" ");
-          return expected.every(pattern => pattern.test(text));
+          const lines = await spoken();
+          return (sameUtterance ? lines : [lines.join(" ")]).some(text => expected.every(pattern => pattern.test(text)));
         }, true, label, 4000);
       } catch {
         failures.push(label + " expected " + expected.join(", "));
@@ -50,15 +51,22 @@ const outcome = await runScenario({
       console.log(label, await spoken());
     }
 
+    const current = /'(?:selected|current page)'/i;
+    const nativeRoom = page.locator(`a[href="/channels/${guild.id}/${channel.id}"][data-list-item-id]`);
+    console.log("Discord channel AX", await nativeRoom.ariaSnapshot());
+    await hear("Selected Discord channel", () => nativeRoom.focus(), [/invented-channel/i, current], true);
+    console.log("Discord channel current", await nativeRoom.getAttribute("aria-current"));
+
     await operator.post("nintendo", existing);
     await hear("Community shortcut name and role", () => client.pin().focus(), [/First pin/i, /tree view/i]);
     await client.pin().press("Enter");
     await client.rows.first().waitFor();
-    await hear("Selected channel", async () => {
-      await client.room("nintendo").click();
-      await client.row(existing).waitFor();
-      await client.room("nintendo").locator("[data-list-item-id]").focus();
-    }, [/nintendo/i, /\bselected\b|current page/i]);
+    await client.room("nintendo").click();
+    await client.row(existing).waitFor();
+    const room = client.room("nintendo").locator("[data-list-item-id]");
+    console.log("Intercord channel AX", await room.ariaSnapshot());
+    await hear("Selected Intercord channel", () => room.focus(), [/nintendo \(text channel\)/i, current], true);
+    console.log("Intercord channel current", await room.getAttribute("aria-current"));
     const article = client.row(existing).getByRole("article");
     await hear("Read the message", () => article.focus(), [new RegExp(existing, "i")]);
     await hear("Message menu", async () => {

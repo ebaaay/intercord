@@ -16,7 +16,7 @@ import type { ReactNode } from "react";
 
 import { api, configured } from "./api";
 import { rememberInvite, splitInvite } from "./inviteCodes";
-import { openCreateInvite, openInviteManager } from "./Invites";
+import { inviteChoicePatch, inviteListboxPatch, openCreateInvite, openInviteManager } from "./Invites";
 import { forgetCommunity, keepOnlyAccount } from "./memberLifetime";
 import { canonicalAddress } from "./protocol";
 import { useRailItem } from "./listNavigator";
@@ -36,7 +36,7 @@ import { returnToRow } from "./rowFocus";
 import type { useReadState } from "./readState";
 import { Accounts } from "./Accounts";
 import { mayLeave, settingsFor } from "./SettingsScreen";
-import { bindList } from "./GuildChannels";
+import { bindList, channelCurrentPatch } from "./GuildChannels";
 import { DiscordSlot, memberVisits, Workspace } from "./Workspace";
 import { accountBookmarks, bookmarkFromAddress, markCommunityLeft, setAccountBookmarks, upsertCommunity, type AccountBookmarks } from "./accountDirectory";
 
@@ -301,7 +301,7 @@ export default definePlugin({
     dependencies: ["UserSettingsAPI"],
     authors: [{ name: "Intercord", id: 0n }],
     settings,
-    patches: [...nativeMessagePatches, ...messageMenuPatches, replyBarPatch, sidebarPatch, memberListPatch, channelMenuPatch, {
+    patches: [...nativeMessagePatches, ...messageMenuPatches, replyBarPatch, sidebarPatch, memberListPatch, channelMenuPatch, channelCurrentPatch, inviteChoicePatch, inviteListboxPatch, {
         find: ".setGuildsTree(",
         replacement: { match: groupMap, replace: "$self.renderRail($&)" }
     }, {
