@@ -3,7 +3,6 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "@webpack/
 import { api as Native, attachmentApi, live, messageLive, webLive } from "./api";
 import type { Message } from "./chat";
 import { readAttachmentFile, uploadName } from "./attachment";
-import { liveSafetyWait } from "./directoryTimer";
 import { refusedByHost, uploadDraftAttachments, type Draft } from "./draft";
 import { applyHistoryChanges, createHistorySync, guardHistoryWrite, memberHistoryRefreshHasGap, mergeHistoryPages, refreshHistory } from "./historySync";
 import { unlessLimited } from "./rateLimit";
@@ -160,8 +159,8 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
                 busy = false;
                 // A member's host may lose a notice, or have a second gateway that
                 // knows nothing of this one's, so still look once a minute.
-                const wait = queued ? 50 : webHealthy && success ? liveSafetyWait() : announced.current && success ? 60_000 : 4000;
-                if (!stopped && (queued || !streaming || !success)) timer = setTimeout(poll, wait);
+                const wait = queued ? 50 : announced.current && success ? 60_000 : 4000;
+                if (!stopped && (queued || !success || !streaming && !webHealthy)) timer = setTimeout(poll, wait);
             }
         }
         let loading = false;
@@ -242,7 +241,7 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
             stopWeb = webLive?.(origin, channel.id, notice => {
                 if (stopped) return;
                 webHealthy = notice !== "offline";
-                pacePublicDirectory(webHealthy);
+                pacePublicDirectory(webHealthy, poll);
                 if (notice !== "event" && !document.hidden) refreshDirectory.current();
                 if (notice === "catalog") return;
                 // Guest history has no change cursor for older pages. Start them

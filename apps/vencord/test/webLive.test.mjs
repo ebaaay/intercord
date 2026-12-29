@@ -8,12 +8,12 @@ const line = (op, seq, extra = {}) => JSON.stringify({ op, seq, epoch: "epoch", 
 const stub = () => {};
 
 function mount(t, publicStream = 1) {
-    t.mock.timers.enable({ apis: ["setTimeout"] });
+    t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
     const document = Object.assign(new EventTarget(), { hidden: false });
     const requests = [], health = [];
     let history = 0, directory = 0, messages = [];
     const ui = createRuntime({ globals: {
-        AbortController, TextDecoder, document, setTimeout, clearTimeout,
+        AbortController, TextDecoder, document, setTimeout, clearTimeout, setInterval, clearInterval,
         Math: Object.assign(Object.create(Math), { random: () => 0 }),
         async fetch(url, options) {
             const body = new ReadableStream({
@@ -30,6 +30,9 @@ function mount(t, publicStream = 1) {
         }
     } });
     const { watchWebLive } = ui.load("webLive.ts", "watchWebLive");
+    const { createDirectoryTimer } = ui.load("directoryTimer.ts", "createDirectoryTimer");
+    const timer = createDirectoryTimer(() => directory++);
+    t.after(timer.stop);
     const { useHistory } = ui.load("history.ts", "useHistory", {
         api: { async history() { history++; return messages; } },
         webLive: watchWebLive.bind(null, "intercord.test")
@@ -37,7 +40,11 @@ function mount(t, publicStream = 1) {
     const room = {
         address: "intercord.test/retro", server: { origin, id: "retro", liveDelivery: { version: 1, publicStream } },
         channel: { id: "general" }, revoked: assert.fail, refreshDirectory: { current() { directory++; } },
-        pacePublicDirectory: healthy => health.push(healthy), beginDelete: stub
+        pacePublicDirectory(healthy, poll) {
+            health.push(healthy);
+            timer.pace(healthy, poll);
+        },
+        beginDelete: stub
     };
     ui.render(function View() { return useHistory(room).messages?.map(m => m.content).join(); }, {});
     return {
@@ -80,6 +87,7 @@ test("healthy fetch delivery replaces timed reads and reconnect commits replay w
     assert.equal(view.history(), 2);
     await view.tick(5000);
     assert.equal(view.history(), 3, "eight-minute safety read");
+    assert.equal(view.directory(), 2, "the same safety timer refreshes the directory");
 
     first.end();
     await view.ui.settle();
@@ -95,13 +103,13 @@ test("healthy fetch delivery replaces timed reads and reconnect commits replay w
     resumed.send(line("ready", 6));
     await view.ui.settle();
     assert.equal(view.history(), 5);
-    assert.equal(view.directory(), 3);
+    assert.equal(view.directory(), 4);
     assert.equal(view.ui.text(), "During the outage");
 
     resumed.send(line("catalog", 6));
     await view.ui.settle();
     assert.equal(view.history(), 5);
-    assert.equal(view.directory(), 4);
+    assert.equal(view.directory(), 5);
     await view.hidden(true);
     assert.ok(resumed.options.signal.aborted);
     await view.tick(60_000);

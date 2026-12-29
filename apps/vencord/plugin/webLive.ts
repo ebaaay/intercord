@@ -27,9 +27,10 @@ export function watchWebLive(host: string, origin: string, scope: string, notify
         let ready = false;
         let reset = false;
         let watchdog: ReturnType<typeof setTimeout> | undefined;
+        attempt.signal.addEventListener("abort", () => clearTimeout(watchdog), { once: true });
         function expectFrame() {
             clearTimeout(watchdog);
-            watchdog = setTimeout(() => attempt.abort(), TIMEOUT);
+            if (!attempt.signal.aborted) watchdog = setTimeout(() => attempt.abort(), TIMEOUT);
         }
         function receive(line: string) {
             if (!current() || attempt.signal.aborted) throw new Error("Stream ended");

@@ -15,6 +15,6 @@ export type Room = {
     attachmentReceipts?: WeakMap<DraftAttachment, string>;
     liveKey?: string;
     messageRefresh?: React.MutableRefObject<() => void>;
-    pacePublicDirectory?: (healthy: boolean) => void;
+    pacePublicDirectory?: (healthy: boolean, history?: () => void) => void;
     beginDelete: ReturnType<typeof useReadState>["beginDelete"];
 };
