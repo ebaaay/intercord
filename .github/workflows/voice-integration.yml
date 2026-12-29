@@ -8,6 +8,7 @@ on:
       - .github/workflows/voice-integration.yml
       - tools/voice-it/**
       - packages/protocol/voice-signal-vectors.json
+      - apps/vencord/plugin/voiceSignal.ts
       - services/sfu/**
       - services/elixir/gateway/lib/gateway/**/voice*
       - services/elixir/gateway/lib/gateway/voice*/**
@@ -20,6 +21,7 @@ on:
       - .github/workflows/voice-integration.yml
       - tools/voice-it/**
       - packages/protocol/voice-signal-vectors.json
+      - apps/vencord/plugin/voiceSignal.ts
       - services/sfu/**
       - services/elixir/gateway/lib/gateway/**/voice*
       - services/elixir/gateway/lib/gateway/voice*/**
