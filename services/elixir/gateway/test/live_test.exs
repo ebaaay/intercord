@@ -3,7 +3,7 @@ defmodule Intercord.Gateway.LiveTest do
 
   import Phoenix.ConnTest
 
-  alias Intercord.Gateway.{LiveFeed, LiveSocket}
+  alias Intercord.Gateway.{LiveFeed, LiveSocket, Retro}
 
   @endpoint Intercord.Gateway.Endpoint
   @path "/v1/channels/general/live"
@@ -63,8 +63,8 @@ defmodule Intercord.Gateway.LiveTest do
   end
 
   test "heartbeats track delivered events and visibility revocation stops delivery" do
-    original = Application.fetch_env!(:gateway, :retro_directory)
-    on_exit(fn -> Application.put_env(:gateway, :retro_directory, original) end)
+    original = Retro.configured_directory()
+    on_exit(fn -> Retro.put_directory(original) end)
     assert {:push, [{:text, frame}], state} = LiveSocket.init({"general", nil})
     assert Jason.decode!(frame) == %{"op" => "ready", "epoch" => state.epoch, "seq" => state.seq}
     LiveFeed.publish("general", :delete)
@@ -89,7 +89,7 @@ defmodule Intercord.Gateway.LiveTest do
         c -> c
       end)
 
-    Application.put_env(:gateway, :retro_directory, %{original | channels: channels})
+    Retro.put_directory(%{original | channels: channels})
     assert json_response(get(build_conn(), @path), 403)
     assert {:stop, :normal, 1008, _} = LiveSocket.init({"general", nil})
     assert {:stop, :normal, 1008, _} = LiveSocket.handle_in(ping, next)

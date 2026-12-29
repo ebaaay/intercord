@@ -465,8 +465,8 @@ defmodule Intercord.Gateway.ChatTest do
 
     test "enforces public and guest permissions on every route", %{tmp_dir: tmp} do
       discord = discord_path()
-      original = Application.fetch_env!(:gateway, :retro_directory)
-      on_exit(fn -> Application.put_env(:gateway, :retro_directory, original) end)
+      original = Retro.configured_directory()
+      on_exit(fn -> Retro.put_directory(original) end)
       sent = json_response(send_message(@body), 200)
       target = @path <> "/" <> sent["id"]
       wire_target = discord <> "/" <> hd(history(discord))["id"]
@@ -484,7 +484,7 @@ defmodule Intercord.Gateway.ChatTest do
         general = if type == "role", do: [deny, grant], else: [deny]
         config = %{permissionOverwrites: %{general: general, announcements: [grant]}}
         File.write!(path, Jason.encode!(config))
-        Application.put_env(:gateway, :retro_directory, Retro.load!(path))
+        Retro.put_directory(Retro.load!(path))
         guild = history(guild_path())
         room = Enum.find(guild["channels"], &(&1["intercord_id"] == "general"))
 
@@ -531,8 +531,8 @@ defmodule Intercord.Gateway.ChatTest do
     test "a member send grant overrides a role denial with the same local ID on both APIs", %{
       tmp_dir: tmp
     } do
-      original = Application.fetch_env!(:gateway, :retro_directory)
-      on_exit(fn -> Application.put_env(:gateway, :retro_directory, original) end)
+      original = Retro.configured_directory()
+      on_exit(fn -> Retro.put_directory(original) end)
       path = Path.join(tmp, "roles.json")
       discord = discord_path()
       guild = history(guild_path())
@@ -548,7 +548,7 @@ defmodule Intercord.Gateway.ChatTest do
 
       configure = fn entries, expected_wire, guest_bits ->
         File.write!(path, Jason.encode!(%{permissionOverwrites: %{general: entries}}))
-        Application.put_env(:gateway, :retro_directory, Retro.load!(path))
+        Retro.put_directory(Retro.load!(path))
         local = Enum.find(history(@directory)["channels"], &(&1["id"] == "general"))
         room = Enum.find(history(guild_path())["channels"], &(&1["intercord_id"] == "general"))
 
