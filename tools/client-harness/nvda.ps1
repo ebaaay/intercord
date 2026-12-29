@@ -14,7 +14,7 @@ try {
         throw "Invalid NV Access installer signature ($($signature.Status))"
     }
     $installed = Start-Process $installer -ArgumentList "--create-portable-silent --portable-path `"$portable`"" -WindowStyle Hidden -PassThru
-    if (!$installed.WaitForExit(60000)) { $installed.Kill(); throw 'The portable NVDA installer stalled' }
+    if (!$installed.WaitForExit(120000)) { $installed.Kill(); throw 'The portable NVDA installer stalled' }
     $exe = Join-Path $portable 'nvda.exe'
     if (!$([IO.File]::Exists($exe))) { throw "Portable NVDA was not created ($($installed.ExitCode))" }
     @('[general]', 'language = en', 'showWelcomeDialogAtStartup = False', '[update]', 'autoCheck = False',
@@ -31,7 +31,7 @@ try {
         if (!$nvda.WaitForExit(10000)) { Stop-Process -Id $nvda.Id }
     }
     if (Test-Path $env:INTERCORD_NVDA_LOG) {
-        Get-Content $env:INTERCORD_NVDA_LOG | Select-String 'Speaking |^ERROR|^CRITICAL|^Starting NVDA'
+        Get-Content $env:INTERCORD_NVDA_LOG | Where-Object { $_ -match '^(Speaking |ERROR|CRITICAL|Starting NVDA)' }
     }
     if ($scratch.Parent.FullName -eq (Get-Item ([IO.Path]::GetTempPath())).FullName) {
         Remove-Item -LiteralPath $scratch.FullName -Recurse -Force

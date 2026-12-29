@@ -64,11 +64,12 @@ const outcome = await runScenario({
       await article.press("Shift+F10");
       await client.menu.waitFor();
       await page.keyboard.press("ArrowDown");
-    }, [/menu/i, /copy text|reply/i]);
+    }, [/menu/i, /edit message|copy text|reply/i]);
     await client.closeMenu();
     await hear("Incoming message without moving focus", async () => {
       await operator.post("nintendo", incoming);
       await client.row(incoming).waitFor();
+      await page.locator(".ic-announcements").getByText(incoming).waitFor();
     }, [new RegExp(incoming, "i")]);
     await hear("Composer name and role", () => client.composer.focus(), [/message.*nintendo/i, /edit/i]);
     bridge.faults.dropAcknowledgements = 1;

@@ -39,11 +39,14 @@ export async function launch({trap, operator, headed = false} = {}) {
     browser = await chromium.launch({headless: !headed, chromiumSandbox: true, timeout: 60_000, args: [
       // Lets the check below read the command line.
       "--enable-automation",
+      ...headed ? ["--no-proxy-server"] : [],
       `--host-resolver-rules=${loopback}MAP * ${trap ? "127.0.0.1:" + trap.port : "~NOTFOUND"}`,
       // Accepts the trap's own certificate, by its key, for every name. See trap.mjs.
       ...trap ? ["--ignore-certificate-errors-spki-list=" + trap.fingerprint] : [],
       "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
-      "--disable-features=" + disabledFeatures.join(",")
+      "--disable-features=" + [...disabledFeatures, ...headed ? [
+        "AutofillServerCommunication", "LoadingPredictorUseLocalPredictions", "LoadingPredictorUseOptimizationGuide"
+      ] : []].join(",")
     ]});
   } catch (error) {
     throw new Error(launchFailure(error.message), {cause: error});
