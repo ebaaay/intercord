@@ -1,3 +1,5 @@
+export const activePinSelector = '.ic-rail-icon[aria-selected="true"]';
+
 type Key = Pick<KeyboardEvent, "key" | "shiftKey" | "ctrlKey" | "altKey" | "metaKey" | "repeat" | "isComposing">;
 
 // Only a focused message row owns the destructive shortcut. Its descendants
@@ -96,6 +98,21 @@ export function guardHeldKeys(window: Window) {
     return () => window.removeEventListener("keydown", keydown, true);
 }
 
+// Discord cancels Page Up and Page Down everywhere and scrolls its own chat instead.
+// Do that for the messages, threads or replies of the community, also from its message box.
+export function scrollPage(e: Pick<KeyboardEvent, "key" | "ctrlKey" | "altKey" | "metaKey" | "shiftKey" | "preventDefault" | "stopPropagation"> &
+    { target: EventTarget | null; currentTarget: Pick<Element, "contains" | "querySelector">; }) {
+    if (e.key !== "PageUp" && e.key !== "PageDown" || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
+    const target = e.target as Element;
+    // A popout is a child of the community for React, but not on the page. A list of choices has its own pages.
+    if (!e.currentTarget.contains(target) || target.matches("select")) return;
+    const scroller = e.currentTarget.querySelector(".ic-scroller");
+    if (!scroller) return;
+    e.preventDefault();
+    e.stopPropagation();
+    scroller.scrollBy({ top: scroller.clientHeight * (e.key === "PageUp" ? -0.9 : 0.9) });
+}
+
 export const popups = '[role="dialog"],[role="alertdialog"],[role="menu"]';
 
 const dialogs = '[aria-modal="true"]';
@@ -103,7 +120,7 @@ const dialogs = '[aria-modal="true"]';
 // Installs the Escape shortcut while a community is open and returns its cleanup.
 export function workspaceEscape(page: HTMLElement, sidebar: HTMLElement, rail: Element, onClose: () => void) {
     const { ownerDocument: document } = page;
-    const activePin = () => rail.querySelector<HTMLElement>('.ic-rail-icon[aria-pressed="true"]');
+    const activePin = () => rail.querySelector<HTMLElement>(activePinSelector);
     const surface = (path: EventTarget[]) => [page, sidebar, activePin()].find(slot => slot && path.includes(slot));
     // Clicking a channel can leave focus on body. That focus belongs to whichever
     // side the user last touched. Opening a community counts as touching it.
@@ -119,6 +136,7 @@ export function workspaceEscape(page: HTMLElement, sidebar: HTMLElement, rail: E
     const before = (e: KeyboardEvent) => {
         popup = !!document.querySelector(popups);
         if (e.key === "Escape" && document.querySelector(dialogs)) dialogEscape = e.timeStamp;
+        if (!popup && !e.repeat && (e.key === "Tab" || e.key === "Enter")) dialogEscape = -Infinity;
     };
     const escape = (e: KeyboardEvent) => {
         if (e.key !== "Escape" || e.isComposing || e.defaultPrevented) return;

@@ -567,7 +567,7 @@ pub(super) fn during(
     );
     let started = Instant::now();
     let reply = thread::scope(|scope| {
-        let task = scope.spawn(|| port.send(request));
+        let task = scope.spawn(|| within(port, HELD_MS, request).0);
         thread::sleep(Duration::from_millis(800));
         middle();
         assert!(started.elapsed() < Duration::from_millis(2_900), "too late");

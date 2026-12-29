@@ -29,5 +29,5 @@ export function VoiceConversation({ room, expanded, toggle, restoreAdmissionFocu
         : "You do not have permission to join this voice room.";
     return <ChannelView record={record} header={header}
         members={expanded && <MemberList channel={record} ids={ids} find={() => {}} people={server.members} />}
-        chat={<main className={chat.chatContent} aria-label={channel.name + " (voice channel)"}><div className="ic-status" role="status">{admission} Voice transport is not connected in this client yet.</div></main>} />;
+        chat={<div className={chat.chatContent} role="region" aria-label={channel.name + " (voice channel)"}><div className="ic-status" role="status">{admission} Voice transport is not connected in this client yet.</div></div>} />;
 }

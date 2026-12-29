@@ -42,6 +42,7 @@ export default function createSfu({ spawnIn, kill, sfu, log }) {
         // Only the matching signaling part uses this. "hears" and "heard_by" name slots, as in docs/sfu-protocol.md.
         control: {
             admit: (seat, sdp) => ask({ op: "admit", seat, sdp }),
+            restart: (seat, sdp) => ask({ op: "restart", seat, sdp }),
             remove: seat => ask({ op: "remove", seat })
         }
     };

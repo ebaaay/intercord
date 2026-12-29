@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { changeDraft, changeDraftAttachments, channelDraftKey, clearSentDraft, deliverDraft, hasReplyTarget, syncChannelDrafts, updateChannelDraft,
+import { changeDraft, changeDraftAttachments, richValue, channelDraftKey, clearSentDraft, deliverDraft, hasReplyTarget, syncChannelDrafts, updateChannelDraft,
     uploadDraftAttachments } from "../plugin/draft.ts";
 
 const reply = { id: "parent", discordId: "44" };
@@ -215,4 +215,9 @@ test("a late completion cannot settle a newer send after the same channel reopen
         assert.equal(await newSend, true);
         assert.deepEqual(current(), { text: "", plain: true });
     }
+});
+
+test("the editor gets a kept draft line by line, with every space", () => {
+    assert.deepEqual(richValue("  @everyone 🎉\n\nsecond  "), ["  @everyone 🎉", "", "second  "]
+        .map(text => ({ type: "line", children: [{ text }] })));
 });

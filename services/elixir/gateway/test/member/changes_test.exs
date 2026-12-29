@@ -28,6 +28,7 @@ defmodule Intercord.Gateway.Member.ChangesTest do
     {"POST", {:community, "/bans/removals"}, :keeps_voice},
     {"POST", {:community, "/ownership/transfer"}, :transfers},
     {"POST", {:community, "/ownership/consent"}, :keeps_voice},
+    {"POST", {:community, "/read-state"}, :keeps_voice},
     {"POST", {:community, "/invites"}, :keeps_voice},
     {"POST", {:community, "/invites/revoke"}, :keeps_voice},
     {"POST", {:community, "/attachments"}, :keeps_voice},
@@ -187,6 +188,10 @@ defmodule Intercord.Gateway.Member.ChangesTest do
       {"POST", {:community, "/membership/session/renew"}, %{next: sha("next")}, asked, :not_told},
       {"POST", {:community, "/ownership/consent"}, %{revision: 1}, [%{member: me, generation: 1, revision: 1}],
        :not_told},
+      {"POST", {:community, "/read-state"},
+       %{revision: 0, marks: [%{channel: "general", message: "msg-1", unread: false}]},
+       [%{member: me, sign_in: "s", changed: true, revision: 1,
+         positions: [%{channel: "general", message: "msg-1"}]}], :not_told},
       {"PUT", {:community, "/settings"},
        %{
          revision: 1,

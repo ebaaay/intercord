@@ -55,6 +55,7 @@ export async function openFront({path, tls, assets, operators, faults, via, sess
   const operatorOf = host => operators.find(operator => operator.host === host);
   const context = createSecureContext(tls);
   const sockets = new WebSocketServer({noServer: true, perMessageDeflate: false});
+  const pending = new Map();
 
   async function toOperator(operator, incoming, outgoing) {
     const body = await buffer(incoming);
@@ -62,6 +63,7 @@ export async function openFront({path, tls, assets, operators, faults, via, sess
       method: incoming.method, headers: forwarded(Object.entries(incoming.headers)), raw: headerPairs(incoming), body: body.length ? body : undefined
     });
     const answer = Buffer.from(await response.arrayBuffer());
+    if (incoming.method === "POST" && incoming.url.endsWith("/attachments")) await faults.attachmentReceipt;
     // The operator has stored the message. Only its answer is lost.
     if (incoming.method === "POST" && faults.dropAcknowledgements > 0) {
       faults.dropAcknowledgements--;
@@ -75,7 +77,7 @@ export async function openFront({path, tls, assets, operators, faults, via, sess
     const raw = headerPairs(incoming);
     // Chromium asks first before some requests to another of Discord's hosts.
     const asked = incoming.method === "OPTIONS" && incoming.headers["access-control-request-method"];
-    const kind = classify(asked || incoming.method, address, incoming.headers["sec-fetch-dest"] === "document" ? "document" : "other");
+    const kind = classify(asked || incoming.method, address, incoming.headers["sec-fetch-dest"] === "document" ? "document" : "other", session.member);
     const reply = ({status, contentType, body}, headers) =>
       outgoing.writeHead(status, {...contentType && {"content-type": contentType}, ...crossOrigin(incoming.headers), ...headers}).end(body);
     if (kind === "local") {
@@ -84,6 +86,7 @@ export async function openFront({path, tls, assets, operators, faults, via, sess
       return reply(answerApi(incoming.method, new URL(address).pathname));
     }
     if (kind !== "document" && kind !== "asset") {
+      if (session.member) session.answered.push({method: incoming.method, url: address, raw, body});
       violation(`${incoming.method} ${address.slice(0, 200)}`);
       return reply({status: 404});
     }
@@ -104,7 +107,10 @@ export async function openFront({path, tls, assets, operators, faults, via, sess
   const server = createServer({
     ...tls,
     SNICallback(name, done) {
-      if (!expected(name, operators)) violation("Connection to " + name);
+      if (!expected(name, operators)) {
+        if (session.member) session.answered.push({servername: name});
+        violation("Connection to " + name);
+      }
       done(null, context);
     }
   }, async (incoming, outgoing) => {
@@ -134,24 +140,39 @@ export async function openFront({path, tls, assets, operators, faults, via, sess
     const {host} = incoming.headers;
     const operator = operatorOf(host);
     const accept = use => sockets.handleUpgrade(incoming, socket, head, use);
-    if (operator) {
+    if (operator?.socket) {
       const messages = [];
       const upstream = operator.socket(incoming.url, {via, raw: headerPairs(incoming), messages});
+      // Record the attempt and its headers even when the client will get no answer to the upgrade.
+      const hold = faults.holdLiveUpgrade;
       // Whatever ends the client's side, also before it got through, ends the operator's.
+      pending.set(socket, upstream);
       socket.on("error", () => {});
-      socket.on("close", () => upstream.close());
-      upstream.onerror = () => socket.end("HTTP/1.1 502 Bad Gateway\r\n\r\n");
-      upstream.onopen = () => accept(client => {
-        record(client, messages, violation);
-        upstream.onmessage = ({data}) => client.send(data);
-        upstream.onerror = () => client.terminate();
-        upstream.onclose = () => client.terminate();
-        client.on("message", data => upstream.send(data.toString()));
+      socket.on("close", () => {
+        pending.delete(socket);
+        upstream.close();
       });
+      upstream.onerror = () => socket.end("HTTP/1.1 502 Bad Gateway\r\n\r\n");
+      upstream.onopen = () => {
+        if (hold) return;
+        accept(client => {
+          pending.delete(socket);
+          record(client, messages, violation);
+          upstream.onmessage = ({data}) => client.send(data);
+          upstream.onerror = () => client.terminate();
+          upstream.onclose = ({code, reason}) => {
+            if (code === 1005) client.close();
+            else if (code === 1006 || code === 1015) client.terminate();
+            else client.close(code, reason);
+          };
+          client.on("message", data => upstream.send(data.toString()));
+        });
+      };
       return;
     }
     const address = `wss://${host}${incoming.url}`;
     if (!isGateway(address)) {
+      if (session.member) session.answered.push({method: "WebSocket", url: address, raw: headerPairs(incoming)});
       violation("WebSocket " + address.slice(0, 200));
       return socket.destroy();
     }
@@ -167,7 +188,12 @@ export async function openFront({path, tls, assets, operators, faults, via, sess
   server.listen(path);
   await once(server, "listening");
   return {
+    port: server.address().port,
     async close() {
+      for (const [socket, upstream] of pending) {
+        socket.destroy();
+        upstream.close();
+      }
       for (const client of sockets.clients) client.terminate();
       server.closeAllConnections();
       await new Promise(resolve => server.close(resolve));

@@ -29,7 +29,7 @@ export function capture(command, args, options) {
 }
 
 // Runs before every check too, because scenarios start whatever is compiled.
-export function compileGateway() {
-  const env = {...process.env, MIX_ENV: "prod", INTERCORD_ORIGIN: "https://intercord.test"};
+export function compileGateway(mode = "prod") {
+  const env = {...process.env, MIX_ENV: mode, INTERCORD_ORIGIN: "https://intercord.test"};
   return run("mix", ["compile"], {cwd: repository, env, stdio: ["ignore", "ignore", "inherit"]});
 }

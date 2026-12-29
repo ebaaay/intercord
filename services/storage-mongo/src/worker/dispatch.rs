@@ -769,11 +769,13 @@ mod tests {
                 "history",
                 "history_page",
                 "leave",
+                "mark_read",
                 "message_delete",
                 "message_page",
                 "ownership",
                 "react",
                 "reactors",
+                "read_state",
                 "renew"
             ]
         );
@@ -802,7 +804,9 @@ mod tests {
                 "consent_ownership",
                 "directory",
                 "leave",
+                "mark_read",
                 "ownership",
+                "read_state",
                 "renew"
             ]
         );

@@ -57,7 +57,7 @@ export function ForumThreadView({ room, thread, tags, onBack, onUpdated, threadR
     const [paged, setPaged] = useState(false);
     const [restarted, setRestarted] = useState(false);
     const restart = useRef<() => Promise<void>>(async () => {});
-    const page = useRef<HTMLElement>(null);
+    const page = useRef<HTMLDivElement>(null);
     const heading = useRef<HTMLHeadingElement>(null);
     const focusReply = () => page.current?.querySelector<HTMLElement>(".ic-forum-composer textarea")?.focus();
     useLayoutEffect(() => focusHeading(heading.current), []);
@@ -243,12 +243,12 @@ export function ForumThreadView({ room, thread, tags, onBack, onUpdated, threadR
     const tagName = (id: string) => tags.find(tag => tag.id === id)?.name ?? id;
     // Discord's box around this view does not scroll. The replies need their own
     // scroller, and the way back and the reply box stay in sight beside it.
-    return <main className={chat.chatContent} ref={page} aria-label={shown.title + " (thread)"}>
+    return <div className={chat.chatContent} role="region" ref={page} aria-label={shown.title + " (thread)"}>
         <div className="ic-forum-toolbar ic-forum-header">
             <Button size="small" variant="secondary" onClick={onBack}>Back to threads</Button>
             <h2 className="ic-ellipsis" ref={heading}>{shown.title}</h2>
         </div>
-        <ScrollerAuto className="ic-forum-scroller" ref={scroller} onScroll={measureEnd}>
+        <ScrollerAuto className="ic-forum-scroller ic-scroller" ref={scroller} onScroll={measureEnd}>
         <div className="ic-forum">
         <div className="ic-forum-meta">
             {shown.tags.map(tag => <span className="ic-forum-tag" key={tag}>{tagName(tag)}</span>)}
@@ -299,5 +299,5 @@ export function ForumThreadView({ room, thread, tags, onBack, onUpdated, threadR
             {room.server.timedOutUntil !== undefined ? <TimeoutNotice until={room.server.timedOutUntil} /> : shown.locked ? "This thread is locked." : shown.archived ? "This thread is archived." : "You don’t have permission to reply."}
         </div>}
         </div>
-    </main>;
+    </div>;
 }

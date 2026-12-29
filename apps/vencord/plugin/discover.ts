@@ -11,9 +11,11 @@ export async function resolveCommunity(address: string, getJson: GetJson) {
     const { origin, communityId: id } = parseDiscovery(discovery, slug);
     // Every entry in this validated document shares its operator origin.
     const communities = record(discovery) && discovery.communities;
-    const aliases = record(communities)
+    const slugs = record(communities)
         ? Object.keys(communities).filter(key => communities[key] === id)
         : [];
+    const aliases = slugs.map(key => domain + "/" + key);
+    if (record(discovery) && typeof discovery.default === "string" && slugs.includes(discovery.default)) aliases.push(domain);
     const metadata = await getJson(new URL(origin).hostname, `/v1/communities/${id}`);
     const name = parseMetadata(metadata, id);
     const branding = parseBranding(metadata);
@@ -87,7 +89,7 @@ export async function resolveCommunity(address: string, getJson: GetJson) {
     }
     return {
         domain, origin, id, name, ...branding && { branding }, ...membership && { membership }, ...signIn && { signIn }, ...guildSnapshot && { guildSnapshot },
-        ...aliases.length > 1 && { aliases: aliases.map(key => domain + "/" + key) },
+        ...aliases.length > 1 && { aliases },
         ...messageActions && { messageActions }, ...liveDelivery && { liveDelivery },
         ...historyPagination && { historyPagination }, ...messageAttachments && { messageAttachments },
         ...memberMessageActions && { memberMessageActions }, ...forumPagination && { forumPagination },

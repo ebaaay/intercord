@@ -82,7 +82,7 @@ test("changes that the host refuses are not sent", () => {
 
 // The page in the real settings window, over one channel in memory. A test can
 // answer an action itself, or let the host do it.
-async function open({ answer, memberId = bob, own = everything, can = { manageChannels: true, managePermissions: true }, channel = {}, rules = [] } = {}) {
+async function open({ answer, memberId = bob, own = everything, can = { manageChannels: true, managePermissions: true }, channel = {}, rules = [], edit = false } = {}) {
     const ui = createRuntime();
     const actions = [], closed = [];
     const host = {
@@ -144,11 +144,36 @@ async function open({ answer, memberId = bob, own = everything, can = { manageCh
         chosen: name => ui.text(ui.all(({ type }) => type === "label", box(name)).find(node => input(node).props.checked)).trim(),
         submit: () => act(() => ui.all(({ type }) => type === "form")[0].props.onSubmit({ preventDefault() {} })),
         escape: () => act(() => modal.options.onCloseRequest()),
-        reach: value => { reachable = value; }
+        reach: value => { reachable = value; },
+        rights: can => act(() => source.update({ ...source.current(), can }))
     };
-    if (ui.button("Permissions")) await page.press("Permissions");
+    if (!edit && ui.button("Permissions")) await page.press("Permissions");
     return page;
 }
+
+test("a dirty channel editor keeps its text and blocks saving when channel management is lost", async () => {
+    const page = await open({ edit: true });
+    await page.act(() => page.ui.find("Name").props.onChange("Unsaved channel"));
+    await page.rights({});
+    assert.equal(page.ui.button("Save changes").props.disabled, true);
+    assert.match(page.text(), /You no longer have permission to save these changes/);
+    assert.equal(page.ui.find("Name").props.value, "Unsaved channel");
+    assert.equal(page.ui.find("Name").props.readOnly, true);
+    await page.submit();
+    assert.deepEqual(page.actions, []);
+});
+
+test("a dirty permissions page blocks saving when only the permission to manage overwrites is lost", async () => {
+    const page = await open();
+    await page.choose("Send Messages", "Deny");
+    await page.rights({ manageChannels: true });
+    assert.equal(page.ui.button("Save changes").props.disabled, true);
+    assert.match(page.text(), /You no longer have permission to save these changes/);
+    assert.equal(page.chosen("Send Messages"), "Deny");
+    assert.equal(page.box("Send Messages").props.disabled, true);
+    await page.submit();
+    assert.deepEqual(page.actions, []);
+});
 
 test("rules for roles and members are added, changed and removed in one save", async () => {
     const page = await open({ rules: [rule("everyone", [], [SEND])] });

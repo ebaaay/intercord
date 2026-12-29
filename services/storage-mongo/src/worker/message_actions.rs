@@ -575,3 +575,56 @@ fn page_reply(
     reply["nextBefore"] = json!(next_before);
     Ok(reply)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::worker::message_reactions::Reaction;
+
+    /// Every message has its own author, 20 reactions, an edit and a deleted
+    /// parent, so that each part of the answer counts.
+    #[test]
+    fn the_largest_page_ends_exactly_below_the_limit() {
+        let latest = format!("{}.{}", i64::MAX, "f".repeat(24));
+        let latest: Marker = serde_json::from_value(json!(latest)).unwrap();
+        let messages: Vec<_> = (0..50)
+            .map(|n| Message {
+                id: format!("msg-{}", i64::MAX - n),
+                author_id: format!("m_{n:a>43}"),
+                content: "🟩".repeat(6_000),
+                created_at: "2026-12-29T00:00:00.000Z".into(),
+                edited_at: Some("2026-12-29T00:00:00.000Z".into()),
+                reply_to: None,
+                parent_deleted: true,
+                attachments: Vec::new(),
+                reactions: Reaction::widest(),
+            })
+            .collect();
+        let changes = Changes::default();
+        let sent = |messages: &[Message]| {
+            let reply = page_reply(messages, true, true, latest, &changes).unwrap();
+            let count = reply["messages"].as_array().unwrap().len();
+            assert_eq!(reply["authors"].as_array().unwrap().len(), count);
+            assert_eq!(
+                reply["nextBefore"],
+                i64::MAX - i64::try_from(count).unwrap() + 1
+            );
+            (serde_json::to_vec(&reply).unwrap().len(), count)
+        };
+        let (bytes, count) = sent(&messages);
+        assert!((1..50).contains(&count));
+
+        // Fill the rest of the budget byte by byte, over the edge.
+        let mut messages = messages;
+        let room = PAGE_REPLY_BYTES - bytes;
+        let mut largest = 0;
+        for extra in room - 40..room + 40 {
+            messages[0].content = "🟩".repeat(6_000) + &"a".repeat(extra);
+            let (bytes, now) = sent(&messages);
+            assert!(bytes <= PAGE_REPLY_BYTES, "{bytes}");
+            assert!(now == count || now == count - 1);
+            largest = largest.max(bytes);
+        }
+        assert!(largest + 10 > PAGE_REPLY_BYTES, "{largest}");
+    }
+}

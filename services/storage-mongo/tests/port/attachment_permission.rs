@@ -564,7 +564,7 @@ fn uploads_cannot_outlive_a_kick_or_role_change() {
         let first_write = if repair { "update" } else { "insert" };
         let reply = fixture.during(
             first_write,
-            || two.send(request),
+            || within(&mut two, HELD_MS, request).0,
             || {
                 accepted(&mut one, change);
             },

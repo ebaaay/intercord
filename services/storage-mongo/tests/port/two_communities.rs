@@ -33,7 +33,7 @@ pub const WORKER_RIGHTS: &[&str] = &[
 
 /// Everything a community stores. The second community must have a row in each,
 /// or an unchanged snapshot would say nothing about that collection.
-const COLLECTIONS: [&str; 26] = [
+const COLLECTIONS: [&str; 27] = [
     "attachment_nonces",
     "attachments",
     "audit",
@@ -58,6 +58,7 @@ const COLLECTIONS: [&str; 26] = [
     "policies",
     "proofs",
     "reaction_limits",
+    "read_states",
     "role_config",
     "upgrades",
 ];
@@ -198,7 +199,7 @@ fn assert_unchanged(before: &Rows, after: &Rows) {
 }
 
 /// MongoDB deletes spent proofs once they expire. Keep them for the test.
-fn keep_proofs(db: &Database) {
+pub(super) fn keep_proofs(db: &Database) {
     db.collection::<Document>("proofs")
         .update_many(
             doc! {},
@@ -235,6 +236,10 @@ fn read(seed: &str, channel: &str) -> Value {
     json!({"op":"history","session":hash(seed),"channel":channel})
 }
 
+fn mark(seed: &str, revision: i64, message: &str) -> Value {
+    json!({"op":"mark_read","session":hash(seed),"revision":revision,
+        "marks":[{"channel":"news","message":message,"unread":false}]})
+}
 fn ban(seed: &str, target: &str) -> Value {
     json!({"op":"ban","session":hash(seed),"target":target,"request_id":"request"})
 }
@@ -345,6 +350,8 @@ fn foreign_session(port: &mut Port, seed: &str) {
     for request in [
         read(seed, "general"),
         say(seed, "general", &test_nonce(), "foreign"),
+        mark(seed, 0, "msg-1"),
+        owned("read_state", seed),
         change("message_edit", seed, "general", "msg-1", &test_nonce()),
         change("message_delete", seed, "general", "msg-1", &test_nonce()),
         react(seed, "general", "msg-1", true),
@@ -598,6 +605,8 @@ fn communities_sharing_a_database_stay_separate() {
         assert_eq!(two.send(consent(seed, 0))["ok"], true);
     }
 
+    // Bob reads the same channel in both.
+    assert_eq!(two.send(mark("bob-2", 0, "msg-2"))["revision"], 1);
     // Bob changes messages of the same channel, number and nonce in both.
     let [edit, delete, last]: [String; 3] = std::array::from_fn(|_| test_nonce());
     let edited = change("message_edit", "bob-2", "news", "msg-2", &edit);
@@ -661,6 +670,19 @@ fn communities_sharing_a_database_stay_separate() {
         json!([{"emoji":"👍","count":1,"me":true}])
     );
 
+    // His marks in the first do not count in the second, nor the other way.
+    assert_eq!(
+        one.send(owned("read_state", "bob-1"))["positions"],
+        json!([])
+    );
+    for (revision, message) in [(0, "msg-1"), (1, "msg-10")] {
+        let reply = one.send(mark("bob-1", revision, message));
+        assert_eq!(reply["revision"], revision + 1, "{reply}");
+    }
+    assert_eq!(
+        two.send(owned("read_state", "bob-2")),
+        json!({"ok":true,"revision":1,"positions":[{"channel":"news","message":"msg-2"}]})
+    );
     for (op, message, nonce) in [
         ("message_edit", "msg-2", &edit),
         ("message_delete", "msg-2", &delete),
@@ -674,6 +696,15 @@ fn communities_sharing_a_database_stay_separate() {
     }
 
     // Ownership of the first community moves from Ann to Bob.
+    // Bob already consented in the second community with the identical ID and generation.
+    let before_foreign_consent = snapshot(&fixture, &db, COMMUNITY);
+    assert_eq!(
+        one.send(transfer("ann-1", &bob, 0)),
+        json!({"ok":false,"error":"denied"}),
+        "Other-community consent must be refused for the identical recipient"
+    );
+    assert_unchanged(&before_foreign_consent, &snapshot(&fixture, &db, COMMUNITY));
+    assert_unchanged(&second, &snapshot(&fixture, &db, SECOND));
     assert_eq!(one.send(consent("cara-1", 0))["ok"], true);
     not_owner(&mut one, ("bob-1", &bob), 1, &cara_one, 0);
     assert_eq!(one.send(consent("bob-1", 0))["ok"], true);

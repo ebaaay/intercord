@@ -82,20 +82,22 @@ export async function enterCode(b, code) {
 
 // A browser supplies a test account only to the simulated authorization server.
 // The product transport has no configurable provider, fixture switch or user.
-export async function provider(t, clientId, site = issuer) {
+export async function provider(t, clientId, site = issuer, { received, bobId = "810000000000000002", usernames, extraPeople = [] } = {}) {
     const { ca, cert, key } = ephemeralTls("discord.com");
     const codes = new Map(), tokens = new Map(), challenges = new Set();
     // Every secret of an exchange, so that a caller can look for leaks.
     const secrets = new Set();
     const people = new Map([
-        ["alice", { id: "810000000000000001", username: "alice" }],
-        ["bob", { id: "810000000000000002", username: "bob" }]
+        ["alice", { id: "810000000000000001", username: usernames?.alice ?? "alice" }],
+        ["bob", { id: bobId, username: usernames?.bob ?? "bob" }],
+        ...extraPeople
     ]);
     const stats = { authorize: 0, grant: 0, profile: 0, rejected: 0, aborted: 0 };
     const hold = Promise.withResolvers(), waiting = Promise.withResolvers();
     const control = { mode: "ok" };
     const revocation = revocationPeer(control, clientId);
     const service = createServer({ cert, key }, async (req, res) => {
+        recordRequest(received, req);
         const fail = () => {
             stats.rejected++;
             res.writeHead(400);
@@ -211,4 +213,11 @@ export async function provider(t, clientId, site = issuer) {
         return result.headers.location.slice(site.length);
     }
     return { authorize, stats, control, waiting, hold, secrets };
+}
+
+export function recordRequest(received, req) {
+    if (!received) return;
+    const chunks = [];
+    req.on("data", chunk => chunks.push(chunk));
+    req.on("end", () => received.push([req.method, req.url, req.rawHeaders, req.rawTrailers, Buffer.concat(chunks).toString()]));
 }

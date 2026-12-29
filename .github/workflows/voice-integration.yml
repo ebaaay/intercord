@@ -7,7 +7,8 @@ on:
     paths:
       - .github/workflows/voice-integration.yml
       - tools/voice-it/**
-      - packages/protocol/voice.ts
+      - packages/protocol/voice-signal-vectors.json
+      - apps/vencord/plugin/voiceSignal.ts
       - services/sfu/**
       - services/elixir/gateway/lib/gateway/**/voice*
       - services/elixir/gateway/lib/gateway/voice*/**
@@ -19,7 +20,8 @@ on:
     paths:
       - .github/workflows/voice-integration.yml
       - tools/voice-it/**
-      - packages/protocol/voice.ts
+      - packages/protocol/voice-signal-vectors.json
+      - apps/vencord/plugin/voiceSignal.ts
       - services/sfu/**
       - services/elixir/gateway/lib/gateway/**/voice*
       - services/elixir/gateway/lib/gateway/voice*/**
@@ -51,6 +53,13 @@ jobs:
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt,clippy --no-self-update
       # Ubuntu blocks unprivileged user namespaces by default. This runner is thrown away afterwards.
       - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Load the network delay module
+        run: |
+          sudo modprobe sch_netem || {
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq "linux-modules-extra-$(uname -r)"
+            sudo modprobe sch_netem
+          }
       - name: Check the harness itself
         run: |
           node --test test/*.test.mjs

@@ -193,7 +193,8 @@ export function ChannelPermissionsPage({ session, server, guard, onSaved, id, sa
         ? `You will no longer see this ${kind}, and you can’t undo that yourself. Someone who still sees it has to let you in again.`
         : hides ? `Members will no longer see this ${kind}. Only the owner, administrators and the roles and members that you allow here will.` : undefined;
     const asking = !!warning && asked === draft;
-    const readOnly = refused || guard.ended;
+    const permissionsGuard = { ...guard, revoked: guard.revoked || !server.can?.managePermissions };
+    const readOnly = refused || guard.ended || permissionsGuard.revoked;
     const listed = Array.from(new Map([everyone, ...base?.rules ?? [], ...draft, ...added].map(({ type, id }) => [ruleKey({ type, id }), { type, id }])).values())
         .sort((one, other) => Number(one.type === "member") - Number(other.type === "member"));
     const shown = new Set(listed.map(ruleKey));
@@ -214,7 +215,7 @@ export function ChannelPermissionsPage({ session, server, guard, onSaved, id, sa
         select(next);
     }
 
-    return <SettingsForm guard={guard} status={status} dirty={dirty} saving={busy === "saving"} stay={refused && !!base}
+    return <SettingsForm guard={permissionsGuard} status={status} dirty={dirty} saving={busy === "saving"} stay={refused && !!base}
         blocked={busy !== undefined || asking || changes.length > MAX_RULE_CHANGES} onSave={() => void save()} onReset={() => void reset()}>
         <Button type="button" id="ic-channel-back" size="small" variant="secondary" onClick={() => guard.leave(() => back())}>Back to the channel</Button>
         {!base && !busy && !readOnly && <Button type="button" variant="secondary" onClick={() => void load()}>Try again</Button>}
@@ -231,7 +232,7 @@ export function ChannelPermissionsPage({ session, server, guard, onSaved, id, sa
                         {me !== server.ownerId && " If they hide the channel from you, you can’t undo this yourself."}</Paragraph>
                     <div className="ic-channel-buttons">
                         <Button type="button" size="small" variant="secondary" onClick={() => setSyncing(false)}>Cancel</Button>
-                        <Button type="button" size="small" variant="dangerPrimary" disabled={busy !== undefined} onClick={() => void synchronize(base)}>Use the category’s permissions</Button>
+                        <Button type="button" size="small" variant="dangerPrimary" disabled={busy !== undefined || readOnly} onClick={() => void synchronize(base)}>Use the category’s permissions</Button>
                     </div>
                 </div>
                 : <Paragraph>This channel has its own permissions, apart from its category <bdi>{parent}</bdi>.{" "}

@@ -64,6 +64,7 @@ defmodule Intercord.Gateway.MemberGateway do
     Moderation,
     Ownership,
     Reactions,
+    ReadState,
     Roles,
     Settings,
     Voice
@@ -216,6 +217,7 @@ defmodule Intercord.Gateway.MemberGateway do
       ["", name | _] when name in ["forums", "threads"] -> {:ok, Forum}
       ["", "invites" | _] -> {:ok, Invites}
       ["", "moderation" | _] -> {:ok, Moderation}
+      ["", "read-state" | _] -> {:ok, ReadState}
       ["", "bans" | _] -> {:ok, Bans}
       ["", "roles" | _] -> {:ok, Roles}
       ["", "settings" | _] -> {:ok, Settings}

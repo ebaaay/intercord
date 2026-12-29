@@ -18,9 +18,10 @@ import type { MemberVisit } from "./Membership";
 import type { Channel } from "./chat";
 import { channelDraftKey, syncChannelDrafts, updateChannelDraft, type ChannelDrafts, type DraftAttachment } from "./draft";
 import { keepDrafts, keptDrafts } from "./draftStore";
-import { guardHeldKeys } from "./messageKeys";
+import { guardHeldKeys, scrollPage } from "./messageKeys";
 import { focusView } from "./rowFocus";
 import { createDirectoryRefresh, reconcileDirectory } from "./directoryRefresh";
+import { createDirectoryTimer } from "./directoryTimer";
 import { createSpread } from "./liveSpread";
 import { refreshWhenShown } from "./shownRefresh";
 import { useTimeoutEnd } from "./TimeoutNotice";
@@ -106,6 +107,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
     }, [reads, address, read, server]);
     const [expanded, setExpanded] = useState(() => window.innerWidth >= 1000);
     const refreshDirectory = useRef<() => void>(() => {});
+    const directoryTimer = useMemo(() => createDirectoryTimer(() => refreshDirectory.current()), []);
     const spread = useMemo(createSpread, []);
     useEffect(() => spread.stop, []);
     const forumRefresh = useRef<(idle?: boolean) => void>(() => {});
@@ -141,17 +143,19 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
             });
         }, () => document.hidden, resumeDirectory, () => visible.current ?? source);
         refreshDirectory.current = check;
-        const timer = setInterval(check, 60_000);
-        return () => {
-            stop();
-            clearInterval(timer);
-        };
+        return stop;
     }, [address, source, session]);
+
+    const origin = source?.origin;
+    const communityId = source?.id;
+    useEffect(() => {
+        if (origin === undefined || communityId === undefined) return;
+        directoryTimer.pace(false);
+        return directoryTimer.stop;
+    }, [address, origin, communityId, session, directoryTimer]);
 
     // One socket for the whole visit. Opening it again after each new directory
     // would read the directory a second time.
-    const origin = source?.origin;
-    const communityId = source?.id;
     useEffect(() => {
         const live = directoryLive;
         if (origin === undefined || communityId === undefined || !session || !live) return;
@@ -165,9 +169,13 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
                 // The open channel asks for its notices on this same socket.
                 setLiveKey(key);
                 let notice = await first;
+                let healthy = false;
                 while (!stopped && notice !== "closed" && notice !== "revoked") {
                     pause = 2000;
-                    if (notice !== "idle") {
+                    const refresh = notice !== "idle" && (notice !== "offline" || healthy);
+                    healthy = notice !== "offline";
+                    directoryTimer.pace(healthy);
+                    if (refresh) {
                         spread.run(() => {
                             // The directory does not say who owns the community.
                             readOwnership(true);
@@ -180,6 +188,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
                     notice = await live.nextDirectoryUpdate(key);
                 }
                 if (notice === "revoked") {
+                    if (!stopped) directoryTimer.stop();
                     // The notice says no more than this. An ordinary request learns why.
                     if (!stopped) await loadDirectory(address, session).catch(() => {});
                     if (!stopped) session.disconnect();
@@ -189,6 +198,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
                 // Polling continues while there is no live route.
             }
             if (stopped) return;
+            directoryTimer.pace(false);
             // The open channel's notices ended with it. It asks again on the new one.
             setLiveKey(undefined);
             // The native side ends a watch that nobody asked about for a minute,
@@ -203,7 +213,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
             setLiveKey(current => current === key ? undefined : current);
             live.unwatchDirectory(key);
         };
-    }, [origin, communityId, session]);
+    }, [address, origin, communityId, session, directoryTimer]);
 
     // The sign-in screens, the leave dialog and the sidebar still have the name
     // from the start of the visit.
@@ -327,6 +337,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
                     chosen.current = next.id;
                 }} />} />, sidebar)}
         <div className="ic-community" ref={page} onKeyDownCapture={event => {
+        scrollPage(event);
         if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f") {
             const field = event.currentTarget.querySelector<HTMLInputElement>(".ic-search input");
             if (field) {

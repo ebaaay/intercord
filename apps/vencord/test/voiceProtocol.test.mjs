@@ -7,7 +7,7 @@ import {
     MAX_VOICE_SIGNAL_BYTES,
     MAX_VOICE_SLOTS,
     parseVoiceSignalJson,
-} from "../../../packages/protocol/voice.ts";
+} from "../plugin/voiceSignal.ts";
 
 function expand(frame) {
     return frame.replace(/<<(.+?)\*([0-9]+)>>/gs, (_, text, count) =>
@@ -55,6 +55,18 @@ test("voice signaling limits follow from the slot count", () => {
     assert.equal(MAX_VOICE_SIGNAL_BYTES, 61_440);
 });
 
+test("resume requests and outcomes use the shared wire contract", () => {
+    const join = JSON.parse(vectors.frames.find(({ name }) => name === "client join").frame);
+    const ready = JSON.parse(vectors.frames.find(({ name }) => name === "gateway ready").frame);
+    for (const { name, changes, outcome } of vectors.resume) {
+        const frame = { ...join, resume: true, channel_id: changes.channel_id ?? "voice", seat: changes.seat ?? "publish" };
+        assert.deepEqual(parseVoiceSignalJson(JSON.stringify(frame), "client", 1), frame, name);
+        if (outcome === "refuse") continue; // The attempted socket closes without a voice message.
+        const reply = { ...ready, resumed: outcome === "resume" };
+        assert.deepEqual(parseVoiceSignalJson(JSON.stringify(reply), "gateway", 1), reply, name);
+    }
+});
+
 test("voice signaling refuses input that only a caller in this process can pass", () => {
     const leave = '{"version":1,"seq":1,"type":"leave"}';
     assert.deepEqual(parseVoiceSignalJson(leave, "client", 1), { version: 1, seq: 1, type: "leave" });
@@ -69,4 +81,15 @@ test("voice signaling refuses input that only a caller in this process can pass"
         [offer("\ud800"), "client", 1],
         [offer("\udc00x"), "client", 1],
     ]) assert.throws(() => parseVoiceSignalJson(value, from, seq), /^Error: Invalid voice signaling message$/);
+});
+
+test("voice signaling sizes count bytes, whatever the characters", () => {
+    const join = candidate => JSON.stringify({ version: 1, seq: 1, type: "candidate", candidate, sdp_mid: "0" });
+    for (const [character, bytes] of [["a", 1], ["\u007f", 1], ["\u0080", 2], ["\u07ff", 2], ["\u0800", 3], ["\uffff", 3], ["\u{10000}", 4], ["\u{10ffff}", 4]]) {
+        assert.equal(Buffer.byteLength(character), bytes);
+        const fitting = character.repeat(Math.floor(4096 / bytes)).padEnd(4096 % bytes + Math.floor(4096 / bytes) * character.length, "x");
+        assert.equal(Buffer.byteLength(fitting), 4096);
+        assert.equal(parseVoiceSignalJson(join(fitting), "client", 1).candidate, fitting);
+        assert.throws(() => parseVoiceSignalJson(join(fitting + "x"), "client", 1), /Invalid voice signaling message/);
+    }
 });

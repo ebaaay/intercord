@@ -55,7 +55,7 @@ jobs:
       matrix:
         half: [1, 2]
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     env:
       RUSTUP_TOOLCHAIN: '1.96.0'
     steps:

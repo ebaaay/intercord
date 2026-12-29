@@ -10,11 +10,15 @@
     "setup": "node setup.mjs",
     "check": "node run.mjs",
     "check:vesktop": "node run.mjs --client vesktop",
+    "check:member": "node run.mjs --client member",
     "test": "node --test test/*.test.mjs"
   },
   "dependencies": {
     "playwright-core": "1.66.1",
     "pnpm": "12.29.0",
     "ws": "8.23.4"
+  },
+  "devDependencies": {
+    "axe-core": "4.14.1"
   }
 }

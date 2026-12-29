@@ -21,12 +21,16 @@ import {Assets, buildNumber, classify} from "../lib/network.mjs";
 import {loadScenarios, verdict} from "../lib/scenarios.mjs";
 import {expectedWhileLeaving, fromPlugin, launchFailure, requireQuiet, requireSandbox} from "../lib/session.mjs";
 import {openTrap} from "../lib/trap.mjs";
-import {required} from "../scenarios/index.mjs";
+import {diagnostics, required} from "../scenarios/index.mjs";
 
 test("only the app document and plain asset GETs may reach Discord", () => {
   assert.equal(classify("GET", "https://discord.com/assets/web.0123456789abcdef.js", "script"), "asset");
   assert.equal(classify("GET", "https://discord.com/channels/@me", "document"), "document");
   assert.equal(classify("GET", "https://discord.com/api/v9/users/@me", "xhr"), "local");
+  const overrides = "https://discord.com/__development/build_overrides";
+  assert.equal(classify("GET", overrides, "xhr"), "blocked");
+  assert.equal(classify("GET", overrides, "xhr", true), "local");
+  assert.equal(classify("POST", overrides, "xhr", true), "blocked");
   assert.equal(classify("POST", "https://discord.com/api/v9/science", "fetch"), "local");
   for (const [method, address, type] of [
     ["POST", "https://discord.com/assets/web.0123456789abcdef.js", "fetch"],
@@ -59,8 +63,9 @@ test("a run passes only when every listed name has a passing result", () => {
 });
 
 test("the scenario list and files must agree", async t => {
-  const loaded = await loadScenarios(new URL("../scenarios/", import.meta.url), required);
-  assert.deepEqual(loaded.map(({name}) => name), required);
+  const listed = [...required, ...diagnostics];
+  const loaded = await loadScenarios(new URL("../scenarios/", import.meta.url), listed);
+  assert.deepEqual(loaded.map(({name}) => name), listed);
 
   const directory = await mkdtemp(join(tmpdir(), "harness-scenarios-"));
   t.after(() => rm(directory, {recursive: true, force: true}));
@@ -132,6 +137,20 @@ test("a Discord credential on a live connection is found, wherever it is", async
     {raw: [["authorization", account.token]]}, {raw: [["sec-websocket-protocol", "v1, " + account.token]]},
     {path: clean.path + "?token=" + encodeURIComponent(account.token)}, {messages: [JSON.stringify({token: account.token})]}
   ]) assert.match(leaks(connection), /Discord token/);
+});
+
+test("member traffic checks allow the account ID and search both OAuth boundaries without printing values", () => {
+  const operator = {host: "intercord.test", received: [account.id], connections: []};
+  const issuer = {received: []};
+  const peer = {answered: [], frames: []};
+  const secret = "synthetic-oauth-fixture-secret";
+  const audit = () => findLeaks({operators: [operator], data: [["member bearer", "synthetic-member-bearer"]],
+    sessions: [peer], assets: {requests: []}, member: {issuer, secrets: [secret]}});
+  assert.deepEqual(audit(), []);
+  issuer.received.push({raw: [["authorization", account.token]]});
+  peer.answered.push({body: Buffer.from("synthetic-member-bearer").toString("base64url")});
+  operator.connections.push({messages: [Buffer.from(Buffer.from(secret).toString("base64url")).toString("base64url")]});
+  assert.deepEqual(audit(), ["Operator data in a Discord request", "Discord client data at the sign-in service", "OAuth data at the community host"]);
 });
 
 test("only uncaught errors from the plugin's bundle count", () => {

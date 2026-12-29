@@ -175,7 +175,12 @@ fn gateway() {
     }
     assert!(std::env::args()
         .skip(1)
+        .filter(|arg| arg != "--nocapture")
         .eq(["--ignored", "--exact", "desktop::supervisor::gateway"]));
+    if mode == "client-harness" {
+        let public_key = std::env::var_os("INTERCORD_HARNESS_ID_KEY").unwrap();
+        return super::client_harness(Path::new(&public_key));
+    }
     subreaper();
     if mode == "cleanup" {
         // Both processes ignore EOF. The grandchild enters a new session

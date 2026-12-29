@@ -4,8 +4,8 @@ defmodule Intercord.Gateway.VoiceSignal do
 
   This module validates wire shape only. It does not admit a member, issue a
   lease, or select an SFU. `docs/voice-chat.md` defines the messages. The
-  client decoder in `packages/protocol/voice.ts` has the same limits, and
-  `voice-signal-vectors.json` beside it tests both. Limits count UTF-8 bytes.
+  client decoder in `apps/vencord/plugin/voiceSignal.ts` has the same limits, and
+  `packages/protocol/voice-signal-vectors.json` tests both. Limits count UTF-8 bytes.
   """
 
   # Receive slots in every offer, and the most people who can publish in a room.
@@ -81,11 +81,12 @@ defmodule Intercord.Gateway.VoiceSignal do
            "seat" => seat,
            "muted" => muted,
            "deafened" => deafened,
-           "takeover" => takeover
+           "takeover" => takeover,
+           "resume" => resume
          } = fields
        )
-       when map_size(fields) == 5 and is_boolean(muted) and is_boolean(deafened) and
-              is_boolean(takeover),
+       when map_size(fields) == 6 and is_boolean(muted) and is_boolean(deafened) and
+              is_boolean(takeover) and is_boolean(resume) and not (takeover and resume),
        do: matches?(channel, ~r/\A[A-Za-z0-9_-]{1,128}\z/) and seat in ["listen", "publish"]
 
   defp valid?(from, type, %{"sdp" => sdp} = fields)
@@ -110,8 +111,12 @@ defmodule Intercord.Gateway.VoiceSignal do
   defp valid?(:client, type, fields) when type in ["renew", "leave"] and map_size(fields) == 0,
     do: true
 
-  defp valid?(:gateway, "ready", %{"expires_in_ms" => expires, "turn" => turn} = fields)
-       when map_size(fields) == 2,
+  defp valid?(
+         :gateway,
+         "ready",
+         %{"expires_in_ms" => expires, "resumed" => resumed, "turn" => turn} = fields
+       )
+       when map_size(fields) == 3 and is_boolean(resumed),
        do: integer?(expires, 1, @max_lease_ms) and valid_turn?(turn, expires)
 
   defp valid?(:gateway, "participants", %{"set" => set, "left" => left} = fields)

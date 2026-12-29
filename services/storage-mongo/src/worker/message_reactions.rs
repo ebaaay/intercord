@@ -86,6 +86,25 @@ pub(super) struct Reaction {
     me: bool,
 }
 
+#[cfg(test)]
+impl Reaction {
+    /// As many reactions as one message can have, each with the longest emoji
+    /// and count.
+    pub(super) fn widest() -> Vec<Self> {
+        let emoji = emojis::iter().flat_map(|emoji| emoji.skin_tones().into_iter().flatten());
+        let mut emoji: Vec<_> = emoji.map(|emoji| emoji.as_str()).collect();
+        emoji.sort_by_key(|emoji| std::cmp::Reverse(emoji.len()));
+        let widest = emoji.into_iter().take(MAX_EMOJI);
+        widest
+            .map(|emoji| Self {
+                emoji: emoji.into(),
+                count: i64::MAX,
+                me: false,
+            })
+            .collect()
+    }
+}
+
 /// Say whether the member's own reaction with this emoji is there. It is there
 /// or not afterwards, so a repeated request changes nothing and needs no nonce.
 #[derive(Deserialize)]

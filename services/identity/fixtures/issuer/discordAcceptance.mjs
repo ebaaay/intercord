@@ -10,7 +10,7 @@ import { mock } from "node:test";
 
 import { createDiscordIdentity } from "../../src/discordIdentity.mjs";
 import { ephemeralTls } from "../../test/ephemeralTls.mjs";
-import { browser, callback, discord, provider } from "../../test/productPeer.mjs";
+import { browser, callback, discord, provider, recordRequest } from "../../test/productPeer.mjs";
 
 const host = "id.intercord.test";
 const issuer = "https://" + host;
@@ -22,11 +22,11 @@ const destination = Object.freeze({
     origin: "https://intercord.test", communityId: "0194ad36-298f-7b7a-aee5-a860e50fef23"
 });
 
-export async function startDiscordIssuer() {
+export async function startDiscordIssuer({ received, discordRequests, bobId, usernames, extraPeople, neighbours = [] } = {}) {
     const cleanup = [];
-    const peer = await provider({ mock, after: run => cleanup.push(run) }, clientId, issuer);
+    const peer = await provider({ mock, after: run => cleanup.push(run) }, clientId, issuer, { received: discordRequests, bobId, usernames, extraPeople });
     const app = createDiscordIdentity({
-        issuer, destination, clientId, clock: Date.now,
+        issuer, destinations: [destination, ...neighbours], clientId, clock: Date.now,
         signingSeed: randomBytes(32), memberKey: randomBytes(32), sessionKey: randomBytes(32)
     });
     const { ca, cert, key } = ephemeralTls(host);
@@ -34,6 +34,7 @@ export async function startDiscordIssuer() {
         cert, key, minVersion: "TLSv1.3", maxVersion: "TLSv1.3", ALPNProtocols: ["http/1.1"],
         maxHeaderSize: 16_384, requestTimeout: 15_000
     }, (req, res) => {
+        recordRequest(received, req);
         app.handler(req, res).catch(() => res.destroy());
     });
     server.maxConnections = 16;
@@ -70,7 +71,7 @@ export async function startDiscordIssuer() {
         return { visit, start, fails, jar };
     }
 
-    async function pair(handle, actor) {
+    async function pair(handle, actor, target = destination) {
         const member = visitor(), other = visitor();
         const before = { ...peer.stats };
         const spent = () => ({
@@ -106,11 +107,12 @@ export async function startDiscordIssuer() {
         assert.ok(!other.jar.has(identityCookie));
         assert.deepEqual(spent(), { grant: 2, profile: 1, rejected: 1 });
 
+        const name = "@" + (usernames?.[actor] ?? actor);
         const account = await member.visit("/pair");
-        assert.ok(account.status === 200 && account.body.includes("@" + actor) && account.body.includes('name="handle"'));
+        assert.ok(account.status === 200 && account.body.includes(name) && account.body.includes('name="handle"'));
         const review = await member.visit("/pair", { handle });
-        assert.ok(review.status === 200 && review.nonce && review.body.includes("@" + actor) &&
-            [destination.name, destination.origin, destination.communityId].every(text => review.body.includes(text)));
+        assert.ok(review.status === 200 && review.nonce && review.body.includes(name) &&
+            [target.name, target.origin, target.communityId].every(text => review.body.includes(text)));
         const approved = await member.visit("/consent", { nonce: review.nonce, action: "approve" });
         assert.ok(approved.status === 200 && approved.body.includes("Last step: go back to Discord"));
     }

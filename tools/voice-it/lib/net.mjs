@@ -48,6 +48,16 @@ export function blockUdp({ network }) {
     return () => ip("rule", "del", ...rule);
 }
 
+// A bad line between a client and the TURN host, in both directions.
+export function badLine({ network }, { loss, delay = 100, jitter = 10 }) {
+    const quality = ["root", "netem", "limit", "5000", "delay", `${delay / 2}ms`, `${jitter}ms`, "loss", `${loss}%`];
+    const ends = [["dev", `to-${network}`], ["dev", "uplink"]];
+    const tc = (index, action, rest) => execFileSync(index ? "ip" : "tc",
+        [...index ? ["netns", "exec", network, "tc"] : [], "qdisc", action, ...ends[index], ...rest], { stdio: ["ignore", "ignore", "pipe"] });
+    for (const index of [0, 1]) tc(index, "replace", quality);
+    return () => { for (const index of [0, 1]) tc(index, "del", ["root"]); };
+}
+
 // A cable between two networks that bypasses the TURN host. Only the proofs use it.
 export function addCable(one, two) {
     ip("-n", one.network, "link", "add", "cable", "type", "veth", "peer", "name", "cable", "netns", two.network);

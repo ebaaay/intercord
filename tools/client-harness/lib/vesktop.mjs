@@ -48,7 +48,8 @@ async function certificates(directory) {
   const key = ["-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes"];
   await openssl("req", "-x509", ...key, "-days", "3650", "-subj", "/CN=Intercord harness", "-keyout", file("ca.key"), "-out", file("ca.crt"));
   await openssl("req", ...key, "-subj", "/CN=harness", "-keyout", file("server.key"), "-out", file("server.csr"));
-  const hosts = ["discord.com", "*.discord.com", "discord.gg", "*.discord.gg", "*.discordapp.com", "*.discordapp.net", "badges.vencord.dev", "intercord.test"];
+  const hosts = ["discord.com", "*.discord.com", "discord.gg", "*.discord.gg", "*.discordapp.com", "*.discordapp.net", "badges.vencord.dev",
+    "intercord.test", "id.intercord.test", "garden.intercord.test"];
   await writeFile(file("extensions"), "subjectAltName=" + hosts.map(host => "DNS:" + host).join());
   await openssl("x509", "-req", "-in", file("server.csr"), "-CA", file("ca.crt"), "-CAkey", file("ca.key"), "-CAcreateserial",
     "-days", "3650", "-extfile", file("extensions"), "-out", file("server.crt"));
@@ -57,8 +58,9 @@ async function certificates(directory) {
   await chmod(file("server.key"), 0o600);
 }
 
-export async function buildVesktop(plugin) {
-  const output = buildDirectory(plugin, {builder: readFileSync(fileURLToPath(import.meta.url)) + readFileSync(join(repository, "tools/stage-lab.mjs"), "utf8")});
+export async function buildVesktop(plugin, member = false) {
+  const fixture = member ? readFileSync(new URL("../member/electron.cjs", import.meta.url), "utf8") : "";
+  const output = buildDirectory(plugin, {builder: readFileSync(fileURLToPath(import.meta.url)) + readFileSync(join(repository, "tools/stage-lab.mjs"), "utf8") + fixture});
   if (existsSync(output)) return output;
   const ws = join(harness, "node_modules/ws");
   const [own, shipped] = [join(ws, "package.json"), join(repository, "package-lock.json")].map(path => JSON.parse(readFileSync(path, "utf8")));
@@ -69,15 +71,24 @@ export async function buildVesktop(plugin) {
   await certificates(partial);
   const staged = join(checkout, "src/userplugins/intercord");
   await rm(staged, {recursive: true, force: true});
-  await run(process.execPath, [join(repository, "tools/stage-lab.mjs"), checkout, "127.0.0.1", join(partial, "ca.crt"), RUN + "/guest"], {stdio: "ignore"});
-  const lab = await readFile(join(staged, "lab.ts"));
-  // stage-lab.mjs always takes the repository's plugin. --plugin may name another copy.
-  await cp(plugin, staged, {recursive: true});
-  await writeFile(join(staged, "lab.ts"), lab);
+  if (member) {
+    await cp(plugin, staged, {recursive: true});
+    await writeFile(join(staged, "signInOrigin.ts"), 'export const signInOrigin = "https://id.intercord.test";\n');
+  } else {
+    await run(process.execPath, [join(repository, "tools/stage-lab.mjs"), checkout, "127.0.0.1", join(partial, "ca.crt"), RUN + "/guest"], {stdio: "ignore"});
+    const lab = await readFile(join(staged, "lab.ts"));
+    // stage-lab.mjs always takes the repository's plugin. --plugin may name another copy.
+    await cp(plugin, staged, {recursive: true});
+    await writeFile(join(staged, "lab.ts"), lab);
+  }
   await cp(ws, join(staged, "node_modules/ws"), {recursive: true});
   await run(process.execPath, ["--require=./scripts/suppressExperimentalWarnings.js", "scripts/build/build.mjs", "--standalone", "--disable-updater"],
     {cwd: checkout, stdio: ["ignore", "ignore", "inherit"]});
   for (const name of bundles) await cp(join(checkout, "dist", name), join(partial, name));
+  if (member) {
+    const main = join(partial, bundles[0]);
+    await writeFile(main, `"use strict";\n{${fixture}\n}\n` + await readFile(main, "utf8"));
+  }
   await writeFile(join(partial, "package.json"), "{}");
   await rename(partial, output);
   return output;
@@ -93,7 +104,8 @@ async function profile(directory, build, operators) {
   await write("state.json", {firstLaunch: false, vencordDir: build, windowBounds: {x: 0, y: 0, width: 1400, height: 900}});
   await write("settings.json", {tray: false, minimizeToTray: false, arRPC: false, enableSplashScreen: false, hardwareAcceleration: false});
   await write("settings/settings.json", {autoUpdate: false, notifyAboutUpdates: false, plugins: {
-    Intercord: {enabled: true, pins: operators.map(({address}, index) => ({name: names[index], address, after: index}))}, NoTrack: {enabled: true}
+    Intercord: {enabled: true, joinedCommunities: {},
+      pins: operators.map(({address, pinName}, index) => ({name: pinName ?? names[index], address, after: index}))}, NoTrack: {enabled: true}
   }});
   return {home, data};
 }
@@ -113,7 +125,9 @@ const starts = {channel: [`discord://-/channels/${guild.id}/${channel.id}`], fri
 export async function openVesktop({assets, build, start = "channel", operators, bridge, holdModule, onSession, onProbe}) {
   const directory = await mkdtemp(join(tmpdir(), "intercord-vesktop-"));
   const violations = new Set();
-  const session = {violations, answered: [], frames: [], log: [], errors: [], held: [], loading: new Set(), page: undefined};
+  const issuer = operators[0].issuer;
+  const session = {violations, answered: [], frames: [], log: [], errors: [], held: [], loading: new Set(), page: undefined, member: !!issuer};
+  const routes = issuer ? [...operators, issuer] : operators;
   const released = new Promise(resolve => { session.release = resolve; });
   const violation = text => violations.add(text);
   let last = Date.now(), ended = false;
@@ -139,7 +153,7 @@ export async function openVesktop({assets, build, start = "channel", operators, 
     const {home, data} = await profile(directory, build, operators);
     const front = await openFront({
       path: join(directory, "front"), tls: {key: await readFile(join(build, "server.key")), cert: await readFile(join(build, "server.crt"))},
-      assets, operators, faults: bridge.faults, via: bridge.via, session, violation, activity, holdModule, released
+      assets, operators: routes, faults: bridge.faults, via: bridge.via, session, violation, activity, holdModule, released
     });
     cleanup.push(() => front.close());
     const display = await startDisplay();
@@ -158,10 +172,11 @@ export async function openVesktop({assets, build, start = "channel", operators, 
     cleanup.push(() => gate.close());
 
     const options = {
-      front: join(directory, "front"), debug, folders: [app, build, directory], guestToken: operators[0].token, uid: process.getuid(), gid: process.getgid(), probe: !!onProbe,
+      front: join(directory, "front"), debug, folders: [app, build, directory], guestToken: operators[0].token, uid: process.getuid(), gid: process.getgid(), probe: !!onProbe, member: !!issuer,
       args: [join(app, "vesktop"), "--remote-debugging-port=9222", "--lang=en-US", ...starts[start]],
       // Nothing else of the harness's environment, which may name other services.
-      env: {PATH: process.env.PATH, HOME: home, LANG: "en_US.UTF-8", DISPLAY: display.name, VENCORD_USER_DATA_DIR: data}
+      env: {PATH: process.env.PATH, HOME: home, LANG: "en_US.UTF-8", DISPLAY: display.name, VENCORD_USER_DATA_DIR: data,
+        ...issuer && {INTERCORD_HARNESS_CA: join(build, "ca.crt"), INTERCORD_HARNESS_PAIR: join(directory, "pair")}}
     };
     const child = spawn("unshare", ["--user", "--map-root-user", "--net", "--mount", "--pid", "--fork", "--kill-child", "--mount-proc", "--",
       process.execPath, fileURLToPath(new URL("fence.mjs", import.meta.url)), JSON.stringify(options)], {stdio: ["ignore", "pipe", "pipe"]});
@@ -176,7 +191,10 @@ export async function openVesktop({assets, build, start = "channel", operators, 
       const [, kind, value] = /^fence-(\w+) (.*)$/.exec(line) ?? [];
       if (kind === "name") {
         const name = JSON.parse(value);
-        if (!expected(name, operators)) violation("Lookup of " + name);
+        if (!expected(name, routes)) {
+          if (session.member) session.answered.push({lookup: name});
+          violation("Lookup of " + name);
+        }
       } else if (kind === "sandbox") sandbox(JSON.parse(value));
       else if (kind === "probe") onProbe(JSON.parse(value));
       else if (kind === "exit" && !ended) violation("Vesktop stopped with " + value);
@@ -199,6 +217,8 @@ export async function openVesktop({assets, build, start = "channel", operators, 
     const page = session.page = find();
     page.setDefaultTimeout(15_000);
     watchPage(session, violation);
+    session.downloadDirectory = directory;
+    if (issuer) session.pairFile = options.env.INTERCORD_HARNESS_PAIR;
     await session.context.grantPermissions(["clipboard-read", "clipboard-write"], {origin: "https://discord.com"});
     return session;
   } catch (error) {

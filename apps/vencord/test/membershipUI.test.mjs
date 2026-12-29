@@ -16,6 +16,38 @@ const attachments = await import("../plugin/attachment.ts");
 const active = { state: "active", memberId: alice };
 const inactive = { state: "inactive", memberId: alice };
 
+function signInScreen() {
+    const selector = '.ic-rail-icon[aria-selected="true"]';
+    const pin = { matches: query => query.split(",").includes(selector), focus: () => { document.activeElement = pin; } };
+    const heading = { matches: () => false, focus: () => { document.activeElement = heading; } };
+    const document = { body: {}, activeElement: pin, querySelector: query => query === selector ? pin : null };
+    const ui = createRuntime({ globals: { document }, commit(_tree, all) {
+        const title = all(node => node.type === "h2")[0];
+        if (title) title.props.ref.current = heading;
+    } });
+    const membership = { observe: async () => destination, cancel: async () => {}, close: async () => {} };
+    const { Membership } = ui.load("Membership.tsx", "", { membership });
+    const props = { accountId: "123", address, onClose: () => { document.activeElement = document.body; }, children: () => null };
+    ui.render(Membership, props);
+    return { ui, pin, heading, document };
+}
+
+test("opening the sign-in screen from the selected pin focuses its heading", async () => {
+    const { ui, document, heading, pin } = signInScreen();
+    assert.equal(document.activeElement, pin, "Checking the community must keep focus on the pin");
+    await ui.settle();
+    assert.ok(ui.button("Sign in to join"));
+    assert.equal(document.activeElement, heading);
+});
+
+test("cancelling the sign-in screen returns focus to the selected pin", async () => {
+    const { ui, document, heading, pin } = signInScreen();
+    await ui.settle();
+    document.activeElement = heading;
+    ui.button("Cancel").props.onClick();
+    assert.equal(document.activeElement, pin);
+});
+
 // Run the real click, status, history and editor callbacks with synthetic IPC.
 // No network, host credentials, Discord runtime or real timers are involved.
 function fixture(overrides = {}, api = {}, accountId = "123", room = {}) {
@@ -86,9 +118,11 @@ function fixture(overrides = {}, api = {}, accountId = "123", room = {}) {
         screen = next?.state === "active" && next.confirmation
             ? { ...next.confirmation, session: next.session } : next;
     }
-    const required = { current: false }, left = [];
+    const required = { current: false }, left = [], closed = [];
     function start() {
-        close = openVisit(client, { accountId, address, onClose: () => display(undefined), onLeft: host => left.push(host.name) }, display, start, required);
+        // As the real Membership does, end the last visit before the next one.
+        close?.();
+        close = openVisit(client, { accountId, address: room.address ?? address, onClose: () => { closed.push(true); display(undefined); }, onLeft: host => left.push(host.name) }, display, start, required);
     }
     start();
     function find(node, match) {
@@ -100,7 +134,7 @@ function fixture(overrides = {}, api = {}, accountId = "123", room = {}) {
     }
     return {
         get screen() { return screen; },
-        calls, apiCalls, left, chat, timers, states, ownershipSummary, ownershipView,
+        calls, apiCalls, left, closed, chat, timers, states, ownershipSummary, ownershipView,
         close() { close(); display(undefined); cleanup.splice(0).forEach(fn => fn?.()); },
         directory: () => loadDirectory(address, screen.session),
         // The list of names and values above the text, as shown.
@@ -365,9 +399,86 @@ test("cancellation and account changes invalidate old prompts and late identity 
         delayed.resolve(active);
         await setImmediate();
         assert.equal(ui.screen?.session, undefined);
+        assert.equal(ui.screen?.title, cancel ? "Intercord ID test sign-in" : undefined);
         assert.equal(ui.timers.size, 0);
-        assert.deepEqual(ui.calls.map(([key]) => key), cancel ? ["observe", "signIn", "cancel", "close"] : ["observe", "signIn", "close"]);
+        assert.deepEqual(ui.calls.map(([key]) => key), cancel ? ["observe", "signIn", "cancel", "close", "observe"] : ["observe", "signIn", "close"]);
     }
+});
+
+test("cancelling a sign-in shows the sign-in screen again, and a late answer changes nothing", async () => {
+    for (const late of [active, inactive, { state: "failed", reason: "cancelled" }, { state: "expired" }]) {
+        // The answer comes late to the request itself, or to a check while the browser or the code prompt waits.
+        for (const polling of [false, true]) {
+            const delayed = Promise.withResolvers();
+            const ui = fixture(polling ? { signIn: () => ({ state: "pending" }), status: () => delayed.promise } : { signIn: () => delayed.promise });
+            await setImmediate();
+            ui.action("Sign in to join")();
+            await setImmediate();
+            const poll = polling ? ui.tick(750) : undefined;
+            const cancel = ui.action("Cancel");
+            cancel();
+            await setImmediate();
+            cancel();
+            const shown = ui.screen;
+            assert.equal(shown.title, "Intercord ID test sign-in");
+            delayed.resolve(late);
+            await poll;
+            await setImmediate();
+            assert.equal(ui.screen, shown);
+            assert.equal(ui.timers.size, 0);
+            assert.equal(ui.closed.length, 0);
+            const visits = ui.calls.filter(([key]) => key === "observe").map(([, visit]) => visit);
+            assert.equal(visits.length, 2);
+            assert.notEqual(visits[0], visits[1]);
+            assert.deepEqual(ui.calls.filter(([key]) => key === "cancel" || key === "close"), [["cancel", visits[0]], ["close", visits[0]]]);
+            ui.close();
+        }
+    }
+});
+
+test("after a cancelled sign-in one can start over", async t => {
+    const lab = hostFixture(t);
+    const ui = desktop("123");
+    await settle(ui);
+    ui.action("Sign in to join")();
+    ui.action("Cancel")();
+    await settle(ui);
+    for (let i = 0; i < 32 && ui.screen.title === "Checking community"; i++) await setImmediate();
+    assert.equal(ui.screen.title, "Intercord ID test sign-in");
+    assert.ok(!lab.requests.some(r => r.path.endsWith("/membership/resume")));
+    ui.action("Sign in to join")();
+    await settle(ui);
+    assert.equal(ui.screen.title, "You're not a member yet");
+    ui.close();
+});
+
+test("the other screens still close the community, and so does leaving it while signing in", async () => {
+    const never = () => new Promise(() => {});
+    for (const [overrides, steps, label] of [
+        [{ observe: never }, [], "Cancel"],
+        [{}, [], "Cancel"],
+        [{}, ["Sign in to join"], "Cancel"],
+        [{ join: never }, ["Sign in to join", "Join community"], "Close"]
+    ]) {
+        const ui = fixture(overrides);
+        await setImmediate();
+        for (const step of steps) {
+            ui.action(step)();
+            await setImmediate();
+        }
+        ui.action(label)();
+        assert.equal(ui.closed.length, 1);
+        assert.equal(ui.screen, undefined);
+        assert.equal(ui.calls.filter(([key]) => key === "observe").length, 1);
+    }
+    // Escape and the rail end the visit without pressing Cancel.
+    const ui = fixture({ signIn: () => ({ state: "pending" }) });
+    await setImmediate();
+    ui.action("Sign in to join")();
+    await setImmediate();
+    ui.close();
+    assert.deepEqual(ui.calls.map(([key]) => key), ["observe", "signIn", "close"]);
+    assert.equal(ui.timers.size, 0);
 });
 
 test("only an inactive member after consent can submit an invite, once", async t => {
@@ -478,6 +589,39 @@ test("an invite for another community is not sent to this one", async t => {
     ui.close();
 });
 
+test("whole invites treat the bare domain as the discovered default in both directions", async t => {
+    const [domain] = address.split("/");
+    for (const [joining, target, defaultSlug, matches] of [
+        [address, domain, "other", false], [domain, domain + "/other", "retro", false],
+        [address, domain, "retro", true], [domain, address, "retro", true]
+    ]) {
+        await t.test(`${target} at ${joining} (${matches ? "default" : "distinct"})`, async t => {
+            const code = Buffer.alloc(32, 9).toString("base64url");
+            const lab = hostFixture(t, { invite: code });
+            lab.metadata.membership.direct = false;
+            if (!matches) {
+                lab.discovery.communities.other = "unrelated";
+                lab.discovery.default = defaultSlug;
+            }
+            const ui = desktop("101", { address: joining });
+            t.after(() => ui.close());
+            await settle(ui);
+            ui.action("Sign in")();
+            await settle(ui);
+            const before = lab.requests.length;
+            ui.action("Join with invite", target + "#" + code)();
+            await settle(ui);
+            if (matches) {
+                assert.equal(ui.screen.session?.memberId, alice);
+                assert.equal(lab.requests.filter(request => request.body?.invite === code).length, 1);
+            } else {
+                assert.equal(lab.requests.length, before);
+                assert.match(ui.screen.problem, /It was not sent/);
+            }
+        });
+    }
+});
+
 test("a discovered alias accepts the invite and an unlisted name sends nothing", async t => {
     const code = Buffer.alloc(32, 9).toString("base64url");
     const lab = hostFixture(t, { invite: code });
@@ -501,18 +645,20 @@ test("a discovered alias accepts the invite and an unlisted name sends nothing",
 });
 
 test("an invite through a discovered alias stays private if it can no longer be verified", async t => {
-    for (const discoveryFails of [false, true]) await t.test(discoveryFails ? "lookup fails" : "alias moves", async t => {
+    for (const change of ["alias moves", "lookup fails", "default moves"]) await t.test(change, async t => {
         const code = Buffer.alloc(32, 9).toString("base64url");
         const lab = hostFixture(t, { invite: code });
-        lab.discovery.communities.arcade = id;
+        lab.discovery.communities.arcade = change === "default moves" ? "unrelated" : id;
         lab.metadata.membership.direct = false;
         const ui = desktop("101");
         await settle(ui);
         ui.action("Sign in")();
         await settle(ui);
-        if (discoveryFails) lab.discovery.version = 2;
+        if (change === "lookup fails") lab.discovery.version = 2;
+        else if (change === "default moves") lab.discovery.default = "arcade";
         else lab.discovery.communities.arcade = "unrelated";
-        ui.action("Join with invite", "intercord.test/arcade#" + code)();
+        const target = change === "default moves" ? "intercord.test" : "intercord.test/arcade";
+        ui.action("Join with invite", target + "#" + code)();
         await settle(ui);
         assert.equal(ui.screen.state, "prompt");
         assert.equal(lab.requests.some(request => request.body?.invite === code), false);

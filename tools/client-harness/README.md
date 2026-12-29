@@ -16,7 +16,7 @@ You need Node.js 24, Elixir 1.18 with OTP 27, Git and OpenSSL. Downloads, builds
 
 - Vencord's web build with the plugin from `apps/vencord/plugin`, in a new Chromium profile for each scenario. `--plugin DIR` tests another copy.
 - The repository's real gateway, once per host, with its own store and guest token.
-- The plugin's own `chat.ts` and `liveBridge.ts` in Node, in place of the desktop app's IPC. One scenario also covers Vencord Web, where the browser contacts the operator itself over TLS.
+- The plugin's own `chat.ts` and `liveBridge.ts` in Node, in place of the desktop app's IPC. The harness also opens Vencord Web over direct TLS to the operator.
 
 It does not cover `native.ts`, Electron, real member sessions or a real account's data. The next section covers the first two. The lab gateway has no members or forums, so `forum-scroll` answers those calls itself, from [member.mjs](lib/member.mjs). It covers the plugin's views in Discord's layout, not a server.
 
@@ -40,7 +40,27 @@ One way out remains. The harness really downloads Discord's public files, by the
 
 Vesktop has Node's inspector switched off, so Playwright connects to Chromium's debugging port. The scenarios left out here are listed with their reasons in [vesktop/index.mjs](vesktop/index.mjs), and the run prints them.
 
-It does not cover Windows, Discord's own app, member sessions or a real account. The lab build takes a fixed route to its host, so the public DNS rules of `native.ts` stay with their unit tests.
+The guest run takes a fixed route to the lab host. It uses Linux and an invented account.
+
+### Signed-in members in Vesktop
+
+Install the root and identity dependencies with `npm ci --ignore-scripts` and `npm ci --prefix services/identity --ignore-scripts` from the repository root. Run the setup above, then set `INTERCORD_TEST_MONGOD` to the absolute path of MongoDB 8.0.40 and run `npm run check:member` from this directory. This Linux run also needs Rust and Cargo to build the port fixture.
+
+`member-channels` uses the MongoDB port fixture for a real worker and member gateway. The generated Vencord build pins a test issuer and trusts the harness's certificate authority in Node. The harness answers the Electron consent prompt, captures the clipboard write and intercepts the browser launch. It passes the code to the issuer fixture's simulated browser, so no system browser opens. The invented account signs in and joins from the page. A second member sets up the channels and sends the live post. The leak check also searches the issuer and its simulated Discord peer's request records, the host's authenticated socket, and the fixture owner's requests.
+
+`member-actions` signs in the same way. It uses Discord's message toolbar, context menu and keyboard to reply, edit and delete, checks the results against the fixture owner's history, and drops an acknowledgement to exercise Retry. It pauses renderer timers to check live edits and parent deletion, then measures 12 quiet seconds with the socket open. The proxy can cut just the member's socket, so the scenario can check that polling removes a missed deletion. Finally, the fixture owner revokes posting and then viewing, and the scenario checks that the composer, channel and messages disappear without a reload.
+
+`member-admin` creates, renames, moves, reorders, hides, restores and deletes a text channel using Server Settings while a signed-in fixture member observes the host. In a fresh Vesktop profile the ordinary member sees the changes made by the fixture owner. The scenario checks the host's refusal of member management requests, the slowmode countdown and preserved draft, the owner's bypass, and the directory across socket reconnects and reopening the community. The fixture prepares the two categories and their anchor channel.
+
+`member-admin-catalog` uses two signed-in Vesktop profiles to check category and announcement management, announcement posting rights, category permission inheritance, and permissions when moving a channel. The owner makes changes through Server Settings and the member sees their effects live and after reconnecting.
+
+`member-roles` opens two signed-in Vesktop profiles. The owner uses Server Settings for category, channel and member overwrites and the signed-in fixture for role changes. It compares both screens with direct history and post requests, checks the owner-only role command, and exercises live revocation, missed revocation on reconnect, and member-list order and colors.
+
+`member-media` uses two signed-in Vesktop profiles to send a picture and a file through the picker, see the live post, and verify the downloaded bytes. It checks picker and host refusals against MongoDB and the private object directory, including upload refusals during a timeout. It checks download access after a channel is hidden, a member is kicked and the message is deleted. The leak audit includes attachment filenames and IDs. The fixture uses a 1 MiB file limit and a two-file message limit; the host checks file count at posting, not during separate uploads.
+
+`member-moderation` uses the member menu and server settings as the owner, then opens a fresh profile as the affected member. It checks timeout expiry, removal and reconnects, kick and ban notices, sign-in and rejoining after removal, and rank checks in the menu and at the host. It reads the moderation receipts directly from the fixture's MongoDB and checks them against the successful requests.
+
+`member-ownership` puts both signed-in profiles in two communities, with one gateway and worker per community and a shared MongoDB database. It compares the second community's complete responses and stored rows across a transfer and restart. The fixture extends the original proof receipts' expiry for comparison, then allows new receipts when the profiles sign in again. The real issuer scopes member IDs to each community. The [two-community worker test](../../services/storage-mongo/tests/port/two_communities.rs) also checks consent for the identical recipient ID and generation in both communities.
 
 ## Network rules
 
@@ -60,7 +80,13 @@ The page runs Discord's live code, so Chromium must start with its own sandbox. 
 
 ## Results
 
-The run exits with 0 only if every name in [scenarios/index.mjs](scenarios/index.mjs), the patch check and the network check ran and passed. A scenario or check also fails after three minutes, not counting the gateway's start, or if the plugin leaves an error uncaught. `results.json` names the plugin's hash, the repository commit, the Discord build and the pinned versions. `--only NAME,NAME` runs part of the list for development and always exits with 1. `--jobs N` sets how many run at once, 3 by default.
+The run exits with 0 only if every required scenario in [scenarios/index.mjs](scenarios/index.mjs) and the applicable patch and network checks ran and passed. A scenario or check also fails after three minutes, not counting the gateway's start, or if the plugin leaves an error uncaught. `results.json` names the plugin's hash, the repository commit, the Discord build and the pinned versions. `--only NAME,NAME` runs part of the list for development and always exits with 1. `--jobs N` sets how many run at once, 3 by default.
+
+The web and both Vesktop suites require `discord-return`. It checks the Discord draft, conversation, focus and menu against the original view and scroll against Discord's own Friends round trip. The web suite also requires direct Vencord Web hover, menus, keyboard, axe and return checks. The signed-in Vesktop suite requires the member axe check.
+
+The axe check compares with Discord's own page in the same session and prints matching Discord rule IDs. The web bridge uses fixtures for settings and forums. The member check scans real signed-in surfaces, including consent, pending sign-in, settings, invites, the forum and the member popout.
+
+For the screen reader comparison, dispatch **Client harness** with **Compare NVDA speech on hosted Windows** enabled. On a disposable hosted Windows desktop, run setup, install headed Chromium with `node --import ./lib/config.mjs node_modules/playwright-core/cli.js install chromium`, then run `./nvda.ps1` from this directory. The script checks logged NVDA speech by action using the invented Discord account and the lab's writable web bridge. It downloads a signed portable copy for the run and prints its speech log before cleanup.
 
 `patch-drift` loads all of Discord's modules. Each patch must match exactly one module, and each replacement must change it and still parse. A patch that matches several modules fails, because Vencord patches whichever loads first.
 

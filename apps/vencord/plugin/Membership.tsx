@@ -11,6 +11,7 @@ import { captureAdmissionFocus, type AdmissionFocus } from "./admissionFocus";
 import { cancel, discordText, leaveServer } from "./discordText";
 import { dropDrafts } from "./draftStore";
 import { type InviteActions, inviteActions } from "./inviteActions";
+import { activePinSelector } from "./messageKeys";
 import { pressGuard } from "./pressGuard";
 import { forgetInvite, waitingInvite } from "./inviteCodes";
 import { pastedInvite } from "./inviteTarget";
@@ -169,9 +170,9 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
         (keep ? bridge.hide(visit) : bridge.close(visit)).catch(() => {});
     }
 
-    function prompt(title: string, detail: string, action?: Prompt["action"], cancel = false, bare = false): View {
+    function prompt(title: string, detail: string, action?: Prompt["action"], cancel: boolean | "restart" = false, bare = false): View {
         const screen: Prompt = {
-            state: "prompt", destination: bare ? undefined : destination, title, detail, cancel,
+            state: "prompt", destination: bare ? undefined : destination, title, detail, cancel: !!cancel,
             action: action && {
                 ...action,
                 run: invite => { if (current === screen) action.run(invite); }
@@ -180,7 +181,9 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
                 if (current !== screen) return;
                 if (cancel) bridge.cancel(visit).catch(() => {});
                 close();
-                onClose();
+                // Stopping a sign-in leads back to the sign-in screen, on a new visit.
+                if (cancel === "restart") retry();
+                else onClose();
             }
         };
         show(screen);
@@ -468,7 +471,7 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
             : prompt("Signing in", "Continue in your browser. The page asks for the code from the desktop prompt either before or after you sign in there. You have two minutes. " +
                 "If no page opened, or it opened with the wrong Discord account, type " +
                 (host.issuer ? host.issuer + "/pair" : "the address from the desktop prompt") +
-                " into the browser where the right account is signed in, and paste the code there.", undefined, true);
+                " into the browser where the right account is signed in, and paste the code there.", undefined, "restart");
         function result(status: MembershipStatus) {
             if (current !== screen || status.state === "pending") return;
             if (status.state === "expired") return expired();
@@ -541,7 +544,10 @@ function MembershipPrompt({ screen, bindRegion }: { screen: Prompt; bindRegion?:
     const heading = useRef<HTMLHeadingElement>(null);
     useLayoutEffect(() => {
         const focus = document.activeElement;
-        if (focus === document.body || focus?.matches('.ic-rail-icon[aria-pressed="true"],[data-ic-slot="page"]')) heading.current?.focus();
+        // The initial check may give way to the community without a sign-in prompt.
+        // Keep the pin focused until there is an action to take.
+        if (focus === document.body || focus?.matches('[data-ic-slot="page"]') ||
+            (screen.action && focus?.matches(activePinSelector))) heading.current?.focus();
     }, [screen]);
     const { destination } = screen;
     return <main className="ic-membership" ref={bindRegion}>
@@ -611,7 +617,7 @@ export function Membership({ address, accountId, onClose, onJoined, onLeft, chil
     useLayoutEffect(() => {
         if (!membership) return;
         function dismiss() {
-            const pin = document.querySelector<HTMLElement>('.ic-rail-icon[aria-pressed="true"]');
+            const pin = document.querySelector<HTMLElement>(activePinSelector);
             onClose();
             pin?.focus();
         }

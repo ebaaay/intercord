@@ -18,6 +18,16 @@ const TextIcon = findExportedComponentLazy("TextIcon");
 const AnnouncementsIcon = findExportedComponentLazy("AnnouncementsIcon");
 const PinIcon = findExportedComponentLazy("PinIcon");
 
+// The overlay uses buttonProps for the focused element. Top-level aria-current
+// is discarded before it reaches that element.
+export const channelCurrentPatch = {
+    find: /showUnread:\i=!1,ref:\i,"aria-label":\i,\.\.\.\i/,
+    replacement: {
+        match: /(showUnread:\i=!1,ref:\i,"aria-label":\i,\.\.\.(\i)\}=.{0,340}?buttonProps:\{\.\.\.\i,id:\i,role:"button")/,
+        replace: '$1,"aria-current":$2["aria-current"]'
+    }
+};
+
 interface Props {
     ids: ViewIds;
     address: string;

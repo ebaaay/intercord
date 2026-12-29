@@ -224,7 +224,7 @@ export function CommunityOverview({ session, guard, onSaved }: SettingsPageProps
 
     const theirs = (field: "name" | "description") => conflict && differs(field, conflict.before, conflict.after) &&
         differs(field, draft, conflict.after) ? conflict.after[field] : undefined;
-    const readOnly = refused || guard.ended;
+    const readOnly = refused || guard.ended || guard.revoked;
     return <SettingsForm guard={guard} status={status} dirty={dirty} saving={busy === "saving"} stay={refused && !!base}
         blocked={busy !== undefined || !!nameProblem || !!descriptionProblem}
         onSave={() => base && void save(base)} onReset={() => base && void reset(base)}>
