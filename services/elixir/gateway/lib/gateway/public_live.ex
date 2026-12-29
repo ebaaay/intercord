@@ -4,6 +4,8 @@ defmodule Intercord.Gateway.PublicLive do
   alias Intercord.Gateway.{LiveFeed, LiveSocket, PublicLiveSlots, Retro}
 
   @missing {:error, :not_found}
+  # Leave after two missed heartbeats even if the feed process is still alive.
+  @idle_timeout 10_000
 
   def stream(conn, %{"scope" => scope}) do
     conn = put_resp_header(conn, "cache-control", "no-store")
@@ -103,6 +105,8 @@ defmodule Intercord.Gateway.PublicLive do
           {:web_live, ^ref, notice} -> {:notice, notice}
           {:web_end, ^ref} -> :end
           {:DOWN, ^monitor, :process, _, _} -> :end
+        after
+          @idle_timeout -> :end
         end
     end
   end
