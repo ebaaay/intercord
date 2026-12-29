@@ -68,6 +68,7 @@ fn a_kicked_member_learns_it_on_every_worker() {
 #[ignore = "supply a pinned local mongod for the private temporary server"]
 fn a_ban_is_told_only_while_it_holds_and_a_departure_never() {
     let fixture = Fixture::create();
+    fixture.skip_final_check("it changes a Discord ID by hand");
     let (mut left, mut right) = start(&fixture);
     assert_eq!(left.send(ban("ban-1"))["ok"], true);
     left.reject(auth("target"), "unauthorized: banned");

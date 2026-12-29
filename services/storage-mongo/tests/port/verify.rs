@@ -1,7 +1,11 @@
 //! `intercord-mongo --verify` against a real server: a community with a row in
 //! every collection is sound, also while it is in use, and each kind of damage
 //! to it is found.
-use super::{two_communities::keep_proofs, *};
+use super::{
+    message_actions::{delete, edit, reply, say},
+    two_communities::keep_proofs,
+    *,
+};
 use intercord_storage_mongo::schema::collections;
 use mongodb::bson::{Bson, RawDocumentBuf};
 use std::{os::unix::fs::PermissionsExt, path::PathBuf, process::Output, sync::atomic};
@@ -9,6 +13,31 @@ use std::{os::unix::fs::PermissionsExt, path::PathBuf, process::Output, sync::at
 const CONTENT: &str = "a private message";
 /// The least that `--verify` needs.
 const RIGHTS: &[&str] = &["find", "listCollections", "listIndexes"];
+
+const DESCRIPTION: &str = "A community for classic games, hardware and high scores.";
+
+/// Give an upload the ID that workers from before files had their own did.
+fn name_by_content(db: &Database, file: &Value) -> Value {
+    let file = file.as_str().unwrap();
+    let uploads = db.collection::<Document>("attachments");
+    let mut row = uploads
+        .find_one_and_delete(doc! {"_id.attachment":file})
+        .run()
+        .checked()
+        .unwrap();
+    let old = format!("att-{}", row.get_str("sha256").unwrap());
+    row.get_document_mut("_id")
+        .unwrap()
+        .insert("attachment", &old);
+    uploads.insert_one(row).run().checked();
+    let receipts = db.collection::<Document>("attachment_nonces");
+    let renamed = receipts
+        .update_one(doc! {"attachment":file}, doc! {"$set":{"attachment":&old}})
+        .run()
+        .checked();
+    assert_eq!(renamed.modified_count, 1);
+    old.into()
+}
 
 fn member(letter: char) -> String {
     format!("m_{}", letter.to_string().repeat(43))
@@ -36,7 +65,7 @@ pub fn populate(fixture: &Fixture) -> Port {
         .checked();
 
     // The first upload is stored in the database, because this worker has no
-    // directory for files.
+    // directory for files. Its ID is as old as that.
     let mut without_files = command(fixture);
     without_files.env_remove("INTERCORD_ATTACHMENT_OBJECT_DIR");
     let mut port = Port::spawn(without_files);
@@ -55,6 +84,7 @@ pub fn populate(fixture: &Fixture) -> Port {
         "YQ==",
     );
     let inline = send(inline)["attachment"]["id"].clone();
+    let inline = name_by_content(&db, &inline);
     drop(port);
     // An upload in a channel where nobody has posted yet.
     sound(fixture);
@@ -100,7 +130,7 @@ pub fn populate(fixture: &Fixture) -> Port {
         json!([]),
     ));
 
-    // The same file twice: once named by its content and once by its upload.
+    // The same file twice.
     let file = attachment_upload(
         "bob",
         "general",
@@ -164,6 +194,46 @@ pub fn populate(fixture: &Fixture) -> Port {
         CONTENT,
         "private",
     ));
+
+    // One channel is deleted. In the other one, messages are answered, edited
+    // and deleted, by their author and by the owner.
+    let create = |name: &str| {
+        json!({"op":"create_channel","session":hash("ann"),"name":name,"type":"text",
+        "parent":null,"request_id":name})
+    };
+    let gone = send(create("gone"))["channel"].clone();
+    send(
+        json!({"op":"delete_channel","session":hash("ann"),"channel":gone,"name":"gone",
+        "request_id":"delete-gone"}),
+    );
+    let news = send(create("news"))["channel"].as_str().unwrap().to_owned();
+    send(say("bob", &news, "v1", CONTENT));
+    send(reply("cara", &news, "v2", CONTENT, "msg-1"));
+    send(edit("bob", &news, "msg-1", "v3", "an edited message"));
+    let draft = attachment_upload(
+        "bob",
+        &news,
+        &test_nonce(),
+        "d.txt",
+        "text/plain",
+        "aGVsbG8=",
+    );
+    let mut with_file = say("bob", &news, "v4", "");
+    with_file["attachments"] = json!([send(draft)["attachment"]["id"]]);
+    send(with_file);
+    send(delete("bob", &news, "msg-3", "v5"));
+    send(say("cara", &news, "v6", CONTENT));
+    send(delete("ann", &news, "msg-4", "v7"));
+    send(
+        json!({"op":"mark_read","session":hash("bob"),"revision":0,"marks":[
+        {"channel":news,"message":"msg-2","unread":false},
+        {"channel":"general","message":"msg-1","unread":true}]}),
+    );
+    send(
+        json!({"op":"update_settings","session":hash("ann"),"revision":0,
+        "from":{"name":"Retro Games","description":DESCRIPTION,"direct":true},
+        "name":"Retro Arcade","description":DESCRIPTION,"direct":true,"request_id":"rename"}),
+    );
 
     // One invite that works, and one that was revoked.
     for request in ["keep", "drop"] {
@@ -241,8 +311,8 @@ fn damaged(fixture: &Fixture, problem: &str) {
     );
     assert!(!report.contains("No problems"));
     for private in [
-        "m_a", "m_b", "m_c", "m_d", "m_e", "m_f", "m_g", "spam", CONTENT, "general", "Retro",
-        ".txt", "0194",
+        "m_a", "m_b", "m_c", "m_d", "m_e", "m_f", "m_g", "spam", CONTENT, "general", "news",
+        "Retro", ".txt", "0194",
     ] {
         assert!(!report.contains(private), "{report}");
     }
@@ -328,7 +398,7 @@ fn a_community_in_use_is_sound() {
     unchecked(verify(&fixture), "This community does not exist.");
     assert!(fixture.open(COMMUNITY, "Retro Games"));
     // Nobody has joined yet.
-    assert!(sound(&fixture).starts_with("Checked 4 rows and 0 attachment files."));
+    assert!(sound(&fixture).starts_with("Checked 5 rows and 0 attachment files."));
     let mut port = populate(&fixture);
     let db = fixture.database();
     for collection in collections() {
@@ -382,6 +452,28 @@ fn a_community_in_use_is_sound() {
                 message["nonce"] = json!(test_nonce());
                 let reply = other.send(message);
                 assert!(reply["ok"] == true || reply["error"] == "rate_limited");
+                let Some(id) = reply["message"]["id"].as_str() else {
+                    continue;
+                };
+                for (round, change) in [
+                    edit("cara-2", "general", id, "", "an edited message"),
+                    json!({"op":"mark_read","session":hash("cara-2"),"revision":0,
+                        "marks":[{"channel":"general","message":id,"unread":false}]}),
+                    delete("cara-2", "general", id, ""),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let mut change = change;
+                    if round != 1 {
+                        change["nonce"] = json!(test_nonce());
+                    }
+                    let reply = other.send(change);
+                    assert!(
+                        reply["ok"] == true || reply["error"] == "rate_limited",
+                        "{reply}"
+                    );
+                }
             }
         });
         let writer = scope.spawn(|| {
@@ -449,11 +541,21 @@ fn each_kind_of_damage_is_found() {
     // A row that the worker cannot read, and a collection that lost its rows.
     // Nothing else records proofs, consents or unused invites.
     for collection in collections().iter().map(|collection| collection.name) {
+        // Later versions may add fields to a finished upgrade. See below.
+        if collection == "upgrades" {
+            continue;
+        }
         let unreadable = format!("{collection}: rows that the worker cannot read: 1\n");
         spoil(&fixture, &db, collection, &unreadable, |rows| {
             rows[0].insert("extra", 1);
         });
-        let unrecorded = ["proofs", "ownership_consents", "invites"];
+        let unrecorded = [
+            "invites",
+            "message_limits",
+            "ownership_consents",
+            "proofs",
+            "read_states",
+        ];
         if !unrecorded.contains(&collection) {
             spoil(&fixture, &db, collection, "", |rows| rows.clear());
         }
@@ -482,6 +584,10 @@ fn each_kind_of_damage_is_found() {
                 || found.get_str("event") == Ok("roles")
                 || found.get_str("event") == Ok("ownership_transfer_receipt")
                 || found.get_str("event") == Ok("invite_revoked")
+                || found.get_str("event") == Ok("settings_changed")
+                || found.get_str("event") == Ok("channel_changed")
+                // A file that was withdrawn is in no message.
+                || found.get_bool("revoked") == Ok(true)
                 || found.get_str("attachment") == Ok(&inline)
             {
                 continue;
@@ -498,6 +604,8 @@ fn each_kind_of_damage_is_found() {
         }
     };
     let ann = member('a');
+    let in_general =
+        |row: &Document| row.get_document("_id").unwrap().get_str("channel") == Ok("general");
     for (collection, problem, field, value) in [
         (
             "policies",
@@ -653,13 +761,18 @@ fn each_kind_of_damage_is_found() {
                     .unwrap();
                 row.insert(field, value.clone());
             }),
-            // Two receipts for one message, with the second message unanswered.
+            // Two receipts for one message.
             ("nonces", "seq") => spoil(&fixture, &db, collection, problem, |rows| {
-                let (mut copy, last) = (rows[0].clone(), rows.len() - 1);
+                let mut copy = rows.iter().find(|row| in_general(row)).unwrap().clone();
                 let mut id = copy.get_document("_id").unwrap().clone();
                 id.insert("nonce", "another");
                 copy.insert("_id", id);
-                rows[last] = copy;
+                rows.push(copy);
+            }),
+            // Messages there were never edited or deleted.
+            ("messages" | "nonces", _) => spoil(&fixture, &db, collection, problem, |rows| {
+                let row = rows.iter_mut().find(|row| in_general(row)).unwrap();
+                row.insert(field, value.clone());
             }),
             _ => spoil(&fixture, &db, collection, problem, set(field, value)),
         }
@@ -734,6 +847,36 @@ fn each_kind_of_damage_is_found() {
         },
     );
 
+    // What upgrades did. The worker refuses to start as well.
+    let upgrades = db.collection::<Document>("upgrades");
+    let finished = upgrades.find_one(doc! {}).run().checked().unwrap();
+    let change = |row: Option<Document>| {
+        upgrades.delete_many(doc! {}).run().checked();
+        if let Some(row) = row {
+            upgrades.insert_one(row).run().checked();
+        }
+        verify(&fixture)
+    };
+    let output = change(None);
+    assert_eq!(output.status.code(), Some(2));
+    let report = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        report.contains("NOT CHECKED upgrades: what --upgrade changes")
+            && !report.contains("PROBLEM"),
+        "{report}"
+    );
+    let mut newer = finished.clone();
+    newer.insert("oldestWorker", 99);
+    unchecked(change(Some(newer)), "A newer version has upgraded");
+    let mut broken = finished.clone();
+    broken.insert("oldestWorker", "1");
+    assert_eq!(change(Some(broken)).status.code(), Some(1));
+    damaged(&fixture, "upgrades: rows that the worker cannot read: 1");
+    let mut later = finished.clone();
+    later.insert("note", "new");
+    assert_eq!(change(Some(later)).status.code(), Some(0));
+    change(Some(finished));
+
     // Files.
     let [file] = &files(&fixture)[..] else {
         panic!("expected one file");
@@ -787,12 +930,24 @@ fn each_kind_of_damage_is_found() {
     id.insert("poll", "p1");
     let polls = db.collection::<Document>("polls");
     polls
-        .insert_one(doc! {"_id":{"origin":"https://other.test"}})
+        .insert_many([
+            doc! {"_id":{"origin":"https://other.test","community":COMMUNITY,"poll":"p1"}},
+            doc! {"_id":{"scope":{"origin":ORIGIN,"community":"other"},"poll":"p1"}},
+        ])
         .run()
         .checked();
     sound(&fixture);
-    polls.insert_one(doc! {"_id":id}).run().checked();
-    damaged(&fixture, "other collections: collections with rows");
+    // It can also name its community in another way, or not in its key.
+    for row in [
+        doc! {"_id":id},
+        doc! {"_id":{"poll":"p1","of":key()}},
+        doc! {"_id":"p1"},
+        doc! {"community":COMMUNITY},
+    ] {
+        let added = polls.insert_one(row).run().checked().inserted_id;
+        damaged(&fixture, "other collections: collections that this version");
+        polls.delete_one(doc! {"_id":added}).run().checked();
+    }
     polls.drop().run().checked();
     fixture.rename("invites", "kept");
     damaged(&fixture, "invites: the collection is missing");
@@ -889,6 +1044,8 @@ fn changed_details_are_found() {
         "audit",
         "forum_messages",
         "forum_nonces",
+        "message_changes",
+        "message_limits",
         "messages",
         "nonces",
         "outbox",
@@ -1002,7 +1159,8 @@ fn changed_details_are_found() {
     );
 
     // Uploads: two in files, one of them with an ID of its own.
-    let posted = |row: &Document| row.get_str("filename") != Ok("c.txt");
+    let whole = |row: &Document| row.contains_key("filename");
+    let posted = |row: &Document| whole(row) && row.get_str("filename") != Ok("c.txt");
     let shown = "attachments: uploads that differ from their message";
     each("attachments", shown, &posted, &set("filename", "x".into()));
     each(
@@ -1015,22 +1173,27 @@ fn changed_details_are_found() {
     each(
         "attachments",
         author,
-        &all,
+        &whole,
         &set("author", member('z').into()),
     );
     let channel = "attachments: uploads in an unknown channel";
-    each("attachments", channel, &all, &set("channel", "gone".into()));
+    each(
+        "attachments",
+        channel,
+        &whole,
+        &set("channel", "gone".into()),
+    );
     let receipt = "attachments: uploads that differ from their receipt";
     each(
         "attachments",
         receipt,
-        &all,
+        &whole,
         &set("contentType", "text/html".into()),
     );
     each(
         "attachments",
         receipt,
-        &all,
+        &whole,
         &set("nonce", "another".into()),
     );
     each(
@@ -1071,11 +1234,14 @@ fn changed_details_are_found() {
 
     // Messages, members and moderation.
     let differs = "messages: messages that differ from their receipt";
-    each("nonces", differs, &all, &set("bucket", 1_i64.into()));
-    each("messages", differs, &all, &|row| {
+    let described = |row: &Document| row.contains_key("hash") && row.contains_key("bucket");
+    each("nonces", differs, &described, &set("bucket", 1_i64.into()));
+    let live = |row: &Document| row.contains_key("author");
+    each("messages", differs, &live, &|row| {
         row.insert("createdAt", DateTime::from_millis(86_400_000));
         row.insert("bucket", 1_i64);
     });
+    changed_messages(&fixture, &db);
     let missing = "audit: timeouts that are missing";
     each("audit", missing, &|row| row.contains_key("until"), &|row| {
         let revision = row.get_i64("revision").unwrap();
@@ -1249,6 +1415,183 @@ fn changed_details_are_found() {
     sound(&fixture);
 }
 
+/// Edits, deletions, files that they withdraw and what members have read.
+fn changed_messages(fixture: &Fixture, db: &Database) {
+    let gone = |row: &Document| row.contains_key("deletedAt");
+    let edited = |row: &Document| row.contains_key("editedAt");
+    let kind = |name: &'static str| move |row: &Document| row.get_str("kind") == Ok(name);
+
+    // A later version may keep the time at which a deleted message was written.
+    // Its receipt knows the day.
+    let messages = db.collection::<Document>("messages");
+    let time = |millis: i64| {
+        let time = doc! {"$set":{"createdAt":DateTime::from_millis(millis)}};
+        let changed = messages.update_many(doc! {"deletedAt":{"$exists":true}}, time);
+        assert_eq!(changed.run().checked().matched_count, 2);
+    };
+    let days = |by: i64| DateTime::now().timestamp_millis() + by * 86_400_000;
+    let kept = messages.find_one(doc! {"deletedAt":{"$exists":true}});
+    let kept = kept.run().checked().unwrap();
+    let day = db.collection::<Document>("nonces");
+    let day = day
+        .find_one(
+            doc! {"_id.channel":kept.get_document("_id").unwrap().get_str("channel").unwrap(),
+            "bucket":{"$exists":true}},
+        )
+        .run()
+        .checked()
+        .unwrap();
+    time(day.get_i64("bucket").unwrap() * 86_400_000);
+    sound(fixture);
+    time(days(-3));
+    damaged(
+        fixture,
+        "messages: messages that differ from their receipt: 2",
+    );
+    let unknown = doc! {"$unset":{"createdAt":""}};
+    messages
+        .update_many(doc! {"deletedAt":{"$exists":true}}, unknown)
+        .run()
+        .checked();
+    sound(fixture);
+
+    let text = "messages: messages that differ from their last edit: 1";
+    spoil_each(fixture, db, "messages", text, edited, |row| {
+        row.insert("content", "another text");
+    });
+    spoil_each(fixture, db, "nonces", text, kind("edit"), |row| {
+        row.insert("hash", hash("x"));
+    });
+    // An older copy of a message that was deleted since.
+    let back = "messages: deleted messages that exist again";
+    spoil_each(fixture, db, "messages", back, gone, |row| {
+        let id = row.get("_id").cloned();
+        *row = doc! {"_id":id,"author":member('c'),"content":CONTENT,"createdAt":DateTime::now()};
+    });
+    spoil_each(
+        fixture,
+        db,
+        "messages",
+        "messages: channels with a gap between messages: 1",
+        |row| row.get_document("_id").unwrap().get_i64("seq") == Ok(1),
+        |row| {
+            row.get_document_mut("_id").unwrap().insert("seq", 90_i64);
+        },
+    );
+    let deletion = "nonces: deletions without a receipt: 1";
+    spoil(fixture, db, "nonces", deletion, |rows| {
+        let place = rows.iter().position(kind("delete")).unwrap();
+        rows.remove(place);
+    });
+    // The hash of a deleted text would confirm a guess at it.
+    let still = "nonces: receipts that still describe a deleted message: 1";
+    let bare = |row: &Document| !row.contains_key("kind") && !row.contains_key("hash");
+    spoil_each(fixture, db, "nonces", still, bare, |row| {
+        row.insert("hash", hash("x"));
+    });
+    let moderator = "audit: deletions by a moderator that are missing or differ: 1";
+    let deleted = |row: &Document| row.get_str("event") == Ok("message_deleted");
+    for field in ["actor", "target"] {
+        spoil_each(fixture, db, "audit", moderator, deleted, |row| {
+            row.insert(field, member('e'));
+        });
+    }
+    let log = "message_changes: channels with a gap between changes: 1";
+    spoil(fixture, db, "message_changes", log, |rows| {
+        rows.remove(0);
+    });
+    let log = "message_changes: deletions that are missing or not the last";
+    spoil_each(fixture, db, "message_changes", log, kind("delete"), |row| {
+        row.insert("kind", "update");
+    });
+
+    // Files that a deletion withdrew, and who may open the others.
+    let withdrawn = |row: &Document| row.get_bool("revoked") == Ok(true);
+    let receipt = "attachment_nonces: receipts of withdrawn files: 1";
+    let uploads = db.collection::<Document>("attachments");
+    let file = uploads.find_one(doc! {"revoked":true}).run().checked();
+    let file = file.unwrap().get_document("_id").unwrap().clone();
+    let file = file.get_str("attachment").unwrap().to_owned();
+    spoil(fixture, db, "attachment_nonces", receipt, |rows| {
+        rows[0].insert("attachment", &file);
+    });
+    spoil_each(
+        fixture,
+        db,
+        "attachments",
+        "attachments: rows that the worker cannot read: 1",
+        withdrawn,
+        |row| {
+            row.insert("filename", 1);
+        },
+    );
+    let state = |name: &'static str| move |row: &Document| row.get_str("state") == Ok(name);
+    let open = "attachments: open files that no message shows: 1";
+    spoil_each(fixture, db, "attachments", open, state("pending"), |row| {
+        row.insert("state", "attached");
+    });
+    // As an older worker leaves them, until the next --upgrade.
+    let attached = doc! {"state":"attached"};
+    let closed = uploads.update_many(attached, doc! {"$unset":{"state":""}});
+    assert_eq!(closed.run().checked().modified_count, 2);
+    let note = "Note attachments: files that only their uploader can open until --upgrade runs";
+    assert!(sound(fixture).contains(note));
+    super::upgrade::upgrade(fixture);
+    assert!(!sound(fixture).contains(note));
+
+    let bob =
+        |row: &Document| row.get_document("_id").unwrap().get_str("member") == Ok(&member('b'));
+    let unwritten = "messages: messages that were read and are missing: 1";
+    spoil_each(fixture, db, "read_states", unwritten, bob, |row| {
+        let channels = row.get_document_mut("channels").unwrap();
+        let general = channels.get_document_mut("general").unwrap();
+        general.insert("read", 99_i64);
+    });
+    let older = "members: members older than what they have read: 1";
+    spoil_each(fixture, db, "read_states", older, bob, |row| {
+        row.insert("generation", 9_i64);
+    });
+    let left = "read_states: what someone read who has left";
+    let others = |row: &Document| !bob(row);
+    spoil_each(fixture, db, "read_states", left, others, |row| {
+        row.insert("revision", 1_i64);
+    });
+
+    // Saved settings and channels.
+    let older = "community_settings: settings older than the audit history: 1";
+    spoil(fixture, db, "community_settings", older, |rows| {
+        rows[0].insert("revision", 0_i64);
+    });
+    let settings = db.collection::<Document>("community_settings");
+    let name = |name: &str| {
+        let named = settings.update_one(doc! {}, doc! {"$set":{"name":name}});
+        assert_eq!(named.run().checked().modified_count, 1);
+    };
+    name("By hand");
+    assert!(sound(fixture).contains("Note community_settings: values that differ from the last"));
+    name("Re\u{202e}tro");
+    assert!(sound(fixture).contains("Note community_settings: values that clients cannot show"));
+    name("Retro Arcade");
+    assert!(!sound(fixture).contains("community_settings"));
+    spoil(
+        fixture,
+        db,
+        "role_config",
+        "role_config: channels that are missing: 1",
+        |rows| {
+            let channels = rows[0].get_array_mut("channels").unwrap();
+            channels.pop();
+        },
+    );
+    spoil(
+        fixture,
+        db,
+        "channel_tombstones",
+        "channel_tombstones: removed channels that are missing: 1",
+        Vec::clear,
+    );
+}
+
 /// Earlier workers stored less. The worker still accepts that, so it is no
 /// damage, but the same shape elsewhere is.
 #[test]
@@ -1290,32 +1633,43 @@ fn older_data_is_not_damage() {
 
     // Before #173, an upload had no receipt. It was in the database, under the
     // SHA-256 of its content.
-    send(attachment_upload(
-        "ann",
-        "general",
-        &test_nonce(),
-        "a.txt",
-        "text/plain",
-        "YQ==",
-    ));
+    let mut upload = |data: &str| {
+        let upload =
+            attachment_upload("ann", "general", &test_nonce(), "a.txt", "text/plain", data);
+        let reply = port.send(upload);
+        assert_eq!(reply["ok"], true, "{reply}");
+        reply["attachment"]["id"].clone()
+    };
     let receipts = db.collection::<Document>("attachment_nonces");
-    receipts.delete_many(doc! {}).run().checked();
-    let upload_note = "Note attachments: older data, uploads without a receipt: 1";
+    let forget = |file: &Value| {
+        let lost = receipts.delete_one(doc! {"attachment":file.as_str().unwrap()});
+        assert_eq!(lost.run().checked().deleted_count, 1);
+    };
+    let old = ["YQ==", "Yg==", "Yw=="].map(|data| name_by_content(&db, &upload(data)));
+    forget(&old[1]);
+    forget(&old[2]);
+    let upload_note = "Note attachments: older data, uploads without a receipt: ";
     let report = sound(&fixture);
-    assert!(report.contains(upload_note) && report.contains(channel_note));
-    // Once a newer worker has written a receipt, every later upload needs one.
-    // The worker writes a missing one when it sees the same request again.
-    let [second, third] = ["Yg==", "Yw=="].map(|data| {
-        attachment_upload("ann", "general", &test_nonce(), "b.txt", "text/plain", data)
-    });
-    send(second);
-    send(third.clone());
-    assert!(sound(&fixture).contains(upload_note));
-    let last = doc! {"_id.nonce": third["nonce"].as_str().unwrap()};
-    assert_eq!(receipts.delete_one(last).run().checked().deleted_count, 1);
-    damaged(&fixture, "attachment_nonces: uploads without a receipt: 1");
-    send(third);
-    assert!(sound(&fixture).contains(upload_note));
+    // The first one has a receipt, because a worker from #173 to #265 added it
+    // when it saw the same request again. The later ones are no newer for that.
+    assert!(report.contains(&format!("{upload_note}2")) && report.contains(channel_note));
+    // Every upload with an ID of its own has one, and so has each later upload.
+    let own = upload("ZA==");
+    assert!(sound(&fixture).contains(&format!("{upload_note}2")));
+    let late = name_by_content(&db, &upload("ZQ=="));
+    sound(&fixture);
+    let kept = receipts.find(doc! {}).run().checked();
+    let kept: Vec<_> = kept.map(Checked::checked).collect();
+    for file in [&own, &late] {
+        forget(file);
+        damaged(&fixture, "attachment_nonces: uploads without a receipt: 1");
+        receipts.delete_many(doc! {}).run().checked();
+        receipts.insert_many(&kept).run().checked();
+    }
+    let mut send = |request: Value| {
+        let reply = port.send(request);
+        assert_eq!(reply["ok"], true, "{reply}");
+    };
 
     // Before #207, timeouts started again from zero when a member came back.
     send(apply_timeout("ann", &bob, 1, 3600, "one"));

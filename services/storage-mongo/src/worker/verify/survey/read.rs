@@ -966,11 +966,10 @@ pub(in crate::worker) fn role_config(survey: &mut Survey<'_>, row: &Document) ->
     Ok(())
 }
 
-/// Later versions may add fields.
+/// Later versions may add fields, and steps that this one does not know.
 pub(in crate::worker) fn upgrades(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
     let (name, _) = upgrade::finished_step(row)?;
     exact(row, &survey.key(&[("upgrade", name.as_str().into())]))?;
-    time(row, "appliedAt")?;
     survey.upgrades.push(name);
     Ok(())
 }
