@@ -14,6 +14,7 @@ function mount(t, publicStream = 1) {
     let history = 0, directory = 0, messages = [];
     const ui = createRuntime({ globals: {
         AbortController, Date, TextDecoder, document, setTimeout, clearTimeout, setInterval, clearInterval,
+        performance: { now: () => Date.now() },
         Math: Object.assign(Object.create(Math), { random: () => 0 }),
         async fetch(url, options) {
             const body = new ReadableStream({
@@ -132,6 +133,7 @@ test("256 readers spread activity refreshes and stay within the old five-minute 
     let random = 0;
     const ui = createRuntime({ globals: {
         Date, setTimeout, clearTimeout, setInterval, clearInterval,
+        performance: { now: () => Date.now() },
         Math: Object.assign(Object.create(Math), { random: () => (random++ % 256) / 256 })
     } });
     const { createDirectoryTimer } = ui.load("directoryTimer.ts", "createDirectoryTimer");
@@ -162,6 +164,36 @@ test("256 readers spread activity refreshes and stay within the old five-minute 
     timer.pace(false);
     t.mock.timers.tick(3000);
     assert.equal(reads.length, 6, "going offline cancels queued live refreshes");
+});
+
+test("directory pacing ignores five-minute wall clock adjustments", t => {
+    t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
+    let offset = 0;
+    const ui = createRuntime({ globals: {
+        Date: { now: () => Date.now() + offset }, performance: { now: () => Date.now() },
+        setTimeout, clearTimeout, Math: Object.assign(Object.create(Math), { random: () => 0 })
+    } });
+    const { createDirectoryTimer } = ui.load("directoryTimer.ts", "createDirectoryTimer");
+    const reads = [];
+    const timer = createDirectoryTimer(() => reads.push(Date.now()), true);
+    t.after(timer.stop);
+    timer.pace(true);
+    timer.notice("activity");
+    t.mock.timers.tick(1000);
+
+    for (const jump of [300_000, -300_000]) {
+        offset += jump;
+        timer.notice("activity");
+        const before = reads.length;
+        t.mock.timers.tick(60_999);
+        assert.equal(reads.length, before);
+        t.mock.timers.tick(1);
+        assert.equal(reads.length, before + 1);
+    }
+    assert.deepEqual(reads, [1000, 62_000, 123_000]);
+    offset -= 300_000;
+    t.mock.timers.tick(357_000);
+    assert.deepEqual(reads, [1000, 62_000, 123_000, 480_000], "the safety read still runs");
 });
 
 test("a silent or discontinuous stream falls back and unverified origins never connect", async t => {

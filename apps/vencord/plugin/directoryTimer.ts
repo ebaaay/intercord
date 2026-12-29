@@ -15,8 +15,8 @@ export function createDirectoryTimer(read: () => void, pacedNotices = false) {
         // Operator and other gateway writes can bypass this gateway's live feed.
         const timer = setTimeout(() => {
             schedule(also);
-            if (!pacedNotices || (pending === undefined && Date.now() - lastNoticeRead >= 60_000)) {
-                if (pacedNotices) lastNoticeRead = Date.now();
+            if (!pacedNotices || (pending === undefined && performance.now() - lastNoticeRead >= 60_000)) {
+                if (pacedNotices) lastNoticeRead = performance.now();
                 read();
             }
             also?.();
@@ -40,10 +40,10 @@ export function createDirectoryTimer(read: () => void, pacedNotices = false) {
             cancelNotice();
             // Visibility and metadata changes can supersede a pending unread refresh.
             listPending = kind === "catalog";
-            const wait = listPending ? 0 : Math.max(0, lastNoticeRead + 60_000 - Date.now());
+            const wait = listPending ? 0 : Math.max(0, lastNoticeRead + 60_000 - performance.now());
             pending = setTimeout(() => {
                 cancelNotice();
-                lastNoticeRead = Date.now();
+                lastNoticeRead = performance.now();
                 read();
             }, wait + 1000 + Math.random() * 2000);
         },
