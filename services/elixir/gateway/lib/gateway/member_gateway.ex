@@ -45,7 +45,8 @@ defmodule Intercord.Gateway.MemberGateway do
     MemberStore,
     RequestBody,
     UploadSlots,
-    VoiceLeases
+    VoiceLeases,
+    VoiceReview
   }
 
   alias Intercord.Gateway.Member.{
@@ -79,13 +80,13 @@ defmodule Intercord.Gateway.MemberGateway do
   @callback query?(method :: String.t(), path) :: boolean
 
   @doc """
-  Every route that is not a GET, and whether voice seats end when it changed
-  something or may have. `:id` stands for one path segment. `:transfers` is
-  `:ends_voice` for the ownership transfer, which counts only once. `:channels`
-  ends only the calls that the answer names. See `Member.ChannelChange`.
+  Every route that is not a GET, and whether it affects voice authority.
+  `:id` stands for one path segment. Ownership and channel changes account for
+  idempotent replies. Timeout removal shares the fence with timeout application.
   """
   @callback changes() :: [
-              {method :: String.t(), path, :ends_voice | :transfers | :channels | :keeps_voice}
+              {method :: String.t(), path,
+               :ends_voice | :transfers | :channels | :restores_voice | :keeps_voice}
             ]
 
   @max_revision Fields.max_revision()
@@ -262,22 +263,34 @@ defmodule Intercord.Gateway.MemberGateway do
 
   defp serve(conn, config, method, path, :keeps_voice), do: dispatch(conn, config, method, path)
 
-  # Any other label counts as `:ends_voice`, and any error that is not a known
-  # refusal may be a change that was saved.
+  # All seat-affecting writes for this scope share the gateway's lease fence.
   defp serve(conn, config, method, path, effect) do
+    scope = {config.origin, config.community}
+
+    case VoiceLeases.begin_change(scope) do
+      {:ok, ref} -> authority_write(conn, config, method, path, effect, scope, ref)
+      {:error, _} -> {:error, :unavailable}
+    end
+  end
+
+  defp authority_write(conn, config, method, path, effect, scope, ref) do
     case dispatch(conn, config, method, path) do
+      reply when effect == :restores_voice ->
+        with :ok <- VoiceLeases.finish_change(scope, ref, :unchanged), do: reply
+
       {:ok, data} ->
-        authority_changed(config, data, effect)
+        authority_changed(config, data, effect, scope, ref)
 
       {:error, code} = refused when code in @refusals ->
+        VoiceLeases.finish_change(scope, ref, :unchanged)
         refused
 
-      # Also a refusal: the worker stored nothing and says when to try again.
       {:error, {:rate_limited, _, _}} = refused ->
+        VoiceLeases.finish_change(scope, ref, :unchanged)
         refused
 
       unclear ->
-        end_voice(config)
+        VoiceLeases.finish_change(scope, ref, :unclear)
         # Every live connection asks the worker for its rights before it passes
         # the notice on. One that has lost them closes.
         LiveFeed.publish_catalog(config.origin, config.community)
@@ -324,33 +337,36 @@ defmodule Intercord.Gateway.MemberGateway do
 
   defp matches?(_, _), do: false
 
-  # Also when the worker may have committed a change whose answer was lost.
-  # Voice seats must not outlive a kick or timeout.
-  defp end_voice(config), do: VoiceLeases.revoke_scope({config.origin, config.community})
-
   # Seats end first, whatever happens to the notice. An error from that means
   # they may still be live, so it is not a success.
   #
   # The former owner can repeat a transfer from any session, long after it. Only
   # the first answer that arrives here counts, also when it is a repeat because
   # the one before it was lost.
-  defp authority_changed(config, %{revision: revision, retry: repeat} = data, :transfers) do
-    case VoiceLeases.revoke_transfer({config.origin, config.community}, revision, repeat) do
-      {:ok, false} -> {:ok, data}
-      {:ok, true} -> changed(config, data, :ok)
+  defp authority_changed(
+         config,
+         %{revision: revision, retry: repeat} = data,
+         :transfers,
+         scope,
+         ref
+       ) do
+    case VoiceReview.run(scope, ref, {revision, repeat}) do
+      :repeat -> {:ok, data}
+      :ok -> changed(config, data, :ok)
       error -> changed(config, data, error)
     end
   end
 
-  defp authority_changed(config, %{"changed" => changed, "voice" => channels} = data, :channels) do
+  defp authority_changed(config, %{"changed" => changed} = data, :channels, scope, ref) do
     reply = ChannelChange.reply(data)
 
     if changed,
-      do: changed(config, reply, VoiceLeases.revoke_channels({config.origin, config.community}, channels)),
-      else: {:ok, reply}
+      do: changed(config, reply, VoiceReview.run(scope, ref, nil)),
+      else: with(:ok <- VoiceLeases.finish_change(scope, ref, :unchanged), do: {:ok, reply})
   end
 
-  defp authority_changed(config, data, _), do: changed(config, data, end_voice(config))
+  defp authority_changed(config, data, _, scope, ref),
+    do: changed(config, data, VoiceReview.run(scope, ref, nil))
 
   defp changed(config, data, ended) do
     LiveFeed.publish_catalog(config.origin, config.community)
@@ -436,6 +452,7 @@ defmodule Intercord.Gateway.MemberGateway do
       # `VoiceLeases.revoke_unknown/2` for one that the worker does not know.
       revoked =
         case {op, result} do
+          {"leave", {:error, reason}} when reason in [:not_sent, :not_committed] -> :ok
           {_, {:error, 403}} -> :ok
           {_, {:error, 401}} -> VoiceLeases.revoke_unknown(scope, session)
           {"revoke", {:ok, reply}} when reply == %{} -> VoiceLeases.revoke_unknown(scope, session)
@@ -446,8 +463,7 @@ defmodule Intercord.Gateway.MemberGateway do
       if result != {:error, 403}, do: LiveFeed.end_session(config.origin, config.community, session)
 
       case result do
-        # Leaving ends every seat in the community, so `serve/5` reports a
-        # lease process that does not answer.
+        # The review finds seats belonging to the member's other sessions.
         {:ok, response} when map_size(response) == 0 and op == "leave" ->
           {:ok, :empty}
 

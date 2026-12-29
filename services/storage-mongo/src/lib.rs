@@ -88,14 +88,6 @@ struct Snapshot<'a> {
     timeout: Option<rows::TimeoutRecord>,
 }
 
-/// One member as a transaction sees them. The fields are those of `Snapshot`.
-struct Standing<'a> {
-    membership: Membership<'a>,
-    persisted: bool,
-    discord_id: Option<String>,
-    timeout: Option<rows::TimeoutRecord>,
-}
-
 /// A timeout binds the member until it expires, not only the generation it was
 /// applied to. Otherwise a kick and rejoin would clear it.
 fn active_timeout(timeout: &Option<rows::TimeoutRecord>, now: i64) -> bool {
@@ -869,101 +861,6 @@ impl<'a> Store<'a> {
         Ok(row)
     }
 
-    /// What this transaction knows about one member.
-    fn standing<'m>(
-        &self,
-        session: &mut ClientSession,
-        member: Member<'m>,
-    ) -> MongoResult<Standing<'m>> {
-        let row = self.read(session, "members", rows::member_key(member))?;
-        let membership = rows::membership(member, row.as_ref()).map_err(Error::custom)?;
-        let discord_id = row
-            .as_ref()
-            .map(rows::discord_id)
-            .transpose()
-            .map_err(Error::custom)?
-            .flatten();
-        let timeout_row = self.read(
-            session,
-            "member_timeouts",
-            rows::timeout_key(self.scope, member.id),
-        )?;
-        let timeout = timeout_row
-            .as_ref()
-            .map(|row| rows::timeout(self.scope, member.id, row))
-            .transpose()
-            .map_err(Error::custom)?;
-        let current_generation = match &membership {
-            Membership::Active { generation, .. } | Membership::Inactive { generation, .. } => {
-                *generation
-            }
-        };
-        if timeout
-            .as_ref()
-            .is_some_and(|entry| entry.generation > current_generation)
-        {
-            return Err(Error::custom(StoreError::Corrupt));
-        }
-        // As in Discord, a running timeout has no effect while the member owns
-        // the community or is an administrator.
-        let timeout = match membership {
-            Membership::Active { generation, .. }
-                if active_timeout(&timeout, DateTime::now().timestamp_millis())
-                    && self.exempt_from_timeouts(session, member.id, generation)? =>
-            {
-                None
-            }
-            _ => timeout,
-        };
-        Ok(Standing {
-            membership,
-            persisted: row.is_some(),
-            discord_id,
-            timeout,
-        })
-    }
-
-    /// The generation at which a member may act now: active and not timed out.
-    pub(crate) fn acting_generation(
-        &self,
-        session: &mut ClientSession,
-        id: &str,
-    ) -> MongoResult<Option<i64>> {
-        let member = Member {
-            scope: self.scope,
-            id,
-        };
-        if !valid_member(member) {
-            return Ok(None);
-        }
-        let standing = self.standing(session, member)?;
-        let now = DateTime::now().timestamp_millis();
-        Ok(match standing.membership {
-            Membership::Active { generation, .. } if !active_timeout(&standing.timeout, now) => {
-                Some(generation)
-            }
-            _ => None,
-        })
-    }
-
-    /// Read about several members in one snapshot. `operation` must not write.
-    pub(crate) fn survey<T>(
-        &self,
-        operation: impl Fn(&mut ClientSession) -> MongoResult<T>,
-    ) -> Result<T, StoreError> {
-        let mut session = self.client.start_session().run().map_err(classify)?;
-        let deadline = match &self.attempt {
-            Some(attempt) => attempt.clone(),
-            None => Attempt::within(DEFAULT_TIME),
-        };
-        run_transaction(&mut session, &deadline, |session| {
-            self.read(session, "policies", rows::key(self.scope))?
-                .ok_or_else(|| Error::custom(StoreError::Denied))?;
-            operation(session)
-        })
-        .map_err(classify)
-    }
-
     fn transaction<T>(
         &self,
         member: Member<'_>,
@@ -984,7 +881,45 @@ impl<'a> Store<'a> {
                     .ok_or_else(|| Error::custom(StoreError::Denied))?;
                 let (policy, joins) = rows::policy(self.scope, &scope).map_err(Error::custom)?;
                 let owner_invite = rows::owner_invite(&scope).map_err(Error::custom)?;
-                let standing = self.standing(session, member)?;
+                let row = self.read(session, "members", rows::member_key(member))?;
+                let membership = rows::membership(member, row.as_ref()).map_err(Error::custom)?;
+                let discord_id = row
+                    .as_ref()
+                    .map(rows::discord_id)
+                    .transpose()
+                    .map_err(Error::custom)?
+                    .flatten();
+                let timeout_row = self.read(
+                    session,
+                    "member_timeouts",
+                    rows::timeout_key(self.scope, member.id),
+                )?;
+                let timeout = timeout_row
+                    .as_ref()
+                    .map(|row| rows::timeout(self.scope, member.id, row))
+                    .transpose()
+                    .map_err(Error::custom)?;
+                let current_generation = match &membership {
+                    Membership::Active { generation, .. }
+                    | Membership::Inactive { generation, .. } => *generation,
+                };
+                if timeout
+                    .as_ref()
+                    .is_some_and(|entry| entry.generation > current_generation)
+                {
+                    return Err(Error::custom(StoreError::Corrupt));
+                }
+                // As in Discord, a running timeout has no effect while the
+                // member owns the community or is an administrator.
+                let timeout = match membership {
+                    Membership::Active { generation, .. }
+                        if active_timeout(&timeout, DateTime::now().timestamp_millis())
+                            && self.exempt_from_timeouts(session, member.id, generation)? =>
+                    {
+                        None
+                    }
+                    _ => timeout,
+                };
                 operation(
                     session,
                     Snapshot {
@@ -992,10 +927,10 @@ impl<'a> Store<'a> {
                         direct: scope.get_bool("direct") == Ok(true),
                         owner_invite,
                         joins,
-                        membership: standing.membership,
-                        persisted: standing.persisted,
-                        discord_id: standing.discord_id,
-                        timeout: standing.timeout,
+                        membership,
+                        persisted: row.is_some(),
+                        discord_id,
+                        timeout,
                     },
                 )
             })

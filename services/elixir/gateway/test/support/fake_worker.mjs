@@ -24,7 +24,7 @@ function answer(text) {
             ...(mode === "deadlines" && { deadlines: 1 })
         });
     if (op === "exit") process.exit();
-    if (op === "echo") reply({ ok: true, received: text });
+    if (op === "echo" || op === "voice_admit") reply({ ok: true, received: text });
     if (op === "hold") {
         const { until } = frame.command ?? frame;
         const timer = setInterval(() => {

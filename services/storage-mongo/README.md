@@ -576,6 +576,8 @@ A command from a sign-in whose membership a moderator ended answers `unauthorize
 
 ## Deadlines and lost answers
 
+The private `voice_review` command accepts up to 64 live seats from one community and returns one Boolean per seat in request order. Each batch checks current membership generations, timeouts and permissions in a snapshot. Like `voice_admit`, it is refused while this worker has an unresolved authority commit.
+
 The gateway gives a command five seconds, including its time in the queue. It allows two more for the worker's answer before it gives up the worker, which ends every session. One command is with the worker at a time and at most 32 wait; more are refused at once. A worker that reports `deadlines: 1` in its ping receives the time that is left, as `{"within_ms":4200,"command":{...}}`.
 
 The worker answers by that deadline, even if MongoDB does not. It keeps running, so nobody is signed out. Retries of a transaction stop at the same deadline. There are three outcomes without a result, which clients all see as 503:

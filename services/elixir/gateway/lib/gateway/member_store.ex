@@ -13,6 +13,9 @@ defmodule Intercord.Gateway.MemberStore do
   @grace 2_000
   # The caller waits longer than that, so that it hears what happened.
   @call_timeout @timeout + @grace + 1_000
+  # An old port may have left an authority write in the database. Wait out
+  # MongoDB's 60-second transaction lifetime before trusting a new port.
+  @voice_quiet_ms 65_000
   @max_waiting 32
   @max_request 262_144
   @max_reply 1_048_576
@@ -62,7 +65,7 @@ defmodule Intercord.Gateway.MemberStore do
   Clients see all three as 503. `{:error, {:rate_limited, wait_ms, slowmode?}}`
   is a 429 whose wait is known.
   """
-  def request(command) do
+  def request(command, deadline \\ nil) do
     forget_removal()
     max_request = request_limit(command)
     max_reply = reply_limit(command)
@@ -73,9 +76,21 @@ defmodule Intercord.Gateway.MemberStore do
          # A stuck process must not collect messages. The exact limit is
          # enforced inside, where callers cannot race each other.
          {:message_queue_len, n} when n < @max_waiting <- Process.info(pid, :message_queue_len) do
-      deadline = System.monotonic_time(:millisecond) + @timeout
+      now = System.monotonic_time(:millisecond)
+      within = if deadline, do: min(deadline - now, @timeout), else: @timeout
+      wait = if deadline, do: within, else: @call_timeout
 
-      case GenServer.call(pid, {deadline, bytes, max_reply}, @call_timeout) do
+      timing =
+        if Map.get(command, :op) in ["voice_admit", "voice_review"],
+          do: {:voice, now + within},
+          else: now + within
+
+      reply =
+        if wait > 0, do: GenServer.call(pid, {timing, bytes, max_reply}, wait), else: :not_sent
+
+      reply = if is_tuple(timing) and remaining(now + within) <= 0, do: nil, else: reply
+
+      case reply do
         %{"ok" => true} = reply -> {:ok, Map.delete(reply, "ok")}
         %{"ok" => false, "error" => "rate_limited"} = reply -> {:error, rate_limit(reply)}
         %{"ok" => false, "error" => "unauthorized", "because" => why} -> removed(why)
@@ -122,7 +137,14 @@ defmodule Intercord.Gateway.MemberStore do
     send(self(), :connect)
 
     {:ok,
-     Map.merge(config, %{port: nil, current: nil, waiting: :queue.new(), deadlines: false, told: nil})}
+     Map.merge(config, %{
+       port: nil,
+       current: nil,
+       waiting: :queue.new(),
+       deadlines: false,
+       told: nil,
+       voice_ready_at: System.monotonic_time(:millisecond) + @voice_quiet_ms
+     })}
   end
 
   @impl true
@@ -171,6 +193,14 @@ defmodule Intercord.Gateway.MemberStore do
   def handle_info(_, state), do: {:noreply, state}
 
   @impl true
+  def handle_call({{:voice, deadline}, bytes, max_reply}, from, state) do
+    if state.deadlines and remaining(state.voice_ready_at) <= 0 do
+      handle_call({deadline, bytes, max_reply}, from, state)
+    else
+      {:reply, :not_sent, state}
+    end
+  end
+
   def handle_call({deadline, _, _} = command, from, state) do
     cond do
       state.port == nil or remaining(deadline) <= 0 ->
@@ -284,6 +314,14 @@ defmodule Intercord.Gateway.MemberStore do
   # The current command may have been carried out. The waiting ones were not.
   defp disconnect(state, retry \\ @retry) do
     if state.port && Port.info(state.port), do: Port.close(state.port)
+
+    state =
+      if state.deadlines do
+        Intercord.Gateway.VoiceLeases.worker_down({state.origin, state.community})
+        %{state | voice_ready_at: System.monotonic_time(:millisecond) + @voice_quiet_ms}
+      else
+        state
+      end
 
     if state.current do
       Process.cancel_timer(state.current.timer)

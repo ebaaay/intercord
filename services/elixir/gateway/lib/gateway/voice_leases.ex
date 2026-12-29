@@ -52,7 +52,14 @@ defmodule Intercord.Gateway.VoiceLeases do
   def start_link(_opts) do
     GenServer.start_link(
       __MODULE__,
-      %{leases: %{}, reservations: %{}, subscribers: %{}, transfers: %{}, first: %{}},
+      %{
+        leases: %{},
+        reservations: %{},
+        subscribers: %{},
+        transfers: %{},
+        first: %{},
+        changes: %{}
+      },
       name: __MODULE__
     )
   end
@@ -81,7 +88,13 @@ defmodule Intercord.Gateway.VoiceLeases do
   end
 
   def renew(scope, token, session, session_expires, now \\ System.system_time(:millisecond)) do
-    call({:renew, scope, token, session, session_expires, now})
+    call({:renew, scope, token, session, session_expires, now, nil})
+  end
+
+  def renew_checked(scope, token, session, session_expires, stamp) do
+    call(
+      {:renew, scope, token, session, session_expires, System.system_time(:millisecond), stamp}
+    )
   end
 
   def revoke(scope, token, session, reason \\ :leave) when reason in [:leave, :denied] do
@@ -109,6 +122,13 @@ defmodule Intercord.Gateway.VoiceLeases do
   def revoke_scope(scope) do
     call({:revoke_scope, scope})
   end
+
+  def begin_change(scope),
+    do: call({:begin_change, scope, System.monotonic_time(:millisecond) + 4_900})
+
+  def review(scope, ref, transfer), do: call({:review, scope, ref, transfer})
+  def finish_change(scope, ref, result), do: call({:finish_change, scope, ref, result})
+  def worker_down(scope), do: GenServer.cast(__MODULE__, {:worker_down, scope})
 
   @doc """
   End the seats in some channels. A seat that is being admitted does not name its
@@ -149,6 +169,48 @@ defmodule Intercord.Gateway.VoiceLeases do
   @impl true
   def init(state), do: {:ok, state}
 
+  def handle_call({:begin_change, scope, deadline}, {pid, _}, state) do
+    cond do
+      is_map_key(state.changes, scope) ->
+        {:reply, {:error, :busy}, state}
+
+      System.monotonic_time(:millisecond) >= deadline ->
+        {:reply, {:error, :unavailable}, state}
+
+      true ->
+        ref = Process.monitor(pid)
+        {:reply, {:ok, ref}, put_in(state.changes[scope], ref)}
+    end
+  end
+
+  def handle_call({:review, scope, ref, transfer}, _from, state) do
+    case {state.changes[scope], transfer} do
+      {^ref, {revision, true}} when revision <= :erlang.map_get(scope, state.transfers) ->
+        {:reply, :repeat, state}
+
+      {^ref, _} ->
+        seats = for {token, %{scope: ^scope} = lease} <- state.leases, do: {token, lease}
+        {:reply, {:ok, seats}, state}
+
+      _ ->
+        {:reply, {:error, :unavailable}, state}
+    end
+  end
+
+  def handle_call({:finish_change, scope, ref, result}, _from, state) do
+    if state.changes[scope] == ref do
+      Process.demonitor(ref, [:flush])
+      {_, state} = pop_in(state.changes[scope])
+      {reply, state} = finish(state, scope, result)
+      {:reply, reply, state}
+    else
+      {:reply, {:error, :unavailable}, state}
+    end
+  end
+
+  def handle_call({:reserve, scope, _, _}, _from, state) when is_map_key(state.changes, scope),
+    do: {:reply, {:error, :unavailable}, state}
+
   @impl true
   def handle_call({:reserve, scope, session, now}, _from, state)
       when is_tuple(scope) and is_binary(session) and is_integer(now) do
@@ -187,7 +249,8 @@ defmodule Intercord.Gateway.VoiceLeases do
              seat in ["listen", "publish"] and is_integer(session_expires) and is_integer(now) do
     {entry, state} = pop_in(state, [:reservations, reservation])
 
-    if entry && entry.expires_at > now && session_expires > now do
+    if entry && entry.expires_at > now && session_expires > now &&
+         not is_map_key(state.changes, entry.scope) do
       token = random(@token_bytes)
 
       lease = %{
@@ -198,6 +261,7 @@ defmodule Intercord.Gateway.VoiceLeases do
         channel: channel,
         seat: seat,
         seat_id: random(@seat_bytes),
+        stamp: make_ref(),
         issued_at: now,
         expires_at: min(now + @ttl_ms, session_expires)
       }
@@ -208,6 +272,9 @@ defmodule Intercord.Gateway.VoiceLeases do
       {:reply, {:error, :revoked}, state}
     end
   end
+
+  def handle_call({:lookup, scope, _, _, _}, _from, state) when is_map_key(state.changes, scope),
+    do: {:reply, {:error, :unavailable}, state}
 
   def handle_call({:lookup, scope, token, session, now}, _from, state) do
     session = first(state, scope, session, now)
@@ -222,12 +289,20 @@ defmodule Intercord.Gateway.VoiceLeases do
     end
   end
 
-  def handle_call({:renew, scope, token, session, session_expires, now}, _from, state)
+  def handle_call({:renew, scope, _, _, _, _, _}, _from, state)
+      when is_map_key(state.changes, scope),
+      do: {:reply, {:error, :unavailable}, state}
+
+  def handle_call({:renew, scope, token, session, session_expires, now, stamp}, _from, state)
       when is_integer(session_expires) and is_integer(now) do
     session = first(state, scope, session, now)
     state = expire(state, token, now)
 
     case state.leases[token] do
+      %{scope: ^scope, session: ^session, stamp: current}
+      when not is_nil(stamp) and stamp != current ->
+        {:reply, {:error, :changed}, state}
+
       %{scope: ^scope, session: ^session} = old when session_expires > now ->
         # Renewals can arrive out of order. A grant may already carry the later
         # expiry, and a cancellation must never list an earlier one.
@@ -323,6 +398,9 @@ defmodule Intercord.Gateway.VoiceLeases do
     {:reply, {:ok, %{at: now, seats: seats(live)}, self()}, state}
   end
 
+  @impl true
+  def handle_cast({:worker_down, scope}, state), do: {:noreply, end_scope(state, scope)}
+
   # One timer follows each lease through its renewals.
   @impl true
   def handle_info({:expire, token}, state) do
@@ -343,7 +421,43 @@ defmodule Intercord.Gateway.VoiceLeases do
 
   def handle_info({:DOWN, ref, :process, _, _}, state) do
     {_, state} = pop_in(state, [:subscribers, ref])
-    {:noreply, state}
+
+    case Enum.find(state.changes, fn {_, monitor} -> monitor == ref end) do
+      {scope, ^ref} ->
+        {_, state} = pop_in(state.changes[scope])
+        {:noreply, end_scope(state, scope)}
+
+      nil ->
+        {:noreply, state}
+    end
+  end
+
+  defp finish(state, _, :unchanged), do: {:ok, state}
+  defp finish(state, scope, :unclear), do: {{:error, :unavailable}, end_scope(state, scope)}
+
+  defp finish(state, scope, {deadline, refused, transfer}) do
+    if System.monotonic_time(:millisecond) < deadline do
+      state = drop_reservations(state, &(&1.scope == scope))
+
+      {ended, leases} =
+        Enum.split_with(state.leases, fn {token, lease} ->
+          lease.scope == scope and token in refused
+        end)
+
+      if ended != [], do: notify(state, scope, :seats, :authority, ended)
+
+      leases =
+        Map.new(leases, fn
+          {token, %{scope: ^scope} = lease} -> {token, %{lease | stamp: make_ref()}}
+          entry -> entry
+        end)
+
+      state = %{state | leases: leases}
+      state = if transfer, do: put_in(state.transfers[scope], elem(transfer, 0)), else: state
+      {:ok, state}
+    else
+      finish(state, scope, :unclear)
+    end
   end
 
   defp first(state, scope, session, now \\ System.system_time(:millisecond)) do

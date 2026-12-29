@@ -135,15 +135,23 @@ defmodule Intercord.Gateway.Member.Voice do
 
   defp renew_voice_lease(scope, session, token) do
     with {:ok, lease} <- VoiceLeases.lookup(scope, token, session),
-         {:ok, admitted} <- authorize_voice(session, lease.channel, lease.seat),
+         {:ok, admitted} <- renew_authorization(scope, token, session, lease),
          true <- admitted.member == lease.member and admitted.generation == lease.generation,
-         {:ok, renewed} <- VoiceLeases.renew(scope, token, session, admitted.session_expires) do
+         {:ok, renewed} <-
+           VoiceLeases.renew_checked(scope, token, session, admitted.session_expires, lease.stamp) do
       {:ok, voice_lease_response(renewed)}
     else
       {:error, :expired} -> {:error, 403}
-      {:error, code} when code in [401, 403] -> deny_voice_lease(scope, token, session, code)
+      {:error, :changed} -> {:error, 409}
       {:error, _} = error -> error
       _ -> deny_voice_lease(scope, token, session, 403)
+    end
+  end
+
+  defp renew_authorization(scope, token, session, lease) do
+    case authorize_voice(session, lease.channel, lease.seat) do
+      {:ok, _} = allowed -> allowed
+      {:error, code} -> deny_voice_lease(scope, token, session, code)
     end
   end
 

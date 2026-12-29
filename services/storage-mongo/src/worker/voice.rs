@@ -3,11 +3,12 @@ use super::{
     access::{Access, Policy},
     corrupt,
     dispatch::{gateway, member, Context, Feature, GatewayCommand, MemberCommand},
-    valid_id,
+    pairwise, rows, valid_id,
     wire::{request, Digest},
-    Failure, Reply,
+    Failure, Reply, MAX_GENERATION,
 };
-use crate::Store;
+use crate::{classify, run_transaction, Attempt, Store, DEFAULT_TIME};
+use intercord_storage::admission::{Member, Membership};
 use intercord_storage::roles::{self, Config, VoiceSeat};
 use mongodb::{error::Result as MongoResult, sync::ClientSession};
 use serde::{de::Error as _, Deserialize, Deserializer};
@@ -73,14 +74,24 @@ request!(
 impl GatewayCommand for VoiceReview {
     fn run(self, store: &Store<'_>) -> Reply {
         if !(1..=MAX_REVIEW).contains(&self.seats.len())
-            || self
-                .seats
-                .iter()
-                .any(|seat| !valid_id(&seat.channel) || seat.generation < 1)
+            || self.seats.iter().any(|seat| {
+                !pairwise(&seat.member)
+                    || !valid_id(&seat.channel)
+                    || !(1..=MAX_GENERATION).contains(&seat.generation)
+            })
         {
             return Err(Failure::Invalid);
         }
-        let allowed = store.survey(|session| {
+        store.stored_nothing();
+        let mut session = store.client.start_session().run().map_err(classify)?;
+        let deadline = store
+            .attempt
+            .clone()
+            .unwrap_or_else(|| Attempt::within(DEFAULT_TIME));
+        let allowed = run_transaction(&mut session, &deadline, |session| {
+            store
+                .read(session, "policies", rows::key(store.scope))?
+                .ok_or_else(corrupt)?;
             let house = House::read(store, session)?;
             let mut acting = HashMap::new();
             let mut allowed = Vec::with_capacity(self.seats.len());
@@ -89,7 +100,7 @@ impl GatewayCommand for VoiceReview {
                 let now = match acting.get(member) {
                     Some(known) => *known,
                     None => {
-                        let found = store.acting_generation(session, member)?;
+                        let found = house.acting_generation(store, session, member)?;
                         acting.insert(member, found);
                         found
                     }
@@ -100,7 +111,8 @@ impl GatewayCommand for VoiceReview {
                 );
             }
             Ok(allowed)
-        })?;
+        })
+        .map_err(classify)?;
         Ok(json!({ "ok": true, "allowed": allowed }))
     }
 }
@@ -147,6 +159,33 @@ impl House {
             owner,
             owner_generation,
         })
+    }
+
+    fn acting_generation(
+        &self,
+        store: &Store<'_>,
+        session: &mut ClientSession,
+        id: &str,
+    ) -> MongoResult<Option<i64>> {
+        let member = Member {
+            scope: store.scope,
+            id,
+        };
+        let row = store.read(session, "members", rows::member_key(member))?;
+        let membership = rows::membership(member, row.as_ref()).map_err(|_| corrupt())?;
+        let Membership::Active { generation, .. } = membership else {
+            return Ok(None);
+        };
+        if store.timeout_is_running(session, member, membership)?
+            && !roles::exempt_from_timeouts(
+                &self.config,
+                (id, generation),
+                (&self.owner, self.owner_generation),
+            )
+        {
+            return Ok(None);
+        }
+        Ok(Some(generation))
     }
 
     /// Whether a member who may act at this generation may have the seat.
@@ -199,6 +238,7 @@ impl MemberCommand for VoiceAdmit {
     }
 
     fn run(input: &Self, ctx: &mut Context<'_>, (): ()) -> MongoResult<Reply> {
+        ctx.store.stored_nothing();
         let grant = ctx.actor;
         let name = match input.seat {
             VoiceSeat::Listen => "listen",
