@@ -102,7 +102,12 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
     const publicHistory = publicWeb && channel && channel.type !== "forum" && channel.type !== "voice";
     const visible = useRef(server);
     const ids = useMemo(createViewIds, [server?.origin, server?.id, server?.guildSnapshot?.id]);
-    const read = useMemberReads(useReadState(session ? null : accountId, address, server), server, session);
+    const refreshDirectory = useRef<() => void>(() => {});
+    const directoryTimer = useMemo(() => createDirectoryTimer(() => refreshDirectory.current(), !!webLive), []);
+    // Another device read a message that this directory doesn't have yet. The
+    // timer asks at most once a minute, however fast the other device reads.
+    const read = useMemberReads(useReadState(session ? null : accountId, address, server), server, session,
+        () => directoryTimer.notice("activity"));
     useLayoutEffect(() => {
         visible.current = server;
         if (!server) return;
@@ -127,8 +132,6 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
     const reloadReads = useRef(reload);
     reloadReads.current = reload;
     const [expanded, setExpanded] = useState(() => window.innerWidth >= 1000);
-    const refreshDirectory = useRef<() => void>(() => {});
-    const directoryTimer = useMemo(() => createDirectoryTimer(() => refreshDirectory.current(), !!webLive), []);
     const spread = useMemo(createSpread, []);
     useEffect(() => spread.stop, []);
     const forumRefresh = useRef<(idle?: boolean) => void>(() => {});

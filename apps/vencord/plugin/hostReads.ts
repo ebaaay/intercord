@@ -21,7 +21,9 @@ const about = (ms: number, extra = ms) => ms + Math.random() * extra;
 // What the host says this member has read, plus the marks it has not heard of
 // yet. Nothing is kept on this computer: a stored copy would link the channels
 // of a private community to the local Discord account.
-export function createHostReads(host: ReadsHost, notify: () => void) {
+// `behind` says that another device has read a message newer than `latest`. Until
+// the directory is read again, marking it as unread there would not show here.
+export function createHostReads(host: ReadsHost, notify: () => void, behind = () => {}) {
     let revision = 0;
     let loaded = false;
     let phase: "open" | "finishing" | "stopped" = "open";
@@ -63,7 +65,8 @@ export function createHostReads(host: ReadsHost, notify: () => void) {
         if (line?.channel === channel) line = { channel, after: position(channel), fresh: false };
     }
 
-    function adopt(next: HostReads) {
+    // `sent` has the positions that this device has just saved itself.
+    function adopt(next: HostReads, sent?: ReadonlyMap<string, bigint | undefined>) {
         // A slow answer from before the last change.
         if (loaded && next.revision < revision) return;
         const before = new Map([...saved.keys()].map(channel => [channel, position(channel)]));
@@ -96,6 +99,11 @@ export function createHostReads(host: ReadsHost, notify: () => void) {
         }
         // Another device marked this channel as unread. Leave it that way, also
         // when it is open here. If another device read on, follow that.
+        const missed = [...saved.keys()].some(channel => {
+            const now = position(channel), newest = latest.get(channel);
+            return now !== undefined && newest !== undefined && now > newest &&
+                now > (sent?.get(channel) ?? before.get(channel) ?? 0n);
+        });
         for (const [channel, old] of before) {
             const now = position(channel);
             if (old === undefined || now === undefined || now === old) continue;
@@ -106,6 +114,7 @@ export function createHostReads(host: ReadsHost, notify: () => void) {
             held.add(channel);
             moveLine(channel);
         }
+        if (missed) behind();
     }
 
     function load() {
@@ -175,7 +184,7 @@ export function createHostReads(host: ReadsHost, notify: () => void) {
                 backoff(next.retryAfterMs);
                 return false;
             }
-            const wanted = entries.map(([channel]) => [channel, position(channel)] as const);
+            const wanted = new Map(entries.map(([channel]) => [channel, position(channel)]));
             for (const [channel, mark] of entries) {
                 const now = pending.get(channel);
                 if (now === mark) pending.delete(channel);
@@ -184,7 +193,7 @@ export function createHostReads(host: ReadsHost, notify: () => void) {
             }
             if (next === "refused") void load();
             else {
-                adopt(next);
+                adopt(next, wanted);
                 // The host knew better, for example because another device marked
                 // the channel as unread after the member had read it here.
                 for (const [channel, old] of wanted) {
@@ -325,7 +334,11 @@ export function createHostReads(host: ReadsHost, notify: () => void) {
                 const number = messageNumber(latestMessageId);
                 if (number !== undefined) next.set(id, number);
             }
+            // The host leaves out positions of channels that the member cannot see.
+            // One that comes back would look unread until the next answer.
+            const back = loaded && [...next.keys()].some(id => !latest.has(id) && !saved.has(id));
             latest = next;
+            if (back) void load();
         },
         finish,
         stop,

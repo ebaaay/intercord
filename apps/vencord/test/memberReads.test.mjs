@@ -42,7 +42,7 @@ function openDevice(host, { readState = { version: 1 }, latest = { general: 5, n
     const notify = () => notices.shift()?.("reads");
     const wait = () => new Promise(resolve => notices.push(resolve));
     const { Session } = ui.load("Community.tsx", "Session", {
-        api: { community: async () => ({
+        api: { community: async () => (host.directories = (host.directories ?? 0) + 1, {
             id: "retro", origin: session.origin, domain: session.domain, name: "Retro", canSend: true, memberId: alice,
             members: [{ id: alice, name: "Alice" }], channels: Object.entries(latest).map(([id, number]) => text(id, number)),
             ...metadata.readState && { readState: metadata.readState }
@@ -90,6 +90,59 @@ test("reading on one device clears the other device's marks and icon through the
     await phone.ui.settle();
     assert.deepEqual(phone.unread(), ["news"]);
     assert.deepEqual(phone.badges.at(-1), ["1", "host.test", true]);
+});
+
+test("a message that only the other device knew brings a new directory, once a minute at most", async () => {
+    const host = createHost({ general: 5, news: 3 }), latest = { general: 5, news: 3 };
+    const { ui, unread, tell } = openDevice(host, { latest });
+    await ui.settle();
+    tell("idle");
+    await ui.settle();
+    const { directories } = host;
+    // The other device read a new message and marked it as unread. This directory is from before.
+    latest.general = 6;
+    host.revision++;
+    host.positions.set("general", 6);
+    tell("reads");
+    await ui.settle();
+    assert.equal(host.directories, directories + 1);
+    host.revision++;
+    host.positions.set("general", 5);
+    tell("reads");
+    await ui.settle();
+    assert.deepEqual(unread(), ["general"]);
+    for (let number = 7; number < 10; number++) {
+        host.revision++;
+        host.positions.set("general", number);
+        tell("reads");
+        await ui.settle();
+    }
+    assert.equal(host.directories, directories + 1);
+});
+
+test("a visitor in Vencord Web keeps local marks, also on a host with read state", async () => {
+    const local = { unread: new Set(["local"]), muted: new Set(), pinned: new Set(), hideMuted: false, markRead() {}, markAll() {}, beginDelete: () => () => {} };
+    const ui = createRuntime(), shown = {}, badges = [];
+    const { Session } = ui.load("Community.tsx", "Session", {
+        api: { community: async () => ({
+            id: "retro", origin: "https://host.test", domain: "host.test", name: "Retro", canSend: false, members: [], channels: [text("general", 5)],
+            readState: { version: 1 }, liveDelivery: { version: 1, publicStream: 1 }
+        }) },
+        webLive: () => () => {},
+        useReadState: () => local,
+        GuildSidebar: ({ list }) => list, GuildChannels: props => { shown.channels = props; return null; },
+        Conversation: props => { shown.conversation = props; return null; },
+        createHostReads: () => { throw new Error("No host read state for a visitor"); },
+        setUnreadBadge: (...args) => badges.push(args)
+    });
+    ui.render(Session, { reads: new Map(), address: "host.test", accountId: "1", sidebar: {} });
+    await ui.settle();
+    assert.deepEqual([...shown.channels.read.unread], ["local"]);
+    assert.equal(shown.channels.read.markUnread, undefined);
+    assert.equal(shown.conversation.markRead, local.markRead);
+    assert.equal(shown.conversation.arrived, undefined);
+    assert.ok(shown.conversation.room.publicDirectory, "the open channel follows the public stream");
+    assert.ok(badges.every(([, , unread]) => !unread));
 });
 
 test("a host without read state keeps the old behaviour and gets no request", async () => {

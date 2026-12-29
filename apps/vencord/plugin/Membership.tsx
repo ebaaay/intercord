@@ -144,11 +144,12 @@ interface Props {
     children: (session?: MemberVisit) => ReactNode;
 }
 
-// The native bridge owns verification, proof, admission and host credentials.
-// Each prompt, click and asynchronous result also belongs to one visible visit.
+// Marks of closed views that are still on their way to their host.
 const closingReads = new Map<string, Promise<void>>();
 const readKey = (accountId: string, origin: string, id: string) => JSON.stringify([accountId, origin, id]);
 
+// The native bridge owns verification, proof, admission and host credentials.
+// Each prompt, click and asynchronous result also belongs to one visible visit.
 function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLeft }: Omit<Props, "children">,
     display: (view: View) => void, retry: () => void, required: { current: boolean; },
     beginFocus?: (owner: Parameters<typeof captureAdmissionFocus>[1]) => ReturnType<typeof captureAdmissionFocus>) {

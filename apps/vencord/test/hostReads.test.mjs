@@ -41,7 +41,7 @@ function createHost({ first = false } = {}) {
 }
 
 function device(t, host, latest = { general: 5, news: 3 }, overrides = {}) {
-    let renders = 0;
+    let renders = 0, behind = 0;
     const reads = createHostReads({
         async load() {
             host.loads++;
@@ -54,13 +54,13 @@ function device(t, host, latest = { general: 5, news: 3 }, overrides = {}) {
             return host.apply(revision, marks);
         },
         ...overrides
-    }, () => renders++);
+    }, () => renders++, () => behind++);
     const show = numbers => reads.updateChannels(Object.entries(numbers).map(([id, number]) =>
         ({ id, latestMessageId: number ? ids(number) : undefined })));
     show(latest);
     t.after(reads.stop);
     return {
-        ...reads, show, renders: () => renders,
+        ...reads, show, renders: () => renders, behind: () => behind,
         unread: () => [...reads.snapshot().unread],
         line: () => reads.snapshot().newAfter,
         see: (channel, number) => reads.snapshot().markRead(channel, ids(number), [{ id: ids(number) }])
@@ -99,6 +99,85 @@ test("a second device shows what the first one read", async t => {
     laptop.updateChannels([{ id: "general", latestMessageId: "msg-" + (big + 1n) }]);
     laptop.snapshot().markRead("general", "msg-" + big, [{ id: "msg-" + big }]);
     assert.deepEqual(laptop.unread(), ["general"]);
+});
+
+test("a device learns that another one has read a message it has not heard of", async t => {
+    const tick = clock(t), host = createHost();
+    const phone = device(t, host, { general: 6 }), laptop = device(t, host, { general: 5 });
+    phone.start();
+    laptop.start();
+    await settle();
+    phone.see("general", 5);
+    await tick(1000);
+    await laptop.snapshot().reload();
+    assert.equal(laptop.behind(), 0, "it knows this one");
+    phone.see("general", 6);
+    await tick(5000);
+    await laptop.snapshot().reload();
+    assert.equal(laptop.behind(), 1);
+    await laptop.snapshot().reload();
+    assert.equal(laptop.behind(), 1, "the same position is no news");
+
+    laptop.show({ general: 6 });
+    phone.snapshot().markUnread("general");
+    await tick(5000);
+    await laptop.snapshot().reload();
+    assert.deepEqual(laptop.unread(), ["general"]);
+    assert.equal(laptop.behind(), 1);
+
+    phone.snapshot().opened("general");
+    phone.see("general", 9);
+    await tick(5000);
+    assert.equal(host.read("general"), 9);
+    assert.equal(phone.behind(), 0, "its own reading is ahead of the directory all the time");
+});
+
+test("two devices with one channel open do not mark it in turns", async t => {
+    const tick = clock(t), host = createHost(), devices = [device(t, host), device(t, host)];
+    // Each notice makes the other device read its state, and both keep the newest message in view.
+    const minute = async () => {
+        for (let second = 0; second < 60; second++) {
+            for (const { snapshot, see } of devices) {
+                void snapshot().reload();
+                see("general", 5);
+            }
+            await tick(1000);
+        }
+    };
+    for (const { start, snapshot } of devices) {
+        await start();
+        snapshot().opened("general");
+    }
+    await minute();
+    const read = host.requests.length;
+    assert.ok(read <= 2, String(read));
+    devices[0].snapshot().markUnread("general");
+    await minute();
+    assert.equal(host.requests.length, read + 1, "only the click");
+    assert.equal(host.read("general"), 4);
+});
+
+test("a channel that comes back is not shown as unread when it was read", async t => {
+    clock(t);
+    const host = createHost(), phone = device(t, host);
+    host.apply(0, [{ channel: "general", message: "msg-5", unread: false }, { channel: "news", message: "msg-3", unread: false }]);
+    // The host leaves out what the member cannot see.
+    const all = host.state;
+    host.state = () => ({ ...all(), positions: all().positions.filter(({ channel }) => channel !== "news") });
+    phone.show({ general: 5 });
+    await phone.start();
+    assert.deepEqual(phone.unread(), []);
+    host.state = all;
+    const { loads } = host;
+    phone.show({ general: 5, news: 3 });
+    await settle();
+    assert.equal(host.loads, loads + 1);
+    assert.deepEqual(phone.unread(), []);
+    phone.show({ general: 6, news: 3 });
+    await settle();
+    assert.equal(host.loads, loads + 1, "a new message needs no request");
+    phone.show({ general: 6 });
+    assert.deepEqual(phone.unread(), ["general"], "a lost channel leaves no mark");
 });
 
 test("reading a busy channel sends one request every five seconds", async t => {

@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useState } from "@webpack/common";
+import { useLayoutEffect, useMemo, useRef, useState } from "@webpack/common";
 
 import type { Channel } from "./chat";
 import { createHostReads, type ReadLifetime, type ReadsHost } from "./hostReads";
@@ -15,13 +15,15 @@ interface Visit {
 }
 
 // What was read comes from the host. Pins, mutes and "hide muted" stay local.
-export function useMemberReads(local: Local, server?: { channels: Channel[]; readState?: { version: 1; }; }, visit?: Visit): Reads {
+export function useMemberReads(local: Local, server?: { channels: Channel[]; readState?: { version: 1; }; }, visit?: Visit, onBehind?: () => void): Reads {
     const [version, refresh] = useState(0);
     // Once a visit has used the host's state, a gateway without it is an outage.
     const known = useMemo<{ visit?: Visit; }>(() => ({}), []);
     if (server?.readState && visit) known.visit = visit;
     const source = visit && known.visit === visit ? visit : undefined;
-    const host = useMemo(() => source && createHostReads(source.reads, () => refresh(v => v + 1)), [source]);
+    const behind = useRef(onBehind);
+    behind.current = onBehind;
+    const host = useMemo(() => source && createHostReads(source.reads, () => refresh(v => v + 1), () => behind.current?.()), [source]);
     const channels = server?.channels;
     useLayoutEffect(() => {
         if (!host || !channels) return;
