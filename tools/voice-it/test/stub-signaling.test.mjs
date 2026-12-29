@@ -14,32 +14,43 @@ function connect(signaling) {
     const connection = signaling.connect({ user: "alice", send: text => frames.push(JSON.parse(text)), closed: () => { closes += 1; } });
     const send = (type, fields) => connection.receive(JSON.stringify({ version: 1, seq: ++seq, type, ...fields }));
     return {
-        frames, get closes() { return closes; }, close: connection.close,
+        frames, send, get closes() { return closes; }, close: connection.close,
         join: (resume = false, channel_id = "voice", seat = "publish") =>
             send("join", { channel_id, seat, muted: false, deafened: false, takeover: !resume, resume }),
         offer: () => send("offer", { sdp: answer.sdp })
     };
 }
 
-test("a resume leaves the live owner and the held seat alone", async t => {
-    const removed = [];
-    const signaling = create({ admit: async () => answer, remove: async seat => { removed.push(seat); } });
+test("a resume takes only its own seat, held or not, and the old socket cannot touch it", async t => {
+    const removed = [], flags = [];
+    let admitted = 0;
+    const signaling = create({
+        admit: async () => { admitted += 1; return answer; },
+        remove: async seat => { removed.push(seat); },
+        set: async (_, muted) => { flags.push(muted); }
+    });
     await signaling.start();
     t.after(() => signaling.kill());
     const owner = connect(signaling);
     owner.join();
+    await settle();
+    const early = connect(signaling);
+    early.join(true);
+    await settle();
+    assert.deepEqual([early.frames, early.closes, owner.closes], [[], 1, 0], "No resume before the first answer");
     owner.offer();
     await settle();
     assert.ok(owner.frames.some(frame => frame.type === "answer"));
 
-    for (const [room, seat, drop] of [["voice", "publish", false], ["other", "publish", true], ["voice", "listen", false]]) {
+    for (const [room, seat, drop] of [["other", "publish", false], ["voice", "listen", false], ["other", "publish", true], ["voice", "listen", false]]) {
         if (drop) owner.close();
+        const before = owner.closes;
         const requester = connect(signaling);
         requester.join(true, room, seat);
         await settle();
-        assert.deepEqual(requester.frames, []);
+        assert.deepEqual(requester.frames.map(({ type, reason }) => [type, reason]), [["closed", "replaced"]]);
         assert.equal(requester.closes, 1);
-        assert.equal(owner.closes, room === "voice" && seat === "publish" ? 0 : 1);
+        assert.equal(owner.closes, before);
         assert.deepEqual(removed, []);
     }
 
@@ -48,6 +59,25 @@ test("a resume leaves the live owner and the held seat alone", async t => {
     await settle();
     assert.deepEqual(resumed.frames.map(frame => frame.type), ["ready", "participants", "speaking"]);
     assert.equal(resumed.frames[0].resumed, true);
+
+    const newest = connect(signaling);
+    newest.join(true);
+    await settle();
+    assert.deepEqual(newest.frames.map(frame => frame.type), ["ready", "participants", "speaking"]);
+    assert.equal(resumed.frames.at(-1).reason, "replaced");
+    assert.equal(resumed.closes, 1);
+    const told = newest.frames.length, sets = flags.length;
+    resumed.send("mute", { muted: true });
+    resumed.send("leave");
+    resumed.close();
+    await settle();
+    assert.equal(newest.frames.length, told);
+    assert.equal(newest.closes, 0);
+    assert.equal(flags.length, sets);
+    assert.deepEqual([admitted, removed], [1, []]);
+    newest.send("mute", { muted: true });
+    await settle();
+    assert.equal(newest.frames.at(-1).set[0].muted, true);
 });
 
 test("an admission that succeeds after the browser disconnects is closed again", async t => {
