@@ -30,13 +30,13 @@ const disabledFeatures = [
 ];
 
 // Discord's live code runs in here, so the browser starts with Chromium's sandbox or not at all.
-export async function launch({trap, operator} = {}) {
+export async function launch({trap, operator, headed = false} = {}) {
   // Playwright reads the browser directory when it loads, after config.mjs has set it.
   const {chromium} = await import("playwright-core");
   const loopback = operator ? `MAP ${operator.host}:443 127.0.0.1:${operator.port}, ` : "";
   let browser;
   try {
-    browser = await chromium.launch({headless: true, chromiumSandbox: true, timeout: 60_000, args: [
+    browser = await chromium.launch({headless: !headed, chromiumSandbox: true, timeout: 60_000, args: [
       // Lets the check below read the command line.
       "--enable-automation",
       `--host-resolver-rules=${loopback}MAP * ${trap ? "127.0.0.1:" + trap.port : "~NOTFOUND"}`,
@@ -103,7 +103,7 @@ export function watchPage(session, violation) {
 // onSession hands over the session before the page loads, so a caller that gives up can still close it.
 // holdModule keeps back every script containing that text until session.release(), like a slow network.
 // bridge selects the desktop transport. webPort selects Vencord Web's transport to operators[0].
-export async function openDiscord({assets, build, start = "channel", operators = [], bridge, webPort, holdModule, onSession}) {
+export async function openDiscord({assets, build, start = "channel", operators = [], bridge, webPort, holdModule, onSession, headed}) {
   const web = webPort !== undefined;
   const violations = new Set();
   const violation = text => violations.add(text);
@@ -111,7 +111,7 @@ export async function openDiscord({assets, build, start = "channel", operators =
   const trap = await openTrap(text => {
     if (!leaving || !expectedWhileLeaving(text)) violation(text);
   });
-  const browser = await launch({trap, operator: web ? {host: operators[0].host, port: webPort} : undefined}).catch(async error => {
+  const browser = await launch({trap, headed, operator: web ? {host: operators[0].host, port: webPort} : undefined}).catch(async error => {
     await trap.close();
     throw error;
   });
