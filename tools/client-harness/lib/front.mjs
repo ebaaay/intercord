@@ -63,6 +63,7 @@ export async function openFront({path, tls, assets, operators, faults, via, sess
       method: incoming.method, headers: forwarded(Object.entries(incoming.headers)), raw: headerPairs(incoming), body: body.length ? body : undefined
     });
     const answer = Buffer.from(await response.arrayBuffer());
+    if (incoming.method === "POST" && incoming.url.endsWith("/attachments")) await faults.attachmentReceipt;
     // The operator has stored the message. Only its answer is lost.
     if (incoming.method === "POST" && faults.dropAcknowledgements > 0) {
       faults.dropAcknowledgements--;
@@ -159,7 +160,11 @@ export async function openFront({path, tls, assets, operators, faults, via, sess
           record(client, messages, violation);
           upstream.onmessage = ({data}) => client.send(data);
           upstream.onerror = () => client.terminate();
-          upstream.onclose = () => client.terminate();
+          upstream.onclose = ({code, reason}) => {
+            if (code === 1005) client.close();
+            else if (code === 1006 || code === 1015) client.terminate();
+            else client.close(code, reason);
+          };
           client.on("message", data => upstream.send(data.toString()));
         });
       };
