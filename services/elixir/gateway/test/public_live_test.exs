@@ -2,7 +2,7 @@ defmodule Intercord.Gateway.PublicLiveTest do
   use ExUnit.Case, async: false
 
   import ExUnit.CaptureLog
-  alias Intercord.Gateway.{Endpoint, LiveFeed, PublicLive, PublicLiveSlots, Retro, Roles}
+  alias Intercord.Gateway.{Endpoint, LabStore, LiveFeed, PublicLive, PublicLiveSlots, Retro, Roles}
 
   @path "/v1/public/live/"
   @tcp [ip: {127, 0, 0, 1}, port: 0]
@@ -61,15 +61,40 @@ defmodule Intercord.Gateway.PublicLiveTest do
     assert frame(restored) == %{"op" => "ready", "epoch" => epoch, "seq" => first + 33}
   end
 
-  test "a public channel list change reaches the catalog and other channels", %{directory: original} do
+  test "catalog heartbeats coalesce latest-message changes in another public channel", %{
+    directory: original
+  } do
+    path = temp("catalog")
+    on_exit(fn -> File.rm(path) end)
+    start_supervised!({LabStore, path: path, origin: "https://intercord.test"})
     address = server(@tcp)
     {socket, _} = request(address, "nintendo")
     {catalog, _} = request(address, "catalog")
     assert frame(catalog)["op"] == "ready"
     assert %{"op" => "ready", "epoch" => epoch, "seq" => seq} = frame(socket)
-    hide(original, "general")
+    assert {:ok, _} = LabStore.post("general", "catalog", "New in another public channel")
+    assert {:ok, _} = LabStore.post("general", "coalesce", "Another update in the same interval")
+    tick(LiveFeed)
+    for reader <- [socket, catalog], do: assert(frame(reader)["op"] == "activity")
+    [pid] = web_readers("nintendo")
+    :erlang.suspend_process(pid)
+    try do
+      for nonce <- ["stale-1", "stale-2"] do
+        assert {:ok, _} = LabStore.post("general", nonce, "Public when sampled")
+        tick(LiveFeed)
+        assert frame(catalog)["op"] == "activity"
+      end
+      hide(original, "general")
+    after
+      :erlang.resume_process(pid)
+    end
     assert frame(socket) == %{"op" => "catalog", "epoch" => epoch, "seq" => seq}
+    assert frame(socket)["op"] == "pong"
+    tick(LiveFeed)
     assert frame(catalog)["op"] == "catalog"
+    # Even a store write while hidden cannot change the public projection.
+    assert {:ok, _} = LabStore.post("general", "hidden", "A private test fixture")
+    tick(LiveFeed)
     assert frame(catalog)["op"] == "pong"
   end
 
@@ -104,6 +129,39 @@ defmodule Intercord.Gateway.PublicLiveTest do
       for _ <- 1..count, do: assert_received({:trace, ^pid, :call, {Retro, :public_index, []}})
       refute_received {:trace, ^pid, :call, _}
     end
+  end
+
+  test "256 subscribers share each heartbeat over five simulated minutes" do
+    {:ok, feed} = GenServer.start_link(LiveFeed, %{})
+    readers = for _ <- 1..256 do
+      {:ok, [_], ^feed, ref} = GenServer.call(feed, {:subscribe, :web_catalog, nil, :web})
+      ref
+    end
+    function = {Retro, :public_index, 0}
+    :erlang.trace_pattern(function, true)
+    :erlang.trace(feed, true, [:call])
+    on_exit(fn -> :erlang.trace_pattern(function, false) end)
+
+    for _ <- 1..60 do
+      for _ <- 1..2, do: GenServer.cast(feed, {:publish, "general", :create, true})
+      tick(feed)
+      for ref <- readers do
+        assert_receive {:web_live, ^ref, {:beat, _, true}}
+        LiveFeed.web_written(feed, :web_catalog, ref)
+      end
+    end
+    :erlang.trace_delivered(feed)
+    assert_receive {:trace_delivered, ^feed, _}
+    # Two writes and one shared projection lookup per interval.
+    for _ <- 1..180, do: assert_received({:trace, ^feed, :call, {Retro, :public_index, []}})
+    refute_received {:trace, ^feed, :call, _}
+
+    for ref <- readers, do: send(feed, {:DOWN, ref, :process, self(), :normal})
+    tick(feed)
+    refute Map.has_key?(:sys.get_state(feed), :web_tick)
+    :erlang.trace_delivered(feed)
+    assert_receive {:trace_delivered, ^feed, _}
+    refute_received {:trace, ^feed, :call, _}
   end
 
   defp tick(feed) do
