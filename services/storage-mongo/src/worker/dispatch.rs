@@ -703,7 +703,7 @@ mod tests {
     }
 
     #[test]
-    fn a_commit_without_a_known_result_counts_as_open_for_a_minute() {
+    fn a_commit_without_a_known_result_counts_through_the_cleanup_interval() {
         let now = Instant::now();
         let mut undecided = Undecided::default();
         assert!(!undecided.any(now));
@@ -716,8 +716,8 @@ mod tests {
 
         undecided.never_learned(now);
         undecided.never_learned(now + Duration::from_secs(5));
-        assert!(undecided.any(now + Duration::from_secs(64)));
-        assert!(!undecided.any(now + Duration::from_secs(65)));
+        assert!(undecided.any(now + Duration::from_secs(94)));
+        assert!(!undecided.any(now + Duration::from_secs(95)));
     }
 
     /// Their answer outlives the check, so they wait for open commits.
