@@ -48,3 +48,19 @@ for (const first of ["listen", "publish"]) {
         });
     }
 }
+
+test("leaving from a queued capture notification never opens a socket", async t => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const track = Object.assign(new EventTarget(), { readyState: "live", stop() { this.readyState = "ended"; } });
+    let opened = 0;
+    const engine = createVoiceEngine({
+        capture: async () => ({ getTracks: () => [track], getAudioTracks: () => [track] }),
+        random: () => 0,
+        connect: () => { opened += 1; return { close() {} }; }
+    }, ({ microphone }) => { if (microphone) queueMicrotask(() => engine.leave()); });
+    await engine.join("voice", "publish");
+    t.mock.timers.tick(10_000);
+    assert.equal(opened, 0);
+    assert.equal(engine.snapshot().ended, undefined);
+    assert.equal(track.readyState, "ended");
+});
