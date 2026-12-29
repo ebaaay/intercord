@@ -71,13 +71,22 @@ export default function createSignaling({ turnSecret, turnUrls }, sfu) {
             this.closed();
         }
 
-        // Another connection of the same member takes over the seat with everything that belongs to it.
+        // Another connection of the same member takes over the seat with everything that belongs to it. The client
+        // often notices a dead socket first, so this one may still look open. Nothing it sends counts any more.
         #handOver(next) {
-            clearTimeout(this.#hold);
+            if (this.#hold) clearTimeout(this.#hold);
+            else this.#dismiss("replaced");
             this.open = false;
             Object.assign(next, { seat: this.seat, slots: this.slots });
             next.#answered = true;
             calls.set(this.user, next);
+        }
+
+        // Closes this connection only. The seat, if there is one, stays.
+        #dismiss(reason) {
+            if (reason) this.emit("closed", { reason });
+            this.open = false;
+            this.closed();
         }
 
         // Without a reason the connection just drops, as when the gateway dies.
@@ -108,14 +117,13 @@ export default function createSignaling({ turnSecret, turnUrls }, sfu) {
             this.request = { channel_id, member: this.member, seat };
             const earlier = calls.get(this.user);
             if (resume && earlier?.open) {
-                if (!earlier.#hold || earlier.request.channel_id !== channel_id || earlier.request.seat !== seat) {
-                    this.open = false;
-                    return this.closed();
-                }
+                if (earlier.request.channel_id !== channel_id || earlier.request.seat !== seat) return this.#dismiss("replaced");
+                if (!earlier.#answered) return this.#dismiss();
                 const changed = earlier.muted !== muted || earlier.deafened !== deafened;
                 earlier.#handOver(this);
                 Object.assign(this, { muted, deafened });
                 await sfu.control.set?.(this.seat, muted, deafened);
+                if (!this.open) return;
                 this.ready(true);
                 this.emit("participants", { set: [...calls.values()].map(call => call.entryFor(this)), left: [] });
                 this.emit("speaking", { members: [] });
@@ -153,8 +161,13 @@ export default function createSignaling({ turnSecret, turnUrls }, sfu) {
 
         // The SFU learns where a client is from the relay, never from what the client says.
         async on_candidate() {}
-        async on_mute({ muted }) { this.muted = muted; if (this.#answered) await sfu.control.set?.(this.seat, muted, this.deafened); this.announce(); }
-        async on_deafen({ deafened }) { this.deafened = deafened; if (this.#answered) await sfu.control.set?.(this.seat, this.muted, deafened); this.announce(); }
+        on_mute({ muted }) { return this.#set({ muted }); }
+        on_deafen({ deafened }) { return this.#set({ deafened }); }
+        async #set(flags) {
+            Object.assign(this, flags);
+            if (this.#answered) await sfu.control.set?.(this.seat, this.muted, this.deafened);
+            if (this.open) this.announce();
+        }
         async on_renew() { if (this.#answered) await sfu.control.renew?.(this.seat); this.ready(true); }
         async on_leave() { await this.end("leave"); }
     }
