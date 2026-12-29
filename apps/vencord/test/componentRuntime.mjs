@@ -22,6 +22,7 @@ const children = props => props.children ?? null;
 // effects with dependencies, and cleanup on unmount. No DOM is involved, unless a
 // test passes `commit` to supply elements for refs before the effects run.
 export function createRuntime({ commit = () => {}, globals: extra } = {}) {
+    let nextId = 0;
     const instances = new Map();
     let current, root, tree, dirty = false;
 
@@ -141,7 +142,7 @@ export function createRuntime({ commit = () => {}, globals: extra } = {}) {
                 useRowNavigator: ({ id }) => ({ id, setFocus: stub, containerProps: { tabIndex: 0, onKeyDown: stub, ref: {} } }), useKeptFocus: stub,
                 RowList: ({ id, label, listRef, children: rows }) => createElement("ol", { id, "aria-label": label, ref: listRef }, ...rows),
                 RowNavigatorProvider: children, useListItem: id => ({ role: "listitem", tabIndex: -1, "data-list-item-id": id }),
-                React: { createElement, cloneElement, Fragment: children }, ...overrides
+                React: { createElement, cloneElement, Fragment: children, useId: () => useMemo(() => String(nextId++), []) }, ...overrides
             };
             const document = { hidden: false, addEventListener: stub, removeEventListener: stub, getElementById: empty };
             const globals = {

@@ -81,9 +81,28 @@ export async function audit(client) {
     await page.keyboard.press("Escape");
     await dialog.waitFor({state: "hidden"});
   });
-  const invite = room => modal("invite window", async () => {
+  const invite = (room, {checkChoices = false} = {}) => modal("invite window", async () => {
     await client.room(room).click({button: "right"});
     await client.choose("Invite to Server");
+    if (!checkChoices) return;
+    await dialog.waitFor();
+    await scan("invite window, closed choices", slots + ', [role="dialog"]');
+    for (const name of ["Expire after", "Max number of uses"]) {
+      const choice = dialog.locator(`[role="combobox"][aria-label="${name}"]`);
+      assert.equal(await choice.getAttribute("aria-expanded"), "false", name + " must report its closed state");
+      await choice.press("ArrowDown");
+      const list = page.getByRole("listbox");
+      try {
+        await list.waitFor();
+        assert.equal(await choice.getAttribute("aria-expanded"), "true", name + " must report its open state");
+        const controls = await choice.getAttribute("aria-controls");
+        assert.ok(controls, name + " must identify the popup it controls");
+        assert.equal(await list.getAttribute("id"), controls, name + " must control its open list");
+      } finally {
+        await choice.press("Escape");
+        await list.waitFor({state: "hidden"});
+      }
+    }
   });
   async function finish() {
     // Discord may mount reusable overlay infrastructure on first use.
