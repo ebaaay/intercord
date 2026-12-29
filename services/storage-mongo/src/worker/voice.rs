@@ -1,16 +1,18 @@
-//! Admission to a voice channel.
+//! Admission to a voice channel, and the review of seats after a change.
 use super::{
     access::{Access, Policy},
     corrupt,
-    dispatch::{member, Context, Feature, MemberCommand},
+    dispatch::{gateway, member, Context, Feature, GatewayCommand, MemberCommand},
     valid_id,
     wire::{request, Digest},
     Failure, Reply,
 };
-use intercord_storage::roles::{self, VoiceSeat};
-use mongodb::error::Result as MongoResult;
+use crate::Store;
+use intercord_storage::roles::{self, Config, VoiceSeat};
+use mongodb::{error::Result as MongoResult, sync::ClientSession};
 use serde::{de::Error as _, Deserialize, Deserializer};
 use serde_json::json;
+use std::collections::HashMap;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -36,8 +38,75 @@ fn voice_seat<'de, D: Deserializer<'de>>(input: D) -> Result<VoiceSeat, D::Error
     }
 }
 
+/// The live seats of the gateway, after something changed.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct VoiceReview {
+    pub seats: Vec<LiveSeat>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct LiveSeat {
+    pub member: String,
+    pub generation: i64,
+    pub channel: String,
+    #[serde(deserialize_with = "voice_seat")]
+    pub seat: VoiceSeat,
+}
+
+/// The gateway splits a longer list. Each part is one snapshot.
+const MAX_REVIEW: usize = 64;
+
+request!(
+    VoiceReview,
+    "voice_review",
+    optional: [],
+    example: { "seats": [{
+        "member": format!("m_{}", "a".repeat(43)), "generation": 1, "channel": "voice", "seat": "listen"
+    }] }
+);
+
+/// Say for each seat whether it would be admitted now. The gateway ends the
+/// others. Every answer comes from one snapshot, taken after the change that the
+/// gateway already knows to be committed.
+impl GatewayCommand for VoiceReview {
+    fn run(self, store: &Store<'_>) -> Reply {
+        if !(1..=MAX_REVIEW).contains(&self.seats.len())
+            || self
+                .seats
+                .iter()
+                .any(|seat| !valid_id(&seat.channel) || seat.generation < 1)
+        {
+            return Err(Failure::Invalid);
+        }
+        let allowed = store.survey(|session| {
+            let house = House::read(store, session)?;
+            let mut acting = HashMap::new();
+            let mut allowed = Vec::with_capacity(self.seats.len());
+            for seat in &self.seats {
+                let member = seat.member.as_str();
+                let now = match acting.get(member) {
+                    Some(known) => *known,
+                    None => {
+                        let found = store.acting_generation(session, member)?;
+                        acting.insert(member, found);
+                        found
+                    }
+                };
+                allowed.push(
+                    now == Some(seat.generation)
+                        && house.allows((member, seat.generation), &seat.channel, seat.seat)?,
+                );
+            }
+            Ok(allowed)
+        })?;
+        Ok(json!({ "ok": true, "allowed": allowed }))
+    }
+}
+
 pub(super) const FEATURE: Feature = Feature {
-    commands: &[member::<VoiceAdmit>()],
+    commands: &[member::<VoiceAdmit>(), gateway::<VoiceReview>()],
     collections: &[],
 };
 
@@ -52,35 +121,57 @@ impl Policy for Seat {
     type Granted = ();
 
     fn check(&self, ctx: &mut Context<'_>) -> MongoResult<Result<(), Failure>> {
-        let grant = ctx.actor;
-        let required = match self.seat {
+        let house = House::read(ctx.store, ctx.session)?;
+        let actor = (ctx.actor.member.as_str(), ctx.actor.revision);
+        Ok(if house.allows(actor, &self.channel, self.seat)? {
+            Ok(())
+        } else {
+            Err(Failure::Denied)
+        })
+    }
+}
+
+/// The roles, channels and owner that decide about voice seats.
+struct House {
+    config: Config,
+    owner: String,
+    owner_generation: i64,
+}
+
+impl House {
+    fn read(store: &Store<'_>, session: &mut ClientSession) -> MongoResult<Self> {
+        let config = store.roles(session)?;
+        let (owner, owner_generation) = store.ownership_binding(session)?;
+        Ok(Self {
+            config,
+            owner,
+            owner_generation,
+        })
+    }
+
+    /// Whether a member who may act at this generation may have the seat.
+    /// Admission and review both ask here, so they cannot disagree.
+    fn allows(&self, member: (&str, i64), channel: &str, seat: VoiceSeat) -> MongoResult<bool> {
+        let (id, generation) = member;
+        if self.owner == id && self.owner_generation != generation {
+            return Ok(false);
+        }
+        if !self
+            .config
+            .channels
+            .iter()
+            .any(|entry| entry.id == channel && entry.kind == "voice")
+        {
+            return Ok(false);
+        }
+        let required = match seat {
             VoiceSeat::Listen => roles::VIEW_CHANNEL | roles::CONNECT,
             VoiceSeat::Publish => roles::VIEW_CHANNEL | roles::CONNECT | roles::SPEAK,
         };
-        let config = ctx.store.roles(ctx.session)?;
-        let (owner, owner_generation) = ctx.store.ownership_binding(ctx.session)?;
-        if owner == grant.member && owner_generation != grant.revision {
-            return Ok(Err(Failure::Denied));
-        }
-        if !config
-            .channels
-            .iter()
-            .any(|entry| entry.id == self.channel && entry.kind == "voice")
-        {
-            return Ok(Err(Failure::Denied));
-        }
-        let permissions = roles::voice_permissions(
-            &config,
-            Some((&grant.member, grant.revision)),
-            Some(&owner),
-            &self.channel,
-            self.seat,
-        )
-        .map_err(|_| corrupt())?;
-        if permissions & required != required {
-            return Ok(Err(Failure::Denied));
-        }
-        Ok(Ok(()))
+        let permissions =
+            roles::voice_permissions(&self.config, Some(member), Some(&self.owner), channel, seat)
+                .map_err(|_| corrupt())?;
+        Ok(permissions & required == required)
     }
 }
 
@@ -162,5 +253,35 @@ mod tests {
         }
         let duplicate = admit.to_string().replacen('{', r#"{"seat":"listen","#, 1);
         assert!(!accepted(&duplicate));
+    }
+
+    #[test]
+    fn voice_reviews_are_strict() {
+        let seat = json!({
+            "member":format!("m_{}", "a".repeat(43)),"generation":1,"channel":"voice","seat":"listen"
+        });
+        let review = |seats: serde_json::Value| json!({"op":"voice_review","seats":seats});
+        assert!(accepted(review(json!([seat, seat]))));
+        for (key, bad) in [
+            ("member", json!(null)),
+            ("generation", json!("1")),
+            ("generation", json!(1.0)),
+            ("channel", json!(1)),
+            ("seat", json!("speak")),
+            ("session", json!("b".repeat(64))),
+        ] {
+            let mut bad_seat = seat.clone();
+            bad_seat[key] = bad;
+            assert!(!accepted(review(json!([bad_seat]))), "accepted {key}");
+        }
+        for missing in ["member", "generation", "channel", "seat"] {
+            let mut bad_seat = seat.clone();
+            bad_seat.as_object_mut().unwrap().remove(missing);
+            assert!(
+                !accepted(review(json!([bad_seat]))),
+                "accepted no {missing}"
+            );
+        }
+        assert!(!accepted(review(json!(null))));
     }
 }

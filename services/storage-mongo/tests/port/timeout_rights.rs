@@ -139,7 +139,7 @@ fn every_command_during_a_timeout() {
     for command in commands() {
         if matches!(
             command.access,
-            Access::Public | Access::Proof | Access::SignOut
+            Access::Public | Access::Gateway | Access::Proof | Access::SignOut
         ) || ["renew", "leave"].contains(&command.op)
         {
             continue;
