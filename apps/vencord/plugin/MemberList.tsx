@@ -7,8 +7,10 @@ import type { ViewIds } from "./viewIds";
 import type { ChannelRecord } from "./ChannelView";
 import type { Member } from "./chat";
 import { MemberAvatar } from "./DiscordMessage";
+import { ColoredName } from "./ColoredName";
 import { RowNavigatorProvider, useKeptFocus, useListItem, useRowNavigator } from "./listNavigator";
 import { type FindMessages, MemberRoles, openMemberMenu } from "./MemberRoles";
+import { returnToRow } from "./rowFocus";
 
 export const memberListPatch = {
     find: "_firstApplicationIdOccurrences=null",
@@ -46,15 +48,17 @@ interface MemberScroller {
 function MemberRow({ ids, person, index, find }: Pick<Props, "ids" | "find"> & { person: Member; index: number; }) {
     const item = useListItem(String(index));
     const target = useRef<HTMLDivElement>(null);
-    return <Popout targetElementRef={target} position="left" renderPopout={() =>
-        <MemberRoles ids={ids} member={person} avatar={<MemberAvatar member={person} size={40} />} find={find} />}>
+    const restoreFocus = () => returnToRow(target.current);
+    return <Popout targetElementRef={target} position="left" renderPopout={({ closePopout }) =>
+        <MemberRoles ids={ids} member={person} avatar={<MemberAvatar member={person} size={40} />} find={find}
+            from={{ close: closePopout, restoreFocus }} />}>
         {(trigger, { isShown }) => <Row {...item} {...trigger} ref={target} data-ic-member={person.id}
             // A list item may be neither selected nor expanded, so show the open row by its style alone.
             aria-expanded={undefined} aria-haspopup="dialog"
             className={classes(members.member, rowStyle.member, isShown && rowState.selected)} innerClassName={rowStyle.memberInner}
-            onContextMenu={(event: MouseEvent) => openMemberMenu(event, person, find)}
+            onContextMenu={(event: MouseEvent) => openMemberMenu(event, person, find, ids, { restoreFocus })}
             avatar={<MemberAvatar member={person} size={32} />}
-            name={<bdi className={rowStyle.username} style={{ color: person.color }}>{person.name}</bdi>} />}
+            name={<bdi className={rowStyle.username}><ColoredName member={person} /></bdi>} />}
     </Popout>;
 }
 
@@ -88,7 +92,15 @@ export function MemberList({ ids, people, find, channel }: Props) {
             return <MemberRow ids={ids} key={person.id} person={person} index={rowIndex} find={find} />;
         }
     });
-    return <div className={classes(members.container, "ic-members")}>
+    return <div className={classes(members.container, "ic-members")} onKeyDown={event => {
+        if (event.defaultPrevented || event.key !== "Tab" || !event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return;
+        if (!(event.target instanceof HTMLElement) || !event.target.matches("[data-ic-member]")) return;
+        const toggle = event.currentTarget.closest(".ic-community")
+            ?.querySelector<HTMLElement>(".ic-member-toggle :is(button, [role=button])");
+        if (!toggle) return;
+        event.preventDefault();
+        toggle.focus();
+    }}>
         <RowNavigatorProvider navigator={navigator}>
             {people.length ? list : <div className="ic-status">No members listed</div>}
         </RowNavigatorProvider>

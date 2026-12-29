@@ -8,12 +8,12 @@ Copy the contents of [plugin](plugin) into a Vencord source checkout under `src/
 
 ## Add a server
 
-1. Open Intercord's plugin settings and choose **Add a server**. Enter a name and a domain with an optional lowercase slug. `games.example/retro` is a placeholder. Use the [Debian lab](../../deploy/README.md) to try `intercord.test/retro`.
+1. Open **Intercord** in the user settings, in the Vencord section, and choose **Add a server**. Once a server is in your sidebar, its right-click menu has **Add another Intercord server** too. Don't paste an Intercord invite in Discord's own **Join a Server**, because that sends it to Discord. Enter a name and a domain with an optional lowercase slug. `community.example` is a placeholder. Use the [Debian lab](../../deploy/README.md) to try `intercord.test/retro`.
 2. Choose how many Discord servers or folders appear above your server. Zero places it at the top. Each folder counts once. Intercord servers keep their positions when Discord servers move, keep creation order for ties and appear at the end if the position exceeds the list length.
 3. Optionally choose **Look up server** to see the advertised name, domain and operator origin. Lookup contacts the domain and its operator. They can see your IP address. Matching community IDs do not establish trust.
-4. Choose **Add to sidebar**, then click the icon with the external arrow to open the community. Press Escape or select a Discord server to return. Right-click the server or open its header menu to edit it, move it or choose **Remove from sidebar**. The invite action copies the address and grants no membership or posting rights.
+4. Choose **Add to sidebar**, then click the icon with the external arrow to open the community. Press Escape or select a Discord server to return. Right-click the server or open its header menu to edit it, move it or choose **Remove from sidebar**. **Invite to Server** creates an invite if you are signed in as a member and the host supports invites. Otherwise it copies the address, which grants no membership or posting rights.
 
-Adding a server to the sidebar saves its address without contacting the host. Joining as a member is a separate step. The client keeps joined-community bookmarks per Discord account and can sync them through the strict account-directory transport described in the [account directory contract](../../docs/account-directory.md). The directory never stores host credentials or grants membership. Opening a community fetches its directory and recent history.
+Adding a server to the sidebar saves its address without contacting the host. Joining as a member is a separate step. The client keeps joined-community bookmarks per Discord account on this computer. It does not sync them between computers yet. The [account directory contract](../../docs/account-directory.md) describes how that would work. A directory never stores host credentials or grants membership. Opening a community fetches its directory and recent history.
 
 ## Browse channels and messages
 
@@ -22,15 +22,19 @@ Adding a server to the sidebar saves its address without contacting the host. Jo
 - On v10 channels, choose **Load older messages** above a full page to fetch up to 50 earlier messages. Live refreshes update the latest 50. Reopen the channel to fetch older pages again.
 - Typing in search matches text and author names in the loaded messages and replaces any member filter. Use Ctrl+F or Cmd+F from the conversation.
 - Desktop clients subscribe to live changes in the selected channel when supported. During an outage, on older hosts and in the browser, the plugin polls the visible channel about every four seconds. It refreshes roles and permissions every minute, after reconnecting and when the client becomes visible. The gateway checks each request independently.
-- Right-click a message to copy text or its Intercord ID. In a [write-enabled desktop lab](../../deploy/README.md), use the editor to post up to 2,000 characters in text channels. Hover to reply or edit. Right-click or open More for Delete. Holding Shift exposes Delete in the toolbar and skips confirmation when clicked. Everyone using the shared guest can edit or delete any guest post. Sample messages, announcement channels and channels where the guest lacks posting rights are read-only. Operators can [configure the lab policy](../../deploy/README.md#configure-retro-games-roles).
+- Open the server menu from its name or icon. **Edit sidebar shortcut** changes only your own sidebar. **Server Settings** appears for the community's owner and for members whose role has Administrator or Manage Server. It changes the name, the description and whether people need an invite. Members who may manage channels find **Channels** there, and can right-click a channel or category to edit, create or delete one. With Manage Roles as well, **Permissions** on the page of a channel says what each role and member may do there. You can only change permissions that you have there yourself. The same members can create a channel that is private from the start.
+- Right-click a member, a message or its author, or click a member and choose **Moderate**, to time out, kick or ban them, or to end or change a running timeout. Only what the community accepts from you for that person appears. Each action asks first, says what happens and takes an optional reason, which stays with the community. **Server Settings** has a **Bans** page to search and remove bans, for members whose role has Administrator or Ban Members.
+- Right-click a message to copy text or its Intercord ID. Signed-in members post with the editor, as far as the community allows. In a [write-enabled desktop lab](../../deploy/README.md), guests use the editor to post up to 2,000 characters in text channels. Hover to reply or edit. Right-click or open More for Delete. Holding Shift exposes Delete in the toolbar and skips confirmation when clicked. Everyone using the shared guest can edit or delete any guest post. Sample messages, announcement channels and channels where the guest lacks posting rights are read-only. Operators can [configure the lab policy](../../deploy/README.md#configure-retro-games-roles).
 
 ## Desktop and web access
 
-Desktop builds read from public HTTPS hosts by default. Only the staged desktop lab can send to `intercord.test`. Intercord uses Discord's channel list, header, message rows, menus and editor with Intercord actions. Messages go to the operator. Public browsing needs no sign-in. Communities with members use [member sign-in](#member-sign-in).
+Desktop builds read from public HTTPS hosts by default. Without signing in as a member, you can only send from the staged desktop lab, and only to `intercord.test`. Intercord uses Discord's channel list, header, message rows, menus and editor with Intercord actions. Messages go to the operator. Public browsing needs no sign-in. Communities with members use [member sign-in](#member-sign-in).
 
-An active desktop member can choose **Consent to ownership** in the community footer after the authenticated ownership state confirms they are not the current owner. The action requires a second confirmation and records consent only for the current ownership revision. It never transfers ownership. If the revision is stale, consent is denied, or the session is revoked, the client does not retry automatically.
+**Leave Server** is the last entry of the server menu, in red, and asks first. The owner doesn’t see it, because the owner has to transfer the community first. **Sign out** is on the **Intercord** page of the user settings, next to each community where this device is signed in, with the member and the operator.
 
-The current owner can choose **Transfer ownership** only when the authenticated ownership read proves that identity and supplies candidate targets. The action requires an explicit recipient selection and confirmation, then re-reads ownership before sending the current revision and host-provided target generation. Duplicate submissions are blocked. Stale, denied, revoked or uncertain responses never retry automatically; a failed confirmation must be closed and ownership checked again before another attempt. Recipients never receive owner controls or candidate lists.
+The current owner finds **Transfer Ownership** in the menu of another member, when the authenticated ownership read proves that identity and names that member as a possible owner. The action needs a ticked box and a confirmation, then re-reads ownership before sending the current revision and host-provided target generation. Duplicate submissions are blocked. Stale, denied, revoked or uncertain responses never retry automatically; close the dialog and start again.
+
+The receiving member has to agree first, with **Agree to become the owner** in the menu of the current owner. That records consent only for the current ownership revision and never transfers ownership. The entry goes away once they have agreed and comes back when the owner changes. The host has no request that would tell a member that they are being asked, so the owner has to tell them. Recipients never receive owner controls or candidate lists.
 
 ### Member sign-in
 
@@ -85,7 +89,12 @@ Discord updates can break the plugin's component bindings. Run `npm run check:si
 | [ForumConversation.tsx](plugin/ForumConversation.tsx) | Thread list and new threads |
 | [ForumThreadView.tsx](plugin/ForumThreadView.tsx) | One open thread |
 | [rateLimit.ts](plugin/rateLimit.ts), [RateLimitNotice.tsx](plugin/RateLimitNotice.tsx) | Reading and showing the wait after a refused message |
+| [LoadOlder.tsx](plugin/LoadOlder.tsx) | The button for older rows and its messages |
 | [forumThreadPages.ts](plugin/forumThreadPages.ts) | Joining the pages of a thread |
+| [Invites.tsx](plugin/Invites.tsx), [inviteActions.ts](plugin/inviteActions.ts) | Creating, listing and revoking invites |
+| [membershipInvites.ts](plugin/membershipInvites.ts) | The host's invite requests and answers |
+| [inviteCodes.ts](plugin/inviteCodes.ts), [inviteTarget.ts](plugin/inviteTarget.ts) | Pasted invites, whose codes wait in memory until the join and go only to their own community |
+| [InviteWarning.tsx](plugin/InviteWarning.tsx) | The warning when a message contains an invite |
 | [forumList.ts](plugin/forumList.ts) | Loading the thread list |
 | [VoiceConversation.tsx](plugin/VoiceConversation.tsx) | Voice rooms |
 

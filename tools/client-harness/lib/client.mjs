@@ -1,7 +1,6 @@
 /* global document, location -- evaluated in the page */
 import assert from "node:assert/strict";
 import {channel, guild, thread} from "./discord.mjs";
-import {names} from "./session.mjs";
 
 const page = '[data-ic-slot="page"]';
 
@@ -50,7 +49,7 @@ export class Client {
   }
 
   pin(index = 0) {
-    return this.page.locator(`.ic-rail-icon[aria-label="${names[index]} · Intercord · ${this.operators[index].address}"]`);
+    return this.page.locator(`.ic-rail-icon[aria-label$=" · Intercord · ${this.operators[index].address}"]`);
   }
 
   async open(index = 0) {
@@ -153,8 +152,8 @@ export class Client {
   }
 
   // Polls, because the client applies a change after the operator has answered.
-  async eventually(read, expected, label) {
-    const deadline = Date.now() + 15_000;
+  async eventually(read, expected, label, milliseconds = 15_000) {
+    const deadline = Date.now() + milliseconds;
     for (;;) {
       const value = await read();
       try {

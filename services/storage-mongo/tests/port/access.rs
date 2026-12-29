@@ -88,9 +88,16 @@ fn every_command_refuses_a_member_without_access() {
             Access::Member | Access::Permission => "unauthorized",
             Access::Owner => "denied",
         };
-        for seed in ["timed-out", "kicked"] {
-            let reply = port.send(request(command, seed));
-            assert_eq!(reply, refused(ended), "{} from {seed}", command.op);
+        let mut expected = refused(ended);
+        if ended == "unauthorized" {
+            expected["because"] = json!("kicked");
+        }
+        let reply = port.send(request(command, "kicked"));
+        assert_eq!(reply, expected, "{} from kicked", command.op);
+        // `timeout_rights.rs` has the commands that work during a timeout.
+        if !command.during_timeout {
+            let reply = port.send(request(command, "timed-out"));
+            assert_eq!(reply, refused("denied"), "{} timed out", command.op);
         }
         if command.access != Access::Member {
             let reply = port.send(request(command, "plain"));
@@ -134,8 +141,8 @@ fn readers_and_moderators_get_no_more_than_their_rights() {
     }
     let catalog = forum_channels("Be kind.", forum_tags(&[("bug", "Bug", false, false)]));
     assert_eq!(port.send(replace_channels("owner", 0, catalog))["ok"], true);
-    let post = forum_post("owner", "help", &test_nonce(), "Title", &[], "Text");
-    let thread = port.send(post)["thread"]["id"].clone();
+    let opened = forum_post("owner", "help", &test_nonce(), "Title", &[], "Text");
+    let thread = port.send(opened)["thread"]["id"].clone();
     let upload = attachment_upload(
         "owner",
         "general",
@@ -145,6 +152,11 @@ fn readers_and_moderators_get_no_more_than_their_rights() {
         "YWI=",
     );
     let file = port.send(upload)["attachment"]["id"].clone();
+    // Only its uploader can read a file that no message uses. The examples of
+    // editing and deleting name this message of the owner's.
+    let mut post = post("owner", "With a file");
+    post["attachments"] = json!([file]);
+    assert_eq!(port.send(post)["message"]["id"], "msg-1");
 
     // Everyone sees channels and their history. The moderator may also time
     // members out and kick them.
@@ -160,10 +172,12 @@ fn readers_and_moderators_get_no_more_than_their_rights() {
 
     let reads = [
         "attachment_get",
+        "channel_read",
         "forum_thread",
         "forum_thread_page",
         "history",
         "history_page",
+        "message_page",
     ];
     let mut wrong = vec![];
     for command in commands() {

@@ -8,6 +8,7 @@ import { setTimeout as delay } from "node:timers/promises";
 
 const address = "intercord.test/retro", origin = "https://intercord.test";
 const id = "0194ad36-298f-7b7a-aee5-a860e50fef23", channel = "general";
+export const acceptanceTarget = { address, origin, id, channel };
 const actors = ["alice", "bob"];
 const mounting = new Map();
 
@@ -20,7 +21,7 @@ export function takeTestRoute(key) {
     return route;
 }
 
-async function loadDesktop(route) {
+export async function loadDesktop(route) {
     const key = randomUUID();
     const directory = new URL("../plugin/", import.meta.url).href;
     const entry = directory + "native.ts?" + key;
@@ -47,7 +48,7 @@ async function loadDesktop(route) {
     }
 }
 
-async function client(native, slot, expectedMember) {
+export async function client(native, slot, expectedMember, name = "Retro Games", direct = true, inactive = false) {
     const event = { sender: new EventEmitter() };
     const visit = randomUUID();
     const accountId = String(slot + 1);
@@ -62,10 +63,15 @@ async function client(native, slot, expectedMember) {
     }
     const directory = () => native.community(event, address, visit);
     try {
-        const result = await native.observe(event, visit, accountId, address);
-        assert.deepEqual(result, { state: "ready", domain: "intercord.test", origin, id, name: "Retro Games", direct: true });
+        const { invites, ...result } = await native.observe(event, visit, accountId, address);
+        assert.ok(invites === undefined || invites === true);
+        assert.deepEqual(result, { state: "ready", domain: "intercord.test", origin, id, name, direct, aliases: [address, "intercord.test"] });
         assert.equal((await native.signIn(event, visit, origin, id)).state, "pending");
         let session = await settle();
+        if (inactive) {
+            assert.equal(session.state, "inactive", "Signing in without membership must not start a member session");
+            return { memberId: session.memberId, close };
+        }
         if (!expectedMember) {
             assert.equal(session.state, "inactive");
             const offered = session.memberId;
@@ -83,7 +89,7 @@ async function client(native, slot, expectedMember) {
         assert.equal(server.canSend, true);
         assert.ok(server.channels.some(entry => entry.id === channel));
         return {
-            memberId, directory, close,
+            memberId, directory, close, native, event, visit,
             // The live socket says only that something changed. Read again until it has arrived.
             // An open socket stays silent for 20 seconds, so within 10 only an event can wake this.
             async watch(arrived) {
@@ -108,11 +114,36 @@ async function client(native, slot, expectedMember) {
             },
             send: (content, nonce) => native.send(event, address, origin, id, channel, content, nonce, undefined, undefined, visit),
             status: () => native.status(event, visit),
+            settings: () => native.readSettings(event, visit),
+            save: (...change) => native.saveSettings(event, visit, ...change),
+            channel: name => native.readChannel(event, visit, name),
+            permissions: name => native.readChannelPermissions(event, visit, name),
+            change: (action, request = randomUUID()) => native.changeChannel(event, visit, action, request),
+            moderate: (action, requestId) => native.moderate(event, visit, action, requestId),
+            timeouts: () => native.timeouts(event, visit),
+            bans: () => native.bans(event, visit),
             signOut: () => native.signOut(event, visit)
         };
     } catch {
         close();
         throw new Error("Desktop sign-in or membership check failed for " + actors[slot]);
+    }
+}
+
+// How far someone gets who may not come in. The sign-in itself is genuine.
+async function turnedAway(native, slot, name) {
+    const event = { sender: new EventEmitter() }, visit = randomUUID();
+    try {
+        assert.equal((await native.observe(event, visit, String(slot + 1), address)).name, name);
+        await native.signIn(event, visit, origin, id);
+        const signal = AbortSignal.timeout(30_000);
+        while (true) {
+            const status = await native.status(event, visit);
+            if (status.state !== "pending") return status;
+            await delay(20, undefined, { signal });
+        }
+    } finally {
+        event.sender.emit("destroyed");
     }
 }
 
@@ -191,6 +222,64 @@ export async function createDesktopAcceptance({ gatewayCA, gatewayPort, network,
             close();
             for (const [slot, native] of bridges.entries()) clients.push(await client(native, slot, members[slot]));
             await checkHistories();
+
+            // Alice joined first, so she owns the community. Both members are
+            // connected when she renames it. They hear of it and stay signed in.
+            const [owner, member] = clients;
+            assert.equal((await owner.directory()).can.manageCommunity, true);
+            assert.equal((await member.directory()).can.manageCommunity, false);
+            const before = await owner.settings();
+            const { revision, ...settings } = before;
+            const change = [before, { ...settings, name: "Arcade \u{1f3ae}" }, randomUUID()];
+            assert.equal(await member.settings(), undefined);
+            assert.deepEqual(await member.save(...change), { state: "denied" });
+            // Rename only once both have an open socket and have seen the old name.
+            const opened = clients.map(() => Promise.withResolvers());
+            const watches = clients.map((c, slot) => c.watch(({ name }) => {
+                opened[slot].resolve(name);
+                return name === "Arcade \u{1f3ae}";
+            }));
+            assert.deepEqual(await Promise.all(opened.map(({ promise }) => promise)), ["Retro Games", "Retro Games"]);
+            const saved = { state: "saved", revision: revision + 1 };
+            assert.deepEqual(await owner.save(...change), saved);
+            assert.deepEqual(await owner.save(...change), saved);
+            assert.deepEqual(await owner.save(before, change[1], randomUUID()), { state: "conflict" });
+            await Promise.all(watches);
+            for (const [slot, c] of clients.entries()) {
+                assert.deepEqual(await c.status(), { state: "active", memberId: members[slot] });
+            }
+
+            // The owner makes, changes and deletes a channel. The other member
+            // sees each step over the live socket, and may do none of it.
+            const create = { action: "create", channel: { name: "news", type: "text", parent: null } };
+            assert.deepEqual(await member.change(create), { state: "denied" });
+            const listed = name => ({ channels }) => channels.some(entry => entry.name === name);
+            const news = member.watch(listed("news"));
+            const made = await owner.change(create);
+            assert.equal(made.state, "saved");
+            await news;
+            assert.equal(await member.channel(made.channel), undefined);
+            const rename = { action: "update", id: made.channel, changes: { name: { from: "news", to: "updates" } } };
+            const renamed = member.watch(listed("updates"));
+            assert.equal((await owner.change(rename)).state, "saved");
+            await renamed;
+            assert.deepEqual(await owner.change({ ...rename, changes: { name: { from: "news", to: "late" } } }), { state: "conflict" });
+            // Hidden from everyone, then shown to Bob again.
+            const [none, view] = [{ allow: "0", deny: "0" }, "1024"];
+            const permit = (type, id, to) => owner.change({ action: "permissions", id: made.channel, changes: [{ type, id, from: none, to }] });
+            assert.equal(await member.permissions(made.channel), undefined);
+            const hidden = member.watch(seen => !listed("updates")(seen));
+            assert.equal((await permit("role", "everyone", { allow: "0", deny: view })).state, "saved");
+            await hidden;
+            const shown = member.watch(listed("updates"));
+            assert.equal((await permit("member", members[1], { allow: view, deny: "0" })).state, "saved");
+            await shown;
+            const { rules, synced } = await owner.permissions(made.channel);
+            assert.deepEqual([synced, rules], [false, [{ type: "member", id: members[1], allow: view, deny: "0" }, { type: "role", id: "everyone", allow: "0", deny: view }]]);
+            const gone = member.watch(seen => !listed("updates")(seen));
+            assert.equal((await owner.change({ action: "delete", id: made.channel, name: "updates" })).state, "saved");
+            await gone;
+            await checkHistories();
             assert.equal(await clients[0].signOut(), true);
             await checkSessions();
             assert.deepEqual(await clients[1].history(), messages);
@@ -203,6 +292,80 @@ export async function createDesktopAcceptance({ gatewayCA, gatewayPort, network,
             assert.deepEqual(await clients[1].history(), [...messages, sent]);
             assert.equal(await clients[1].signOut(), true);
             return { users: 2, messages: 2, rejoined: 0, stale: 401, preserved: true };
+        },
+        // Alice owns the community and acts on Bob, on a new worker.
+        async moderation() {
+            const name = "Arcade \u{1f3ae}", [alice, bob] = members, [first, second] = bridges;
+            close();
+            const owner = await client(first, 0, alice, name);
+            clients.push(owner);
+            const enter = async expected => {
+                const c = await client(second, 1, expected, name);
+                clients.push(c);
+                return c;
+            };
+            const person = async () => (await owner.directory()).members.find(member => member.id === bob);
+            const revoked = async (c, reason) => {
+                await assert.rejects(c.directory(), { message: "Member access revoked" });
+                assert.deepEqual(await c.status(), { state: "disconnected", ...reason && { reason } });
+            };
+
+            let member = await enter(bob);
+            const { generation, discordId } = await person();
+            assert.equal(generation, 1);
+            assert.deepEqual([(await owner.directory()).can.ban, (await member.directory()).can.ban], [true, false]);
+            assert.equal(await member.bans(), undefined);
+            assert.deepEqual(await member.moderate({ kind: "ban", target: alice }, randomUUID()), { state: "denied" });
+
+            const timeout = [{ kind: "timeout", target: bob, generation, seconds: 600, reason: "Spam" }, randomUUID()];
+            const applied = await owner.moderate(...timeout);
+            assert.equal(applied.state, "done");
+            assert.deepEqual(await owner.moderate(...timeout), applied);
+            assert.deepEqual((await owner.timeouts()).timeouts, [{ member: bob, generation, until: applied.until, revision: 0 }]);
+            // Bob stays, sees until when, and still reads what arrives. He can't write, also after a new sign-in.
+            const muted = await member.watch(server => server.timedOutUntil === applied.until);
+            assert.ok(muted.channels.some(entry => entry.id === channel) && muted.channels.every(entry => !entry.canSend && !entry.canPost));
+            for (const again of [false, true]) {
+                if (again) member = await enter(bob);
+                const text = "Read this, " + (again ? "again" : "Bob");
+                const { id: sent } = await owner.send(text, randomUUID());
+                assert.equal((await member.history()).find(message => message.id === sent)?.content, text);
+                await assert.rejects(member.send("Let me in", randomUUID()));
+                assert.equal((await member.status()).state, "active");
+            }
+            assert.equal((await owner.directory()).timedOutUntil, undefined);
+            // Lifted: the same session writes as soon as it hears of it.
+            assert.deepEqual(await owner.moderate({ kind: "endTimeout", target: bob, generation }, randomUUID()), { state: "done" });
+            await member.watch(server => server.timedOutUntil === undefined);
+            const { id: back } = await member.send("Thanks", randomUUID());
+            assert.ok((await owner.history()).some(message => message.id === back));
+
+            const kick = [{ kind: "kick", target: bob, generation, reason: "Off topic" }, randomUUID()];
+            assert.deepEqual(await owner.moderate(...kick), { state: "done" });
+            await revoked(member, "kicked");
+            assert.equal(await person(), undefined);
+            // Bob joins again as a new member. What was meant for the old one does not reach him.
+            member = await enter();
+            assert.equal(member.memberId, bob);
+            assert.equal((await person()).generation, 3);
+            assert.deepEqual(await owner.moderate(...kick), { state: "done" });
+            assert.deepEqual(await owner.moderate(kick[0], randomUUID()), { state: "conflict" });
+            assert.equal((await member.directory()).can.kick, false);
+
+            assert.deepEqual(await owner.moderate({ kind: "ban", target: bob, reason: "Sold fake keys" }, randomUUID()), { state: "done" });
+            await revoked(member, "banned");
+            assert.equal(await person(), undefined);
+            const { bans: [{ at, ...ban }], more } = await owner.bans();
+            assert.ok(Math.abs(Date.now() - at) < 60_000);
+            assert.deepEqual([ban, more], [{ member: bob, discordId, by: alice, reason: "Sold fake keys" }, false]);
+            // The sign-in itself is genuine, so he is told.
+            assert.deepEqual(await turnedAway(second, 1, name), { state: "failed", reason: "banned" });
+
+            assert.deepEqual(await owner.moderate({ kind: "unban", target: bob }, randomUUID()), { state: "done" });
+            assert.deepEqual(await owner.bans(), { bans: [], more: false });
+            // Bob has to join again, and then he is a new member.
+            assert.equal((await enter()).memberId, bob);
+            assert.equal((await person()).generation, 5);
         },
         close
     };

@@ -18,7 +18,7 @@ export function workspace() {
     const body = {};
     const document = {
         ...target(listeners), body, defaultView: target(held),
-        querySelector: selector => selector.includes(`[role="${state.role}"]`)
+        querySelector: selector => selector.includes(`[role="${state.role}"]`) || !!state.modal && selector.includes("[aria-modal")
     };
     const field = {}, channel = {};
     const sidebar = { contains: node => node === sidebar || node === channel };
@@ -29,7 +29,7 @@ export function workspace() {
     };
     const pin = { contains: node => node === pin, focus: () => events.push("focus") };
     const rail = {
-        querySelector: selector => selector === '.ic-rail-icon[aria-pressed="true"]' ? pin : null
+        querySelector: selector => selector === '.ic-rail-icon[aria-selected="true"]' ? pin : null
     };
     const stop = workspaceEscape(page, sidebar, rail, () => events.push("close"));
     function emit(type, capture, event, registry = listeners) {

@@ -47,7 +47,7 @@ The gateway asks the private worker to admit a member to a voice channel. The wo
 - Listen and publish seats are separate. A mute control changes the local sender state and never grants `SPEAK`.
 - The grant has a hard expiry and must be renewed through the gateway. Renewal performs the same authorization transaction as admission.
 - Leave, timeout, role removal, channel removal and session revocation cancel the affected SFU seat before the gateway reports success. Lease expiry is the fail-closed backstop when a cancellation path or process crashes.
-- Reconnect performs fresh admission. A stale grant cannot authorize a new transport.
+- A new transport always needs a fresh admission. A stale grant cannot authorize one. Resuming a signaling socket opens no transport.
 
 The SFU receives only a short-lived audience-bound room grant. It never receives the member bearer, MongoDB URI, issuer key or host admission secret. It rejects a grant for another room, community, generation, seat or expiry.
 
@@ -55,13 +55,13 @@ The SFU receives only a short-lived audience-bound room grant. It never receives
 
 The voice signaling endpoint is the WebSocket `/v1/communities/{id}/voice/live`. It is separate from `/v1/channels/{id}/live`. The existing channel socket remains content-free catalog invalidation and must not carry SDP, ICE, room controls or media secrets.
 
-Each message is one JSON object in one WebSocket text frame. Two strict decoders check it: `packages/protocol/voice.ts` for the client and `Intercord.Gateway.VoiceSignal` for the gateway. `packages/protocol/voice-signal-vectors.json` holds the frames that both test suites run. The decoders check wire shape only. They do not admit a member, issue a lease or select an SFU, and no socket uses them yet.
+Each message is one JSON object in one WebSocket text frame. Two strict decoders check it: `apps/vencord/plugin/voiceSignal.ts` for the client and `Intercord.Gateway.VoiceSignal` for the gateway. `packages/protocol/voice-signal-vectors.json` holds the frames that both test suites run. The decoders check wire shape only. They do not admit a member, issue a lease or select an SFU, and no socket uses them yet.
 
 This section covers the client and the gateway. The protocol between the gateway and the SFU is separate.
 
 ### The connection
 
-A call uses only this socket. The client's main process opens it with the member bearer in the `Authorization` header, never in the URL and never in a message. The first message is `join`. One connection carries one seat, so a second `join` is refused. The gateway also refuses every other message before it has sent `ready`. The client keeps mute changes until then, and closes the socket to give up a pending `join`.
+A call uses only this endpoint. The client's main process opens the socket with the member bearer in the `Authorization` header, never in the URL and never in a message. The first message is `join`. One connection carries one seat, so a second `join` is refused. A seat can outlive its connection for a short time, as [Resuming](#resuming) describes. The gateway also refuses every other message before it has sent `ready`. The client keeps mute changes until then, and closes the socket to give up a pending `join`.
 
 A member has at most one voice seat in a community, in one channel. `takeover` in `join` says what may happen to an earlier seat:
 
@@ -70,7 +70,39 @@ A member has at most one voice seat in a community, in one channel. `takeover` i
 
 The gateway first admits the new seat, then closes the old one at the SFU and tells its client `replaced`, and only then sends `ready`. If admission fails, the old seat stays. The old seat does not count towards `full`. In the same room, the others get one `set` with the new state and no `left`. If the new seat never sends an offer, they get `left` when it ends.
 
-A seat cannot outlive the sign-in that opened it. [Renewing the member session](host-membership-increment.md#session-renewal) replaces the bearer but not the sign-in, so the gateway's leases follow and the call goes on.
+A seat belongs to a sign-in, not to one bearer. [Renewing the member session](host-membership-increment.md#session-renewal) changes the bearer and ends no call. Below, "the same member session" always means the same sign-in, and the gateway decides that from the bearer. The seat ends when the sign-in ends.
+
+### Resuming
+
+The signaling socket can drop while the audio still flows, because they use different connections. That must not end the call.
+
+**The gateway holds the seat for 10 seconds** after it notices the lost socket, but never past the lease. The SFU seat, the slots and the audio stay as they are, and the others in the room see no change. It holds only a seat whose first `answer` it has sent. It holds nothing after `leave`, `closed`, a refused message or a passed limit. A kick or any other revocation ends a held seat at once, like any seat.
+
+**The client keeps its audio and opens a new socket** with the current bearer. Its `join` has `resume: true`, `takeover: false`, the same `channel_id` and `seat`, and the current `muted` and `deafened`. `resume` and `takeover` are never both true. A held seat can resume only for the same sign-in, member, membership generation, room and kind of seat, with a live lease. A renewed bearer from that sign-in is eligible. The replaced bearer is eligible only during the worker's 30-second overlap. An unverified bearer must go through worker authentication before it can resume. A gateway's longer record of bearer replacement identifies the sign-in but does not authorize the bearer.
+
+This also works while the old socket still looks open to the gateway, because the client often notices a dead socket first. The gateway moves the seat to the new socket in one step: the seat is never free in between, nobody is admitted twice, and the SFU seat stays as it is. It closes the old socket as `replaced`. Whatever still arrives from there, including its loss, no longer concerns the seat. A client that gets `replaced` never resumes or joins again by itself, so two windows with the same sign-in cannot take the seat from each other in turns.
+
+A resume never takes a seat that runs for another sign-in, membership generation, room or kind of seat. The gateway closes the requester as `replaced`, and the seat goes on. A seat whose first `answer` has not been sent cannot be resumed either. Once the hold or lease has expired, or if the gateway knows no seat, a resume is a fresh join and must pass admission.
+
+| Answer to `resume: true` | Meaning | What the client does |
+| --- | --- | --- |
+| `ready` with `resumed: true` | The seat goes on | Sends no offer, except as described below |
+| `ready` with `resumed: false` | The seat was over, and this is a fresh admission | Drops the old connection and all slots, then sends a first offer as after any `join` |
+| `closed` | Another call of the member holds the seat now (`replaced`), or the seat was over and the fresh admission was refused | As for any `closed` |
+| The socket closes without `closed` | The gateway refused this attempt, but the seat may still run | As for a lost socket: tries again until its 10 seconds are over |
+
+A refused attempt never ends a seat that still runs. If the new socket's `join` is malformed or the budget for resumes is used up, the gateway closes only that socket, without a `closed` message. The seat is not touched, and a held one keeps the rest of its 10 seconds. If the seat is already over, there is nothing to protect, so the gateway sends `closed` with `unavailable` for a used up budget and `protocol` for a malformed `join`.
+
+After `resumed: true`:
+
+- The first `participants` is the whole room. It replaces everything the client knew, and the client silences every slot that it does not name. `speaking` follows, also when its list is empty.
+- The gateway passes the flags of the `join` to the SFU, and tells the others only if one has changed.
+- An offer without an answer is forgotten. If the client's last offer had no answer, it must send another one on the same peer connection. Otherwise a lost answer would leave the call without media.
+- The first `offer` may follow at once, for example to restart ICE after a change of network. After that the usual gap applies.
+
+When the 10 seconds are over, the others get `left`. Joining again later makes a new seat, perhaps in another slot. The SFU also ends a seat after about 15 seconds without a packet from the client. A client that had lost its whole network can therefore resume the socket and then get `closed` with `unavailable`.
+
+**Pings.** Both sides send a WebSocket ping every 10 seconds and close the socket when no frame of any kind has arrived for 15 seconds. These are protocol frames, not messages. They have no `seq` and count towards no limit.
 
 ### Every message
 
@@ -88,7 +120,7 @@ Video needs a new version, which a host advertises under its own capability key.
 
 | Type | Fields | Meaning |
 | --- | --- | --- |
-| `join` | `channel_id`, `seat` (`listen` or `publish`), `muted`, `deafened`, `takeover` | Ask for one seat and give its first state |
+| `join` | `channel_id`, `seat` (`listen` or `publish`), `muted`, `deafened`, `takeover`, `resume` | Ask for one seat, or for the held one, and give its state |
 | `offer` | `sdp` | The media offer, or a new one for an ICE restart. Wait for the answer before sending another |
 | `candidate` | `candidate`, and `sdp_mid`, `sdp_mline_index` or both | One ICE candidate |
 | `mute` | `muted` | Stop or resume sending |
@@ -106,7 +138,7 @@ The gateway checks each client candidate and then drops it. The SFU does not nee
 
 | Type | Fields | Meaning |
 | --- | --- | --- |
-| `ready` | `expires_in_ms`, `turn` | The seat is admitted, or its lease was renewed. It goes only to the connection that holds the seat |
+| `ready` | `expires_in_ms`, `resumed`, `turn` | The seat is admitted or resumed, or its lease was renewed. It goes only to the connection that holds the seat |
 | `answer` | `sdp` | The answer to the last offer |
 | `candidate` | as above | One ICE candidate of the SFU. The answer already has the SFU's only address, so the gateway does not need to send this |
 | `participants` | `set`, `left` | Who is in the room |
@@ -115,7 +147,9 @@ The gateway checks each client candidate and then drops it. The SFU does not nee
 
 `expires_in_ms` is the time left on the lease, at most 60000. It is a duration so that a wrong client clock does not matter.
 
-`turn` has `urls`, `username`, `credential` and its own `expires_in_ms`. The credentials last at most five minutes and never longer than the lease in the same message. With today's leases that is at most 60000. There are one to four different URLs in the exact form `turn:host:port?transport=udp`, `turn:host:port?transport=tcp` or `turns:host:port?transport=tcp`, where the host is a lowercase DNS name or an IPv4 address. The username is the ten-digit Unix expiry time, a colon and a random label. The label must not contain or be derived from the member, session, lease or seat ID. Each renewal brings new credentials, which the client uses for its next ICE restart.
+`resumed` is `false` when the seat is new and needs a first offer. It is `true` when the seat goes on, so also after every renewal.
+
+`turn` has `urls`, `username`, `credential` and its own `expires_in_ms`. The credentials last at most five minutes and never longer than the lease in the same message. With today's leases that is at most 60000. There are one to four different URLs in the exact form `turn:host:port?transport=udp`, `turn:host:port?transport=tcp` or `turns:host:port?transport=tcp`, where the host is a lowercase DNS name or an IPv4 address. The username is the ten-digit Unix expiry time, a colon and a random label. The label must not contain or be derived from the member, session, lease or seat ID. Each renewal and each resumed seat brings new credentials, which the client uses for its next ICE restart.
 
 TURN credentials are not what ends a call. They still open a relay after a kick until they expire, and the TURN server does not close a relay that is already open. Closing the seat at the SFU is what stops media.
 
@@ -134,27 +168,27 @@ A `left` for a member the client does not know changes nothing. `speaking` leave
 | `closed` reason | Cause | What the client does |
 | --- | --- | --- |
 | `leave` | The client left | Nothing |
-| `session` | The member session ended, or a lease renewal got 401 | Join again if it already has a new session. Otherwise ask the member to sign in |
+| `session` | The member signed out, the sign-in ended, or a lease renewal got 401 | Ask the member to sign in |
 | `denied` | Admission or renewal found no permission | Wait for the member |
 | `expired` | The lease ran out | Retry with a growing delay |
 | `authority` | A kick, timeout, or change of roles, channels or owner, or someone leaving the community, also when it happens during a `join` (409) | Retry once |
 | `full` | The room has no free place, or the SFU refused with `limit` | Wait for the member |
-| `replaced` | The member joined again elsewhere, or an automatic retry found a seat of another session | Wait for the member |
+| `replaced` | The member joined again elsewhere, an automatic retry or a resume found another call of the member, or a newer socket resumed this seat | Wait for the member |
 | `unavailable` | The worker could not be reached during a `join`, too many admissions were waiting (429), the member joined too often, the SFU refused for another reason, or the SFU, its connection to this client or the TURN service was lost | Retry with a growing delay |
 | `protocol` | The gateway refused a message or a limit was passed, or the SFU refused with `offer` | Wait for the member. The same offer would fail again |
 
-Every end stops capture and closes the peer connection before anything else. "Wait for the member" means that only a new action by the member joins again.
+Every end stops capture and closes the peer connection before anything else. A lost socket is not an end as long as the seat can be resumed. "Wait for the member" means that only a new action by the member joins again.
 
 The gateway uses the reason in this table, not the one in the lease event. A lease that ends together with its member session gives an `expired` event, and a renewal with 401 gives a `denied` event. The client gets `session` for both.
 
 - **After `leave`:** the client retries nothing, whatever arrives afterwards and also if the socket just drops.
 - **A gateway message the client refuses:** the client closes the socket and acts as for `protocol`.
-- **No answer in time:** the client closes the socket and acts as for `unavailable` if `ready` takes longer than 10 seconds after `join`, or `answer` longer than 10 seconds after `offer`.
+- **No answer in time:** if `ready` takes longer than 10 seconds after `join`, or `answer` longer than 10 seconds after `offer`, the client closes the socket and acts as for a lost socket.
 - **Lease countdown:** the client counts down `expires_in_ms` from the moment `ready` arrives. At zero it ends the call itself and acts as for `expired`. It does not wait for the gateway.
 - **Lost capability:** if the community no longer advertises `voiceChat`, the client sends `leave` and ends the call.
-- **No `closed` message:** a socket that drops without one counts as `unavailable`. If the upgrade itself is refused, 401 counts as `session`, 403 as `denied` and anything else as `unavailable`.
-- **Retry with a growing delay:** wait 1 second, then double it up to 30 seconds. Add a random part of up to half the delay each time. Stop after 10 attempts and ask the member.
-- **Retry once:** wait a random time between 0.5 and 3 seconds, because every seat in the community may have ended at once. A second `authority` waits for the member.
+- **Lost socket:** if it drops without `closed`, the client resumes the seat. It tries after a random time up to 0.5 seconds, then after about 0.3, 1.2 and 2.7 seconds, each time from half to one and a half times as long. If it has no `ready` 10 seconds after the loss, or never had an `answer`, it ends the call and acts as for `unavailable`. If the upgrade itself is refused, 401 counts as `session`, 403 as `denied` and anything else as a lost socket.
+- **Retry with a growing delay:** send a new `join` with `takeover: false` and `resume: false`. The microphone stays closed until the gateway has sent `ready`. Wait 1 second, then double it up to 30 seconds. Add a random part of up to half the delay each time. Stop after 10 attempts and ask the member.
+- **Retry once:** the same `join`, also with the microphone closed until `ready`. Wait a random time between 0.5 and 3 seconds, because every seat in the community may have ended at once. A second `authority` waits for the member.
 - **Reset:** both counts start again when a seat has been ready for 60 seconds, or when the member joins by hand.
 
 There is no separate `error` message. If the gateway cannot decide a renewal because the worker is unreachable, it sends nothing. The client may ask again until the lease expires.
@@ -180,24 +214,27 @@ The client restarts ICE at once when the connection state is `failed` or the net
 
 ### Relay only
 
+When the host offers both UDP and TCP or TLS TURN, the client gathers before sending the offer. It sends as soon as a UDP relay candidate is available or gathering finishes, with a two-second cap for TCP fallback. This gives UDP allocation time to retry before Chromium can select TCP and stop gathering.
+
 The client sets `iceTransportPolicy` to `relay`, so it offers only relay candidates. A modified client can change that, so nothing depends on it. The SFU uses only the private address of the relay as a remote address. It ignores every candidate inside the SDP, gets none from `candidate` messages, and never sends to another address. Network isolation is what enforces the rule: the SFU has a private address that only the relay can reach.
 
 ### Rate limits
 
-The voice socket in slice 15E must enforce these. The decoders cannot, because they see one message at a time.
+The voice socket must enforce these. The decoders cannot, because they see one message at a time.
 
 | Limit | Gateway | Client |
 | --- | --- | --- |
 | First `join` | Within 5 seconds of the upgrade | Sends it at once |
 | All `join` messages of one member in one community | A budget of 10, refilled by one every 6 seconds. Refused ones count too | |
-| First `offer` | Within 10 seconds of the first `ready` | Has the microphone open before `join` |
+| All `join` messages with `resume: true` of one member in one community | A separate budget of 10, refilled by one every 6 seconds | |
+| First `offer` | Within 10 seconds of the first `ready`, unless it says `resumed: true` | After a click, opens the microphone before `join`. For an automatic retry, only after `ready` |
 | All messages | A budget of 100, refilled by 10 each second | Stays well below it |
 | `renew` | At least 10 seconds apart | Renews when half the lease is left, but never within 15 seconds of its last `renew`, answered or not |
-| `offer` | At least 5 seconds apart, and not before the last answer | Waits 6 seconds |
+| `offer` | At least 5 seconds apart, and not before the last answer. The first one after a resume is free | Waits 6 seconds |
 | `candidate` | At most 32 after each offer | Stops at 32 |
 | `participants` and `speaking` | At most one of each every 250 ms for each connection | |
 
-Passing a limit closes the seat as `protocol`, except for the budget of `join` messages, which gives `unavailable`. The client waits longer than the gateway requires, so that network delay does not cause this.
+Passing a limit closes the seat as `protocol`, except for the two budgets of `join` messages. Too many fresh joins give `unavailable`. Too many resumes close only the new socket while the seat still runs, as [Resuming](#resuming) describes. The client waits longer than the gateway requires, so that network delay does not cause this.
 
 The gateway merges updates that come faster. A merged `participants` has only the last state of each member, in `set` or in `left`. `speaking` has only the newest list. For a slow connection the gateway holds at most one waiting update of each kind. It closes the connection when an update has waited for 2 seconds.
 
@@ -222,7 +259,7 @@ Both admission and renewal send the worker one `voice_admit` command. It checks 
 
 The gateway uses a lease to sign a short-lived Ed25519 room grant addressed to `intercord-sfu`. The grant expires with its lease and contains no member bearer, session digest, lease token or host admission secret.
 
-The HTTP routes `/v1/communities/{id}/voice/admit`, `/voice/renew`, `/voice/grant` and `/voice/lease` came before the socket. They are not part of a call, and slice 15E removes them. New code must not use them.
+The HTTP routes `/v1/communities/{id}/voice/admit`, `/voice/renew`, `/voice/grant` and `/voice/lease` came before the socket. They are not part of a call and will be removed with it. New code must not use them.
 
 ### Room grant
 
@@ -244,7 +281,7 @@ The SFU must check more than the signature.
 - The SFU closes the transport at `expires_at` unless a later grant for the same seat has extended it.
 - It accepts no grant until it holds a live cancellation subscription, described below.
 
-An SFU opens at most one transport per `seat_id`. A later grant with the same ID can only extend that transport. A reconnect needs a fresh admission, which has a new ID. A grant lasts a minute at most and none is issued for a seat that has ended, so an SFU that remembers an ID for 15 minutes after its seat ended cannot be made to open one twice.
+An SFU opens at most one transport per `seat_id`. A later grant with the same ID can only extend that transport. A reconnect needs a fresh admission, which has a new ID. A seat can last much longer than one member session, as long as its lease is renewed. The SFU remembers an ID for 15 minutes after its seat has ended. No grant lasts longer than one minute and the gateway signs none for an ended seat, so an ID cannot be opened twice.
 
 The gateway derives the signing seed from the host admission key with a separate HMAC domain for each origin and community, so the admission key itself never signs a grant. An SFU pins the matching `Intercord.Gateway.VoiceGrant.public_key/1` value. Replacing the admission key also replaces this key.
 
@@ -270,7 +307,7 @@ A kick, timeout, role, channel, ownership or leave request ends every voice leas
 
 This is why a slow or dead lease process cannot keep a seat open after rights were taken away:
 
-- **Slow:** the request waits up to five seconds, then fails with 503. The revocation stays queued, and the process handles it before any later admission, grant or renewal. Until then a seat can stay open, but nothing can extend it, so it ends with its last grant within 60 seconds.
+- **Slow:** the request waits up to five seconds for the lease process, then fails with 503. The revocation stays queued, and the process handles it before any later admission, grant or renewal. Until then a seat can stay open, but nothing can extend it, so it ends with its last grant within 60 seconds.
 - **Dead:** leases and pending admissions exist only in the memory of that process. It starts again without any. The gateway then refuses every older lease, and an admission that was still waiting for the worker gets 409. The SFU must close every seat when it sees the process stop, as described above. An SFU that misses this still closes each seat when its last grant expires, within 60 seconds.
 
 An admission reserves its place before the worker is asked. A revocation that happens before the lease is recorded removes the reservation, and the request fails with 409. The place is given back as soon as the worker refuses. One session can wait for four admissions and the gateway for 256. Any more get 429.
@@ -280,12 +317,12 @@ These parts are still open:
 - No SFU exists, so nothing consumes the events yet. The gateway queues a cancellation but has no acknowledgement that the SFU closed the seat. The SFU connection must add that before a kick or timeout can report success under the rule above.
 - A community event is broader than needed. A kick or a role change ends the calls of members it does not affect. This must be narrowed to the affected members before real calls use it.
 - A session can hold any number of leases, and a room any number of seats. A cap per session and per room is still needed (15A and 15E).
-- A worker that commits a change after the gateway's five-second limit does so after the seats were ended. A seat admitted in between is noticed only at its next renewal.
+- A worker can commit a change after the gateway's five-second limit, when the seats were already ended. While such a change is open, a worker that knows deadlines gives and renews no seat, or for 60 seconds if it never learns the result. A seat can still slip in through a second worker, after a worker restart, or if MongoDB is stuck for longer than that. It is then noticed only at its next renewal, within one minute.
 - A change made without this gateway, such as by a second gateway or directly in the database, is noticed at the next renewal, within one minute.
 
 ## Failure and recovery
 
-The client treats a denied admission, expired lease, revoked session, removed channel or lost SFU seat as a closed room. It stops local capture, closes the peer connection and requires fresh admission after reconnect. It never falls back to direct peer-to-peer media.
+The client treats a denied admission, expired lease, revoked session, removed channel or lost SFU seat as a closed room. It stops local capture, closes the peer connection and requires fresh admission after reconnect. It never falls back to direct peer-to-peer media. A lost signaling socket alone does not close the room while the gateway holds the seat.
 
 An SFU restart invalidates its in-memory seats. Clients reconnect through the gateway, which admits them again and signs new grants. A gateway restart invalidates its in-memory signaling state and requires fresh admission. Durable membership and role state remain the authority.
 

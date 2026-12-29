@@ -4,7 +4,7 @@ use super::{
     corrupt,
     dispatch::{member, Context, Feature, MemberCommand},
     grants::Grant,
-    roles_ops::OverwriteInput,
+    roles_ops::{decimal, OverwriteInput},
     rows,
     schema::collection,
     verify::survey::read,
@@ -105,7 +105,7 @@ fn nullable_forum<'de, D: Deserializer<'de>>(
     Ok(Some(Option::<ForumInput>::deserialize(input)?))
 }
 
-fn visible_id(config: &Config, grant: &Grant, owner: &str, channel: &str) -> bool {
+pub(super) fn visible_id(config: &Config, grant: &Grant, owner: &str, channel: &str) -> bool {
     roles::permissions(
         config,
         Some((&grant.member, grant.revision)),
@@ -155,6 +155,13 @@ pub(super) fn can_post_forum(config: &Config, grant: &Grant, owner: &str, channe
 pub(super) fn posts(config: &Config, grant: &Grant, owner: &str, channel: &Channel) -> bool {
     let member = Some((&*grant.member, grant.revision));
     roles::can_post(config, member, Some(owner), &channel.id).unwrap_or(false)
+}
+
+/// Whether a member may also post files there, as the `post` and
+/// `attachment_upload` commands decide it.
+pub(super) fn attaches(config: &Config, grant: &Grant, owner: &str, channel: &Channel) -> bool {
+    let member = Some((&*grant.member, grant.revision));
+    roles::can_attach(config, member, Some(owner), &channel.id).unwrap_or(false)
 }
 
 /// Whether a voice seat may listen, and whether it may also speak.
@@ -211,7 +218,7 @@ pub(super) fn forum_value(forum: &ForumConfig) -> Value {
 }
 
 impl Store<'_> {
-    fn replace_channels(
+    pub(super) fn replace_channels(
         &self,
         session: &mut ClientSession,
         current: &Config,
@@ -263,6 +270,9 @@ pub(super) const FEATURE: Feature = Feature {
 impl MemberCommand for Channels {
     type Input = Self;
     type Policy = AnyMember;
+    const NEEDS_SETTLED: bool = false;
+    const MAY_TAKE_RIGHTS: bool = false;
+    const DURING_TIMEOUT: bool = true;
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {
         Ok((self.session, self))
@@ -280,6 +290,7 @@ impl MemberCommand for Channels {
 impl MemberCommand for ReplaceChannels {
     type Input = Self;
     type Policy = OwnerOnly;
+    const NEEDS_SETTLED: bool = false;
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {
         if !(0..=roles::MAX_REVISION).contains(&self.revision)
@@ -316,7 +327,7 @@ impl MemberCommand for ReplaceChannels {
 
 fn channels_response(ctx: &mut Context<'_>) -> MongoResult<Value> {
     let grant = ctx.actor;
-    let config = ctx.store.roles(ctx.session)?;
+    let config = ctx.roles()?;
     let (owner, owner_generation) = ctx.store.ownership_binding(ctx.session)?;
     let owner = owner.as_str();
     let can_moderate = roles::can_moderate(
@@ -355,6 +366,9 @@ fn channels_response(ctx: &mut Context<'_>) -> MongoResult<Value> {
                 value["canConnect"] = json!(connect);
                 value["canSpeak"] = json!(speak);
             } else if channel.kind != "forum" {
+                if channel.kind != "category" {
+                    value["canAttach"] = json!(attaches(&config, grant, owner, channel));
+                }
                 value["latestMessageId"] =
                     json!(ctx.store.latest_message_id(ctx.session, &channel.id)?);
             } else {
@@ -428,8 +442,8 @@ fn channels_from_wire(
                             kind: overwrite.kind,
                             id: overwrite.id,
                             generation: overwrite.generation,
-                            allow: overwrite.allow.parse().map_err(|_| Failure::Invalid)?,
-                            deny: overwrite.deny.parse().map_err(|_| Failure::Invalid)?,
+                            allow: decimal(&overwrite.allow)?,
+                            deny: decimal(&overwrite.deny)?,
                         })
                     })
                     .collect::<Result<Vec<_>, Failure>>()?

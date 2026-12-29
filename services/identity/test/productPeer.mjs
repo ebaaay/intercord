@@ -30,9 +30,9 @@ export function materials() {
     return { config, keys: { signingSeed, memberKey: randomBytes(32), sessionKey: randomBytes(32), cert, key }, ca, publicKey };
 }
 
-export async function local({ ca, port, servername = host }, path, headers = {}, body = "", signal) {
+export async function local({ ca, port, socketPath, servername = host }, path, headers = {}, body = "", signal) {
     const req = request({
-        host: "127.0.0.1", servername, port, ca, path, method: body ? "POST" : "GET",
+        host: "127.0.0.1", servername, port, socketPath, ca, path, method: body ? "POST" : "GET",
         headers: { host: servername, ...headers, "content-length": Buffer.byteLength(body) },
         signal: signal ?? AbortSignal.timeout(5000), agent: false
     });
@@ -62,22 +62,42 @@ export function browser(client) {
     return { page, jar };
 }
 
+// Start a sign-in in the app and return its one-time code.
+export async function pairingCode(client, target = scope) {
+    const body = JSON.stringify({ origin: target.origin, community_id: target.community_id, challenge: challenge(random()), intent: "join" });
+    const result = await local(client, "/v1/native/attempts", { "content-type": "application/json" }, body);
+    assert.equal(result.status, 200);
+    return JSON.parse(result.body).pairing_handle;
+}
+
+// Open the page, enter the code and return the page before Discord. Opening it
+// takes nothing: the service sets no cookie before it has seen a live code.
+export async function enterCode(b, code) {
+    const blank = await b.page("/pair");
+    assert.ok(blank.status === 200 && blank.body.includes('name="handle"') && !blank.nonce && !blank.headers["set-cookie"]);
+    const chosen = await b.page("/pair", { handle: code });
+    assert.ok(chosen.status === 303 && chosen.location === "/pair");
+    return b.page("/pair");
+}
+
 // A browser supplies a test account only to the simulated authorization server.
 // The product transport has no configurable provider, fixture switch or user.
-export async function provider(t, clientId, site = issuer) {
+export async function provider(t, clientId, site = issuer, { received, bobId = "810000000000000002", usernames, extraPeople = [] } = {}) {
     const { ca, cert, key } = ephemeralTls("discord.com");
     const codes = new Map(), tokens = new Map(), challenges = new Set();
     // Every secret of an exchange, so that a caller can look for leaks.
     const secrets = new Set();
     const people = new Map([
-        ["alice", { id: "810000000000000001", username: "alice" }],
-        ["bob", { id: "810000000000000002", username: "bob" }]
+        ["alice", { id: "810000000000000001", username: usernames?.alice ?? "alice" }],
+        ["bob", { id: bobId, username: usernames?.bob ?? "bob" }],
+        ...extraPeople
     ]);
     const stats = { authorize: 0, grant: 0, profile: 0, rejected: 0, aborted: 0 };
     const hold = Promise.withResolvers(), waiting = Promise.withResolvers();
     const control = { mode: "ok" };
     const revocation = revocationPeer(control, clientId);
     const service = createServer({ cert, key }, async (req, res) => {
+        recordRequest(received, req);
         const fail = () => {
             stats.rejected++;
             res.writeHead(400);
@@ -193,4 +213,11 @@ export async function provider(t, clientId, site = issuer) {
         return result.headers.location.slice(site.length);
     }
     return { authorize, stats, control, waiting, hold, secrets };
+}
+
+export function recordRequest(received, req) {
+    if (!received) return;
+    const chunks = [];
+    req.on("data", chunk => chunks.push(chunk));
+    req.on("end", () => received.push([req.method, req.url, req.rawHeaders, req.rawTrailers, Buffer.concat(chunks).toString()]));
 }

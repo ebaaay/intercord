@@ -55,7 +55,11 @@ impl View {
         (self.bytes, self.calls) = (0, 0);
         loop {
             let reply = port.send(self.request());
-            assert_eq!((&reply["ok"], &reply["version"]), (&json!(true), &json!(1)));
+            assert_eq!(
+                (&reply["ok"], &reply["version"]),
+                (&json!(true), &json!(1)),
+                "{reply}"
+            );
             self.bytes += reply.to_string().len();
             self.calls += 1;
             if reply["unchanged"] == true {
@@ -362,15 +366,17 @@ fn each_viewer_receives_only_what_they_may_see() {
     assert_eq!(a.member(&member).unwrap()["generation"], 1);
     assert_eq!(
         a.head["can"],
-        json!({"manageRoles":true,"manageChannels":true,"moderate":true,"kick":true})
+        json!({"manageCommunity":true,"manageRoles":true,"manageChannels":true,"editChannels":true,"managePermissions":true,"moderate":true,"kick":true,"ban":true})
     );
 
     // Managing channels shows an empty category, but not a hidden one.
     assert_eq!(c.channels(), ["general", "empty", "mixed"]);
     assert_eq!(b.channels(), ["general"]);
-    let none = json!({"manageRoles":false,"manageChannels":false,"moderate":false,"kick":false});
-    for view in [&b, &c] {
-        assert_eq!(view.head["can"], none);
+    let none = json!({"manageCommunity":false,"manageRoles":false,"manageChannels":false,"editChannels":false,"managePermissions":false,"moderate":false,"kick":false,"ban":false});
+    let mut channels = none.clone();
+    channels["editChannels"] = json!(true);
+    for (view, can) in [(&b, none), (&c, channels)] {
+        assert_eq!(view.head["can"], can);
         assert_eq!(view.latest, json!({}));
         assert_eq!(view.members().len(), 3);
         for word in [
@@ -448,7 +454,7 @@ fn departed_members_disappear() {
         assert_eq!(view.sync(&mut port).buckets, vec![section]);
         assert!(view.member(&member).is_none() && view.members().len() == 2);
     }
-    port.reject(View::new("dir-member").request(), "unauthorized");
+    port.reject(View::new("dir-member").request(), "unauthorized: kicked");
     // Neither the ended nor the inactive generation can get a role or override.
     let helper = json!([everyone(), role("helper", 1, Value::Null, false, "0")]);
     for generation in [1, 2] {
@@ -507,6 +513,176 @@ fn a_first_discord_binding_reaches_members_who_are_connected() {
     );
 }
 
+/// Transactions that the server has not yet committed or aborted.
+fn open_transactions(admin: &Database) -> i64 {
+    let status = admin.run_command(doc! {"serverStatus": 1}).run().checked();
+    let transactions = status.get_document("transactions").unwrap();
+    transactions.get_i64("currentOpen").unwrap()
+}
+
+/// How often the next directory read of this worker goes to the database for
+/// what the cache holds: the whole member list, or the newest messages.
+fn cache_misses(fixture: &Fixture, port: &mut Port, collection: &str) -> usize {
+    fixture
+        .profiled_reads(collection, || {
+            View::new("dir-owner").sync(port);
+        })
+        .iter()
+        .filter(|read| {
+            // One member is read by key, the whole list by a range.
+            collection != "members"
+                || read
+                    .get_document("command")
+                    .and_then(|command| command.get_document("filter"))
+                    .and_then(|filter| filter.get_document("_id"))
+                    .is_ok_and(|key| key.contains_key("$gte"))
+        })
+        .count()
+}
+
+/// A read that passed its deadline still runs and ends late. What it read must
+/// never hide what happened in between, whatever it leaves in the cache.
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn late_reads_do_not_hide_newer_changes() {
+    let fixture = Fixture::create();
+    let admin = server_admin(&fixture);
+    let mut port = Port::start(&fixture);
+    let owner = id("a");
+    join(&mut port, &owner, "dir-owner");
+    let unbound = |member: &str, seed: &str, revision| {
+        let mut request = proof(member, seed, revision);
+        request.as_object_mut().unwrap().remove("discord_id");
+        request
+    };
+    for (letter, seed) in [("b", "dir-b"), ("c", "dir-c")] {
+        let joined = port.send(unbound(&id(letter), seed, Some(0)));
+        assert_eq!(joined["active"], true);
+    }
+    let roles = |revision: i64, held: &[&str]| {
+        let red = role("red", 1, json!("#ff0000"), true, "0");
+        json!({"op":"replace_roles","session":hash("dir-owner"),"revision":revision,
+            "roles":[everyone(), red],
+            "assignments":[{"member":id("b"),"generation":1,"roleIds":held}],
+            "channels":[{"id":"general","overwrites":[]}]})
+    };
+    let post = json!({"op":"post","session":hash("dir-owner"),"channel":"general",
+        "nonce":"late-post","content":"x"});
+    // A field of a member, or the newest message of a channel.
+    let shown = |view: &View, of: &str, field: &str| match field {
+        "latest" => view.latest[of].clone(),
+        _ => view
+            .member(&id(of))
+            .map_or(Value::Null, |member| member[field].clone()),
+    };
+    let mut view = View::new("dir-owner");
+    let bound = |letter: &str| json!(canonical(&id(letter)));
+    // Each change, what the directory must say from then on, a session for a
+    // worker without a cache, and what this worker has to read again once the
+    // late read has put its older answer in the cache.
+    let changes = [
+        // No counter moves for these two. The second one finds a filled cache.
+        // A sign-in makes the worker drop the late read.
+        (
+            proof(&id("b"), "dir-b-2", None),
+            "b",
+            "discordId",
+            bound("b"),
+            "fresh-1",
+            None,
+        ),
+        (
+            proof(&id("c"), "dir-c-2", None),
+            "c",
+            "discordId",
+            bound("c"),
+            "fresh-2",
+            None,
+        ),
+        (
+            proof(&id("d"), "dir-d", Some(0)),
+            "d",
+            "discordId",
+            bound("d"),
+            "fresh-3",
+            None,
+        ),
+        // Roles are computed again from memory, so no read shows this.
+        (
+            roles(0, &["red"]),
+            "b",
+            "roleIds",
+            json!(["red"]),
+            "fresh-4",
+            None,
+        ),
+        (roles(1, &[]), "b", "roleIds", json!([]), "fresh-5", None),
+        (
+            kick("dir-owner", &id("d"), 1, "late-1"),
+            "d",
+            "id",
+            Value::Null,
+            "fresh-6",
+            Some("members"),
+        ),
+        (
+            post,
+            "general",
+            "latest",
+            json!("msg-1"),
+            "fresh-7",
+            Some("messages"),
+        ),
+    ];
+    for (change, of, field, expected, seed, read_again) in changes {
+        if let Some(collection) = read_again {
+            // Without a working cache the count below would prove nothing.
+            assert_eq!(cache_misses(&fixture, &mut port, collection), 0, "{seed}");
+        }
+        // One read has its answer from the database and waits to end. Only one:
+        // a command keeps its place for a moment after its answer, so reads
+        // that fill all but one place can get the next command refused.
+        fixture.fail_commands(
+            doc! {"times": 1},
+            doc! {"failCommands": ["commitTransaction"], "blockConnection": true,
+            "blockTimeMS": 1_500},
+        );
+        let read = json!({"within_ms":250,"command":
+            {"op":"directory","session":hash("dir-owner")}});
+        let late = port.send(read);
+        assert_eq!(late, json!({"ok":false,"error":"unknown"}), "{seed}");
+
+        let done = port.send(change);
+        assert!(done["ok"] == true || done["active"] == true, "{done}");
+        view.sync(&mut port);
+        assert_eq!(shown(&view, of, field), expected, "{seed}");
+        assert_eq!(
+            open_transactions(&admin),
+            1,
+            "{seed}: the late read did not overlap the change"
+        );
+
+        // The late read ends here, and the cache holds what it left.
+        std::thread::sleep(Duration::from_millis(1_800));
+        assert_eq!(open_transactions(&admin), 0, "{seed}");
+        if let Some(collection) = read_again {
+            assert_eq!(
+                cache_misses(&fixture, &mut port, collection),
+                1,
+                "{seed}: the late read did not reach the cache"
+            );
+        }
+        let mut fresh = Port::start(&fixture);
+        assert_eq!(fresh.send(proof(&owner, seed, None))["active"], true);
+        for (seed, port) in [("dir-owner", &mut port), (seed, &mut fresh)] {
+            let mut again = View::new(seed);
+            again.sync(port);
+            assert_eq!(shown(&again, of, field), expected, "{seed}");
+            assert_eq!(again.held, view.held, "{seed}");
+        }
+    }
+}
+
 #[test]
 #[ignore = "supply a pinned local mongod for the private temporary server"]
 fn communities_with_the_same_ids_do_not_mix() {
@@ -554,7 +730,7 @@ fn communities_with_the_same_ids_do_not_mix() {
     assert!(a.member(&member).is_none() && b.member(&member).is_some());
 }
 
-/// `canSend` must say what the `post` command does, whoever may post where.
+/// `canSend` and `canAttach` must say what the commands do, whoever may post where.
 #[test]
 #[ignore = "supply a pinned local mongod for the private temporary server"]
 fn both_directories_agree_with_the_post_command() {
@@ -564,8 +740,8 @@ fn both_directories_agree_with_the_post_command() {
     join(&mut port, &owner, "dir-owner");
     join(&mut port, &member, "dir-member");
     join(&mut port, &helper, "dir-helper");
-    // Manage messages, which decides who may announce.
-    let roles = json!([everyone(), role("helper", 1, Value::Null, false, "8192")]);
+    // Manage messages, which decides who may announce, and attach files.
+    let roles = json!([everyone(), role("helper", 1, Value::Null, false, "40960")]);
     let general = json!([{"id":"general","overwrites":[]}]);
     set_roles(&mut port, 0, roles, &[(&helper, &["helper"])], general);
     let mut quiet = channel("quiet", "text", None, 1);
@@ -584,7 +760,18 @@ fn both_directories_agree_with_the_post_command() {
         let older = port.send(json!({"op":"channels","session":hash(seed)}));
         for n in 0..3 {
             let (new, old) = (&view.head["channels"][n], &older["channels"][n]);
-            assert_eq!((&new["id"], &new["canSend"]), (&old["id"], &old["canSend"]));
+            for field in ["id", "canSend", "canAttach"] {
+                assert_eq!(new[field], old[field], "{field}");
+            }
+            let mut upload = super::attachment_permission::upload_to(
+                seed,
+                new["id"].as_str().unwrap(),
+                &test_nonce(),
+                "aGVsbG8=",
+            );
+            upload["session"] = json!(hash(seed));
+            let reply = port.send(upload);
+            assert_eq!(reply["ok"], new["canAttach"], "{seed} in {}", new["id"]);
             let mut message = post(seed, "hello");
             message["channel"] = new["id"].clone();
             let reply = port.send(message);
@@ -602,15 +789,21 @@ fn members_who_may_act_on_others_receive_generations() {
     join(&mut port, &owner, "dir-owner");
     join(&mut port, &member, "dir-member");
     let mut view = View::new("dir-member");
-    // Kick, time out, administrator, and two that act on nobody.
+    // Kick, time out, administrator, ban, and three that act on nobody. A ban
+    // names a person and not a membership, so it needs no generation.
     let cases = [
-        ("2", true, false, true),
-        ("1099511627776", true, true, false),
-        ("8", true, true, true),
-        ("16", false, false, false),
-        ("8192", false, false, false),
+        ("2", true, false, true, false),
+        ("1099511627776", true, true, false, false),
+        ("8", true, true, true, true),
+        ("4", false, false, false, true),
+        ("16", false, false, false, false),
+        ("32", false, false, false, false),
+        // Manage roles, alone and with manage channels.
+        ("268435456", false, false, false, false),
+        ("268435472", false, false, false, false),
+        ("8192", false, false, false, false),
     ];
-    for (revision, (bits, generations, moderate, kick)) in (0..).zip(cases) {
+    for (revision, (bits, generations, moderate, kick, ban)) in (0..).zip(cases) {
         let roles = json!([everyone(), role("helper", 1, Value::Null, false, bits)]);
         let general = json!([{"id":"general","overwrites":[]}]);
         set_roles(
@@ -621,13 +814,27 @@ fn members_who_may_act_on_others_receive_generations() {
             general,
         );
         view.sync(&mut port);
+        // The community's settings need one of these two.
+        let community = ["8", "32"].contains(&bits);
+        let channels = ["8", "16", "268435472"].contains(&bits);
+        let permissions = ["8", "268435472"].contains(&bits);
+        // An older client refuses the directory if `manageChannels` is true and
+        // the revision is missing.
+        assert_eq!(view.head.get("revision"), None);
         assert_eq!(
             view.head["can"],
-            json!({"manageRoles":false,"manageChannels":false,"moderate":moderate,"kick":kick}),
+            json!({"manageCommunity":community,"manageRoles":false,"manageChannels":false,"editChannels":channels,"managePermissions":permissions,"moderate":moderate,"kick":kick,"ban":ban}),
             "{bits}"
         );
         for person in view.members() {
             assert_eq!(person.get("generation").is_some(), generations, "{bits}");
+        }
+        // Which roles make an administrator, but no other permission.
+        for role in view.head["roles"].as_array().unwrap() {
+            let administrator = role["id"] == "helper" && bits == "8";
+            let expected = (moderate || kick || ban).then_some(json!(administrator));
+            assert_eq!(role.get("administrator"), expected.as_ref(), "{bits}");
+            assert!(role.get("permissions").is_none(), "{bits}");
         }
     }
 }

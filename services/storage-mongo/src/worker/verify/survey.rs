@@ -38,6 +38,7 @@ type Hash = [u8; 32];
 struct Person {
     active: bool,
     generation: i64,
+    discord_id: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -45,6 +46,16 @@ enum Change {
     Joined,
     Left,
     Kicked,
+    Banned,
+}
+
+/// A timeout, or the removal of one, which also counts as a change of it.
+struct TimeoutStep {
+    generation: i64,
+    revision: i64,
+    /// Known only for a timeout. A removal keeps its time in the row alone.
+    until: Option<i64>,
+    request: String,
 }
 
 struct Owner {
@@ -77,17 +88,60 @@ struct Transfer {
 
 struct Message {
     author: Name,
+    /// Of the last edit, or of the post if there was none.
     hash: Hash,
+    edited: bool,
     day: i64,
 }
 
+/// What a message request asked for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Asked {
+    Post,
+    Edit,
+    Delete,
+}
+
 struct MessageReceipt {
+    asked: Asked,
     channel: Name,
     seq: i64,
     author: Name,
-    hash: Hash,
-    /// Older receipts do not name it.
+    /// A deletion takes it away from the receipts of the author.
+    hash: Option<Hash>,
+    /// Only a post has it, and older ones do not.
     day: Option<i64>,
+}
+
+/// One row in the log of a channel's changed messages.
+struct Logged {
+    channel: Name,
+    change: i64,
+    seq: i64,
+    deleted: bool,
+}
+
+/// A deletion by someone other than the author.
+#[derive(PartialEq, Eq)]
+struct Moderated {
+    actor: Name,
+    target: Name,
+}
+
+/// What one member has read.
+struct Reads {
+    member: String,
+    generation: i64,
+    empty: bool,
+    positions: Vec<(Name, i64)>,
+}
+
+/// The settings that a member can save.
+#[derive(PartialEq, Eq)]
+struct Settings {
+    name: String,
+    description: Option<String>,
+    direct: bool,
 }
 
 /// A file as the message that shows it describes it.
@@ -116,6 +170,8 @@ struct Upload {
     /// made from the request.
     named_by_content: bool,
     revoked: bool,
+    /// Whether everyone who can read the channel may open it.
+    open: bool,
     created_at: DateTime,
     /// The hash of the request that made it, without and with the scoped flag.
     requests: Option<[String; 2]>,
@@ -196,7 +252,16 @@ pub(in crate::worker) struct Survey<'a> {
     files: u64,
     names: HashMap<String, Name>,
     joins: Option<i64>,
-    settings: bool,
+    direct: bool,
+    settings: Option<rows::CommunitySettings>,
+    /// Settings that members saved, by revision.
+    saves: BTreeMap<i64, Settings>,
+    /// The finished upgrades.
+    upgrades: Vec<String>,
+    /// Channels that a member made, changed or moved.
+    kept_channels: Vec<Name>,
+    /// Channels that a member deleted.
+    deleted_channels: Vec<Name>,
     counter: Option<i64>,
     owner: Option<Owner>,
     config: Option<Config>,
@@ -217,14 +282,27 @@ pub(in crate::worker) struct Survey<'a> {
     invites_created: HashMap<String, (Invited, i64)>,
     /// Whether a member had made it.
     invites_revoked: HashMap<String, bool>,
-    timeout_receipts: HashMap<String, rows::TimeoutReceipt>,
-    kicks: Vec<rows::KickReceipt>,
+    /// Every change of a member's timeout, by member.
+    timeout_steps: HashMap<String, Vec<TimeoutStep>>,
+    kicks: Vec<rows::ActionReceipt>,
+    bans: Vec<rows::Ban>,
+    ban_receipts: Vec<rows::ActionReceipt>,
+    unban_receipts: Vec<rows::ActionReceipt>,
     messages: HashMap<(Name, i64), Message>,
     /// The time of the latest message in each channel.
     last_message: HashMap<Name, DateTime>,
     /// The time of the first upload or thread.
     first_upload_or_thread: Option<DateTime>,
     message_receipts: Vec<MessageReceipt>,
+    /// Deleted messages, with the day of writing if the row still has it.
+    deleted: HashMap<(Name, i64), Option<i64>>,
+    logged: Vec<Logged>,
+    moderated: HashMap<(Name, i64), Moderated>,
+    reads: Vec<Reads>,
+    /// Members and channels that a row of limits names.
+    limits: Vec<(Name, Name)>,
+    /// Files of deleted messages, with the content of those in a file.
+    withdrawn: HashMap<String, Option<String>>,
     shown: Vec<Shown>,
     uploads: HashMap<String, Upload>,
     upload_receipts: Vec<UploadReceipt>,
@@ -253,7 +331,12 @@ impl<'a> Survey<'a> {
             files: 0,
             names: HashMap::new(),
             joins: None,
-            settings: false,
+            direct: false,
+            settings: None,
+            saves: BTreeMap::new(),
+            upgrades: Vec::new(),
+            kept_channels: Vec::new(),
+            deleted_channels: Vec::new(),
             counter: None,
             owner: None,
             config: None,
@@ -268,12 +351,21 @@ impl<'a> Survey<'a> {
             invites: Vec::new(),
             invites_created: HashMap::new(),
             invites_revoked: HashMap::new(),
-            timeout_receipts: HashMap::new(),
+            timeout_steps: HashMap::new(),
             kicks: Vec::new(),
+            bans: Vec::new(),
+            ban_receipts: Vec::new(),
+            unban_receipts: Vec::new(),
             messages: HashMap::new(),
             last_message: HashMap::new(),
             first_upload_or_thread: None,
             message_receipts: Vec::new(),
+            deleted: HashMap::new(),
+            logged: Vec::new(),
+            moderated: HashMap::new(),
+            reads: Vec::new(),
+            limits: Vec::new(),
+            withdrawn: HashMap::new(),
             shown: Vec::new(),
             uploads: HashMap::new(),
             upload_receipts: Vec::new(),
@@ -303,7 +395,7 @@ impl<'a> Survey<'a> {
     pub(super) fn unknown_collection(&mut self) {
         self.problem(
             "other collections",
-            "collections with rows of this community that this version does not know",
+            "collections that this version does not know, with rows that can be of this community",
         );
     }
 

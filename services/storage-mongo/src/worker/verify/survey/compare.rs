@@ -1,9 +1,9 @@
 //! Compare the rows with each other, once all have been read.
-use super::{Change, Details, ForumWrite, Hash, Name, State, Survey, Upload, NO_ROW, UNREADABLE};
-use crate::{
-    rows::TimeoutReceipt,
-    worker::{attachment, attachment_objects::AttachmentObjects, MAX_MEMBERS},
+use super::{
+    Asked, Change, Details, ForumWrite, Hash, Moderated, Name, State, Survey, TimeoutStep, Upload,
+    NO_ROW, UNREADABLE,
 };
+use crate::worker::{attachment, attachment_objects::AttachmentObjects, upgrade, MAX_MEMBERS};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use intercord_storage::roles;
 use mongodb::{bson::DateTime, error::Result as MongoResult};
@@ -23,14 +23,34 @@ impl Survey<'_> {
         for (collection, what) in self.older_data() {
             self.note(collection, what);
         }
+        for (collection, what) in self.set_by_hand() {
+            self.note(collection, what);
+        }
+        // Lost rows look the same, but the worker refuses to start either way.
+        let upgraded = upgrade::complete(&self.upgrades);
+        if !upgraded {
+            self.unchecked(
+                "upgrades",
+                "what --upgrade changes, because it has not finished",
+            );
+        }
+        let (problems, notes) = self.open_files();
+        self.add(problems);
+        for (collection, what) in notes.into_iter().filter(|_| upgraded) {
+            self.note(collection, what);
+        }
         let problems = [
             self.single_rows(),
+            self.settings(),
             self.roles(),
             self.people(),
             self.owner(),
             self.moderation(),
+            self.bans(),
             self.invites(),
             self.messages(),
+            self.message_log(),
+            self.reads(),
             self.uploads(),
             self.forum(),
         ];
@@ -82,7 +102,7 @@ impl Survey<'_> {
     fn single_rows(&self) -> Vec<Problem> {
         [
             ("policies", self.joins.is_some()),
-            ("community_settings", self.settings),
+            ("community_settings", self.settings.is_some()),
             ("chat_counters", self.counter.is_some()),
             ("role_config", self.config.is_some()),
             // The first join creates it.
@@ -95,6 +115,40 @@ impl Survey<'_> {
         .filter(|(name, found)| !found && !self.unread(name))
         .map(|(name, _)| (name, NO_ROW))
         .collect()
+    }
+
+    /// An operator may write any settings into the database. The worker shows
+    /// what clients accept of them.
+    fn set_by_hand(&self) -> Vec<Problem> {
+        let mut found = Vec::new();
+        let Some(settings) = &self.settings else {
+            return found;
+        };
+        if !settings.sound {
+            found.push(("community_settings", "values that clients cannot show"));
+        }
+        if self.saves.get(&settings.revision).is_some_and(|saved| {
+            (&saved.name, &saved.description, saved.direct)
+                != (&settings.name, &settings.description, self.direct)
+        }) {
+            found.push((
+                "community_settings",
+                "values that differ from the last save, so changed by hand or damaged",
+            ));
+        }
+        found
+    }
+
+    fn settings(&self) -> Vec<Problem> {
+        let last = self.saves.last_key_value();
+        let older =
+            |(last, _): (&i64, _)| self.settings.as_ref().is_some_and(|s| s.revision < *last);
+        let found = last.is_some_and(older);
+        let problem = (
+            "community_settings",
+            "settings older than the audit history",
+        );
+        found.then_some(problem).into_iter().collect()
     }
 
     fn roles(&self) -> Vec<Problem> {
@@ -119,6 +173,19 @@ impl Survey<'_> {
             let name = self.names.get(&channel.id);
             if name.is_some_and(|name| self.removed.contains_key(name)) {
                 problems.push(("channel_tombstones", "removed channels that still exist"));
+            }
+        }
+        let known = self.known_channels();
+        if self
+            .kept_channels
+            .iter()
+            .any(|channel| !known.contains(channel))
+        {
+            problems.push(("role_config", "channels that are missing"));
+        }
+        for channel in &self.deleted_channels {
+            if !self.removed.contains_key(channel) {
+                problems.push(("channel_tombstones", "removed channels that are missing"));
             }
         }
         problems
@@ -152,12 +219,15 @@ impl Survey<'_> {
             }
         }
         let joined = self.changes.values().filter(|c| **c == Change::Joined);
-        let joined = joined.count() as i64;
+        // A ban raises it too, so that a join cannot miss it.
+        let joined = (joined.count() + self.ban_receipts.len()) as i64;
         match self.joins {
             Some(joins) if joins < joined => {
                 problems.push(("policies", "a join count lower than the audit history"));
             }
-            Some(joins) if joins > joined => problems.push(("audit", "joins that are missing")),
+            Some(joins) if joins > joined => {
+                problems.push(("audit", "joins or bans that are missing"))
+            }
             _ => {}
         }
         problems
@@ -212,7 +282,7 @@ impl Survey<'_> {
     fn moderation(&self) -> Vec<Problem> {
         let mut problems = Vec::new();
         let mut timed_out = HashSet::new();
-        let receipts = self.timeouts_by_member();
+        let steps = self.timeouts_by_member();
         for record in &self.timeouts {
             timed_out.insert(record.member.as_str());
             match self.person(&record.member) {
@@ -220,21 +290,26 @@ impl Survey<'_> {
                 Some(_) => problems.push(("members", "members older than their timeout")),
                 None => problems.push(("members", "members who are missing")),
             }
-            let receipt = self.timeout_receipts.get(&record.request_id);
-            if receipt.is_none_or(|receipt| {
-                receipt.target != record.member
-                    || receipt.target_generation != record.generation
-                    || receipt.until != record.until
-                    || receipt.revision != record.revision
+            let steps = steps.get(record.member.as_str());
+            let steps = steps.map_or(&[][..], Vec::as_slice);
+            if !steps.iter().enumerate().any(|(place, step)| {
+                // A removal ends a running timeout, so before its time. Two
+                // clocks may differ a little.
+                let before = || steps[..place].last()?.until;
+                (&step.request, step.generation, step.revision)
+                    == (&record.request_id, record.generation, record.revision)
+                    && match step.until {
+                        Some(until) => until == record.until,
+                        None => before().is_none_or(|until| record.until < until + 60_000),
+                    }
             }) {
                 problems.push(("member_timeouts", "timeouts that differ from their receipt"));
             }
-            // The first timeout has revision zero, and each later one adds one.
-            let receipts = receipts.get(record.member.as_str());
-            let receipts = receipts.map_or(&[][..], Vec::as_slice);
-            let complete = receipts.first().is_some_and(|first| first.revision == 0)
-                && receipts.last().map(|last| last.revision) == Some(record.revision)
-                && receipts.windows(2).all(|pair| {
+            // The first timeout has revision zero, and each later one and each
+            // removal add one.
+            let complete = steps.first().is_some_and(|first| first.revision == 0)
+                && steps.last().map(|last| last.revision) == Some(record.revision)
+                && steps.windows(2).all(|pair| {
                     pair[1].revision == pair[0].revision + 1 || restarted(pair[0], pair[1])
                 });
             if !complete {
@@ -242,10 +317,7 @@ impl Survey<'_> {
             }
         }
         if !self.unread("member_timeouts") {
-            for _ in receipts
-                .keys()
-                .filter(|member| !timed_out.contains(*member))
-            {
+            for _ in steps.keys().filter(|member| !timed_out.contains(*member)) {
                 problems.push(("member_timeouts", "timeouts that are missing"));
             }
         }
@@ -301,17 +373,73 @@ impl Survey<'_> {
         problems
     }
 
-    /// Every timeout of each member, in order.
-    fn timeouts_by_member(&self) -> HashMap<&str, Vec<&TimeoutReceipt>> {
-        let mut members: HashMap<_, Vec<_>> = HashMap::new();
-        for receipt in self.timeout_receipts.values() {
-            let receipts = members.entry(receipt.target.as_str()).or_default();
-            receipts.push(receipt);
+    /// Every change of each member's timeout, in order.
+    fn timeouts_by_member(&self) -> HashMap<&str, Vec<&TimeoutStep>> {
+        let members = self.timeout_steps.iter();
+        let sorted = members.map(|(member, steps)| {
+            let mut steps: Vec<_> = steps.iter().collect();
+            steps.sort_by_key(|step| (step.generation, step.revision));
+            (member.as_str(), steps)
+        });
+        sorted.collect()
+    }
+
+    /// Whom the audit history calls banned has a ban, is no member and has the
+    /// Discord ID that the ban also blocks.
+    fn bans(&self) -> Vec<Problem> {
+        let mut problems = Vec::new();
+        // Bans and removals of one person take turns, so the last one was a ban
+        // if there is one more of them. Receipts hold no time to sort by.
+        let mut open: HashMap<&str, i64> = HashMap::new();
+        let mut departures = HashSet::new();
+        for receipt in &self.ban_receipts {
+            *open.entry(&receipt.target).or_default() += 1;
+            // Someone who had already left has no departure.
+            if receipt.revision == receipt.target_generation {
+                continue;
+            }
+            let member = self.names.get(&receipt.target);
+            let departure = member.map(|member| (*member, receipt.revision));
+            if departure.and_then(|at| self.changes.get(&at)) != Some(&Change::Banned) {
+                problems.push(("audit", "bans without their departure"));
+            }
+            departures.extend(departure);
         }
-        for receipts in members.values_mut() {
-            receipts.sort_by_key(|receipt| (receipt.target_generation, receipt.revision));
+        for receipt in &self.unban_receipts {
+            *open.entry(&receipt.target).or_default() -= 1;
         }
-        members
+        for (departure, change) in &self.changes {
+            if *change == Change::Banned && !departures.contains(departure) {
+                problems.push(("audit", "bans without their receipt"));
+            }
+        }
+        for ban in &self.bans {
+            match self.person(&ban.member) {
+                None => problems.push(("members", "members who are missing")),
+                Some(person) if person.active => {
+                    problems.push(("bans", "bans of someone who is a member"));
+                }
+                Some(person) if person.discord_id != ban.discord_id => {
+                    problems.push(("bans", "bans with another Discord ID than the member"));
+                }
+                Some(_) => {}
+            }
+            if !self.ban_receipts.iter().any(|receipt| {
+                (&receipt.target, &receipt.actor, &receipt.reason)
+                    == (&ban.member, &ban.actor, &ban.reason)
+            }) {
+                problems.push(("bans", "bans that differ from their receipt"));
+            }
+            *open.entry(&ban.member).or_default() -= 1;
+        }
+        for left in open.values() {
+            if *left > 0 {
+                problems.push(("bans", "bans that are missing"));
+            } else if *left < 0 {
+                problems.push(("audit", "bans that are missing"));
+            }
+        }
+        problems
     }
 
     /// Channels that only messages name. Workers from before channel tombstones
@@ -344,38 +472,80 @@ impl Survey<'_> {
         let mut problems = Vec::new();
         let mut channels = self.known_channels();
         channels.extend(self.channels_without_tombstone());
-        for ((channel, _), message) in &self.messages {
+        for message in self.messages.values() {
             if !self.people.contains_key(&message.author) {
                 problems.push(("messages", "messages of an unknown member"));
             }
+        }
+        // Each channel numbers its messages from one, and a deleted one keeps
+        // its number.
+        let mut numbers: HashMap<Name, (i64, i64)> = HashMap::new();
+        for (channel, seq) in self.messages.keys().chain(self.deleted.keys()) {
             if !channels.contains(channel) {
                 problems.push(("messages", "messages in an unknown channel"));
             }
+            let (count, last) = numbers.entry(*channel).or_default();
+            *count += 1;
+            *last = (*last).max(*seq);
         }
-        let mut answered = HashSet::new();
+        for _ in numbers.values().filter(|(count, last)| count != last) {
+            problems.push(("messages", "channels with a gap between messages"));
+        }
+        // Who wrote each message, by its receipt.
+        let mut answered = HashMap::new();
+        // Whether an edited message has the text of one of its edits.
+        let mut edited = HashMap::new();
         for receipt in &self.message_receipts {
             let place = (receipt.channel, receipt.seq);
-            match self.messages.get(&place) {
-                None => problems.push(("messages", "messages that are missing")),
-                Some(message)
-                    if (message.author, message.hash) != (receipt.author, receipt.hash)
-                        || receipt.day.is_some_and(|day| day != message.day) =>
-                {
+            if let Some(written) = self.deleted.get(&place) {
+                if receipt.hash.is_some() {
+                    problems.push(("nonces", "receipts that still describe a deleted message"));
+                }
+                if receipt.day.zip(*written).is_some_and(|(day, at)| day != at) {
                     problems.push(("messages", "messages that differ from their receipt"));
                 }
-                Some(_) if !answered.insert(place) => {
-                    problems.push(("nonces", "messages with two receipts"));
+            } else {
+                match self.messages.get(&place) {
+                    None => problems.push(("messages", "messages that are missing")),
+                    Some(_) if receipt.asked == Asked::Delete => {
+                        problems.push(("messages", "deleted messages that exist again"));
+                    }
+                    Some(message) => {
+                        let exact = receipt.hash == Some(message.hash);
+                        if receipt.asked == Asked::Edit && message.edited {
+                            *edited.entry(place).or_default() |= exact;
+                        }
+                        // An edited message had other texts before.
+                        if message.author != receipt.author
+                            || receipt.hash.is_none()
+                            || !(exact || message.edited)
+                            || receipt.day.is_some_and(|day| day != message.day)
+                        {
+                            problems.push(("messages", "messages that differ from their receipt"));
+                        }
+                    }
                 }
-                Some(_) => {}
+            }
+            if receipt.asked == Asked::Post && answered.insert(place, receipt.author).is_some() {
+                problems.push(("nonces", "messages with two receipts"));
             }
         }
-        for place in self.messages.keys() {
-            if !answered.contains(place) {
+        for place in self.messages.keys().chain(self.deleted.keys()) {
+            if !answered.contains_key(place) {
                 problems.push(("nonces", "messages without a receipt"));
             }
         }
+        for (place, message) in &self.messages {
+            if message.edited && edited.get(place) != Some(&true) {
+                problems.push(("messages", "messages that differ from their last edit"));
+            }
+        }
+        problems.extend(self.deletions(&answered));
         for shown in &self.shown {
             match self.uploads.get(&shown.file) {
+                None if self.withdrawn.contains_key(&shown.file) => {
+                    problems.push(("attachments", "withdrawn files that a message shows"));
+                }
                 None => problems.push(("attachments", "uploads that are missing")),
                 Some(upload)
                     if upload.author != shown.author
@@ -388,6 +558,169 @@ impl Survey<'_> {
             }
         }
         problems
+    }
+
+    /// A deletion has exactly one receipt, and an audit row if it was not the
+    /// author who asked.
+    fn deletions(&self, authors: &HashMap<(Name, i64), Name>) -> Vec<Problem> {
+        let mut problems = Vec::new();
+        let mut asked: HashMap<(Name, i64), Vec<Name>> = HashMap::new();
+        for receipt in &self.message_receipts {
+            if receipt.asked == Asked::Delete {
+                let place = (receipt.channel, receipt.seq);
+                asked.entry(place).or_default().push(receipt.author);
+            }
+        }
+        for place in self.deleted.keys() {
+            let actor = match asked.get(place).map_or(&[][..], Vec::as_slice) {
+                [actor] => *actor,
+                [] => {
+                    problems.push(("nonces", "deletions without a receipt"));
+                    continue;
+                }
+                _ => {
+                    problems.push(("nonces", "deletions with two receipts"));
+                    continue;
+                }
+            };
+            // A missing author is reported as a missing receipt.
+            let Some(target) = authors.get(place).copied() else {
+                continue;
+            };
+            let moderated = (actor != target).then_some(Moderated { actor, target });
+            if self.moderated.get(place) != moderated.as_ref() {
+                problems.push((
+                    "audit",
+                    "deletions by a moderator that are missing or differ",
+                ));
+            }
+        }
+        for place in self.moderated.keys() {
+            if !self.deleted.contains_key(place) {
+                problems.push((
+                    "messages",
+                    "deleted messages that exist again or are missing",
+                ));
+            }
+        }
+        problems
+    }
+
+    /// Every edit and deletion added one row to the log of its channel. Other
+    /// changes of a message may be there too.
+    fn message_log(&self) -> Vec<Problem> {
+        const LOG: &str = "message_changes";
+        let mut problems = Vec::new();
+        let mut numbers: HashMap<Name, (i64, i64)> = HashMap::new();
+        // The updates of each message, the last one and the deletions.
+        let mut messages: HashMap<(Name, i64), (i64, i64, Vec<i64>)> = HashMap::new();
+        for row in &self.logged {
+            let (count, last) = numbers.entry(row.channel).or_default();
+            *count += 1;
+            *last = (*last).max(row.change);
+            let (updates, last, deletions) = messages.entry((row.channel, row.seq)).or_default();
+            if row.deleted {
+                deletions.push(row.change);
+            } else {
+                *updates += 1;
+                *last = (*last).max(row.change);
+            }
+        }
+        for _ in numbers.values().filter(|(count, last)| count != last) {
+            problems.push((LOG, "channels with a gap between changes"));
+        }
+        let mut edits: HashMap<(Name, i64), i64> = HashMap::new();
+        for receipt in &self.message_receipts {
+            if receipt.asked == Asked::Edit {
+                *edits.entry((receipt.channel, receipt.seq)).or_default() += 1;
+            }
+        }
+        for (place, edits) in &edits {
+            if messages
+                .get(place)
+                .is_none_or(|(updates, ..)| updates < edits)
+            {
+                problems.push((LOG, "edits that are missing"));
+            }
+        }
+        for (place, (_, last, deletions)) in &messages {
+            match (self.deleted.contains_key(place), &deletions[..]) {
+                (true, [deletion]) if deletion > last => {}
+                (false, []) if self.messages.contains_key(place) => {}
+                (false, []) => problems.push(("messages", "messages that are missing")),
+                (false, _) => problems.push(("messages", "deleted messages that exist again")),
+                (true, _) => problems.push((LOG, "deletions that are missing or not the last")),
+            }
+        }
+        for place in self.deleted.keys() {
+            if !messages.contains_key(place) {
+                problems.push((LOG, "deletions that are missing or not the last"));
+            }
+        }
+        problems
+    }
+
+    /// Nobody can have read more than there is, and a departure ends it. Workers
+    /// from before that left the row under the older generation.
+    fn reads(&self) -> Vec<Problem> {
+        let mut problems = Vec::new();
+        let channels = self.known_channels();
+        let mut newest: HashMap<Name, i64> = HashMap::new();
+        for (channel, seq) in self.messages.keys().chain(self.deleted.keys()) {
+            let last = newest.entry(*channel).or_default();
+            *last = (*last).max(*seq);
+        }
+        for reads in &self.reads {
+            match self.person(&reads.member) {
+                None => problems.push(("members", "members who are missing")),
+                Some(person) if reads.generation > person.generation => {
+                    problems.push(("members", "members older than what they have read"));
+                }
+                Some(person)
+                    if reads.generation == person.generation && !person.active && !reads.empty =>
+                {
+                    problems.push(("read_states", "what someone read who has left"));
+                }
+                Some(_) => {}
+            }
+            for (channel, read) in &reads.positions {
+                if !channels.contains(channel) {
+                    problems.push(("read_states", "what was read in an unknown channel"));
+                } else if *read > newest.get(channel).copied().unwrap_or(0) {
+                    problems.push(("messages", "messages that were read and are missing"));
+                }
+            }
+        }
+        for (member, channel) in &self.limits {
+            if !self.people.contains_key(member) {
+                problems.push(("message_limits", "limits of an unknown member"));
+            }
+            if !channels.contains(channel) {
+                problems.push(("message_limits", "limits in an unknown channel"));
+            }
+        }
+        problems
+    }
+
+    /// Whether the readers of a channel can open exactly the files that its
+    /// messages show. An older worker says nothing about files that it posts,
+    /// and `--upgrade` repairs that.
+    fn open_files(&self) -> (Vec<Problem>, Vec<Problem>) {
+        let (mut problems, mut notes) = (Vec::new(), Vec::new());
+        let shown: HashSet<_> = self.shown.iter().map(|shown| shown.file.as_str()).collect();
+        for (file, upload) in self.uploads.iter().filter(|(_, upload)| !upload.revoked) {
+            match (upload.open, shown.contains(file.as_str())) {
+                (true, false) => {
+                    problems.push(("attachments", "open files that no message shows"));
+                }
+                (false, true) => notes.push((
+                    "attachments",
+                    "files that only their uploader can open until --upgrade runs again",
+                )),
+                _ => {}
+            }
+        }
+        (problems, notes)
     }
 
     /// Each upload has exactly one receipt too. `read_files` compares the
@@ -406,6 +739,9 @@ impl Survey<'_> {
         }
         for receipt in &self.upload_receipts {
             match self.uploads.get(&receipt.file) {
+                None if self.withdrawn.contains_key(&receipt.file) => {
+                    problems.push(("attachment_nonces", "receipts of withdrawn files"));
+                }
                 None => problems.push(("attachments", "uploads that are missing")),
                 Some(upload)
                     if self.names.get(&receipt.author) != Some(&upload.author)
@@ -428,13 +764,17 @@ impl Survey<'_> {
 
     /// Uploads that have none, and whether each can be from before receipts.
     /// Those workers kept every file in its row, under an ID made from its
-    /// content. Once one upload has a receipt, all later ones must have one.
+    /// content. The kinds of upload that came later always had a receipt, so
+    /// nothing after the first of those can be that old. An older upload can have
+    /// one too, because the worker adds it when it sees the request again.
     fn uploads_without_receipt(&self) -> Vec<bool> {
         let receipts = self.upload_receipts.iter();
         let answered: HashSet<_> = receipts.map(|receipt| receipt.file.as_str()).collect();
         let (with, without): (Vec<_>, Vec<_>) =
             (self.uploads.iter()).partition(|(file, _)| answered.contains(file.as_str()));
-        let first = with.into_iter().map(|(_, upload)| upload.created_at).min();
+        let newer = with.into_iter().map(|(_, upload)| upload);
+        let newer = newer.filter(|upload| upload.in_file || !upload.named_by_content);
+        let first = newer.map(|upload| upload.created_at).min();
         let older = |upload: &Upload| {
             !upload.in_file
                 && upload.named_by_content
@@ -590,11 +930,15 @@ impl Survey<'_> {
             }
         }
 
-        // Every message and forum write advanced the counter in its own
-        // transaction: a new thread by two, everything else by one or more. A
-        // counter that is too low would give the next thread an ID in use.
-        let used =
-            self.messages.len() + 2 * self.threads.len() + revisions.values().sum::<i64>() as usize;
+        // Every message, every change of one and every forum write advanced the
+        // counter in its own transaction: a new thread by two, everything else by
+        // one or more. A counter that is too low would give the next thread an ID
+        // in use.
+        let used = self.messages.len()
+            + self.deleted.len()
+            + self.logged.len()
+            + 2 * self.threads.len()
+            + revisions.values().sum::<i64>() as usize;
         match self.counter {
             Some(counter) if counter < order.max(used as i64) => {
                 problems.push(("chat_counters", "a counter lower than the rows it counted"));
@@ -657,8 +1001,12 @@ impl Survey<'_> {
                         }
                     }
                 }
-                let uploads = self.uploads.values();
-                let known: HashSet<_> = uploads.map(|u| u.details.sha256.as_str()).collect();
+                // The file of a withdrawn upload stays until a clean-up.
+                let known: HashSet<_> = (self.uploads.values())
+                    .map(|upload| &upload.details.sha256)
+                    .chain(self.withdrawn.values().flatten())
+                    .map(String::as_str)
+                    .collect();
                 match objects.strays(|digest| known.contains(digest)) {
                     Ok(strays) => {
                         for _ in 0..strays {
@@ -676,9 +1024,8 @@ impl Survey<'_> {
             else {
                 continue;
             };
-            let named = |hash| {
-                attachment::scoped_id(self.store.scope, &receipt.author, &receipt.nonce, hash)
-            };
+            let named =
+                |hash| attachment::own_id(self.store.scope, &receipt.author, &receipt.nonce, hash);
             let matches = if receipt.file == format!("att-{}", upload.details.sha256) {
                 receipt.hash == *plain
             } else {
@@ -693,8 +1040,8 @@ impl Survey<'_> {
 }
 
 /// Before 2026-12-26, a member who joined again started with timeout zero.
-fn restarted(earlier: &TimeoutReceipt, later: &TimeoutReceipt) -> bool {
-    later.revision == 0 && later.target_generation > earlier.target_generation
+fn restarted(earlier: &TimeoutStep, later: &TimeoutStep) -> bool {
+    later.revision == 0 && later.generation > earlier.generation
 }
 
 impl ForumWrite {

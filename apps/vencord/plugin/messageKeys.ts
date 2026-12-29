@@ -1,3 +1,5 @@
+export const activePinSelector = '.ic-rail-icon[aria-selected="true"]';
+
 type Key = Pick<KeyboardEvent, "key" | "shiftKey" | "ctrlKey" | "altKey" | "metaKey" | "repeat" | "isComposing">;
 
 // Only a focused message row owns the destructive shortcut. Its descendants
@@ -6,6 +8,17 @@ export function quickDelete(key: Key, target: Pick<Element, "matches">, editing:
     return !editing && key.key === "Delete" && key.shiftKey && !key.repeat && !key.isComposing &&
         !key.altKey && !key.ctrlKey && !key.metaKey &&
         target.matches('[role="article"]:focus');
+}
+
+const letters: Record<string, "edit" | "reply" | "remove"> = { e: "edit", r: "reply", Backspace: "remove" };
+
+// Discord's own keys for a focused message, without any modifier. Its handler
+// is off in these rows, because it would act on a message that it does not have.
+export function messageAction(key: Key, target: Pick<Element, "matches">, editing: boolean) {
+    if (editing || key.shiftKey || key.repeat || key.isComposing || key.altKey || key.ctrlKey || key.metaKey ||
+        !target.matches('[role="article"]:focus')) return;
+    // Caps Lock changes the letter but not the key.
+    return letters[key.key.length === 1 ? key.key.toLowerCase() : key.key];
 }
 
 type TextKeyEvent = Pick<KeyboardEvent, "key" | "preventDefault"> & {
@@ -67,7 +80,10 @@ function swallowHeldEscape(window: Window) {
 
 // Enter and Space can move focus while they are down, for example from a channel
 // into its message box. Their repeats belong to the control that was pressed:
-// anywhere else they would send a saved draft or confirm a new dialog.
+// anywhere else they would send a saved draft or confirm a new dialog. E and R
+// move it from a message into a text field, which they would fill with letters.
+const moving = new Set(["Enter", " ", "e", "E", "r", "R"]);
+
 export function guardHeldKeys(window: Window) {
     const { document } = window;
     // The key that opened the community may still be down.
@@ -75,31 +91,53 @@ export function guardHeldKeys(window: Window) {
     const keydown = (e: KeyboardEvent) => {
         // An input method reports its first Space as "Process" and the repeats as spaces.
         // Never do the same for Enter: the one that confirms a word must not go on to send.
-        if (!e.repeat && (e.key === "Enter" || e.key === " " || e.code === "Space")) pressed = e.target;
-        else if ((e.key === "Enter" || e.key === " ") && e.target !== pressed) consume(e);
+        if (!e.repeat && (moving.has(e.key) || e.code === "Space")) pressed = e.target;
+        else if (moving.has(e.key) && e.target !== pressed) consume(e);
     };
     window.addEventListener("keydown", keydown, true);
     return () => window.removeEventListener("keydown", keydown, true);
 }
 
+// Discord cancels Page Up and Page Down everywhere and scrolls its own chat instead.
+// Do that for the messages, threads or replies of the community, also from its message box.
+export function scrollPage(e: Pick<KeyboardEvent, "key" | "ctrlKey" | "altKey" | "metaKey" | "shiftKey" | "preventDefault" | "stopPropagation"> &
+    { target: EventTarget | null; currentTarget: Pick<Element, "contains" | "querySelector">; }) {
+    if (e.key !== "PageUp" && e.key !== "PageDown" || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
+    const target = e.target as Element;
+    // A popout is a child of the community for React, but not on the page. A list of choices has its own pages.
+    if (!e.currentTarget.contains(target) || target.matches("select")) return;
+    const scroller = e.currentTarget.querySelector(".ic-scroller");
+    if (!scroller) return;
+    e.preventDefault();
+    e.stopPropagation();
+    scroller.scrollBy({ top: scroller.clientHeight * (e.key === "PageUp" ? -0.9 : 0.9) });
+}
+
 export const popups = '[role="dialog"],[role="alertdialog"],[role="menu"]';
+
+const dialogs = '[aria-modal="true"]';
 
 // Installs the Escape shortcut while a community is open and returns its cleanup.
 export function workspaceEscape(page: HTMLElement, sidebar: HTMLElement, rail: Element, onClose: () => void) {
     const { ownerDocument: document } = page;
-    const activePin = () => rail.querySelector<HTMLElement>('.ic-rail-icon[aria-pressed="true"]');
+    const activePin = () => rail.querySelector<HTMLElement>(activePinSelector);
     const surface = (path: EventTarget[]) => [page, sidebar, activePin()].find(slot => slot && path.includes(slot));
     // Clicking a channel can leave focus on body. That focus belongs to whichever
     // side the user last touched. Opening a community counts as touching it.
     let touched = true;
     let popup = false;
+    let dialogEscape = -Infinity;
     const touch = (e: Event) => {
         const path = e.composedPath();
         // A menu or dialog returns the user to the side that opened it.
         if (!path.some(node => (node as Partial<Element>).matches?.(popups))) touched = !!surface(path);
     };
     // A popup can close before its Escape finishes bubbling, so look first.
-    const before = () => { popup = !!document.querySelector(popups); };
+    const before = (e: KeyboardEvent) => {
+        popup = !!document.querySelector(popups);
+        if (e.key === "Escape" && document.querySelector(dialogs)) dialogEscape = e.timeStamp;
+        if (!popup && !e.repeat && (e.key === "Tab" || e.key === "Enter")) dialogEscape = -Infinity;
+    };
     const escape = (e: KeyboardEvent) => {
         if (e.key !== "Escape" || e.isComposing || e.defaultPrevented) return;
         const path = e.composedPath();
@@ -109,6 +147,11 @@ export function workspaceEscape(page: HTMLElement, sidebar: HTMLElement, rail: E
         // Intercord surface.
         if (slot ? !slot.contains(focus) : !touched || focus !== document.body || path[0] !== focus) return;
         if (popup || document.querySelector(popups)) return;
+        // Several quick presses are meant for the dialog that the first one closed.
+        if (e.timeStamp - dialogEscape < 1000) {
+            dialogEscape = e.timeStamp;
+            return consume(e);
+        }
         // Holding Escape after clearing a search must not also discard the workspace.
         if (e.repeat) return consume(e);
         // An open edit goes first, so an unsaved text never closes with the community.

@@ -1,13 +1,16 @@
 //! The attachment commands. `attachment.rs` holds the rules and storage.
 use super::{
     access::{Access, Policy},
-    attachment, corrupt,
+    attachment,
+    attachment_objects::AttachmentObjects,
+    corrupt,
     dispatch::{member, Context, Feature, MemberCommand},
     schema::collection,
     verify::survey::read,
     wire::{request, Digest},
     Failure, Reply,
 };
+use intercord_storage::roles;
 use mongodb::{bson::Document, error::Result as MongoResult};
 use serde::Deserialize;
 
@@ -56,7 +59,7 @@ pub(super) const FEATURE: Feature = Feature {
     ],
 };
 
-/// Post in the channel that the upload is for.
+/// Post files in the channel that the upload is for.
 pub(super) struct UploadChannel(String);
 
 impl Policy for UploadChannel {
@@ -64,15 +67,18 @@ impl Policy for UploadChannel {
     type Granted = ();
 
     fn check(&self, ctx: &mut Context<'_>) -> MongoResult<Result<(), Failure>> {
-        Ok(if attachment::can_upload(ctx, &self.0)? {
-            Ok(())
-        } else {
-            Err(Failure::Denied)
-        })
+        Ok(
+            if attachment::channel_allows(ctx, &self.0, roles::can_attach)? {
+                Ok(())
+            } else {
+                Err(Failure::Denied)
+            },
+        )
     }
 }
 
-/// Read the channel that the stored attachment belongs to.
+/// Read the channel that the stored attachment belongs to, and have uploaded
+/// the file oneself while no message uses it.
 pub(super) struct StoredAttachment(String);
 
 impl Policy for StoredAttachment {
@@ -88,7 +94,11 @@ impl Policy for StoredAttachment {
             return Ok(Err(Failure::Denied));
         }
         let channel = row.get_str("channel").map_err(|_| corrupt())?;
-        if !attachment::can_read(ctx, channel)? {
+        if !attachment::channel_allows(ctx, channel, roles::can_read)? {
+            return Ok(Err(Failure::Denied));
+        }
+        let author = row.get_str("author").map_err(|_| corrupt())?;
+        if !attachment::attached(&row)? && author != ctx.actor.member {
             return Ok(Err(Failure::Denied));
         }
         Ok(Ok(row))
@@ -98,6 +108,8 @@ impl Policy for StoredAttachment {
 impl MemberCommand for AttachmentUpload {
     type Input = attachment::Upload;
     type Policy = UploadChannel;
+    const NEEDS_SETTLED: bool = false;
+    const MAY_TAKE_RIGHTS: bool = false;
 
     fn prepare(self) -> Result<(Digest, attachment::Upload), Failure> {
         let upload = attachment::Upload::new(attachment::UploadRequest {
@@ -109,6 +121,23 @@ impl MemberCommand for AttachmentUpload {
             scoped: self.scoped,
         })?;
         Ok((self.session, upload))
+    }
+
+    const HAS_SLOW_PART: bool = true;
+
+    fn needs_slow_part(
+        input: &attachment::Upload,
+        ctx: &mut Context<'_>,
+        (): (),
+    ) -> MongoResult<bool> {
+        attachment::is_new_object(ctx, input)
+    }
+
+    fn slow_part(
+        input: &attachment::Upload,
+        objects: Option<&AttachmentObjects>,
+    ) -> Result<(), Failure> {
+        attachment::write(input, objects)
     }
 
     fn policy(input: &attachment::Upload) -> UploadChannel {
@@ -123,6 +152,9 @@ impl MemberCommand for AttachmentUpload {
 impl MemberCommand for AttachmentGet {
     type Input = Self;
     type Policy = StoredAttachment;
+    const NEEDS_SETTLED: bool = false;
+    const MAY_TAKE_RIGHTS: bool = false;
+    const DURING_TIMEOUT: bool = true;
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {
         if !attachment::attachment_id(&self.attachment) {
@@ -137,5 +169,37 @@ impl MemberCommand for AttachmentGet {
 
     fn run(_: &Self, ctx: &mut Context<'_>, row: Document) -> MongoResult<Reply> {
         attachment::get(ctx, &row)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::dispatch::{commands, offline};
+    use super::*;
+    use crate::attempt::Attempt;
+    use serde_json::json;
+    use std::time::Duration;
+
+    /// Decoding a large file takes long, so it must not happen for a caller
+    /// without a session.
+    #[test]
+    fn a_file_is_decoded_only_for_a_session() {
+        offline(|worker| {
+            let attempt = Attempt::within(Duration::from_secs(5));
+            let command = commands().find(|command| command.op == "attachment_upload");
+            let mut request = (command.unwrap().example)();
+            for (field, value, error) in [
+                ("data", "not base64", "unauthorized"),
+                ("filename", "", "invalid"),
+            ] {
+                request[field] = json!(value);
+                let reply = worker.dispatch(
+                    &attempt,
+                    "attachment_upload",
+                    request.to_string().as_bytes(),
+                );
+                assert_eq!(reply.unwrap_or_else(Failure::reply)["error"], error);
+            }
+        });
     }
 }

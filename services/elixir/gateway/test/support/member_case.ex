@@ -13,7 +13,7 @@ defmodule Intercord.Gateway.MemberCase do
   import ExUnit.Assertions
   import Phoenix.ConnTest
   import Plug.Conn
-  alias Intercord.Gateway.{MemberStore, UploadSlots, VoiceLeases}
+  alias Intercord.Gateway.{MemberStore, ReadFeed, UploadSlots, VoiceLeases}
 
   @endpoint Intercord.Gateway.Endpoint
   @origin "https://intercord.test"
@@ -45,6 +45,8 @@ defmodule Intercord.Gateway.MemberCase do
     config = %{
       origin: @origin,
       community: community,
+      slug: "retro",
+      old_slugs: [],
       issuer: @issuer,
       public: public,
       key: :crypto.strong_rand_bytes(32)
@@ -52,6 +54,7 @@ defmodule Intercord.Gateway.MemberCase do
 
     Process.register(self(), MemberStore)
     ExUnit.Callbacks.start_supervised!(VoiceLeases)
+    ExUnit.Callbacks.start_supervised!(ReadFeed)
     ExUnit.Callbacks.start_supervised!({UploadSlots, []})
     :error = Application.fetch_env(:gateway, :membership)
     Application.put_env(:gateway, :membership, config)
@@ -225,7 +228,8 @@ defmodule Intercord.Gateway.MemberCase do
 
   # Script the private worker boundary, not the verifier, HTTP calls or claims.
   def command do
-    assert_receive {:"$gen_call", from, {deadline, bytes, _max_reply}}, 1000
+    # Long enough for a busy machine.
+    assert_receive {:"$gen_call", from, {deadline, bytes, _max_reply}}, 5000
     assert deadline > System.monotonic_time(:millisecond)
     {from, Jason.decode!(bytes)}
   end

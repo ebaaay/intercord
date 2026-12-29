@@ -57,11 +57,11 @@ const channel = (id, type = "text") => ({
 async function community(...channels) {
     const notices = [];
     const notice = () => new Promise(resolve => notices.push(resolve));
-    const session = { visit: "visit", memberId: alice, id: "retro", origin: "https://host.test", domain: "host.test", disconnect: assert.fail, check() {} };
+    const session = { visit: "visit", memberId: alice, id: "retro", origin: "https://host.test", domain: "host.test", disconnect: assert.fail, check() {}, renamed() {} };
     const view = mount("Community.tsx", "Session", {
         GuildSidebar: ({ list }) => list,
         GuildChannels: ({ channels, select }) => channels.map(item =>
-            h("button", { key: item.id, "aria-label": "open " + item.id, onClick: () => select(item) })),
+            h("button", { key: item.id, id: "ic-channel-" + item.id, "aria-label": "open " + item.id, onClick: () => select(item) })),
         api: {
             community: async () => ({
                 id: session.id, origin: session.origin, domain: session.domain, name: "Retro", canSend: true, memberId: alice, members: people, channels
@@ -82,6 +82,11 @@ async function community(...channels) {
         async lose(id) {
             channels = channels.filter(item => item.id !== id);
             notices.pop()("refresh"); // Older ones belong to a watch that has ended.;
+            await view.ui.settle();
+        },
+        async refresh() {
+            channels = channels.map(item => ({ ...item, topic: item.topic + "!" }));
+            notices.pop()("refresh");
             await view.ui.settle();
         }
     };
@@ -111,6 +116,128 @@ test("losing the open channel continues in the next one, but only for someone wh
     assert.equal(view.dom.focused.className, "ic-loading");
 });
 
+function channelList(bind) {
+    const view = mount("GuildChannels.tsx", "GuildChannels");
+    view.bindList(function () { this.setListRef(bind(this)); return h("list"); });
+    const show = (selected, channels = ["general", "news", "off"]) => view.ui.render(view.GuildChannels, {
+        ids: { category: key => key }, read: { muted: new Set(), unread: new Set(), pinned: new Set() }, selected, select() {}, channels: channels.map(id => channel(id))
+    });
+    return { show, frame: view.dom.frame };
+}
+
+test("the open channel is shown once a new channel list is measured, and only when it changes", () => {
+    let measured = false;
+    const shown = [];
+    const scroller = { getScrollerNode: () => null, scrollToIndex: ({ section, row }) => { if (measured) shown.push([section, row]); } };
+    const { show, frame } = channelList(() => scroller);
+    show("news");
+    assert.deepEqual(shown, []);
+    measured = true;
+    frame();
+    assert.deepEqual(shown, [[0, 1]]);
+    show("news", ["general", "news"]);
+    frame();
+    assert.equal(shown.length, 1, "another directory moves nothing");
+    show("general", ["general", "news"]);
+    assert.deepEqual(shown.at(-1), [0, 0]);
+});
+
+test("the channel-list retry finds the selected ID after a channel is inserted above it", () => {
+    let measured = false;
+    const shown = [];
+    const { show, frame } = channelList(list => ({
+        scrollToIndex({ section, row }) {
+            if (measured) shown.push(list.getAnchorId(section, row));
+        }
+    }));
+    show("news");
+    show("news", ["new", "general", "news", "off"]);
+    measured = true;
+    frame();
+    assert.deepEqual(shown, ["news"]);
+});
+
+test("the channel-list retry preserves user scrolling whether the first attempt worked or not", async t => {
+    for (const measured of [true, false]) {
+        await t.test(measured ? "measured on entry" : "not measured on entry", () => {
+            let ready = measured;
+            const node = new EventTarget();
+            node.scrollTop = 0;
+            let calls = 0;
+            const { show, frame } = channelList(() => ({
+                getScrollerNode: () => node,
+                scrollToIndex() {
+                    calls++;
+                    if (ready) node.scrollTop = 34;
+                }
+            }));
+            show("news");
+            assert.equal(node.scrollTop, measured ? 34 : 0);
+            node.scrollTop = 12;
+            node.dispatchEvent(Object.assign(new Event("wheel"), { deltaY: 12 }));
+            ready = true;
+            frame();
+            assert.equal(node.scrollTop, 12);
+            assert.equal(calls, 1);
+        });
+    }
+});
+
+test("the channel-list retry still reveals the selection when the browser clamps scroll after the list shrinks", () => {
+    const node = new EventTarget();
+    node.scrollTop = 80;
+    let measured = false;
+    const shown = [];
+    const { show, frame } = channelList(list => ({
+        getScrollerNode: () => node,
+        scrollToIndex({ section, row }) {
+            if (measured) shown.push(list.getAnchorId(section, row));
+        }
+    }));
+    show("news", ["general", "news", "extra", "off"]);
+    show("news", ["general", "news"]);
+    node.scrollTop = 20;
+    node.dispatchEvent(new Event("scroll"));
+    measured = true;
+    frame();
+    assert.deepEqual(shown, ["news"]);
+});
+
+test("the channel-list retry yields to scroll input before the offset changes", () => {
+    const inputs = [
+        Object.assign(new Event("wheel"), { deltaY: 12 }),
+        new Event("touchmove"),
+        Object.assign(new Event("pointerdown"), { button: 0, clientX: 105 }),
+        Object.assign(new Event("keydown"), { key: "PageDown" })
+    ];
+    for (const input of inputs) {
+        const node = Object.assign(new EventTarget(), {
+            scrollTop: 0, scrollHeight: 300, clientHeight: 100, clientLeft: 0, clientWidth: 100,
+            getBoundingClientRect: () => ({ left: 0 })
+        });
+        let calls = 0;
+        const { show, frame } = channelList(() => ({ getScrollerNode: () => node, scrollToIndex: () => { calls++; } }));
+        show("news");
+        node.dispatchEvent(input);
+        frame();
+        assert.equal(calls, 1, input.type);
+    }
+});
+
+test("the channel list scrolls to a newly opened channel, and not on other changes", async () => {
+    const view = await community(channel("general"), channel("news"));
+    const { scrolled } = view.dom.document;
+    assert.deepEqual(scrolled, ["ic-channel-general"]);
+    await view.refresh();
+    assert.match(view.ui.text(), /!/);
+    assert.deepEqual(scrolled, ["ic-channel-general"]);
+    await view.choose("news");
+    await view.refresh();
+    assert.deepEqual(scrolled, ["ic-channel-general", "ic-channel-news"]);
+    await view.lose("news");
+    assert.deepEqual(scrolled, ["ic-channel-general", "ic-channel-news", "ic-channel-general"]);
+});
+
 test("a held key acts only where it was pressed", async () => {
     const view = await community(channel("general"), channel("news"));
     const press = (key, repeat = false, code = undefined) => {
@@ -119,7 +246,7 @@ test("a held key acts only where it was pressed", async () => {
         return !!event.prevented && !!event.stopped;
     };
     assert.equal(press("Enter", true), false);
-    for (const key of ["Enter", " "]) {
+    for (const key of ["Enter", " ", "e", "R"]) {
         view.labelled("open news").focus();
         assert.equal(press(key), false);
         assert.equal(press(key, true), false); // Still on the channel.
@@ -237,29 +364,6 @@ test("loading older messages keeps focus on its button", () => {
     assert.equal(button.getAttribute("aria-disabled"), "true");
 });
 
-test("the ownership panels take focus and give it back", async () => {
-    for (const [owner, open, first, act] of [[bob, "Consent to ownership", "Record consent", "Cancel"], [alice, "Transfer ownership", "select", "Cancel"]]) {
-        const view = mount("Composer.tsx", "Composer");
-        const button = name => view.dom.document.querySelectorAll("button").find(node => view.ui.button(name)?.props === node.props);
-        view.ui.render(view.Composer, {
-            people, draft: { text: "" }, update() {}, send() {}, sent() {},
-            room: {
-                channel: channel("general"), ownership: { owner, revision: 3, targets: [{ member: bob }] },
-                server: { name: "Retro", members: people, canSend: true }, session: { memberId: alice, transfer() {}, consentOwnership() {} }
-            }
-        });
-        const opener = button(open);
-        opener.focus();
-        opener.props.onClick();
-        await view.ui.settle();
-        same(view.dom.focused, first === "select" ? view.dom.document.querySelector("select") : button(first));
-        button(act).focus();
-        button(act).props.onClick();
-        await view.ui.settle();
-        same(view.dom.focused, button(open));
-    }
-});
-
 test("a forum reply returns to its box, and Down on the last post goes there", async () => {
     const thread = {
         id: "thread-1", channelId: "help", title: "Thread", authorId: alice, tags: [], starterId: "fmsg-1",
@@ -320,7 +424,7 @@ test("a message's delete dialog and toolbar report back to its list", () => {
 });
 
 test("the channel list's keys are bound to Discord's scroller", () => {
-    const node = {};
+    const node = new EventTarget();
     const view = mount("GuildChannels.tsx", "GuildChannels");
     view.bindList(function () { this.setListRef({ getScrollerNode: () => node }); return h("list"); });
     view.ui.render(view.GuildChannels, {

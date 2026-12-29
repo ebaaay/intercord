@@ -8,24 +8,29 @@ import {connect, createServer} from "node:net";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {test} from "node:test";
+import {connect as tls} from "node:tls";
 import {pathToFileURL} from "node:url";
 import {buildDirectory} from "../lib/config.mjs";
 import {account} from "../lib/discord.mjs";
 import {diagnose, gatewayStage} from "../lib/diagnose.mjs";
 import {driftProblems} from "../lib/drift.mjs";
 import {findLeaks, operatorData} from "../lib/leaks.mjs";
-import {routes} from "../lib/guard.mjs";
+import {lastRoutes, routes} from "../lib/guard.mjs";
 import {withLimit} from "../lib/limit.mjs";
 import {Assets, buildNumber, classify} from "../lib/network.mjs";
 import {loadScenarios, verdict} from "../lib/scenarios.mjs";
-import {fromPlugin, launchFailure, requireSandbox} from "../lib/session.mjs";
+import {expectedWhileLeaving, fromPlugin, launchFailure, requireQuiet, requireSandbox} from "../lib/session.mjs";
 import {openTrap} from "../lib/trap.mjs";
-import {required} from "../scenarios/index.mjs";
+import {diagnostics, required} from "../scenarios/index.mjs";
 
 test("only the app document and plain asset GETs may reach Discord", () => {
   assert.equal(classify("GET", "https://discord.com/assets/web.0123456789abcdef.js", "script"), "asset");
   assert.equal(classify("GET", "https://discord.com/channels/@me", "document"), "document");
   assert.equal(classify("GET", "https://discord.com/api/v9/users/@me", "xhr"), "local");
+  const overrides = "https://discord.com/__development/build_overrides";
+  assert.equal(classify("GET", overrides, "xhr"), "blocked");
+  assert.equal(classify("GET", overrides, "xhr", true), "local");
+  assert.equal(classify("POST", overrides, "xhr", true), "blocked");
   assert.equal(classify("POST", "https://discord.com/api/v9/science", "fetch"), "local");
   for (const [method, address, type] of [
     ["POST", "https://discord.com/assets/web.0123456789abcdef.js", "fetch"],
@@ -58,8 +63,9 @@ test("a run passes only when every listed name has a passing result", () => {
 });
 
 test("the scenario list and files must agree", async t => {
-  const loaded = await loadScenarios(new URL("../scenarios/", import.meta.url), required);
-  assert.deepEqual(loaded.map(({name}) => name), required);
+  const listed = [...required, ...diagnostics];
+  const loaded = await loadScenarios(new URL("../scenarios/", import.meta.url), listed);
+  assert.deepEqual(loaded.map(({name}) => name), listed);
 
   const directory = await mkdtemp(join(tmpdir(), "harness-scenarios-"));
   t.after(() => rm(directory, {recursive: true, force: true}));
@@ -79,7 +85,7 @@ function fakeOperator() {
     channels: [{id: "73", type: 4, name: "Platforms", topic: null}, {id: "74", type: 0, name: "sega", intercord_id: "sega_id", topic: "Dreamcast and older"}]
   };
   const history = {74: [{id: "76", intercord_id: "sega-2", content: 'He said "hi" now'}, {id: "75", intercord_id: "sega-1", content: "An older message"}]};
-  return {host: "intercord.test", token: "guest-token", received: [], community: async () => "community-1", guild: async () => guild, history: async id => history[id]};
+  return {host: "intercord.test", token: "guest-token", received: [], connections: [], community: async () => "community-1", guild: async () => guild, history: async id => history[id]};
 }
 
 test("everything an operator stores is searched for in Discord's traffic", async () => {
@@ -117,6 +123,36 @@ test("a deleted message and a Discord credential are still found", async () => {
   assert.match(found, /Gateway frame: message "Deleted since"/);
 });
 
+test("a Discord credential on a live connection is found, wherever it is", async () => {
+  const operator = fakeOperator();
+  const data = await operatorData(operator);
+  const clean = {via: "desktop", path: "/v1/channels/sega/live", raw: [["host", "intercord.test"]], messages: ['{"op":"ping"}']};
+  const leaks = connection => {
+    operator.connections = [{...clean, ...connection}];
+    return findLeaks({operators: [operator], data, sessions: [], assets: {requests: []}}).join("\n");
+  };
+  assert.equal(leaks({}), "");
+  assert.match(leaks({raw: [["cookie", "harness=" + account.cookie]]}), /Discord cookie/);
+  for (const connection of [
+    {raw: [["authorization", account.token]]}, {raw: [["sec-websocket-protocol", "v1, " + account.token]]},
+    {path: clean.path + "?token=" + encodeURIComponent(account.token)}, {messages: [JSON.stringify({token: account.token})]}
+  ]) assert.match(leaks(connection), /Discord token/);
+});
+
+test("member traffic checks allow the account ID and search both OAuth boundaries without printing values", () => {
+  const operator = {host: "intercord.test", received: [account.id], connections: []};
+  const issuer = {received: []};
+  const peer = {answered: [], frames: []};
+  const secret = "synthetic-oauth-fixture-secret";
+  const audit = () => findLeaks({operators: [operator], data: [["member bearer", "synthetic-member-bearer"]],
+    sessions: [peer], assets: {requests: []}, member: {issuer, secrets: [secret]}});
+  assert.deepEqual(audit(), []);
+  issuer.received.push({raw: [["authorization", account.token]]});
+  peer.answered.push({body: Buffer.from("synthetic-member-bearer").toString("base64url")});
+  operator.connections.push({messages: [Buffer.from(Buffer.from(secret).toString("base64url")).toString("base64url")]});
+  assert.deepEqual(audit(), ["Operator data in a Discord request", "Discord client data at the sign-in service", "OAuth data at the community host"]);
+});
+
 test("only uncaught errors from the plugin's bundle count", () => {
   assert.equal(fromPlugin("Error: Plugin broke\n    at x (file:///VencordWeb:1:2)"), true);
   assert.equal(fromPlugin("Error: Sentry successfully disabled\n    at x (file:///VencordWeb:1:2)"), false);
@@ -126,7 +162,7 @@ test("only uncaught errors from the plugin's bundle count", () => {
 test("the trap records and names whoever connects", async () => {
   const reports = [];
   const trap = await openTrap(text => reports.push(text));
-  const socket = connect(trap.port, "127.0.0.1");
+  const socket = connect(trap.port, "127.0.0.1").resume();
   socket.write("GET / HTTP/1.1\r\nHost: gateway.example\r\n\r\n");
   await once(socket, "close");
   const packet = createSocket("udp4");
@@ -134,7 +170,34 @@ test("the trap records and names whoever connects", async () => {
   for (let wait = 0; wait < 50 && reports.length < 2; wait++) await new Promise(resolve => setTimeout(resolve, 20));
   packet.close();
   await trap.close();
-  assert.deepEqual(reports, ["Direct connection to gateway.example", "Direct UDP packet"]);
+  assert.deepEqual(reports, ["Direct request GET http://gateway.example/", "Direct UDP packet"]);
+});
+
+test("the trap reads a TLS request, and names the host if none follows", async () => {
+  const reports = [];
+  const trap = await openTrap(text => reports.push(text));
+  const visit = async request => {
+    const socket = tls({port: trap.port, host: "127.0.0.1", servername: "gateway.example", rejectUnauthorized: false}).resume();
+    socket.on("error", () => {});
+    if (request) socket.write(request);
+    else socket.once("secureConnect", () => socket.destroy());
+    await once(socket, "close");
+  };
+  await visit("GET /assets/a.png?x=1 HTTP/1.1\r\nHost: discord.com\r\n\r\n");
+  await visit();
+  await trap.settled();
+  await trap.close();
+  assert.deepEqual(reports, ["Direct request GET https://discord.com/assets/a.png?x=1", "Direct connection to gateway.example"]);
+  assert.match(trap.fingerprint, /^[A-Za-z0-9+/]{43}=$/);
+});
+
+test("only Discord's loading picture may slip out while leaving", () => {
+  const picture = "Direct request GET https://discord.com/assets/209a4acf5023c4c3.png";
+  assert.ok(expectedWhileLeaving(picture));
+  for (const other of [
+    "Direct connection to discord.com", picture + "?x=1", picture.replace("GET", "POST"), picture.replace("https", "http"),
+    picture.replace("209a", "309a"), picture.replace("discord.com", "discord.com.example"), picture.replace("discord.com", "cdn.discordapp.com")
+  ]) assert.ok(!expectedWhileLeaving(other), other);
 });
 
 test("the trap tries other ports and keeps the first cause", async t => {
@@ -156,6 +219,14 @@ test("a browser without its sandbox is refused", () => {
   assert.throws(() => requireSandbox([]), /cannot be checked/);
   assert.match(launchFailure("FATAL:zygote_host_impl_linux.cc No usable sandbox!"), /never runs Discord's code without it/);
   assert.match(launchFailure("Executable doesn't exist"), /npm run setup/);
+});
+
+test("a browser that could listen beyond this machine is refused", () => {
+  const off = "--disable-features=";
+  requireQuiet(["--headless", off + "A,B", off + "B,WebRtcHideLocalIpsWithMdns,A"]);
+  assert.throws(() => requireQuiet([off + "A"]), /lacks WebRtcHideLocalIpsWithMdns/);
+  assert.throws(() => requireQuiet([]), /lacks WebRtcHideLocalIpsWithMdns/);
+  assert.throws(() => requireQuiet([off + "A,New", off + "A,WebRtcHideLocalIpsWithMdns"]), /lacks New/);
 });
 
 test("a gateway that is not ready says how far it got", () => {
@@ -201,12 +272,13 @@ test("base64 is found in a path too, with or without its own slashes", async () 
 test("every guard route has a trace of its own", () => {
   const traces = {
     "a request in the page": "GET https://discord.com/guard/page (fetch)", "a WebSocket in the page": "WebSocket wss://guard-page.example/",
-    "a WebSocket in a worker": "Direct connection to guard-worker.example", "a WebSocket to an address in a worker": "Direct connection to an unnamed host",
-    "a request in a shared worker": "Direct connection to guard-shared.example", "WebRTC": "RTCPeerConnection was used",
-    "WebTransport": "Direct UDP packet", "a request just before the end": "GET https://discord.com/guard/late (fetch)"
+    "a WebSocket in a worker": "Direct request GET https://guard-worker.example/", "a WebSocket to an address in a worker": "Direct request GET https://192.0.2.7:8443/",
+    "a request in a shared worker": "Direct request GET https://guard-shared.example/", "WebRTC": "RTCPeerConnection was used",
+    "WebTransport": "Direct UDP packet", "a beacon while leaving": "Direct request POST https://discord.com/guard/beacon", "a request just before the end": "GET https://discord.com/guard/late (fetch)"
   };
-  assert.deepEqual(routes.map(([name]) => name), Object.keys(traces));
-  for (const [name, trace] of routes) {
+  const all = [...routes, ...lastRoutes];
+  assert.deepEqual(all.map(([name]) => name), Object.keys(traces));
+  for (const [name, trace] of all) {
     assert.deepEqual(Object.keys(traces).filter(other => trace.test(traces[other])), [name]);
   }
 });

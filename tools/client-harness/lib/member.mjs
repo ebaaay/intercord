@@ -35,7 +35,7 @@ export function inventForum({room, threads, replies}) {
       return {state: "ready", name, domain, origin, id, direct: true};
     },
     signIn: active, status: active,
-    close() {}, cancel() {}, ownership() {}, unwatchDirectory() {},
+    close() {}, account() {}, cancel() {}, ownership() {}, unwatchDirectory() {},
     async community(address) {
       const directory = await methods.community(address);
       const member = (id, name) => ({...directory.members[0], id, name});

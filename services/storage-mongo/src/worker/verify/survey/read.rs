@@ -1,21 +1,22 @@
 //! One function for each collection, in alphabetical order. Each is named in
 //! the table in schema.rs.
 use super::{
-    Answer, Change, Consent, Details, ForumMessage, ForumWrite, Hash, Invited, Message,
-    MessageReceipt, Origin, Owner, Person, Shown, State, Survey, Thread, Transfer, Upload,
-    UploadReceipt,
+    Answer, Asked, Change, Consent, Details, ForumMessage, ForumWrite, Hash, Invited, Logged,
+    Message, MessageReceipt, Moderated, Origin, Owner, Person, Reads, Settings, Shown, State,
+    Survey, Thread, TimeoutStep, Transfer, Upload, UploadReceipt,
 };
 use crate::{
-    rows,
+    rows::{self, ActionEvent, ActionReceipt},
     worker::{
-        attachment, chat, corrupt,
+        attachment, channel_commands, chat, community_settings, corrupt,
         forum::{self, Visibility, POST_CREATED, REPLY_CREATED, THREAD_UPDATED},
-        invites, pairwise, valid_id, MAX_GENERATION,
+        invites, message_actions, message_changes, pairwise, read_state, upgrade, valid_id,
+        MAX_GENERATION,
     },
     Store,
 };
 use base64::{engine::general_purpose::STANDARD, Engine as _};
-use intercord_storage::admission::{InviteDigest, Member, Membership, MAX_INVITE_MS};
+use intercord_storage::admission::{InviteDigest, Member, Membership, Scope, MAX_INVITE_MS};
 use mongodb::{
     bson::{doc, Bson, DateTime, Document},
     error::{Error, Result as MongoResult},
@@ -138,6 +139,9 @@ pub(in crate::worker) fn attachment_nonces(
 pub(in crate::worker) fn attachments(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
     let file = text(id(row)?, "attachment")?;
     exact(row, &survey.key(&[("attachment", file.into())]))?;
+    if flag(row, "revoked")? && !row.contains_key("filename") {
+        return withdrawn(survey, row, file);
+    }
     let (author, nonce) = (text(row, "author")?, text(row, "nonce")?);
     let channel = text(row, "channel")?;
     let details = Details {
@@ -148,7 +152,8 @@ pub(in crate::worker) fn attachments(survey: &mut Survey<'_>, row: &Document) ->
     };
     let created_at = time(row, "createdAt")?;
     require(
-        row.len() == 11
+        // Rows from before files had a state lack it.
+        row.len() == 11 + usize::from(row.contains_key("state"))
             && attachment::attachment_id(file)
             && pairwise(author)
             && valid_id(nonce)
@@ -168,6 +173,7 @@ pub(in crate::worker) fn attachments(survey: &mut Survey<'_>, row: &Document) ->
         in_file,
         named_by_content,
         revoked: flag(row, "revoked")?,
+        open: attachment::attached(row)?,
         created_at,
         requests: None,
     };
@@ -192,10 +198,38 @@ pub(in crate::worker) fn attachments(survey: &mut Survey<'_>, row: &Document) ->
     Ok(())
 }
 
+/// The deletion of its message erased what the row said about a file. A file in
+/// the directory keeps what a clean-up needs. A worker from before files had a
+/// state left that alone.
+fn withdrawn(survey: &mut Survey<'_>, row: &Document, file: &str) -> MongoResult<()> {
+    attachment::attached(row)?;
+    let state = usize::from(row.contains_key("state"));
+    let content = if row.contains_key("storage") {
+        let (author, channel) = (text(row, "author")?, text(row, "channel")?);
+        let digest = text(row, "sha256")?;
+        time(row, "createdAt")?;
+        require(
+            row.len() == 8 + state
+                && text(row, "storage")? == attachment::OBJECT_STORAGE
+                && pairwise(author)
+                && valid_id(channel)
+                && attachment::digest_text(digest)
+                && (1..=attachment::MAX_BYTES as i64).contains(&number(row, "size")?),
+        )?;
+        Some(digest.to_owned())
+    } else {
+        require(row.len() == 2 + state)?;
+        None
+    };
+    require(attachment::attachment_id(file))?;
+    survey.withdrawn.insert(file.to_owned(), content);
+    Ok(())
+}
+
 pub(in crate::worker) fn audit(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
     let (key, scope) = (id(row)?, survey.store.scope);
     match text(row, "event")? {
-        event @ ("joined" | "left" | "kicked") => {
+        event @ ("joined" | "left" | "kicked" | "banned") => {
             let member = text(key.get_document("member").map_err(|_| corrupt())?, "member")?;
             let generation = number(key, "generation")?;
             let key = rows::member_key(Member { scope, id: member });
@@ -204,7 +238,8 @@ pub(in crate::worker) fn audit(survey: &mut Survey<'_>, row: &Document) -> Mongo
             let change = match event {
                 "joined" => Change::Joined,
                 "left" => Change::Left,
-                _ => Change::Kicked,
+                "kicked" => Change::Kicked,
+                _ => Change::Banned,
             };
             let member = survey.name(member);
             survey.changes.insert((member, generation), change);
@@ -252,13 +287,39 @@ pub(in crate::worker) fn audit(survey: &mut Survey<'_>, row: &Document) -> Mongo
         "timeout_applied" => {
             let request = text(key, "request")?;
             let receipt = rows::timeout_receipt(scope, request, row).map_err(Error::custom)?;
-            survey.timeout_receipts.insert(request.to_owned(), receipt);
+            let step = TimeoutStep {
+                generation: receipt.target_generation,
+                revision: receipt.revision,
+                until: Some(receipt.until),
+                request: request.to_owned(),
+            };
+            let steps = survey.timeout_steps.entry(receipt.target);
+            steps.or_default().push(step);
         }
-        "member_kicked" => {
-            let receipt = rows::kick_receipt(scope, text(key, "request")?, row);
-            survey.kicks.push(receipt.map_err(Error::custom)?);
+        "timeout_removed" => {
+            let receipt = action(scope, row, ActionEvent::TimeoutRemoved)?;
+            let step = TimeoutStep {
+                generation: receipt.target_generation,
+                revision: receipt.revision,
+                until: None,
+                request: receipt.request_id,
+            };
+            let steps = survey.timeout_steps.entry(receipt.target);
+            steps.or_default().push(step);
+        }
+        "member_kicked" => survey.kicks.push(action(scope, row, ActionEvent::Kicked)?),
+        "member_banned" => {
+            let receipt = action(scope, row, ActionEvent::Banned)?;
+            survey.ban_receipts.push(receipt);
+        }
+        "member_unbanned" => {
+            let receipt = action(scope, row, ActionEvent::Unbanned)?;
+            survey.unban_receipts.push(receipt);
         }
         event @ (invites::CREATED | invites::REVOKED) => invite_event(survey, row, event)?,
+        community_settings::EVENT => settings_event(survey, row)?,
+        channel_commands::EVENT => channel_event(survey, row)?,
+        message_actions::DELETE_EVENT => deletion_event(survey, row)?,
         event @ (POST_CREATED | REPLY_CREATED | THREAD_UPDATED) => {
             let (write, origin) = forum_write(survey, row, event, None)?;
             survey.audited.insert(write, origin);
@@ -266,6 +327,11 @@ pub(in crate::worker) fn audit(survey: &mut Survey<'_>, row: &Document) -> Mongo
         _ => survey.problem("audit", UNKNOWN_EVENT),
     }
     Ok(())
+}
+
+fn action(scope: Scope, row: &Document, event: ActionEvent) -> MongoResult<ActionReceipt> {
+    let request = text(id(row)?, "request")?;
+    rows::action_receipt(scope, event, request, row).map_err(Error::custom)
 }
 
 fn invite_event(survey: &mut Survey<'_>, row: &Document, event: &str) -> MongoResult<()> {
@@ -303,6 +369,104 @@ fn invite_event(survey: &mut Survey<'_>, row: &Document, event: &str) -> MongoRe
         expires: created + max_age * 1_000,
     };
     survey.invites_created.insert(invite, (invited, generation));
+    Ok(())
+}
+
+/// The request and the acting member, which the rows of these events share.
+fn requested(survey: &Survey<'_>, row: &Document, event: &str) -> MongoResult<()> {
+    let request = text(id(row)?, "request")?;
+    let key = survey.key(&[("event", event.into()), ("request", request.into())]);
+    exact(row, &key)?;
+    time(row, "createdAt")?;
+    require(
+        valid_id(request) && pairwise(text(row, "actor")?) && number(row, "actorGeneration")? > 0,
+    )
+}
+
+fn settings_event(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
+    requested(survey, row, community_settings::EVENT)?;
+    let settings = |field: &str| {
+        let row = row.get_document(field).map_err(|_| corrupt())?;
+        require(row.len() == 3)?;
+        Ok::<_, Error>(Settings {
+            name: text(row, "name")?.to_owned(),
+            description: optional_text(row, "description")?,
+            direct: flag(row, "direct")?,
+        })
+    };
+    let revision = number(row, "revision")?;
+    settings("before")?;
+    let after = settings("after")?;
+    require(row.len() == 8 && revision > 0)?;
+    if survey.saves.insert(revision, after).is_some() {
+        survey.problem("audit", "settings saved twice under one revision");
+    }
+    Ok(())
+}
+
+fn optional_text(row: &Document, field: &str) -> MongoResult<Option<String>> {
+    match row.get(field) {
+        Some(Bson::Null) => Ok(None),
+        Some(Bson::String(value)) => Ok(Some(value.clone())),
+        _ => Err(corrupt()),
+    }
+}
+
+fn channel_event(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
+    requested(survey, row, channel_commands::EVENT)?;
+    let channel = text(row, "target")?;
+    // Whether the channel existed then.
+    let version = |field: &str| match row.get(field) {
+        Some(Bson::Null) => Ok(false),
+        Some(Bson::Document(version)) if text(version, "id")? == channel => Ok(true),
+        _ => Err(corrupt()),
+    };
+    let (before, after) = (version("before")?, version("after")?);
+    let released = row.get_array("released").map_err(|_| corrupt())?;
+    require(
+        row.len() == 11
+            && valid_id(channel)
+            && !text(row, "action")?.is_empty()
+            && attachment::digest_text(text(row, "intent")?)
+            && (before || after)
+            && released
+                .iter()
+                .all(|channel| channel.as_str().is_some_and(valid_id)),
+    )?;
+    let channel = survey.name(channel);
+    if after {
+        survey.kept_channels.push(channel);
+    } else {
+        survey.deleted_channels.push(channel);
+    }
+    Ok(())
+}
+
+fn deletion_event(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
+    let (channel, seq) = (text(row, "channel")?, number(row, "seq")?);
+    let event = message_actions::DELETE_EVENT;
+    let fields = [
+        ("event", event.into()),
+        ("channel", channel.into()),
+        ("seq", seq.into()),
+    ];
+    exact(row, &survey.key(&fields))?;
+    time(row, "createdAt")?;
+    let (actor, target) = (text(row, "actor")?, text(row, "target")?);
+    require(
+        row.len() == 8
+            && valid_id(channel)
+            && seq > 0
+            && pairwise(actor)
+            && pairwise(target)
+            && number(row, "actorGeneration")? > 0,
+    )?;
+    let place = (survey.name(channel), seq);
+    let moderated = Moderated {
+        actor: survey.name(actor),
+        target: survey.name(target),
+    };
+    survey.moderated.insert(place, moderated);
     Ok(())
 }
 
@@ -368,6 +532,12 @@ fn forum_write(
     Ok((write, origin))
 }
 
+pub(in crate::worker) fn bans(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
+    let ban = rows::ban(survey.store.scope, row).map_err(Error::custom)?;
+    survey.bans.push(ban);
+    Ok(())
+}
+
 pub(in crate::worker) fn channel_tombstones(
     survey: &mut Survey<'_>,
     row: &Document,
@@ -394,8 +564,8 @@ pub(in crate::worker) fn community_settings(
     survey: &mut Survey<'_>,
     row: &Document,
 ) -> MongoResult<()> {
-    rows::settings(survey.store.scope, row).map_err(Error::custom)?;
-    survey.settings = true;
+    let settings = rows::settings(survey.store.scope, row).map_err(Error::custom)?;
+    survey.settings = Some(settings);
     Ok(())
 }
 
@@ -566,19 +736,76 @@ pub(in crate::worker) fn members(survey: &mut Survey<'_>, row: &Document) -> Mon
     };
     require(pairwise(name) && generation <= MAX_GENERATION)?;
     let name = survey.name(name);
-    survey.people.insert(name, Person { active, generation });
+    let discord_id = rows::discord_id(row).map_err(Error::custom)?;
+    let person = Person {
+        active,
+        generation,
+        discord_id,
+    };
+    survey.people.insert(name, person);
+    Ok(())
+}
+
+pub(in crate::worker) fn message_changes(
+    survey: &mut Survey<'_>,
+    row: &Document,
+) -> MongoResult<()> {
+    let channel = text(id(row)?, "channel")?;
+    let (marker, seq) = survey.store.change(row, channel)?;
+    time(row, "createdAt")?;
+    require(valid_id(channel))?;
+    let logged = Logged {
+        channel: survey.name(channel),
+        change: marker.change,
+        seq,
+        deleted: text(row, "kind")? == "delete",
+    };
+    survey.logged.push(logged);
+    Ok(())
+}
+
+/// Times that soon stop to matter. Nothing else records them.
+pub(in crate::worker) fn message_limits(
+    survey: &mut Survey<'_>,
+    row: &Document,
+) -> MongoResult<()> {
+    let (channel, member) = (text(id(row)?, "channel")?, text(id(row)?, "member")?);
+    let key = survey.key(&[("channel", channel.into()), ("member", member.into())]);
+    message_changes::limits(row, key)?;
+    require(valid_id(channel) && pairwise(member))?;
+    let limits = (survey.name(member), survey.name(channel));
+    survey.limits.push(limits);
     Ok(())
 }
 
 pub(in crate::worker) fn messages(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
     let (channel, seq) = (text(id(row)?, "channel")?, number(id(row)?, "seq")?);
+    if chat::deleted(row)? {
+        exact(row, &survey.store.message_key(channel, seq))?;
+        time(row, "deletedAt")?;
+        require(valid_id(channel) && seq > 0)?;
+        let written = row.get_datetime("createdAt").ok();
+        let written = written.map(|time| chat::bucket(*time));
+        let place = (survey.name(channel), seq);
+        survey.deleted.insert(place, written);
+        return Ok(());
+    }
     let message = survey.store.message(row, channel, seq)?;
     let created_at = time(row, "createdAt")?;
     let day = chat::bucket(created_at);
     let bucket = row.get("bucket");
     require(valid_id(channel) && bucket.is_none_or(|bucket| *bucket == Bson::Int64(day)))?;
     let files: Vec<_> = message.attachments.iter().map(|f| f.id.as_str()).collect();
-    let hash = hash(&chat::post_hash(&message.content, &files)?)?;
+    let edited = message.edited_at.is_some();
+    let hash = if edited {
+        hash(&message_actions::edit_hash(seq, &message.content)?)?
+    } else {
+        hash(&chat::post_hash(
+            &message.content,
+            &files,
+            message.reply_to,
+        )?)?
+    };
     let (author, channel) = (survey.name(&message.author_id), survey.name(channel));
     for file in message.attachments {
         survey.shown.push(Shown {
@@ -595,7 +822,12 @@ pub(in crate::worker) fn messages(survey: &mut Survey<'_>, row: &Document) -> Mo
     }
     let last = survey.last_message.entry(channel).or_insert(created_at);
     *last = created_at.max(*last);
-    let message = Message { author, hash, day };
+    let message = Message {
+        author,
+        hash,
+        edited,
+        day,
+    };
     survey.messages.insert((channel, seq), message);
     Ok(())
 }
@@ -611,16 +843,35 @@ pub(in crate::worker) fn nonces(survey: &mut Survey<'_>, row: &Document) -> Mong
     ]);
     exact(row, &expected)?;
     let seq = number(row, "seq")?;
+    let asked = match row.get("kind") {
+        None => Asked::Post,
+        Some(kind) => match kind.as_str() {
+            Some("edit") => Asked::Edit,
+            Some("delete") => Asked::Delete,
+            _ => return Err(corrupt()),
+        },
+    };
+    let hash = match row.contains_key("hash") {
+        true => Some(hash(text(row, "hash")?)?),
+        false => None,
+    };
+    let fields = row.len() - usize::from(hash.is_some());
     require(
         seq > 0
             && valid_id(nonce)
-            && (row.len() == 3
-                || row.len() == 5
-                    && text(row, "messageId")? == seq.to_string()
-                    && row.get_i64("bucket").is_ok()),
+            && match asked {
+                Asked::Post => {
+                    fields == 2
+                        || fields == 4
+                            && text(row, "messageId")? == seq.to_string()
+                            && row.get_i64("bucket").is_ok()
+                }
+                Asked::Edit => fields == 3,
+                Asked::Delete => fields == 3 && hash.is_none(),
+            },
     )?;
-    let hash = hash(text(row, "hash")?)?;
     let receipt = MessageReceipt {
+        asked,
         channel: survey.name(channel),
         seq,
         author: survey.name(author),
@@ -675,8 +926,9 @@ pub(in crate::worker) fn ownership_consents(
 
 pub(in crate::worker) fn policies(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
     exact(row, &rows::key(survey.store.scope))?;
-    let (_, joins) = rows::policy(survey.store.scope, row).map_err(Error::custom)?;
+    let (policy, joins) = rows::policy(survey.store.scope, row).map_err(Error::custom)?;
     survey.joins = Some(joins);
+    survey.direct = policy.allow_direct;
     Ok(())
 }
 
@@ -688,7 +940,37 @@ pub(in crate::worker) fn proofs(survey: &mut Survey<'_>, row: &Document) -> Mong
     require(row.len() == 2 && attachment::digest_text(proof) && row.get_datetime("expires").is_ok())
 }
 
+pub(in crate::worker) fn read_states(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
+    let member = text(id(row)?, "member")?;
+    let key = rows::member_key(Member {
+        scope: survey.store.scope,
+        id: member,
+    });
+    exact(row, &key)?;
+    require(pairwise(member))?;
+    let stored = read_state::stored(row).ok_or_else(corrupt)?;
+    let positions = stored.positions.into_iter();
+    let positions = positions.map(|(channel, read)| (survey.name(&channel), read));
+    let reads = Reads {
+        member: member.to_owned(),
+        generation: stored.generation,
+        empty: stored.empty,
+        positions: positions.collect(),
+    };
+    survey.reads.push(reads);
+    Ok(())
+}
+
 pub(in crate::worker) fn role_config(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
     survey.config = Some(rows::role_config(survey.store.scope, row).map_err(Error::custom)?);
+    Ok(())
+}
+
+/// Later versions may add fields.
+pub(in crate::worker) fn upgrades(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
+    let (name, _) = upgrade::finished_step(row)?;
+    exact(row, &survey.key(&[("upgrade", name.as_str().into())]))?;
+    time(row, "appliedAt")?;
+    survey.upgrades.push(name);
     Ok(())
 }

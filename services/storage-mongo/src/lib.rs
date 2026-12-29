@@ -3,12 +3,13 @@
 //! encoded invites. No Store result is itself proof of authorization.
 
 mod attempt;
+mod display;
 mod rows;
 mod worker;
 
 pub use worker::{
-    commands, explain_usage, run_init, run_owner_invite, run_port, run_verify, schema, Access,
-    Command, Verdict,
+    commands, explain_usage, run_init, run_owner_invite, run_port, run_upgrade, run_verify, schema,
+    Access, Command, Ended, Mismatch, Verdict,
 };
 
 use attempt::Attempt;
@@ -28,7 +29,11 @@ use mongodb::{
     results::UpdateResult,
     sync::{Client, ClientSession, Database},
 };
-use std::{thread, time::Duration};
+use std::{
+    sync::{atomic::AtomicBool, Arc},
+    thread,
+    time::Duration,
+};
 
 /// How long a caller without its own deadline waits, retries included.
 const DEFAULT_TIME: Duration = Duration::from_secs(120);
@@ -48,6 +53,8 @@ pub enum Admission {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StoreError {
     Denied,
+    /// The person is banned. Only a verified sign-in learns this.
+    Banned,
     Conflict,
     Invalid,
     Corrupt,
@@ -60,6 +67,9 @@ pub struct Store<'a> {
     client: Client,
     db: Database,
     scope: Scope<'a>,
+    /// Whether the index over messages that still exist was there at the last
+    /// readiness check.
+    live_index: Arc<AtomicBool>,
     /// The deadline of the command that uses this store.
     attempt: Option<Attempt>,
 }
@@ -141,7 +151,7 @@ fn changed(result: UpdateResult) -> MongoResult<()> {
 }
 
 // Driver errors can contain command and key material. Keep labels intact until
-// the driver has handled retries, then expose only the outcome category.
+// `run_transaction` has handled retries, then expose only the outcome category.
 fn classify(error: Error) -> StoreError {
     if error.contains_label(UNKNOWN_TRANSACTION_COMMIT_RESULT) {
         StoreError::CommitUnknown
@@ -182,7 +192,11 @@ fn run_transaction<T>(
                         }
                     }
                     Err(error) if error.contains_label(TRANSIENT_TRANSACTION_ERROR) => {
-                        if !uncertain {
+                        // The transaction runs again. Only now can it find what
+                        // an unclear commit has saved, and refuse its own change.
+                        if uncertain {
+                            deadline.commit_unclear();
+                        } else {
                             deadline.commit_failed();
                         }
                         break error;
@@ -225,8 +239,22 @@ impl<'a> Store<'a> {
             client: client.clone(),
             db: client.database(database),
             scope,
+            live_index: Default::default(),
             attempt: None,
         }
+    }
+
+    /// Say that the command's transactions have only read so far. Otherwise its
+    /// deadline would end in "unknown", as if something might be stored.
+    pub(crate) fn stored_nothing(&self) {
+        if let Some(attempt) = &self.attempt {
+            attempt.stored_nothing();
+        }
+    }
+
+    /// An earlier transaction in this command may have committed.
+    pub(crate) fn commit_was_unclear(&self) -> bool {
+        self.attempt.as_ref().is_some_and(Attempt::is_unclear)
     }
 
     /// The same store for one command with a deadline.
@@ -235,6 +263,7 @@ impl<'a> Store<'a> {
             client: self.client.clone(),
             db: self.db.clone(),
             scope: self.scope,
+            live_index: self.live_index.clone(),
             attempt: Some(attempt.clone()),
         }
     }
@@ -279,17 +308,14 @@ impl<'a> Store<'a> {
         discord_id: Option<&str>,
     ) -> Result<State, StoreError> {
         self.transaction(member, |session, mut state| {
+            self.refuse_banned(session, member, discord_id)?;
             if let Some(discord_id) = discord_id {
                 self.bind_discord(session, member, discord_id, &mut state)?;
             }
             Ok(match state.membership {
                 Membership::Inactive { generation, .. } => State::Inactive(generation),
-                Membership::Active { generation, .. } => {
-                    if active_timeout(&state.timeout, DateTime::now().timestamp_millis()) {
-                        return Err(Error::custom(StoreError::Denied));
-                    }
-                    State::Active(generation)
-                }
+                // Also during a timeout, which only limits what they may do.
+                Membership::Active { generation, .. } => State::Active(generation),
             })
         })
     }
@@ -447,14 +473,12 @@ impl<'a> Store<'a> {
             .read(session, "ownership", rows::key(self.scope))?
             .ok_or_else(|| Error::custom(StoreError::Denied))?;
         let owner = rows::ownership(self.scope, &owner_row).map_err(Error::custom)?;
+        let mut active = rows::of_community(self.scope);
+        active.insert("active", true);
         let mut cursor = self
             .db
             .collection::<Document>("members")
-            .find(doc! {
-                "_id.origin": self.scope.origin,
-                "_id.community": self.scope.community_id,
-                "active": true
-            })
+            .find(active)
             .limit(257)
             .session(&mut *session)
             .run()?;
@@ -494,7 +518,7 @@ impl<'a> Store<'a> {
 
     /// Whether a timeout is running for this member, also while they are exempt
     /// from it as an administrator. Ownership does not move to such a member.
-    fn timeout_is_running(
+    pub(crate) fn timeout_is_running(
         &self,
         session: &mut ClientSession,
         member: Member<'_>,
@@ -768,6 +792,8 @@ impl<'a> Store<'a> {
         before_commit: impl Fn(&mut ClientSession, bool) -> MongoResult<()>,
     ) -> Result<Admission, StoreError> {
         self.transaction(request.member, |session, mut state| {
+            // Before the join policy and any invite, which it does not spend.
+            self.refuse_banned(session, request.member, discord_id)?;
             if let Some(discord_id) = discord_id {
                 self.bind_discord(session, request.member, discord_id, &mut state)?;
             }
@@ -794,12 +820,7 @@ impl<'a> Store<'a> {
             let now = DateTime::now().timestamp_millis();
             match plan(state.policy, request, state.membership, invite, now) {
                 None => Err(Error::custom(StoreError::Denied)),
-                Some(Plan::Retry { generation, .. }) => {
-                    if active_timeout(&state.timeout, now) {
-                        return Err(Error::custom(StoreError::Denied));
-                    }
-                    Ok(Admission::Retry(generation))
-                }
+                Some(Plan::Retry { generation, .. }) => Ok(Admission::Retry(generation)),
                 Some(Plan::Commit {
                     receipt,
                     generation,

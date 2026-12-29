@@ -1,35 +1,46 @@
 defmodule Intercord.Gateway.ChannelLiveSocket do
-  @moduledoc "Authenticated, content-free channel catalog invalidations."
+  @moduledoc """
+  Authenticated, content-free notices: the channel catalog changed, or messages
+  changed in the one channel that the client watches (`MessageWatch`).
+  """
   @behaviour WebSock
 
-  alias Intercord.Gateway.{LiveFeed, MemberStore}
+  alias Intercord.Gateway.{LiveFeed, MemberStore, MessageWatch, ReadFeed}
+  alias Intercord.Gateway.Member.Fields
 
   @max_frame 256
   @max_retries 5
   @retry_ms 250
   @max_pending 32
+  @reads_ms 1_000
 
   @impl true
   def init({origin, community, session, cursor}) do
     # Keep the sign-in's ID instead of the bearer's digest. The bearer is
     # replaced during the socket's life, and using an old one ends the sign-in.
-    with {:ok, sign_in} <- authorize(session),
-         {:ok, frames, feed} <- LiveFeed.subscribe_catalog(origin, community, cursor),
-         {:ok, _} <- authorize(sign_in) do
+    with {:ok, sign_in, member} <- authorize(session),
+         {:ok, frames, feed} <- LiveFeed.subscribe_catalog(origin, community, cursor, member),
+         {:ok, _, _} <- authorize(sign_in) do
       ready = List.last(frames)
 
       state = %{
         origin: origin,
         community: community,
         sign_in: sign_in,
+        member: member,
+        # To recognize a sign-out: of the newest bearer and the one before.
+        fingerprints: [LiveFeed.fingerprint(session)],
         epoch: ready.epoch,
         seq: ready.seq,
-        monitor: Process.monitor(feed)
+        monitor: Process.monitor(feed),
+        watch: MessageWatch.new()
       }
 
       {:push, Enum.map(frames, &encode/1), state}
     else
-      {:error, :temporary} -> {:stop, :normal, 1013, nil}
+      # Also for a member with too many sockets. A client tries again after this
+      # code, each time later, and reads by polling meanwhile. 1008 would sign it out.
+      {:error, reason} when reason in [:temporary, :full] -> {:stop, :normal, 1013, nil}
       _ -> {:stop, :normal, 1008, nil}
     end
   end
@@ -40,6 +51,15 @@ defmodule Intercord.Gateway.ChannelLiveSocket do
       {:ok, %{"op" => "ping"} = ping} when map_size(ping) == 1 ->
         deliver(%{op: "pong", epoch: state.epoch, seq: state.seq}, state)
 
+      {:ok, %{"op" => "watch", "channel" => channel} = watch} when map_size(watch) == 2 ->
+        if is_nil(channel) or Fields.valid_id?(channel),
+          do: {:ok, %{state | watch: MessageWatch.watch(state.watch, channel)}},
+          else: {:stop, :normal, 1008, state}
+
+      # Only on request: an older client closes on a frame it does not know.
+      {:ok, %{"op" => "reads"} = ask} when map_size(ask) == 1 ->
+        handle_info(:follow_reads, state)
+
       _ ->
         {:stop, :normal, 1008, state}
     end
@@ -49,8 +69,62 @@ defmodule Intercord.Gateway.ChannelLiveSocket do
 
   @impl true
   def handle_info({:live, event}, state) do
-    deliver(event, %{state | seq: event.seq})
+    # The change may have hidden the watched channel, and nothing may show later
+    # that messages arrive there.
+    state = Map.replace_lazy(%{state | seq: event.seq}, :watch, &MessageWatch.recheck/1)
+    deliver(event, state)
   end
+
+  def handle_info({:message, channel, kind}, %{watch: watch} = state),
+    do: {:ok, %{state | watch: MessageWatch.message(watch, channel, kind)}}
+
+  def handle_info({:session_ended, old}, state),
+    do: if(old in state.fingerprints, do: {:stop, :normal, 1008, state}, else: {:ok, state})
+
+  def handle_info({:session_renewed, old, new}, state),
+    do: {:ok, if(old in state.fingerprints, do: %{state | fingerprints: [new, old]}, else: state)}
+
+  def handle_info(:ask_notice_turn, state),
+    do: {:ok, %{state | watch: MessageWatch.ask(state.watch, {state.sign_in, state.member})}}
+
+  def handle_info({:notice_checked, channel, result, began}, state) do
+    case MessageWatch.checked(state.watch, channel, result, began) do
+      {:ok, [], watch} -> {:ok, %{state | watch: watch}}
+      {:ok, frames, watch} -> {:push, Enum.map(frames, &encode/1), %{state | watch: watch}}
+      :revoked -> {:stop, :normal, 1008, state}
+    end
+  end
+
+  # The first frame says that later changes will be announced, so a client that
+  # reads its state now misses none.
+  def handle_info(:follow_reads, state) do
+    case ReadFeed.subscribe({state.origin, state.community}, state.sign_in) do
+      :ok ->
+        {:push, [encode(%{op: "reads"})], state}
+
+      {:error, :revoked} ->
+        {:stop, :normal, 1008, state}
+
+      {:error, :temporary} ->
+        Process.send_after(self(), :follow_reads, :rand.uniform(@retry_ms * @max_retries))
+        {:ok, state}
+    end
+  end
+
+  def handle_info({:reads, sign_in}, %{sign_in: sign_in} = state), do: {:ok, state}
+
+  # Every frame needs a check by the one storage worker, and the client then reads
+  # its state again. So changes within a second or two share one frame, and the
+  # sockets of one member do not all ask at the same moment.
+  def handle_info({:reads, _}, %{reads_due: true} = state), do: {:ok, state}
+
+  def handle_info({:reads, _}, state) do
+    Process.send_after(self(), :reads_due, @reads_ms + :rand.uniform(@reads_ms))
+    {:ok, Map.put(state, :reads_due, true)}
+  end
+
+  def handle_info(:reads_due, state),
+    do: deliver(%{op: "reads"}, Map.delete(state, :reads_due))
 
   def handle_info({:reauthorize, attempt}, %{pending: frames} = state),
     do: flush(frames, attempt, Map.delete(state, :pending))
@@ -64,7 +138,7 @@ defmodule Intercord.Gateway.ChannelLiveSocket do
     case MemberStore.request(%{op: "auth", session: session}) do
       {:ok, %{"active" => true, "member" => member, "sign_in" => sign_in}}
       when is_binary(member) and is_binary(sign_in) ->
-        {:ok, sign_in}
+        {:ok, sign_in, member}
 
       {:error, code} when code in [401, 403] -> {:error, :revoked}
       _ -> {:error, :temporary}
@@ -83,7 +157,7 @@ defmodule Intercord.Gateway.ChannelLiveSocket do
   # queue. A random wait spreads them out. Nothing is sent before the check.
   defp flush(frames, attempt, state) do
     case authorize(state.sign_in) do
-      {:ok, _} ->
+      {:ok, _, _} ->
         {:push, Enum.map(frames, &encode/1), state}
 
       {:error, :revoked} ->

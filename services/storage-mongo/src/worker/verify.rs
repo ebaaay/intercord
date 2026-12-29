@@ -12,8 +12,10 @@ use super::{
     configured,
     init::{code, owned_by, Refusal},
     schema::{collections, Collection, IndexState},
+    upgrade::{Mismatch, UPGRADES},
 };
 use crate::Store;
+use intercord_storage::admission::Scope;
 use mongodb::{
     bson::{doc, Document, RawDocumentBuf},
     error::Error,
@@ -42,7 +44,8 @@ impl Store<'_> {
         let names = self.db.list_collection_names().run()?;
         for collection in collections() {
             if !names.iter().any(|name| name == collection.name) {
-                if collection.required {
+                // Without this one, the community counts as not upgraded.
+                if collection.required && collection.name != UPGRADES {
                     survey.problem(collection.name, "the collection is missing");
                 }
                 continue;
@@ -61,6 +64,11 @@ impl Store<'_> {
         }
 
         let mut session = self.snapshot()?;
+        // Rows of a newer version would all look like damage. A row that cannot
+        // be read is reported below.
+        if let Ok(Some(newer @ Mismatch::Newer)) = self.mismatch(&mut session) {
+            return Err(Refusal::Mismatch(newer));
+        }
         let started = Instant::now();
         for collection in collections() {
             // Raw, because the driver gives up on text that is not UTF-8.
@@ -83,7 +91,7 @@ impl Store<'_> {
             let row = self
                 .db
                 .collection::<Document>(name)
-                .find_one(owned_by(self.scope))
+                .find_one(maybe_owned_by(self.scope))
                 .projection(doc! { "_id": 1 })
                 .session(&mut session)
                 .run()
@@ -120,6 +128,22 @@ impl Store<'_> {
         let seconds = started.elapsed().as_secs() * all.max(read) / read.max(1) * 3 / 2;
         Refusal::TooSlow(seconds.max(600).next_multiple_of(100))
     }
+}
+
+/// Rows that do not name another community. In a collection that this version
+/// does not know, a row may name its community in another way than ours do.
+fn maybe_owned_by(scope: Scope) -> Document {
+    let other = |place: &str| {
+        let (origin, community) = (format!("{place}.origin"), format!("{place}.community"));
+        doc! {
+            &origin: { "$type": "string" }, &community: { "$type": "string" },
+            "$or": [
+                { &origin: { "$ne": scope.origin } },
+                { &community: { "$ne": scope.community_id } },
+            ],
+        }
+    };
+    doc! { "$nor": [other("_id"), other("_id.scope"), other("_id.member")] }
 }
 
 /// Whether MongoDB no longer has the moment that this session reads.

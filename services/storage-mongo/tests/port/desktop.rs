@@ -1,9 +1,14 @@
 //! Opt-in Linux integration. Only checked control messages cross the pipes.
 //! In particular, Node never receives the Mongo URI or worker environment.
-use super::{persisted, Fixture, ORIGIN};
+use super::{key, persisted, Checked, Fixture, ORIGIN};
+use mongodb::{
+    bson::{doc, DateTime, Document, RawDocumentBuf},
+    sync::Database,
+};
 use std::{
+    collections::BTreeMap,
     env,
-    io::{Read, Write},
+    io::{self, BufRead, Read, Write},
     os::{fd::OwnedFd, unix::net::UnixStream},
     path::Path,
     process::{Child, Command, Stdio},
@@ -167,13 +172,261 @@ fn gateway_at(host: &Fixture, origin: &str, issuer: &str) -> (Service, u16) {
     start_gateway(host, origin, issuer, "1048576")
 }
 
+fn process_ids(service: &mut Service, host: &Fixture) -> [u32; 3] {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let line: Vec<_> = (0..32)
+        .map(|_| {
+            service
+                .byte(deadline)
+                .expect("missing gateway and worker process IDs")
+        })
+        .take_while(|&byte| byte != b'\n')
+        .collect();
+    let (gateway, worker) = std::str::from_utf8(&line).unwrap().split_once(' ').unwrap();
+    // Confirm MongoDB is answering on the fixture's socket as well.
+    assert!(host
+        .database()
+        .run_command(doc! {"hello": 1})
+        .run()
+        .checked()
+        .get_bool("isWritablePrimary")
+        .unwrap());
+    [
+        gateway.parse().unwrap(),
+        worker.parse().unwrap(),
+        host.process_id(),
+    ]
+}
+
+// Invoked only by the client harness, never by the regular port test set.
+fn client_harness(public_key: &Path) {
+    use std::{fs, os::unix::fs::PermissionsExt};
+
+    let mut host = Fixture::create();
+    let neighbour = "https://garden.intercord.test";
+    let second = super::two_communities::SECOND;
+    let both = env::var_os("INTERCORD_HARNESS_TWO_COMMUNITIES").is_some();
+    if both {
+        assert!(host.open_at(neighbour, second, "Fixture Garden"));
+    }
+    fs::copy(public_key, host.dir.join("public")).unwrap();
+    let admission = host.dir.join("admission");
+    let mut key = [0; 32];
+    getrandom::fill(&mut key).unwrap();
+    fs::write(&admission, key).unwrap();
+    fs::set_permissions(admission, fs::Permissions::from_mode(0o400)).unwrap();
+    let scopes = [(ORIGIN, super::COMMUNITY), (neighbour, second)];
+    let launch = |host: &Fixture, previous: &[[u32; 3]]| {
+        let (mut services, mut ports, mut processes) = (Vec::new(), Vec::new(), Vec::new());
+        for (index, (origin, community)) in
+            scopes.into_iter().take(1 + usize::from(both)).enumerate()
+        {
+            let (mut service, port) = start_gateway_with(
+                host,
+                origin,
+                "https://id.intercord.test",
+                "1048576",
+                true,
+                community,
+            );
+            let pids = process_ids(&mut service, host);
+            if let Some(old) = previous.get(index) {
+                assert_restarted(*old, pids);
+            }
+            services.push(service);
+            ports.push(port.to_string());
+            processes.push(pids);
+        }
+        println!("harness-gateway {}", ports.join(" "));
+        (services, processes)
+    };
+    let (mut services, mut processes) = launch(&host, &[]);
+    for line in io::stdin().lock().lines() {
+        match line.unwrap().as_str() {
+            "moderation-audit" => moderation_audit(&host.database()),
+            "media-audit" => media_audit(&host),
+            command @ ("ownership-state" | "pin-ownership-proofs") if both => {
+                let db = host.database();
+                if command == "pin-ownership-proofs" {
+                    super::two_communities::keep_proofs(&db);
+                }
+                println!(
+                    "harness-ownership-state {}",
+                    serde_json::json!([
+                        stored_state(&db, super::COMMUNITY),
+                        stored_state(&db, second),
+                        document_digests(&db, "proofs", doc! {"_id.community":second})
+                    ])
+                );
+            }
+            "forum-counts" => {
+                let db = host.database();
+                let counts = [
+                    "forum_threads",
+                    "forum_messages",
+                    "forum_nonces",
+                    "audit",
+                    "outbox",
+                ]
+                .map(|name| {
+                    let filter = match name {
+                        "audit" => doc! {"event": {"$regex": "^forum_"}},
+                        "outbox" => doc! {"type": {"$regex": "^forum_"}},
+                        _ => doc! {},
+                    };
+                    db.collection::<Document>(name)
+                        .count_documents(filter)
+                        .run()
+                        .checked()
+                });
+                println!("harness-forum-counts {}", serde_json::json!(counts));
+            }
+            "restart" => {
+                for service in services.drain(..) {
+                    service.finish();
+                }
+                host.stop();
+                host.start();
+                (services, processes) = launch(&host, &processes);
+            }
+            _ => panic!("Unexpected harness command"),
+        }
+    }
+    for service in services {
+        service.finish();
+    }
+}
+
+fn assert_restarted(previous: [u32; 3], next: [u32; 3]) {
+    for ((name, old), new) in ["gateway", "worker", "MongoDB"]
+        .into_iter()
+        .zip(previous)
+        .zip(next)
+    {
+        assert!(
+            old != new && !Path::new(&format!("/proc/{old}")).exists(),
+            "The old {name} process must exit and a new one must answer (PID {old} -> {new})"
+        );
+    }
+}
+
+// Hash each collection's full ordered BSON. Keep a separate list of the proof receipts
+// so re-sign-in can add its own without hiding a change to an earlier receipt.
+fn stored_state(db: &Database, community: &str) -> BTreeMap<String, String> {
+    use sha2::{Digest, Sha256};
+    let filter = doc! {"$or":[{"_id.community":community},
+    {"_id.scope.community":community},{"_id.member.community":community}]};
+    db.list_collection_names()
+        .run()
+        .checked()
+        .into_iter()
+        .filter(|name| name != "proofs")
+        .map(|name| {
+            let mut hash = Sha256::new();
+            for row in ordered_rows(db, &name, filter.clone()) {
+                hash.update(row.as_bytes());
+            }
+            (name, hex::encode(hash.finalize()))
+        })
+        .collect()
+}
+
+fn ordered_rows(
+    db: &Database,
+    name: &str,
+    filter: Document,
+) -> impl Iterator<Item = RawDocumentBuf> {
+    db.collection::<RawDocumentBuf>(name)
+        .find(filter)
+        .sort(doc! {"_id":1})
+        .run()
+        .checked()
+        .map(Checked::checked)
+}
+
+fn document_digests(db: &Database, name: &str, filter: Document) -> Vec<String> {
+    use sha2::{Digest, Sha256};
+    ordered_rows(db, name, filter)
+        .map(|row| hex::encode(Sha256::digest(row.as_bytes())))
+        .collect()
+}
+
+fn media_audit(host: &Fixture) {
+    let db = host.database();
+    let mut state = serde_json::Map::new();
+    for name in ["attachments", "attachment_nonces", "messages", "nonces"] {
+        let rows: Vec<_> = db
+            .collection::<Document>(name)
+            .find(doc! {})
+            .sort(doc! {"_id": 1})
+            .run()
+            .checked()
+            .map(|row| row.checked())
+            .collect();
+        state.insert(name.into(), serde_json::json!(rows));
+    }
+    let mut objects: Vec<_> = std::fs::read_dir(host.dir.join("objects"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    objects.sort();
+    state.insert("objects".into(), serde_json::json!(objects));
+    println!("harness-media {}", serde_json::json!(state));
+}
+
+// This database holds one community. Its audit keys have several shapes,
+// including departure records with the scope nested inside the member key.
+fn moderation_audit(db: &Database) {
+    let receipts: Vec<_> = db
+        .collection::<Document>("audit")
+        .find(doc! {})
+        .run()
+        .checked()
+        .map(|row| {
+            let row = row.checked();
+            serde_json::json!({
+                "id": row.get("_id"),
+                "request": row.get_document("_id").ok().and_then(|id| id.get_str("request").ok()),
+                "event": row.get_str("event").ok(),
+                "actor": row.get_str("actor").ok(),
+                "target": row.get_str("target").ok(),
+                "reason": row.get_str("reason").ok(),
+                "until": row.get_i64("until").ok(),
+                "seconds": row.get_i64("durationSeconds").ok()
+            })
+        })
+        .collect();
+    println!("harness-audit {}", serde_json::json!(receipts));
+}
+
 fn start_gateway(
     host: &Fixture,
     origin: &str,
     issuer: &str,
     max_file_bytes: &str,
 ) -> (Service, u16) {
+    start_gateway_with(
+        host,
+        origin,
+        issuer,
+        max_file_bytes,
+        false,
+        super::COMMUNITY,
+    )
+}
+
+fn start_gateway_with(
+    host: &Fixture,
+    origin: &str,
+    issuer: &str,
+    max_file_bytes: &str,
+    process_ids: bool,
+    community: &str,
+) -> (Service, u16) {
     let mut cmd = runner("gateway");
+    if process_ids {
+        cmd.env("INTERCORD_HARNESS_PROCESS_IDS", "1");
+    }
     cmd.env("ERL_CRASH_DUMP", "/dev/null")
         .env("INTERCORD_MEMBERSHIP", "1")
         .env(
@@ -186,7 +439,8 @@ fn start_gateway(
         .env("INTERCORD_ID_PUBLIC_KEY_FILE", host.dir.join("public"))
         .env("INTERCORD_MEMBER_KEY_FILE", host.dir.join("admission"));
     host.configure(&mut cmd);
-    cmd.env("INTERCORD_ORIGIN", origin);
+    cmd.env("INTERCORD_ORIGIN", origin)
+        .env("INTERCORD_COMMUNITY_ID", community);
     let mut gateway = Service::start(cmd, &host.dir);
     let port = gateway.gateway_port();
     (gateway, port)
@@ -197,11 +451,54 @@ fn phase(host: &Fixture, desktop: &mut Service, name: &str) {
 }
 
 fn phase_at(host: &Fixture, desktop: &mut Service, name: &str, origin: &str, issuer: &str) {
+    phase_with(host, desktop, name, (origin, issuer), |_| {});
+}
+
+fn phase_with(
+    host: &Fixture,
+    desktop: &mut Service,
+    name: &str,
+    (origin, issuer): (&str, &str),
+    during: impl FnOnce(&mut Service),
+) {
     let (gateway, port) = gateway_at(host, origin, issuer);
     desktop.send(&format!("{name} {port}"));
     desktop.expect("discovery\n", 30);
+    during(desktop);
     desktop.expect(&format!("{name}\n"), 150);
     gateway.finish();
+}
+
+/// What the owner changed in the second phase, saved with their name. The counts
+/// that follow are about joins and messages, so take these rows away.
+fn renamed(db: &Database) {
+    let settings = db
+        .collection::<Document>("community_settings")
+        .find_one(doc! {})
+        .run()
+        .checked()
+        .unwrap();
+    assert_eq!(settings.get_str("name"), Ok("Arcade \u{1f3ae}"));
+    assert_eq!(settings.get_i64("revision"), Ok(1));
+    let audit = db.collection::<Document>("audit");
+    let row = audit
+        .find_one_and_delete(doc! {"event":"settings_changed"})
+        .run()
+        .checked()
+        .unwrap();
+    let owner = db
+        .collection::<Document>("ownership")
+        .find_one(doc! {})
+        .run()
+        .checked()
+        .unwrap();
+    assert_eq!(row.get_str("actor"), owner.get_str("member"));
+    // One channel, created, renamed, hidden, shown to one member and deleted. Each
+    // step has a row with the member and one for the new revision.
+    let changes = doc! {"event":{"$in":["channel_changed","roles"]}};
+    let actor = doc! {"event":"channel_changed","actor":owner.get_str("member").unwrap()};
+    assert_eq!(audit.count_documents(actor).run().checked(), 5);
+    assert_eq!(audit.delete_many(changes).run().checked().deleted_count, 10);
 }
 
 #[test]
@@ -220,7 +517,106 @@ fn two_members() {
     host.start();
     persisted(&host.database(), 2); // waits for writable primary and checks recovery
     phase(&host, &mut desktop, "after");
+    renamed(&host.database());
     // Bob posts once more after Alice signs out. Neither member rejoins.
     persisted(&host.database(), 3);
+    // Alice times Bob out, kicks and bans him. He comes back after each.
+    phase(&host, &mut desktop, "moderated");
+    let db = host.database();
+    let audit = db.collection::<Document>("audit");
+    for (event, reason) in [
+        ("timeout_applied", Some("Spam")),
+        ("timeout_removed", None),
+        ("member_kicked", Some("Off topic")),
+        ("member_banned", Some("Sold fake keys")),
+        ("member_unbanned", None),
+    ] {
+        let rows = audit
+            .find(doc! {"event": event})
+            .run()
+            .checked()
+            .map(Checked::checked)
+            .collect::<Vec<_>>();
+        assert_eq!(rows.len(), 1, "{event}");
+        assert_eq!(rows[0].get_str("reason").ok(), reason, "{event}");
+    }
+    desktop.finish();
+}
+
+/// Two members reply, edit and delete in the client's own channel view, through
+/// a lost connection, a role change and a kick. Then everything restarts.
+#[test]
+#[ignore = "requires pinned mongod, precompiled Phoenix and Node desktop fixtures"]
+fn message_actions() {
+    let mut host = Fixture::create();
+    let mut cmd = Command::new("node");
+    cmd.env_clear()
+        .current_dir(&host.dir)
+        .arg(Path::new(TESTS).join("desktop.mjs"))
+        .arg("messages");
+    let mut desktop = Service::start(cmd, &host.dir);
+    desktop.expect("issuer\n", 20);
+    let place = (ORIGIN, "https://id.intercord.test");
+    phase_with(&host, &mut desktop, "before", place, |desktop| {
+        desktop.expect("joined\n", 60);
+        let db = host.database();
+        let owner = db
+            .collection::<Document>("ownership")
+            .find_one(doc! {"_id":key()})
+            .run()
+            .checked()
+            .unwrap();
+        let author = owner.get_str("member").unwrap();
+        let start = DateTime::now().timestamp_millis() - 3_600_000;
+        let rows = (1_i64..=70).map(|seq| {
+            let mut id = key();
+            id.insert("channel", "general");
+            id.insert("seq", seq);
+            doc! {"_id":id, "author":author, "content":format!("seeded {seq}"),
+            "createdAt":DateTime::from_millis(start + seq)}
+        });
+        db.collection::<Document>("messages")
+            .insert_many(rows)
+            .run()
+            .checked();
+        desktop.send("seeded");
+    });
+
+    // Nothing of a deleted message is left in the database but its number.
+    // Bob removed one of Alice's messages, and Alice the one that Bob wrote.
+    let check = |host: &Fixture, audited: usize| {
+        let db = host.database();
+        let mut deleted = 0;
+        for name in db.list_collection_names().run().checked() {
+            for row in db
+                .collection::<Document>(&name)
+                .find(doc! {})
+                .run()
+                .checked()
+            {
+                let row = row.checked();
+                deleted += usize::from(row.contains_key("deletedAt"));
+                let text = row.to_string();
+                for gone in [
+                    "better question",
+                    "remove me",
+                    "last words",
+                    "seeded 5\"",
+                    "answer",
+                ] {
+                    assert!(!text.contains(gone), "{name} still has a deleted text");
+                }
+            }
+        }
+        assert_eq!(deleted, 4);
+        let audit = db.collection::<Document>("audit");
+        let events = audit.count_documents(doc! {"event":"message_deleted"});
+        assert_eq!(events.run().checked(), audited as u64);
+    };
+    check(&host, 2);
+    host.stop();
+    host.start();
+    check(&host, 2);
+    phase(&host, &mut desktop, "after");
     desktop.finish();
 }

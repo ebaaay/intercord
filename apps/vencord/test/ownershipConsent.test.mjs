@@ -3,7 +3,7 @@ import { EventEmitter } from "node:events";
 import test from "node:test";
 import { setImmediate } from "node:timers/promises";
 
-import { native, address, alice, bob, aliceVisit, bobVisit, origin, id, base, fixture } from "./desktopFixture.mjs";
+import { native, address, alice, bob, aliceVisit, bobVisit, origin, id, base, first, fixture } from "./desktopFixture.mjs";
 
 async function waitFor(event, visit, expected) {
     for (let i = 0; i < 40; i++) {
@@ -15,9 +15,7 @@ async function waitFor(event, visit, expected) {
 }
 
 async function join(event, visit, accountId, member) {
-    assert.deepEqual(await native.observe(event, visit, accountId, address), {
-        state: "ready", domain: "intercord.test", origin, id, name: "Retro Games", direct: true
-    });
+    assert.deepEqual(await native.observe(event, visit, accountId, address), first);
     assert.deepEqual(await native.signIn(event, visit, origin, id), { state: "pending" });
     let status;
     for (let i = 0; i < 40; i++) {

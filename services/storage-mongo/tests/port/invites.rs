@@ -553,7 +553,7 @@ fn an_operators_own_invite_can_be_seen_and_revoked() {
 }
 
 /// Hold the next `command` on `collection` and run `middle` meanwhile.
-fn during(
+pub(super) fn during(
     fixture: &Fixture,
     command: &str,
     collection: &str,
@@ -568,7 +568,7 @@ fn during(
     );
     let started = Instant::now();
     let reply = thread::scope(|scope| {
-        let task = scope.spawn(|| port.send(request));
+        let task = scope.spawn(|| within(port, HELD_MS, request).0);
         thread::sleep(Duration::from_millis(800));
         middle();
         assert!(started.elapsed() < Duration::from_millis(2_900), "too late");
@@ -614,7 +614,10 @@ fn a_kick_during_a_new_invite_stops_it() {
             assert_eq!(right.send(kick("o2", INVITER, 1, "k"))["ok"], true);
         },
     );
-    assert_eq!(reply, json!({"ok":false,"error":"unauthorized"}));
+    assert_eq!(
+        reply,
+        json!({"ok":false,"error":"unauthorized","because":"kicked"})
+    );
     assert!(ids(&right.send(list("o2"))).is_empty());
     right.reject(join(INVITER, "back", 2, "late"), "denied");
 }
@@ -637,7 +640,10 @@ fn a_kick_during_a_repeat_stops_the_new_code() {
             assert_eq!(right.send(kick("o2", INVITER, 1, "k"))["ok"], true);
         },
     );
-    assert_eq!(reply, json!({"ok":false,"error":"unauthorized"}));
+    assert_eq!(
+        reply,
+        json!({"ok":false,"error":"unauthorized","because":"kicked"})
+    );
     assert!(ids(&right.send(list("o2"))).is_empty());
 }
 
@@ -694,7 +700,7 @@ fn a_right_lost_in_the_meantime_stops_the_change() {
     );
     assert_eq!(
         reply,
-        json!({"ok":false,"error":"unauthorized"}),
+        json!({"ok":false,"error":"denied"}),
         "create, timed out"
     );
     assert_eq!(ids(&right.send(list("o2"))), [invite]);

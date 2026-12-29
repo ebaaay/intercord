@@ -248,3 +248,84 @@ test("the coordinator changes the bearer only for a complete answer about the sa
 
     assert.equal(coordinator.replace(scope, { metadata }, first, { wall: Date.now(), monotonic: now }), undefined, "an ended session stays ended");
 });
+
+test("no renewal comes during an upload, and it follows at once", async t => {
+    t.mock.method(Math, "random", () => 0);
+    const s = setup(t);
+    await s.pass(full - 8 * minute);
+    const first = await s.renewal.hold(), second = await s.renewal.hold();
+    assert.equal(s.sent.length, 0, "eight minutes are enough");
+    await s.pass(4 * minute);
+    assert.equal(s.sent.length, 0, "it was due a minute ago");
+    first();
+    first();
+    await s.pass(1);
+    assert.equal(s.sent.length, 0, "the other upload still runs");
+    second();
+    await s.pass(1);
+    assert.equal(s.sent.length, 1);
+    assert.ok(s.renewal.safe());
+});
+
+test("an upload renews first when the session may be too short for it", async t => {
+    t.mock.method(Math, "random", () => 0);
+    const s = setup(t);
+    await s.pass(full - 6.5 * minute);
+    const release = await s.renewal.hold();
+    assert.equal(s.sent.length, 1);
+    await s.pass(5 * minute);
+    assert.equal(s.sent.length, 1);
+    release();
+    // Not twice, and the usual time goes on.
+    await s.pass(5 * minute);
+    assert.equal(s.sent.length, 2);
+
+    // One that comes late waits for the uploads before it.
+    const other = setup(t);
+    await other.pass(full - 7.5 * minute);
+    const early = await other.renewal.hold();
+    await other.pass(minute);
+    let late;
+    void other.renewal.hold().then(given => { late = given; });
+    await other.pass(3 * minute);
+    assert.deepEqual([other.sent.length, late], [0, undefined]);
+    early();
+    await other.pass(1);
+    assert.equal(other.sent.length, 1);
+    assert.equal(typeof late, "function");
+});
+
+test("an upload never starts with a bearer that may be replaced already", async t => {
+    t.mock.method(Math, "random", () => 0);
+    const s = setup(t, { answers: [lost(), lost(), "ok"] });
+    await s.pass(full - 5 * minute);
+    assert.ok(s.renewal.safe(), "other requests are short enough");
+    await assert.rejects(s.renewal.hold(), /Waiting for the session to be renewed/);
+    assert.equal(s.installed.length, 0);
+    const release = await s.renewal.hold();
+    assert.equal(s.installed.length, 1);
+    assert.equal(new Set(s.sent).size, 1, "always the same request");
+    release();
+});
+
+test("an upload does not wait for a renewal that cannot come", async t => {
+    t.mock.method(Math, "random", () => 0);
+    // The last session of the seven days, and a host that does not know renewal.
+    const last = setup(t, { remaining: 6 * minute });
+    (await last.renewal.hold())();
+    assert.equal(last.sent.length, 0);
+    const old = setup(t, { answers: [new NotFoundResponse("404")] });
+    await old.pass(full - 5 * minute);
+    (await old.renewal.hold())();
+    assert.equal(old.sent.length, 1);
+
+    const over = setup(t);
+    const release = await over.renewal.hold();
+    await over.pass(full - 6 * minute);
+    const waiting = assert.rejects(over.renewal.hold(), /No member session/);
+    over.controller.abort();
+    await waiting;
+    release();
+    await over.pass(minute);
+    assert.equal(over.sent.length, 0);
+});

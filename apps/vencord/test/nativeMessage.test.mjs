@@ -2,6 +2,16 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { nativeMessagePatches } from "../plugin/nativeMessage.ts";
 
+test("the chat row's header gets the local author, and the preview and Discord's own rows keep theirs", () => {
+    const patch = nativeMessagePatches[0].replacement.find(p => p.match.source.startsWith("(childrenHeader:"));
+    assert.ok(patch, "the local chat row needs an author override");
+    const pattern = new RegExp(patch.match.source.replaceAll("\\i", "[$\\w]+"));
+    const header = author => `render({messageProps:e,setPopout:m,messagePopouts:n,replyReference:i,author:${author},repliedMessage:v,roleIcon:r})`;
+    const preview = "childrenHeader:" + header("w") + ",";
+    assert.equal((preview + "childrenHeader:c?void 0:" + header("en")).replace(pattern, patch.replace),
+        preview + "childrenHeader:c?void 0:" + header("icLocal?icLocal.author:en"));
+});
+
 test("reply injection only targets the chat row, leaving the preview and Discord path intact", () => {
     const patch = nativeMessagePatches[0].replacement.find(p => p.match.source.startsWith("childrenRepliedMessage:"));
     // Vencord expands its identifier placeholder before applying a patch.

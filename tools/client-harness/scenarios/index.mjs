@@ -1,8 +1,9 @@
-// Every scenario the run must execute. Add a file here and in this list. A name without a file, or
-// a file without a name, fails the run.
+// Every scenario file must be listed here. CI runs the required scenarios.
 export const required = [
   "open-community",
+  "switch-channels",
   "native-rows",
+  "name-colors",
   "hover-and-menus",
   "menu-after-thread",
   "send-reply-edit-delete",
@@ -14,5 +15,13 @@ export const required = [
   "read-only-channel",
   "no-data-crosses",
   "two-hosts",
-  "forum-scroll"
+  "channel-list-scroll",
+  "forum-scroll",
+  "accessibility",
+  "keyboard-only",
+  "discord-return",
+  "vencord-web"
 ];
+
+// These assertions currently expose client faults. Run them with --diagnostics or --only.
+export const diagnostics = [];

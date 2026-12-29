@@ -12,7 +12,7 @@ import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
-import { browser, callback, discord, materials, random } from "../../test/productPeer.mjs";
+import { browser, callback, discord, enterCode, materials, pairingCode, random } from "../../test/productPeer.mjs";
 
 const source = fileURLToPath(new URL("../../src", import.meta.url));
 const totals = (failed, revoked) =>
@@ -90,7 +90,7 @@ async function start(t, minute, revocation = refusal) {
     async function signIn() {
         await page();
         const b = browser(client);
-        const first = await b.page("/pair");
+        const first = await enterCode(b, await pairingCode(client));
         const { location } = await b.page("/sign-in", { nonce: first.nonce });
         const state = new URL(location).searchParams.get("state");
         assert.equal((await b.page(callback + "?" + new URLSearchParams({ code: random(), iss: discord, state }))).location, "/pair");

@@ -22,6 +22,7 @@ defmodule Intercord.Gateway.MemberGateway do
        rights from a member, otherwise `:keeps_voice`. This file then ends voice
        seats and tells connected clients to reload. A `:keeps_voice` route can
        tell them itself with `LiveFeed.publish_catalog/2`, which ends no seat.
+       That notice reaches every member, so use it only for what all may know.
        Add the route to the tables in `test/member/changes_test.exs`.
     5. Add the first path segment to `feature/1` below.
        Add the module to the `alias` list above it. Keep the routes below the
@@ -49,6 +50,11 @@ defmodule Intercord.Gateway.MemberGateway do
 
   alias Intercord.Gateway.Member.{
     Attachments,
+    Bans,
+    ChannelChange,
+    ChannelPermissions,
+    ChannelSettings,
+    ChannelMessages,
     Directory,
     Fields,
     Forum,
@@ -57,7 +63,9 @@ defmodule Intercord.Gateway.MemberGateway do
     Messages,
     Moderation,
     Ownership,
+    ReadState,
     Roles,
+    Settings,
     Voice
   }
 
@@ -73,15 +81,18 @@ defmodule Intercord.Gateway.MemberGateway do
   @doc """
   Every route that is not a GET, and whether voice seats end when it changed
   something or may have. `:id` stands for one path segment. `:transfers` is
-  `:ends_voice` for the ownership transfer, which counts only once.
+  `:ends_voice` for the ownership transfer, which counts only once. `:channels`
+  ends only the calls that the answer names. See `Member.ChannelChange`.
   """
   @callback changes() :: [
-              {method :: String.t(), path, :ends_voice | :transfers | :keeps_voice}
+              {method :: String.t(), path, :ends_voice | :transfers | :channels | :keeps_voice}
             ]
 
   @max_revision Fields.max_revision()
   @max_body 262_144
   @max_attachment_body 12 * 1024 * 1024
+  # 8 MiB as base64 at 2 Mbit/s.
+  @max_attachment_ms 45_000
 
   # Errors that mean nothing changed. `:not_sent` never reached the worker, and
   # `:not_committed` means that the worker gave up before its commit. The caller
@@ -96,6 +107,7 @@ defmodule Intercord.Gateway.MemberGateway do
     415,
     422,
     429,
+    :banned,
     :bad_request,
     :not_sent,
     :not_committed
@@ -107,6 +119,7 @@ defmodule Intercord.Gateway.MemberGateway do
   @impl true
   def call(conn, _opts) do
     conn = RequestBody.start(conn)
+    MemberStore.forget_removal()
 
     case Application.fetch_env(:gateway, :membership) do
       :error ->
@@ -122,7 +135,8 @@ defmodule Intercord.Gateway.MemberGateway do
             try do
               WebSockAdapter.upgrade(conn, ChannelLiveSocket, socket_state,
                 timeout: 45_000,
-                max_frame_size: 256
+                max_frame_size: 256,
+                max_fragmented_message_size: 256
               )
             rescue
               WebSockAdapter.UpgradeError ->
@@ -146,6 +160,18 @@ defmodule Intercord.Gateway.MemberGateway do
               retryAfterMs: wait,
               reason: if(slowmode, do: "slowmode", else: "burst")
             })
+
+          # Only after a verified sign-in. A client that does not know the code
+          # sees an ordinary refusal.
+          {:error, :banned} ->
+            conn |> put_status(403) |> json(%{error: "Forbidden", code: "banned"})
+
+          # As above. The bearer is one that this person got after a verified
+          # sign-in. Neither the moderator nor their reason is ever named.
+          {:error, 401} ->
+            body = %{error: "Unauthorized"}
+            why = MemberStore.removal()
+            conn |> put_status(401) |> json(if(why, do: Map.put(body, :code, why), else: body))
 
           {:error, code} ->
             code = normalize_error_code(code)
@@ -182,12 +208,18 @@ defmodule Intercord.Gateway.MemberGateway do
 
   defp feature({:community, path}) do
     case String.split(path, "/", parts: 3) do
-      ["", "channels" | _] -> {:ok, Directory}
+      ["", "channel-permissions" | _] -> {:ok, ChannelPermissions}
+      ["", "channel-settings" | _] -> {:ok, ChannelSettings}
+      ["", "channels", rest] -> {:ok, if(rest =~ "/", do: ChannelMessages, else: Directory)}
+      ["", "channels"] -> {:ok, Directory}
       ["", "directory" | _] -> {:ok, MemberDirectory}
       ["", name | _] when name in ["forums", "threads"] -> {:ok, Forum}
       ["", "invites" | _] -> {:ok, Invites}
       ["", "moderation" | _] -> {:ok, Moderation}
+      ["", "read-state" | _] -> {:ok, ReadState}
+      ["", "bans" | _] -> {:ok, Bans}
       ["", "roles" | _] -> {:ok, Roles}
+      ["", "settings" | _] -> {:ok, Settings}
       ["", "voice" | _] -> {:ok, Voice}
       ["", "attachments" | _] -> {:ok, Attachments}
       ["", "ownership" | _] -> {:ok, Ownership}
@@ -246,6 +278,9 @@ defmodule Intercord.Gateway.MemberGateway do
 
       unclear ->
         end_voice(config)
+        # Every live connection asks the worker for its rights before it passes
+        # the notice on. One that has lost them closes.
+        LiveFeed.publish_catalog(config.origin, config.community)
         unclear
     end
   end
@@ -289,8 +324,8 @@ defmodule Intercord.Gateway.MemberGateway do
 
   defp matches?(_, _), do: false
 
-  # The worker may have committed a change whose answer was lost, so nothing
-  # is published. Voice seats must still not outlive a kick or timeout.
+  # Also when the worker may have committed a change whose answer was lost.
+  # Voice seats must not outlive a kick or timeout.
   defp end_voice(config), do: VoiceLeases.revoke_scope({config.origin, config.community})
 
   # Seats end first, whatever happens to the notice. An error from that means
@@ -305,6 +340,14 @@ defmodule Intercord.Gateway.MemberGateway do
       {:ok, true} -> changed(config, data, :ok)
       error -> changed(config, data, error)
     end
+  end
+
+  defp authority_changed(config, %{"changed" => changed, "voice" => channels} = data, :channels) do
+    reply = ChannelChange.reply(data)
+
+    if changed,
+      do: changed(config, reply, VoiceLeases.revoke_channels({config.origin, config.community}, channels)),
+      else: {:ok, reply}
   end
 
   defp authority_changed(config, data, _), do: changed(config, data, end_voice(config))
@@ -351,6 +394,7 @@ defmodule Intercord.Gateway.MemberGateway do
           with true <- MemberProof.member?(member),
                {:ok, metadata} <- metadata(config, member, expires),
                :ok <- VoiceLeases.follow(scope, session, next) do
+            LiveFeed.renew_session(config.origin, config.community, session, next)
             {:ok, %{metadata: metadata}}
           else
             _ -> {:error, 503}
@@ -360,6 +404,7 @@ defmodule Intercord.Gateway.MemberGateway do
         # 401 can come from a bearer that was forgotten long ago, and may not end
         # the call of whoever holds the sign-in now.
         {:error, :reused} ->
+          LiveFeed.end_session(config.origin, config.community, session)
           with :ok <- VoiceLeases.revoke_session(scope, session), do: {:error, 401}
 
         {:error, 401} = error ->
@@ -396,6 +441,9 @@ defmodule Intercord.Gateway.MemberGateway do
           {"revoke", {:ok, reply}} when reply == %{} -> VoiceLeases.revoke_unknown(scope, session)
           _ -> VoiceLeases.revoke_session(scope, session)
         end
+
+      # The same for its live sockets, which would otherwise find out later.
+      if result != {:error, 403}, do: LiveFeed.end_session(config.origin, config.community, session)
 
       case result do
         # Leaving ends every seat in the community, so `serve/5` reports a
@@ -526,6 +574,10 @@ defmodule Intercord.Gateway.MemberGateway do
   defp normalize_error_code(:bad_request), do: 400
   defp normalize_error_code(_), do: 503
 
+  @doc "Whether an error means that the worker changed nothing."
+  def refusal?({:rate_limited, _, _}), do: true
+  def refusal?(code), do: code in @refusals
+
   @doc "The digest of the session token, never the token itself."
   def bearer(conn) do
     with ["Bearer " <> token] <- get_req_header(conn, "authorization"),
@@ -538,18 +590,21 @@ defmodule Intercord.Gateway.MemberGateway do
 
   @doc "The JSON body as a map without duplicate keys. The limit is 256 KiB."
   def body(conn) do
-    read(conn, @max_body)
+    read(conn, &RequestBody.read(&1, @max_body))
   end
 
-  @doc "As `body/1`, with the 12 MiB limit for an upload."
+  @doc "How long the body of an upload may take."
+  def attachment_ms, do: @max_attachment_ms
+
+  @doc "As `body/1`, with the limits for an upload: 12 MiB, and time for a slow line."
   def attachment_body(conn) do
-    read(conn, @max_attachment_body)
+    read(conn, &RequestBody.read_slowly(&1, @max_attachment_body, @max_attachment_ms))
   end
 
-  defp read(conn, max_body) do
+  defp read(conn, read_body) do
     with [type] <- get_req_header(conn, "content-type"),
          {:ok, "application", "json", _} <- Plug.Conn.Utils.media_type(type) do
-      case RequestBody.read(conn, max_body) do
+      case read_body.(conn) do
         {:ok, data} -> decode(data)
         :error -> {:error, 400}
         :too_large -> {:error, 413}

@@ -139,6 +139,33 @@ defmodule Intercord.Gateway.VoiceLeasesTest do
     refute_received {:voice_cancel, _}
   end
 
+  test "a changed channel cancels its own seats and every admission under way" do
+    first = admit(@scope, "session-a", 1_000)
+    second = admit(@scope, "session-b", 1_000)
+    kept = admit(@scope, "session-a", 1_000, %{channel: "lounge"})
+    foreign = admit(@other, "session-a", 1_000)
+    {:ok, joining} = VoiceLeases.reserve(@scope, "session-c", 1_000)
+    {:ok, _, _} = VoiceLeases.subscribe(@scope)
+
+    # No channel, nothing to do, not even for the one that is joining.
+    :ok = VoiceLeases.revoke_channels(@scope, [])
+    {:ok, late} = VoiceLeases.reserve(@scope, "session-d", 1_000)
+    assert {:ok, joined} = VoiceLeases.admit(joining, seat(%{channel: "lounge"}), 1_001)
+
+    :ok = VoiceLeases.revoke_channels(@scope, ["voice", "gone"])
+    assert_received {:voice_cancel, %{target: :seats, reason: :authority, seats: seats}}
+    assert Enum.sort(seats) == Enum.sort([entry(first), entry(second)])
+    assert {:error, :expired} = VoiceLeases.lookup(@scope, first.token, "session-a", 1_002)
+
+    for {scope, lease, session} <- [{@scope, kept, "session-a"}, {@scope, joined, "session-c"}, {@other, foreign, "session-a"}],
+        do: assert({:ok, _} = VoiceLeases.lookup(scope, lease.token, session, 1_002))
+
+    # The worker may have admitted this one before the change.
+    assert {:error, :revoked} = VoiceLeases.admit(late, seat(), 1_002)
+    :ok = VoiceLeases.revoke_channels(@scope, ["voice"])
+    refute_received {:voice_cancel, _}
+  end
+
   test "a change of rights cancels the whole community and no other, a catalog notice nobody" do
     lease = admit(@scope, "session-a", 1_000)
     foreign = admit(@other, "session-a", 1_000)

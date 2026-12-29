@@ -1,0 +1,148 @@
+/* global document, window -- evaluated in the page */
+import assert from "node:assert/strict";
+import axe from "axe-core";
+import {inventForum} from "../lib/member.mjs";
+
+export const title = "Axe checks the community, menus, invite, settings and forum";
+const forum = inventForum({room: "hardware", threads: 2, replies: 2});
+export function extend(methods) {
+  const fixture = forum.extend(methods);
+  return {
+    ...fixture,
+    hide() {},
+    async community(address) {
+      return {...await fixture.community(address), can: {manageCommunity: true}};
+    },
+    readSettings: () => ({name: "Harness community", description: null, direct: true, revision: 1})
+  };
+}
+
+function inspect(page, scope = null) {
+  return page.evaluate(async scope => {
+    const {violations} = await window.axe.run({resultTypes: ["violations"]});
+    const inside = ([selector]) => {
+      if (typeof selector !== "string") return false;
+      const element = document.querySelector(selector);
+      const owned = '[class*="ic-"]' + (scope ? ", " + scope : "");
+      return !!element?.closest(owned);
+    };
+    return violations.flatMap(({id, nodes}) => nodes.map(({target, html, any, all, none}) => {
+      const checks = [...any, ...all, ...none];
+      return {
+        id, target,
+        signature: JSON.stringify([id, target, html, checks.map(check =>
+          JSON.stringify([check.id, check.relatedNodes.map(node => [node.target, node.html])])).sort()]),
+        owned: inside(target) || checks.some(check => check.relatedNodes.some(node => inside(node.target)))
+      };
+    }));
+  }, scope);
+}
+
+export async function audit(client) {
+  const {page} = client;
+  const slots = '[data-ic-slot="sidebar"], [data-ic-slot="page"]';
+  const discord = await client.discordChannel();
+  // Inject the locally installed dependency. No browser fetch or external axe service.
+  await page.evaluate(axe.source);
+  const baseline = new Set((await inspect(page)).filter(node => !node.owned).map(({signature}) => signature));
+  const findings = [];
+  const nativeCandidates = [];
+  const ignored = new Set();
+  async function scan(label, scope = slots) {
+    for (const {id, target, signature, owned: intercord} of await inspect(page, scope)) {
+      const message = `${label}: axe ${id} at ${target.join(" > ")}`;
+      if (intercord) findings.push(message);
+      else nativeCandidates.push({id, signature, message});
+    }
+  }
+  async function surface(label, open, scope, close) {
+    try {
+      await open();
+      await scan(label, slots + ", " + scope);
+    } catch (error) {
+      findings.push(`${label}: ${error.message.split("\n")[0]}`);
+    } finally {
+      await close?.();
+    }
+  }
+
+  const menu = (label, target) => surface(label, async () => {
+    await target.click({button: "right"});
+    await client.menu.waitFor();
+  }, '[role="menu"]', async () => {
+    if (await client.menu.isVisible()) await client.closeMenu();
+  });
+  const dialog = page.getByRole("dialog");
+  const modal = (label, open) => surface(label, async () => {
+    await open();
+    await dialog.waitFor();
+  }, '[role="dialog"]', async () => {
+    if (!await dialog.isVisible()) return;
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({state: "hidden"});
+  });
+  const invite = (room, {checkChoices = false} = {}) => modal("invite window", async () => {
+    await client.room(room).click({button: "right"});
+    await client.choose("Invite to Server");
+    if (!checkChoices) return;
+    await dialog.waitFor();
+    await scan("invite window, closed choices", slots + ', [role="dialog"]');
+    for (const name of ["Expire after", "Max number of uses"]) {
+      const choice = dialog.locator(`[role="combobox"][aria-label="${name}"]`);
+      assert.equal(await choice.getAttribute("aria-expanded"), "false", name + " must report its closed state");
+      await choice.press("ArrowDown");
+      const list = page.getByRole("listbox");
+      try {
+        await list.waitFor();
+        assert.equal(await choice.getAttribute("aria-expanded"), "true", name + " must report its open state");
+        const controls = await choice.getAttribute("aria-controls");
+        assert.ok(controls, name + " must identify the popup it controls");
+        assert.equal(await list.getAttribute("id"), controls, name + " must control its open list");
+      } finally {
+        await choice.press("Escape");
+        await list.waitFor({state: "hidden"});
+      }
+    }
+  });
+  async function finish() {
+    // Discord may mount reusable overlay infrastructure on first use.
+    await client.leaveThroughDiscord();
+    await client.closed(discord, "The axe comparison must return to Discord");
+    for (const node of await inspect(page)) if (!node.owned) baseline.add(node.signature);
+    for (const {id, signature, message} of nativeCandidates) {
+      if (baseline.has(signature)) ignored.add(id);
+      else findings.push(message);
+    }
+    if (ignored.size) console.log("Discord baseline axe matches: " + [...ignored].sort().join(", "));
+    assert.ok(!findings.length, findings.join("\n"));
+  }
+  return {scan, surface, menu, modal, invite, finish};
+}
+
+export async function run({client, bridge}) {
+  const {page} = client;
+  const memberFixture = !!bridge?.calls;
+  const {scan, surface, menu, modal, invite, finish} = await audit(client);
+  if (memberFixture) await client.signIn();
+  else await client.pin().evaluate(pin => pin.click());
+  await client.rows.first().waitFor();
+  // Audit the idle community after moving off the server shortcut's tooltip.
+  await page.locator(".ic-history").hover({position: {x: 5, y: 5}});
+  await page.getByRole("tooltip").waitFor({state: "hidden"});
+  await scan("open community");
+  await menu("channel menu", client.room("nintendo"));
+  await menu("message menu", client.lastRow);
+  await invite("nintendo");
+  if (memberFixture) {
+    await modal("community settings", async () => {
+      await client.pin().click({button: "right"});
+      await client.choose("Server Settings");
+      await page.getByLabel("Server name").waitFor();
+    });
+    await surface("forum", async () => {
+      await client.room("hardware").click();
+      await page.locator(".ic-forum-thread").first().waitFor();
+    }, ".ic-forum-scroller");
+  }
+  await finish();
+}

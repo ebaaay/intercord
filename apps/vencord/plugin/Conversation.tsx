@@ -9,10 +9,11 @@ import { MemberList } from "./MemberList";
 import type { MessageQuery } from "./MemberRoles";
 import { attachmentApi } from "./api";
 import { canPost, type Message } from "./chat";
-import type { LoadAttachment } from "./MessageAttachments";
+import type { LoadAttachment } from "./picture";
 import { handleSearchKey } from "./messageKeys";
 import { changeDraft, hasReplyTarget, type Draft, type DraftChange } from "./draft";
 import { Header, TextIcon, MembersIcon, chat, search } from "./discordParts";
+import { discordText } from "./discordText";
 import type { Room } from "./room";
 import { useHistory } from "./history";
 import { Announcements } from "./Announcements";
@@ -30,7 +31,7 @@ export function Conversation({ markRead, room, draft, update, expanded, toggle, 
 }) {
     const { channel, server, ids } = room;
     const record = useChannelRecord(channel, ids);
-    const { messages, offline, send, refresh, edit, remove, older, loadOlder, authors = [] } = useHistory(room);
+    const { messages, offline, send, refresh, edit, remove, older, loadOlder, authors = [], canManage } = useHistory(room);
     const titleText = useRef<HTMLElement>(null);
     useLayoutEffect(() => { restoreAdmissionFocus?.(titleText.current); }, [restoreAdmissionFocus]);
     const historyAlert = useRef<HTMLDivElement | null>(null);
@@ -68,21 +69,27 @@ export function Conversation({ markRead, room, draft, update, expanded, toggle, 
         if (!restore || offline || !messages || !title || document.activeElement !== document.body) return;
         focusHeading(title);
     }, [scope, offline, messages]);
-    const actions = !room.session && server.canSend && canPost(channel) ? {
-        edit, remove, reply: (message: Message) => {
-            // A context menu can stay open while delivery settles.
-            update(current => changeDraft(current, current.text, message));
-        }
+    const reply = server.canSend && canPost(channel) ? (message: Message) => {
+        // A context menu can stay open while delivery settles.
+        update(current => changeDraft(current, current.text, message));
     } : undefined;
+    // Members may correct and remove their messages where they may no longer post.
+    // Someone who is timed out may only remove them, as in Discord.
+    const actions = room.session ? server.memberMessageActions && {
+        edit: server.timedOutUntil === undefined ? edit : undefined, remove, reply, self: room.session.memberId, removeOthers: canManage
+    } : reply && { edit, remove, reply };
     const [query, setFilter] = useState<MessageQuery>("");
     // A member action selects an identity. Only typing starts a free-text search.
     const filter = typeof query === "string" ? query : people.find(m => m.id === query.authorId)?.name ?? "Unknown member";
+    const searchName = discordText("LDZtFO", `Search #${channel.name}`, { name: "#" + channel.name });
     const Icon = channel.type === "announcement" ? AnnouncementsIcon : TextIcon;
     const header = <Header className={chat.title} aria-label={channel.name} toolbar={<>
-            <Header.Icon icon={MembersIcon} selected={expanded} onClick={toggle}
-                aria-expanded={expanded} tooltip={expanded ? "Hide Member List" : "Show Member List"} />
+            <span className="ic-member-toggle">
+                <Header.Icon icon={MembersIcon} selected={expanded} onClick={toggle}
+                    aria-expanded={expanded} tooltip={expanded ? "Hide Member List" : "Show Member List"} />
+            </span>
             <label className={classes(search.searchBar, "ic-search")}>
-                <input type="search" aria-label="Search recent messages" placeholder={`Search #${channel.name}`}
+                <input type="search" aria-label={searchName} placeholder={searchName}
                     value={filter} onChange={e => setFilter(e.target.value)}
                     onKeyDown={e => handleSearchKey(e, filter, setFilter)} />
                 <SearchIcon size="custom" width={16} height={16} color="currentColor" aria-hidden />
@@ -93,7 +100,7 @@ export function Conversation({ markRead, room, draft, update, expanded, toggle, 
             {channel.topic && <bdi className="ic-topic ic-ellipsis" title={channel.topic}>{channel.topic}</bdi>}
         </Header>;
     return <ChannelView record={record} header={header} members={expanded && <MemberList channel={record} ids={ids} find={setFilter} people={server.members} />}
-        chat={<main className={chat.chatContent} aria-label={channel.name + " (channel)"}>
+        chat={<div className={chat.chatContent} role="region" aria-label={channel.name + " (channel)"}>
                 {offline && <div ref={bindHistoryAlert} className="ic-status" role="alert">
                     Can’t refresh messages. <Button size="small" onClick={refresh}>Retry</Button>
                 </div>}
@@ -106,5 +113,5 @@ export function Conversation({ markRead, room, draft, update, expanded, toggle, 
                     sent={() => setFilter("")} />
                 {/* Lab clients share one guest, so another client's posts count as the reader's own. */}
                 <Announcements messages={messages} people={people} own={room.session?.memberId ?? "guest"} />
-            </main>} />;
+            </div>} />;
 }

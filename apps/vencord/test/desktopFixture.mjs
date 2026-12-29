@@ -5,6 +5,7 @@ import https from "node:https";
 import { registerHooks } from "node:module";
 import { Readable } from "node:stream";
 import { rootCertificates } from "node:tls";
+import { isDeepStrictEqual } from "node:util";
 
 import { makeOffer, makeProof } from "./identityWireFixture.mjs";
 
@@ -42,11 +43,11 @@ const alice = "m_" + key(1), bob = "m_" + key(2), carol = "m_" + key(3);
 const aliceVisit = "00000000-0000-4000-8000-000000000001";
 const bobVisit = "00000000-0000-4000-8000-000000000002";
 const carolVisit = "00000000-0000-4000-8000-000000000003";
-const first = { state: "ready", domain, origin, id, name, direct: true };
+const first = { state: "ready", domain, origin, id, name, direct: true, aliases: [address, domain] };
 
 function fixture(t, options = {}) {
     const requests = [], identities = options.identities ?? [alice, bob, alice, bob], messages = [], members = new Set();
-    const attempts = new Map(), proofs = new Map(), offers = new Map(), sessions = new Map(), consents = new Map();
+    const attempts = new Map(), proofs = new Map(), offers = new Map(), sessions = new Map(), renewals = new Map(), consents = new Map();
     const timeouts = new Map(), timeoutReceipts = new Map(), kickReceipts = new Map(), moderators = new Set(options.moderators ?? []), admins = new Set(options.admins ?? []);
     const forumEnabled = options.forum === true || typeof options.forum === "object" && options.forum !== null;
     const forumThreads = new Map(), forumNonces = new Map();
@@ -75,11 +76,12 @@ function fixture(t, options = {}) {
     }
     const metadata = { id, name, branding: { version: 1, description: "A community for classic games, hardware and high scores." }, membership: { version: 1, direct: true },
         ...options.historyPagination !== undefined && { historyPagination: options.historyPagination === true ? { version: 1 } : options.historyPagination },
+        ...options.memberMessages && { memberMessageActions: { version: 1 } },
         ...options.messageAttachments && { messageAttachments: { version: 1 } },
         ...options.forumPage && { forumPagination: { version: 1 } } };
     const discovery = { version: 1, default: "retro", communities: { retro: id }, origin };
     const error = (status = 403) => [status, { error: "redacted" }];
-    let counter = 16;
+    let counter = 16, settingsRevision = 0;
     route.pair = async (handle, signal) => {
         const attempt = [...attempts.values()].find(({ pairing }) => pairing === handle);
         assert.ok(attempt);
@@ -151,6 +153,7 @@ function fixture(t, options = {}) {
             assert.equal(method, "POST");
             const expected = { admission: body.admission, revision: 0 };
             if (!metadata.membership.direct) expected.invite = body.invite;
+            if (options.joinStatus) return error(options.joinStatus);
             assert.deepEqual(body, expected);
             const member = offers.get(body.admission);
             if (!member) return error();
@@ -160,8 +163,22 @@ function fixture(t, options = {}) {
             memberGenerations.set(member, (memberGenerations.get(member) ?? 0) + 1);
             return grant(member);
         }
+        // The host learns only the digest of the next bearer. Its first use replaces the old one.
+        const digest = authorization && createHash("sha256").update(authorization.slice(7)).digest("hex");
+        const renewed = renewals.get(digest);
+        if (renewed) {
+            renewals.delete(digest);
+            sessions.set(authorization, sessions.get(renewed));
+            sessions.delete(renewed);
+        }
         const member = sessions.get(authorization);
         if (!member) return error(401);
+        if (path === base + "/membership/session/renew") {
+            assert.equal(method, "POST");
+            assert.deepEqual(Object.keys(body), ["next"]);
+            renewals.set(body.next, authorization);
+            return [200, { metadata: { origin, community_id: id, member_id: member, remaining_ms: 60000, ...options.grant } }];
+        }
         if (path === base + "/membership/session") {
             if (options.revokeFailure) return error(503);
             assert.equal(method, "DELETE");
@@ -196,6 +213,19 @@ function fixture(t, options = {}) {
                 ? options.ownershipTargets ?? [...members].filter(id => id !== ownershipOwner).map(id => ({ member: id, generation: memberGenerations.get(id) ?? 1 }))
                 : [];
             return [200, options.ownershipState ?? { owner: ownershipOwner, revision: ownershipRevision, targets }];
+        }
+        if (path.startsWith(base + "/channel-settings/")) return error(404);
+        if (path === base + "/settings") {
+            const { name, branding, membership } = metadata;
+            const now = { name, description: branding.description ?? null, direct: membership.direct };
+            if (method === "GET") return [200, { revision: settingsRevision, ...now }];
+            assert.equal(method, "PUT");
+            assert.deepEqual(Object.keys(body), ["revision", "from", "name", "description", "direct", "request_id"]);
+            if (body.revision !== settingsRevision || !isDeepStrictEqual(body.from, now)) return error(409);
+            metadata.name = body.name;
+            metadata.branding = { version: 1, ...body.description !== null && { description: body.description } };
+            metadata.membership = { version: 1, direct: body.direct };
+            return [200, { revision: ++settingsRevision, retry: false }];
         }
         if (path === base + "/ownership/consent") {
             assert.equal(method, "POST");
@@ -243,7 +273,7 @@ function fixture(t, options = {}) {
                 return [200, { members: activeMembers, timeouts: activeTimeouts }];
             }
             assert.equal(method, "POST");
-            assert.deepEqual(Object.keys(body).sort(), ["duration_seconds", "request_id", "target", "target_generation"]);
+            assert.deepEqual(Object.keys(body).filter(key => key !== "reason").sort(), ["duration_seconds", "request_id", "target", "target_generation"]);
             if (options.timeoutStatus) return error(options.timeoutStatus);
             if (!canModerate(member)) return error(403);
             const target = body.target;
@@ -276,9 +306,10 @@ function fixture(t, options = {}) {
             const response = { member_id: target, target_generation: targetGeneration, until, revision, retry: false };
             return [200, "timeoutResponse" in options ? options.timeoutResponse : response];
         }
+        if (path === base + "/invites" || path === base + "/invites/revoke") return options.invites({ path, method, body });
         if (path === base + "/moderation/kicks") {
             assert.equal(method, "POST");
-            assert.deepEqual(Object.keys(body).sort(), ["request_id", "target", "target_generation"]);
+            assert.deepEqual(Object.keys(body).filter(key => key !== "reason").sort(), ["request_id", "target", "target_generation"]);
             if (options.kickStatus) return error(options.kickStatus);
             const target = body.target, staff = moderators.has(target) || admins.has(target);
             if (!canModerate(member) || target === member) return error(403);
@@ -302,7 +333,8 @@ function fixture(t, options = {}) {
         if (options.directory && path.startsWith(base + "/directory")) return options.directory({ path, member });
         if (path === base + "/channels") {
             const channels = [{ id: "general", name: "general", category: "Text channels", topic: "", type: "text" }];
-            if (options.attachment) channels[0].canSend = true;
+            if (options.attachment || options.memberMessages) channels[0].canSend = true;
+            if ("canAttach" in options) channels[0].canAttach = options.canAttach;
             if (forumEnabled) channels.push({
                 id: "help", name: "Help", category: "Text channels", topic: "Questions", type: "forum",
                 forum: {
@@ -323,7 +355,7 @@ function fixture(t, options = {}) {
         if (options.attachment && (path === base + "/attachments" || path.startsWith(base + "/attachments/"))) {
             return options.attachment({ path, method, body });
         }
-        const refused = method === "POST" && options.refuse?.();
+        const refused = (method === "POST" || forumEnabled && /\/(?:forums|threads)\//.test(path)) && options.refuse?.();
         if (refused) return refused;
         if (forumEnabled) {
             const listPath = /^\/v1\/communities\/retro\/forums\/help\/threads(?:\?([^#]*))?$/.exec(path);
@@ -432,6 +464,9 @@ function fixture(t, options = {}) {
                 return [200, response];
             }
         }
+        if (options.memberMessages && path.startsWith(base + "/channels/general/messages")) {
+            return options.memberMessages({ path: path.slice((base + "/channels/general/messages").length), method, body, member });
+        }
         const historyPath = /^\/v1\/channels\/general\/messages(?:\?([^#]*))?$/.exec(path);
         if (options.messageAttachments && historyPath && method === "POST") return options.messageAttachments(body, member);
         if (options.historyPagination === true && historyPath && method === "GET") {
@@ -451,8 +486,10 @@ function fixture(t, options = {}) {
     }
 
     t.mock.method(https, "request", (request, respond) => {
-        const stream = new EventEmitter();
-        stream.end = raw => {
+        const stream = new EventEmitter(), pieces = [];
+        request.signal?.addEventListener("abort", () => { if (stream.listenerCount("error")) stream.emit("error", new Error("aborted")); });
+        stream.write = (piece, done) => { pieces.push(piece); setImmediate(done); };
+        stream.end = (raw = pieces.length ? Buffer.concat(pieces).toString() : undefined) => {
             const { hostname, servername, port, ca, headers, path, method } = request;
             const body = raw ? JSON.parse(raw) : undefined;
             requests.push({ path, method, body, auth: headers.Authorization });

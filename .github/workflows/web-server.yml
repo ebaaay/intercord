@@ -1,0 +1,64 @@
+name: Web server limits
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/web-server.yml
+      - deploy/web/**
+      - deploy/lib/test/container.sh
+      - deploy/intercord-web.service
+      - services/elixir/gateway/lib/**
+      - services/identity/src/**
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/web-server.yml
+      - deploy/web/**
+      - deploy/lib/test/container.sh
+      - deploy/intercord-web.service
+      - services/elixir/gateway/lib/**
+      - services/identity/src/**
+
+permissions:
+  contents: read
+
+jobs:
+  web-server:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
+        with:
+          otp-version: '27'
+          elixir-version: '1.18'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Install nginx and prepare the services behind it
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -qq --no-install-recommends nginx
+          sudo systemctl disable --now nginx
+          npm ci --prefix services/identity --omit=dev --ignore-scripts --no-audit --no-fund
+          mix deps.get --check-locked
+          MIX_ENV=dev mix compile
+      - name: Try allowed and refused paths, the limits and both known attacks
+        run: sudo env "RUNNER_ENVIRONMENT=$RUNNER_ENVIRONMENT" "PATH=$PATH" deploy/web/test/units.sh "$(command -v node)" "$(command -v mix)"
+      # As in a Proxmox container with nesting.
+      - name: The same in a container
+        run: |
+          node=$(dirname "$(dirname "$(command -v node)")")
+          mix=$(dirname "$(dirname "$(readlink -f "$(command -v mix)")")")
+          erl=$(dirname "$(dirname "$(command -v erl)")")
+          CONTAINER_FOLDERS=$node:$mix:$erl:$HOME/.mix CONTAINER_PATH=$node/bin:$mix/bin:$erl/bin \
+            deploy/lib/test/container.sh env INTERCORD_WEB_CONTAINER=1 \
+              deploy/web/test/units.sh "$node/bin/node" "$mix/bin/mix"
+      - name: Verify public checks ran
+        run: |
+          ran=$(sudo lxc-attach -n intercord -- cat /root/.web-public-ran)
+          [[ $ran == container ]]

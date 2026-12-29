@@ -1,5 +1,6 @@
 import {account} from "./discord.mjs";
 import {names} from "./session.mjs";
+import {leaks as nestedLeaks} from "../../../services/storage-mongo/tests/port/hostProxy.mjs";
 
 // Every string in a record on its own. Encoding the whole record would escape a body a second time.
 function strings(value) {
@@ -27,11 +28,18 @@ function decodeBase64(text) {
   return runs.map(run => Buffer.from(run, "base64").toString()).filter(decoded => !decoded.includes("\ufffd"));
 }
 
-// Also what a URL or base64 text says. Compressed or encrypted copies would not be found.
+// Digits before the text can move it by half a byte.
+function decodeHex(text) {
+  const runs = [...text.matchAll(/[0-9A-Fa-f]{16,}/g)].flatMap(([run]) => [run, run.slice(1)]);
+  return runs.map(run => Buffer.from(run, "hex").toString()).filter(decoded => !decoded.includes("\ufffd"));
+}
+
+// Also what a URL, base64 or hex text says. Copies that are compressed, encrypted or spread over several
+// messages, headers or requests would not be found.
 function readable(record) {
   const texts = strings(record);
   const plain = [...texts, ...texts.flatMap(decodeUrl)];
-  const decoded = plain.flatMap(decodeBase64);
+  const decoded = plain.flatMap(text => [...decodeBase64(text), ...decodeHex(text)]);
   return [...new Set([...plain, ...decoded, ...decoded.flatMap(decodeUrl)])].join("\n");
 }
 
@@ -43,11 +51,11 @@ function matcher(value) {
   return new RegExp(`(?<![\\p{L}\\p{N}_-])(?:${forms.join("|")})(?![\\p{L}\\p{N}_-])`, "u");
 }
 
-function search(records, secrets, label) {
+function search(records, secrets, label, redact) {
   const patterns = secrets.filter(([, value]) => value).map(([name, value]) => [name, matcher(value)]);
   return records.flatMap(record => {
     const text = readable(record);
-    return patterns.filter(([, pattern]) => pattern.test(text)).map(([name]) => `${label}: ${name} in ${text.replace(/\s+/g, " ").slice(0, 160)}`);
+    return patterns.filter(([, pattern]) => pattern.test(text)).map(([name]) => redact ? label : `${label}: ${name} in ${text.replace(/\s+/g, " ").slice(0, 160)}`);
   });
 }
 
@@ -75,19 +83,23 @@ export async function operatorData(operator) {
   return data;
 }
 
-// The guest lab has no reason to learn who the user is. A member session will send the Discord user ID
-// on purpose, so a member scenario needs its own rule for that one value.
-export function findLeaks({operators, data, sessions, assets}) {
+// A member proof carries the Discord user ID by design. Discord OAuth's separate credentials may never reach the host.
+export function findLeaks({operators, data, sessions, assets, member}) {
   const secrets = [...new Map([...data, ...names.map(name => ["pin name", name])].map(entry => [entry.join("\0"), entry])).values()];
-  return [
-    ...operators.flatMap(({host, received}) => search(received, [
-      ["Discord token", account.token], ["Discord cookie", account.cookie], ["Discord user ID", account.id],
-      ["Discord email", account.email], ["Discord username", account.username]
-    ], "Discord data at " + host)),
+  const discord = [["Discord token", account.token], ["Discord cookie", account.cookie],
+    ["Discord email", account.email], ["Discord username", account.username], ...member ? [] : [["Discord user ID", account.id]]];
+  const problems = [
+    ...operators.flatMap(({host, received, connections}) => search([...received, ...connections], discord, "Discord data at " + host, member)),
     ...sessions.flatMap(({answered, frames}) => [
-      ...search(answered, secrets, "Operator data in a Discord request"),
-      ...search(frames, secrets, "Operator data in a Gateway frame")
+      ...search(answered, secrets, "Operator data in a Discord request", member),
+      ...search(frames, secrets, "Operator data in a Gateway frame", member)
     ]),
-    ...search(assets.requests, secrets, "Operator data in an asset request")
+    ...search(assets.requests, secrets, "Operator data in an asset request", member)
   ];
+  if (member) {
+    problems.push(...search(member.issuer.received, discord, "Discord client data at the sign-in service", true));
+    const hostTraffic = operators.flatMap(({received, connections}) => [...received, ...connections].map(readable));
+    if (nestedLeaks(hostTraffic, member.secrets)) problems.push("OAuth data at the community host");
+  }
+  return member ? [...new Set(problems)] : problems;
 }

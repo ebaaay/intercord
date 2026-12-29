@@ -15,7 +15,8 @@ fn member(letter: char) -> String {
 }
 
 /// A community with a row in every collection, and with each way to change one.
-/// Ann made it, Bob owns it now, Dan was kicked and Eve left.
+/// Ann made it, Bob owns it now, Dan was kicked and Eve left. Frank is banned,
+/// after his timeout was removed. Gus was banned and may join again.
 pub fn populate(fixture: &Fixture) -> Port {
     let db = fixture.database();
     let [ann, bob, cara, dan, eve] = ['a', 'b', 'c', 'd', 'e'].map(member);
@@ -185,6 +186,19 @@ pub fn populate(fixture: &Fixture) -> Port {
     send(apply_timeout("ann", &dan, 1, 3600, "first"));
     send(apply_timeout("ann", &dan, 1, 7200, "second"));
     send(kick("ann", &dan, 1, "kick"));
+    let [frank, gus] = ['f', 'g'].map(member);
+    for (id, seed) in [(&frank, "frank"), (&gus, "gus")] {
+        send(proof(id, seed, Some(0)));
+    }
+    send(apply_timeout("ann", &frank, 1, 3600, "third"));
+    send(
+        json!({"op":"remove_timeout","session":hash("ann"),"target":frank,"target_generation":1,
+        "request_id":"calm"}),
+    );
+    let ban = |op: &str, target: &str, request: &str| json!({"op":op,"session":hash("ann"),"target":target,"reason":"spam","request_id":request});
+    send(ban("ban", &frank, "ban-1"));
+    send(ban("ban", &gus, "ban-2"));
+    send(ban("unban", &gus, "unban"));
     for seed in ["bob", "cara"] {
         send(json!({"op":"consent_ownership","session":hash(seed),"revision":0}));
     }
@@ -227,7 +241,8 @@ fn damaged(fixture: &Fixture, problem: &str) {
     );
     assert!(!report.contains("No problems"));
     for private in [
-        "m_a", "m_b", "m_c", "m_d", "m_e", CONTENT, "general", "Retro", ".txt", "0194",
+        "m_a", "m_b", "m_c", "m_d", "m_e", "m_f", "m_g", "spam", CONTENT, "general", "Retro",
+        ".txt", "0194",
     ] {
         assert!(!report.contains(private), "{report}");
     }
@@ -486,7 +501,7 @@ fn each_kind_of_damage_is_found() {
     for (collection, problem, field, value) in [
         (
             "policies",
-            "audit: joins that are missing",
+            "audit: joins or bans that are missing",
             "joins",
             99_i64.into(),
         ),
@@ -1125,6 +1140,42 @@ fn changed_details_are_found() {
         created(row) && row.get_document("_id").unwrap().get_str("request") == Ok("keep")
     };
     each("audit", gone, &kept, &set("actorGeneration", 9_i64.into()));
+    let differs = "bans: bans that differ from their receipt";
+    each("bans", differs, &all, &set("actor", member('c').into()));
+    each("bans", differs, &all, &set("reason", "other".into()));
+    let other = "bans: bans with another Discord ID than the member";
+    each("bans", other, &all, &set("discord_id", "1".into()));
+    let frank =
+        |row: &Document| row.get_document("_id").unwrap().get_str("member") == Ok(&member('f'));
+    let active = "bans: bans of someone who is a member";
+    each("members", active, &frank, &|row| {
+        row.insert("active", true);
+        row.insert("receipt", doc! {"previous":1_i64,"direct":true});
+    });
+    let lifted = event("member_unbanned");
+    spoil(
+        &fixture,
+        &db,
+        "audit",
+        "bans: bans that are missing",
+        |rows| {
+            rows.retain(|row| !lifted(row));
+        },
+    );
+    let departure = "audit: bans without their departure";
+    each(
+        "audit",
+        departure,
+        &event("banned"),
+        &set("event", "left".into()),
+    );
+    let removed = event("timeout_removed");
+    each("audit", missing, &removed, &set("revision", 7_i64.into()));
+    let longer = "member_timeouts: timeouts that differ from their receipt";
+    each("member_timeouts", longer, &frank, &|row| {
+        let until = row.get_i64("until").unwrap();
+        row.insert("until", until + 3_600_000);
+    });
     let kicked = event("kicked");
     let departure = "audit: kicks without their departure";
     each("audit", departure, &kicked, &set("event", "left".into()));

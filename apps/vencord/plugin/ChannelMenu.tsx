@@ -5,6 +5,7 @@ import { extractAndLoadChunks, findByCodeLazy } from "@webpack";
 import { ContextMenuApi, Menu, useMemo } from "@webpack/common";
 import type { ComponentProps, MouseEvent, ReactElement, ReactNode } from "react";
 
+import { type ManageChannels, manageChannelItems } from "./ChannelAdminMenu";
 import type { Channel } from "./chat";
 import { menuLoader } from "./menuLoader";
 import type { useReadState } from "./readState";
@@ -50,6 +51,7 @@ interface Props {
     read: ReturnType<typeof useReadState>;
     unread: boolean;
     onInvite: () => void;
+    manage?: ManageChannels;
 }
 
 // Only carry presentation across the boundary. In particular, discard the
@@ -61,7 +63,7 @@ function localItem(item: ItemElement | null | undefined, action: () => void, tex
     return <Menu.MenuItem key={id} id={id} label={text ?? label} color={color} icon={icon} leadingAccessory={leadingAccessory} action={action} />;
 }
 
-function ChannelMenu({ channel, address, read, unread, onInvite }: Props) {
+function ChannelMenu({ channel, address, read, unread, onInvite, manage }: Props) {
     // The local channel and operator IDs must never enter Discord's stores.
     const record = useMemo(() => makeChannel({ id: "0", guild_id: "0", type: 0, name: "intercord" }), []);
     const invite = useInviteItem({});
@@ -79,7 +81,10 @@ function ChannelMenu({ channel, address, read, unread, onInvite }: Props) {
             localItem(link, () => copyWithToast(address), "Copy community address")
         ],
         notifications: localItem(mute, () => read.toggleMute(id), read.muted.has(id) ? label("OYefme") : undefined),
-        "developer-actions": copyId && localItem(copyId, () => copyWithToast(id))
+        "developer-actions": [
+            ...manage ? manageChannelItems(manage, id, channel.categoryId) : [],
+            copyId && localItem(copyId, () => copyWithToast(id))
+        ]
     });
 }
 
@@ -89,8 +94,11 @@ export function openChannelMenu(event: MouseEvent, props: Props) {
     ContextMenuApi.openContextMenuLazy(event, async () => {
         const fallback = () => <Menu.Menu navId="intercord-channel" onClose={ContextMenuApi.closeContextMenu}>
             <Menu.MenuItem id="unavailable" label="Channel menu unavailable in this Discord build" disabled />
+            {props.manage && manageChannelItems(props.manage, props.channel.id, props.channel.categoryId)}
         </Menu.Menu>;
-        if (!await loadChannelMenu()) return fallback;
-        return () => <ErrorBoundary fallback={fallback}><ChannelMenu {...props} /></ErrorBoundary>;
+        const loaded = await loadChannelMenu();
+        return () => <section aria-label="Intercord channel actions">
+            {loaded ? <ErrorBoundary fallback={fallback}><ChannelMenu {...props} /></ErrorBoundary> : fallback()}
+        </section>;
     });
 }

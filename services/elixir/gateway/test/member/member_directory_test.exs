@@ -30,7 +30,16 @@ defmodule Intercord.Gateway.Member.MemberDirectoryTest do
   defp head(owner) do
     %{
       "owner" => owner,
-      "can" => %{"manageRoles" => false, "manageChannels" => false, "moderate" => false, "kick" => false},
+      "can" => %{
+        "manageCommunity" => false,
+        "manageRoles" => false,
+        "manageChannels" => false,
+        "editChannels" => false,
+        "managePermissions" => false,
+        "moderate" => false,
+        "kick" => false,
+        "ban" => false
+      },
       "roles" => [
         %{"id" => "everyone", "name" => "@everyone", "position" => 0, "color" => nil, "hoist" => false},
         %{"id" => "mods", "name" => "Mods", "position" => 1, "color" => "#ff0000", "hoist" => true}
@@ -44,7 +53,8 @@ defmodule Intercord.Gateway.Member.MemberDirectoryTest do
           "categoryId" => "games",
           "topic" => nil,
           "slowmode" => 0,
-          "canSend" => true
+          "canSend" => true,
+          "canAttach" => true
         },
         %{
           "id" => "help",
@@ -130,8 +140,17 @@ defmodule Intercord.Gateway.Member.MemberDirectoryTest do
   test "the owner's view carries permissions and the revision, and only together" do
     owner = member()
     reply = full(owner)
-    can = %{"manageRoles" => true, "manageChannels" => true, "moderate" => true, "kick" => true}
-    roles = Enum.map(reply["head"]["roles"], &Map.put(&1, "permissions", "68608"))
+    can = %{
+      "manageCommunity" => true,
+      "manageRoles" => true,
+      "manageChannels" => true,
+      "editChannels" => true,
+      "managePermissions" => true,
+      "moderate" => true,
+      "kick" => true,
+      "ban" => true
+    }
+    roles = Enum.map(reply["head"]["roles"], &Map.merge(&1, %{"permissions" => "68608", "administrator" => false}))
     managed = Map.merge(reply["head"], %{"can" => can, "roles" => roles, "revision" => 4})
     assert read(random(), nil, %{reply | "head" => managed}).status == 200
 
@@ -146,6 +165,25 @@ defmodule Intercord.Gateway.Member.MemberDirectoryTest do
         ] do
       assert read(random(), nil, %{reply | "head" => wrong}).status == 503
     end
+  end
+
+  test "who may act on members learns which roles make an administrator, and nobody else" do
+    reply = full(member())
+    head = reply["head"]
+    told = Enum.map(head["roles"], &Map.put(&1, "administrator", &1["id"] == "mods"))
+    status = &read(random(), nil, %{reply | "head" => Map.merge(head, &1)}).status
+    # A member who is timed out learns until when.
+    assert status.(%{"timedOutUntil" => 1_800_000_000_000}) == 200
+
+    for right <- ["moderate", "kick", "ban"] do
+      can = %{head["can"] | right => true}
+      assert status.(%{"can" => can, "roles" => told}) == 200
+      assert status.(%{"can" => can}) == 503
+      assert status.(%{"can" => can, "roles" => Enum.map(told, &%{&1 | "administrator" => 1})}) == 503
+    end
+
+    assert status.(%{"roles" => told}) == 503
+    assert status.(%{"can" => %{head["can"] | "moderate" => true, "ban" => 1}, "roles" => told}) == 503
   end
 
   test "refuses a malformed answer from the worker" do
@@ -185,7 +223,20 @@ defmodule Intercord.Gateway.Member.MemberDirectoryTest do
       %{good | "latest" => %{"general" => nil}},
       with_head.(%{"owner" => "guest"}),
       with_head.(%{"extra" => 1}),
+      with_head.(%{"timedOutUntil" => nil}),
+      with_head.(%{"timedOutUntil" => 0}),
+      with_head.(%{"timedOutUntil" => 1.5}),
+      with_head.(%{"timedOutUntil" => "1800000000000"}),
+      with_head.(%{"timedOutUntil" => 9_007_199_254_740_992}),
+      with_head.(%{"timedOutUntil" => 1_800_000_000_000, "extra" => 1}),
       with_head.(%{"can" => Map.delete(head["can"], "kick")}),
+      with_head.(%{"can" => Map.delete(head["can"], "managePermissions")}),
+      with_head.(%{"can" => %{head["can"] | "managePermissions" => 1}}),
+      with_head.(%{"can" => Map.delete(head["can"], "ban")}),
+      with_head.(%{"can" => Map.delete(head["can"], "editChannels")}),
+      with_head.(%{"can" => %{head["can"] | "editChannels" => 1}}),
+      with_head.(%{"can" => Map.delete(head["can"], "manageCommunity")}),
+      with_head.(%{"can" => Map.put(head["can"], "manageCommunity", 1)}),
       with_head.(%{"roles" => [mods]}),
       with_head.(%{"roles" => [everyone, everyone]}),
       with_head.(%{"roles" => [everyone, %{mods | "color" => "red"}]}),
@@ -196,6 +247,8 @@ defmodule Intercord.Gateway.Member.MemberDirectoryTest do
       with_channel.(Map.put(text, "overwrites", [])),
       with_channel.(Map.put(text, "position", 4)),
       with_channel.(Map.delete(text, "canSend")),
+      with_channel.(Map.delete(text, "canAttach")),
+      with_channel.(%{text | "canAttach" => "yes"}),
       with_channel.(%{text | "categoryId" => "hidden"}),
       with_channel.(%{text | "type" => "stage"}),
       with_channel.(Map.delete(forum, "canPost")),
