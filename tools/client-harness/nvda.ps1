@@ -18,7 +18,7 @@ try {
     $exe = Join-Path $portable 'nvda.exe'
     if (!$([IO.File]::Exists($exe))) { throw "Portable NVDA was not created ($($installed.ExitCode))" }
     @('[general]', 'language = en', 'showWelcomeDialogAtStartup = False', '[update]', 'autoCheck = False',
-        'startupNotification = False', '[speech]', 'synth = espeak') | Set-Content (Join-Path $config.FullName 'nvda.ini')
+        'startupNotification = False', 'askedAllowUsageStats = True') | Set-Content (Join-Path $config.FullName 'nvda.ini')
     $nvda = Start-Process $exe -ArgumentList "--disable-addons --log-level 10 --log-file `"$env:INTERCORD_NVDA_LOG`" --config-path `"$($config.FullName)`"" -PassThru
     Write-Host "NVDA $($nvda.Id) in session $($nvda.SessionId), interactive=$([Environment]::UserInteractive)"
     for ($attempt = 0; $attempt -lt 30 -and !(Test-Path $env:INTERCORD_NVDA_LOG); $attempt++) { Start-Sleep -Seconds 1 }

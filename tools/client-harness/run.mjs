@@ -32,10 +32,10 @@ if (!["web", "vesktop", "member"].includes(values.client)) throw new Error("--cl
 const member = values.client === "member";
 const inVesktop = values.client !== "web";
 const memberScenarios = ["member-channels", "member-actions", "member-admin", "keyboard-only", "member-moderation",
-  "member-admin-catalog", "member-roles", "member-forum", "member-ownership", "member-media"];
+  "member-admin-catalog", "member-roles", "member-forum", "member-ownership", "member-media", "discord-return"];
 const only = values.only?.split(",");
 const regular = member ? memberScenarios : inVesktop ? ["vesktop-fence", ...sharedWithVesktop, ...own] : ["patch-drift", "network-guard", ...required];
-const extra = member ? ["discord-return", "accessibility"] : diagnostics;
+const extra = member ? ["accessibility"] : diagnostics;
 const all = [...regular, ...extra.filter(name => values.diagnostics || only?.includes(name))];
 const unknown = only?.filter(name => !all.includes(name)) ?? [];
 if (unknown.length) throw new Error("Unknown scenario " + unknown.join(", "));

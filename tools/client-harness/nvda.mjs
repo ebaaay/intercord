@@ -22,8 +22,9 @@ const outcome = await runScenario({
     async history(...args) {
       const history = await methods.history(...args);
       // The lab shares one guest identity. Present this fixture post as a different author.
-      const author = history.messages?.find(message => message.authorId !== "guest");
-      if (author) for (const message of history.messages) {
+      if (!Array.isArray(history)) return history;
+      const author = history.find(message => message.authorId !== "guest");
+      if (author) for (const message of history) {
         if (message.content === incoming) message.authorId = author.authorId;
       }
       return history;
@@ -69,7 +70,7 @@ const outcome = await runScenario({
     await hear("Incoming message without moving focus", async () => {
       await operator.post("nintendo", incoming);
       await client.row(incoming).waitFor();
-      await page.locator(".ic-announcements").getByText(incoming).waitFor();
+      await page.locator(".ic-announcements").getByText(incoming).waitFor({state: "attached"});
     }, [new RegExp(incoming, "i")]);
     await hear("Composer name and role", () => client.composer.focus(), [/message.*nintendo/i, /edit/i]);
     bridge.faults.dropAcknowledgements = 1;
