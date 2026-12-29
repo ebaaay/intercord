@@ -16,7 +16,7 @@ test("a profile field that does not fit is left out", () => {
         assert.equal(of({ global_name: name }).global_name, name, JSON.stringify(name));
     }
     for (const name of [undefined, null, 5, ["Ann"], "", " ", "x".repeat(33), "An\nn", "An\u0000n", "Ann\u202e", "\u2066Ann",
-        "\u200eAnn", "\u061cAnn", "An\u2028n", "An\u2029n", "An\ud800n", "\u200b\u200d", "\u3164", " \u2060 "]) {
+        "\u200eAnn", "\u061cAnn", "An\u2028n", "An\u2029n", "An\ud800n", "\u200b\u200d", "\u3164", " \u2060 ", "\u2800"]) {
         assert.equal(of({ global_name: name }).global_name, null, JSON.stringify(name));
     }
     for (const username of ["an", "ann.smith_9", "a".repeat(32)]) assert.equal(of({ username }).username, username);

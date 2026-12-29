@@ -6,8 +6,8 @@
 // Control, direction and line break characters. The gateway and client refuse
 // the same ones.
 const hidden = /[\p{Cc}\p{Bidi_Control}\p{Cs}\p{Zl}\p{Zp}]/u;
-// A name that shows nothing at all.
-const blank = /^[\p{White_Space}\p{Default_Ignorable_Code_Point}]*$/u;
+// A name that shows nothing at all. U+2800 is an empty Braille pattern.
+const blank = /^[\p{White_Space}\p{Default_Ignorable_Code_Point}\u2800]*$/u;
 
 const fit = (value, pattern) => typeof value === "string" && pattern.test(value) ? value : null;
 
