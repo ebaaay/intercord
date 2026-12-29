@@ -96,21 +96,9 @@ defmodule Intercord.Gateway.MemberStore do
       now = System.monotonic_time(:millisecond)
       within = if deadline, do: min(deadline - now, @timeout), else: @timeout
       wait = if deadline, do: within, else: @call_timeout
-
       timing = timing(command, now + within)
-
-      reply =
-        if wait > 0, do: GenServer.call(pid, {timing, bytes, max_reply}, wait), else: :not_sent
-
-      reply =
-        case reply do
-          {:authority, monitor, result} ->
-            Process.put(:voice_authority, {pid, monitor})
-            result
-
-          other ->
-            if match?({:voice, _}, timing) and remaining(now + within) <= 0, do: nil, else: other
-        end
+      wire = if wait > 0, do: GenServer.call(pid, {timing, bytes, max_reply}, wait), else: :not_sent
+      reply = unwrap(wire, pid, timing)
 
       case reply do
         %{"ok" => true} = reply -> {:ok, Map.delete(reply, "ok")}
@@ -128,6 +116,14 @@ defmodule Intercord.Gateway.MemberStore do
     :exit, {:noproc, _} -> {:error, :not_sent}
     :exit, _ -> {:error, 503}
   end
+
+  defp unwrap({:authority, monitor, result}, pid, _) do
+    Process.put(:voice_authority, {pid, monitor})
+    result
+  end
+
+  defp unwrap(reply, _, {:voice, deadline}), do: if(remaining(deadline) > 0, do: reply)
+  defp unwrap(reply, _, _), do: reply
 
   defp timing(%{op: op}, deadline) when op in ["voice_admit", "voice_review"], do: {:voice, deadline}
 
@@ -271,7 +267,7 @@ defmodule Intercord.Gateway.MemberStore do
   # text-only edit need no follow-up, even if their caller is already gone.
   defp watch_authority(%{authority: :channels}, %{"ok" => true, "voice" => [], "changed" => changed,
        "retry" => retry, "channel" => channel} = reply)
-       when map_size(reply) == 5 and is_boolean(changed) and is_boolean(retry) and is_binary(channel),
+       when map_size(reply) == 5 and is_boolean(changed) and is_boolean(retry) and is_binary(channel) and not (changed and retry),
        do: reply
   defp watch_authority(_, %{"ok" => false, "error" => error} = reply)
        when is_map_key(@errors, error) or error == "rate_limited", do: reply

@@ -307,7 +307,7 @@ A committed kick, ban, departure, timeout or permission change triggers a worker
 
 The gateway tracks a change only when it sends a validated worker request. Reviews fence older admission and renewal answers while other requests proceed. Each community allows one seat per member and at most 256 live seats. Reviews check up to 64 seats per batch within a five-second budget.
 
-Run a single authority gateway per community. With two gateways, the other gateway learns a right was lost at the seat's next renewal. Its existing grant expires within 60 seconds. After a worker disconnect, the gateway ends its leases and waits 95 seconds before taking new voice decisions. The same wait applies at startup and covers the worker budget, MongoDB's default transaction lifetime and its cleanup interval.
+Run a single authority gateway per community. With two gateways, the other gateway learns a right was lost at the seat's next renewal. A grant expires within 60 seconds of the start of its authorization, including when a worker answer is delayed. After a worker disconnect, the gateway ends its leases and waits 95 seconds before taking new voice decisions. The same wait applies at startup and covers the worker budget, MongoDB's default transaction lifetime and its cleanup interval.
 
 This is why a slow or dead lease process cannot keep a seat open after rights were taken away:
 

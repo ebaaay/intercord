@@ -63,10 +63,14 @@ defmodule Intercord.Gateway.VoiceLeasesTest do
     end
   end
 
-  test "one member occupies one seat across sessions and the scope has a cap" do
+  test "one member occupies one seat across sessions" do
     first = admit(@scope, "first", 1000, %{member: "m_same"})
     {:ok, duplicate} = VoiceLeases.reserve(@scope, "second", 1000)
     assert {:error, :busy} = VoiceLeases.admit(duplicate, seat(%{member: first.member}), 1000)
+  end
+
+  test "the scope caps seats and reuses a vacated place" do
+    first = admit(@scope, "first", 1000, %{member: "m_same"})
     for i <- 1..255, do: admit(@scope, "member#{i}", 1000)
     {:ok, extra} = VoiceLeases.reserve(@scope, "extra", 1000)
     assert {:error, :busy} = VoiceLeases.admit(extra, seat(), 1000)
@@ -106,7 +110,7 @@ defmodule Intercord.Gateway.VoiceLeasesTest do
     :ok = VoiceLeases.cancel_authority(@other)
     :ok = VoiceLeases.revoke_session(@scope, "session-b")
     :ok = VoiceLeases.revoke_session(@other, "session-a")
-    assert {:ok, _} = VoiceLeases.admit(reservation, seat(), 1_001)
+    assert {:ok, %{expires_at: 61_000}} = VoiceLeases.admit(reservation, seat(), 1_001)
   end
 
   test "a reservation is used once and expires" do

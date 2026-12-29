@@ -10,7 +10,7 @@ use super::{
 use crate::{classify, run_transaction, Attempt, Store, DEFAULT_TIME};
 use intercord_storage::admission::{Member, Membership};
 use intercord_storage::roles::{self, Config, VoiceSeat};
-use mongodb::{error::Result as MongoResult, sync::ClientSession};
+use mongodb::error::Result as MongoResult;
 use serde::{de::Error as _, Deserialize, Deserializer};
 use serde_json::json;
 

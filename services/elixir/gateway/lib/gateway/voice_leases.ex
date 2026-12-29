@@ -145,16 +145,10 @@ defmodule Intercord.Gateway.VoiceLeases do
 
       _ ->
         state = drop_reservations(state, &(&1.scope == scope))
-        {seats, leases} =
-          Enum.reduce(state.leases, {[], state.leases}, fn {token, lease}, {seats, leases} ->
-            if lease.scope == scope and (is_nil(channels) or lease.channel in channels) do
-              {[{token, Map.take(lease, [:member, :generation, :channel, :seat])} | seats],
-               put_in(leases[token].stamp, make_ref())}
-            else
-              {seats, leases}
-            end
-          end)
-
+        seats = for {token, %{scope: ^scope} = lease} <- state.leases,
+                    is_nil(channels) or lease.channel in channels,
+                    do: {token, Map.take(lease, [:member, :generation, :channel, :seat])}
+        leases = Enum.reduce(seats, state.leases, fn {token, _}, leases -> put_in(leases[token].stamp, make_ref()) end)
         {:reply, {:ok, seats}, %{state | leases: leases}}
     end
   end
@@ -180,7 +174,7 @@ defmodule Intercord.Gateway.VoiceLeases do
       {:reply, {:error, :busy}, state}
     else
       reservation = make_ref()
-      entry = %{scope: scope, session: session, expires_at: now + @reservation_ms}
+      entry = %{scope: scope, session: session, started_at: now, expires_at: now + @reservation_ms}
       {:reply, {:ok, reservation}, put_in(state.reservations[reservation], entry)}
     end
   end
@@ -226,7 +220,7 @@ defmodule Intercord.Gateway.VoiceLeases do
         seat_id: random(@seat_bytes),
         stamp: make_ref(),
         issued_at: now,
-        expires_at: min(now + @ttl_ms, session_expires)
+        expires_at: min(entry.started_at + @ttl_ms, session_expires)
       }
 
       Process.send_after(self(), {:expire, token}, lease.expires_at - now)
@@ -247,8 +241,9 @@ defmodule Intercord.Gateway.VoiceLeases do
     end
   end
 
-  def handle_call({:renew, scope, token, session, session_expires, now, stamp}, _from, state)
-      when is_integer(session_expires) and is_integer(now) do
+  def handle_call({:renew, scope, token, session, session_expires, started_at, stamp}, _from, state)
+      when is_integer(session_expires) and is_integer(started_at) do
+    now = if stamp, do: System.system_time(:millisecond), else: started_at
     session = first(state, scope, session, now)
     state = expire(state, token, now)
 
@@ -260,7 +255,7 @@ defmodule Intercord.Gateway.VoiceLeases do
       %{scope: ^scope, session: ^session} = old when session_expires > now ->
         # Renewals can arrive out of order. A grant may already carry the later
         # expiry, and a cancellation must never list an earlier one.
-        expires_at = max(old.expires_at, min(now + @ttl_ms, session_expires))
+        expires_at = max(old.expires_at, min(started_at + @ttl_ms, session_expires))
         lease = %{old | expires_at: expires_at}
         {:reply, {:ok, Map.put(lease, :token, token)}, put_in(state.leases[token], lease)}
 
