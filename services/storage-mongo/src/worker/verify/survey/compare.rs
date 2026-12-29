@@ -1029,7 +1029,9 @@ impl Survey<'_> {
             let matches = if receipt.file == format!("att-{}", upload.details.sha256) {
                 receipt.hash == *plain
             } else {
-                receipt.hash == *scoped && named(scoped).is_ok_and(|id| id == receipt.file)
+                // Only the first workers that made such IDs asked for the flag.
+                [plain, scoped].contains(&&receipt.hash)
+                    && named(&receipt.hash).is_ok_and(|id| id == receipt.file)
             };
             if !matches {
                 problems.push(("attachments", "uploads that differ from their receipt"));
