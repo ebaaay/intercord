@@ -79,10 +79,19 @@ fixed across retries rather than downgrading.
 ## Profile statement
 
 An app that can carry a display name, user name and picture sends the header
-`Intercord-Profile: 1` with `/v1/native/attempts`. The consent page then lists
-what the community receives, and `/v1/native/redeem` answers with one more
-field, `profile`. Without the header the page and the answer are unchanged, and
-an older service ignores the header.
+`Intercord-Profile: 1` with `/v1/native/attempts`. If at least one of the three
+can be passed on, the consent page lists what the community receives, and
+`/v1/native/redeem` answers with one more field, `profile`. If none can, and
+without the header, the page and the answer are unchanged. An older service
+ignores the header.
+
+The service keeps the display name and picture ID of a sign-in only if the app
+whose code was entered before Discord asked for them. A later app that asks
+within the same browser session, after one that did not, gets no profile. Sign
+out of Intercord ID first to get one.
+
+A sign-in depends on the Discord user ID alone. Where the pages cannot show the
+user name, they say so, and it is left out of the profile.
 
 `profile` is `ipr1.<payload>.<signature>`, encoded and signed like a proof, with
 the ordered claims `iss, aud, community_id, discord_id, sub, jti, username,

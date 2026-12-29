@@ -168,7 +168,7 @@ export function finishGrant(attempt, query) {
     return attempt.revoker.run(slot => readIdentity(attempt, query, slot));
 }
 
-async function readIdentity({ clientId, issuer, state, verifier, signal, now }, query, slot) {
+async function readIdentity({ clientId, issuer, state, verifier, signal, now, asked }, query, slot) {
     const client = { client_id: clientId };
     const redirectUri = issuer + callbackPath;
     const params = oauth.validateAuthResponse(provider, client, query, state);
@@ -193,9 +193,14 @@ async function readIdentity({ clientId, issuer, state, verifier, signal, now }, 
     signal.throwIfAborted();
     if (now() >= deadline || typeof person.id !== "string" || !/^[1-9]\d{0,19}$/.test(person.id) ||
         BigInt(person.id) >= 1n << 64n || ![undefined, false].includes(person.bot) ||
-        ![undefined, false].includes(person.system) || "error" in person ||
-        typeof person.username !== "string" || !person.username.trim() || person.username.length > 99 ||
-        /[\p{Cc}\p{Bidi_Control}\p{Cs}\p{Zl}\p{Zp}]/u.test(person.username) || person.username.includes(person.id)) denied();
-    const profile = profileOf(person);
-    return { subject: person.id, displayName: "@" + person.username, profile, deadline };
+        ![undefined, false].includes(person.system) || "error" in person) denied();
+    // The ID alone decides who signs in. A user name that the pages cannot show
+    // is left out, also from the profile.
+    const username = typeof person.username === "string" && person.username.trim() && person.username.length <= 99 &&
+        !/[\p{Cc}\p{Bidi_Control}\p{Cs}\p{Zl}\p{Zp}]/u.test(person.username) && !person.username.includes(person.id)
+        ? person.username : undefined;
+    const displayName = username === undefined ? "a Discord account whose user name can't be shown" : "@" + username;
+    // Kept only for an app that asked for it.
+    const profile = asked ? profileOf({ ...person, username }) : undefined;
+    return { subject: person.id, displayName, profile, deadline };
 }

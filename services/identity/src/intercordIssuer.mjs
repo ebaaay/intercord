@@ -382,6 +382,11 @@ export function createIntercordIssuer(options) {
         return Number.isFinite(clock()) ? handles.get(handle)?.destination : undefined;
     }
 
+    // Whether the app behind a live, unclaimed pairing code asked for a profile.
+    function asks(handle) {
+        return !!locate(handle) && handles.get(handle).asked;
+    }
+
     // Count one Discord exchange against a live, unclaimed pairing code.
     function spend(handle) {
         if (!locate(handle)) return false;
@@ -391,5 +396,5 @@ export function createIntercordIssuer(options) {
         return true;
     }
 
-    return Object.freeze({ handler, publicKey, dispose, destinations, locate, spend });
+    return Object.freeze({ handler, publicKey, dispose, destinations, locate, asks, spend });
 }

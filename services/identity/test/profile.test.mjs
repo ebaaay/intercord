@@ -43,11 +43,15 @@ async function signIn(t, person, asks) {
     const native = (route, fields, headers = {}) => local(client, "/v1/native/" + route,
         { "content-type": "application/json", ...headers }, JSON.stringify(fields));
 
-    const verifier = random();
-    const started = await native("attempts", { ...scope, challenge: challenge(verifier), intent: "join" },
-        asks === undefined ? {} : { "intercord-profile": asks });
-    assert.equal(started.status, 200);
-    const { request_id, pairing_handle: handle } = JSON.parse(started.body);
+    async function start(header) {
+        const verifier = random();
+        const started = await native("attempts", { ...scope, challenge: challenge(verifier), intent: "join" },
+            header === undefined ? {} : { "intercord-profile": header });
+        assert.equal(started.status, 200);
+        const { request_id, pairing_handle: handle } = JSON.parse(started.body);
+        return { handle, redeem: () => native("redeem", { request_id, verifier }) };
+    }
+    const { handle, redeem } = await start(asks);
     const b = browser(client);
     const first = await enterCode(b, handle);
     const redirect = await b.page("/sign-in", { nonce: first.nonce });
@@ -57,7 +61,7 @@ async function signIn(t, person, asks) {
     assert.ok(review.status === 200 && review.nonce);
     const approved = await b.page("/consent", { nonce: review.nonce, action: "approve" });
     assert.equal(approved.status, 200);
-    const redeemed = await native("redeem", { request_id, verifier });
+    const redeemed = await redeem();
     assert.equal(redeemed.status, 200);
 
     // Discord's tokens stay in the service, whatever else now leaves it.
@@ -65,7 +69,15 @@ async function signIn(t, person, asks) {
         ...[...review.body, redeemed.body].join("").matchAll(/[\w-]{100,}/g)].join("\n") +
         Buffer.from(redeemed.body.split(".").join("\n"), "base64url").toString();
     assert.ok(peer.secrets.size > 2 && ![...peer.secrets].some(secret => seen.includes(secret)));
-    return { review: review.body, answer: JSON.parse(redeemed.body), publicKey };
+    // Another sign-in of the app in this browser, which is still signed in.
+    async function again(header) {
+        const next = await start(header);
+        const page = await b.page("/pair", { handle: next.handle });
+        assert.ok(page.status === 200 && page.nonce);
+        assert.equal((await b.page("/consent", { nonce: page.nonce, action: "approve" })).status, 200);
+        return { review: page.body, answer: JSON.parse((await next.redeem()).body) };
+    }
+    return { review: review.body, answer: JSON.parse(redeemed.body), publicKey, again };
 }
 
 function claimsOf(token, prefix, publicKey) {
@@ -123,5 +135,38 @@ test("with no field that fits, nothing is said and nothing is signed", async t =
     // A name that the sign-in accepts for its own page, but not as a user name.
     const { review, answer } = await signIn(t, { username: "Old Style#1", global_name: null, avatar: null }, "1");
     assert.ok(review.includes("@Old Style#1") && !review.includes("also receives"));
+    assert.deepEqual(Object.keys(answer).sort(), fourFields);
+});
+
+test("a name and picture are kept only for the app that asked before Discord", async t => {
+    const older = await signIn(t, person, undefined);
+    const later = await older.again("1");
+    assert.deepEqual(Object.keys(later.answer).sort(), fourFields);
+    assert.ok(!later.review.includes("also receives") && !later.review.includes("Smith"));
+});
+
+test("an app that asked before Discord gets the same profile for another sign-in there", async t => {
+    const first = await signIn(t, person, "1");
+    const later = await first.again("1");
+    const profile = claimsOf(later.answer.profile, "ipr1", first.publicKey);
+    assert.deepEqual([profile.global_name, profile.avatar], [person.global_name, avatar]);
+    assert.ok((await first.again(undefined)).answer.profile === undefined);
+});
+
+test("sign-in depends on the Discord ID alone: a user name that can't be shown is left out", async t => {
+    for (const username of [null, 5, "", " ", "x".repeat(100), "Ann\u202e", "ann" + aliceId]) {
+        await t.test(JSON.stringify(username), async t => {
+            const { review, answer, publicKey } = await signIn(t, { ...person, username }, "1");
+            assert.ok(review.includes("a Discord account whose user name can't be shown") && !review.includes("user name: <bdi>"));
+            assert.ok(!review.includes(aliceId) && review.includes("display name"));
+            const profile = claimsOf(answer.profile, "ipr1", publicKey);
+            assert.deepEqual([profile.username, profile.global_name, profile.avatar], [null, person.global_name, avatar]);
+        });
+    }
+});
+
+test("with all three fields unusable the sign-in succeeds, and no profile is sent", async t => {
+    const { review, answer } = await signIn(t, { username: null, global_name: null, avatar: null }, "1");
+    assert.ok(!review.includes("also receives"));
     assert.deepEqual(Object.keys(answer).sort(), fourFields);
 });
