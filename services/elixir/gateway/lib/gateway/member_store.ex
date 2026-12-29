@@ -14,8 +14,9 @@ defmodule Intercord.Gateway.MemberStore do
   # The caller waits longer than that, so that it hears what happened.
   @call_timeout @timeout + @grace + 1_000
   # An old port may have left an authority write in the database. Wait out
-  # MongoDB's 60-second transaction lifetime before trusting a new port.
-  @voice_quiet_ms 65_000
+  # MongoDB's 60-second lifetime and 30-second cleanup interval before
+  # trusting a new port. Allow for the old worker's five-second budget too.
+  @voice_quiet_ms 95_000
   @max_waiting 32
   @max_request 262_144
   @max_reply 1_048_576

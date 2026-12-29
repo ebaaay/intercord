@@ -208,23 +208,34 @@ fn voice_admission_checks_one_snapshot() {
     review(&mut other, [true, false, true, true]);
     allowed(&mut port, "va-speaker", &speaker, 1, "listen");
 
-    // A timeout committed elsewhere denies a session this worker still holds.
-    assert_eq!(
-        other.send(apply_timeout("va-moderator", &listener, 1, 600, "va-t"))["ok"],
-        true
+    // Hold the first read of a renewal while the second worker commits a timeout.
+    let renewal = fixture.during(
+        "find",
+        || port.send(admit("va-listener", "voice", "listen")),
+        || {
+            assert_eq!(
+                other.send(apply_timeout("va-moderator", &listener, 1, 600, "va-t"))["ok"],
+                true
+            );
+        },
     );
-    port.reject(admit("va-listener", "voice", "listen"), "denied");
+    assert_eq!(renewal, json!({"ok":false,"error":"denied"}));
     review(&mut port, [true, false, true, false]);
 
-    // A kick ends generation 1. A rejoin does not revive its old session, and
-    // the new session is admitted under the new generation.
-    assert_eq!(
-        other.send(kick("va-moderator", &speaker, 1, "va-k"))["revision"],
-        2
+    // A kick racing a fresh admission ends generation 1, even after rejoin.
+    let admission = fixture.during(
+        "find",
+        || port.send(admit("va-speaker", "voice", "listen")),
+        || {
+            assert_eq!(
+                other.send(kick("va-moderator", &speaker, 1, "va-k"))["revision"],
+                2
+            );
+        },
     );
-    port.reject(
-        admit("va-speaker", "voice", "listen"),
-        "unauthorized: kicked",
+    assert_eq!(
+        admission,
+        json!({"ok":false,"error":"unauthorized","because":"kicked"})
     );
     assert_eq!(
         other.send(proof(&speaker, "va-rejoined", Some(2)))["revision"],
@@ -269,4 +280,10 @@ fn voice_admission_checks_one_snapshot() {
         ]})),
         json!({"ok":true,"allowed":[false,true]})
     );
+    let general = channel("general", "text", 0, 0);
+    assert_eq!(
+        other.send(replace_channels("va-moderator", 5, json!([general])))["ok"],
+        true
+    );
+    review(&mut restarted, [false; 4]);
 }

@@ -305,7 +305,7 @@ A committed kick, ban, timeout, departure, role, channel or ownership change tri
 
 The gateway serializes voice authority writes per community through one lease process and its single worker connection. While a write is open, the scope accepts no new leases or grants. A completed review invalidates admissions and renewal answers already in flight. Each review has a five-second budget, uses batches of up to 64 seats and gives each batch up to 750 ms including queue time. The worker connection can serve other requests between batches.
 
-Run a single authority gateway for each community. Changes through another writer or directly in MongoDB are picked up at the next lease renewal, or the one-minute lease expires. After a worker connection drops, the gateway ends the scope's leases and waits 65 seconds before accepting new worker decisions. The startup wait also applies after a gateway restart. Use MongoDB's default 60-second transaction lifetime limit for this configuration.
+Run a single authority gateway for each community. Changes through another writer or directly in MongoDB are picked up at the next lease renewal, or the one-minute lease expires. After a worker connection drops, the gateway ends the scope's leases and waits 95 seconds before accepting new voice decisions. This covers the worker's five-second budget, MongoDB's default 60-second transaction lifetime and its 30-second cleanup interval. The startup wait also applies after a gateway restart.
 
 This is why a slow or dead lease process cannot keep a seat open after rights were taken away:
 

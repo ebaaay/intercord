@@ -543,9 +543,9 @@ pub(super) struct Runner {
     undecided: Arc<Mutex<Undecided>>,
 }
 
-/// MongoDB gives up a transaction after this time, unless its operator changed
-/// `transactionLifetimeLimitSeconds`. A lease for a call lasts as long.
-const OPEN_COMMIT: Duration = Duration::from_secs(60);
+/// MongoDB's default transaction lifetime is 60 seconds. Its cleanup runs
+/// every 30 seconds. Allow one cleanup interval after the lifetime expires.
+const OPEN_COMMIT: Duration = Duration::from_secs(90);
 
 /// Changes of rights that may still take effect although nobody waits for them.
 #[derive(Default)]
