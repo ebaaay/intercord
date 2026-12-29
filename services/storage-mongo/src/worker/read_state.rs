@@ -383,7 +383,7 @@ impl MemberCommand for ReadState {
             id: &ctx.actor.member,
         };
         let reads = ctx.store.reads(ctx.session, member, ctx.actor.revision)?;
-        let config = ctx.store.roles(ctx.session)?;
+        let config = ctx.roles()?;
         let readable = readable(ctx, &config)?;
         Ok(Ok(json!({"ok":true, "revision":reads.revision,
             "positions":positions(&reads, &readable)})))
@@ -449,7 +449,7 @@ impl MemberCommand for MarkRead {
                 slowmode: false,
             })));
         }
-        let config = store.roles(ctx.session)?;
+        let config = ctx.roles()?;
         let readable = readable(ctx, &config)?;
         let marks = input
             .marks

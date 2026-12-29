@@ -40,7 +40,7 @@ Only the member can read or change their state. No route, notice or audit entry 
 
 ## Live notice
 
-A client that wants to hear of changes from the member's other devices sends `{"op":"reads"}` on `/channels/live`. The host answers with the same frame, and sends it again each time another device changed something. The frame has no content. The client then reads its state again. A client that did not ask gets no such frame.
+A client that wants to hear of changes from the member's other devices sends `{"op":"reads"}` on `/channels/live`. The host answers with the same frame, and sends it again one to two seconds after another device changed something. All changes in that time share one frame. The frame has no content. The client then reads its state again. A client that did not ask gets no such frame.
 
 A notice reaches only devices on the same gateway. Clients therefore also read the state from time to time.
 

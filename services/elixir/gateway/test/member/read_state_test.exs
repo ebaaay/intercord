@@ -5,6 +5,8 @@ defmodule Intercord.Gateway.Member.ReadStateTest do
   alias Intercord.Gateway.{ChannelLiveSocket, LiveFeed, ReadFeed}
 
   @origin "https://intercord.test"
+  # The longest wait before a socket passes a notice on, and some more.
+  @notice_ms 2_200
 
   defp path, do: community() <> "/read-state"
 
@@ -148,7 +150,7 @@ defmodule Intercord.Gateway.Member.ReadStateTest do
     {from, %{"op" => "auth", "session" => ^session}} = command()
     GenServer.reply(from, :not_sent)
     assert Task.await(task).status == 503
-    refute_receive {:pushed, ^other, _}, 50
+    refute_receive {:pushed, ^other, _}, @notice_ms
   end
 
   test "a strange answer to a read is a 503 and is not passed on" do
@@ -241,8 +243,8 @@ defmodule Intercord.Gateway.Member.ReadStateTest do
     assert frame == %{"op" => "reads"}
 
     marking.(false)
-    refute_receive {:pushed, _, _}, 50
-    refute_received {:"$gen_call", _, _}
+    refute_receive {:"$gen_call", _, _}, @notice_ms
+    refute_received {:pushed, _, _}
     for pid <- [mine, stranger, elsewhere], do: assert(Process.alive?(pid))
 
     # A session that has ended learns nothing more.
@@ -251,6 +253,31 @@ defmodule Intercord.Gateway.Member.ReadStateTest do
     respond(from, %{ok: false, error: "unauthorized"})
     assert_receive {:closed, ^other, 1008}
     refute_received {:pushed, _, _}
+  end
+
+  # Each notice costs a check by the one storage worker. A member can have many
+  # sockets and repeat a mark, so that must not grow with the number of changes.
+  test "many changes together cost each device one check" do
+    me = "m_" <> random()
+    others = for name <- ["first", "second"], do: device(me, sha(random()), sha(name))
+    for _ <- 1..50, do: ReadFeed.publish({@origin, id()}, me, "changer")
+    refute_receive {:"$gen_call", _, _}, 500
+
+    asked =
+      for _ <- others do
+        {from, %{"op" => "auth", "session" => session}} = command()
+        respond(from, active(me))
+        session
+      end
+
+    assert Enum.sort(asked) == Enum.sort([sha("first"), sha("second")])
+    for pid <- others, do: assert_receive({:pushed, ^pid, %{"op" => "reads"}})
+    refute_receive {:"$gen_call", _, _}, @notice_ms
+
+    # A later change is announced again.
+    ReadFeed.publish({@origin, id()}, me, sha("first"))
+    answer(%{"op" => "auth", "session" => sha("second")}, active(me))
+    assert_receive {:pushed, _, %{"op" => "reads"}}
   end
 
   test "asking twice does not double the notices, and a busy worker is asked again" do

@@ -12,6 +12,7 @@ defmodule Intercord.Gateway.ChannelLiveSocket do
   @max_retries 5
   @retry_ms 250
   @max_pending 32
+  @reads_ms 1_000
 
   @impl true
   def init({origin, community, session, cursor}) do
@@ -111,7 +112,19 @@ defmodule Intercord.Gateway.ChannelLiveSocket do
   end
 
   def handle_info({:reads, sign_in}, %{sign_in: sign_in} = state), do: {:ok, state}
-  def handle_info({:reads, _}, state), do: deliver(%{op: "reads"}, state)
+
+  # Every frame needs a check by the one storage worker, and the client then reads
+  # its state again. So changes within a second or two share one frame, and the
+  # sockets of one member do not all ask at the same moment.
+  def handle_info({:reads, _}, %{reads_due: true} = state), do: {:ok, state}
+
+  def handle_info({:reads, _}, state) do
+    Process.send_after(self(), :reads_due, @reads_ms + :rand.uniform(@reads_ms))
+    {:ok, Map.put(state, :reads_due, true)}
+  end
+
+  def handle_info(:reads_due, state),
+    do: deliver(%{op: "reads"}, Map.delete(state, :reads_due))
 
   def handle_info({:reauthorize, attempt}, %{pending: frames} = state),
     do: flush(frames, attempt, Map.delete(state, :pending))
