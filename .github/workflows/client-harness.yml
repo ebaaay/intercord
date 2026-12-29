@@ -15,7 +15,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: client-harness-${{ github.ref }}
+  group: client-harness-${{ github.ref }}-${{ inputs.nvda || false }}
   cancel-in-progress: true
 
 jobs:

@@ -82,7 +82,7 @@ The page runs Discord's live code, so Chromium must start with its own sandbox. 
 
 The run exits with 0 only if every required scenario in [scenarios/index.mjs](scenarios/index.mjs) and the applicable patch and network checks ran and passed. A scenario or check also fails after three minutes, not counting the gateway's start, or if the plugin leaves an error uncaught. `results.json` names the plugin's hash, the repository commit, the Discord build and the pinned versions. `--only NAME,NAME` runs part of the list for development and always exits with 1. `--jobs N` sets how many run at once, 3 by default.
 
-The web and guest Vesktop suites require `discord-return`. It checks the Discord draft, conversation, focus and menu against the original view and scroll against Discord's own Friends round trip. Use `npm run check -- --diagnostics` to add direct Vencord Web hover, menus, keyboard, axe and return checks. Use `npm run check:member -- --diagnostics` to add member axe and return checks. Diagnostic failures fail the selected run.
+The web and guest Vesktop suites require `discord-return`. It checks the Discord draft, conversation, focus and menu against the original view and scroll against Discord's own Friends round trip. The web suite also requires direct Vencord Web hover, menus, keyboard, axe and return checks. Use `npm run check:member -- --diagnostics` to add member axe and return checks. Diagnostic failures fail the selected run.
 
 The axe check compares with Discord's own page in the same session and prints matching Discord rule IDs. The web bridge uses fixtures for settings and forums. The member diagnostic scans real signed-in surfaces, including consent, pending sign-in, settings, invites, the forum and the member popout.
 
