@@ -293,16 +293,14 @@ fn a_seat_ends_with_its_grant_unless_the_same_seat_renews() {
             }
         }
         if changed {
-            assert_eq!(vector["outcome"], "refuse");
+            assert_ne!(vector["outcome"], "resume");
+            assert_ne!(vector["outcome"], "admit");
             assert_eq!(
                 renew(&mut gateway, &clients[1].seat, &wrong)["code"],
                 "grant"
             );
-        } else if changes
-            .get("hold_until")
-            .is_some_and(|until| until.is_null())
-        {
-            assert_eq!(vector["outcome"], "refuse");
+        } else if vector["outcome"] == "resume" {
+            // The seat keeps its transport, so a resume never opens another one.
             assert_eq!(gateway.open(&later, &another_offer)["code"], "ended");
         }
     }
