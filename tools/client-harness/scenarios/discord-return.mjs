@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 
 export const title = "Leaving Intercord restores the conversation, draft, focus and Discord menus, with native scroll comparison";
 
-export async function run({client}, enter = () => client.open()) {
+export async function run({client}) {
   const before = await client.discordChannel();
   const message = client.page.getByText("Invented Discord message 50", {exact: true});
   await message.waitFor({state: "attached"});
@@ -44,7 +44,7 @@ export async function run({client}, enter = () => client.open()) {
   await client.composer.click();
   assert.ok(await client.composer.evaluate(node => node === document.activeElement), "The Discord composer must start focused");
   await setPosition();
-  await enter();
+  await client.open();
   await client.page.keyboard.press("Escape");
   const checks = await Promise.allSettled([
     client.closed(before, "Returning must restore the original Discord conversation"),
@@ -56,7 +56,6 @@ export async function run({client}, enter = () => client.open()) {
       "Returning must focus the Discord composer")
   ]);
   const failures = checks.flatMap(result => result.status === "rejected" ? [result.reason.message] : []);
-  await client.closed(before, "The Discord conversation must be visible before reopening its menu");
-  assert.deepEqual(await discordMenu(), menu, "Returning must restore Discord's own message menu");
   assert.equal(failures.length, 0, failures.join("\n"));
+  assert.deepEqual(await discordMenu(), menu, "Returning must restore Discord's own message menu");
 }
