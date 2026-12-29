@@ -35,11 +35,7 @@ defmodule Intercord.Gateway.LiveFeed do
 
   @doc "Close the sockets of a session that its member ended."
   def end_session(origin, community, session),
-    do:
-      GenServer.cast(
-        __MODULE__,
-        {:tell, {origin, community}, {:session_ended, fingerprint(session)}}
-      )
+    do: GenServer.cast(__MODULE__, {:tell, {origin, community}, {:session_ended, fingerprint(session)}})
 
   @doc "The worker has replaced a session's bearer, so a sign-out can come with the new one."
   def renew_session(origin, community, session, next),
@@ -55,13 +51,8 @@ defmodule Intercord.Gateway.LiveFeed do
   """
   def fingerprint(session), do: :crypto.hash(:sha256, "live socket" <> session)
 
-  def subscribe(channel, cursor) do
-    GenServer.call(__MODULE__, {:subscribe, channel, cursor})
-  end
-
-  def subscribe_web(channel, cursor),
-    do: GenServer.call(__MODULE__, {:subscribe_web, channel, cursor})
-
+  def subscribe(channel, cursor), do: GenServer.call(__MODULE__, {:subscribe, channel, cursor, nil})
+  def subscribe_web(channel, cursor), do: GenServer.call(__MODULE__, {:subscribe, channel, cursor, :web})
   def web_written(feed, channel, ref), do: GenServer.cast(feed, {:web_written, channel, ref})
 
   @doc "`{:error, :full}` when the member has too many sockets already."
@@ -80,48 +71,33 @@ defmodule Intercord.Gateway.LiveFeed do
   end
 
   @impl true
-  def handle_call({:subscribe, channel, cursor}, {pid, _}, state) do
-    case Retro.authorize(channel, :history) do
-      :ok ->
-        subscribe_stream(state, channel, cursor, pid)
-
-      error ->
-        {:reply, error, state}
-    end
-  end
-
-  def handle_call({:subscribe_web, channel, cursor}, {pid, _}, state) do
-    case Intercord.Gateway.PublicLive.authorize(channel) do
-      :ok ->
-        current = stream(state, channel)
-        ready = %{op: "ready", epoch: current.epoch, seq: current.seq}
-        frames = replay(current, cursor, ready)
-        ref = Process.monitor(pid)
-        next = put_in(current.listeners[ref], {pid, {:web, length(frames) - 1}})
-        {:reply, {:ok, frames, self(), ref}, Map.put(state, channel, next)}
-
-      error ->
-        {:reply, error, state}
+  def handle_call({:subscribe, channel, cursor, owner}, {pid, _}, state) do
+    access = if owner == :web, do: Intercord.Gateway.PublicLive.authorize(channel), else: Retro.authorize(channel, :history)
+    case access do
+      :ok -> subscribe_stream(state, channel, cursor, pid, owner)
+      error -> {:reply, error, state}
     end
   end
 
   def handle_call({:subscribe_catalog, scope, cursor, member}, {pid, _}, state) do
-    sockets =
-      Enum.count(stream(state, {:catalog, scope}).listeners, fn {_, {_, owner}} ->
-        owner == member
-      end)
+    sockets = Enum.count(stream(state, {:catalog, scope}).listeners, fn {_, {_, owner}} -> owner == member end)
 
     if member == nil or sockets < @max_member_sockets,
       do: subscribe_stream(state, {:catalog, scope}, cursor, pid, member),
       else: {:reply, {:error, :full}, state}
   end
 
-  defp subscribe_stream(state, key, cursor, pid, member \\ nil) do
+  defp subscribe_stream(state, key, cursor, pid, member) do
     current = stream(state, key)
     ready = %{op: "ready", epoch: current.epoch, seq: current.seq}
     frames = replay(current, cursor, ready)
-    next = put_in(current.listeners[Process.monitor(pid)], {pid, member})
-    {:reply, {:ok, frames, self()}, Map.put(state, key, next)}
+    ref = Process.monitor(pid)
+    {owner, answer} =
+      if member == :web,
+        do: {{:web, length(frames) - 1}, {:ok, frames, self(), ref}},
+        else: {member, {:ok, frames, self()}}
+
+    {:reply, answer, Map.put(state, key, put_in(current.listeners[ref], {pid, owner}))}
   end
 
   defp replay(_, nil, ready), do: [ready]
