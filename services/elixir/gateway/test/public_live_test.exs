@@ -1,6 +1,7 @@
 defmodule Intercord.Gateway.PublicLiveTest do
   use ExUnit.Case, async: false
 
+  import ExUnit.CaptureLog
   alias Intercord.Gateway.{Endpoint, LiveFeed, PublicLiveSlots}
 
   @path "/v1/public/live/"
@@ -12,7 +13,7 @@ defmodule Intercord.Gateway.PublicLiveTest do
     {:ok, directory: original}
   end
 
-  test "public heartbeat, message notice, bounded resume and refusal on lost rights", %{
+  test "heartbeat, message notice, bounded resume and indistinguishable refusals", %{
     directory: original
   } do
     address = server(@tcp)
@@ -25,25 +26,14 @@ defmodule Intercord.Gateway.PublicLiveTest do
     assert frame(socket) == %{"op" => "pong", "epoch" => epoch, "seq" => first}
     LiveFeed.publish("general", :create)
 
-    assert frame(socket) == %{
-             "op" => "event",
-             "epoch" => epoch,
-             "seq" => first + 1,
-             "kind" => "create"
-           }
-
+    assert frame(socket) == event(epoch, first + 1, "create")
     :gen_tcp.close(socket)
     for _ <- 1..32, do: LiveFeed.publish("general", :delete)
 
     {resumed, _} = request(address, "general?epoch=#{epoch}&seq=#{first + 1}")
 
     for seq <- (first + 2)..(first + 33) do
-      assert frame(resumed) == %{
-               "op" => "event",
-               "epoch" => epoch,
-               "seq" => seq,
-               "kind" => "delete"
-             }
+      assert frame(resumed) == event(epoch, seq, "delete")
     end
 
     assert frame(resumed)["op"] == "ready"
@@ -51,14 +41,19 @@ defmodule Intercord.Gateway.PublicLiveTest do
     {stale, _} = request(address, "general?epoch=#{epoch}&seq=#{first}")
     assert frame(stale) == %{"op" => "reset", "epoch" => epoch, "seq" => first + 33}
     assert frame(stale)["op"] == "ready"
-    hide(original, "general")
+    {removed, _} = request(address, "nintendo")
+    assert frame(removed)["op"] == "ready"
+    hide(original, "general", "nintendo")
     LiveFeed.publish("general", :update)
     assert frame(resumed) == :end
     assert frame(stale) == :end
-    assert {_denied, denied_headers} = request(address, "general")
-    assert denied_headers =~ " 403 "
-    assert denied_headers =~ "access-control-allow-origin: *"
-    assert {_bad, bad_headers} = request(address, "nintendo?epoch=a&seq=1&token=fake")
+    assert frame(removed) == :end
+    {headers, body} = refusal(address, "general")
+    assert {^headers, ^body} = refusal(address, "nintendo")
+    assert headers =~ " 404 "
+    assert headers =~ "access-control-allow-origin: *"
+    assert Jason.decode!(body) == %{"error" => "Not Found"}
+    assert {_, bad_headers} = request(address, "arcade?epoch=a&seq=1&token=fake")
     assert bad_headers =~ " 400 "
 
     Application.put_env(:gateway, :retro_directory, original)
@@ -66,14 +61,15 @@ defmodule Intercord.Gateway.PublicLiveTest do
     assert frame(restored) == %{"op" => "ready", "epoch" => epoch, "seq" => first + 33}
   end
 
-  test "the catalog only signals a change to the public channel list", %{directory: original} do
+  test "a public channel list change reaches the catalog and other channels", %{directory: original} do
     address = server(@tcp)
     {socket, _} = request(address, "nintendo")
+    {catalog, _} = request(address, "catalog")
+    assert frame(catalog)["op"] == "ready"
     assert %{"op" => "ready", "epoch" => epoch, "seq" => seq} = frame(socket)
     hide(original, "general")
     assert frame(socket) == %{"op" => "catalog", "epoch" => epoch, "seq" => seq}
-    {catalog, _} = request(address, "catalog")
-    assert frame(catalog)["op"] == "ready"
+    assert frame(catalog)["op"] == "catalog"
     assert frame(catalog)["op"] == "pong"
   end
 
@@ -125,7 +121,7 @@ defmodule Intercord.Gateway.PublicLiveTest do
   @tag skip: match?({:win32, _}, :os.type()) && "requires Unix sockets"
   test "the private Unix listener takes the verified nginx address and enforces a global limit" do
     limits(2, 3)
-    path = Path.join(System.tmp_dir!(), "public-live-#{System.unique_integer([:positive])}.sock")
+    path = temp("public-live.sock")
     on_exit(fn -> File.rm(path) end)
     address = server(ip: {:local, path}, port: 0)
 
@@ -139,13 +135,30 @@ defmodule Intercord.Gateway.PublicLiveTest do
     assert headers =~ " 429 "
   end
 
-  defp limits(per_address, total) do
-    {_, old_address, old_total} = :sys.get_state(PublicLiveSlots)
-    :sys.replace_state(PublicLiveSlots, fn {slots, _, _} -> {slots, per_address, total} end)
+  test "an abnormal stop redacts admission data from the crash report" do
+    {:ok, pid} = GenServer.start(PublicLiveSlots, [])
+    address = {192, 0, 2, 123}
 
-    on_exit(fn ->
-      :sys.replace_state(PublicLiveSlots, fn {slots, _, _} -> {slots, old_address, old_total} end)
-    end)
+    report =
+      capture_log(fn ->
+        :sys.log(pid, true)
+        assert GenServer.call(pid, {:take, address}) == :ok
+        GenServer.stop(pid, :fixture_failure)
+      end)
+
+    assert report =~ "terminating"
+    refute report =~ inspect(address)
+    refute report =~ "192.0.2.123"
+  end
+
+  defp limits(per_address, total) do
+    cycle = fn a, t ->
+      :sys.replace_state(PublicLiveSlots, fn {slots, _, _, key} -> {slots, a, t, key} end)
+    end
+
+    {_, old_address, old_total, _} = :sys.get_state(PublicLiveSlots)
+    cycle.(per_address, total)
+    on_exit(fn -> cycle.(old_address, old_total) end)
   end
 
   defp server(opts) do
@@ -164,17 +177,20 @@ defmodule Intercord.Gateway.PublicLiveTest do
 
     :ok =
       :gen_tcp.send(socket, [
-        "GET ",
-        @path,
-        scope,
-        " HTTP/1.1\r\nHost: intercord.test\r\nOrigin: https://discord.com\r\n",
-        "Cookie: bait=fictional\r\nAuthorization: Bearer fictional\r\n",
-        "X-Intercord-Live-Address: ",
-        forwarded,
-        "\r\n\r\n"
+        "GET #{@path}#{scope} HTTP/1.1\r\nHost: intercord.test\r\nOrigin: https://discord.com\r\n",
+        "Cookie: bait=fictional\r\nAuthorization: Bearer fictional\r\nConnection: close\r\n",
+        "X-Intercord-Live-Address: #{forwarded}\r\n\r\n"
       ])
 
     {socket, headers(socket, "")}
+  end
+
+  defp refusal(address, scope) do
+    {socket, headers} = request(address, scope)
+    :ok = :inet.setopts(socket, packet: :raw)
+    [_, length] = Regex.run(~r/content-length: (\d+)/, headers)
+    {:ok, body} = :gen_tcp.recv(socket, String.to_integer(length), 2000)
+    {String.replace(headers, ~r/^date: .*\r\n/m, ""), body}
   end
 
   defp headers(socket, acc) do
@@ -199,14 +215,20 @@ defmodule Intercord.Gateway.PublicLiveTest do
     end
   end
 
-  defp hide(directory, channel) do
+  defp hide(directory, channel, removed \\ nil) do
     channels =
-      Enum.map(directory.channels, fn c ->
+      for c <- directory.channels, c.id != removed do
         if c.id == channel, do: %{c | publicPermissions: "0"}, else: c
-      end)
+      end
 
     Application.put_env(:gateway, :retro_directory, %{directory | channels: channels})
   end
+
+  defp temp(name),
+    do: Path.join(System.tmp_dir!(), "#{System.unique_integer([:positive])}-#{name}")
+
+  defp event(epoch, seq, kind),
+    do: %{"op" => "event", "epoch" => epoch, "seq" => seq, "kind" => kind}
 
   defp web_readers(channel) do
     for {_, {pid, {:web, _}}} <- :sys.get_state(LiveFeed)[channel][:listeners] || %{}, do: pid

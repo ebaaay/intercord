@@ -4,6 +4,7 @@ defmodule Intercord.Gateway.PublicLive do
   alias Intercord.Gateway.{LiveFeed, LiveSocket, PublicLiveSlots, Retro}
 
   @heartbeat 5_000
+  @missing {:error, :not_found}
 
   def stream(conn, %{"scope" => scope}) do
     conn = put_resp_header(conn, "cache-control", "no-store")
@@ -26,9 +27,18 @@ defmodule Intercord.Gateway.PublicLive do
          {:ok, cursor} <- LiveSocket.cursor(conn.query_string),
          {:ok, frames, feed, ref} <- LiveFeed.subscribe_web(channel, cursor) do
       monitor = Process.monitor(feed)
-      catalog = Retro.directory().channels
 
       try do
+        state = %{
+          channel: channel,
+          feed: feed,
+          ref: ref,
+          monitor: monitor,
+          cursor: List.last(frames),
+          catalog: Retro.directory().channels,
+          deadline: now() + @heartbeat
+        }
+
         conn =
           conn
           |> put_resp_content_type("application/x-ndjson")
@@ -37,14 +47,9 @@ defmodule Intercord.Gateway.PublicLive do
           |> close_http1()
           |> send_chunked(200)
 
-        ready = List.last(frames)
-
-        case replay(conn, channel, frames, feed, ref) do
-          {:ok, conn} ->
-            loop(conn, channel, feed, ref, monitor, ready, catalog, now() + @heartbeat)
-
-          {:end, conn} ->
-            conn
+        case Enum.reduce_while(frames, {:ok, conn}, &replay(&1, &2, state)) do
+          {:ok, conn} -> loop(conn, state)
+          {:end, conn} -> conn
         end
       after
         Process.demonitor(monitor, [:flush])
@@ -56,108 +61,79 @@ defmodule Intercord.Gateway.PublicLive do
 
   def authorize(channel) do
     cond do
-      Application.get_env(:gateway, :membership) -> {:error, :not_found}
-      channel == :web_catalog -> :ok
-      true -> Retro.authorize(channel, :history)
+      Application.get_env(:gateway, :membership) -> @missing
+      channel == :web_catalog or Retro.authorize(channel, :history) == :ok -> :ok
+      true -> @missing
     end
   end
 
-  defp replay(conn, channel, frames, feed, ref) do
-    Enum.reduce_while(frames, {:ok, conn}, fn frame, {:ok, conn} ->
-      case deliver(conn, channel, frame) do
-        {:ok, next} ->
-          if frame.op != "ready", do: LiveFeed.web_written(feed, channel, ref)
-          {:cont, {:ok, next}}
-
-        ended ->
-          {:halt, ended}
-      end
-    end)
+  defp replay(frame, {:ok, conn}, state) do
+    case deliver(conn, frame, state) do
+      {:ok, _} = sent -> {:cont, sent}
+      ended -> {:halt, ended}
+    end
   end
 
-  defp loop(conn, channel, feed, ref, monitor, last, catalog, deadline) do
+  defp loop(conn, state) do
+    with {frame, next} <- next_frame(state),
+         {:ok, updated} <- deliver(conn, frame, state) do
+      loop(updated, next)
+    else
+      :end -> conn
+      {:end, last} -> last
+    end
+  end
+
+  defp next_frame(%{ref: ref, monitor: monitor, deadline: deadline} = state) do
     # Skip the remaining queue when the feed has marked this reader as stalled.
     receive do
-      {:web_end, ^ref} -> conn
-      {:DOWN, ^monitor, :process, _, _} -> conn
+      {:web_end, ^ref} -> :end
+      {:DOWN, ^monitor, :process, _, _} -> :end
     after
-      0 ->
-        wait(conn, channel, feed, ref, monitor, last, catalog, deadline)
+      0 -> wait(state, deadline - now())
     end
   end
 
-  defp wait(conn, channel, feed, ref, monitor, last, catalog, deadline) do
-    wait = deadline - now()
+  defp wait(state, delay) when delay <= 0, do: heartbeat(state)
 
-    notice =
-      if wait <= 0 do
-        :heartbeat
-      else
-        receive do
-          {:web_live, ^ref, event} -> event
-          {:web_end, ^ref} -> :end
-          {:DOWN, ^monitor, :process, _, _} -> :end
-        after
-          wait -> :heartbeat
-        end
-      end
-
-    case notice do
-      :end ->
-        conn
-
-      :heartbeat ->
-        current = Retro.directory().channels
-
-        frame = %{
-          op: if(current == catalog, do: "pong", else: "catalog"),
-          epoch: last.epoch,
-          seq: last.seq
-        }
-
-        case deliver(conn, channel, frame) do
-          {:ok, next} ->
-            loop(next, channel, feed, ref, monitor, last, current, now() + @heartbeat)
-
-          {:end, conn} ->
-            conn
-        end
-
-      event ->
-        case deliver(conn, channel, event) do
-          {:ok, next} ->
-            LiveFeed.web_written(feed, channel, ref)
-            loop(next, channel, feed, ref, monitor, event, catalog, deadline)
-
-          {:end, conn} ->
-            conn
-        end
+  defp wait(%{ref: ref, monitor: monitor} = state, delay) do
+    receive do
+      {:web_live, ^ref, event} -> {event, %{state | cursor: event}}
+      {:web_end, ^ref} -> :end
+      {:DOWN, ^monitor, :process, _, _} -> :end
+    after
+      delay -> heartbeat(state)
     end
   end
 
-  defp deliver(conn, channel, frame) do
-    with :ok <- authorize(channel), {:ok, next} <- chunk(conn, [Jason.encode!(frame), "\n"]) do
+  defp heartbeat(state) do
+    current = Retro.directory().channels
+    op = if current == state.catalog, do: "pong", else: "catalog"
+    frame = %{op: op, epoch: state.cursor.epoch, seq: state.cursor.seq}
+    {frame, %{state | catalog: current, deadline: now() + @heartbeat}}
+  end
+
+  defp deliver(conn, frame, state) do
+    with :ok <- authorize(state.channel),
+         {:ok, next} <- chunk(conn, [Jason.encode!(frame), "\n"]) do
+      if frame.op in ["event", "reset"],
+        do: LiveFeed.web_written(state.feed, state.channel, state.ref)
+
       {:ok, next}
     else
       {:error, _} -> {:end, conn}
     end
   end
 
-  defp address(conn) do
-    case conn.remote_ip do
-      {:local, _} ->
-        # This socket is writable only by the gateway and its reverse proxy.
-        # On TCP the header is untrusted and has no effect.
-        with [value] when byte_size(value) <= 45 <-
-               get_req_header(conn, "x-intercord-live-address"),
-             {:ok, ip} <- :inet.parse_strict_address(String.to_charlist(value)),
-             do: ip,
-             else: (_ -> :local)
-
-      peer ->
-        peer
-    end
+  # Only the private Unix listener takes nginx's verified client address.
+  defp address(%{remote_ip: {:local, _}} = conn) do
+    with [value] when byte_size(value) <= 45 <- get_req_header(conn, "x-intercord-live-address"),
+         {:ok, ip} <- :inet.parse_strict_address(:binary.bin_to_list(value)),
+         do: ip,
+         else: (_ -> :local)
   end
+
+  defp address(conn), do: conn.remote_ip
 
   defp close_http1(conn) do
     if get_http_protocol(conn) in [:"HTTP/1.0", :"HTTP/1.1"],

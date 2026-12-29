@@ -1,7 +1,7 @@
 /* global document -- evaluated in the page */
 import assert from "node:assert/strict";
 
-export const title = "Leaving Intercord restores the conversation, draft and focus and checks Discord scroll";
+export const title = "Leaving Intercord restores the conversation, draft, focus and Discord menus, with native scroll comparison";
 
 export async function run({client}) {
   const before = await client.discordChannel();
@@ -21,6 +21,14 @@ export async function run({client}) {
   const {max} = await scroll(null);
   assert.ok(max > 20, "The Discord transcript must be scrollable");
   const position = Math.floor(max / 2);
+  const discordMenu = async () => {
+    await client.page.getByRole("article").last().click({button: "right"});
+    const items = await client.menuItems();
+    assert.ok(items.includes("Copy Text"), "Discord's own message menu must offer Copy Text");
+    await client.closeMenu();
+    return items;
+  };
+  const menu = await discordMenu();
   const setPosition = async () => {
     await scroll(position);
     await client.eventually(async () => (await scroll(null)).top, position, "The Discord transcript must start midway");
@@ -49,4 +57,5 @@ export async function run({client}) {
   ]);
   const failures = checks.flatMap(result => result.status === "rejected" ? [result.reason.message] : []);
   assert.equal(failures.length, 0, failures.join("\n"));
+  assert.deepEqual(await discordMenu(), menu, "Returning must restore Discord's own message menu");
 }

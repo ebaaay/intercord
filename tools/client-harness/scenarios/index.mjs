@@ -19,8 +19,10 @@ export const required = [
   "channel-list-scroll",
   "forum-scroll",
   "accessibility",
-  "keyboard-only"
+  "keyboard-only",
+  "discord-return",
+  "vencord-web"
 ];
 
 // These assertions currently expose client faults. Run them with --diagnostics or --only.
-export const diagnostics = ["discord-return"];
+export const diagnostics = [];
