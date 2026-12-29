@@ -309,8 +309,9 @@ defmodule Intercord.Gateway.LabStore do
             true -> :update
           end
 
+        previous = newest(state.index[channel])
         state = index(%{state | sent: [now | sent]}, key, order, message)
-        LiveFeed.publish(channel, kind)
+        LiveFeed.publish(channel, kind, newest(state.index[channel]) != previous)
         {:reply, {:ok, message || %{id: message_id(order)}}, state}
       else
         # Reopen the store before accepting a retry after a failed sync.
@@ -318,6 +319,9 @@ defmodule Intercord.Gateway.LabStore do
       end
     end
   end
+
+  defp newest(nil), do: nil
+  defp newest(tree), do: elem(:gb_trees.largest(tree), 0)
 
   defp index(state, {_, channel, _} = key, order, message) do
     tree = Map.get(state.index, channel, :gb_trees.empty())
