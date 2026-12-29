@@ -45,7 +45,7 @@ function parseNotice(text: string): { op: "watching" | "unwatched" | "message"; 
     }
 }
 
-export function parseLiveFrame(text: string): (Cursor & { op: "ready" | "reset" | "event" | "pong" | "catalog" | "activity"; }) | undefined {
+export function parseLiveFrame(text: string): (Cursor & { op: "ready" | "reset" | "event" | "pong" | "catalog" | "activity"; kind?: "create" | "update" | "delete"; }) | undefined {
     if (typeof text !== "string" || text.length > 1024) return;
     try {
         const frame = JSON.parse(text);
@@ -53,6 +53,7 @@ export function parseLiveFrame(text: string): (Cursor & { op: "ready" | "reset" 
             !Number.isSafeInteger(frame.seq) || frame.seq < 0) return;
         if (frame.op === "event") {
             if (!["create", "update", "delete"].includes(frame.kind)) return;
+            return { op: "event", epoch: frame.epoch, seq: frame.seq, kind: frame.kind };
         } else if (!["ready", "reset", "pong", "catalog", "activity"].includes(frame.op)) return;
         return { op: frame.op, epoch: frame.epoch, seq: frame.seq };
     } catch {

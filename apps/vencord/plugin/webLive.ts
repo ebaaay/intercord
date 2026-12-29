@@ -1,6 +1,6 @@
 import { parseLiveFrame } from "./live";
 
-type Notice = "resync" | "event" | "catalog" | "activity" | "offline";
+type Notice = "resync" | "create" | "event" | "catalog" | "activity" | "offline";
 type Cursor = Pick<NonNullable<ReturnType<typeof parseLiveFrame>>, "epoch" | "seq">;
 const FRAME_LIMIT = 1024;
 const TIMEOUT = 12_000;
@@ -47,7 +47,7 @@ export function watchWebLive(host: string, origin: string, scope: string, notify
             if (++frames > MAX_FRAMES) throw new Error("Too many live frames");
             const frame = parseLiveFrame(line);
             if (!frame) throw new Error("Invalid live frame");
-            const { op, epoch, seq } = frame;
+            const { op, epoch, seq, kind } = frame;
             const matches = next?.epoch === epoch && next.seq === seq;
             if (op === "ready" && !ready && (!next || matches)) {
                 cursor = next = { epoch, seq };
@@ -61,7 +61,7 @@ export function watchWebLive(host: string, origin: string, scope: string, notify
                 next = { epoch, seq };
                 if (ready) {
                     cursor = next;
-                    notify("event");
+                    notify(kind === "create" ? kind : "event");
                 }
             } else if (ready && matches && (op === "pong" || op === "catalog" || op === "activity")) {
                 delay = 1000;

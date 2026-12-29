@@ -11,7 +11,7 @@ function mount(t, publicStream = 1) {
     t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"] });
     const document = Object.assign(new EventTarget(), { hidden: false });
     const requests = [], health = [];
-    let history = 0, directory = 0, messages = [];
+    let history = 0, directory = 0, messages = [], older = [], state;
     const ui = createRuntime({ globals: {
         AbortController, Date, TextDecoder, document, setTimeout, clearTimeout, setInterval, clearInterval,
         performance: { now: () => Date.now() },
@@ -35,12 +35,12 @@ function mount(t, publicStream = 1) {
     const timer = createDirectoryTimer(() => directory++, true);
     t.after(timer.stop);
     const { useHistory } = ui.load("history.ts", "useHistory", {
-        api: { async history() { history++; return messages; } },
+        api: { async history(...args) { history++; return args[5] ? older : messages; } },
         webLive: watchWebLive.bind(null, "intercord.test")
     });
     const room = {
         address: "intercord.test/retro", server: { origin, id: "retro", liveDelivery: { version: 1, publicStream } },
-        channel: { id: "general" }, revoked: assert.fail, refreshDirectory: { current() { directory++; } },
+        channel: { id: "general", discordId: "1" }, revoked: assert.fail, refreshDirectory: { current() { directory++; } },
         publicDirectory: {
             pace(healthy, poll) {
                 health.push(healthy);
@@ -50,11 +50,16 @@ function mount(t, publicStream = 1) {
         },
         beginDelete: stub
     };
-    ui.render(function View() { return useHistory(room).messages?.map(m => m.content).join(); }, {});
+    ui.render(function View() {
+        state = useHistory(room);
+        return state.messages?.map(m => m.content).join();
+    }, {});
     return {
         ui, requests, health, watchWebLive,
         history: () => history, directory: () => directory,
         setMessages(value) { messages = value; },
+        setOlder(value) { older = value; },
+        state: () => state,
         async hidden(hidden) {
             document.hidden = hidden;
             document.dispatchEvent(new Event("visibilitychange"));
@@ -208,6 +213,32 @@ test("a silent or discontinuous stream falls back and unverified origins never c
     await view.ui.settle();
     assert.equal(view.health.at(-1), false);
     assert.ok(view.requests[1].options.signal.aborted);
+    view.ui.render(() => null, {});
+});
+
+test("a new message keeps the older pages, an edit or deletion starts them again", async t => {
+    const view = mount(t);
+    const page = first => Array.from({ length: 50 }, (_, i) => ({
+        id: "m" + (first + i), discordId: String(1000 + first + i), content: "m", createdAt: "2026-01-01T00:00:00.000Z"
+    }));
+    view.setMessages(page(50));
+    view.setOlder(page(0));
+    view.requests[0].send(line("ready", 1));
+    await view.ui.settle();
+    for (const [i, kind] of ["update", "delete"].entries()) {
+        view.state().loadOlder(stub);
+        await view.ui.settle();
+        assert.equal(view.state().messages.length, 100);
+        const before = view.history();
+        view.requests[0].send(line("event", 2 + 2 * i, { kind: "create" }));
+        await view.ui.settle();
+        assert.equal(view.history(), before + 1);
+        assert.equal(view.state().messages.length, 100, "anyone who posts would take readers back");
+        view.requests[0].send(line("event", 3 + 2 * i, { kind }));
+        await view.ui.settle();
+        assert.equal(view.state().messages.length, 50, kind);
+        assert.equal(view.state().older, "restarted");
+    }
     view.ui.render(() => null, {});
 });
 

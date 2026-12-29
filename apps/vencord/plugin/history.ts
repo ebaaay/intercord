@@ -243,10 +243,11 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
                 webHealthy = notice !== "offline";
                 publicDirectory.pace(webHealthy, poll);
                 if (notice === "catalog" || notice === "activity") return publicDirectory.notice(notice);
-                if (notice !== "event" && !document.hidden) refreshDirectory.current();
+                if (notice !== "event" && notice !== "create" && !document.hidden) refreshDirectory.current();
                 // Guest history has no change cursor for older pages. Start them
                 // again after an invalidation so stale edits or deletions cannot survive.
-                if (expanded.current && !document.hidden) {
+                // A new message changes none of them.
+                if (notice !== "create" && expanded.current && !document.hidden) {
                     expanded.current = false;
                     sync.invalidate();
                     setOlder("restarted");
