@@ -371,23 +371,6 @@ defmodule Intercord.Gateway.VoiceGatewayTest do
     {task, from, reply}
   end
 
-  test "a reviewed kick ends only the refused seat", context do
-    {lease, claims} = join(context)
-    other = %{context | token: MemberProof.mint(), member: "m_" <> MemberProof.mint()}
-    other = %{other | session: MemberProof.digest(other.token)}
-    {kept, _} = join(other)
-    subscribe()
-    [{method, path, body, reply} | _] = authority_changes()
-    task = call(method, MemberProof.mint(), path, body)
-    {from, _} = command()
-    respond(from, reply)
-    review(&(&1["member"] == other.member))
-    assert Task.await(task).status == 200
-    assert_cancelled(claims, :seats, :authority)
-    refuse_lease(context, lease)
-    assert grant(other, kept)["seat"] == "publish"
-  end
-
   test "a change whose outcome is unknown cancels, and a refused one does not", context do
     owner = MemberProof.mint()
 
@@ -617,16 +600,21 @@ defmodule Intercord.Gateway.VoiceGatewayTest do
     assert_cancelled(claims, :seats, :authority)
   end
 
-  test "a renewal cannot apply its old answer even when the reviewed seat remains", context do
+  test "a kept seat keeps its grant, but its older renewal cannot extend it", context do
     {lease, claims} = join(context)
+    token = MemberProof.mint()
+    other = %{context | token: token, session: MemberProof.digest(token), member: "m_" <> MemberProof.mint()}
+    {refused, denied} = join(other)
+    subscribe()
     renewal = voice(:post, context.token, "/renew", %{lease: lease})
     {renewal_from, _} = command()
 
     {change, from, reply} = kick()
     respond(from, reply)
-    review(fn _ -> true end)
+    review(&(&1["member"] == context.member))
     assert Task.await(change).status == 200
-
+    assert_cancelled(denied, :seats, :authority)
+    refuse_lease(other, refused)
     respond(renewal_from, admitted(context))
     assert Task.await(renewal).status == 409
     assert grant(context, lease)["expires_at"] == claims["expires_at"]
@@ -661,7 +649,7 @@ defmodule Intercord.Gateway.VoiceGatewayTest do
   end
 
   defmodule UnfinishedBody do
-    def read_req_body({test, _}, _) do
+    def read_req_body(test, _) when is_pid(test) do
       send(test, {:reading, self()})
       receive do
         :cut_off -> {:error, :closed}
@@ -672,20 +660,21 @@ defmodule Intercord.Gateway.VoiceGatewayTest do
     def send_resp(_, _, _, body), do: {:ok, body, nil}
   end
 
-  test "an unfinished or cut-off body neither blocks a moderator nor ends a seat", context do
-    {lease, claims} = join(context)
+  defp unread_body do
     parent = self()
-    unfinished = Task.async(fn ->
-      path = community() <> "/moderation/kicks"
-      conn = Plug.Test.conn("POST", path) |> Map.put(:host, "intercord.test")
-      {_, adapter} = conn.adapter
-      %{conn | adapter: {UnfinishedBody, {parent, adapter}}}
+    Task.async(fn ->
+      conn = Plug.Test.conn("POST", community() <> "/moderation/kicks")
+      %{conn | host: "intercord.test", adapter: {UnfinishedBody, parent}}
       |> put_req_header("x-forwarded-proto", "https")
       |> put_req_header("content-type", "application/json")
       |> put_req_header("authorization", "Bearer " <> MemberProof.mint())
       |> Intercord.Gateway.MemberGateway.call([])
     end)
+  end
 
+  test "an unfinished body does not block a moderator", context do
+    {lease, claims} = join(context)
+    unfinished = unread_body()
     assert_receive {:reading, reader}
     {change, from, reply} = kick()
     respond(from, reply)
@@ -693,6 +682,16 @@ defmodule Intercord.Gateway.VoiceGatewayTest do
     assert Task.await(change).status == 200
     send(reader, :cut_off)
     assert Task.await(unfinished).status == 400
+    assert grant(context, lease)["seat_id"] == claims["seat_id"]
+  end
+
+  test "cutting off a request before dispatch leaves the seat open", context do
+    {lease, claims} = join(context)
+    subscribe()
+    unfinished = unread_body()
+    assert_receive {:reading, _}
+    Task.shutdown(unfinished, :brutal_kill)
+    refute_receive {:voice_cancel, _}, 200
     assert grant(context, lease)["seat_id"] == claims["seat_id"]
   end
 
