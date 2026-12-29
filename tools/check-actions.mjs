@@ -109,7 +109,7 @@ async function checkLive(cursors) {
 
   const discovery = await request("/.well-known/communities");
   const metadata = await request("/v1/communities/" + discovery.communities.retro);
-  assert.deepEqual(metadata.liveDelivery, {version: 1});
+  assert.deepEqual(metadata.liveDelivery, {version: 1, publicStream: 1});
   const guild = await request("/api/v10/guilds/" + metadata.guildSnapshot.id);
   const room = guild.channels.find(channel => channel.intercord_id === "nintendo");
   const v1 = "/v1/channels/nintendo/messages";
