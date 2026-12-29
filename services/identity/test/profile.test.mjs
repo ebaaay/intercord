@@ -153,20 +153,45 @@ test("an app that asked before Discord gets the same profile for another sign-in
     assert.ok((await first.again(undefined)).answer.profile === undefined);
 });
 
-test("sign-in depends on the Discord ID alone: a user name that can't be shown is left out", async t => {
+// A sign-in that the service refuses, with everything it answered on the way.
+async function refused(t, person) {
+    const { ca, config, keys } = materials();
+    const peer = await provider(t, config.clientId, config.issuer, {
+        extraPeople: [["alice", { id: aliceId, username: "alice", ...person }]]
+    });
+    const app = await startIdentity(config, keys);
+    t.after(app.close);
+    const client = { ca, port: app.port };
+    const native = (route, fields) => local(client, "/v1/native/" + route,
+        { "content-type": "application/json", "intercord-profile": "1" }, JSON.stringify(fields));
+    const verifier = random();
+    const started = await native("attempts", { ...scope, challenge: challenge(verifier), intent: "join" });
+    const { request_id, pairing_handle: handle } = JSON.parse(started.body);
+    const b = browser(client);
+    const first = await enterCode(b, handle);
+    const redirect = await b.page("/sign-in", { nonce: first.nonce });
+    const done = await b.page(await peer.authorize(redirect.location, "alice"));
+    const after = await b.page("/pair");
+    const redeemed = await native("redeem", { request_id, verifier });
+    return { done, after, redeemed, signedIn: b.jar.has("__Host-IntercordIdentity") };
+}
+
+test("a user name that the pages can't show ends the sign-in, and nothing about the account leaves", async t => {
     for (const username of [null, 5, "", " ", "x".repeat(100), "Ann\u202e", "ann" + aliceId]) {
         await t.test(JSON.stringify(username), async t => {
-            const { review, answer, publicKey } = await signIn(t, { ...person, username }, "1");
-            assert.ok(review.includes("a Discord account whose user name can't be shown") && !review.includes("user name: <bdi>"));
-            assert.ok(!review.includes(aliceId) && review.includes("display name"));
-            const profile = claimsOf(answer.profile, "ipr1", publicKey);
-            assert.deepEqual([profile.username, profile.global_name, profile.avatar], [null, person.global_name, avatar]);
+            const { done, after, redeemed, signedIn } = await refused(t, { ...person, username });
+            assert.deepEqual([done.status, done.location, signedIn], [303, "/failed", false]);
+            assert.deepEqual(JSON.parse(redeemed.body), { state: "pending" });
+            const answered = JSON.stringify([done, after, redeemed].map(({ headers, body }) => [headers, body]));
+            assert.ok(!answered.includes(aliceId) && !answered.includes("Smith") && !answered.includes(avatar));
         });
     }
 });
 
-test("with all three fields unusable the sign-in succeeds, and no profile is sent", async t => {
-    const { review, answer } = await signIn(t, { username: null, global_name: null, avatar: null }, "1");
-    assert.ok(!review.includes("also receives"));
-    assert.deepEqual(Object.keys(answer).sort(), fourFields);
+test("with the display name and picture unusable, the user name alone is passed on", async t => {
+    const { review, answer, publicKey } = await signIn(t, { global_name: null, avatar: null }, "1");
+    assert.ok(review.includes("user name: <bdi>@alice</bdi>"));
+    assert.ok(!review.includes("display name") && !review.includes("Your Discord picture"));
+    const profile = claimsOf(answer.profile, "ipr1", publicKey);
+    assert.deepEqual([profile.username, profile.global_name, profile.avatar], ["alice", null, null]);
 });

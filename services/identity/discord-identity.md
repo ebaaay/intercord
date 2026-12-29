@@ -90,8 +90,9 @@ whose code was entered before Discord asked for them. A later app that asks
 within the same browser session, after one that did not, gets no profile. Sign
 out of Intercord ID first to get one.
 
-A sign-in depends on the Discord user ID alone. Where the pages cannot show the
-user name, they say so, and it is left out of the profile.
+A user name that the pages cannot show ends the sign-in, because the consent
+page must say which Discord account is used. An unusable display name or
+picture ID is only left out.
 
 `profile` is `ipr1.<payload>.<signature>`, encoded and signed like a proof, with
 the ordered claims `iss, aud, community_id, discord_id, sub, jti, username,
