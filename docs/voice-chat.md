@@ -80,16 +80,18 @@ The signaling socket can drop while the audio still flows, because they use diff
 
 **The client keeps its audio and opens a new socket** with the current bearer. Its `join` has `resume: true`, `takeover: false`, the same `channel_id` and `seat`, and the current `muted` and `deafened`. `resume` and `takeover` are never both true. A held seat can resume only for the same sign-in, member, membership generation, room and kind of seat, with a live lease. A renewed bearer from that sign-in is eligible. The replaced bearer is eligible only during the worker's 30-second overlap. An unverified bearer must go through worker authentication before it can resume. A gateway's longer record of bearer replacement identifies the sign-in but does not authorize the bearer.
 
-The first successful resume claims the held seat. If a socket still owns the seat, including after another resume succeeded, the gateway closes only the requesting socket without `closed`. It also does this for a different sign-in, generation, room or kind of seat while the seat is live or held. Once the hold or lease has expired, resuming the old transport is impossible. A fresh join must pass admission.
+This also works while the old socket still looks open to the gateway, because the client often notices a dead socket first. The gateway moves the seat to the new socket in one step: the seat is never free in between, nobody is admitted twice, and the SFU seat stays as it is. It closes the old socket as `replaced`. Whatever still arrives from there, including its loss, no longer concerns the seat. A client that gets `replaced` never resumes or joins again by itself, so two windows with the same sign-in cannot take the seat from each other in turns.
+
+A resume never takes a seat that runs for another sign-in, membership generation, room or kind of seat. The gateway closes the requester as `replaced`, and the seat goes on. A seat whose first `answer` has not been sent cannot be resumed either. Once the hold or lease has expired, or if the gateway knows no seat, a resume is a fresh join and must pass admission.
 
 | Answer to `resume: true` | Meaning | What the client does |
 | --- | --- | --- |
 | `ready` with `resumed: true` | The seat goes on | Sends no offer, except as described below |
 | `ready` with `resumed: false` | The seat was over, and this is a fresh admission | Drops the old connection and all slots, then sends a first offer as after any `join` |
-| `closed` | The seat was over and the fresh admission was refused, for example as `replaced` because another session holds the member's seat now | As for any `closed` |
-| The socket closes without `closed` | The gateway refused this attempt, but the seat still runs | As for a lost socket: tries again until its 10 seconds are over |
+| `closed` | Another call of the member holds the seat now (`replaced`), or the seat was over and the fresh admission was refused | As for any `closed` |
+| The socket closes without `closed` | The gateway refused this attempt, but the seat may still run | As for a lost socket: tries again until its 10 seconds are over |
 
-A refused attempt never ends a seat that still runs. If the new socket's `join` is malformed or the budget for resumes is used up, the gateway closes only that socket, without a `closed` message. The held seat keeps the rest of its 10 seconds. If the seat is already over, there is nothing to protect, so the gateway sends `closed` with `unavailable` for a used up budget and `protocol` for a malformed `join`.
+A refused attempt never ends a seat that still runs. If the new socket's `join` is malformed or the budget for resumes is used up, the gateway closes only that socket, without a `closed` message. The seat is not touched, and a held one keeps the rest of its 10 seconds. If the seat is already over, there is nothing to protect, so the gateway sends `closed` with `unavailable` for a used up budget and `protocol` for a malformed `join`.
 
 After `resumed: true`:
 
@@ -171,7 +173,7 @@ A `left` for a member the client does not know changes nothing. `speaking` leave
 | `expired` | The lease ran out | Retry with a growing delay |
 | `authority` | A kick, timeout, or change of roles, channels or owner, or someone leaving the community, also when it happens during a `join` (409) | Retry once |
 | `full` | The room has no free place, or the SFU refused with `limit` | Wait for the member |
-| `replaced` | The member joined again elsewhere, or an automatic retry found a seat of another session | Wait for the member |
+| `replaced` | The member joined again elsewhere, an automatic retry or a resume found another call of the member, or a newer socket resumed this seat | Wait for the member |
 | `unavailable` | The worker could not be reached during a `join`, too many admissions were waiting (429), the member joined too often, the SFU refused for another reason, or the SFU, its connection to this client or the TURN service was lost | Retry with a growing delay |
 | `protocol` | The gateway refused a message or a limit was passed, or the SFU refused with `offer` | Wait for the member. The same offer would fail again |
 

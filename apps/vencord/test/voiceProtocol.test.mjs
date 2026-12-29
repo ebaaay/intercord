@@ -62,7 +62,8 @@ test("resume requests and outcomes use the shared wire contract", () => {
         const frame = { ...join, resume: true, channel_id: changes.channel_id ?? "voice", seat: changes.seat ?? "publish" };
         assert.deepEqual(parseVoiceSignalJson(JSON.stringify(frame), "client", 1), frame, name);
         if (outcome === "refuse") continue; // The attempted socket closes without a voice message.
-        const reply = { ...ready, resumed: outcome === "resume" };
+        const reply = outcome === "replaced" ? { version: 1, seq: 1, type: "closed", reason: outcome }
+            : { ...ready, resumed: outcome === "resume" };
         assert.deepEqual(parseVoiceSignalJson(JSON.stringify(reply), "gateway", 1), reply, name);
     }
 });
