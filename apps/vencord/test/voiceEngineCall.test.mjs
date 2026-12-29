@@ -66,7 +66,12 @@ test("mute and deafen stop sending at once, and undeafen keeps an earlier mute",
     world.engine.setDeafened(true);
     world.engine.setDeafened(false);
     assert.equal(world.mic().enabled, false);
-    assert.deepEqual(world.wire().types().slice(3), ["mute", "deafen", "deafen", "mute", "deafen", "deafen"]);
+    assert.deepEqual(world.wire().sent.slice(3).map(({ version, seq, ...message }) => message), [
+        { type: "mute", muted: false },
+        { type: "deafen", deafened: true }, { type: "deafen", deafened: false },
+        { type: "mute", muted: true },
+        { type: "deafen", deafened: true }, { type: "deafen", deafened: false }
+    ]);
 });
 
 test("a change before ready is told right after it", async t => {
@@ -139,20 +144,25 @@ test("without another microphone the call goes on and says so", async t => {
     assert.equal(world.state().error.message, "none");
 });
 
-for (const [name, frames] of Object.entries({
-    "more than 64 members": Array.from({ length: 2 }, (_, frame) => ({
-        set: Array.from({ length: 64 }, (_, i) => person("m_" + String(frame * 64 + i).padStart(42, "x") + "A", null)), left: []
-    })),
-    "two members in one slot": [{ set: [person(CY, 0)], left: [] }]
-})) {
-    test(`${name} is a protocol fault`, async t => {
-        const world = setup(t);
-        await world.connect();
-        for (const frame of frames) world.wire().give("participants", frame);
-        world.silent();
-        assert.equal(world.state().ended, "protocol");
-    });
-}
+test("a room takes 64 members and not one more", async t => {
+    const world = setup(t);
+    await world.connect();
+    const guests = Array.from({ length: 63 }, (_, i) => person("m_" + String(i).padStart(42, "x") + "A", null));
+    world.wire().give("participants", { set: guests.slice(0, 62), left: [] });
+    assert.equal(world.state().participants.size, 64);
+    assert.equal(world.state().phase, "connected");
+    world.wire().give("participants", { set: guests.slice(62), left: [] });
+    world.silent();
+    assert.equal(world.state().ended, "protocol");
+});
+
+test("two members in one slot is a protocol fault", async t => {
+    const world = setup(t);
+    await world.connect();
+    world.wire().give("participants", { set: [person(CY, 0)], left: [] });
+    world.silent();
+    assert.equal(world.state().ended, "protocol");
+});
 
 test("a slot may pass to another member in one message", async t => {
     const world = setup(t);
@@ -182,7 +192,9 @@ test("candidates that come before the answer wait for it, and only so many", asy
     await flood.join();
     flood.wire().ready();
     await settle();
-    for (let i = 0; i < 33; i += 1) flood.wire().give("candidate", candidate);
+    for (let i = 0; i < 32; i += 1) flood.wire().give("candidate", candidate);
+    assert.equal(flood.state().phase, "joining", "32 candidates may wait");
+    flood.wire().give("candidate", candidate);
     assert.equal(flood.state().ended, "protocol");
 });
 
@@ -215,4 +227,12 @@ test("losing the socket while an answer is applied keeps the call", async t => {
     await settle();
     assert.equal(world.state().phase, "reconnecting");
     assert.equal(world.state().microphone, true);
+    await world.wait(500);
+    assert.equal(world.wires.length, 2);
+    assert.equal(world.wire().sent[0].resume, true);
+    world.wire().ready({ resumed: true });
+    await settle();
+    assert.equal(world.state().phase, "connected");
+    assert.equal(world.peers.length, 1);
+    assert.equal(world.captures, 1);
 });
