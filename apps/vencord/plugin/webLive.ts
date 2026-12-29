@@ -1,0 +1,124 @@
+import { parseLiveFrame } from "./live";
+
+type Notice = "resync" | "event" | "catalog" | "offline";
+type Cursor = Pick<NonNullable<ReturnType<typeof parseLiveFrame>>, "epoch" | "seq">;
+const FRAME_LIMIT = 1024;
+const TIMEOUT = 12_000;
+
+export function watchWebLive(host: string, origin: string, scope: string, notify: (notice: Notice) => void) {
+    if (origin !== "https://" + host || !/^[a-z0-9-]{1,128}$/.test(scope)) return;
+    let stopped = false;
+    let controller: AbortController | undefined;
+    let retryTimer: ReturnType<typeof setTimeout>;
+    let cursor: Cursor | undefined;
+    let delay = 1000;
+    let offline = false;
+
+    function lose() {
+        if (offline) return;
+        offline = true;
+        notify("offline");
+    }
+
+    async function connect() {
+        const attempt = controller = new AbortController();
+        const current = () => controller === attempt && !stopped;
+        let next = cursor;
+        let ready = false;
+        let reset = false;
+        let watchdog: ReturnType<typeof setTimeout> | undefined;
+        function expectFrame() {
+            clearTimeout(watchdog);
+            watchdog = setTimeout(() => attempt.abort(), TIMEOUT);
+        }
+        function receive(line: string) {
+            if (!current() || attempt.signal.aborted) throw new Error("Stream ended");
+            const frame = parseLiveFrame(line);
+            if (!frame) throw new Error("Invalid live frame");
+            const { op, epoch, seq } = frame;
+            const matches = next?.epoch === epoch && next.seq === seq;
+            if (op === "ready" && !ready && (!next || matches)) {
+                cursor = next = { epoch, seq };
+                ready = true;
+                reset = offline = false;
+                notify("resync");
+            } else if (op === "reset" && !ready && !reset) {
+                reset = true;
+                next = { epoch, seq };
+            } else if (op === "event" && !reset && next?.epoch === epoch && seq === next.seq + 1) {
+                next = { epoch, seq };
+                if (ready) {
+                    cursor = next;
+                    notify("event");
+                }
+            } else if (ready && matches && (op === "pong" || op === "catalog")) {
+                delay = 1000;
+                if (op === "catalog") notify("catalog");
+            } else {
+                throw new Error("Discontinuous live stream");
+            }
+            expectFrame();
+        }
+        try {
+            expectFrame();
+            const query = cursor ? `?epoch=${cursor.epoch}&seq=${cursor.seq}` : "";
+            const response = await fetch(`${origin}/v1/public/live/${scope}${query}`, {
+                signal: attempt.signal, credentials: "omit", redirect: "error", referrerPolicy: "no-referrer", cache: "no-store"
+            });
+            if (response.status !== 200 || !response.body ||
+                response.headers.get("content-type")?.split(";", 1)[0] !== "application/x-ndjson") {
+                await response.body?.cancel();
+                throw new Error("Live stream unavailable");
+            }
+            const reader = response.body.getReader();
+            const decoder = new TextDecoder("utf-8", { fatal: true });
+            let tail = "";
+            try {
+                while (true) {
+                    const { done, value } = await reader.read();
+                    if (done) break;
+                    const lines = decoder.decode(value, { stream: true }).split("\n");
+                    lines[0] = tail + lines[0];
+                    tail = lines.pop()!;
+                    if (tail.length > FRAME_LIMIT) throw new Error("Oversized live frame");
+                    for (const line of lines) receive(line);
+                }
+            } finally {
+                await reader.cancel().catch(() => {});
+            }
+        } catch {
+            // An authorized read determines whether the host is down or the channel is gone.
+        } finally {
+            clearTimeout(watchdog);
+            attempt.abort();
+        }
+        if (!current()) return;
+        controller = undefined;
+        lose();
+        if (stopped) return;
+        retryTimer = setTimeout(connect, delay);
+        delay = Math.min(delay * 2, 60_000);
+    }
+
+    function cancel() {
+        clearTimeout(retryTimer);
+        const previous = controller;
+        controller = undefined;
+        previous?.abort();
+    }
+    function visibility() {
+        cancel();
+        if (document.hidden) lose();
+        else {
+            offline = false;
+            void connect();
+        }
+    }
+    document.addEventListener("visibilitychange", visibility);
+    if (!document.hidden) void connect();
+    return () => {
+        stopped = true;
+        cancel();
+        document.removeEventListener("visibilitychange", visibility);
+    };
+}

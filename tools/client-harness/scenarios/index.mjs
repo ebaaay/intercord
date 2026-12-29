@@ -14,6 +14,7 @@ export const required = [
   "open-from-friends",
   "read-only-channel",
   "no-data-crosses",
+  "web-live",
   "two-hosts",
   "channel-list-scroll",
   "forum-scroll",

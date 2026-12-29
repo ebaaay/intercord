@@ -45,7 +45,7 @@ function parseNotice(text: string): { op: "watching" | "unwatched" | "message"; 
     }
 }
 
-function parse(text: string): (Cursor & { op: "ready" | "reset" | "event" | "pong"; }) | undefined {
+export function parseLiveFrame(text: string): (Cursor & { op: "ready" | "reset" | "event" | "pong" | "catalog"; }) | undefined {
     if (typeof text !== "string" || text.length > 1024) return;
     try {
         const frame = JSON.parse(text);
@@ -53,7 +53,7 @@ function parse(text: string): (Cursor & { op: "ready" | "reset" | "event" | "pon
             !Number.isSafeInteger(frame.seq) || frame.seq < 0) return;
         if (frame.op === "event") {
             if (!["create", "update", "delete"].includes(frame.kind)) return;
-        } else if (!["ready", "reset", "pong"].includes(frame.op)) return;
+        } else if (!["ready", "reset", "pong", "catalog"].includes(frame.op)) return;
         return { op: frame.op, epoch: frame.epoch, seq: frame.seq };
     } catch {
         return;
@@ -157,7 +157,7 @@ export function createLive(connect: LiveConnect, { invalidate, status, revoked, 
                 refused = true;
                 return;
             }
-            const frame = parse(text);
+            const frame = parseLiveFrame(text);
             if (!frame) return close();
             const { op, epoch, seq } = frame;
             const matches = next?.epoch === epoch && next.seq === seq;

@@ -1,12 +1,14 @@
+// Operator and other gateway writes can bypass this gateway's live feed.
+export const liveSafetyWait = () => 480_000 + Math.random() * 240_000;
+
 export function createDirectoryTimer(read: () => void) {
     let cancel: (() => void) | undefined;
     let live: boolean | undefined;
     function schedule() {
-        // Operator and other gateway writes can bypass this gateway's live feed.
         const timer = setTimeout(() => {
             schedule();
             read();
-        }, 480_000 + Math.random() * 240_000);
+        }, liveSafetyWait());
         cancel = () => clearTimeout(timer);
     }
     return {
