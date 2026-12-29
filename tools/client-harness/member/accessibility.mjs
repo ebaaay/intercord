@@ -22,7 +22,11 @@ export async function run({client, session, operators: [operator]}) {
   const button = name => page.getByRole("button", {name, exact: true});
   const actor = "alice";
   await client.pin().click();
-  await button("Sign in to join").waitFor();
+  // Wait for the pin tooltip's exit animation. This Discord tooltip has no role.
+  const pinLabel = await client.pin().getAttribute("aria-label");
+  assert.ok(pinLabel, "The community shortcut must have a label");
+  await button("Sign in to join").hover();
+  await page.getByText(pinLabel, {exact: true}).waitFor({state: "hidden"});
   await scan("sign-in consent");
   await approveSignIn({client, session, operator, actor, async beforeApproval() {
     await heading("Signing in").waitFor();
@@ -52,7 +56,7 @@ export async function run({client, session, operators: [operator]}) {
     await client.choose("Server Settings");
     await page.getByLabel("Server name").waitFor();
   });
-  await invite("general");
+  await invite("general", {checkChoices: true});
   await surface("forum", async () => {
     await client.room(forum).click();
     await page.getByRole("textbox", {name: "New thread title", exact: true}).waitFor();

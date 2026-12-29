@@ -202,6 +202,32 @@ defmodule Intercord.Gateway.PublicLiveTest do
     assert frame(fast)["kind"] == "delete"
   end
 
+  test "a stalled feed releases disconnected and connected readers without another notice" do
+    limits(2, 2)
+    address = server(@tcp)
+    {gone, _} = request(address, "general")
+    {connected, _} = request(address, "nintendo")
+    assert frame(gone)["op"] == "ready"
+    assert frame(connected)["op"] == "ready"
+    [gone_ref, connected_ref] =
+      for channel <- ["general", "nintendo"], pid <- web_readers(channel), do: Process.monitor(pid)
+
+    :sys.suspend(LiveFeed)
+    try do
+      :ok = :gen_tcp.close(gone)
+      {_, headers} = request(address, "unknown")
+      assert headers =~ " 429 "
+      assert_receive {:DOWN, ^gone_ref, :process, _, _}, 12_000
+      assert frame(connected) == :end
+      assert_receive {:DOWN, ^connected_ref, :process, _, _}
+      # Refusals still pass admission even while the feed is suspended.
+      {_, headers} = request(address, "unknown")
+      assert headers =~ " 404 "
+    after
+      :sys.resume(LiveFeed)
+    end
+  end
+
   test "the TCP limit is checked before cursor parsing and ignores spoofed addresses" do
     limits(2, 3)
     address = server(@tcp)
