@@ -3,7 +3,7 @@ import type { HTMLAttributes, MouseEvent, ReactNode } from "react";
 
 import { Community } from "./Community";
 import { Membership, type MemberVisit } from "./Membership";
-import { workspaceEscape } from "./messageKeys";
+import { activePinSelector, workspaceEscape } from "./messageKeys";
 import { SidebarLoader } from "./SidebarLoader";
 import type { Reads } from "./memberReads";
 import type { Pin } from "./rail";
@@ -82,7 +82,7 @@ export function Workspace({ reads, pin, accountId, onClose, onMenu, onInvite, on
             if (!navigation || !entry || entry.key !== expected || document.hidden) return onClose();
             const previous = document.activeElement;
             if (!previous || !(page.contains(previous) || sidebar.contains(previous))) return onClose();
-            const opener = rail.querySelector<HTMLButtonElement>('button.ic-rail-icon[aria-pressed="true"]');
+            const opener = rail.querySelector<HTMLButtonElement>(activePinSelector);
             const label = opener?.getAttribute("aria-label");
             if (!opener || !label) return onClose();
 
@@ -133,6 +133,6 @@ export function Workspace({ reads, pin, accountId, onClose, onMenu, onInvite, on
             {session => <OpenVisit address={pin.address} session={session}><Community reads={reads} address={pin.address} accountId={accountId} sidebar={slots.sidebar}
                 session={session} onMenu={onMenu} onInvite={onInvite} /></OpenVisit>}
         </Membership></SidebarLoader>, slots.page)}
-        {slots.title && ReactDOM.createPortal(<span className="ic-window-title">{pin.name} · Intercord</span>, slots.title)}
+        {slots.title && ReactDOM.createPortal(<span className="ic-window-title" aria-hidden="true">{pin.name} · Intercord</span>, slots.title)}
     </>;
 }

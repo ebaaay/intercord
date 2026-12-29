@@ -78,7 +78,7 @@ export function Composer({ room, people, draft, update, send, sent, clearSearch 
         if (reply) footer.current?.querySelector<HTMLElement>("[contenteditable=true],textarea")?.focus();
     }, [reply]);
     const editor = useRef<HTMLTextAreaElement>(null);
-    const footer = useRef<HTMLElement>(null);
+    const footer = useRef<HTMLDivElement>(null);
     const [sentCount, setSentCount] = useState(0);
     const [news, setNews] = useState("");
     const [fileError, setFileError] = useState(false);
@@ -174,7 +174,7 @@ export function Composer({ room, people, draft, update, send, sent, clearSearch 
     </Clickable>);
     // Screen readers may keep quiet about a busy part, and an upload takes minutes.
     const waiting = sending && !files.length;
-    return <footer className="ic-composer" ref={footer} tabIndex={-1} aria-busy={waiting} onKeyDownCapture={e => {
+    return <div className="ic-composer" ref={footer} tabIndex={-1} aria-busy={waiting} onKeyDownCapture={e => {
         if (e.key === "Escape" && (reply || sending) && !e.nativeEvent.isComposing) {
             e.preventDefault();
             e.stopPropagation();
@@ -230,7 +230,7 @@ export function Composer({ room, people, draft, update, send, sent, clearSearch 
         </div>}
         {canSend && <InviteWarning text={text} />}
         {canSend && <ErrorBoundary key={sentCount} fallback={() => null} onError={() => update(current => ({ ...current, plain: true }))}>
-            {!draft.plain && <div inert={sending}>
+            {!draft.plain && <div className="ic-native-editor" inert={sending}>
                 <DiscordComposer name={channel.name} audience={audience} draft={draft} change={text => update(changeDraft(draft, text, reply))}
                     submit={submit} attach={attach} />
             </div>}
@@ -263,5 +263,5 @@ export function Composer({ room, people, draft, update, send, sent, clearSearch 
             {remaining < 100 && <span role="status">{remaining}</span>}
         </div>}
         <div className="ic-announcements ic-upload-news" role="status">{news}</div>
-    </footer>;
+    </div>;
 }

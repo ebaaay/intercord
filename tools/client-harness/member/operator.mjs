@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import {randomUUID} from "node:crypto";
 import {once} from "node:events";
 import {mkdtemp, readFile, rm, writeFile} from "node:fs/promises";
 import {request as httpsRequest} from "node:https";
@@ -9,6 +8,7 @@ import {createInterface} from "node:readline";
 import {setTimeout as delay} from "node:timers/promises";
 import {Worker} from "node:worker_threads";
 import {acceptanceTarget, client, loadDesktop} from "../../../apps/vencord/fixtures/desktopAcceptance.mjs";
+import {memberMessages} from "../../../apps/vencord/fixtures/messageAcceptance.mjs";
 import {callback} from "../../../services/identity/test/productPeer.mjs";
 import {repository} from "../lib/config.mjs";
 import {start} from "../lib/exec.mjs";
@@ -20,6 +20,8 @@ const {address, origin, id} = acceptanceTarget;
 const host = new URL(origin).hostname;
 const issuerHost = "id.intercord.test";
 const policy = "/v1/communities/" + id;
+export const neighbour = {name: "Fixture Garden", domain: "garden.intercord.test", origin: "https://garden.intercord.test",
+  communityId: "0194ad36-298f-7b7a-aee5-a860e50fef24"};
 
 // Discord must receive this issuer callback. Search every other field, including other redirect_uri values.
 function oauthTraffic([method, path, headers, tails, body]) {
@@ -30,12 +32,13 @@ function oauthTraffic([method, path, headers, tails, body]) {
     route === "/api/oauth2/token" ? removeRedirect(body) : body];
 }
 
-async function gateway(directory, publicKey, cleanup) {
+async function gateway(directory, publicKey, cleanup, twoCommunities) {
   const key = join(directory, "public");
   await writeFile(key, publicKey, {mode: 0o400});
   const child = start("cargo", ["test", "--locked", "--manifest-path", "services/storage-mongo/Cargo.toml", "--test", "port", "--",
     "--ignored", "--exact", "desktop::supervisor::gateway", "--nocapture"], {
-    cwd: repository, env: {...process.env, INTERCORD_TEST_RUNNER: "client-harness", INTERCORD_HARNESS_ID_KEY: key}, stdio: ["pipe", "pipe", "inherit"]
+    cwd: repository, env: {...process.env, INTERCORD_TEST_RUNNER: "client-harness", INTERCORD_HARNESS_ID_KEY: key,
+      ...twoCommunities && {INTERCORD_HARNESS_TWO_COMMUNITIES: "1"}}, stdio: ["pipe", "pipe", "inherit"]
   });
   const closed = once(child, "close");
   cleanup.push(async () => {
@@ -43,11 +46,33 @@ async function gateway(directory, publicKey, cleanup) {
     const [status] = await closed;
     assert.equal(status, 0, "Member gateway fixture failed");
   });
-  for await (const line of createInterface({input: child.stdout})) {
-    const port = /\bharness-gateway (\d+)$/.exec(line)?.[1];
-    if (port) return Number(port);
+  const output = createInterface({input: child.stdout})[Symbol.asyncIterator]();
+  async function read(prefix) {
+    for (;;) {
+      const {done, value} = await output.next();
+      if (done) throw new Error("Member gateway fixture stopped before answering");
+      const start = value.indexOf(prefix);
+      if (start !== -1) return value.slice(start + prefix.length);
+    }
   }
-  throw new Error("Member gateway fixture did not start");
+  const ports = async () => {
+    const values = (await read("harness-gateway ")).split(" ").map(Number).slice(0, twoCommunities ? 2 : 1);
+    assert.ok(values.length === (twoCommunities ? 2 : 1) &&
+      values.every(port => Number.isInteger(port) && port > 0 && port <= 65535), "Invalid fixture gateway ports");
+    return values;
+  };
+  async function command(name, prefix) {
+    child.stdin.write(name + "\n");
+    return JSON.parse(await read(prefix));
+  }
+  return {ports: await ports(), moderationAudit: () => command("moderation-audit", "harness-audit "),
+    mediaAudit: () => command("media-audit", "harness-media "),
+    forumCounts: () => command("forum-counts", "harness-forum-counts "),
+    ownershipState: (pinProofs = false) => command(pinProofs ? "pin-ownership-proofs" : "ownership-state", "harness-ownership-state "),
+    async restart() {
+      child.stdin.write("restart\n");
+      return ports();
+    }};
 }
 
 function issuerLine(peer) {
@@ -62,7 +87,7 @@ function issuerLine(peer) {
   }};
 }
 
-export async function startMemberOperator(_host, {assets, build}) {
+export async function startMemberOperator(_host, {assets, build, extraPeople, twoCommunities}) {
   assert.ok(process.env.INTERCORD_TEST_MONGOD, "Set INTERCORD_TEST_MONGOD to the pinned MongoDB executable");
   const directory = await mkdtemp(join(tmpdir(), "ic-member-harness-"));
   const cleanup = [() => rm(directory, {recursive: true, force: true})];
@@ -72,7 +97,7 @@ export async function startMemberOperator(_host, {assets, build}) {
     assert.ok(!failed, "Member fixture cleanup failed");
   }
   try {
-    const worker = new Worker(new URL("issuer.mjs", import.meta.url));
+    const worker = new Worker(new URL("issuer.mjs", import.meta.url), {workerData: {extraPeople, neighbour: twoCommunities && neighbour}});
     cleanup.push(() => worker.terminate());
     async function call(command, fields) {
       const answer = once(worker, "message", {signal: AbortSignal.timeout(30_000)});
@@ -83,18 +108,27 @@ export async function startMemberOperator(_host, {assets, build}) {
     }
     const [peer] = await once(worker, "message", {signal: AbortSignal.timeout(20_000)});
     cleanup.push(() => call("close"));
-    const port = await gateway(directory, peer.publicKey, cleanup);
-    const line = openLine(port, host);
+    const backend = await gateway(directory, peer.publicKey, cleanup, twoCommunities);
+    const line = openLine(backend.ports[0], host);
+    const peers = twoCommunities ? [{...openLine(backend.ports[1], neighbour.domain), host: neighbour.domain,
+      address: neighbour.domain + "/retro", pinName: neighbour.name}] : [];
     const issuer = issuerLine(peer);
-    const operator = {...line, host, address, issuer, stop};
-    const ready = AbortSignal.timeout(20_000);
-    for (;;) {
-      const res = await line.request("check", policy);
-      await res.body.cancel();
-      if (res.ok) break;
-      assert.equal(res.status, 503, `Member discovery returned ${res.status}`);
-      await delay(50, undefined, {signal: ready});
+    let restarting;
+    const operator = {...line, host, address, issuer, stop, peers, pinName: twoCommunities ? "Retro Games" : undefined,
+      request: (...args) => restarting ? restarting.then(() => line.request(...args)) : line.request(...args),
+      desktopSockets: (via = "desktop") => line.sockets.filter((_, index) => line.connections[index].via === via)
+    };
+    async function readyGateway() {
+      const ready = AbortSignal.timeout(20_000);
+      for (;;) {
+        const res = await line.request("check", policy);
+        await res.body.cancel();
+        if (res.ok) break;
+        assert.equal(res.status, 503, `Member discovery returned ${res.status}`);
+        await delay(50, undefined, {signal: ready});
+      }
     }
+    await readyGateway();
 
     const ca = await readFile(join(build, "ca.crt"), "utf8");
     const front = await openFront({path: {port: 0, host: "127.0.0.1"}, tls: {
@@ -102,8 +136,21 @@ export async function startMemberOperator(_host, {assets, build}) {
     }, assets, operators: [operator], via: "fixture owner", faults: {}, activity() {}, violation() {}});
     cleanup.push(() => front.close());
     const native = await loadDesktop({gateway: {ca, port: front.port}, issuer: peer, pair: code => call("pair", {code, actor: "alice"})});
-    const owner = await client(native, 0);
+    let owner = await client(native, 0);
     cleanup.push(owner.close);
+    const directoryData = new Set();
+    const rememberDirectory = directory => {
+      for (const {id, name, topic} of [...directory.channels, ...directory.categories]) {
+        for (const value of [id, name, topic]) if (value) directoryData.add(value);
+      }
+      return directory;
+    };
+    const openMember = async (actor = "bob", expectedMember, inactive = false) => {
+      const native = await loadDesktop({gateway: {ca, port: front.port}, issuer: peer, pair: code => call("pair", {code, actor})});
+      const member = await client(native, actor === "bob" ? 1 : 2, expectedMember, undefined, undefined, inactive);
+      cleanup.push(member.close);
+      return member;
+    };
     const create = async name => {
       const {state, channel} = await owner.change({action: "create", channel: {name, type: "text", parent: null}});
       assert.equal(state, "saved", "Member fixture could not create a channel");
@@ -112,30 +159,76 @@ export async function startMemberOperator(_host, {assets, build}) {
     const second = await create("arcade-fixture");
     const hiddenName = "crew-only-fixture";
     const hidden = await create(hiddenName);
-    assert.deepEqual(await owner.change({action: "permissions", id: hidden, changes: [{type: "role", id: "everyone",
-      from: {allow: "0", deny: "0"}, to: {allow: "0", deny: "1024"}}]}), {state: "saved", channel: hidden}, "The host must save the fixture channel's deny rule");
-    return {...operator, owner, second, hidden, hiddenName, pair: code => call("pair", {code, actor: "bob"}),
-      async post(channel, content) {
-        return native.send(owner.event, address, origin, id, channel, content, randomUUID(), undefined, undefined, owner.visit);
+    async function deny(channel, from, to) {
+      const rule = deny => ({allow: "0", deny});
+      const result = await owner.change({action: "permissions", id: channel, changes: [{type: "role", id: "everyone",
+        from: rule(from), to: rule(to)}]});
+      assert.deepEqual(result, {state: "saved", channel}, "The host must save the fixture channel's deny rule");
+    }
+    await deny(hidden, "0", "1024");
+    // The owner's native client learned its channel list before the fixture created these rooms.
+    await owner.directory();
+    const seen = new Set();
+    function messages(channel, actor = owner) {
+      const actions = memberMessages(actor, channel);
+      const remember = message => { seen.add(message.id); return message; };
+      return {...actions, async post(content) {
+        const result = await actions.post(content);
+        return result.rateLimited ? result : remember(result);
+      }, async history() {
+        const {messages} = await actions.history();
+        return messages.map(remember);
+      }};
+    }
+    const forumData = new Set();
+    const media = new Set();
+    return {...operator, owner, second, hidden, hiddenName, openMember, rememberDirectory, ownershipState: backend.ownershipState,
+      moderationAudit: backend.moderationAudit, forumCounts: backend.forumCounts,
+      mediaAudit: backend.mediaAudit, rememberMedia: (...values) => values.forEach(value => media.add(value)),
+      rememberForumData: (...values) => values.forEach(value => forumData.add(value)),
+      async restart() {
+        const {name, membership: {direct}} = await (await line.request("check", policy)).json();
+        restarting = backend.restart().then(async ([port, other]) => {
+          line.setPort(port);
+          peers[0]?.setPort(other);
+          await readyGateway();
+        });
+        try {
+          await restarting;
+        } finally {
+          restarting = undefined;
+        }
+        const member = owner.memberId;
+        owner.close();
+        owner = await client(native, 0, member, name, direct);
+        cleanup.push(owner.close);
       },
+      pair: (code, actor = "bob", index) => call("pair", {code, actor, index}),
+      deny, messages, post: (channel, content) => messages(channel).post(content),
       async audit(sessions) {
         const {received, discordRequests, secrets} = await call("traffic");
         assert.ok(received.length && discordRequests.length && secrets.length, "The issuer and Discord peer must both record an OAuth exchange");
         const directory = await owner.directory();
         const data = [["host", host], ["community ID", id], ["community name", directory.name]];
+        for (const value of directoryData) data.push(["earlier channel or category data", value]);
+        for (const value of forumData) data.push(["forum data", value]);
+        for (const value of media) data.push(["attachment filename or ID", value]);
         for (const {id, name, topic} of [...directory.channels, ...directory.categories, ...directory.members]) {
           data.push(["directory ID", id], ["directory name", name], ["channel topic", topic]);
         }
         for (const {id} of directory.roles) data.push(["role ID", id]);
-        for (const {body, headers} of line.received) {
-          const {content, proof} = body ? JSON.parse(body) : {};
-          data.push(["message", content], ["community proof", proof], ["member bearer", headers.authorization?.split(" ")[1]]);
+        for (const {body, headers} of [line, ...peers].flatMap(peer => peer.received)) {
+          const {content, proof, reason} = body ? JSON.parse(body) : {};
+          data.push(["message", content], ["community proof", proof], ["moderation reason", reason],
+            ["member bearer", headers.authorization?.split(" ")[1]]);
         }
         for (const channel of directory.channels) {
-          const {messages} = await native.history(owner.event, address, origin, id, channel.id, owner.visit);
-          for (const message of messages) data.push(["message ID", message.id], ["message", message.content]);
+          if (channel.type !== "forum") {
+            for (const message of await messages(channel.id).history()) data.push(["message", message.content]);
+          }
         }
-        return findLeaks({operators: [operator], data, sessions: [...sessions, {answered: discordRequests.map(oauthTraffic), frames: []}], assets,
+        for (const message of seen) data.push(["message ID", message]);
+        return findLeaks({operators: [operator, ...peers], data, sessions: [...sessions, {answered: discordRequests.map(oauthTraffic), frames: []}], assets,
           member: {issuer: {received: [...issuer.received, ...received]}, secrets}});
       }};
   } catch (error) {

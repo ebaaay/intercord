@@ -109,11 +109,36 @@ function dialog(name, actions, extra) {
         async choose(label, value) { ui.find(label).props.select(value); await ui.settle(); }
     };
 }
+
+test("the select overlay receives expanded state for an invite choice only", () => {
+    const { inviteChoicePatch } = createRuntime().load("Invites.tsx", "inviteChoicePatch");
+    const [{ match, replace }] = inviteChoicePatch.replacement;
+    const source = '(id,open)=>({"aria-label":label,buttonRef:ref,' +
+        'buttonProps:{...null!=id?{id:id}:{},style:{marginLeft:-4},role:"combobox","aria-haspopup":"listbox","aria-controls":open?popup:void 0,"aria-expanded":open}})';
+    const render = new Function("label", "ref", "popup", "return " + source.replace(new RegExp(match.source.replaceAll("\\i", "[$\\w]+")), replace))("Expiry", null, "popup");
+    assert.equal(render("ic-invite-choice-1", false)["aria-expanded"], false);
+    assert.equal(render("ic-invite-choice-1", true)["aria-expanded"], true);
+    assert.equal(render("discord-select", true)["aria-expanded"], undefined);
+    assert.equal(render(undefined, false)["aria-expanded"], undefined);
+});
+
+test("the listbox exposes the navigation ID as the invite popup target", () => {
+    const { inviteListboxPatch } = createRuntime().load("Invites.tsx", "inviteListboxPatch");
+    const { match, replace } = inviteListboxPatch.replacement;
+    const source = '(props,tab,mode)=>({...props,role:"listbox",tabIndex:tab,"aria-multiselectable":"multiple"===mode,children:[]})';
+    const render = new Function("return " + source.replace(new RegExp(match.source.replaceAll("\\i", "[$\\w]+")), replace))();
+    assert.equal(render({ "data-list-id": "ic-invite-choice-1-options-2" }, -1, "single").id, "ic-invite-choice-1-options-2");
+    assert.equal(render({ "data-list-id": "discord-list" }, -1, "single").id, undefined);
+});
+
 test("nothing is created before the click, and the code is shown and copied once", async () => {
     const calls = [];
     const view = dialog("CreateInvite", { create: async (...args) => { calls.push(args); return { state: "created", invite: invite(1, { maxUses: 5, remaining: 5 }), code }; } });
     await view.ui.settle();
     assert.equal(calls.length, 0);
+    const controlIds = ["Expire after", "Max number of uses"].map(label => view.ui.find(label).props.id);
+    for (const id of controlIds) assert.match(id, /^ic-invite-choice-/);
+    assert.notEqual(...controlIds);
     assert.deepEqual(Array.from(view.ui.find("Expire after").props.options, ({ value }) => value), [1800, 3600, 21600, 43200, 86400, 604800]);
     await view.choose("Expire after", 604800);
     await view.choose("Max number of uses", 5);

@@ -16,7 +16,7 @@ import type { ReactNode } from "react";
 
 import { api, configured } from "./api";
 import { rememberInvite, splitInvite } from "./inviteCodes";
-import { openCreateInvite, openInviteManager } from "./Invites";
+import { inviteChoicePatch, inviteListboxPatch, openCreateInvite, openInviteManager } from "./Invites";
 import { forgetCommunity, keepOnlyAccount } from "./memberLifetime";
 import { canonicalAddress } from "./protocol";
 import { useRailItem } from "./listNavigator";
@@ -37,7 +37,7 @@ import type { Reads } from "./memberReads";
 import { hasUnreadBadge, subscribeUnreadBadges } from "./unreadBadge";
 import { Accounts } from "./Accounts";
 import { mayLeave, settingsFor } from "./SettingsScreen";
-import { bindList } from "./GuildChannels";
+import { bindList, channelCurrentPatch } from "./GuildChannels";
 import { DiscordSlot, memberVisits, Workspace } from "./Workspace";
 import { accountBookmarks, bookmarkFromAddress, markCommunityLeft, setAccountBookmarks, upsertCommunity, type AccountBookmarks } from "./accountDirectory";
 
@@ -242,11 +242,11 @@ function Icon({ accountId, pin, active, open }: { accountId: string; pin: Pin; a
         <div className="ic-rail-item">
             <Tooltip text={label} position="right">
                 {props => (
-                    <button {...props} {...item} role={undefined} className="ic-rail-icon" aria-label={label} aria-pressed={active}
+                    <button {...props} {...item} role="treeitem" className="ic-rail-icon" aria-label={label} aria-selected={active}
                         aria-description={unread ? "Unread messages" : undefined} data-unread={unread || undefined} onClick={open}
                         onFocus={() => { props.onFocus?.(); item.onFocus?.(); }}
                         onContextMenu={event => serverMenu(event, pin)}>
-                        {initials}
+                        <span className="ic-rail-initials" aria-hidden="true" data-initials={initials} />
                         <svg aria-hidden="true" viewBox="0 0 16 16">
                             <path d="M4 12 12 4M5 4h7v7" fill="none" stroke="currentColor" strokeWidth="2" />
                         </svg>
@@ -304,7 +304,7 @@ export default definePlugin({
     dependencies: ["UserSettingsAPI"],
     authors: [{ name: "Intercord", id: 0n }],
     settings,
-    patches: [...nativeMessagePatches, ...messageMenuPatches, replyBarPatch, sidebarPatch, memberListPatch, channelMenuPatch, {
+    patches: [...nativeMessagePatches, ...messageMenuPatches, replyBarPatch, sidebarPatch, memberListPatch, channelMenuPatch, channelCurrentPatch, inviteChoicePatch, inviteListboxPatch, {
         find: ".setGuildsTree(",
         replacement: { match: groupMap, replace: "$self.renderRail($&)" }
     }, {

@@ -28,10 +28,10 @@ export async function resolveCommunity(address: string, getJson: GetJson) {
         }
         messageActions = { version: 1 };
     }
-    let liveDelivery: { version: 1; } | undefined;
+    let liveDelivery: { version: 1; publicStream?: 1; } | undefined;
     if (record(metadata) && "liveDelivery" in metadata) {
         if (!record(metadata.liveDelivery) || metadata.liveDelivery.version !== 1) throw new Error("Unsupported live delivery");
-        liveDelivery = { version: 1 };
+        liveDelivery = { version: 1, ...metadata.liveDelivery.publicStream === 1 && { publicStream: 1 } };
     }
     const membership = parseMembership(metadata);
     if (membership && (guildSnapshot || messageActions || liveDelivery)) throw new Error("Unsupported membership");

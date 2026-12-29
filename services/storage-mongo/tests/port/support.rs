@@ -159,6 +159,11 @@ pub fn within(port: &mut Port, ms: u64, command: Value) -> (Value, Duration) {
     (reply, started.elapsed())
 }
 
+/// The time for a command that a test holds back and expects a decision from.
+/// With the default of 4.75 s a slow machine can pass the deadline while the
+/// commit is under way, also that of a refusal, and the answer is "unknown".
+pub const HELD_MS: u64 = 30_000;
+
 /// Give up on a command whose commit then takes effect after all.
 pub fn undecided(fixture: &Fixture, port: &mut Port, command: Value) {
     fixture.fail_commands(
@@ -559,7 +564,7 @@ pub fn while_committing(
             .expect("failpoint count")
     });
     std::thread::scope(|scope| {
-        let holding = scope.spawn(|| left.send(first));
+        let holding = scope.spawn(|| within(left, HELD_MS, first).0);
         // Every write of the first command is done and its commit is waiting.
         admin
             .run_command(doc! {"waitForFailPoint": "failCommand",
@@ -567,7 +572,7 @@ pub fn while_committing(
             .run()
             .checked();
         let before = aborted_transactions(admin);
-        let running = scope.spawn(|| right.send(second));
+        let running = scope.spawn(|| within(right, HELD_MS, second).0);
         // Nothing else runs on this server, so an aborted transaction is the
         // second command meeting the open one.
         let mut met = false;

@@ -8,7 +8,9 @@ import {createServer} from "node:net";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {createInterface} from "node:readline";
+import {Readable} from "node:stream";
 import {buffer} from "node:stream/consumers";
+import {pipeline} from "node:stream/promises";
 import WebSocket from "ws";
 import {hostHeaders} from "../../../services/storage-mongo/tests/port/hostProxy.mjs";
 import {repository} from "./config.mjs";
@@ -32,7 +34,9 @@ export function headerPairs({rawHeaders, rawTrailers}) {
 }
 
 export async function proxyRequest(connect, options, body) {
-  const req = connect({host: "127.0.0.1", agent: false, signal: AbortSignal.timeout(15_000), ...options});
+  // The front strips framing headers, and Node does not frame a DELETE body by itself.
+  const headers = {...options.headers, ...body !== undefined && {"content-length": Buffer.byteLength(body)}};
+  const req = connect({host: "127.0.0.1", agent: false, signal: AbortSignal.timeout(15_000), ...options, headers});
   req.end(body);
   const [res] = await once(req, "response");
   const bytes = await buffer(res);
@@ -43,15 +47,22 @@ export async function proxyRequest(connect, options, body) {
 // ones the gateway gets, raw all that the client sent, for a client that connects by itself.
 export function openLine(port, memberHost) {
   const received = [], sockets = [], connections = [], events = [];
+  let sequence = 0;
   return {
     received, sockets, connections, events,
-    async request(via, path, {method = "GET", headers = {}, raw = [], body} = {}) {
+    setPort(next) { port = next; },
+    async request(via, path, {method = "GET", headers = {}, raw = [], body, signal = AbortSignal.timeout(15_000)} = {}) {
       // Record before sending, including requests the gateway rejects.
       const record = {at: Date.now(), via, method, path, headers, raw, body: body?.toString(), status: "no answer"};
       received.push(record);
       const response = memberHost
         ? await proxyRequest(httpRequest, {port, path, method, headers: {...headers, ...hostHeaders(memberHost)}}, body)
-        : await fetch(`http://127.0.0.1:${port}${path}`, {method, headers, body, redirect: "error", signal: AbortSignal.timeout(15_000)});
+        : await fetch(`http://127.0.0.1:${port}${path}`, {method, headers, body, redirect: "error", signal});
+      record.answered = ++sequence;
+      if (memberHost && response.ok && method === "GET" && path.split("?")[0].endsWith("/directory")) {
+        const answer = await response.clone().json();
+        record.directoryDigests = answer.digests ?? (answer.unchanged === true ? new URLSearchParams(path.split("?")[1]).get("known") : undefined);
+      }
       record.status = response.status;
       return response;
     },
@@ -63,7 +74,7 @@ export function openLine(port, memberHost) {
       const headers = {...hostHeaders(memberHost), ...authorization && {authorization}};
       const socket = memberHost ? new WebSocket(url, {headers}) : new globalThis.WebSocket(url);
       sockets.push(socket);
-      socket.addEventListener("message", ({data}) => events.push({at: Date.now(), requests: received.length, ...JSON.parse(data)}));
+      socket.addEventListener("message", ({data}) => events.push({at: Date.now(), sequence: ++sequence, requests: received.length, via, ...JSON.parse(data)}));
       const send = socket.send.bind(socket);
       socket.send = data => {
         messages.push(data);
@@ -172,17 +183,24 @@ export async function startOperator(host) {
         "-subj", "/CN=" + host, "-keyout", key, "-out", certificate], {stdio: "ignore"});
       front = createTlsServer({key: await readFile(key), cert: await readFile(certificate)}, async (incoming, outgoing) => {
         try {
+          const streams = incoming.url.startsWith("/v1/public/live/");
+          const abort = new AbortController();
+          outgoing.once("close", () => abort.abort());
           const chunks = [];
           for await (const chunk of incoming) chunks.push(chunk);
           const {host: _host, connection: _connection, ...headers} = incoming.headers;
           const response = await request("browser", incoming.url, {
-            method: incoming.method, headers, raw: headerPairs(incoming), body: chunks.length ? Buffer.concat(chunks) : undefined
+            method: incoming.method, headers, raw: headerPairs(incoming), body: chunks.length ? Buffer.concat(chunks) : undefined,
+            signal: streams ? abort.signal : undefined
           });
           const reply = Object.fromEntries(["content-type", "access-control-allow-origin"]
             .map(name => [name, response.headers.get(name)]).filter(([, value]) => value));
-          outgoing.writeHead(response.status, reply).end(Buffer.from(await response.arrayBuffer()));
+          outgoing.writeHead(response.status, reply);
+          if (streams && response.body) await pipeline(Readable.fromWeb(response.body), outgoing);
+          else outgoing.end(Buffer.from(await response.arrayBuffer()));
         } catch {
-          outgoing.writeHead(502).end();
+          if (!outgoing.headersSent) outgoing.writeHead(502).end();
+          else outgoing.destroy();
         }
       }).listen(0, "127.0.0.1");
       await once(front, "listening");

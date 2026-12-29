@@ -54,7 +54,8 @@ function fixture(preferences = {}, i18n) {
     async function open(read, channels, index) {
         const row = list.GuildChannels({ channels, read, selected: "general", ids }).children[0](index);
         row.onContextMenu({ preventDefault: stub, stopPropagation: stub });
-        const [child] = (await menu).children;
+        const [boundary] = (await menu).children;
+        const [child] = boundary.children;
         return { row, item: child.type(child) };
     }
     // What the menu of a channel, or of the first category, offers to a manager.

@@ -101,7 +101,9 @@ export function openChannelMenu(event: MouseEvent, props: Props) {
             <Menu.MenuItem id="unavailable" label="Channel menu unavailable in this Discord build" disabled />
             {props.manage && manageChannelItems(props.manage, props.channel.id, props.channel.categoryId)}
         </Menu.Menu>;
-        if (!await loadChannelMenu()) return fallback;
-        return () => <ErrorBoundary fallback={fallback}><ChannelMenu {...props} /></ErrorBoundary>;
+        const loaded = await loadChannelMenu();
+        return () => <section aria-label="Intercord channel actions">
+            {loaded ? <ErrorBoundary fallback={fallback}><ChannelMenu {...props} /></ErrorBoundary> : fallback()}
+        </section>;
     });
 }

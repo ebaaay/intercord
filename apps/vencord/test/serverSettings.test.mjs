@@ -248,6 +248,23 @@ test("a page that loses its right during a save stays until the answer, and the 
     }
 });
 
+test("a dirty overview keeps its text and blocks saving as soon as the right is lost", async () => {
+    const screen = await open();
+    await screen.type(NAME, "Unsaved arcade");
+    await screen.type(DESCRIPTION, "Keep this description");
+    await screen.directory({ ...manager, can: {} });
+    assert.equal(screen.saveButton().props.disabled, true);
+    assert.match(screen.alert(), /You no longer have permission to save these changes/);
+    assert.deepEqual([NAME, DESCRIPTION].map(screen.value), ["Unsaved arcade", "Keep this description"]);
+    assert.equal(screen.ui.find(NAME).props.readOnly, true);
+    await screen.submit();
+    assert.deepEqual(screen.saves, []);
+    await screen.directory(manager);
+    assert.equal(screen.saveButton().props.disabled, false);
+    await screen.submit();
+    assert.equal(screen.saves.length, 1);
+});
+
 test("a page stays while it saves, and one that disappears never holds the window", async () => {
     let shown = true;
     const page = ({ guard }) => shown ? { type: Form, props: { guard, status: { focus: 0 }, dirty: false, saving: true } } : "Gone";

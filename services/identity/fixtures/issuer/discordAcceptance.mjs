@@ -22,11 +22,11 @@ const destination = Object.freeze({
     origin: "https://intercord.test", communityId: "0194ad36-298f-7b7a-aee5-a860e50fef23"
 });
 
-export async function startDiscordIssuer({ received, discordRequests, bobId } = {}) {
+export async function startDiscordIssuer({ received, discordRequests, bobId, usernames, extraPeople, neighbours = [] } = {}) {
     const cleanup = [];
-    const peer = await provider({ mock, after: run => cleanup.push(run) }, clientId, issuer, { received: discordRequests, bobId });
+    const peer = await provider({ mock, after: run => cleanup.push(run) }, clientId, issuer, { received: discordRequests, bobId, usernames, extraPeople });
     const app = createDiscordIdentity({
-        issuer, destination, clientId, clock: Date.now,
+        issuer, destinations: [destination, ...neighbours], clientId, clock: Date.now,
         signingSeed: randomBytes(32), memberKey: randomBytes(32), sessionKey: randomBytes(32)
     });
     const { ca, cert, key } = ephemeralTls(host);
@@ -71,7 +71,7 @@ export async function startDiscordIssuer({ received, discordRequests, bobId } = 
         return { visit, start, fails, jar };
     }
 
-    async function pair(handle, actor) {
+    async function pair(handle, actor, target = destination) {
         const member = visitor(), other = visitor();
         const before = { ...peer.stats };
         const spent = () => ({
@@ -107,11 +107,12 @@ export async function startDiscordIssuer({ received, discordRequests, bobId } = 
         assert.ok(!other.jar.has(identityCookie));
         assert.deepEqual(spent(), { grant: 2, profile: 1, rejected: 1 });
 
+        const name = "@" + (usernames?.[actor] ?? actor);
         const account = await member.visit("/pair");
-        assert.ok(account.status === 200 && account.body.includes("@" + actor) && account.body.includes('name="handle"'));
+        assert.ok(account.status === 200 && account.body.includes(name) && account.body.includes('name="handle"'));
         const review = await member.visit("/pair", { handle });
-        assert.ok(review.status === 200 && review.nonce && review.body.includes("@" + actor) &&
-            [destination.name, destination.origin, destination.communityId].every(text => review.body.includes(text)));
+        assert.ok(review.status === 200 && review.nonce && review.body.includes(name) &&
+            [target.name, target.origin, target.communityId].every(text => review.body.includes(text)));
         const approved = await member.visit("/consent", { nonce: review.nonce, action: "approve" });
         assert.ok(approved.status === 200 && approved.body.includes("Last step: go back to Discord"));
     }

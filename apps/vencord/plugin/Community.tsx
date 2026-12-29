@@ -15,7 +15,7 @@ import { offerModeration } from "./ModerationMenu";
 import { offerOwnership } from "./Ownership";
 import { createSettingsSource, offerSettings, openSettings } from "./SettingsScreen";
 import { leaveServer } from "./discordText";
-import { api as Native, directoryLive, type OwnershipState } from "./api";
+import { api as Native, directoryLive, type OwnershipState, webLive } from "./api";
 import type { MemberVisit } from "./Membership";
 import type { Channel } from "./chat";
 import { channelDraftKey, syncChannelDrafts, updateChannelDraft, type ChannelDrafts, type DraftAttachment } from "./draft";
@@ -23,6 +23,7 @@ import { keepDrafts, keptDrafts } from "./draftStore";
 import { guardHeldKeys, scrollPage } from "./messageKeys";
 import { focusView } from "./rowFocus";
 import { createDirectoryRefresh, reconcileDirectory } from "./directoryRefresh";
+import { createDirectoryTimer } from "./directoryTimer";
 import { createSpread } from "./liveSpread";
 import { refreshWhenShown } from "./shownRefresh";
 import { useTimeoutEnd } from "./TimeoutNotice";
@@ -97,6 +98,8 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
     const source = view?.source;
     const server = view?.server;
     const channel = view?.channel;
+    const publicWeb = !session && server?.liveDelivery?.publicStream === 1 ? webLive : undefined;
+    const publicHistory = publicWeb && channel && channel.type !== "forum" && channel.type !== "voice";
     const visible = useRef(server);
     const ids = useMemo(createViewIds, [server?.origin, server?.id, server?.guildSnapshot?.id]);
     const read = useMemberReads(useReadState(session ? null : accountId, address, server), server, session);
@@ -125,6 +128,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
     reloadReads.current = reload;
     const [expanded, setExpanded] = useState(() => window.innerWidth >= 1000);
     const refreshDirectory = useRef<() => void>(() => {});
+    const directoryTimer = useMemo(() => createDirectoryTimer(() => refreshDirectory.current(), !!webLive), []);
     const spread = useMemo(createSpread, []);
     useEffect(() => spread.stop, []);
     const forumRefresh = useRef<(idle?: boolean) => void>(() => {});
@@ -135,10 +139,13 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
 
     useTimeoutEnd(server?.timedOutUntil, () => refreshDirectory.current());
     // Outlives each directory, so that a new one neither restarts the wait nor drops a check.
-    useEffect(() => refreshWhenShown(() => {
-        refreshDirectory.current();
-        reloadReads.current?.();
-    }), []);
+    useEffect(() => {
+        if (publicWeb) return;
+        return refreshWhenShown(() => {
+            refreshDirectory.current();
+            reloadReads.current?.();
+        });
+    }, [publicWeb]);
 
     // Permissions may change while the community is open. Refresh the directory
     // independently of history so a newly inaccessible channel can be removed.
@@ -163,17 +170,33 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
             });
         }, () => document.hidden, resumeDirectory, () => visible.current ?? source);
         refreshDirectory.current = check;
-        const timer = setInterval(check, 60_000);
-        return () => {
-            stop();
-            clearInterval(timer);
-        };
+        return stop;
     }, [address, source, session]);
+
+    const origin = source?.origin;
+    const communityId = source?.id;
+    useEffect(() => {
+        if (origin === undefined || communityId === undefined) return;
+        directoryTimer.pace(false);
+        return directoryTimer.stop;
+    }, [address, origin, communityId, session, directoryTimer]);
+
+    // Empty communities still need notices about their public channel list.
+    useEffect(() => {
+        if (!origin || !publicWeb || publicHistory) return;
+        const stop = publicWeb(origin, "catalog", notice => {
+            directoryTimer.pace(notice !== "offline");
+            if (notice === "catalog" || notice === "activity") directoryTimer.notice(notice);
+            else if (!document.hidden) refreshDirectory.current();
+        });
+        return () => {
+            stop?.();
+            directoryTimer.pace(false);
+        };
+    }, [origin, publicWeb, publicHistory, directoryTimer]);
 
     // One socket for the whole visit. Opening it again after each new directory
     // would read the directory a second time.
-    const origin = source?.origin;
-    const communityId = source?.id;
     const followReads = !!source?.readState;
     useEffect(() => {
         const live = directoryLive;
@@ -190,6 +213,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
                 // The open channel asks for its notices on this same socket.
                 setLiveKey(key);
                 let notice = await first;
+                let healthy = false;
                 while (!stopped && notice !== "closed" && notice !== "revoked") {
                     pause = 2000;
                     if (notice === "reads") {
@@ -197,7 +221,10 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
                         notice = await live.nextDirectoryUpdate(key);
                         continue;
                     }
-                    if (notice !== "idle") {
+                    const refresh = notice !== "idle" && (notice !== "offline" || healthy);
+                    healthy = notice !== "offline";
+                    directoryTimer.pace(healthy);
+                    if (refresh) {
                         spread.run(() => {
                             // The directory does not say who owns the community.
                             readOwnership(true);
@@ -210,6 +237,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
                     notice = await live.nextDirectoryUpdate(key);
                 }
                 if (notice === "revoked") {
+                    if (!stopped) directoryTimer.stop();
                     // The notice says no more than this. An ordinary request learns why.
                     if (!stopped) await loadDirectory(address, session).catch(() => {});
                     if (!stopped) {
@@ -222,6 +250,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
                 // Polling continues while there is no live route.
             }
             if (stopped) return;
+            directoryTimer.pace(false);
             // The open channel's notices ended with it. It asks again on the new one.
             setLiveKey(undefined);
             // The native side ends a watch that nobody asked about for a minute,
@@ -236,7 +265,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
             setLiveKey(current => current === key ? undefined : current);
             live.unwatchDirectory(key);
         };
-    }, [origin, communityId, session, followReads, accountId, address]);
+    }, [address, origin, communityId, session, directoryTimer, followReads, accountId]);
 
     // The sign-in screens, the leave dialog and the sidebar still have the name
     // from the start of the visit.
@@ -407,6 +436,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
                     }, channel, title))} />
                 : <Conversation markRead={read.markRead} key={draftKey} arrived={read.arrived} newAfter={read.newAfter} room={{ ids, server, address, channel, session, refreshDirectory,
                 attachmentReceipts, liveKey, messageRefresh,
+                publicDirectory: publicHistory ? directoryTimer : undefined,
                 beginDelete: read.beginDelete,
                 revoked: session && !server.memberMessageActions ? session.disconnect : () => {
                     // Losing one channel does not end a visit. If the session is

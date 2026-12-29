@@ -1,5 +1,6 @@
 /* global document, window -- evaluated in the page */
-import {readFile} from "node:fs/promises";
+import {mkdir, mkdtemp, readFile, rm, writeFile} from "node:fs/promises";
+import {tmpdir} from "node:os";
 import {join} from "node:path";
 import "./config.mjs";
 import {account, answerApi, channel, guild, isGateway, serveGateway} from "./discord.mjs";
@@ -30,21 +31,27 @@ const disabledFeatures = [
 ];
 
 // Discord's live code runs in here, so the browser starts with Chromium's sandbox or not at all.
-export async function launch({trap, operator} = {}) {
+export async function launch({trap, operator, profile, contextOptions} = {}) {
   // Playwright reads the browser directory when it loads, after config.mjs has set it.
   const {chromium} = await import("playwright-core");
   const loopback = operator ? `MAP ${operator.host}:443 127.0.0.1:${operator.port}, ` : "";
   let browser;
   try {
-    browser = await chromium.launch({headless: true, chromiumSandbox: true, timeout: 60_000, args: [
+    const options = {headless: !profile, chromiumSandbox: true, timeout: 60_000, args: [
       // Lets the check below read the command line.
       "--enable-automation",
+      ...profile ? ["--no-proxy-server"] : [],
       `--host-resolver-rules=${loopback}MAP * ${trap ? "127.0.0.1:" + trap.port : "~NOTFOUND"}`,
       // Accepts the trap's own certificate, by its key, for every name. See trap.mjs.
       ...trap ? ["--ignore-certificate-errors-spki-list=" + trap.fingerprint] : [],
       "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
-      "--disable-features=" + disabledFeatures.join(",")
-    ]});
+      "--disable-features=" + [...disabledFeatures, ...profile ? [
+        "AutofillServerCommunication", "LoadingPredictorUseLocalPredictions", "LoadingPredictorUseOptimizationGuide"
+      ] : []].join(",")
+    ]};
+    browser = profile
+      ? (await chromium.launchPersistentContext(profile, {...options, ...contextOptions})).browser()
+      : await chromium.launch(options);
   } catch (error) {
     throw new Error(launchFailure(error.message), {cause: error});
   }
@@ -59,6 +66,14 @@ export async function launch({trap, operator} = {}) {
     throw error;
   }
   return browser;
+}
+
+async function quietProfile(directory) {
+  // Chrome's navigation predictor can preconnect to the main-frame origin
+  // before request interception, even with local predictions turned off.
+  const profile = join(directory, "Default");
+  await mkdir(profile);
+  await writeFile(join(profile, "Preferences"), JSON.stringify({net: {network_prediction_options: 2}}));
 }
 
 export function launchFailure(message) {
@@ -103,7 +118,7 @@ export function watchPage(session, violation) {
 // onSession hands over the session before the page loads, so a caller that gives up can still close it.
 // holdModule keeps back every script containing that text until session.release(), like a slow network.
 // bridge selects the desktop transport. webPort selects Vencord Web's transport to operators[0].
-export async function openDiscord({assets, build, start = "channel", operators = [], bridge, webPort, holdModule, onSession}) {
+export async function openDiscord({assets, build, start = "channel", operators = [], bridge, webPort, holdModule, onSession, headed}) {
   const web = webPort !== undefined;
   const violations = new Set();
   const violation = text => violations.add(text);
@@ -111,22 +126,37 @@ export async function openDiscord({assets, build, start = "channel", operators =
   const trap = await openTrap(text => {
     if (!leaving || !expectedWhileLeaving(text)) violation(text);
   });
-  const browser = await launch({trap, operator: web ? {host: operators[0].host, port: webPort} : undefined}).catch(async error => {
-    await trap.close();
-    throw error;
-  });
-  const context = await browser.newContext({
+  const contextOptions = {
     bypassCSP: true, serviceWorkers: "block", ignoreHTTPSErrors: web, viewport: {width: 1400, height: 900}, locale: "en-US", reducedMotion: "reduce"
-  });
+  };
+  let profile;
+  let browser;
+  let context;
+  const close = async () => {
+    try {
+      await browser?.close();
+    } finally {
+      await trap.close();
+      if (profile) await rm(profile, {recursive: true, force: true, maxRetries: 5});
+    }
+  };
+  try {
+    if (headed) {
+      profile = await mkdtemp(join(tmpdir(), "intercord-chromium-"));
+      await quietProfile(profile);
+    }
+    browser = await launch({trap, profile, contextOptions, operator: web ? {host: operators[0].host, port: webPort} : undefined});
+    context = browser.contexts()[0] ?? await browser.newContext(contextOptions);
+  } catch (error) {
+    await close();
+    throw error;
+  }
   const session = {browser, context, violations, answered: [], frames: [], log: [], errors: [], held: [], loading: new Set(), page: undefined};
   const released = new Promise(resolve => { session.release = resolve; });
   let last = Date.now();
   const activity = () => { last = Date.now(); };
   // Both may be called again, and after a failure.
-  session.close = async () => {
-    await browser.close();
-    await trap.close();
-  };
+  session.close = close;
   // Ends the page before its traffic is searched. A late request, or one sent on leaving, still counts.
   // Five seconds cover the plugin's longest short timer, its four-second poll.
   session.finish = async () => {
@@ -229,7 +259,7 @@ export async function openDiscord({assets, build, start = "channel", operators =
     document.head.append(style);
   }), css);
 
-  const page = session.page = await context.newPage();
+  const page = session.page = context.pages()[0] ?? await context.newPage();
   page.setDefaultTimeout(15_000);
   watchPage(session, violation);
   try {

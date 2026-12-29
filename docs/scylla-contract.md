@@ -133,6 +133,7 @@ lightweight transaction. A departure deletes the channels and raises
 `generation` in the same kind of batch. Without a transaction over the
 membership row, a mark can still land just after a departure, so readers must
 compare `generation` with the membership.
+
 ## Settings and channel changes
 
 Each change of the community's settings or of one channel writes one audit row,

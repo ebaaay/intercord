@@ -2,6 +2,7 @@ import type { PluginNative } from "@utils/types";
 
 import { createWebClient } from "./webClient";
 import { webHost } from "./webHost";
+import { watchWebLive } from "./webLive";
 
 type Desktop = PluginNative<typeof import("./native")>;
 const desktop = VencordNative.pluginHelpers?.Intercord as Desktop | undefined;
@@ -18,8 +19,8 @@ function browserApi() {
 export const api = desktop?.community ? desktop : browserApi();
 export const configured = !!desktop?.community || !!webHost;
 
-// Browser WebSockets can attach ambient cookies. Keep the browser on
-// credential-free fetch until it has a suitably isolated transport.
+// The web extension uses a credential-free fetch stream.
+export const webLive = !desktop?.community && webHost ? watchWebLive.bind(null, webHost) : undefined;
 export const live = desktop?.watch ? desktop : undefined;
 export const directoryLive = desktop?.watchDirectory ? desktop : undefined;
 export const messageLive = desktop?.watchMessages ? desktop : undefined;

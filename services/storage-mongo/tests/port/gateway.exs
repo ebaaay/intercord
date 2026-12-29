@@ -16,6 +16,12 @@ Logger.configure(level: :none)
 true = bound in 1..65_535
 IO.puts("ready " <> String.pad_leading(Integer.to_string(bound), 5, "0"))
 
+if System.get_env("INTERCORD_HARNESS_PROCESS_IDS") == "1" do
+  %{port: port} = :sys.get_state(Intercord.Gateway.MemberStore)
+  {:os_pid, worker} = Port.info(port, :os_pid)
+  IO.puts("#{System.pid()} #{worker}")
+end
+
 # Require a connected worker at shutdown. The outer subreaper checks that
 # every child actually exits, including any previous disconnected workers.
 "stop\n" = IO.gets("")
