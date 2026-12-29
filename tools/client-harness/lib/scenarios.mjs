@@ -61,6 +61,7 @@ export async function runScenario(scenario, {assets, build, transport, desktop: 
     // The gateway has its own limit for starting.
     await withLimit((async () => {
       const desktop = await start(open, {bridge});
+      let webPort;
       client = desktop.client;
       await scenario.run({
         ...desktop, bridge, operators,
@@ -71,7 +72,7 @@ export async function runScenario(scenario, {assets, build, transport, desktop: 
           return {...await start(open, {bridge: second}), bridge: second};
         },
         // Vencord Web: no desktop helpers, and the browser reaches the operator over TLS.
-        openWeb: async () => start(openDiscord, {webPort: await operators[0].listen()})
+        openWeb: async () => start(openDiscord, {webPort: await (webPort ??= operators[0].listen())})
       });
     })(), scenario.limit);
   } catch (error) {
