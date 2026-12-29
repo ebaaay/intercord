@@ -1,14 +1,14 @@
 import {readFile, rm} from "node:fs/promises";
 
-export async function signIn({client, session, operator, actor}) {
+export async function signIn({client, session, operator, actor, index = 0}) {
   const discord = await client.discordChannel();
-  await client.pin().click();
-  await approveSignIn({client, session, operator, actor});
+  await client.pin(index).click();
+  await approveSignIn({client, session, operator, actor, index});
   await joinIfOffered(client, actor);
   return discord;
 }
 
-export async function approveSignIn({client, session, operator, actor}) {
+export async function approveSignIn({client, session, operator, actor, index}) {
   const button = name => client.page.getByRole("button", {name, exact: true});
   await rm(session.pairFile, {force: true});
   await button("Sign in to join").click().catch(() => { throw new Error("The community must offer sign-in before joining"); });
@@ -23,7 +23,7 @@ export async function approveSignIn({client, session, operator, actor}) {
     const marks = session.log.flatMap(line => /^app: member-fixture: (dialog|browser|refused browser)$/.exec(line)?.[1] ?? []);
     throw new Error(`${error.message.split("\n")[0]} (issuer ${status.join(", ") || "not reached"}, fixture ${marks.join(", ") || "not reached"})`);
   });
-  await operator.pair(code, actor);
+  await operator.pair(code, actor, index);
 }
 
 export async function joinIfOffered(client, actor) {
