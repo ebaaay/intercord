@@ -103,8 +103,13 @@ fn every_command_refuses_a_member_without_access() {
             assert_eq!(reply, refused("denied"), "{} timed out", command.op);
         }
         if command.access != Access::Member {
-            let reply = port.send(request(command, "plain"));
-            assert_eq!(reply, refused("denied"), "{}", command.op);
+            let request = request(command, "plain");
+            // A thread in a channel that they cannot read is an unknown one.
+            let error = match request.get("thread") {
+                Some(_) => "not_found",
+                None => "denied",
+            };
+            assert_eq!(port.send(request), refused(error), "{}", command.op);
         }
     }
 
@@ -116,9 +121,14 @@ fn every_command_refuses_a_member_without_access() {
         {
             continue;
         }
-        let reply = port.send(request(command, "owner"));
+        let request = request(command, "owner");
+        let mut refusals = vec!["denied", "unauthorized"];
+        if request.get("thread").is_some() {
+            refusals.push("not_found");
+        }
+        let reply = port.send(request);
         assert!(
-            !["denied", "unauthorized"].contains(&reply["error"].as_str().unwrap_or_default()),
+            !refusals.contains(&reply["error"].as_str().unwrap_or_default()),
             "{} refused the owner",
             command.op
         );

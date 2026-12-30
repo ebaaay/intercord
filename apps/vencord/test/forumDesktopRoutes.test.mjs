@@ -308,8 +308,7 @@ test("private forum threads stay hidden from another member without revoking its
     const privatePosted = await native.forumPost(event, address, origin, id, "help", validPrivatePost, aliceVisit);
     await joinVisitor(event, bobVisit, "102", bob);
     const before = state.requests.length;
-    await assert.rejects(native.forumThread(event, address, origin, id, "help", privatePosted.thread.id, bobVisit),
-        /Forum request failed/);
+    assert.equal(await native.forumThread(event, address, origin, id, "help", privatePosted.thread.id, bobVisit), "missing");
     assert.equal(state.requests.length, before + 1);
     assert.deepEqual(await native.status(event, bobVisit), { state: "active", memberId: bob });
     assert.deepEqual(await native.forumList(event, address, origin, id, "help", bobVisit, { visibility: "private" }),
@@ -535,5 +534,7 @@ test("a cursor the host no longer accepts comes back as expired and keeps the se
     await assert.rejects(read(), /Forum request failed/);
     status = 503;
     await assert.rejects(read(cursor), /Forum request failed/);
+    status = 404;
+    assert.deepEqual([await read(), await read(cursor)], ["missing", "missing"]);
     assert.deepEqual(await native.status(event, aliceVisit), { state: "active", memberId: alice });
 });

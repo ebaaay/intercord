@@ -63,12 +63,11 @@ defmodule Intercord.Gateway.ChatController do
     directory = Retro.configured_directory()
 
     with {:ok, {limit, before}} <- history_query(conn.query_string),
-         %{} = channel <- Enum.find(directory.channels, &(&1.discordId == id)),
+         {:ok, channel} <- Retro.channel(id, :discordId),
          {:ok, fixtures, recent, ids} <- history(channel.id, before) do
       page = DiscordHistory.page(channel, directory.members, fixtures, recent, ids, limit, before)
       conn |> put_resp_header("cache-control", "no-store") |> json(page)
     else
-      nil -> error(conn, :not_found)
       {:error, status} -> error(conn, status)
     end
   end
@@ -114,7 +113,7 @@ defmodule Intercord.Gateway.ChatController do
     directory = Retro.configured_directory()
 
     with :ok <- authenticate(conn),
-         %{} = channel <- Enum.find(directory.channels, &(&1.discordId == id)),
+         {:ok, channel} <- Retro.channel(id, :discordId),
          :ok <- Retro.authorize(channel.id, :send),
          {:ok, conn, target, action} <- discord_action(conn, id),
          fixtures = DiscordHistory.fixture_ids(channel, Retro.messages(channel.id)),
@@ -126,7 +125,6 @@ defmodule Intercord.Gateway.ChatController do
         json(conn, message)
       end
     else
-      nil -> error(conn, :not_found)
       {:error, status} -> error(conn, status)
     end
   end
@@ -248,6 +246,16 @@ defmodule Intercord.Gateway.ChatController do
 
   defp valid_id?(value),
     do: is_binary(value) and Regex.match?(~r/\A[A-Za-z0-9_-]{1,128}\z/, value)
+
+  # A channel that guests cannot open, whether or not it exists.
+  defp error(%{path_info: ["api", "v10" | _]} = conn, :unavailable_channel) do
+    conn
+    |> RequestBody.finish()
+    |> put_status(:forbidden)
+    |> json(%{message: "Missing Access", code: 50_001})
+  end
+
+  defp error(conn, :unavailable_channel), do: error(conn, :forbidden)
 
   defp error(conn, status) do
     code = Plug.Conn.Status.code(status)

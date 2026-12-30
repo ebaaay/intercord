@@ -10,7 +10,7 @@ defmodule Intercord.Gateway.LiveTest do
 
   test "rejects missing upgrades, invalid cursors and unknown channels" do
     assert json_response(get(build_conn(), @path), 400)
-    assert json_response(get(build_conn(), "/v1/channels/unknown/live"), 404)
+    assert json_response(get(build_conn(), "/v1/channels/unknown/live"), 403)
     assert {:ok, nil} = LiveSocket.cursor("")
     assert {:ok, {"abc_1", 0}} = LiveSocket.cursor("seq=0&epoch=abc_1")
     assert {:ok, {"abc-1", 10}} = LiveSocket.cursor("epoch=abc-1&seq=10")
