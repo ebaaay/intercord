@@ -610,7 +610,7 @@ test("an open channel is marked again once another device has read it", async t 
     }
 });
 
-test("a page that comes before the read state counts as read now", async t => {
+test("a page that comes before the read state is read once that is known", async t => {
     const tick = clock(t), host = createHost();
     host.apply(0, [{ channel: "general", message: "msg-5", unread: true }, { channel: "news", message: "msg-3", unread: false }]);
     host.requests.length = 0;
@@ -620,12 +620,14 @@ test("a page that comes before the read state counts as read now", async t => {
     desktop.see("news", 3);
     desktop.start();
     await settle();
+    assert.deepEqual(desktop.unread(), ["general"], "until the open transcript has looked again");
+    desktop.see("general", 5);
     await tick(6000);
     assert.deepEqual(host.requests, [[1, [["general", "msg-5", false]]]], "and what was read already is not sent");
     assert.equal(host.read("general"), 5);
 });
 
-test("closing before the first host reply waits for its revision and sends the mark once", async t => {
+test("closing before the first host reply waits for it and lets the host decide about the mark", async t => {
     const tick = clock(t), host = createHost(), first = Promise.withResolvers();
     host.apply(0, [{ channel: "general", message: "msg-4", unread: false }]);
     host.requests.length = 0;
@@ -637,7 +639,7 @@ test("closing before the first host reply waits for its revision and sends the m
     assert.deepEqual(host.requests, []);
     first.resolve(host.state());
     await closed;
-    assert.deepEqual(host.requests, [[1, [["general", "msg-5", false]]]]);
+    assert.deepEqual(host.requests, [[0, [["general", "msg-5", false]]]]);
     assert.equal(host.read("general"), 5);
 });
 
@@ -785,4 +787,138 @@ test("a late retry of mark unread does not undo what was read on another device"
     await tick(16_000);
     assert.equal(host.read("general"), 9);
     assert.deepEqual(phone.unread(), []);
+});
+
+test("a read that waits behind a save does not undo the other device's mark unread", async t => {
+    const tick = clock(t), host = createHost(), answer = Promise.withResolvers();
+    host.apply(0, [{ channel: "general", message: "msg-4", unread: false }]);
+    host.requests.length = 0;
+    let sends = 0;
+    const laptop = device(t, host, { general: 6 }, { async save(revision, marks) {
+        if (++sends === 1) await answer.promise;
+        return host.apply(revision, marks);
+    } });
+    await laptop.start();
+    laptop.see("general", 5);
+    await tick(1000);
+    laptop.see("general", 6);
+    host.apply(1, [{ channel: "general", message: "msg-4", unread: true }]);
+    answer.resolve();
+    await settle();
+    await tick(60_000);
+    assert.equal(host.read("general"), 3);
+    assert.deepEqual(laptop.unread(), ["general"]);
+    assert.deepEqual(host.requests.slice(1).map(([revision]) => revision), [1], "the mark that waited is dropped");
+});
+
+test("a notice of the other device's mark unread drops the read that waits here", async t => {
+    const tick = clock(t), host = createHost();
+    host.apply(0, [{ channel: "general", message: "msg-5", unread: false }]);
+    const laptop = device(t, host, { general: 6 });
+    await laptop.start();
+    laptop.see("general", 6);
+    host.apply(1, [{ channel: "general", message: "msg-3", unread: true }]);
+    host.requests.length = 0;
+    await laptop.snapshot().reload();
+    assert.deepEqual(laptop.unread(), ["general"], "at once");
+    laptop.see("general", 6);
+    await tick(60_000);
+    assert.deepEqual(host.requests, []);
+});
+
+test("a read from before the first answer does not undo the other device's mark unread", async t => {
+    const tick = clock(t), host = createHost(), answer = Promise.withResolvers();
+    host.apply(0, [{ channel: "general", message: "msg-5", unread: false }]);
+    const laptop = device(t, host, { general: 5 }, { load: () => answer.promise });
+    void laptop.start();
+    laptop.see("general", 5);
+    host.apply(1, [{ channel: "general", message: "msg-5", unread: true }]);
+    answer.resolve(host.state());
+    await settle();
+    await tick(60_000);
+    assert.equal(host.read("general"), 4);
+    assert.deepEqual(laptop.unread(), ["general"]);
+});
+
+test("the open channel is read again after the first answer, which a view hears of", async t => {
+    const tick = clock(t), host = createHost();
+    // It was marked as unread earlier, so the host ignores marks from before that.
+    host.apply(0, [{ channel: "general", message: "msg-5", unread: true }]);
+    const laptop = device(t, host, { general: 5 });
+    laptop.snapshot().opened("general");
+    const { markRead } = laptop.snapshot();
+    laptop.see("general", 5);
+    await laptop.start();
+    assert.notEqual(laptop.snapshot().markRead, markRead, "a transcript watches its end again");
+    assert.equal(laptop.line().number, 4n);
+    laptop.see("general", 5);
+    await tick(5000);
+    assert.equal(host.read("general"), 5);
+    assert.deepEqual(laptop.unread(), []);
+});
+
+test("a change of mind is dropped when another device wrote meanwhile", async t => {
+    const tick = clock(t), host = createHost(), answer = Promise.withResolvers();
+    host.apply(0, [{ channel: "general", message: "msg-5", unread: false }]);
+    let sends = 0;
+    const laptop = device(t, host, { general: 5 }, { async save(revision, marks) {
+        if (++sends === 1) await answer.promise;
+        return host.apply(revision, marks);
+    } });
+    await laptop.start();
+    laptop.snapshot().markUnread("general");
+    await tick(0);
+    laptop.snapshot().markRead("general", "msg-5");
+    host.apply(1, [{ channel: "general", message: "msg-5", unread: true }]);
+    host.apply(2, [{ channel: "news", message: "msg-3", unread: false }]);
+    answer.resolve();
+    await settle();
+    await tick(60_000);
+    assert.equal(host.read("general"), 4);
+    assert.deepEqual(laptop.unread(), ["general"], "in doubt it is unread");
+});
+
+test("a channel that comes back shows what another device marked as unread meanwhile", async t => {
+    clock(t);
+    const host = createHost(), laptop = device(t, host);
+    host.apply(0, [{ channel: "general", message: "msg-5", unread: false }, { channel: "news", message: "msg-3", unread: false }]);
+    await laptop.start();
+    laptop.show({ general: 5 });
+    host.apply(1, [{ channel: "news", message: "msg-3", unread: true }]);
+    laptop.show({ general: 5, news: 3 });
+    await settle();
+    assert.deepEqual(laptop.unread(), ["news"]);
+});
+
+test("one notice for reading and marking as unread still leads to the new message", async t => {
+    clock(t);
+    const host = createHost(), laptop = device(t, host, { general: 5 });
+    host.apply(0, [{ channel: "general", message: "msg-5", unread: false }]);
+    await laptop.start();
+    host.apply(1, [{ channel: "general", message: "msg-6", unread: false }]);
+    host.apply(2, [{ channel: "general", message: "msg-6", unread: true }]);
+    await laptop.snapshot().reload();
+    assert.equal(laptop.behind(), 1);
+    laptop.show({ general: 6 });
+    assert.deepEqual(laptop.unread(), ["general"]);
+
+    const late = device(t, host, { general: 4 });
+    await late.start();
+    assert.equal(late.behind(), 1, "also when the first answer is ahead of the directory");
+});
+
+test("mark unread counts from the newest message that this device has shown", async t => {
+    const tick = clock(t), host = createHost(), laptop = device(t, host, { general: 5 });
+    host.apply(0, [{ channel: "general", message: "msg-5", unread: false }]);
+    await laptop.start();
+    laptop.snapshot().opened("general");
+    laptop.see("general", 6);
+    await tick(1000);
+    laptop.snapshot().markUnread("general");
+    assert.deepEqual(laptop.unread(), ["general"]);
+    await tick(5000);
+    assert.equal(host.read("general"), 5);
+    assert.deepEqual(laptop.unread(), ["general"], "although the directory has not named it yet");
+    laptop.show({ general: 5 });
+    assert.deepEqual(laptop.unread(), [], "the directory knows whether it was deleted");
 });

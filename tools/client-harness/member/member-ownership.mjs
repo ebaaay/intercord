@@ -181,8 +181,8 @@ export async function run({operators: [host, garden], openSecond, ...primary}) {
     const gardenPost = "Fixture second community retained message";
     const {id: gardenMessage} = await request(alice.auth(1), general, "POST", {content: gardenPost, nonce: randomUUID()}, 200, 1);
     // Both have the channel open. What they have read is stored too, so take the snapshot after that.
-    for (const view of users) await view.wait(() => garden.received.some(row => row.via === view.via && row.method === "POST" &&
-      row.path === base[1] + "/read-state" && row.status === 200 && JSON.parse(row.body).marks.some(({message}) => message === gardenMessage)),
+    for (const view of users) await view.wait(async () => (await request(view.auth(1), "/read-state", "GET", undefined, 200, 1))
+      .positions.some(({channel, message}) => channel === "general" && message === gardenMessage),
     "Both members must have saved that they read the second community's message");
     const gardenAnswers = () => Promise.all(users.flatMap(view => ["/directory", "/ownership", general, ...(view === alice ? ["/roles", "/settings"] : [])]
       .map(path => request(view.auth(1), path, "GET", undefined, 200, 1))));

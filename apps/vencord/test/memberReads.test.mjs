@@ -287,6 +287,30 @@ test("the line for new messages comes before the first unread one, not in a sear
     assert.deepEqual(show(4n, "hello"), [[false, true]]);
 });
 
+test("the open transcript looks at its end again once the host's state is known", async () => {
+    const host = createHost({ general: 4, news: 3 }), answer = Promise.withResolvers(), state = host.state();
+    host.state = () => answer.promise;
+    const { ui, shown } = openDevice(host);
+    await ui.settle();
+    const before = shown.conversation.markRead;
+    answer.resolve(state);
+    await ui.settle();
+    const after = shown.conversation.markRead;
+
+    const looks = [];
+    const view = createRuntime({ commit: (tree, all) => { for (const { props } of all(({ props }) => props?.ref && "current" in props.ref)) props.ref.current ??= {}; } });
+    const { Transcript } = view.load("Transcript.tsx", "Transcript", {
+        findComponentByCodeLazy: () => "divider", findByCodeLazy: () => () => false, useStateFromStores: () => 16, AccessibilityStore: {}, LocaleStore: { locale: "en" },
+        ScrollerAuto: ({ children }) => children, DiscordMessage: () => null, observeReadTail: (...args) => { looks.push(args); }
+    });
+    const props = {
+        ids: { message: id => id }, record: {}, messages: [{ id: "msg-5", authorId: alice, content: "text", createdAt: at }],
+        channel: text("general"), people: [], filter: "", find() {}
+    };
+    for (const markRead of [before, before, after, after]) view.render(Transcript, { ...props, markRead });
+    assert.equal(looks.length, 2);
+});
+
 test("only a message that comes while nobody looks can start the line", () => {
     const message = number => ({ id: "msg-" + number, authorId: alice, content: "text", createdAt: at });
     const document = { hidden: false, focus: true, hasFocus: () => document.focus, addEventListener() {}, removeEventListener() {}, getElementById: () => null };

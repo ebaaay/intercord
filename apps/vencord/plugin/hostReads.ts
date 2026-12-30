@@ -21,7 +21,9 @@ const about = (ms: number, extra = ms) => ms + Math.random() * extra;
 // What the host says this member has read, plus the marks it has not heard of
 // yet. Nothing is kept on this computer: a stored copy would link the channels
 // of a private community to the local Discord account.
-// `behind` says that another device has read a message newer than `latest`. Until
+// A mark keeps the revision at which it was made, so that the host can ignore one
+// from before a "mark unread" on another device. In doubt a channel is unread.
+// `behind` says that another device may know a message newer than `latest`. Until
 // the directory is read again, marking it as unread there would not show here.
 export function createHostReads(host: ReadsHost, notify: () => void, behind = () => {}) {
     let revision = 0;
@@ -70,23 +72,20 @@ export function createHostReads(host: ReadsHost, notify: () => void, behind = ()
         // A slow answer from before the last change.
         if (loaded && next.revision < revision) return;
         const before = new Map([...saved.keys()].map(channel => [channel, position(channel)]));
-        const first = !loaded;
+        const first = !loaded, earlier = saved;
+        // Two changes at once can be a message read and marked as unread again.
+        let missed = !first && next.revision > revision + 1;
         revision = next.revision;
         saved = new Map(next.positions.map(({ channel, message }) => [channel, messageNumber(message) ?? 0n]));
         loaded = true;
         if (first) {
             // The line shows where the member stopped, before this visit's marks.
-            if (line?.fresh) {
-                const after = saved.get(line.channel);
-                const seen = pending.get(line.channel);
-                line.after = seen && after !== undefined && seen.number <= after ? undefined : after;
-                if (seen) line.fresh = false;
-            }
-            // Whatever the member read before this answer, they read just now,
-            // after any "mark unread" on another device.
+            if (line?.fresh) line.after = saved.get(line.channel);
+            // The open channel is read again, now that its state is known. Other
+            // marks go out as they are, and the host decides.
+            if (phase === "open" && line) pending.delete(line.channel);
             for (const [channel, mark] of pending) {
                 if (mark.number <= (saved.get(channel) ?? 0n)) pending.delete(channel);
-                else mark.revision = revision;
             }
             // The first visit to this host, or to one that has just begun to
             // keep read state. As in Discord, what was there before is not new.
@@ -95,11 +94,14 @@ export function createHostReads(host: ReadsHost, notify: () => void, behind = ()
                     if (!pending.has(channel)) pending.set(channel, { number, unread: false, revision });
                 }
             }
-            return;
+        }
+        // Without a mark of this device, only another one's "mark unread" moves a position back.
+        if (!sent) for (const [channel, mark] of pending) {
+            if (!mark.unread && (saved.get(channel) ?? 0n) < (earlier.get(channel) ?? 0n)) pending.delete(channel);
         }
         // Another device marked this channel as unread. Leave it that way, also
         // when it is open here. If another device read on, follow that.
-        const missed = [...saved.keys()].some(channel => {
+        missed ||= [...saved.keys()].some(channel => {
             const now = position(channel), newest = latest.get(channel);
             return now !== undefined && newest !== undefined && now > newest &&
                 now > (sent?.get(channel) ?? before.get(channel) ?? 0n);
@@ -176,7 +178,7 @@ export function createHostReads(host: ReadsHost, notify: () => void, behind = ()
     }
 
     async function sendBatch() {
-        const { base, entries, marks } = batch();
+        const { base, entries, marks } = batch(), known = revision;
         try {
             const next = await host.save(base, marks);
             if (phase === "stopped") return false;
@@ -186,18 +188,26 @@ export function createHostReads(host: ReadsHost, notify: () => void, behind = ()
             }
             const wanted = new Map(entries.map(([channel]) => [channel, position(channel)]));
             for (const [channel, mark] of entries) {
-                const now = pending.get(channel);
-                if (now === mark) pending.delete(channel);
-                // The member changed their mind meanwhile. That came after this one.
-                else if (now && next !== "refused") now.revision = Math.max(now.revision, next.revision);
+                if (pending.get(channel) === mark) pending.delete(channel);
             }
             if (next === "refused") void load();
             else {
                 adopt(next, wanted);
+                for (const [channel, mark] of entries) {
+                    const now = pending.get(channel);
+                    if (!now) continue;
+                    // The member did something else meanwhile. That comes after this mark,
+                    // but not after what another device did. A read needs to be sure of it.
+                    const alone = now.unread || !mark.unread || next.revision <= known + 1;
+                    if (saved.get(channel) !== mark.number - (mark.unread ? 1n : 0n) || !alone) pending.delete(channel);
+                    else if (now.unread !== mark.unread) now.revision = next.revision;
+                }
                 // The host knew better, for example because another device marked
                 // the channel as unread after the member had read it here.
                 for (const [channel, old] of wanted) {
-                    if (old !== undefined && (position(channel) ?? 0n) < old) held.add(channel);
+                    if (old === undefined || (position(channel) ?? 0n) >= old) continue;
+                    held.add(channel);
+                    moveLine(channel);
                 }
             }
             return true;
@@ -301,8 +311,12 @@ export function createHostReads(host: ReadsHost, notify: () => void, behind = ()
             if (changed) notify();
         },
         markUnread(channel: string) {
-            const number = latest.get(channel);
+            const known = latest.get(channel), at = position(channel);
+            const number = known !== undefined && at !== undefined && at > known ? at : known;
             if (phase !== "open" || !loaded || number === undefined || unread(channel)) return;
+            // The transcript can be ahead of the directory. The next directory
+            // decides again, because the message may have been deleted by then.
+            latest.set(channel, number);
             held.add(channel);
             mark(channel, number, true, 0);
             moveLine(channel);
@@ -326,6 +340,9 @@ export function createHostReads(host: ReadsHost, notify: () => void, behind = ()
         reload: load
     };
 
+    // Not the same function, so that the open transcript looks again once loaded.
+    const beforeLoad: typeof actions.markRead = (...args) => actions.markRead(...args);
+
     return {
         start: load,
         updateChannels(channels: readonly Channel[]) {
@@ -335,15 +352,15 @@ export function createHostReads(host: ReadsHost, notify: () => void, behind = ()
                 if (number !== undefined) next.set(id, number);
             }
             // The host leaves out positions of channels that the member cannot see.
-            // One that comes back would look unread until the next answer.
-            const back = loaded && [...next.keys()].some(id => !latest.has(id) && !saved.has(id));
+            // Another device may have changed one that comes back.
+            const back = loaded && [...next.keys()].some(id => !latest.has(id));
             latest = next;
             if (back) void load();
         },
         finish,
         stop,
         snapshot: () => ({
-            ...actions, loaded, unread: new Set([...latest.keys()].filter(unread)),
+            ...actions, markRead: loaded ? actions.markRead : beforeLoad, loaded, unread: new Set([...latest.keys()].filter(unread)),
             newAfter: line?.after === undefined ? undefined : { channel: line.channel, number: line.after }
         })
     };

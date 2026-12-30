@@ -103,7 +103,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
     const visible = useRef(server);
     const ids = useMemo(createViewIds, [server?.origin, server?.id, server?.guildSnapshot?.id]);
     const refreshDirectory = useRef<() => void>(() => {});
-    const directoryTimer = useMemo(() => createDirectoryTimer(() => refreshDirectory.current(), !!webLive), []);
+    const directoryTimer = useMemo(() => createDirectoryTimer(() => refreshDirectory.current()), []);
     // Another device read a message that this directory doesn't have yet. The
     // timer asks at most once a minute, however fast the other device reads.
     const read = useMemberReads(useReadState(session ? null : accountId, address, server), server, session,
