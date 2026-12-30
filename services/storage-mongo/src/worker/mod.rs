@@ -95,6 +95,7 @@ enum Failure {
     RateLimited(chat::RateLimit),
     /// A limit on how many may exist. Waiting alone does not help.
     TooMany,
+    SearchTooManyWords,
     Invalid,
     Unavailable,
     Unknown,
