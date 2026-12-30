@@ -74,9 +74,12 @@ pub(super) trait PublicCommand: Request {
     fn run(self, host: &Host<'_>) -> Reply;
 }
 
-/// A private gateway decision whose answer outlives the transaction.
+/// A private gateway decision.
 pub(super) trait GatewayCommand: Request {
-    fn run(self, store: &Store<'_>) -> Reply;
+    /// As for a member's command: `true` if the answer outlives the transaction.
+    const NEEDS_SETTLED: bool;
+
+    fn run(self, worker: &Worker<'_>, store: &Store<'_>) -> Reply;
 }
 
 /// Starts a session from a fresh identity proof. Dispatch spends the proof.
@@ -154,10 +157,10 @@ pub(super) const fn public<C: PublicCommand>() -> Command {
 }
 
 pub(super) const fn gateway<C: GatewayCommand>() -> Command {
-    let mut registered = command::<C>(Access::Gateway, |_, store, body| {
-        parse::<C>(body)?.run(store)
+    let mut registered = command::<C>(Access::Gateway, |worker, store, body| {
+        parse::<C>(body)?.run(worker, store)
     });
-    registered.settled = true;
+    registered.settled = C::NEEDS_SETTLED;
     registered
 }
 
@@ -510,6 +513,18 @@ impl Worker<'_> {
         Err(Failure::Unauthorized)
     }
 
+    /// The live sign-ins that these keys stand for, each in its place. Only the
+    /// database knows whether their members are still active.
+    pub(super) fn live(&self, keys: &[Digest]) -> Vec<Option<Grant>> {
+        let grants = self.grants.lock().unwrap();
+        keys.iter()
+            .map(|key| match grants.present(&key.0) {
+                Presented::Live(grant) if grant.deadline.live() => Some(grant.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// Two parties hold this bearer. End the sign-in for both.
     fn reused(&self, key: &Key) -> Reply {
         self.grants.lock().unwrap().end(key);
@@ -810,7 +825,7 @@ mod tests {
             names
         };
         assert_eq!(open(Access::Public), ["ping", "settings"]);
-        assert_eq!(open(Access::Gateway), ["voice_review"]);
+        assert_eq!(open(Access::Gateway), ["channel_readers", "voice_review"]);
         assert_eq!(open(Access::Proof), ["join", "resume"]);
         assert_eq!(open(Access::SignOut), ["revoke"]);
         assert_eq!(

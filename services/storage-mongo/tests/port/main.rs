@@ -9,6 +9,7 @@ mod bans;
 mod catalog;
 mod channel_commands;
 mod channel_permissions;
+mod channel_readers;
 mod community_settings;
 mod consent_race;
 mod deadlines;
