@@ -21,11 +21,13 @@ use super::{
 };
 use intercord_storage::roles::{self, Action};
 use mongodb::bson::{doc, Bson};
-use serde::Deserialize;
+use serde::{de::Error as _, Deserialize, Deserializer, Serialize};
 use serde_json::json;
 use std::collections::BTreeSet;
 
-pub(super) const DELETE_EVENT: &str = "message_deleted";
+const DELETE_EVENT: &str = "message_deleted";
+// Keep 1 KiB below MemberStore's 1 MiB limit for transport and cursor overhead.
+const PAGE_REPLY_BYTES: usize = 1023 * 1024;
 
 pub(super) const FEATURE: Feature = Feature {
     commands: &[
@@ -36,8 +38,8 @@ pub(super) const FEATURE: Feature = Feature {
     ],
     // Both start empty, and MongoDB creates them with the first edit or deletion.
     collections: &[
-        optional("message_changes", read::message_changes),
-        optional("message_limits", read::message_limits),
+        optional("message_changes", read::later),
+        optional("message_limits", read::later),
     ],
 };
 
@@ -52,13 +54,33 @@ pub(super) struct MessagePage {
     /// The last change the client knows. It learns all later ones.
     #[serde(default, deserialize_with = "optional_non_null")]
     pub since: Option<Marker>,
+    /// What else to say about each message. Older gateways refuse a page with
+    /// fields they do not know, so they get only what they ask for.
+    #[serde(default, deserialize_with = "extras")]
+    pub with: BTreeSet<Extra>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Extra {
+    Reactions,
+}
+
+fn extras<'de, D: Deserializer<'de>>(input: D) -> Result<BTreeSet<Extra>, D::Error> {
+    let named = Vec::<Extra>::deserialize(input)?;
+    let extras: BTreeSet<_> = named.iter().copied().collect();
+    if named.is_empty() || extras.len() != named.len() {
+        return Err(D::Error::custom("invalid list of extras"));
+    }
+    Ok(extras)
 }
 
 request!(
     MessagePage,
     "message_page",
-    optional: ["before", "since"],
-    example: { "session": "b".repeat(64), "channel": "general", "before": 50, "since": "0" }
+    optional: ["before", "since", "with"],
+    example: { "session": "b".repeat(64), "channel": "general", "before": 50, "since": "0",
+        "with": ["reactions"] }
 );
 
 #[derive(Deserialize)]
@@ -155,9 +177,12 @@ impl MemberCommand for MessagePage {
 
     fn run(input: &Self, ctx: &mut Context<'_>, granted: TextGrant) -> MongoResult<Reply> {
         let manages = manages(ctx, &granted, &input.channel)?;
-        let MessagePage { before, since, .. } = *input;
-        ctx.store
-            .message_page(ctx.session, &input.channel, before, since, manages)
+        let reactions = input.with.contains(&Extra::Reactions);
+        let viewer = Viewer {
+            manages,
+            reactions: reactions.then_some(ctx.actor.member.as_str()),
+        };
+        ctx.store.message_page(ctx.session, input, viewer)
     }
 }
 
@@ -216,12 +241,15 @@ impl MemberCommand for MessageDelete {
     }
 }
 
-pub(super) fn edit_hash(seq: i64, content: &str) -> MongoResult<String> {
-    tagged_hash(2, &(seq, content))
+/// Who reads a page.
+struct Viewer<'a> {
+    manages: bool,
+    /// The member whose own reactions to mark, if the page shows reactions.
+    reactions: Option<&'a str>,
 }
 
 /// Whether the member may delete the messages of others in this channel.
-fn manages(ctx: &Context<'_>, granted: &TextGrant, channel: &str) -> MongoResult<bool> {
+pub(super) fn manages(ctx: &Context<'_>, granted: &TextGrant, channel: &str) -> MongoResult<bool> {
     let permissions = roles::permissions(
         &granted.config,
         Some((&ctx.actor.member, ctx.actor.revision)),
@@ -235,7 +263,7 @@ fn manages(ctx: &Context<'_>, granted: &TextGrant, channel: &str) -> MongoResult
 
 /// What an earlier request with this nonce was. Posts have receipts without a
 /// kind in the same collection, so one nonce never means two things.
-enum Receipt {
+pub(super) enum Receipt {
     New,
     /// This exact request.
     Repeated,
@@ -245,14 +273,19 @@ enum Receipt {
 }
 
 impl Store<'_> {
-    fn message_nonce(&self, channel: &str, member: &str, nonce: impl Into<Bson>) -> Document {
+    pub(super) fn message_nonce(
+        &self,
+        channel: &str,
+        member: &str,
+        nonce: impl Into<Bson>,
+    ) -> Document {
         let mut key = self.channel_key(channel);
         key.insert("author", member);
         key.insert("nonce", nonce);
         key
     }
 
-    fn receipt(
+    pub(super) fn receipt(
         &self,
         session: &mut ClientSession,
         key: &Document,
@@ -283,40 +316,44 @@ impl Store<'_> {
     fn message_page(
         &self,
         session: &mut ClientSession,
-        channel: &str,
-        before: Option<i64>,
-        since: Option<Marker>,
-        manages: bool,
+        request: &MessagePage,
+        viewer: Viewer<'_>,
     ) -> MongoResult<Reply> {
-        let mut rows = self.newest_messages(session, channel, before, PAGE + 1)?;
+        let MessagePage {
+            ref channel,
+            before,
+            since,
+            ..
+        } = *request;
+        let rows = self.newest_messages(session, channel, before, PAGE + 1)?;
         let more = rows.len() > PAGE as usize;
-        rows.truncate(PAGE as usize);
-        rows.reverse();
-        let next_before = rows.first().filter(|_| more).map(|(seq, _)| *seq);
-        let mut messages: Vec<_> = rows.into_iter().map(|(_, message)| message).collect();
+        let mut messages: Vec<_> = rows
+            .into_iter()
+            .take(PAGE as usize)
+            .map(|(_, message)| message)
+            .collect();
         self.mark_deleted_parents(session, channel, &mut messages)?;
         let latest = self.latest_change(session, channel)?;
-        let changes = match since {
-            Some(since) => self.changes_since(session, channel, since, latest)?,
+        let mut changes = match since {
+            Some(since) => {
+                self.changes_since(session, channel, since, latest, viewer.reactions.is_some())?
+            }
             None => Changes::default(),
         };
-        let authors: BTreeSet<_> = messages
-            .iter()
-            .chain(&changes.updated)
-            .map(|message| message.author_id.as_str())
-            .collect();
-        Ok(Ok(json!({
-            "ok":true,
-            "authors":authors,
-            "messages":messages,
-            "nextBefore":next_before,
-            // For the controls that a client shows. Each deletion checks again.
-            "canManage":manages,
-            "change":latest,
-            "updated":changes.updated,
-            "deleted":changes.deleted,
-            "reset":changes.reset
-        })))
+        if let Some(member) = viewer.reactions {
+            let shown = messages.iter_mut().chain(&mut changes.updated);
+            let numbered = shown.map(|message| Ok((message.number()?, message)));
+            let numbered = numbered.collect::<MongoResult<_>>()?;
+            self.add_reactions(session, channel, member, numbered)?;
+            changes = changes.bounded()?;
+        }
+        Ok(Ok(page_reply(
+            &messages,
+            more,
+            viewer.manages,
+            latest,
+            &changes,
+        )?))
     }
 
     /// The message as it is now, which may be newer than a repeated request.
@@ -345,7 +382,7 @@ impl Store<'_> {
             ..
         } = request;
         let key = self.message_nonce(channel, actor, nonce.as_str());
-        let hash = edit_hash(*seq, content)?;
+        let hash = tagged_hash(2, &(seq, content))?;
         let repeated = match self.receipt(session, &key, "edit", *seq, Some(&hash))? {
             Receipt::New => false,
             Receipt::Repeated => true,
@@ -454,6 +491,7 @@ impl Store<'_> {
             .session(&mut *session)
             .run()?;
         self.withdraw_files(session, channel, &message)?;
+        self.drop_reactions(session, channel, *seq)?;
         self.record_change(session, channel, *seq, Change::Delete, now)?;
         self.count_change(session, channel, actor, now)?;
         let posted = *row.get_datetime("createdAt").map_err(|_| corrupt())?;
@@ -479,5 +517,118 @@ impl Store<'_> {
             .session(session)
             .run()?;
         Ok(Ok(json!({"ok":true, "id":id, "replay":false})))
+    }
+}
+
+fn json_bytes(value: &impl Serialize) -> MongoResult<usize> {
+    serde_json::to_vec(value)
+        .map(|bytes| bytes.len())
+        .map_err(|_| corrupt())
+}
+
+/// Keep the whole reply in budget, starting with the newest messages. When the
+/// byte limit shortens a page, the cursor is the oldest message actually sent.
+fn page_reply(
+    messages: &[Message],
+    more: bool,
+    manages: bool,
+    latest: Marker,
+    changes: &Changes,
+) -> MongoResult<serde_json::Value> {
+    let mut reply = json!({
+        "ok":true, "authors":[], "messages":[], "nextBefore":i64::MAX,
+        "canManage":manages, "change":latest,
+        "updated":changes.updated, "deleted":changes.deleted, "reset":changes.reset
+    });
+    let mut bytes = json_bytes(&reply)?;
+    let mut authors: BTreeSet<_> = changes
+        .updated
+        .iter()
+        .map(|message| message.author_id.as_str())
+        .collect();
+    // One separator per entry is an upper bound, including the first entry.
+    for author in &authors {
+        bytes += json_bytes(author)? + 1;
+    }
+    if bytes > PAGE_REPLY_BYTES {
+        return Err(corrupt());
+    }
+    let mut page = Vec::new();
+    for message in messages {
+        let author = message.author_id.as_str();
+        let author_bytes = if authors.contains(author) {
+            0
+        } else {
+            json_bytes(&author)? + 1
+        };
+        bytes += json_bytes(message)? + 1 + author_bytes;
+        if bytes > PAGE_REPLY_BYTES {
+            break;
+        }
+        authors.insert(author);
+        page.push(message);
+    }
+    let next_before = if more || page.len() < messages.len() {
+        Some(page.last().ok_or_else(corrupt)?.number()?)
+    } else {
+        None
+    };
+    page.reverse();
+    reply["authors"] = json!(authors);
+    reply["messages"] = json!(page);
+    reply["nextBefore"] = json!(next_before);
+    Ok(reply)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::worker::message_reactions::Reaction;
+
+    /// Every message has its own author, 20 reactions, an edit and a deleted
+    /// parent, so that each part of the answer counts.
+    #[test]
+    fn the_largest_page_ends_exactly_below_the_limit() {
+        let latest = format!("{}.{}", i64::MAX, "f".repeat(24));
+        let latest: Marker = serde_json::from_value(json!(latest)).unwrap();
+        let messages: Vec<_> = (0..50)
+            .map(|n| Message {
+                id: format!("msg-{}", i64::MAX - n),
+                author_id: format!("m_{n:a>43}"),
+                content: "🟩".repeat(6_000),
+                created_at: "2026-12-29T00:00:00.000Z".into(),
+                edited_at: Some("2026-12-29T00:00:00.000Z".into()),
+                reply_to: None,
+                parent_deleted: true,
+                attachments: Vec::new(),
+                reactions: Reaction::widest(),
+            })
+            .collect();
+        let changes = Changes::default();
+        let sent = |messages: &[Message]| {
+            let reply = page_reply(messages, true, true, latest, &changes).unwrap();
+            let count = reply["messages"].as_array().unwrap().len();
+            assert_eq!(reply["authors"].as_array().unwrap().len(), count);
+            assert_eq!(
+                reply["nextBefore"],
+                i64::MAX - i64::try_from(count).unwrap() + 1
+            );
+            (serde_json::to_vec(&reply).unwrap().len(), count)
+        };
+        let (bytes, count) = sent(&messages);
+        assert!((1..50).contains(&count));
+
+        // Fill the rest of the budget byte by byte, over the edge.
+        let mut messages = messages;
+        let room = PAGE_REPLY_BYTES - bytes;
+        let mut largest = 0;
+        for extra in room - 40..room + 40 {
+            messages[0].content = "🟩".repeat(6_000) + &"a".repeat(extra);
+            let (bytes, now) = sent(&messages);
+            assert!(bytes <= PAGE_REPLY_BYTES, "{bytes}");
+            assert!(now == count || now == count - 1);
+            largest = largest.max(bytes);
+        }
+        assert!(largest + 10 > PAGE_REPLY_BYTES, "{largest}");
     }
 }

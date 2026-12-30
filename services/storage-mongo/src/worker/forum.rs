@@ -19,9 +19,8 @@ pub(super) const MAX_LIMIT: usize = 50;
 const DETAIL_MESSAGES: i64 = 200;
 const MAX_CURSOR_CHARS: usize = 1024;
 const MAX_TITLE_CHARS: usize = 100;
-pub(super) const POST_CREATED: &str = "forum_post_created";
-pub(super) const REPLY_CREATED: &str = "forum_reply_created";
-pub(super) const THREAD_UPDATED: &str = "forum_thread_updated";
+const POST_CREATED: &str = "forum_post_created";
+const REPLY_CREATED: &str = "forum_reply_created";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Sort {
@@ -44,7 +43,7 @@ impl Visibility {
         }
     }
 
-    pub(super) fn parse_exact(value: &str) -> Option<Self> {
+    fn parse_exact(value: &str) -> Option<Self> {
         match value {
             "public" => Some(Self::Public),
             "private" => Some(Self::Private),
@@ -52,7 +51,7 @@ impl Visibility {
         }
     }
 
-    pub(super) fn as_str(self) -> &'static str {
+    fn as_str(self) -> &'static str {
         match self {
             Self::Public => "public",
             Self::Private => "private",
@@ -233,26 +232,26 @@ fn can_send(config: &Config, access: &Access<'_>, channel: &Channel) -> MongoRes
 pub(super) struct ThreadRow {
     id: String,
     pub(super) channel: String,
-    pub(super) visibility: Visibility,
+    visibility: Visibility,
     title: String,
-    pub(super) author: String,
+    author: String,
     tags: Vec<String>,
-    pub(super) starter_seq: i64,
+    starter_seq: i64,
     pinned: bool,
     locked: bool,
     archived: bool,
-    pub(super) created_order: i64,
-    pub(super) activity_order: i64,
-    pub(super) created_at: DateTime,
-    pub(super) activity_at: DateTime,
-    pub(super) revision: i64,
+    created_order: i64,
+    activity_order: i64,
+    created_at: DateTime,
+    activity_at: DateTime,
+    revision: i64,
 }
 
-pub(super) struct MessageRow {
+struct MessageRow {
     id: String,
-    pub(super) author: String,
+    author: String,
     content: String,
-    pub(super) created_at: DateTime,
+    created_at: DateTime,
     starter: bool,
 }
 
@@ -295,78 +294,9 @@ fn canonical_string(value: &Value) -> MongoResult<String> {
     Ok(serialized)
 }
 
-/// The request hash, the stored text and the parsed response of a
-/// `forum_nonces` row.
-pub(super) fn parse_receipt(row: &Document) -> MongoResult<(String, String, Value)> {
-    if row.len() != 3 {
-        return Err(corrupt());
-    }
-    let hash = string_field(row, "hash")?.to_owned();
-    if hash.len() != 64
-        || hash
-            .bytes()
-            .any(|byte| !byte.is_ascii_hexdigit() || byte.is_ascii_uppercase())
-    {
-        return Err(corrupt());
-    }
-    let stored = string_field(row, "response")?.to_owned();
-    let response: Value = serde_json::from_str(&stored).map_err(|_| corrupt())?;
-    if canonical_string(&response)? != stored {
-        return Err(corrupt());
-    }
-    Ok((hash, stored, response))
-}
-
 fn request_hash(value: &Value) -> MongoResult<String> {
     let bytes = serde_json::to_vec(value).map_err(|_| corrupt())?;
     Ok(hex::encode(Sha256::digest(bytes)))
-}
-
-/// The hash of a request for a new thread. It depends on the order of the
-/// fields, so that must never change. Receipts from before private threads
-/// do not name a visibility.
-pub(super) fn post_hash(
-    channel: &str,
-    content: &str,
-    tags: &[String],
-    title: &str,
-    visibility: Option<Visibility>,
-) -> MongoResult<String> {
-    let mut request = json!({
-        "channel": channel,
-        "content": content,
-        "tags": canonical_tags(tags),
-        "title": title
-    });
-    if let Some(visibility) = visibility {
-        request["visibility"] = json!(visibility.as_str());
-    }
-    request_hash(&request)
-}
-
-pub(super) fn reply_hash(thread: &str, content: &str) -> MongoResult<String> {
-    request_hash(&json!({"content": content, "thread": thread}))
-}
-
-/// Only what the request changes is part of its hash.
-pub(super) fn update_hash(
-    thread: &str,
-    pinned: Option<bool>,
-    locked: Option<bool>,
-    archived: Option<bool>,
-) -> MongoResult<String> {
-    let mut request = Map::new();
-    request.insert("thread".to_owned(), json!(thread));
-    for (name, value) in [
-        ("pinned", pinned),
-        ("locked", locked),
-        ("archived", archived),
-    ] {
-        if let Some(value) = value {
-            request.insert(name.to_owned(), json!(value));
-        }
-    }
-    request_hash(&Value::Object(request))
 }
 
 fn with_replay(mut response: Value, replay: bool) -> MongoResult<Value> {
@@ -645,7 +575,7 @@ impl Store<'_> {
         key
     }
 
-    pub(super) fn parse_thread(&self, row: &Document, thread: &str) -> MongoResult<ThreadRow> {
+    fn parse_thread(&self, row: &Document, thread: &str) -> MongoResult<ThreadRow> {
         exact_key(row, &self.thread_key(thread))?;
         if !valid_thread_id(thread) {
             return Err(corrupt());
@@ -715,14 +645,14 @@ impl Store<'_> {
         })
     }
 
-    pub(super) fn parse_message(
+    fn parse_message(
         &self,
         row: &Document,
-        thread: &str,
+        thread: &ThreadRow,
         seq: i64,
         starter: bool,
     ) -> MongoResult<MessageRow> {
-        exact_key(row, &self.forum_message_key(thread, seq))?;
+        exact_key(row, &self.forum_message_key(&thread.id, seq))?;
         let author = string_field(row, "author")?.to_owned();
         let content = string_field(row, "content")?.to_owned();
         let created_at = *row.get_datetime("createdAt").map_err(|_| corrupt())?;
@@ -745,7 +675,7 @@ impl Store<'_> {
         })
     }
 
-    pub(super) fn message_value(&self, message: &MessageRow) -> MongoResult<Value> {
+    fn message_value(&self, message: &MessageRow) -> MongoResult<Value> {
         Ok(json!({
             "id": message.id,
             "authorId": message.author,
@@ -754,7 +684,7 @@ impl Store<'_> {
         }))
     }
 
-    pub(super) fn thread_value(&self, thread: &ThreadRow) -> MongoResult<Value> {
+    fn thread_value(&self, thread: &ThreadRow) -> MongoResult<Value> {
         Ok(json!({
             "id": thread.id,
             "channelId": thread.channel,
@@ -817,7 +747,7 @@ impl Store<'_> {
                 self.forum_message_key(&thread.id, seq),
             )?
             .ok_or_else(corrupt)?;
-        self.parse_message(&row, &thread.id, seq, starter)
+        self.parse_message(&row, thread, seq, starter)
     }
 
     fn starter(&self, session: &mut ClientSession, thread: &ThreadRow) -> MongoResult<MessageRow> {
@@ -874,10 +804,26 @@ impl Store<'_> {
         let Some(row) = self.read(session, "forum_nonces", key)? else {
             return Ok(None);
         };
-        parse_receipt(&row).map(Some)
+        if row.len() != 3 {
+            return Err(corrupt());
+        }
+        let hash = string_field(&row, "hash")?.to_owned();
+        if hash.len() != 64
+            || hash
+                .bytes()
+                .any(|byte| !byte.is_ascii_hexdigit() || byte.is_ascii_uppercase())
+        {
+            return Err(corrupt());
+        }
+        let stored = string_field(&row, "response")?.to_owned();
+        let response: Value = serde_json::from_str(&stored).map_err(|_| corrupt())?;
+        if canonical_string(&response)? != stored {
+            return Err(corrupt());
+        }
+        Ok(Some((hash, stored, response)))
     }
 
-    pub(super) fn verify_receipt_shape(response: &Value, keys: &[&str]) -> MongoResult<()> {
+    fn verify_receipt_shape(response: &Value, keys: &[&str]) -> MongoResult<()> {
         let object = response.as_object().ok_or_else(corrupt)?;
         if object.get("ok") != Some(&json!(true))
             || object.contains_key("replay")
@@ -1053,16 +999,14 @@ impl Store<'_> {
         {
             return Ok(Err(Failure::Invalid));
         }
-        let hashed = |visibility| {
-            post_hash(
-                request.channel,
-                request.content,
-                request.tags,
-                request.title,
-                visibility,
-            )
-        };
-        let hash = hashed(Some(request.visibility))?;
+        let requested = canonical_tags(request.tags);
+        let hash = request_hash(&json!({
+            "channel": request.channel,
+            "content": request.content,
+            "tags": requested,
+            "title": request.title,
+            "visibility": request.visibility.as_str()
+        }))?;
         let nonce_key = self.nonce_key("post", request.channel, access.member, request.nonce);
         let seen = self.counter(session)?;
         if let Some((stored_hash, _stored, mut response)) =
@@ -1073,10 +1017,16 @@ impl Store<'_> {
             // same post without the visibility field. Only a public request
             // can match such a receipt.
             let legacy_receipt = stored_hash != hash;
-            if legacy_receipt
-                && (request.visibility != Visibility::Public || stored_hash != hashed(None)?)
-            {
-                return Ok(Err(Failure::Conflict));
+            if legacy_receipt {
+                let legacy_hash = request_hash(&json!({
+                    "channel": request.channel,
+                    "content": request.content,
+                    "tags": requested,
+                    "title": request.title
+                }))?;
+                if request.visibility != Visibility::Public || stored_hash != legacy_hash {
+                    return Ok(Err(Failure::Conflict));
+                }
             }
             let thread_id = response["thread"]["id"].as_str().ok_or_else(corrupt)?;
             let thread = self.load_thread(session, thread_id)?.ok_or_else(corrupt)?;
@@ -1349,7 +1299,7 @@ impl Store<'_> {
                 return Err(corrupt());
             }
             previous = seq;
-            let message = self.parse_message(&row, &thread.id, seq, seq == thread.starter_seq)?;
+            let message = self.parse_message(&row, thread, seq, seq == thread.starter_seq)?;
             messages.push(self.message_value(&message)?);
         }
         if messages.is_empty() {
@@ -1380,7 +1330,10 @@ impl Store<'_> {
         {
             return Ok(Err(Failure::Invalid));
         }
-        let hash = reply_hash(request.thread, request.content)?;
+        let hash = request_hash(&json!({
+            "content": request.content,
+            "thread": request.thread
+        }))?;
         let nonce_key = self.nonce_key("reply", request.thread, access.member, request.nonce);
         let seen = self.counter(session)?;
         if let Some((stored_hash, _stored, mut response)) =
@@ -1506,12 +1459,18 @@ impl Store<'_> {
         {
             return Ok(Err(Failure::Invalid));
         }
-        let hash = update_hash(
-            request.thread,
-            request.pinned,
-            request.locked,
-            request.archived,
-        )?;
+        let mut payload = Map::new();
+        payload.insert("thread".to_owned(), json!(request.thread));
+        if let Some(pinned) = request.pinned {
+            payload.insert("pinned".to_owned(), json!(pinned));
+        }
+        if let Some(locked) = request.locked {
+            payload.insert("locked".to_owned(), json!(locked));
+        }
+        if let Some(archived) = request.archived {
+            payload.insert("archived".to_owned(), json!(archived));
+        }
+        let hash = request_hash(&Value::Object(payload))?;
         let nonce_key = self.nonce_key("update", request.thread, access.member, request.nonce);
         let seen = self.counter(session)?;
         if let Some((stored_hash, _stored, mut response)) =
@@ -1581,13 +1540,13 @@ impl Store<'_> {
         )?;
         self.write_nonce(session, nonce_key, &hash, &core)?;
         let mut audit_id = self.forum_key();
-        audit_id.insert("event", THREAD_UPDATED);
+        audit_id.insert("event", "forum_thread_updated");
         audit_id.insert("thread", &thread.id);
         audit_id.insert("revision", thread.revision);
         self.write_audit_outbox(
             session,
             audit_id,
-            THREAD_UPDATED,
+            "forum_thread_updated",
             order,
             access.member,
             access.generation,

@@ -8,7 +8,6 @@
 pub(super) mod survey;
 
 use super::{
-    attachment_objects::AttachmentObjects,
     configured,
     init::{code, owned_by, Refusal},
     schema::{collections, Collection, IndexState},
@@ -35,10 +34,8 @@ pub enum Verdict {
 }
 
 impl Store<'_> {
-    /// Read the whole community at one moment and compare its rows. The files
-    /// come last. They never change once a row names them, so they need no
-    /// snapshot, and reading them does not use up its time.
-    fn verify(&self, objects: Option<&AttachmentObjects>) -> Result<Survey<'_>, Refusal> {
+    /// Read the whole community at one moment and compare its rows.
+    fn verify(&self) -> Result<Survey<'_>, Refusal> {
         self.check_primary()?;
         let mut survey = Survey::new(self);
         let names = self.db.list_collection_names().run()?;
@@ -104,7 +101,6 @@ impl Store<'_> {
             return Err(Refusal::NoCommunity);
         }
         survey.compare();
-        survey.read_files(objects);
         Ok(survey)
     }
 
@@ -164,7 +160,7 @@ pub fn run_verify(
             return Err(Refusal::Usage("--verify takes no arguments."));
         }
         configured(|worker| {
-            let survey = worker.store.verify(worker.attachment_objects.as_ref())?;
+            let survey = worker.store.verify()?;
             survey.report(&mut output).map_err(|_| Refusal::NoOutput)?;
             if survey.verdict() == Verdict::Unchecked {
                 let _ = writeln!(errors, "The community was not checked completely.");

@@ -207,26 +207,23 @@ It reads all rows as they were at one moment, so the community can stay in use, 
 
 - a missing collection or index, a row that the worker cannot read, and a collection that this version does not know, unless its rows name another community,
 - the owner, roles, timeouts, bans, consents, invites and removed channels, compared with the members and the audit history, for example an invite that was revoked but exists, or a member who is banned,
-- joins, departures, kicks, timeouts and ownership transfers that the audit history should have but does not, or the other way round,
-- messages, uploads and forum writes without their request receipt, audit row or outbox row, and the reverse,
-- edits and deletions without their receipt or their row in `message_changes`, a deleted message that exists again, and a receipt that still describes one,
-- a gap in the numbers of a channel's messages or changes, and read marks beyond the last message,
-- messages, uploads, forum text and threads that differ from their receipt or last edit, for example a private thread that became public, and a thread that is not in the state its last update left,
-- a message counter that does not match the rows it counted,
-- every attachment: its row, its receipt, its file, the SHA-256 of its content, and that nobody but the uploader can open one that is in no message.
+- joins, departures, kicks, timeouts and ownership transfers that the audit history should have but does not, or the other way round.
+
+**This version checks only a part of the community.** Not yet: messages with their edits, deletions, reactions and read marks, uploads and their files, the forum, and whether the message counter fits. Every answer names each of these in a line that starts with `NOT CHECKED`, with the number of rows that were not checked, and the exit code is never 0. So exit code 2 without a `PROBLEM` line says that nothing is wrong in the part that was checked, and nothing about the rest.
 
 | Exit code | Meaning |
 | --- | --- |
-| 0 | No problems found |
+| 0 | Not used yet |
 | 1 | Damage found. Stdout starts with `Checked` and names each problem and how often it occurs |
-| 2 | The check could not be completed, or the command is not known. Stderr says why |
+| 2 | No damage in the part that was checked, or the check could not be completed, or the command is not known. Stderr says why |
 
 ```text
-Checked 75 rows and 1 attachment files.
-PROBLEM attachments: files that are missing: 1
+Checked 48 rows and 0 attachment files.
+PROBLEM bans: bans that are missing: 1
+NOT CHECKED messages: rows that this version cannot check yet: 12
 ```
 
-The output holds no names, IDs or content. One lost row can cause several problems. A damaged row or file does not stop the check. Without `INTERCORD_ATTACHMENT_OBJECT_DIR` the files are not read: a line that starts with `NOT CHECKED` says how many, and the exit code is 2 unless there is other damage. Versions from before `--verify` answer it with exit code 1 and no output, so a script should also look for `Checked`.
+The output holds no names, IDs or content. One lost row can cause several problems. A damaged row does not stop the check. Versions from before `--verify` answer it with exit code 1 and no output, so a script should also look for `Checked`.
 
 The exit code is also 2 for a community that still needs [`--upgrade`](#upgrading-an-existing-community), and other damage is reported all the same. A community that a newer version has upgraded is not read at all.
 
@@ -234,10 +231,7 @@ The exit code is also 2 for a community that still needs [`--upgrade`](#upgradin
 
 A line that starts with `Note` is not damage:
 
-- `files without an upload` are left by an upload that failed. They are also what remains if the rows of an upload that nobody posted are lost.
-- `older data` was written by a version that stored less, and the worker still accepts it: uploads without a receipt (before [#173](https://github.com/ebaaay/intercord/pull/173)), removed channels without a record of it (before [#161](https://github.com/ebaaay/intercord/pull/161)), and timeouts that were numbered from zero after someone joined again (before [#207](https://github.com/ebaaay/intercord/pull/207)). An upload counts as damage instead if it is newer than the first one that is stored as a file or has an ID of its own, because those always had a receipt. So does a removed channel with a message that is newer than the first upload or thread. If this community never ran such a version, treat the note as a loss.
-
-- `files that only their uploader can open` were posted by an older worker after the upgrade. Run `--upgrade` again.
+- `older data` was written by a version that stored less, and the worker still accepts it: timeouts that were numbered from zero after someone joined again (before [#207](https://github.com/ebaaay/intercord/pull/207)).
 - `values that differ from the last save` and `values that clients cannot show` are community settings that were changed in the database. If nobody did that, treat the note as damage.
 
 It cannot notice a loss that nothing else records:
@@ -245,13 +239,13 @@ It cannot notice a loss that nothing else records:
 - an invite that is gone, or one that has its uses back, and the audit row of one that was revoked,
 - a pending ownership consent, a spent sign-in proof, the receipt of an ownership transfer, the audit row of a role, channel or settings change, or a removed channel that had no messages and was not deleted through `delete_channel`,
 - older community settings, or a Discord ID that is missing or belongs to another member,
-- the time of a chat message, as long as the day is right, and an edit that a later one replaced,
-- what a member has read, and their recent times in `message_limits`,
-- several collections that are all from the same older moment, for example `messages`, `nonces` and `chat_counters`, or `attachments` and `attachment_nonces`. Always restore a whole backup.
+- several collections that are all from the same older moment, for example `members` and `audit`. Always restore a whole backup.
 
 Sessions are never stored, so there are none to check.
 
-On a small virtual machine with three cores that was also busy with other work, 400,000 messages, a tenth of them edited, took 10 seconds and 120 MB of memory. Each further message needs about 190 bytes. MongoDB lets one consistent read take 300 seconds by default. A community that needs longer ends with exit code 2, and the answer names the setting to change, `minSnapshotHistoryWindowInSeconds`, and a value for it. Attachment files are read afterwards and do not count.
+MongoDB lets one consistent read take 300 seconds by default. A community that needs longer ends with exit code 2, and the answer names the setting to change, `minSnapshotHistoryWindowInSeconds`, and a value for it.
+
+The collections in `NOT_YET` in [survey.rs](src/worker/verify/survey.rs) wait for their check and name `read::later` meanwhile. A new collection does not belong there.
 
 Every collection that a feature lists must name its check in [read.rs](src/worker/verify/survey/read.rs), or the worker does not compile. Links to other rows belong in [compare.rs](src/worker/verify/survey/compare.rs). Every storage test ends with `--verify`, so a new field, event or row that its check does not know fails the tests of the feature that writes it. A test that damages rows itself calls `skip_final_check` and says why.
 
@@ -475,7 +469,7 @@ What stays after a deletion:
 
 Two collections belong to this. MongoDB creates them with the first edit or deletion, so an upgrade needs no preparation:
 
-- `message_changes` has one row for each edit and deletion, numbered per channel, without content or author. `message_page` returns a marker of the last change, and with that marker in `since` also what became of every message that changed after it. A client that was away learns of edits and deletions in pages it scrolled back to. The marker has a random part, so after a restore a change with the same number does not pass for the one the client knew. After more than 100 changes, more than 256 KiB of changed messages or an unknown marker, the answer says `reset`, and the client starts again from the newest page. A restore that also undid posts is noticed only if the client knew a change that is gone. Sessions end with the worker, so stop it for a restore. The rows are never pruned.
+- `message_changes` has one row for each edit, deletion and change of reactions, numbered per channel, without content or author. `message_page` returns a marker of the last change, and with that marker in `since` also what became of every message that changed after it. A client that was away learns of edits and deletions in pages it scrolled back to. The marker has a random part, so after a restore a change with the same number does not pass for the one the client knew. After more than 100 changes (1,000 with reactions), more than 100 changed messages, more than 256 KiB of them or an unknown marker, the answer says `reset`, and the client starts again from the newest page. A restore that also undid posts is noticed only if the client knew a change that is gone. Sessions end with the worker, so stop it for a restore. The rows are never pruned.
 - `message_limits` has one row per member and channel. It allows ten edits and deletions in ten seconds and remembers when deleted posts were written, so that deleting a message does not end slowmode or free a place in the burst limit. Edits and deletions neither wait for slowmode nor start it. A refused one says how long to wait, as for posts.
 
 Deleted rows are never removed, so pages and the channel directory skip them through an index. Two more indexes keep the cost of a deletion apart from how much its author has written. The worker runs without all three, only slower. `--init` creates them. On an existing database, run this in `mongosh`, connected to the `intercord` database. Older workers can keep running meanwhile. Do it at a quiet time: each build reads the whole collection, which slows everything else down while it lasts.
@@ -489,6 +483,27 @@ db.nonces.createIndex({ "_id.origin": 1, "_id.community": 1, "_id.channel": 1, "
 The worker starts to use the first one at the next readiness check after its build has ended, without a restart. An index that is still being built counts as missing, also a required one. Without them, reading a channel behind a million deleted messages took about a second and the channel list 1.5 seconds, and deleting a message of someone with a million receipts 1.4 seconds, each while everyone else waits. With them, a page took 13 ms, the channel list 22 ms and a deletion under 20 ms, as with 100,000 rows.
 
 The older `history` and `history_page` commands keep their exact answers for older gateways. They leave out deleted messages and do not mention replies or edits. **Replace every worker of a community before anyone replies, edits or deletes.** After the first of these, a worker from before this version answers `unavailable` for every page of messages in that channel that would show a reply, an edited or a deleted message. Its channel list still works, but can name a deleted message as the newest. For the same reason, do not go back to one later. The same holds for a file: an upload without `scoped` that this version stored has an ID of its own, and an older worker that gets the same request again answers `unavailable`. A post repeated by an older gateway after an edit is answered with the text it sent.
+
+Members react to messages with `react`, which says whether their own reaction with one emoji should be there. Repeating it changes nothing, so it carries no nonce. The permission rules follow Discord's [reaction endpoints](https://docs.discord.com/developers/resources/message#create-reaction) and [timeout permissions](https://docs.discord.com/developers/topics/permissions#permissions-for-timed-out-members).
+
+- Everyone who can read the channel may join a reaction and take back their own. Being the first with an emoji on a message needs `ADD_REACTIONS` (64). `--init` gives it to `@everyone`, as Discord does. **On an existing community, only the owner and administrators can start a reaction until the owner gives `ADD_REACTIONS` to a role.**
+- A message has at most 20 different emoji. The 21st is refused with `conflict`.
+- With `MANAGE_MESSAGES`, `reactions_remove` takes away one member's reaction, one emoji or all of them, whatever the member's rank. A new request uses the reaction allowance and stores a nonce receipt even when nothing was removed. An actual removal also writes one `reactions_removed` audit row. Repeating a receipt does not remove newer reactions.
+- Only Unicode emoji are accepted, from the table of the `emojis` crate. Different spellings of one emoji are stored as one. An emoji from a newer worker is shown by an older one, but the older one refuses to add it.
+
+`message_page` includes reactions only with `"with": ["reactions"]`, because an older gateway refuses a page with a field that it does not know. `reactors` names the members who used one emoji, 100 at a time, also those who have left. MongoDB creates the two collections on their first write, so an upgrade needs no preparation.
+
+- `message_reactions` has one row for each member who reacted to a message and one row with the counts, which change together. Deleting the message deletes them in the same transaction. **A worker from before reactions leaves these rows behind when it deletes a message.** Nobody can read them, and they stay until someone removes them by hand.
+- `reaction_limits` has one row per member. Twenty writes are allowed at once and then two a second, in all channels together and apart from posts and edits.
+
+The complete `message_page` reply is at most 1,047,552 JSON bytes (1,023 KiB),
+including the authors, the change list and every reaction. That leaves 1 KiB
+below the gateway's port limit for framing and the HTTP cursor. A short page
+continues from the oldest message it returned. The `updated` array still has
+its own 256 KiB limit and asks the client to reset if it exceeds that limit.
+Each `reactors` reply is at most 4,836 bytes with 100 member IDs. A reaction
+write reply is at most 8,761 bytes, counting 20 entries, 19 digits for each count
+and a conservative six JSON bytes for each of the 64 bytes allowed per emoji.
 
 The `directory` command returns the owner, roles, channels and active members as one viewer may see them, in sections with digests. See [the member directory](../../docs/member-directory.md). It reads no messages apart from the newest ID of each visible channel, and it needs no collection or index of its own. The older `channels` command lists active members only: authors who left come with the history page that shows them.
 
@@ -510,6 +525,7 @@ As in Discord, a timed-out member keeps only [`VIEW_CHANNEL` and `READ_MESSAGE_H
 | `channels`, `directory`, `ownership`, `channel_read` | every settings, channel, role, permission, invite, ban and moderation command, also those that only read |
 | `history`, `history_page`, `message_page`, `attachment_get` | `post`, `message_edit`, `attachment_upload`, `voice_admit` |
 | `message_delete` for one's own message | `message_delete` for the message of somebody else |
+| `reactors` and `react` to remove one's own | `react` to add one and `reactions_remove` |
 | `forum_list`, `forum_thread`, `forum_thread_page` | `forum_post`, `forum_reply`, `forum_update`, and `forum_list` for the archive |
 | | `consent_ownership`, `transfer_ownership` and every command that does not say `DURING_TIMEOUT` |
 
@@ -682,13 +698,15 @@ Use a complete, validated database on a replica set. `--init` creates one. The a
 | channel_tombstones | origin, community, channel | Nonnegative removal revision; retained to fence identifier reuse |
 | invites | origin, community, digest | Boolean revoked; int32 remaining (0 to 1000); int64 expires (Unix milliseconds). Rows from the invite commands also have id, inviter, maxUses (int32) and BSON datetime createdAt |
 | bans | origin, community, member | Pairwise actor, int64 createdAt (Unix ms), optional discord_id and reason; unique per Discord ID in a community; deleted when the ban is lifted |
-| audit | member (full member key), generation (int64), scoped transfer revision, scoped transfer, timeout, timeout removal, kick, ban, unban, invite, settings or channel request, or scoped forum event key | event: joined, left, kicked, banned, invite_created, invite_revoked, ownership_transferred, ownership_transfer_receipt, timeout_applied, timeout_removed, member_kicked, member_banned, member_unbanned, settings_changed, channel_changed, forum_post_created, forum_reply_created, forum_thread_updated or message_deleted (with actor, actorGeneration, channel, seq, the author as target and createdAt); forum events include actor, actorGeneration, channel, thread and event-specific starterId, visibility, messageId or lifecycle booleans |
+| audit | member (full member key), generation (int64), scoped transfer revision, scoped transfer, timeout, timeout removal, kick, ban, unban, invite, settings or channel request, or scoped forum event key | event: joined, left, kicked, banned, invite_created, invite_revoked, ownership_transferred, ownership_transfer_receipt, timeout_applied, timeout_removed, member_kicked, member_banned, member_unbanned, settings_changed, channel_changed, forum_post_created, forum_reply_created, forum_thread_updated or message_deleted (with actor, actorGeneration, channel, seq, the author as target and createdAt), or reactions_removed (with actor, actorGeneration, channel, seq, createdAt and, unless it removed all, emoji and target; the key also has the actor and the request nonce); forum events include actor, actorGeneration, channel, thread and event-specific starterId, visibility, messageId or lifecycle booleans |
 | proofs | origin, community, proof (lowercase SHA-256 hex) | BSON datetime expires, TTL index with expireAfterSeconds 0 |
 | chat_counters | origin, community | int64 next, initially 0; optional int64 departures fence |
-| messages | origin, community, channel, seq (int64) | author, content, BSON datetime createdAt, logical `messageId` decimal string and UTC `bucket` (legacy rows derive these from seq); optional attachments, replyTo (an earlier seq, int64) and BSON datetime editedAt, not before createdAt. A deleted message has only BSON datetime deletedAt, and from later versions also its createdAt |
-| nonces | origin, community, channel, author, nonce | For a post: seq (int64), hash (SHA-256 hex of the content, or of content, files and parent), logical `messageId` and `bucket` for adapter parity. For an edit or deletion: seq, `kind` (`edit` or `delete`) and, for an edit, hash. The hash goes when the message is deleted |
-| message_changes | origin, community, channel, change (int64 from 1, without gaps) | seq (int64) of the message, kind (`update` or `delete`), ObjectId mark, BSON datetime createdAt; never pruned |
+| messages | origin, community, channel, seq (int64) | author, content, BSON datetime createdAt, logical `messageId` decimal string and UTC `bucket` (legacy rows derive these from seq); optional attachments, replyTo (an earlier seq, int64) and BSON datetime editedAt, not before createdAt. A deleted message has only BSON datetime deletedAt |
+| nonces | origin, community, channel, author, nonce | For a post: seq (int64), hash (SHA-256 hex of the content, or of content, files and parent), logical `messageId` and `bucket` for adapter parity. For an edit, a deletion or a removal of reactions: seq, `kind` (`edit`, `delete` or `reactions`) and, except for a deletion, hash. The hash goes when the message is deleted |
+| message_changes | origin, community, channel, change (int64 from 1, without gaps) | seq (int64) of the message, kind (`update`, also for reactions, or `delete`), ObjectId mark, BSON datetime createdAt; never pruned |
 | message_limits | origin, community, channel, member | changes and posts, each at most ten BSON datetimes |
+| message_reactions | origin, community, channel, seq (int64), member | emojis, 1 to 20 entries that each name another emoji. A member's row has `emoji` and BSON datetime `at`, oldest first. The row with an empty member has `emoji` and int64 `count`, the number of members' rows that name it, in the order of first use. No row without entries |
+| reaction_limits | origin, community, member | BSON datetime until, when the whole allowance is back |
 | forum_threads | origin, community, thread | channel, required visibility (`public` or `private`; legacy rows without it read as public), validated title, author, unique tags (at most 20), starterSeq, pinned/locked/archived booleans, createdOrder/activityOrder, BSON datetime createdAt/activityAt, nonnegative revision |
 | forum_messages | origin, community, thread, seq (int64) | pairwise author, validated content, BSON datetime createdAt and starter boolean; the starter must match the thread author and createdAt |
 | forum_nonces | origin, community, operation, target, author, nonce | lowercase SHA-256 request hash and canonical JSON response receipt; exact retries only |

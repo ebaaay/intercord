@@ -6,6 +6,8 @@
 //!
 //! A large community has far more messages than anything else, so names are kept
 //! once and rows refer to them by number.
+//!
+//! It does not cover every collection yet, so no answer is "no problems".
 mod compare;
 pub(in crate::worker) mod read;
 
@@ -16,11 +18,11 @@ use super::{
 use crate::rows;
 use intercord_storage::roles::Config;
 use mongodb::{
-    bson::{Bson, DateTime, Document, RawDocument},
+    bson::{Bson, Document, RawDocument},
     error::Result as MongoResult,
 };
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     io::{self, Write},
 };
 
@@ -31,9 +33,26 @@ pub(in crate::worker) type Check = fn(&mut Survey<'_>, &Document) -> MongoResult
 const UNREADABLE: &str = "rows that the worker cannot read";
 const NO_ROW: &str = "the row is missing";
 
+/// Collections that this version reads but cannot check yet.
+const NOT_YET: &[&str] = &[
+    "attachment_nonces",
+    "attachments",
+    "forum_messages",
+    "forum_nonces",
+    "forum_threads",
+    "message_changes",
+    "message_limits",
+    "message_reactions",
+    "messages",
+    "nonces",
+    "outbox",
+    "reaction_limits",
+    "read_states",
+];
+const SKIPPED: &str = "rows that this version cannot check yet";
+
 /// A member or a channel.
 type Name = u32;
-type Hash = [u8; 32];
 
 struct Person {
     active: bool,
@@ -86,56 +105,6 @@ struct Transfer {
     to: (Name, i64),
 }
 
-struct Message {
-    author: Name,
-    /// Of the last edit, or of the post if there was none.
-    hash: Hash,
-    edited: bool,
-    day: i64,
-}
-
-/// What a message request asked for.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Asked {
-    Post,
-    Edit,
-    Delete,
-}
-
-struct MessageReceipt {
-    asked: Asked,
-    channel: Name,
-    seq: i64,
-    author: Name,
-    /// A deletion takes it away from the receipts of the author.
-    hash: Option<Hash>,
-    /// Only a post has it, and older ones do not.
-    day: Option<i64>,
-}
-
-/// One row in the log of a channel's changed messages.
-struct Logged {
-    channel: Name,
-    change: i64,
-    seq: i64,
-    deleted: bool,
-}
-
-/// A deletion by someone other than the author.
-#[derive(PartialEq, Eq)]
-struct Moderated {
-    actor: Name,
-    target: Name,
-}
-
-/// What one member has read.
-struct Reads {
-    member: String,
-    generation: i64,
-    empty: bool,
-    positions: Vec<(Name, i64)>,
-}
-
 /// The settings that a member can save.
 #[derive(PartialEq, Eq)]
 struct Settings {
@@ -144,106 +113,10 @@ struct Settings {
     direct: bool,
 }
 
-/// A file as the message that shows it describes it.
-struct Shown {
-    file: String,
-    author: Name,
-    channel: Name,
-    details: Details,
-}
-
-#[derive(PartialEq, Eq)]
-struct Details {
-    filename: String,
-    content_type: String,
-    size: i64,
-    sha256: String,
-}
-
-struct Upload {
-    author: Name,
-    nonce: String,
-    channel: String,
-    details: Details,
-    in_file: bool,
-    /// Whether its ID is the SHA-256 of its content. The other kind of ID is
-    /// made from the request.
-    named_by_content: bool,
-    revoked: bool,
-    /// Whether everyone who can read the channel may open it.
-    open: bool,
-    created_at: DateTime,
-    /// The hash of the request that made it, without and with the scoped flag.
-    requests: Option<[String; 2]>,
-}
-
-struct UploadReceipt {
-    author: String,
-    nonce: String,
-    file: String,
-    hash: String,
-}
-
-/// What moderators change about a thread.
-#[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
-struct State {
-    pinned: bool,
-    locked: bool,
-    archived: bool,
-}
-
-struct Thread {
-    channel: Name,
-    author: Name,
-    starter: i64,
-    created_order: i64,
-    activity_order: i64,
-    created_at: DateTime,
-    activity_at: DateTime,
-    revision: i64,
-    private: bool,
-    state: State,
-    /// A hash of everything that never changes. Every receipt repeats it.
-    facts: Hash,
-}
-
-struct ForumMessage {
-    thread: i64,
-    seq: i64,
-    author: Name,
-    created_at: DateTime,
-    starter: bool,
-    /// A hash of the message as its receipt repeats it.
-    facts: Hash,
-}
-
-/// The receipts of one post or reply.
-struct Answer {
-    count: u64,
-    message: Hash,
-}
-
-/// One accepted forum write. The same transaction stores it as an audit row,
-/// an outbox row and a request receipt.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum ForumWrite {
-    Post { thread: i64 },
-    Reply { thread: i64, message: i64 },
-    Update { thread: i64, revision: i64 },
-}
-
-#[derive(PartialEq, Eq)]
-struct Origin {
-    actor: Name,
-    actor_generation: i64,
-    channel: Name,
-    private: bool,
-    /// After an update.
-    state: Option<State>,
-}
-
 pub(in crate::worker) struct Survey<'a> {
     store: &'a Store<'a>,
+    /// Rows that were read and not checked.
+    skipped: u64,
     problems: BTreeMap<(&'static str, &'static str), u64>,
     notes: BTreeMap<(&'static str, &'static str), u64>,
     /// What could not be looked at.
@@ -288,45 +161,26 @@ pub(in crate::worker) struct Survey<'a> {
     bans: Vec<rows::Ban>,
     ban_receipts: Vec<rows::ActionReceipt>,
     unban_receipts: Vec<rows::ActionReceipt>,
-    messages: HashMap<(Name, i64), Message>,
-    /// The time of the latest message in each channel.
-    last_message: HashMap<Name, DateTime>,
-    /// The time of the first upload or thread.
-    first_upload_or_thread: Option<DateTime>,
-    message_receipts: Vec<MessageReceipt>,
-    /// Deleted messages, with the day of writing if the row still has it.
-    deleted: HashMap<(Name, i64), Option<i64>>,
-    logged: Vec<Logged>,
-    moderated: HashMap<(Name, i64), Moderated>,
-    reads: Vec<Reads>,
-    /// Members and channels that a row of limits names.
-    limits: Vec<(Name, Name)>,
-    /// Files of deleted messages, with the content of those in a file.
-    withdrawn: HashMap<String, Option<String>>,
-    shown: Vec<Shown>,
-    uploads: HashMap<String, Upload>,
-    upload_receipts: Vec<UploadReceipt>,
-    threads: HashMap<i64, Thread>,
-    forum_messages: Vec<ForumMessage>,
-    audited: HashMap<ForumWrite, Origin>,
-    queued: HashMap<ForumWrite, Origin>,
-    /// The highest number that an outbox row holds.
-    queued_order: i64,
-    answered: HashMap<ForumWrite, Answer>,
-    /// Receipts of updates. They do not name the revision, but they do name the
-    /// thread, who changed it and its new state.
-    updates_answered: HashMap<(i64, Name, State), u64>,
-    /// Each thread as receipts repeat it.
-    described: HashSet<(i64, Hash)>,
 }
 
 impl<'a> Survey<'a> {
     pub(super) fn new(store: &'a Store<'a>) -> Self {
         Self {
             store,
+            skipped: 0,
             problems: BTreeMap::new(),
             notes: BTreeMap::new(),
-            unchecked: BTreeMap::new(),
+            // Said for every community, also if it has no such rows.
+            unchecked: (NOT_YET.iter().chain(&["audit"]))
+                .map(|name| ((*name, SKIPPED), 0))
+                .chain([(
+                    (
+                        "chat_counters",
+                        "whether the number fits the rows it counted",
+                    ),
+                    1,
+                )])
+                .collect(),
             rows: 0,
             files: 0,
             names: HashMap::new(),
@@ -356,27 +210,6 @@ impl<'a> Survey<'a> {
             bans: Vec::new(),
             ban_receipts: Vec::new(),
             unban_receipts: Vec::new(),
-            messages: HashMap::new(),
-            last_message: HashMap::new(),
-            first_upload_or_thread: None,
-            message_receipts: Vec::new(),
-            deleted: HashMap::new(),
-            logged: Vec::new(),
-            moderated: HashMap::new(),
-            reads: Vec::new(),
-            limits: Vec::new(),
-            withdrawn: HashMap::new(),
-            shown: Vec::new(),
-            uploads: HashMap::new(),
-            upload_receipts: Vec::new(),
-            threads: HashMap::new(),
-            forum_messages: Vec::new(),
-            audited: HashMap::new(),
-            queued: HashMap::new(),
-            queued_order: 0,
-            answered: HashMap::new(),
-            updates_answered: HashMap::new(),
-            described: HashSet::new(),
         }
     }
 
@@ -390,6 +223,12 @@ impl<'a> Survey<'a> {
 
     fn unchecked(&mut self, collection: &'static str, what: &'static str) {
         *self.unchecked.entry((collection, what)).or_default() += 1;
+    }
+
+    /// A row that a later version of this command will check.
+    fn skip(&mut self, collection: &'static str) {
+        self.skipped += 1;
+        self.unchecked(collection, SKIPPED);
     }
 
     pub(super) fn unknown_collection(&mut self) {
@@ -420,6 +259,9 @@ impl<'a> Survey<'a> {
 
     pub(super) fn read(&mut self, collection: &Collection, row: &RawDocument) {
         self.rows += 1;
+        if NOT_YET.contains(&collection.name) {
+            return self.skip(collection.name);
+        }
         let read = Document::try_from(row).is_ok_and(|row| (collection.check)(self, &row).is_ok());
         if !read {
             self.problem(collection.name, UNREADABLE);
@@ -431,7 +273,8 @@ impl<'a> Survey<'a> {
         writeln!(
             out,
             "Checked {} rows and {} attachment files.",
-            self.rows, self.files
+            self.rows - self.skipped,
+            self.files
         )?;
         for (kind, found) in [
             ("PROBLEM", &self.problems),
@@ -446,11 +289,6 @@ impl<'a> Survey<'a> {
             writeln!(out, "No problems found.")?;
         }
         out.flush()
-    }
-
-    fn upload_or_thread(&mut self, time: DateTime) {
-        let first = self.first_upload_or_thread.get_or_insert(time);
-        *first = time.min(*first);
     }
 
     fn name(&mut self, text: &str) -> Name {

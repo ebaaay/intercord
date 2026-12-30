@@ -285,7 +285,8 @@ impl Community {
                 position: 0,
                 color: None,
                 hoist: false,
-                permissions: roles::VIEW_CHANNEL
+                permissions: roles::ADD_REACTIONS
+                    | roles::VIEW_CHANNEL
                     | roles::SEND_MESSAGES
                     | roles::READ_MESSAGE_HISTORY
                     | roles::ATTACH_FILES,

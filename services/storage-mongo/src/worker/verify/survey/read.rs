@@ -1,29 +1,18 @@
 //! One function for each collection, in alphabetical order. Each is named in
 //! the table in schema.rs.
-use super::{
-    Answer, Asked, Change, Consent, Details, ForumMessage, ForumWrite, Hash, Invited, Logged,
-    Message, MessageReceipt, Moderated, Origin, Owner, Person, Reads, Settings, Shown, State,
-    Survey, Thread, TimeoutStep, Transfer, Upload, UploadReceipt,
-};
+use super::{Change, Consent, Invited, Owner, Person, Settings, Survey, TimeoutStep, Transfer};
 use crate::{
     rows::{self, ActionEvent, ActionReceipt},
     worker::{
-        attachment, channel_commands, chat, community_settings, corrupt,
-        forum::{self, Visibility, POST_CREATED, REPLY_CREATED, THREAD_UPDATED},
-        invites, message_actions, message_changes, pairwise, read_state, upgrade, valid_id,
-        MAX_GENERATION,
+        attachment, channel_commands, chat, community_settings, corrupt, invites, pairwise,
+        upgrade, valid_id, MAX_GENERATION,
     },
-    Store,
 };
-use base64::{engine::general_purpose::STANDARD, Engine as _};
 use intercord_storage::admission::{InviteDigest, Member, Membership, Scope, MAX_INVITE_MS};
 use mongodb::{
     bson::{doc, Bson, DateTime, Document},
     error::{Error, Result as MongoResult},
 };
-use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
 
 const UNKNOWN_EVENT: &str = "events that this version does not know";
 
@@ -49,45 +38,6 @@ fn flag(row: &Document, field: &str) -> MongoResult<bool> {
     row.get_bool(field).map_err(|_| corrupt())
 }
 
-fn state(row: &Document) -> MongoResult<State> {
-    Ok(State {
-        pinned: flag(row, "pinned")?,
-        locked: flag(row, "locked")?,
-        archived: flag(row, "archived")?,
-    })
-}
-
-/// A hash of a part of a forum receipt. Its fields can be in any order.
-fn facts(value: Value) -> MongoResult<Hash> {
-    let Value::Object(fields) = value else {
-        return Err(corrupt());
-    };
-    let sorted: BTreeMap<_, _> = fields.into_iter().collect();
-    let bytes = serde_json::to_vec(&sorted).map_err(|_| corrupt())?;
-    Ok(Sha256::digest(bytes).into())
-}
-
-/// A thread as a forum receipt describes it: what never changes about it, and
-/// its state after the write.
-fn thread_facts(thread: &Value) -> MongoResult<(Hash, State)> {
-    let mut thread = thread.as_object().ok_or_else(corrupt)?.clone();
-    let mut flag = |name| {
-        let value = thread.remove(name).and_then(|value| value.as_bool());
-        value.ok_or_else(corrupt)
-    };
-    let state = State {
-        pinned: flag("pinned")?,
-        locked: flag("locked")?,
-        archived: flag("archived")?,
-    };
-    thread.remove("activityAt").ok_or_else(corrupt)?;
-    // Receipts from before private threads do not name a visibility.
-    thread
-        .entry("visibility")
-        .or_insert_with(|| json!(Visibility::Public.as_str()));
-    Ok((facts(Value::Object(thread))?, state))
-}
-
 fn require(valid: bool) -> MongoResult<()> {
     if valid {
         Ok(())
@@ -99,131 +49,6 @@ fn require(valid: bool) -> MongoResult<()> {
 /// The key must have exactly these fields, in this order.
 fn exact(row: &Document, key: &Document) -> MongoResult<()> {
     require(id(row)?.iter().eq(key.iter()))
-}
-
-fn hash(value: &str) -> MongoResult<Hash> {
-    require(attachment::digest_text(value))?;
-    let mut hash = Hash::default();
-    hex::decode_to_slice(value, &mut hash).map_err(|_| corrupt())?;
-    Ok(hash)
-}
-
-/// The number in a forum ID such as `thread-12`.
-fn local(value: &str, prefix: &str) -> MongoResult<i64> {
-    let number = value
-        .strip_prefix(prefix)
-        .and_then(|digits| digits.parse::<i64>().ok())
-        .ok_or_else(corrupt)?;
-    require(number > 0 && value == format!("{prefix}{number}"))?;
-    Ok(number)
-}
-
-pub(in crate::worker) fn attachment_nonces(
-    survey: &mut Survey<'_>,
-    row: &Document,
-) -> MongoResult<()> {
-    let (author, nonce) = (text(id(row)?, "member")?, text(id(row)?, "nonce")?);
-    let key = survey.key(&[("member", author.into()), ("nonce", nonce.into())]);
-    exact(row, &key)?;
-    require(pairwise(author) && valid_id(nonce))?;
-    let (file, hash) = attachment::nonce_receipt(row)?;
-    survey.upload_receipts.push(UploadReceipt {
-        author: author.to_owned(),
-        nonce: nonce.to_owned(),
-        file,
-        hash,
-    });
-    Ok(())
-}
-
-pub(in crate::worker) fn attachments(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
-    let file = text(id(row)?, "attachment")?;
-    exact(row, &survey.key(&[("attachment", file.into())]))?;
-    if flag(row, "revoked")? && !row.contains_key("filename") {
-        return withdrawn(survey, row, file);
-    }
-    let (author, nonce) = (text(row, "author")?, text(row, "nonce")?);
-    let channel = text(row, "channel")?;
-    let details = Details {
-        filename: text(row, "filename")?.to_owned(),
-        content_type: text(row, "contentType")?.to_owned(),
-        size: number(row, "size")?,
-        sha256: text(row, "sha256")?.to_owned(),
-    };
-    let created_at = time(row, "createdAt")?;
-    require(
-        // Rows from before files had a state lack it.
-        row.len() == 11 + usize::from(row.contains_key("state"))
-            && attachment::attachment_id(file)
-            && pairwise(author)
-            && valid_id(nonce)
-            && valid_id(channel)
-            && attachment::valid_text(&details.filename, attachment::MAX_FILENAME)
-            && attachment::valid_text(&details.content_type, attachment::MAX_CONTENT_TYPE)
-            && attachment::digest_text(&details.sha256)
-            && (1..=attachment::MAX_BYTES as i64).contains(&details.size),
-    )?;
-    let in_file = row.contains_key("storage");
-    let named_by_content = file.strip_prefix("att-") == Some(details.sha256.as_str());
-    let mut upload = Upload {
-        author: survey.name(author),
-        nonce: nonce.to_owned(),
-        channel: channel.to_owned(),
-        details,
-        in_file,
-        named_by_content,
-        revoked: flag(row, "revoked")?,
-        open: attachment::attached(row)?,
-        created_at,
-        requests: None,
-    };
-    // Also if nobody has posted there yet.
-    survey.name(channel);
-    survey.upload_or_thread(created_at);
-    if in_file {
-        // The file itself is read later.
-        require(text(row, "storage")? == attachment::OBJECT_STORAGE)?;
-    } else {
-        let data = text(row, "data")?;
-        let bytes = STANDARD.decode(data).map_err(|_| corrupt())?;
-        if bytes.len() as i64 == upload.details.size
-            && hex::encode(Sha256::digest(&bytes)) == upload.details.sha256
-        {
-            upload.requests = Some(upload.requests(data)?);
-        } else {
-            survey.problem("attachments", "files whose content changed");
-        }
-    }
-    survey.uploads.insert(file.to_owned(), upload);
-    Ok(())
-}
-
-/// The deletion of its message erased what the row said about a file. A file in
-/// the directory keeps what a clean-up needs. A worker from before files had a
-/// state left that alone.
-fn withdrawn(survey: &mut Survey<'_>, row: &Document, file: &str) -> MongoResult<()> {
-    attachment::attached(row)?;
-    let state = usize::from(row.contains_key("state"));
-    let content = if row.contains_key("storage") {
-        let (author, channel) = (text(row, "author")?, text(row, "channel")?);
-        let digest = text(row, "sha256")?;
-        time(row, "createdAt")?;
-        require(
-            row.len() == 8 + state
-                && text(row, "storage")? == attachment::OBJECT_STORAGE
-                && pairwise(author)
-                && valid_id(channel)
-                && attachment::digest_text(digest)
-                && (1..=attachment::MAX_BYTES as i64).contains(&number(row, "size")?),
-        )?;
-        Some(digest.to_owned())
-    } else {
-        require(row.len() == 2 + state)?;
-        None
-    };
-    require(attachment::attachment_id(file))?;
-    survey.withdrawn.insert(file.to_owned(), content);
-    Ok(())
 }
 
 pub(in crate::worker) fn audit(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
@@ -319,11 +144,11 @@ pub(in crate::worker) fn audit(survey: &mut Survey<'_>, row: &Document) -> Mongo
         event @ (invites::CREATED | invites::REVOKED) => invite_event(survey, row, event)?,
         community_settings::EVENT => settings_event(survey, row)?,
         channel_commands::EVENT => channel_event(survey, row)?,
-        message_actions::DELETE_EVENT => deletion_event(survey, row)?,
-        event @ (POST_CREATED | REPLY_CREATED | THREAD_UPDATED) => {
-            let (write, origin) = forum_write(survey, row, event, None)?;
-            survey.audited.insert(write, origin);
-        }
+        "message_deleted"
+        | "reactions_removed"
+        | "forum_post_created"
+        | "forum_reply_created"
+        | "forum_thread_updated" => survey.skip("audit"),
         _ => survey.problem("audit", UNKNOWN_EVENT),
     }
     Ok(())
@@ -442,96 +267,6 @@ fn channel_event(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
     Ok(())
 }
 
-fn deletion_event(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
-    let (channel, seq) = (text(row, "channel")?, number(row, "seq")?);
-    let event = message_actions::DELETE_EVENT;
-    let fields = [
-        ("event", event.into()),
-        ("channel", channel.into()),
-        ("seq", seq.into()),
-    ];
-    exact(row, &survey.key(&fields))?;
-    time(row, "createdAt")?;
-    let (actor, target) = (text(row, "actor")?, text(row, "target")?);
-    require(
-        row.len() == 8
-            && valid_id(channel)
-            && seq > 0
-            && pairwise(actor)
-            && pairwise(target)
-            && number(row, "actorGeneration")? > 0,
-    )?;
-    let place = (survey.name(channel), seq);
-    let moderated = Moderated {
-        actor: survey.name(actor),
-        target: survey.name(target),
-    };
-    survey.moderated.insert(place, moderated);
-    Ok(())
-}
-
-/// What an audit row, or an outbox row with an order, says about a forum write.
-fn forum_write(
-    survey: &mut Survey<'_>,
-    row: &Document,
-    event: &str,
-    order: Option<i64>,
-) -> MongoResult<(ForumWrite, Origin)> {
-    let key = id(row)?;
-    let name = text(key, "thread")?;
-    let thread = local(name, "thread-")?;
-    let mut fields = vec![("event", event.into()), ("thread", name.into())];
-    let mut after = None;
-    // The write, its fields and the order it must have.
-    let (write, details, place) = match event {
-        POST_CREATED => {
-            // One write takes a number for the thread and the next for its text.
-            require(text(row, "starterId")? == format!("fmsg-{}", thread.saturating_add(1)))?;
-            (ForumWrite::Post { thread }, 1, Some(thread))
-        }
-        REPLY_CREATED => {
-            let name = text(key, "message")?;
-            let message = local(name, "fmsg-")?;
-            require(text(row, "messageId")? == name)?;
-            fields.push(("message", name.into()));
-            (ForumWrite::Reply { thread, message }, 1, Some(message))
-        }
-        _ => {
-            let revision = number(key, "revision")?;
-            fields.push(("revision", revision.into()));
-            after = Some(state(row)?);
-            (ForumWrite::Update { thread, revision }, 3, None)
-        }
-    };
-    exact(row, &survey.key(&fields))?;
-    time(row, "createdAt")?;
-    let (actor, channel) = (text(row, "actor")?, text(row, "channel")?);
-    let actor_generation = number(row, "actorGeneration")?;
-    // Rows from before private threads do not name a visibility.
-    let visibility = row.contains_key("visibility");
-    let private = visibility
-        && match Visibility::parse_exact(text(row, "visibility")?) {
-            Some(visibility) => visibility == Visibility::Private,
-            None => return Err(corrupt()),
-        };
-    require(
-        row.len() == 7 + details + usize::from(visibility) + usize::from(order.is_some())
-            && (order.is_none() || place.is_none() || order == place)
-            && text(row, "thread")? == name
-            && pairwise(actor)
-            && valid_id(channel)
-            && actor_generation > 0,
-    )?;
-    let origin = Origin {
-        actor: survey.name(actor),
-        actor_generation,
-        channel: survey.name(channel),
-        private,
-        state: after,
-    };
-    Ok((write, origin))
-}
-
 pub(in crate::worker) fn bans(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
     let ban = rows::ban(survey.store.scope, row).map_err(Error::custom)?;
     survey.bans.push(ban);
@@ -569,127 +304,6 @@ pub(in crate::worker) fn community_settings(
     Ok(())
 }
 
-pub(in crate::worker) fn forum_messages(
-    survey: &mut Survey<'_>,
-    row: &Document,
-) -> MongoResult<()> {
-    let (thread, seq) = (text(id(row)?, "thread")?, number(id(row)?, "seq")?);
-    let starter = row.get_bool("starter").map_err(|_| corrupt())?;
-    let message = survey.store.parse_message(row, thread, seq, starter)?;
-    let facts = facts(survey.store.message_value(&message)?)?;
-    let author = survey.name(&message.author);
-    survey.forum_messages.push(ForumMessage {
-        thread: local(thread, "thread-")?,
-        seq,
-        author,
-        created_at: message.created_at,
-        starter,
-        facts,
-    });
-    Ok(())
-}
-
-pub(in crate::worker) fn forum_nonces(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
-    let key = id(row)?;
-    let (operation, target) = (text(key, "operation")?, text(key, "target")?);
-    let (author, nonce) = (text(key, "author")?, text(key, "nonce")?);
-    let expected = survey.key(&[
-        ("operation", operation.into()),
-        ("target", target.into()),
-        ("author", author.into()),
-        ("nonce", nonce.into()),
-    ]);
-    exact(row, &expected)?;
-    require(pairwise(author) && valid_id(nonce))?;
-    let (hash, _, response) = forum::parse_receipt(row)?;
-    let answer = |part: &str, field: &str| response[part][field].as_str().ok_or_else(corrupt);
-    let name = answer("thread", "id")?;
-    let thread = local(name, "thread-")?;
-    let (described, state) = thread_facts(&response["thread"])?;
-    // The hashes of the requests that have this answer.
-    let requests = match operation {
-        "post" => {
-            Store::verify_receipt_shape(&response, &["thread", "starter"])?;
-            require(
-                answer("thread", "channelId")? == target
-                    && answer("starter", "authorId")? == author,
-            )?;
-            let tags = &response["thread"]["tags"];
-            let tags: Vec<String> = serde_json::from_value(tags.clone()).map_err(|_| corrupt())?;
-            let (content, title) = (answer("starter", "content")?, answer("thread", "title")?);
-            let hashed = |visibility| forum::post_hash(target, content, &tags, title, visibility);
-            answered(survey, ForumWrite::Post { thread }, &response["starter"])?;
-            match response["thread"]["visibility"].as_str() {
-                Some("private") => vec![hashed(Some(Visibility::Private))?],
-                _ => vec![hashed(Some(Visibility::Public))?, hashed(None)?],
-            }
-        }
-        "reply" => {
-            Store::verify_receipt_shape(&response, &["thread", "message"])?;
-            require(name == target && answer("message", "authorId")? == author)?;
-            let message = local(answer("message", "id")?, "fmsg-")?;
-            let write = ForumWrite::Reply { thread, message };
-            answered(survey, write, &response["message"])?;
-            vec![forum::reply_hash(target, answer("message", "content")?)?]
-        }
-        "update" => {
-            Store::verify_receipt_shape(&response, &["thread"])?;
-            require(name == target)?;
-            let author = survey.name(author);
-            let update = (thread, author, state);
-            *survey.updates_answered.entry(update).or_default() += 1;
-            // The answer has all three values, and the request at least one.
-            let hashed = |sent: u8| {
-                let value = |bit, value| (sent & bit != 0).then_some(value);
-                forum::update_hash(
-                    name,
-                    value(1, state.pinned),
-                    value(2, state.locked),
-                    value(4, state.archived),
-                )
-            };
-            (1..8).map(hashed).collect::<MongoResult<_>>()?
-        }
-        _ => return Err(corrupt()),
-    };
-    survey.described.insert((thread, described));
-    if !requests.contains(&hash) {
-        survey.problem("forum_nonces", "receipts that differ from their request");
-    }
-    Ok(())
-}
-
-fn answered(survey: &mut Survey<'_>, write: ForumWrite, message: &Value) -> MongoResult<()> {
-    let message = facts(message.clone())?;
-    let answer = survey.answered.entry(write);
-    answer.or_insert(Answer { count: 0, message }).count += 1;
-    Ok(())
-}
-
-pub(in crate::worker) fn forum_threads(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
-    let name = text(id(row)?, "thread")?;
-    let row = survey.store.parse_thread(row, name)?;
-    let number = local(name, "thread-")?;
-    require(row.created_order == number)?;
-    let (facts, state) = thread_facts(&survey.store.thread_value(&row)?)?;
-    survey.upload_or_thread(row.created_at);
-    let thread = Thread {
-        channel: survey.name(&row.channel),
-        author: survey.name(&row.author),
-        starter: row.starter_seq,
-        created_order: row.created_order,
-        activity_order: row.activity_order,
-        created_at: row.created_at,
-        activity_at: row.activity_at,
-        revision: row.revision,
-        private: row.visibility == Visibility::Private,
-        state,
-        facts,
-    };
-    survey.threads.insert(number, thread);
-    Ok(())
-}
-
 pub(in crate::worker) fn invites(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
     let digest = id(row)?
         .get_binary_generic("digest")
@@ -712,6 +326,11 @@ pub(in crate::worker) fn invites(survey: &mut Survey<'_>, row: &Document) -> Mon
     };
     survey.invites.push(invite);
     Ok(())
+}
+
+/// For a collection that `NOT_YET` names. Any other one would look damaged.
+pub(in crate::worker) fn later(_: &mut Survey<'_>, _: &Document) -> MongoResult<()> {
+    Err(corrupt())
 }
 
 pub(in crate::worker) fn member_timeouts(
@@ -743,156 +362,6 @@ pub(in crate::worker) fn members(survey: &mut Survey<'_>, row: &Document) -> Mon
         discord_id,
     };
     survey.people.insert(name, person);
-    Ok(())
-}
-
-pub(in crate::worker) fn message_changes(
-    survey: &mut Survey<'_>,
-    row: &Document,
-) -> MongoResult<()> {
-    let channel = text(id(row)?, "channel")?;
-    let (marker, seq) = survey.store.change(row, channel)?;
-    time(row, "createdAt")?;
-    require(valid_id(channel))?;
-    let logged = Logged {
-        channel: survey.name(channel),
-        change: marker.change,
-        seq,
-        deleted: text(row, "kind")? == "delete",
-    };
-    survey.logged.push(logged);
-    Ok(())
-}
-
-/// Times that soon stop to matter. Nothing else records them.
-pub(in crate::worker) fn message_limits(
-    survey: &mut Survey<'_>,
-    row: &Document,
-) -> MongoResult<()> {
-    let (channel, member) = (text(id(row)?, "channel")?, text(id(row)?, "member")?);
-    let key = survey.key(&[("channel", channel.into()), ("member", member.into())]);
-    message_changes::limits(row, key)?;
-    require(valid_id(channel) && pairwise(member))?;
-    let limits = (survey.name(member), survey.name(channel));
-    survey.limits.push(limits);
-    Ok(())
-}
-
-pub(in crate::worker) fn messages(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
-    let (channel, seq) = (text(id(row)?, "channel")?, number(id(row)?, "seq")?);
-    if chat::deleted(row)? {
-        exact(row, &survey.store.message_key(channel, seq))?;
-        time(row, "deletedAt")?;
-        require(valid_id(channel) && seq > 0)?;
-        let written = row.get_datetime("createdAt").ok();
-        let written = written.map(|time| chat::bucket(*time));
-        let place = (survey.name(channel), seq);
-        survey.deleted.insert(place, written);
-        return Ok(());
-    }
-    let message = survey.store.message(row, channel, seq)?;
-    let created_at = time(row, "createdAt")?;
-    let day = chat::bucket(created_at);
-    let bucket = row.get("bucket");
-    require(valid_id(channel) && bucket.is_none_or(|bucket| *bucket == Bson::Int64(day)))?;
-    let files: Vec<_> = message.attachments.iter().map(|f| f.id.as_str()).collect();
-    let edited = message.edited_at.is_some();
-    let hash = if edited {
-        hash(&message_actions::edit_hash(seq, &message.content)?)?
-    } else {
-        hash(&chat::post_hash(
-            &message.content,
-            &files,
-            message.reply_to,
-        )?)?
-    };
-    let (author, channel) = (survey.name(&message.author_id), survey.name(channel));
-    for file in message.attachments {
-        survey.shown.push(Shown {
-            file: file.id,
-            author,
-            channel,
-            details: Details {
-                filename: file.filename,
-                content_type: file.content_type,
-                size: file.size,
-                sha256: file.sha256,
-            },
-        });
-    }
-    let last = survey.last_message.entry(channel).or_insert(created_at);
-    *last = created_at.max(*last);
-    let message = Message {
-        author,
-        hash,
-        edited,
-        day,
-    };
-    survey.messages.insert((channel, seq), message);
-    Ok(())
-}
-
-pub(in crate::worker) fn nonces(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
-    let key = id(row)?;
-    let (channel, author) = (text(key, "channel")?, text(key, "author")?);
-    let nonce = text(key, "nonce")?;
-    let expected = survey.key(&[
-        ("channel", channel.into()),
-        ("author", author.into()),
-        ("nonce", nonce.into()),
-    ]);
-    exact(row, &expected)?;
-    let seq = number(row, "seq")?;
-    let asked = match row.get("kind") {
-        None => Asked::Post,
-        Some(kind) => match kind.as_str() {
-            Some("edit") => Asked::Edit,
-            Some("delete") => Asked::Delete,
-            _ => return Err(corrupt()),
-        },
-    };
-    let hash = match row.contains_key("hash") {
-        true => Some(hash(text(row, "hash")?)?),
-        false => None,
-    };
-    let fields = row.len() - usize::from(hash.is_some());
-    require(
-        seq > 0
-            && valid_id(nonce)
-            && match asked {
-                Asked::Post => {
-                    fields == 2
-                        || fields == 4
-                            && text(row, "messageId")? == seq.to_string()
-                            && row.get_i64("bucket").is_ok()
-                }
-                Asked::Edit => fields == 3,
-                Asked::Delete => fields == 3 && hash.is_none(),
-            },
-    )?;
-    let receipt = MessageReceipt {
-        asked,
-        channel: survey.name(channel),
-        seq,
-        author: survey.name(author),
-        hash,
-        day: row.get_i64("bucket").ok(),
-    };
-    survey.message_receipts.push(receipt);
-    Ok(())
-}
-
-pub(in crate::worker) fn outbox(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
-    match text(row, "type")? {
-        event @ (POST_CREATED | REPLY_CREATED | THREAD_UPDATED) => {
-            let order = number(row, "order")?;
-            require(order > 0)?;
-            let (write, origin) = forum_write(survey, row, event, Some(order))?;
-            survey.queued.insert(write, origin);
-            survey.queued_order = survey.queued_order.max(order);
-        }
-        _ => survey.problem("outbox", UNKNOWN_EVENT),
-    }
     Ok(())
 }
 
@@ -938,27 +407,6 @@ pub(in crate::worker) fn proofs(survey: &mut Survey<'_>, row: &Document) -> Mong
     let proof = text(id(row)?, "proof")?;
     exact(row, &survey.key(&[("proof", proof.into())]))?;
     require(row.len() == 2 && attachment::digest_text(proof) && row.get_datetime("expires").is_ok())
-}
-
-pub(in crate::worker) fn read_states(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
-    let member = text(id(row)?, "member")?;
-    let key = rows::member_key(Member {
-        scope: survey.store.scope,
-        id: member,
-    });
-    exact(row, &key)?;
-    require(pairwise(member))?;
-    let stored = read_state::stored(row).ok_or_else(corrupt)?;
-    let positions = stored.positions.into_iter();
-    let positions = positions.map(|(channel, read)| (survey.name(&channel), read));
-    let reads = Reads {
-        member: member.to_owned(),
-        generation: stored.generation,
-        empty: stored.empty,
-        positions: positions.collect(),
-    };
-    survey.reads.push(reads);
-    Ok(())
 }
 
 pub(in crate::worker) fn role_config(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {

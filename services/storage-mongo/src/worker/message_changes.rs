@@ -1,8 +1,9 @@
 //! What happened to a channel's messages after they were posted: the log of
-//! edits and deletions, and the limits on making them.
+//! edits, deletions and changed reactions, and the limits on edits and
+//! deletions.
 //!
-//! Each edit or deletion adds one row to `message_changes` under the channel's
-//! next number, in the same transaction. A client names the last number it saw
+//! Each of them adds one row to `message_changes` under the channel's next
+//! number, in the same transaction. A client names the last number it saw
 //! and learns what became of the messages it still shows, however long it was
 //! away. The rows never hold content or an author.
 use super::{
@@ -19,8 +20,11 @@ use std::{
 
 const CHANGES: &str = "message_changes";
 const LIMITS: &str = "message_limits";
-/// With more changes than this, a client starts again from the newest page.
-const MAX_CHANGES: usize = 100;
+/// With more changed messages than this, a client starts again from the newest
+/// page.
+const MAX_CHANGED: usize = 100;
+/// The same for rows of the log. One popular message alone can fill hundreds.
+const MAX_CHANGES: i64 = 1_000;
 /// Keeps an answer with a full page of messages below the gateway's 1 MiB.
 const MAX_CHANGED_BYTES: usize = 256 * 1024;
 /// The longest slowmode a channel can have.
@@ -31,7 +35,7 @@ const MAX_SLOWMODE_MS: i64 = 21_600_000;
 /// the mark tells them apart. Clients pass it back unread.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Marker {
-    pub(super) change: i64,
+    change: i64,
     mark: Option<ObjectId>,
 }
 
@@ -101,26 +105,25 @@ impl Changes {
             ..Self::default()
         }
     }
+
+    /// Start again if the changed messages make the answer too large.
+    pub(super) fn bounded(self) -> MongoResult<Self> {
+        let bytes = serde_json::to_vec(&self.updated).map_err(|_| corrupt())?;
+        Ok(if bytes.len() > MAX_CHANGED_BYTES {
+            Self::reset()
+        } else {
+            self
+        })
+    }
 }
 
 /// When a member recently changed messages in one channel, and when their
 /// deleted posts were written. The posts themselves no longer say so, and
 /// deleting one must not give back its place in the limits.
 #[derive(Default)]
-pub(super) struct Recent {
+struct Recent {
     changes: Vec<DateTime>,
     posts: Vec<DateTime>,
-}
-
-pub(super) fn limits(row: &Document, key: Document) -> MongoResult<Recent> {
-    exact_key(row, key)?;
-    if row.len() != 3 {
-        return Err(corrupt());
-    }
-    Ok(Recent {
-        changes: times(row, "changes")?,
-        posts: times(row, "posts")?,
-    })
 }
 
 fn times(row: &Document, name: &str) -> MongoResult<Vec<DateTime>> {
@@ -189,7 +192,7 @@ impl Store<'_> {
     }
 
     /// The change and its message.
-    pub(super) fn change(&self, row: &Document, channel: &str) -> MongoResult<(Marker, i64)> {
+    fn change(&self, row: &Document, channel: &str) -> MongoResult<(Marker, i64)> {
         let change = row
             .get_document("_id")
             .and_then(|key| key.get_i64("change"))
@@ -245,11 +248,17 @@ impl Store<'_> {
         channel: &str,
         since: Marker,
         latest: Marker,
+        reactions: bool,
     ) -> MongoResult<Changes> {
         if since == latest {
             return Ok(Changes::default());
         }
-        if latest.change - since.change > MAX_CHANGES as i64 {
+        let max_changes = if reactions {
+            MAX_CHANGES
+        } else {
+            MAX_CHANGED as i64
+        };
+        if latest.change - since.change > max_changes {
             return Ok(Changes::reset());
         }
         // The change that the client knows is not in this log, or is another
@@ -275,6 +284,9 @@ impl Store<'_> {
         for row in cursor.iter(session) {
             sequences.insert(self.change(&row?, channel)?.1);
         }
+        if sequences.len() > MAX_CHANGED {
+            return Ok(Changes::reset());
+        }
         let mut updated = self.existing_messages(session, channel, &sequences)?;
         let deleted = sequences
             .into_iter()
@@ -283,15 +295,12 @@ impl Store<'_> {
             .collect();
         self.mark_deleted_parents(session, channel, updated.values_mut())?;
         let updated: Vec<_> = updated.into_values().collect();
-        let bytes = serde_json::to_vec(&updated).map_err(|_| corrupt())?.len();
-        if bytes > MAX_CHANGED_BYTES {
-            return Ok(Changes::reset());
-        }
-        Ok(Changes {
+        Changes {
             updated,
             deleted,
             reset: false,
-        })
+        }
+        .bounded()
     }
 
     fn existing(&self, channel: &str, sequences: &BTreeSet<i64>) -> Document {
@@ -362,10 +371,17 @@ impl Store<'_> {
     ) -> MongoResult<Recent> {
         let mut key = self.channel_key(channel);
         key.insert("member", member);
-        match self.read(session, LIMITS, key.clone())? {
-            Some(row) => limits(&row, key),
-            None => Ok(Recent::default()),
+        let Some(row) = self.read(session, LIMITS, key.clone())? else {
+            return Ok(Recent::default());
+        };
+        exact_key(&row, key)?;
+        if row.len() != 3 {
+            return Err(corrupt());
         }
+        Ok(Recent {
+            changes: times(&row, "changes")?,
+            posts: times(&row, "posts")?,
+        })
     }
 
     fn save_recent(

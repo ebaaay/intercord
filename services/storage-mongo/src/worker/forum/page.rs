@@ -61,7 +61,7 @@ impl Store<'_> {
             if replies.last().is_some_and(|(last, _)| seq >= *last) {
                 return Err(corrupt());
             }
-            let message = self.parse_message(&row, &thread.id, seq, false)?;
+            let message = self.parse_message(&row, thread, seq, false)?;
             replies.push((seq, self.message_value(&message)?));
         }
         Ok(replies)

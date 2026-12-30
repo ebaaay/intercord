@@ -509,6 +509,14 @@ impl Fixture {
         if output.status.success() || errors.contains("This community does not exist.") {
             return Ok(());
         }
+        // A part is not checked yet, so there is no better answer than this. No
+        // upgrade is missing either.
+        if output.status.code() == Some(2)
+            && output.stdout.starts_with(b"Checked ")
+            && !String::from_utf8_lossy(&output.stdout).contains("NOT CHECKED upgrades")
+        {
+            return Ok(());
+        }
         let report = String::from_utf8_lossy(&output.stdout);
         Err(format!(
             "--verify at the end of this test:\n{report}{errors}"

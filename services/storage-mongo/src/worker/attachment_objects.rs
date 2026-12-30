@@ -47,21 +47,6 @@ impl AttachmentObjects {
         Ok(false)
     }
 
-    /// How many files of this community are not among `known` digests. An
-    /// upload that failed after its file was written leaves one.
-    pub(super) fn strays(&self, known: impl Fn(&str) -> bool) -> io::Result<u64> {
-        let mut strays = 0;
-        for file in fs::read_dir(&self.root)? {
-            let name = file?.file_name();
-            let digest = name
-                .to_str()
-                .and_then(|name| name.strip_prefix(&self.scope)?.strip_prefix('-'))
-                .map(|rest| rest.strip_suffix(".blob").unwrap_or(rest));
-            strays += u64::from(digest.is_some_and(|digest| !known(digest)));
-        }
-        Ok(strays)
-    }
-
     pub(super) fn get(&self, digest: &str, size: usize) -> io::Result<Vec<u8>> {
         if !(1..=attachment::MAX_BYTES).contains(&size) {
             return Err(invalid_object());

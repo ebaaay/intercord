@@ -2,8 +2,8 @@
 //! together. A retry never advances the counter. `message_actions.rs` edits and
 //! deletes messages, and a deleted one keeps its sequence number for good.
 use super::{
-    attachment, changed, corrupt, pairwise, rows, ClientSession, DateTime, Document, Failure,
-    Member, Membership, MongoResult, Reply, Store, MAX_MEMBERS,
+    attachment, changed, corrupt, message_reactions::Reaction, pairwise, rows, ClientSession,
+    DateTime, Document, Failure, Member, Membership, MongoResult, Reply, Store, MAX_MEMBERS,
 };
 use mongodb::bson::{doc, Bson};
 use serde::{de::Error as _, Deserialize, Deserializer, Serialize, Serializer};
@@ -77,9 +77,17 @@ pub(super) struct Message {
     pub(super) parent_deleted: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(super) attachments: Vec<attachment::Reference>,
+    /// Only in a page whose reader asked for them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(super) reactions: Vec<Reaction>,
 }
 
 impl Message {
+    pub(super) fn number(&self) -> MongoResult<i64> {
+        let digits = self.id.strip_prefix("msg-").ok_or_else(corrupt)?;
+        digits.parse().map_err(|_| corrupt())
+    }
+
     /// The shape from before replies and edits. An older gateway refuses a
     /// whole page that has a field it does not know.
     fn plain(self) -> Self {
@@ -153,7 +161,7 @@ pub(super) fn timestamp(value: DateTime) -> MongoResult<String> {
     ))
 }
 
-pub(super) fn bucket(value: DateTime) -> i64 {
+fn bucket(value: DateTime) -> i64 {
     value.timestamp_millis().div_euclid(86_400_000)
 }
 
@@ -181,11 +189,7 @@ fn message_attachments(row: &Document) -> MongoResult<Vec<attachment::Reference>
     Ok(references)
 }
 
-pub(super) fn post_hash(
-    content: &str,
-    ids: &[&str],
-    reply_to: Option<MessageId>,
-) -> MongoResult<String> {
+fn post_hash(content: &str, ids: &[&str], reply_to: Option<MessageId>) -> MongoResult<String> {
     match reply_to {
         // Preserve receipt hashes for existing text-only messages.
         None if ids.is_empty() => Ok(hex::encode(Sha256::digest(content.as_bytes()))),
@@ -202,22 +206,6 @@ pub(super) fn tagged_hash(tag: u8, request: &impl Serialize) -> MongoResult<Stri
     hasher.update([tag]);
     hasher.update(body);
     Ok(hex::encode(hasher.finalize()))
-}
-
-/// Whether the message was deleted. Its row then has nothing but that time, and
-/// from later versions also the time at which it was written.
-pub(super) fn deleted(row: &Document) -> MongoResult<bool> {
-    if !row.contains_key("deletedAt") {
-        return Ok(false);
-    }
-    let written = row.contains_key("createdAt");
-    if row.len() != 2 + usize::from(written)
-        || row.get_datetime("deletedAt").is_err()
-        || written && row.get_datetime("createdAt").is_err()
-    {
-        return Err(corrupt());
-    }
-    Ok(true)
 }
 
 /// The two counters in a `chat_counters` row. See `counters`.
@@ -459,7 +447,13 @@ impl Store<'_> {
             return Ok(None);
         };
         exact_key(&row, key)?;
-        Ok((!deleted(&row)?).then_some(row))
+        if !row.contains_key("deletedAt") {
+            return Ok(Some(row));
+        }
+        if row.len() != 2 || row.get_datetime("deletedAt").is_err() {
+            return Err(corrupt());
+        }
+        Ok(None)
     }
 
     pub(super) fn message(&self, row: &Document, channel: &str, seq: i64) -> MongoResult<Message> {
@@ -513,6 +507,7 @@ impl Store<'_> {
             reply_to,
             parent_deleted: false,
             attachments,
+            reactions: Vec::new(),
         })
     }
 
@@ -792,22 +787,6 @@ impl Store<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_deleted_message_may_keep_when_it_was_written() {
-        let now = DateTime::from_millis(5);
-        assert!(!deleted(&doc! {"_id":1, "author":"a", "createdAt":now}).unwrap());
-        assert!(deleted(&doc! {"_id":1, "deletedAt":now}).unwrap());
-        assert!(deleted(&doc! {"_id":1, "deletedAt":now, "createdAt":now}).unwrap());
-        for bad in [
-            doc! {"_id":1, "deletedAt":1},
-            doc! {"_id":1, "deletedAt":now, "createdAt":1},
-            doc! {"_id":1, "deletedAt":now, "content":"text"},
-            doc! {"_id":1, "deletedAt":now, "createdAt":now, "content":"text"},
-        ] {
-            assert!(deleted(&bad).is_err(), "{bad}");
-        }
-    }
 
     #[test]
     fn the_wait_runs_from_the_counted_write_and_never_exceeds_its_limit() {

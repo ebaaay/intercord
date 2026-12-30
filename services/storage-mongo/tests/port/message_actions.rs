@@ -537,7 +537,6 @@ fn deleting_gives_no_new_allowance() {
 #[ignore = "supply a pinned local mongod for the private temporary server"]
 fn a_client_that_was_away_finds_every_change() {
     let fixture = Fixture::create();
-    fixture.skip_final_check("it adds messages and changes by hand");
     let db = fixture.database();
     let mut port = community(&fixture);
     let now = DateTime::now().timestamp_millis();
@@ -685,7 +684,6 @@ fn a_client_that_was_away_finds_every_change() {
 #[ignore = "supply a pinned local mongod for the private temporary server"]
 fn older_gateways_get_their_old_answers() {
     let fixture = Fixture::create();
-    fixture.skip_final_check("it adds and damages messages by hand");
     let db = fixture.database();
     let mut port = community(&fixture);
     let now = DateTime::now().timestamp_millis();
@@ -931,7 +929,6 @@ fn a_lost_permission_stops_a_deletion_on_the_other_worker() {
 #[ignore = "supply a pinned local mongod for the private temporary server"]
 fn the_first_change_needs_no_preparation() {
     let fixture = Fixture::create();
-    fixture.skip_final_check("it drops the log of changes");
     let db = fixture.database();
     let mut port = community(&fixture);
     let mut other = Port::start(&fixture);
@@ -965,7 +962,6 @@ fn the_first_change_needs_no_preparation() {
 #[ignore = "supply a pinned local mongod for the private temporary server"]
 fn a_restored_log_does_not_pass_for_the_old_one() {
     let fixture = Fixture::create();
-    fixture.skip_final_check("it removes changes by hand");
     let db = fixture.database();
     let mut port = community(&fixture);
     sent(&mut port, say("ann", "general", "p1", "text"));
@@ -1244,7 +1240,6 @@ fn a_deleted_file_leaves_nothing_to_find() {
 #[ignore = "supply a pinned local mongod for the private temporary server"]
 fn deleted_messages_do_not_slow_down_the_others() {
     let fixture = Fixture::create();
-    fixture.skip_final_check("it adds messages by hand");
     let db = fixture.database();
     let mut port = community(&fixture);
     let now = DateTime::now().timestamp_millis();
@@ -1466,7 +1461,6 @@ fn the_mark_of_a_change_is_random() {
 #[ignore = "supply a pinned local mongod for the private temporary server"]
 fn an_edit_never_looks_older_than_its_message() {
     let fixture = Fixture::create();
-    fixture.skip_final_check("it changes when a message was written by hand");
     let db = fixture.database();
     let mut port = community(&fixture);
     sent(&mut port, say("ann", "general", "p1", "text"));

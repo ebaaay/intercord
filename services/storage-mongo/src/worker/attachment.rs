@@ -1,6 +1,6 @@
 use super::{
     attachment_objects::AttachmentObjects, corrupt, dispatch::Context, valid_id, ClientSession,
-    Failure, MongoResult, Reply, Scope, Store,
+    Failure, MongoResult, Reply, Store,
 };
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use intercord_storage::roles::Config;
@@ -14,10 +14,10 @@ use std::{
 };
 
 pub(super) const MAX_BYTES: usize = 8 * 1024 * 1024;
-pub(super) const MAX_FILENAME: usize = 255;
-pub(super) const MAX_CONTENT_TYPE: usize = 128;
+const MAX_FILENAME: usize = 255;
+const MAX_CONTENT_TYPE: usize = 128;
 pub(super) const MAX_REFERENCES: usize = 4;
-pub(super) const OBJECT_STORAGE: &str = "object-v1";
+const OBJECT_STORAGE: &str = "object-v1";
 /// Uploaded, but in no message yet. Only the uploader may read it.
 const PENDING: &str = "pending";
 /// Used by a message. Everyone who can read the channel may read it.
@@ -36,10 +36,10 @@ pub(super) struct UploadRequest {
 #[serde(rename_all = "camelCase")]
 pub(super) struct Reference {
     pub(super) id: String,
-    pub(super) filename: String,
-    pub(super) content_type: String,
-    pub(super) size: i64,
-    pub(super) sha256: String,
+    filename: String,
+    content_type: String,
+    size: i64,
+    sha256: String,
 }
 
 impl Reference {
@@ -68,7 +68,7 @@ impl Reference {
     }
 }
 
-pub(super) fn valid_text(value: &str, max: usize) -> bool {
+fn valid_text(value: &str, max: usize) -> bool {
     !value.is_empty()
         && value.chars().count() <= max
         && !value
@@ -232,20 +232,14 @@ pub(super) fn nonce_key(store: &Store<'_>, member: &str, nonce: &str) -> Documen
     value
 }
 
-pub(super) fn request_hash(
-    channel: &str,
-    filename: &str,
-    content_type: &str,
-    encoded: &str,
-    scoped: bool,
-) -> super::MongoResult<String> {
+fn request_hash(request: &UploadRequest) -> super::MongoResult<String> {
     let mut value = serde_json::json!({
-        "channel": channel,
-        "filename": filename,
-        "contentType": content_type,
-        "data": encoded,
+        "channel": request.channel,
+        "filename": request.filename,
+        "contentType": request.content_type,
+        "data": request.data,
     });
-    if scoped {
+    if request.scoped {
         value["scoped"] = json!(true);
     }
     Ok(hex::encode(Sha256::digest(
@@ -253,7 +247,7 @@ pub(super) fn request_hash(
     )))
 }
 
-pub(super) fn nonce_receipt(row: &Document) -> super::MongoResult<(String, String)> {
+fn nonce_receipt(row: &Document) -> super::MongoResult<(String, String)> {
     if row.len() != 3 {
         return Err(super::corrupt());
     }
@@ -339,14 +333,7 @@ impl Upload {
                 }
                 Some(File {
                     digest: hex::encode(Sha256::digest(&bytes)),
-                    hash: request_hash(
-                        &self.request.channel,
-                        &self.request.filename,
-                        &self.request.content_type,
-                        &self.request.data,
-                        self.request.scoped,
-                    )
-                    .ok()?,
+                    hash: request_hash(&self.request).ok()?,
                     bytes,
                 })
             })
@@ -356,12 +343,8 @@ impl Upload {
 
 /// The file's own ID. It does not follow from the bytes alone, because that
 /// would tell whether somebody else has stored them.
-pub(super) fn own_id(
-    scope: Scope<'_>,
-    member: &str,
-    nonce: &str,
-    hash: &str,
-) -> MongoResult<String> {
+fn own_id(store: &Store<'_>, member: &str, nonce: &str, hash: &str) -> MongoResult<String> {
+    let scope = store.scope;
     let upload = serde_json::to_vec(&(scope.origin, scope.community_id, member, nonce, hash))
         .map_err(|_| corrupt())?;
     Ok(format!("att-{}", hex::encode(Sha256::digest(upload))))
@@ -377,7 +360,7 @@ pub(super) fn is_new_object(ctx: &mut Context<'_>, upload: &Upload) -> MongoResu
     }
     let (member, nonce) = (&ctx.actor.member, &upload.request.nonce);
     let receipt = nonce_key(ctx.store, member, nonce);
-    let row = key(ctx.store, &own_id(ctx.store.scope, member, nonce, hash)?);
+    let row = key(ctx.store, &own_id(ctx.store, member, nonce, hash)?);
     Ok(ctx
         .store
         .read(ctx.session, "attachment_nonces", receipt)?
@@ -416,7 +399,7 @@ pub(super) fn upload(ctx: &mut Context<'_>, upload: &Upload) -> MongoResult<Repl
         scoped,
     } = &upload.request;
     let grant = ctx.actor;
-    let mut id = own_id(ctx.store.scope, &grant.member, nonce, hash)?;
+    let mut id = own_id(ctx.store, &grant.member, nonce, hash)?;
     let nonces = ctx.store.db.collection::<Document>("attachment_nonces");
     let nonce_id = nonce_key(ctx.store, &grant.member, nonce);
     let receipt = ctx
