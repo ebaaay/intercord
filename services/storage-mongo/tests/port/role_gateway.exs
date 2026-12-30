@@ -134,4 +134,46 @@ assert {:error, :expired} = lookup.(heard, listener)
 assert {:ok, _} = lookup.(untouched, owner)
 assert call.("DELETE", editor <> "/" <> spare, %{requestId: "delete"}, owner)["changed"]
 assert {:ok, _} = lookup.(untouched, owner)
+
+legacy =
+  for {code, position} <- Enum.with_index([0x3164, 0x2800, 0x200B, 0xFE0F], 246),
+      do: %{
+        id: "old-#{position}",
+        name: <<code::utf8>>,
+        position: position,
+        color: "#AbCdEF",
+        hoist: false,
+        permissions: "18446744073709551615"
+      }
+
+stored = call.("GET", "/roles", nil, owner)
+
+put = %{
+  revision: stored["revision"],
+  roles: stored["roles"] ++ legacy,
+  assignments: [],
+  channels: Enum.map(stored["channels"], &Map.take(&1, ["id", "overwrites"]))
+}
+
+call.("PUT", "/roles", put, owner)
+legacy_entries = call.("GET", editor, nil, owner)["roles"]
+
+for role <- legacy do
+  assert Enum.find(legacy_entries, &(&1["id"] == role.id))["name"] == role.name
+end
+
+old = hd(legacy)
+patch = %{from: %{hoist: false}, to: %{hoist: true}, requestId: "old-hoist"}
+assert call.("PATCH", editor <> "/" <> old.id, patch, owner)["role"]["name"] == old.name
+assert {:ok, _} = lookup.(untouched, owner)
+
+for role <- legacy do
+  patch = %{from: %{name: role.name}, to: %{name: "Repaired"}, requestId: role.id}
+
+  assert %{"name" => "Repaired", "color" => "#AbCdEF", "position" => position} =
+           call.("PATCH", editor <> "/" <> role.id, patch, owner)["role"]
+
+  assert position == role.position
+end
+
 GenServer.stop(store)

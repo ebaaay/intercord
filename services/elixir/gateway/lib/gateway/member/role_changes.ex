@@ -115,7 +115,7 @@ defmodule Intercord.Gateway.Member.RoleChanges do
   defp values?(values, source) do
     Enum.all?(values, fn
       {"name", value} when source == :new -> CommunityText.displayable?(value, 100)
-      {"name", value} -> CommunityText.showable?(value, 100)
+      {"name", value} -> Fields.valid_stored_text?(value, 100)
       {"color", nil} -> true
       {"color", value} -> is_binary(value) and Regex.match?(~r/\A#[0-9a-fA-F]{6}\z/, value)
       {"hoist", value} -> is_boolean(value)
