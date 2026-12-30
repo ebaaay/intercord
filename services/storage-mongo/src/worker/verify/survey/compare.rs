@@ -193,23 +193,20 @@ impl Survey<'_> {
     /// The picture that is there has the record of the change that set it.
     fn icon(&self) -> Vec<Problem> {
         let problem = ("audit", "changes of the picture that are missing");
-        let unknown = self.never_set(&self.icon);
+        let unknown = self.icon.is_some() && !self.icons_set().contains(&self.icon);
         unknown.then_some(problem).into_iter().collect()
     }
 
-    fn never_set(&self, icon: &Option<String>) -> bool {
-        icon.is_some() && !self.icon_changes.iter().any(|(_, [_, to])| to == icon)
+    fn icons_set(&self) -> HashSet<&Option<String>> {
+        self.icon_changes.iter().map(|(_, [_, to])| to).collect()
     }
 
     /// An operator may delete the row or put a picture there. A change after
     /// that names it as the one before, and receipts stay for ever.
     fn other_icon(&self) -> Vec<Problem> {
-        let mut found = Vec::new();
-        if self
-            .icon_changes
-            .iter()
-            .any(|(_, [from, _])| self.never_set(from))
-        {
+        let (mut found, set) = (Vec::new(), self.icons_set());
+        let mut replaced = self.icon_changes.iter().map(|(_, [from, _])| from);
+        if replaced.any(|icon| icon.is_some() && !set.contains(icon)) {
             found.push(("audit", "a replaced picture that no change set"));
         }
         let last = self.icon_changes.iter().max_by_key(|(at, _)| at);
