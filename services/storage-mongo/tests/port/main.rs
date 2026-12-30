@@ -25,6 +25,7 @@ mod init;
 mod invites;
 mod member_lookup;
 mod message_actions;
+mod message_reactions;
 mod messages;
 mod moderation;
 mod neighbours;

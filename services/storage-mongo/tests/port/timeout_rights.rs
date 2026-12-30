@@ -154,6 +154,13 @@ fn every_command_during_a_timeout() {
         if command.op == "forum_list" {
             request = forum_list("muted", "help");
         }
+        // The command can remove an own reaction, and msg-1 was deleted above.
+        if command.op == "react" {
+            request["reacted"] = json!(false);
+        }
+        if matches!(command.op, "react" | "reactors") {
+            request["message"] = json!("msg-2");
+        }
         request["session"] = json!(hash("muted"));
         let reply = port.send(request);
         let expected = if command.during_timeout {
@@ -167,7 +174,7 @@ fn every_command_during_a_timeout() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:?}");
-    assert_eq!(works.len(), 15, "{works:?}");
+    assert_eq!(works.len(), 17, "{works:?}");
 
     // The session renews, and they may leave. Coming back does not help.
     let mut renew = session("renew", "muted");
