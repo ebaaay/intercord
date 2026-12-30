@@ -353,6 +353,10 @@ test("the title is text, and an ID tells two members with the same short name ap
     assert.match(await open([person(me, [staff]), bobby, other]),
         /same short name. This community says this is the Discord account 175928847299117063. Nobody has checked that/);
     assert.match(await open([person(me, [staff]), person(bob), other]), new RegExp("has the Intercord ID " + bob));
+    // A name of their own is still only the community's claim.
+    const named = await open([person(me, [staff]), { ...bobby, name: "Bo", profile: { global_name: "Bo" } }]);
+    assert.match(named, /This community says this is the Discord account 175928847299117063. Nobody has checked that/);
+    assert.doesNotMatch(named, /same short name/);
     const banned = { ...target, discordId: "42", alike: true };
     assert.match(await open([person(me, [staff])], banned, "unban"), /Discord account 42/);
 });

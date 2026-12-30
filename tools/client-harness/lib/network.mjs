@@ -29,6 +29,9 @@ const background = [
   /^https:\/\/badges\.vencord\.dev\/badges\.json$/
 ];
 
+// A community member's picture, in the one form in which the plugin asks for it.
+export const memberPicture = /^https:\/\/cdn\.discordapp\.com\/avatars\/\d+\/(?:a_)?[0-9a-f]{32}\.png\?size=80$/;
+
 // document and asset: fetched from Discord. local: answered here. page: made in the browser.
 // Everything else is blocked and fails the run.
 export function classify(method, address, resourceType, member = false) {
@@ -39,6 +42,7 @@ export function classify(method, address, resourceType, member = false) {
   if (method === "GET" && background.some(pattern => pattern.test(address))) return "local";
   // The member sign-out path opens Discord User Settings, which probes for build overrides.
   if (member && method === "GET" && address === "https://discord.com/__development/build_overrides") return "local";
+  if (member && method === "GET" && memberPicture.test(address)) return "local";
   if (method !== "GET" || url.host !== "discord.com") return "blocked";
   if (resourceType === "document" && /^\/(?:app|login|channels\/(?:@me|\d+(?:\/\d+)?))$/.test(url.pathname) && !url.search) return "document";
   return /^\/assets\/[\w.-]+(?:\/[\w.-]+)*$/.test(url.pathname) && !url.search ? "asset" : "blocked";

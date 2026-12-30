@@ -52,12 +52,24 @@ export function MemberRoles({ ids, member, avatar, find, from }: Props) {
                 <RoleList guild={guild} roles={roles} />
             </div>
         </ErrorBoundary>}
+        {member.profile && <MemberClaim member={member} />}
         {!!roleItems.length && <Button size="small" variant="secondary" aria-haspopup="menu" onClick={event =>
             ContextMenuApi.openContextMenu(event, () => <MemberMenu ids={ids} member={member} find={find} from={from} rolesOnly />)
         }>Roles</Button>}
         {(moderates || canChangeOwnership(ids, member.id)) && <Button size="small" variant="secondary" aria-haspopup="menu"
             onClick={event => openMemberMenu(event, member, find, ids, from)}>{moderates ? "Moderate" : "More"}</Button>}
     </Dialog>;
+}
+
+// The names as the community gives them, and the account that they are said to
+// belong to. The account ID tells people apart; a name does not.
+function MemberClaim({ member: { discordId, profile = {} } }: { member: Member; }) {
+    return <div className="ic-member-claim">
+        {profile.global_name !== undefined && <div>Display name: <bdi>{profile.global_name}</bdi></div>}
+        {profile.username !== undefined && <div>User name: <bdi>@{profile.username}</bdi></div>}
+        {discordId && <div>Discord ID {discordId}</div>}
+        <div>This community says so. Nobody has checked that.</div>
+    </div>;
 }
 
 function MemberMenu({ ids, member, find, from, rolesOnly }: Omit<Props, "avatar"> & { rolesOnly?: boolean; }) {

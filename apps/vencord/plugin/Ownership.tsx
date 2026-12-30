@@ -22,7 +22,7 @@ export interface OwnershipOffer {
     agreed: { current: number; };
 }
 
-interface Target { id: string; name: string; }
+interface Target { id: string; name: string; discordId?: string; profile?: object; }
 type Kind = "transfer" | "agree";
 
 const offers = new WeakMap<ViewIds, OwnershipOffer>();
@@ -132,6 +132,7 @@ export function OwnershipDialog({ modal, offer, target, kind, onLeave }: Props) 
         {state === "agreed" ? <Paragraph role="status">You agreed. The owner can now transfer {community} to you.</Paragraph>
             : transfer ? <div className="ic-ownership">
                 <Paragraph>Transfer ownership of {community} to <bdi>{target.name}</bdi>? This takes effect immediately, and you will remain a member without owner-only controls.</Paragraph>
+                {target.profile && target.discordId && <Paragraph>This community says this is the Discord account {target.discordId}. Nobody has checked that.</Paragraph>}
                 <Paragraph>They must agree first: they right-click your name in the member list and choose “Agree to become the owner”.</Paragraph>
                 <label>
                     <input type="checkbox" checked={sure} disabled={submitting || done} onChange={event => setSure(event.currentTarget.checked)} />

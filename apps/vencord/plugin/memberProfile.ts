@@ -37,3 +37,56 @@ export function joinDisclosure({ username, global_name, avatar }: Profile) {
     const list = parts.length ? parts.join(", ") + " and " + last : last;
     return "This community keeps your Discord " + list + ", and shows it to its members.";
 }
+
+// Discord's own server, so that no community learns who looks at a picture. Both
+// parts have been checked to be digits and hex.
+export function pictureAddress(discordId: string, avatar: string) {
+    return `https://cdn.discordapp.com/avatars/${discordId}/${avatar}.png?size=80`;
+}
+
+// Words that sound like a rank or like Discord's mentions.
+const reserved = ["everyone", "here", "system", "owner", "admin", "administrator", "moderator", "mod", "unknownmember"];
+
+// What a reader takes a name for: without case, spacing, punctuation, symbols,
+// invisible characters or a font's variants of letters.
+function sound(text: string) {
+    const bare = text.normalize("NFKC").replace(/[\p{Default_Ignorable_Code_Point}\p{White_Space}\p{P}\p{S}]/gu, "").toLowerCase();
+    return bare || text;
+}
+
+// Latin letters with look-alikes from another alphabet in one word.
+const mixed = /^(?=.*\p{Script=Latin})(?=.*[\p{Script=Cyrillic}\p{Script=Greek}])/u;
+
+type Person = { id: string; profile?: Profile; };
+
+// What each member is called on screen. Anybody can copy a name, so one that
+// sounds like a rank or like the neutral label is not used, and one that another
+// member also goes by gets the user name beside it.
+export function memberLabels(people: Person[], roles: string[]) {
+    const ranks = new Set([...reserved, ...roles.map(sound)]);
+    const taken = (text: string) => ranks.has(sound(text)) || text.split(/\s+/).some(word => mixed.test(word)) ||
+        /^\s*member\s+[\w-]{8}\s*$/iu.test(text.normalize("NFKC").replace(/\p{Default_Ignorable_Code_Point}/gu, ""));
+    const count = (of: (profile: Profile) => (string | undefined)[]) => {
+        const found = new Map<string, number>();
+        for (const { profile = {} } of people) {
+            for (const key of new Set(of(profile).flatMap(text => text ? [sound(text)] : []))) {
+                found.set(key, (found.get(key) ?? 0) + 1);
+            }
+        }
+        return found;
+    };
+    const names = count(({ global_name, username }) => [global_name, username]);
+    const usernames = count(({ username }) => [username]);
+
+    return new Map(people.map(({ id, profile: { global_name: name, username } = {} }) => {
+        const short = id.slice(2, 10);
+        const handle = username && !taken(username) ? username : undefined;
+        const shown = name && !taken(name) ? name : handle;
+        if (!shown) return [id, "Member " + short];
+        const key = sound(shown);
+        // Discord gives a user name to one account only, so its owner keeps it.
+        const own = username !== undefined && sound(username) === key;
+        const others = own ? usernames.get(key)! - 1 : names.get(key)! - (name && sound(name) === key ? 1 : 0);
+        return [id, others > 0 ? `${shown} (${own ? short : handle ?? short})` : shown];
+    }));
+}

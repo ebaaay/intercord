@@ -88,12 +88,15 @@ function generationOf(server: Directory, target: Target) {
     return server.members.find(member => member.id === target.id)?.generation;
 }
 
-// Two members can have the same short name. Then the ID says which one this is.
-// Only the community vouches for it, as in the details of a member.
+// A name is only what the community claims, and two members can have the same
+// short one. Then the ID says which one this is. Only the community vouches for
+// it, as in the details of a member.
 function whoIsMeant(server: Directory, target: Target) {
-    if (!target.alike && !server.members.some(member => member.name === target.name && member.id !== target.id)) return undefined;
-    const discordId = target.discordId ?? server.members.find(member => member.id === target.id)?.discordId;
-    return "Someone else here has the same short name. " + (discordId
+    const person = server.members.find(member => member.id === target.id);
+    const alike = target.alike || server.members.some(member => member.name === target.name && member.id !== target.id);
+    if (!alike && !person?.profile) return undefined;
+    const discordId = target.discordId ?? person?.discordId;
+    return (alike ? "Someone else here has the same short name. " : "") + (discordId
         ? `This community says this is the Discord account ${discordId}. Nobody has checked that.`
         : `This one has the Intercord ID ${target.id}.`);
 }

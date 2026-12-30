@@ -1,3 +1,4 @@
+import type { Profile } from "./memberProfile";
 import {
     ATTACHMENT_RESPONSE_LIMIT, MAX_MESSAGE_ATTACHMENTS, attachmentSize, parseAttachmentIds, parseAttachmentReference,
     parseAttachmentUpload, validAttachmentDigest, validAttachmentId, verifyAttachmentDigest
@@ -70,6 +71,8 @@ export interface Member {
     roleId?: string;
     // Only for members who may act on this exact membership.
     generation?: number;
+    // What the community says the member's sign-in told it.
+    profile?: Profile;
 }
 
 export interface Directory {
