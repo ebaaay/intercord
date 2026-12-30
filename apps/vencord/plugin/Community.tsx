@@ -378,6 +378,20 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
 
     const draftKey = channel && channelDraftKey(channel);
     const owner = draftKey && view?.owners.get(draftKey);
+    // Losing one channel does not end a visit. If the session is over, this check
+    // finds out.
+    function closeChannel() {
+        session?.check();
+        setView(current => {
+            if (!current || !channel || !draftKey || current.owners.get(draftKey) !== owner) return current;
+            const channels = current.server.channels.filter(c => c.id !== channel.id);
+            return {
+                source: current.source, server: { ...current.server, channels },
+                channel: current.channel?.id === channel.id ? channels[0] : current.channel,
+                ...syncChannelDrafts(channels, current)
+            };
+        });
+    }
     return <>
         {server && <PageTitle location={server.name} subsection={channel && (channel.type === "voice" ? "" : "#") + channel.name} />}
         {ReactDOM.createPortal(<GuildSidebar guildId={ids.guild} name={server?.name ?? address} onMenu={onMenu} onKeyDown={navigateChannels}
@@ -409,15 +423,11 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
                 ? <ForumConversation key={draftKey} room={{ ids, server, address, channel, session, refreshDirectory,
                     forumRefresh,
                     beginDelete: read.beginDelete,
-                    revoked: session?.disconnect ?? (() => setView(current => {
-                        if (!current || current.owners.get(draftKey) !== owner) return current;
-                        const channels = current.server.channels.filter(c => c.id !== channel.id);
-                        return {
-                            source: current.source, server: { ...current.server, channels },
-                            channel: current.channel?.id === channel.id ? channels[0] : current.channel,
-                            ...syncChannelDrafts(channels, current)
-                        };
-                    }))
+                    revoked() {
+                        // The channel list says whether the forum is still there.
+                        closeChannel();
+                        refreshDirectory.current();
+                    }
                 }}
                     expanded={expanded} toggle={() => setExpanded(!expanded)}
                     restoreAdmissionFocus={session?.admissionFocus && (title => session.admissionFocus?.restore({
@@ -426,15 +436,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
                 : channel.type === "voice"
                 ? <VoiceConversation key={draftKey} room={{ ids, server, address, channel, session, refreshDirectory,
                     beginDelete: read.beginDelete,
-                    revoked: session?.disconnect ?? (() => setView(current => {
-                        if (!current || current.owners.get(draftKey) !== owner) return current;
-                        const channels = current.server.channels.filter(c => c.id !== channel.id);
-                        return {
-                            source: current.source, server: { ...current.server, channels },
-                            channel: current.channel?.id === channel.id ? channels[0] : current.channel,
-                            ...syncChannelDrafts(channels, current)
-                        };
-                    }))
+                    revoked: session?.disconnect ?? closeChannel
                 }} expanded={expanded} toggle={() => setExpanded(!expanded)}
                     restoreAdmissionFocus={session?.admissionFocus && (title => session.admissionFocus?.restore({
                         accountId, address, visit: session.visit, origin: server.origin, id: server.id
@@ -443,20 +445,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
                 attachmentReceipts, liveKey, messageRefresh,
                 publicDirectory: publicHistory ? directoryTimer : undefined,
                 beginDelete: read.beginDelete,
-                revoked: session && !server.memberMessageActions ? session.disconnect : () => {
-                    // Losing one channel does not end a visit. If the session is
-                    // over, this check finds out.
-                    session?.check();
-                    setView(current => {
-                        if (!current || current.owners.get(draftKey) !== owner) return current;
-                        const channels = current.server.channels.filter(c => c.id !== channel.id);
-                        return {
-                            source: current.source, server: { ...current.server, channels },
-                            channel: current.channel?.id === channel.id ? channels[0] : current.channel,
-                            ...syncChannelDrafts(channels, current)
-                        };
-                    });
-                }
+                revoked: session && !server.memberMessageActions ? session.disconnect : closeChannel
             }}
                 expanded={expanded} toggle={() => setExpanded(!expanded)}
                 restoreAdmissionFocus={session?.admissionFocus && (title => session.admissionFocus?.restore({
