@@ -207,9 +207,14 @@ It reads all rows as they were at one moment, so the community can stay in use, 
 
 - a missing collection or index, a row that the worker cannot read, and a collection that this version does not know, unless its rows name another community,
 - the owner, roles, timeouts, bans, consents, invites, names and removed channels, compared with the members and the audit history, for example an invite that was revoked but exists, or a member who is banned,
-- joins, departures, kicks, timeouts and ownership transfers that the audit history should have but does not, or the other way round.
+- joins, departures, kicks, timeouts and ownership transfers that the audit history should have but does not, or the other way round,
+- messages without their request receipt, and the reverse,
+- edits and deletions without their receipt or their row in `message_changes`, a deleted message that exists again, and a receipt that still describes one,
+- reactions whose counts differ from who reacted, or whose message never existed,
+- a gap in the numbers of a channel's messages or changes, and read marks beyond the last message,
+- messages that differ from their receipt or last edit.
 
-**This version checks only a part of the community.** Not yet: messages with their edits, deletions, reactions and read marks, uploads and their files, the forum, and whether the message counter fits. Every answer names each of these in a line that starts with `NOT CHECKED`, with the number of rows that were not checked, and the exit code is never 0. So exit code 2 without a `PROBLEM` line says that nothing is wrong in the part that was checked, and nothing about the rest.
+**This version checks only a part of the community.** Not yet: uploads and their files, the forum, and whether the message counter fits. Every answer names each of these in a line that starts with `NOT CHECKED`, with the number of rows that were not checked, and the exit code is never 0. So exit code 2 without a `PROBLEM` line says that nothing is wrong in the part that was checked, and nothing about the rest.
 
 | Exit code | Meaning |
 | --- | --- |
@@ -218,9 +223,9 @@ It reads all rows as they were at one moment, so the community can stay in use, 
 | 2 | No damage in the part that was checked, or the check could not be completed, or the command is not known. Stderr says why |
 
 ```text
-Checked 48 rows and 0 attachment files.
-PROBLEM bans: bans that are missing: 1
-NOT CHECKED messages: rows that this version cannot check yet: 12
+Checked 63 rows and 0 attachment files.
+PROBLEM messages: messages that are missing: 1
+NOT CHECKED attachments: rows that this version cannot check yet: 3
 ```
 
 The output holds no names, IDs or content. One lost row can cause several problems. A damaged row does not stop the check. Versions from before `--verify` answer it with exit code 1 and no output, so a script should also look for `Checked`.
@@ -231,24 +236,30 @@ The exit code is also 2 for a community that still needs [`--upgrade`](#upgradin
 
 A line that starts with `Note` is not damage:
 
-- `older data` was written by a version that stored less, and the worker still accepts it: timeouts that were numbered from zero after someone joined again (before [#207](https://github.com/ebaaay/intercord/pull/207)).
+- `older data` was written by a version that stored less, and the worker still accepts it: removed channels without a record of it (before [#161](https://github.com/ebaaay/intercord/pull/161)), and timeouts that were numbered from zero after someone joined again (before [#207](https://github.com/ebaaay/intercord/pull/207)). If this community never ran such a version, treat the note as a loss.
+- `reactions that an older worker left` belong to a message that a worker from before [#333](https://github.com/ebaaay/intercord/pull/333) deleted. Nobody can see them.
 - `names of an earlier membership` were left by a worker from before [#408](https://github.com/ebaaay/intercord/pull/408). Nobody can see them.
 - `values that differ from the last save` and `values that clients cannot show` are community settings that were changed in the database. If nobody did that, treat the note as damage.
 
 It cannot notice a loss that nothing else records:
 
 - an invite that is gone, or one that has its uses back, and the audit row of one that was revoked,
-- a pending ownership consent, a spent sign-in proof, the receipt of an ownership transfer, the audit row of a role, channel or settings change, or a removed channel that was not deleted through `delete_channel`,
+- a pending ownership consent, a spent sign-in proof, the receipt of an ownership transfer, the audit row of a role, channel or settings change, or a removed channel that had no messages and was not deleted through `delete_channel`,
 - what is inside `role_config`, if the worker still accepts it: a role, its permissions, its place or its members, or a channel that only `replace_channels` made. If every change so far was made with the commands for one role or one channel, a role that is missing, came back or has permissions it never had is noticed. One that is back to earlier permissions is not,
 - an older ban in place of the last one, if the person did not join again in between,
 - who gave the ownership away in the first transfer, if that one has no receipt,
 - the name and picture that a sign-in told,
 - older community settings, or a Discord ID that is missing or belongs to another member,
-- several collections that are all from the same older moment, for example `members` and `audit`. Always restore a whole backup.
+- the time of a chat message, as long as the day is right, and an edit that a later one replaced,
+- the newest message of a channel that is lost together with its receipt, if nobody has read, changed or answered it,
+- the record of a moderator who took reactions away,
+- all reactions of a community lost at once. A part of them is noticed, because the counts no longer fit,
+- what a member has read, and their recent times in `message_limits` and `reaction_limits`,
+- several collections that are all from the same older moment, for example `messages`, `nonces` and `chat_counters`, or `attachments` and `attachment_nonces`. Always restore a whole backup.
 
 Sessions are never stored, so there are none to check.
 
-MongoDB lets one consistent read take 300 seconds by default. A community that needs longer ends with exit code 2, and the answer names the setting to change, `minSnapshotHistoryWindowInSeconds`, and a value for it.
+On a small virtual machine with three cores that was also busy with other work, 400,000 messages, a tenth of them edited, took 10 seconds and 120 MB of memory. Each further message needs about 190 bytes. MongoDB lets one consistent read take 300 seconds by default. A community that needs longer ends with exit code 2, and the answer names the setting to change, `minSnapshotHistoryWindowInSeconds`, and a value for it. Attachment files are read afterwards and do not count.
 
 The collections in `NOT_YET` in [survey.rs](src/worker/verify/survey.rs) wait for their check and name `read::later` meanwhile. A new collection does not belong there.
 

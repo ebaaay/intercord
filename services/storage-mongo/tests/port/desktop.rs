@@ -549,6 +549,7 @@ fn two_members() {
 #[ignore = "requires pinned mongod, precompiled Phoenix and Node desktop fixtures"]
 fn message_actions() {
     let mut host = Fixture::create();
+    host.skip_final_check("it adds messages by hand");
     let mut cmd = Command::new("node");
     cmd.env_clear()
         .current_dir(&host.dir)

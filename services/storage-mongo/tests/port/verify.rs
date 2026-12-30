@@ -23,21 +23,12 @@ const NOT_YET: &[&str] = &[
     "forum_messages",
     "forum_nonces",
     "forum_threads",
-    "message_changes",
-    "message_limits",
-    "message_reactions",
-    "messages",
-    "nonces",
     "outbox",
-    "reaction_limits",
-    "read_states",
 ];
 const EVENTS_NOT_YET: &[&str] = &[
     "forum_post_created",
     "forum_reply_created",
     "forum_thread_updated",
-    "message_deleted",
-    "reactions_removed",
 ];
 
 fn checked(row: &Document) -> bool {
@@ -601,6 +592,53 @@ fn a_community_in_use_is_sound() {
     assert!(written > 0);
     sound(&fixture);
     drop(other);
+
+    // Forum numbers may also be as large as Discord's IDs, with gaps.
+    let counter = db.collection::<Document>("chat_counters");
+    let large = doc! {"$set":{"next":1_500_000_000_000_000_000_i64}};
+    let changed = counter.update_one(doc! {"_id":key()}, large).run();
+    assert_eq!(changed.checked().modified_count, 1);
+    let mut port = Port::start(&fixture);
+    let mut send = |request: Value| {
+        let reply = port.send(request);
+        assert_eq!(reply["ok"], true, "{reply}");
+        reply
+    };
+    // Neither has used up a limit above.
+    send(proof(&member('c'), "cara-3", None));
+    send(proof(&member('b'), "bob-3", None));
+    let new = forum_post("cara-3", "help", &test_nonce(), "Later", &["bug"], CONTENT);
+    let thread = send(new)["thread"]["id"].as_str().unwrap().to_owned();
+    let number: i64 = thread.strip_prefix("thread-").unwrap().parse().unwrap();
+    assert!(number > 1_500_000_000_000_000_000, "{thread}");
+    send(forum_reply("cara-3", &thread, &test_nonce(), CONTENT));
+    let mut message = post("bob-3", CONTENT);
+    message["nonce"] = json!(test_nonce());
+    send(message);
+    sound(&fixture);
+
+    // The counter no longer counts, so only its number tells that a message is
+    // gone together with its receipt.
+    let lose = |name: &str, field: &str| {
+        let rows = db.collection::<Document>(name);
+        let place = doc! {"_id.channel":"general", field:2_i64};
+        let found = rows.find(place.clone()).run().checked();
+        let found: Vec<_> = found.map(Checked::checked).collect();
+        assert_eq!(found.len(), 1);
+        rows.delete_many(place).run().checked();
+        found
+    };
+    let (message, receipt) = (lose("messages", "_id.seq"), lose("nonces", "seq"));
+    damaged(
+        &fixture,
+        "messages: channels with a gap between messages: 1",
+    );
+    for (name, rows) in [("messages", message), ("nonces", receipt)] {
+        db.collection::<Document>(name)
+            .insert_many(rows)
+            .run()
+            .checked();
+    }
 }
 
 #[test]
@@ -672,6 +710,10 @@ fn each_kind_of_damage_is_found() {
                 || found.get_str("event") == Ok("channel_changed")
                 || found.get_str("event") == Ok("role_changed")
                 || found.get_str("event") == Ok("member_role_changed")
+                // Only the message counter showed these, before forum numbers
+                // followed the clock.
+                || found.get_str("event") == Ok("reactions_removed")
+                || found.get_str("kind") == Ok("reactions")
                 // Only the message in it says that this channel existed.
                 || collection == "channel_tombstones"
                     && found.get_document("_id").unwrap().get_str("channel") == Ok("old")
@@ -693,6 +735,8 @@ fn each_kind_of_damage_is_found() {
         }
     };
     let ann = member('a');
+    let in_general =
+        |row: &Document| row.get_document("_id").unwrap().get_str("channel") == Ok("general");
     for (collection, problem, field, value) in [
         (
             "audit_log",
@@ -773,13 +817,52 @@ fn each_kind_of_damage_is_found() {
             9_i64.into(),
         ),
         (
+            "messages",
+            "messages: messages that differ",
+            "content",
+            "changed".into(),
+        ),
+        (
+            "messages",
+            "messages: rows that the worker",
+            "bucket",
+            1_i64.into(),
+        ),
+        (
+            "nonces",
+            "messages: messages that differ",
+            "hash",
+            hash("x").into(),
+        ),
+        (
+            "nonces",
+            "nonces: messages with two receipts",
+            "seq",
+            0_i64.into(),
+        ),
+        (
             "audit",
             "audit: events that this version",
             "event",
             "new".into(),
         ),
     ] {
-        spoil(&fixture, &db, collection, problem, set(field, value));
+        match (collection, field) {
+            // Two receipts for one message.
+            ("nonces", "seq") => spoil(&fixture, &db, collection, problem, |rows| {
+                let mut copy = rows.iter().find(|row| in_general(row)).unwrap().clone();
+                let mut id = copy.get_document("_id").unwrap().clone();
+                id.insert("nonce", "another");
+                copy.insert("_id", id);
+                rows.push(copy);
+            }),
+            // Messages there were never edited or deleted.
+            ("messages" | "nonces", _) => spoil(&fixture, &db, collection, problem, |rows| {
+                let row = rows.iter_mut().find(|row| in_general(row)).unwrap();
+                row.insert(field, value.clone());
+            }),
+            _ => spoil(&fixture, &db, collection, problem, set(field, value)),
+        }
     }
     // Rows of someone or something that is gone.
     spoil(&fixture, &db, "members", "members: members older", |rows| {
@@ -801,6 +884,17 @@ fn each_kind_of_damage_is_found() {
                 .unwrap();
             eve.insert("active", true);
             eve.insert("receipt", doc! {"previous":3_i64,"direct":true});
+        },
+    );
+    spoil(
+        &fixture,
+        &db,
+        "members",
+        "messages: messages of an unknown",
+        |rows| {
+            rows.retain(|row| {
+                row.get_document("_id").unwrap().get_str("member") != Ok(&member('b'))
+            });
         },
     );
     spoil(
@@ -951,8 +1045,14 @@ fn changed_details_are_found() {
     };
 
     // The fields of a key have one order. The first two name the community.
-    {
-        let collection = "audit";
+    for collection in [
+        "audit",
+        "message_changes",
+        "message_limits",
+        "message_reactions",
+        "messages",
+        "nonces",
+    ] {
         let problem = format!("{collection}: rows that the worker cannot read: 1");
         let long = |row: &Document| checked(row) && row.get_document("_id").unwrap().len() > 3;
         each(collection, &problem, &long, &|row| {
@@ -964,6 +1064,15 @@ fn changed_details_are_found() {
     }
 
     // Messages, members and moderation.
+    let differs = "messages: messages that differ from their receipt";
+    let described = |row: &Document| row.contains_key("hash") && row.contains_key("bucket");
+    each("nonces", differs, &described, &set("bucket", 1_i64.into()));
+    let live = |row: &Document| row.contains_key("author");
+    each("messages", differs, &live, &|row| {
+        row.insert("createdAt", DateTime::from_millis(86_400_000));
+        row.insert("bucket", 1_i64);
+    });
+    changed_messages(&fixture, &db);
     changed_settings(&fixture, &db);
     let role = event("role_changed");
     let unreadable = "audit: rows that the worker cannot read: 1";
@@ -1192,7 +1301,7 @@ fn changed_details_are_found() {
     );
 
     // Text that is not UTF-8 in one row does not hide what else is wrong.
-    for (collection, field) in [("community_settings", "name"), ("ownership", "member")] {
+    for (collection, field) in [("community_settings", "name"), ("messages", "content")] {
         let rows = db.collection::<Document>(collection);
         let kept = rows.find_one(doc! {}).run().checked().unwrap();
         let mut broken = kept.clone();
@@ -1219,6 +1328,166 @@ fn changed_details_are_found() {
     }
 
     sound(&fixture);
+}
+
+/// Edits, deletions, files that they withdraw and what members have read.
+fn changed_messages(fixture: &Fixture, db: &Database) {
+    let gone = |row: &Document| row.contains_key("deletedAt");
+    let edited = |row: &Document| row.contains_key("editedAt");
+    let kind = |name: &'static str| move |row: &Document| row.get_str("kind") == Ok(name);
+
+    // A later version may keep the time at which a deleted message was written.
+    // Its receipt knows the day.
+    let messages = db.collection::<Document>("messages");
+    let time = |millis: i64| {
+        let time = doc! {"$set":{"createdAt":DateTime::from_millis(millis)}};
+        let changed = messages.update_many(doc! {"deletedAt":{"$exists":true}}, time);
+        assert_eq!(changed.run().checked().matched_count, 2);
+    };
+    let days = |by: i64| DateTime::now().timestamp_millis() + by * 86_400_000;
+    let kept = messages.find_one(doc! {"deletedAt":{"$exists":true}});
+    let kept = kept.run().checked().unwrap();
+    let day = db.collection::<Document>("nonces");
+    let day = day
+        .find_one(
+            doc! {"_id.channel":kept.get_document("_id").unwrap().get_str("channel").unwrap(),
+            "bucket":{"$exists":true}},
+        )
+        .run()
+        .checked()
+        .unwrap();
+    time(day.get_i64("bucket").unwrap() * 86_400_000);
+    sound(fixture);
+    time(days(-3));
+    damaged(
+        fixture,
+        "messages: messages that differ from their receipt: 2",
+    );
+    let unknown = doc! {"$unset":{"createdAt":""}};
+    messages
+        .update_many(doc! {"deletedAt":{"$exists":true}}, unknown)
+        .run()
+        .checked();
+    sound(fixture);
+
+    let text = "messages: messages that differ from their last edit: 1";
+    spoil_each(fixture, db, "messages", text, edited, |row| {
+        row.insert("content", "another text");
+    });
+    spoil_each(fixture, db, "nonces", text, kind("edit"), |row| {
+        row.insert("hash", hash("x"));
+    });
+    // An older copy of a message that was deleted since.
+    let back = "messages: deleted messages that exist again";
+    spoil_each(fixture, db, "messages", back, gone, |row| {
+        let id = row.get("_id").cloned();
+        *row = doc! {"_id":id,"author":member('c'),"content":CONTENT,"createdAt":DateTime::now()};
+    });
+    // The first message of a channel that has more.
+    let gap = "messages: channels with a gap between messages: 1";
+    spoil(fixture, db, "messages", gap, |rows| {
+        rows.remove(0);
+    });
+    let deletion = "nonces: deletions without a receipt: 1";
+    spoil(fixture, db, "nonces", deletion, |rows| {
+        let place = rows.iter().position(kind("delete")).unwrap();
+        rows.remove(place);
+    });
+    // The hash of a deleted text would confirm a guess at it.
+    let still = "nonces: receipts that still describe a deleted message: 1";
+    let bare = |row: &Document| !row.contains_key("kind") && !row.contains_key("hash");
+    spoil_each(fixture, db, "nonces", still, bare, |row| {
+        row.insert("hash", hash("x"));
+    });
+    let moderator = "audit: deletions by a moderator that are missing or differ: 1";
+    let deleted = |row: &Document| row.get_str("event") == Ok("message_deleted");
+    for field in ["actor", "target"] {
+        spoil_each(fixture, db, "audit", moderator, deleted, |row| {
+            row.insert(field, member('e'));
+        });
+    }
+    let log = "message_changes: channels with a gap between changes: 1";
+    spoil(fixture, db, "message_changes", log, |rows| {
+        rows.remove(0);
+    });
+    let log = "message_changes: deletions that are missing or not the last";
+    spoil_each(fixture, db, "message_changes", log, kind("delete"), |row| {
+        row.insert("kind", "update");
+    });
+
+    // Reactions of members, and the row that counts them.
+    let counts = |row: &Document| row.get_document("_id").unwrap().get_str("member") == Ok("");
+    let differ = "message_reactions: counts that differ from who reacted: 1";
+    spoil_each(fixture, db, "message_reactions", differ, counts, |row| {
+        let emojis = row.get_array_mut("emojis").unwrap();
+        emojis[0].as_document_mut().unwrap().insert("count", 9_i64);
+    });
+    // An older worker leaves them when it deletes a message, and nobody sees
+    // them. No worker writes reactions to a message that never was.
+    let reactions = db.collection::<Document>("message_reactions");
+    let counted = reactions.find_one(doc! {"_id.member":""}).run().checked();
+    let mut left = counted.unwrap();
+    left.get_document_mut("_id").unwrap().insert("seq", 4_i64);
+    let mut own = left.clone();
+    own.get_document_mut("_id")
+        .unwrap()
+        .insert("member", member('a'));
+    left.insert("emojis", vec![doc! {"emoji":"👍","count":1_i64}]);
+    own.insert("emojis", vec![doc! {"emoji":"👍","at":DateTime::now()}]);
+    reactions.insert_many([&left, &own]).run().checked();
+    let note = "Note message_reactions: reactions that an older worker left";
+    assert!(sound(fixture).contains(note));
+    for row in [&left, &own] {
+        let row = doc! {"_id":row.get("_id")};
+        assert_eq!(reactions.delete_one(row).run().checked().deleted_count, 1);
+    }
+    let gone = "message_reactions: reactions to a message that is gone";
+    spoil_each(
+        fixture,
+        db,
+        "message_reactions",
+        gone,
+        |_| true,
+        |row| {
+            row.get_document_mut("_id").unwrap().insert("seq", 40_i64);
+        },
+    );
+    let unknown = "message_reactions: reactions of an unknown member: 1";
+    spoil_each(
+        fixture,
+        db,
+        "message_reactions",
+        unknown,
+        |row| !counts(row),
+        |row| {
+            row.get_document_mut("_id")
+                .unwrap()
+                .insert("member", member('z'));
+        },
+    );
+    let receipt = "nonces: removed reactions without a receipt: 1";
+    let removed = |row: &Document| row.get_str("event") == Ok("reactions_removed");
+    spoil_each(fixture, db, "audit", receipt, removed, |row| {
+        row.insert("seq", 1_i64);
+    });
+
+    let bob =
+        |row: &Document| row.get_document("_id").unwrap().get_str("member") == Ok(&member('b'));
+    let unwritten = "messages: messages that were read and are missing: 1";
+    spoil_each(fixture, db, "read_states", unwritten, bob, |row| {
+        let channels = row.get_document_mut("channels").unwrap();
+        let general = channels.get_document_mut("general").unwrap();
+        general.insert("read", 99_i64);
+    });
+    let older = "members: members older than what they have read: 1";
+    spoil_each(fixture, db, "read_states", older, bob, |row| {
+        row.insert("generation", 9_i64);
+    });
+    let left = "read_states: what someone read who has left";
+    let others = |row: &Document| !bob(row);
+    spoil_each(fixture, db, "read_states", left, others, |row| {
+        row.insert("revision", 1_i64);
+    });
 }
 
 /// Settings and channels that members saved.
@@ -1514,6 +1783,26 @@ fn older_data_is_not_damage() {
     };
     send(proof(&ann, "ann", Some(0)));
     send(proof(&bob, "bob", Some(0)));
+
+    // Before #161, a removed channel left nothing behind.
+    let channel = |id: &str, position: i64| {
+        json!({"id":id,"name":id,"type":"text","parentId":null,"position":position,
+        "topic":null,"slowmode":0,"overwrites":[]})
+    };
+    let in_old = |nonce: &str| {
+        let mut message = post("ann", CONTENT);
+        message["channel"] = json!("old");
+        message["nonce"] = json!(nonce);
+        message
+    };
+    let catalog = json!([channel("general", 0), channel("old", 1)]);
+    send(replace_channels("ann", 0, catalog.clone()));
+    send(in_old("first"));
+    send(replace_channels("ann", 1, json!([channel("general", 0)])));
+    let removed = db.collection::<Document>("channel_tombstones");
+    removed.delete_many(doc! {}).run().checked();
+    let channel_note = "Note messages: older data, removed channels without a record of it: 1";
+    assert!(sound(&fixture).contains(channel_note));
 
     // Before #207, timeouts started again from zero when a member came back.
     send(apply_timeout("ann", &bob, 1, 3600, "one"));

@@ -1,11 +1,15 @@
 //! One function for each collection, in alphabetical order. Each is named in
 //! the table in schema.rs.
-use super::{Change, Consent, Invited, Owner, Person, Settings, Survey, TimeoutStep, Transfer};
+use super::{
+    Asked, Change, Consent, Hash, Invited, Logged, Message, MessageReceipt, Moderated, Owner,
+    Person, Reads, Settings, Survey, TimeoutStep, Transfer,
+};
 use crate::{
     rows::{self, ActionEvent, ActionReceipt},
     worker::{
         attachment, audit_log as log, channel_commands, chat, community_settings, corrupt, invites,
-        pairwise, profiles::Profile, role_commands, upgrade, valid_id, MAX_GENERATION,
+        message_actions, message_changes, message_reactions as reactions, pairwise,
+        profiles::Profile, read_state, role_commands, upgrade, valid_id, MAX_GENERATION,
     },
 };
 use intercord_storage::admission::{InviteDigest, Member, Membership, MAX_INVITE_MS};
@@ -51,6 +55,13 @@ fn require(valid: bool) -> MongoResult<()> {
 /// The key must have exactly these fields, in this order.
 fn exact(row: &Document, key: &Document) -> MongoResult<()> {
     require(id(row)?.iter().eq(key.iter()))
+}
+
+fn hash(value: &str) -> MongoResult<Hash> {
+    require(attachment::digest_text(value))?;
+    let mut hash = Hash::default();
+    hex::decode_to_slice(value, &mut hash).map_err(|_| corrupt())?;
+    Ok(hash)
 }
 
 pub(in crate::worker) fn audit(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
@@ -155,11 +166,11 @@ pub(in crate::worker) fn audit(survey: &mut Survey<'_>, row: &Document) -> Mongo
         channel_commands::EVENT => channel_event(survey, row)?,
         role_commands::EVENT => role_event(survey, row)?,
         role_commands::MEMBER_EVENT => member_role_event(survey, row)?,
-        "message_deleted"
-        | "reactions_removed"
-        | "forum_post_created"
-        | "forum_reply_created"
-        | "forum_thread_updated" => survey.skip("audit"),
+        message_actions::DELETE_EVENT => deletion_event(survey, row)?,
+        reactions::REMOVE_EVENT => removal_event(survey, row)?,
+        "forum_post_created" | "forum_reply_created" | "forum_thread_updated" => {
+            survey.skip("audit")
+        }
         _ => survey.problem("audit", UNKNOWN_EVENT),
     }
     Ok(())
@@ -394,6 +405,64 @@ fn channel_event(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
     Ok(())
 }
 
+fn deletion_event(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
+    let (channel, seq) = (text(row, "channel")?, number(row, "seq")?);
+    let event = message_actions::DELETE_EVENT;
+    let fields = [
+        ("event", event.into()),
+        ("channel", channel.into()),
+        ("seq", seq.into()),
+    ];
+    exact(row, &survey.key(&fields))?;
+    time(row, "createdAt")?;
+    let (actor, target) = (text(row, "actor")?, text(row, "target")?);
+    require(
+        row.len() == 8
+            && valid_id(channel)
+            && seq > 0
+            && pairwise(actor)
+            && pairwise(target)
+            && number(row, "actorGeneration")? > 0,
+    )?;
+    survey.involve(actor, number(row, "actorGeneration")?, true);
+    let place = (survey.name(channel), seq);
+    let moderated = Moderated {
+        actor: survey.name(actor),
+        target: survey.name(target),
+    };
+    survey.moderated.insert(place, moderated);
+    Ok(())
+}
+
+fn removal_event(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
+    let (channel, actor) = (text(row, "channel")?, text(row, "actor")?);
+    let nonce = text(id(row)?, "nonce")?;
+    let fields = [
+        ("event", reactions::REMOVE_EVENT.into()),
+        ("channel", channel.into()),
+        ("actor", actor.into()),
+        ("nonce", nonce.into()),
+    ];
+    exact(row, &survey.key(&fields))?;
+    time(row, "createdAt")?;
+    let (emoji, target) = (row.contains_key("emoji"), row.contains_key("target"));
+    let seq = number(row, "seq")?;
+    require(
+        row.len() == 7 + usize::from(emoji) + usize::from(target)
+            && seq > 0
+            && valid_id(channel)
+            && valid_id(nonce)
+            && pairwise(actor)
+            && number(row, "actorGeneration")? > 0
+            && (!emoji || !text(row, "emoji")?.is_empty())
+            && (!target || emoji && pairwise(text(row, "target")?)),
+    )?;
+    survey.involve(actor, number(row, "actorGeneration")?, true);
+    let request = (survey.name(channel), survey.name(actor), nonce.to_owned());
+    survey.removed_reactions.insert(request, seq);
+    Ok(())
+}
+
 pub(in crate::worker) fn bans(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
     let ban = rows::ban(survey.store.scope, row).map_err(Error::custom)?;
     survey.bans.push(ban);
@@ -509,6 +578,159 @@ pub(in crate::worker) fn members(survey: &mut Survey<'_>, row: &Document) -> Mon
     Ok(())
 }
 
+pub(in crate::worker) fn message_changes(
+    survey: &mut Survey<'_>,
+    row: &Document,
+) -> MongoResult<()> {
+    let channel = text(id(row)?, "channel")?;
+    let (marker, seq) = survey.store.change(row, channel)?;
+    time(row, "createdAt")?;
+    require(valid_id(channel))?;
+    let logged = Logged {
+        channel: survey.name(channel),
+        change: marker.change,
+        seq,
+        deleted: text(row, "kind")? == "delete",
+    };
+    survey.logged.push(logged);
+    Ok(())
+}
+
+/// Times that soon stop to matter. Nothing else records them.
+pub(in crate::worker) fn message_limits(
+    survey: &mut Survey<'_>,
+    row: &Document,
+) -> MongoResult<()> {
+    let (channel, member) = (text(id(row)?, "channel")?, text(id(row)?, "member")?);
+    let key = survey.key(&[("channel", channel.into()), ("member", member.into())]);
+    message_changes::limits(row, key)?;
+    require(valid_id(channel) && pairwise(member))?;
+    let limits = (survey.name(member), survey.name(channel));
+    survey.limits.push(limits);
+    Ok(())
+}
+
+/// The row without a member counts the emoji of all others.
+pub(in crate::worker) fn message_reactions(
+    survey: &mut Survey<'_>,
+    row: &Document,
+) -> MongoResult<()> {
+    let (channel, seq) = (text(id(row)?, "channel")?, number(id(row)?, "seq")?);
+    let member = text(id(row)?, "member")?;
+    exact(row, &survey.store.reaction_key(channel, seq, member))?;
+    require(valid_id(channel) && seq > 0 && (member.is_empty() || pairwise(member)))?;
+    let place = (survey.name(channel), seq);
+    if member.is_empty() {
+        let counts = reactions::counts(row)?.into_iter().collect();
+        survey.counted.insert(place, counts);
+        return Ok(());
+    }
+    let own = reactions::own(row)?;
+    let member = survey.name(member);
+    survey.reactors.insert(member);
+    let counts = survey.reacted.entry(place).or_default();
+    for (emoji, _) in own {
+        *counts.entry(emoji).or_default() += 1;
+    }
+    Ok(())
+}
+
+pub(in crate::worker) fn messages(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
+    let (channel, seq) = (text(id(row)?, "channel")?, number(id(row)?, "seq")?);
+    if chat::deleted(row)? {
+        exact(row, &survey.store.message_key(channel, seq))?;
+        time(row, "deletedAt")?;
+        require(valid_id(channel) && seq > 0)?;
+        let written = row.get_datetime("createdAt").ok();
+        let written = written.map(|time| chat::bucket(*time));
+        let place = (survey.name(channel), seq);
+        survey.deleted.insert(place, written);
+        return Ok(());
+    }
+    let message = survey.store.message(row, channel, seq)?;
+    let created_at = time(row, "createdAt")?;
+    let day = chat::bucket(created_at);
+    let bucket = row.get("bucket");
+    require(valid_id(channel) && bucket.is_none_or(|bucket| *bucket == Bson::Int64(day)))?;
+    let files: Vec<_> = message.attachments.iter().map(|f| f.id.as_str()).collect();
+    let edited = message.edited_at.is_some();
+    let hash = if edited {
+        hash(&message_actions::edit_hash(seq, &message.content)?)?
+    } else {
+        hash(&chat::post_hash(
+            &message.content,
+            &files,
+            message.reply_to,
+        )?)?
+    };
+    let (author, channel) = (survey.name(&message.author_id), survey.name(channel));
+    let last = survey.last_message.entry(channel).or_insert(created_at);
+    *last = created_at.max(*last);
+    let message = Message {
+        author,
+        hash,
+        edited,
+        day,
+    };
+    survey.messages.insert((channel, seq), message);
+    Ok(())
+}
+
+pub(in crate::worker) fn nonces(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
+    let key = id(row)?;
+    let (channel, author) = (text(key, "channel")?, text(key, "author")?);
+    let nonce = text(key, "nonce")?;
+    let expected = survey.key(&[
+        ("channel", channel.into()),
+        ("author", author.into()),
+        ("nonce", nonce.into()),
+    ]);
+    exact(row, &expected)?;
+    let seq = number(row, "seq")?;
+    let asked = match row.get("kind") {
+        None => Asked::Post,
+        Some(kind) => match kind.as_str() {
+            Some("edit") => Asked::Edit,
+            Some("delete") => Asked::Delete,
+            Some("reactions") => Asked::RemoveReactions,
+            _ => return Err(corrupt()),
+        },
+    };
+    let hash = match row.contains_key("hash") {
+        true => Some(hash(text(row, "hash")?)?),
+        false => None,
+    };
+    let fields = row.len() - usize::from(hash.is_some());
+    require(
+        seq > 0
+            && valid_id(nonce)
+            && match asked {
+                Asked::Post => {
+                    fields == 2
+                        || fields == 4
+                            && text(row, "messageId")? == seq.to_string()
+                            && row.get_i64("bucket").is_ok()
+                }
+                Asked::Edit | Asked::RemoveReactions => fields == 3,
+                Asked::Delete => fields == 3 && hash.is_none(),
+            },
+    )?;
+    if asked == Asked::RemoveReactions {
+        let request = (survey.name(channel), survey.name(author), nonce.to_owned());
+        survey.removals.insert(request, seq);
+    }
+    let receipt = MessageReceipt {
+        asked,
+        channel: survey.name(channel),
+        seq,
+        author: survey.name(author),
+        hash,
+        day: row.get_i64("bucket").ok(),
+    };
+    survey.message_receipts.push(receipt);
+    Ok(())
+}
+
 pub(in crate::worker) fn ownership(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
     let owner = rows::ownership(survey.store.scope, row).map_err(Error::custom)?;
     survey.owner = Some(Owner {
@@ -551,6 +773,41 @@ pub(in crate::worker) fn proofs(survey: &mut Survey<'_>, row: &Document) -> Mong
     let proof = text(id(row)?, "proof")?;
     exact(row, &survey.key(&[("proof", proof.into())]))?;
     require(row.len() == 2 && attachment::digest_text(proof) && row.get_datetime("expires").is_ok())
+}
+
+/// A time that soon stops to matter. Nothing else records it.
+pub(in crate::worker) fn reaction_limits(
+    survey: &mut Survey<'_>,
+    row: &Document,
+) -> MongoResult<()> {
+    let member = text(id(row)?, "member")?;
+    exact(row, &survey.key(&[("member", member.into())]))?;
+    time(row, "until")?;
+    require(row.len() == 2 && pairwise(member))?;
+    let member = survey.name(member);
+    survey.reactors.insert(member);
+    Ok(())
+}
+
+pub(in crate::worker) fn read_states(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
+    let member = text(id(row)?, "member")?;
+    let key = rows::member_key(Member {
+        scope: survey.store.scope,
+        id: member,
+    });
+    exact(row, &key)?;
+    require(pairwise(member))?;
+    let stored = read_state::stored(row).ok_or_else(corrupt)?;
+    let positions = stored.positions.into_iter();
+    let positions = positions.map(|(channel, read)| (survey.name(&channel), read));
+    let reads = Reads {
+        member: member.to_owned(),
+        generation: stored.generation,
+        empty: stored.empty,
+        positions: positions.collect(),
+    };
+    survey.reads.push(reads);
+    Ok(())
 }
 
 pub(in crate::worker) fn role_config(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {

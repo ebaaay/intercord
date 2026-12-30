@@ -567,6 +567,7 @@ fn a_message_has_at_most_twenty_emoji() {
 #[ignore = "supply a pinned local mongod for the private temporary server"]
 fn many_changes_at_once_are_all_counted() {
     let fixture = Fixture::create();
+    fixture.skip_final_check("it drops the log of changes");
     let db = fixture.database();
     let mut port = community(&fixture);
     let mut other = Port::start(&fixture);
@@ -628,6 +629,7 @@ fn many_changes_at_once_are_all_counted() {
 #[ignore = "supply a pinned local mongod for the private temporary server"]
 fn a_deleted_message_takes_its_reactions_along() {
     let fixture = Fixture::create();
+    fixture.skip_final_check("it deletes a message by hand");
     let db = fixture.database();
     let mut port = community(&fixture);
     // Eleven, so that one number begins with another.
@@ -907,6 +909,7 @@ fn reactions_have_a_limit_of_their_own() {
 #[ignore = "supply a pinned local mongod for the private temporary server"]
 fn who_reacted_comes_in_pages() {
     let fixture = Fixture::create();
+    fixture.skip_final_check("it adds reactions by hand");
     let db = fixture.database();
     let mut port = community(&fixture);
     sent(&mut port, say("ann", "general", "p1", "text"));
@@ -976,6 +979,7 @@ fn who_reacted_comes_in_pages() {
 #[ignore = "requires pinned mongod and a compiled Phoenix gateway"]
 fn a_full_reaction_page_can_be_read_through_the_gateway() {
     let fixture = Fixture::create();
+    fixture.skip_final_check("it adds messages and reactions by hand");
     let db = fixture.database();
     let mut port = community(&fixture);
     let filename = "🟩".repeat(255);
@@ -1082,6 +1086,7 @@ fn a_full_reaction_page_can_be_read_through_the_gateway() {
 #[ignore = "supply a pinned local mongod for the private temporary server"]
 fn a_popular_message_does_not_end_everyones_place() {
     let fixture = Fixture::create();
+    fixture.skip_final_check("it adds messages and changes by hand");
     let db = fixture.database();
     let mut port = community(&fixture);
     let now = DateTime::now().timestamp_millis();

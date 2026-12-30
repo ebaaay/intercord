@@ -1,5 +1,5 @@
 //! Compare the rows with each other, once all have been read.
-use super::{Change, Name, Survey, TimeoutStep, NO_ROW, UNREADABLE};
+use super::{Asked, Change, Moderated, Name, Survey, TimeoutStep, NO_ROW, UNREADABLE};
 use crate::worker::{upgrade, MAX_MEMBERS};
 use intercord_storage::roles::{self, Config, Role};
 use std::collections::{HashMap, HashSet};
@@ -32,6 +32,10 @@ impl Survey<'_> {
             self.bans(),
             self.profiles(),
             self.invites(),
+            self.messages(),
+            self.message_log(),
+            self.reactions(),
+            self.reads(),
         ];
         self.add(problems.into_iter().flatten());
     }
@@ -40,6 +44,12 @@ impl Survey<'_> {
     /// still accepts.
     fn older_data(&self) -> Vec<Problem> {
         let mut found = Vec::new();
+        for _ in self.channels_without_tombstone() {
+            found.push((
+                "messages",
+                "older data, removed channels without a record of it",
+            ));
+        }
         for receipts in self.timeouts_by_member().values() {
             for pair in receipts.windows(2) {
                 if restarted(pair[0], pair[1]) {
@@ -58,6 +68,13 @@ impl Survey<'_> {
                     "names of an earlier membership, which an older worker left",
                 ));
             }
+        }
+        let reacted = self.counted.keys();
+        for _ in reacted.filter(|place| self.deleted.contains_key(place)) {
+            found.push((
+                "message_reactions",
+                "reactions that an older worker left when it deleted their message",
+            ));
         }
         found
     }
@@ -509,6 +526,21 @@ impl Survey<'_> {
         problems
     }
 
+    /// Channels that only messages name. Workers from before channel tombstones
+    /// left no other trace of a removed channel, but they had neither uploads
+    /// nor threads. So a message from after the first of those cannot be theirs.
+    fn channels_without_tombstone(&self) -> HashSet<Name> {
+        let known = self.known_channels();
+        let unknown = self.last_message.iter().filter(|(channel, last)| {
+            !known.contains(channel)
+                && self.config.is_some()
+                && self
+                    .first_upload_or_thread
+                    .is_none_or(|first| **last < first)
+        });
+        unknown.map(|(channel, _)| *channel).collect()
+    }
+
     /// Whether a channel exists or was removed on purpose.
     fn known_channels(&self) -> HashSet<Name> {
         let channels = self.config.iter().flat_map(|config| &config.channels);
@@ -517,6 +549,262 @@ impl Survey<'_> {
             .chain(self.removed.keys())
             .copied()
             .collect()
+    }
+
+    /// Each message has exactly one receipt, written in its transaction.
+    fn messages(&self) -> Vec<Problem> {
+        let mut problems = Vec::new();
+        let mut channels = self.known_channels();
+        channels.extend(self.channels_without_tombstone());
+        for message in self.messages.values() {
+            if !self.people.contains_key(&message.author) {
+                problems.push(("messages", "messages of an unknown member"));
+            }
+        }
+        // Each channel numbers its messages from one, and a deleted one keeps
+        // its number.
+        let mut numbers: HashMap<Name, (i64, i64)> = HashMap::new();
+        for (channel, seq) in self.messages.keys().chain(self.deleted.keys()) {
+            if !channels.contains(channel) {
+                problems.push(("messages", "messages in an unknown channel"));
+            }
+            let (count, last) = numbers.entry(*channel).or_default();
+            *count += 1;
+            *last = (*last).max(*seq);
+        }
+        for _ in numbers.values().filter(|(count, last)| count != last) {
+            problems.push(("messages", "channels with a gap between messages"));
+        }
+        // Who wrote each message, by its receipt.
+        let mut answered = HashMap::new();
+        // Whether an edited message has the text of one of its edits.
+        let mut edited = HashMap::new();
+        for receipt in &self.message_receipts {
+            let place = (receipt.channel, receipt.seq);
+            // The receipt of someone else's request says nothing about the text.
+            if receipt.asked == Asked::RemoveReactions {
+                if !self.messages.contains_key(&place) && !self.deleted.contains_key(&place) {
+                    problems.push(("messages", "messages that are missing"));
+                }
+                continue;
+            }
+            if let Some(written) = self.deleted.get(&place) {
+                if receipt.hash.is_some() {
+                    problems.push(("nonces", "receipts that still describe a deleted message"));
+                }
+                if receipt.day.zip(*written).is_some_and(|(day, at)| day != at) {
+                    problems.push(("messages", "messages that differ from their receipt"));
+                }
+            } else {
+                match self.messages.get(&place) {
+                    None => problems.push(("messages", "messages that are missing")),
+                    Some(_) if receipt.asked == Asked::Delete => {
+                        problems.push(("messages", "deleted messages that exist again"));
+                    }
+                    Some(message) => {
+                        let exact = receipt.hash == Some(message.hash);
+                        if receipt.asked == Asked::Edit && message.edited {
+                            *edited.entry(place).or_default() |= exact;
+                        }
+                        // An edited message had other texts before.
+                        if message.author != receipt.author
+                            || receipt.hash.is_none()
+                            || !(exact || message.edited)
+                            || receipt.day.is_some_and(|day| day != message.day)
+                        {
+                            problems.push(("messages", "messages that differ from their receipt"));
+                        }
+                    }
+                }
+            }
+            if receipt.asked == Asked::Post && answered.insert(place, receipt.author).is_some() {
+                problems.push(("nonces", "messages with two receipts"));
+            }
+        }
+        for place in self.messages.keys().chain(self.deleted.keys()) {
+            if !answered.contains_key(place) {
+                problems.push(("nonces", "messages without a receipt"));
+            }
+        }
+        for (place, message) in &self.messages {
+            if message.edited && edited.get(place) != Some(&true) {
+                problems.push(("messages", "messages that differ from their last edit"));
+            }
+        }
+        problems.extend(self.deletions(&answered));
+        problems
+    }
+
+    /// A deletion has exactly one receipt, and an audit row if it was not the
+    /// author who asked.
+    fn deletions(&self, authors: &HashMap<(Name, i64), Name>) -> Vec<Problem> {
+        let mut problems = Vec::new();
+        let mut asked: HashMap<(Name, i64), Vec<Name>> = HashMap::new();
+        for receipt in &self.message_receipts {
+            if receipt.asked == Asked::Delete {
+                let place = (receipt.channel, receipt.seq);
+                asked.entry(place).or_default().push(receipt.author);
+            }
+        }
+        for place in self.deleted.keys() {
+            let actor = match asked.get(place).map_or(&[][..], Vec::as_slice) {
+                [actor] => *actor,
+                [] => {
+                    problems.push(("nonces", "deletions without a receipt"));
+                    continue;
+                }
+                _ => {
+                    problems.push(("nonces", "deletions with two receipts"));
+                    continue;
+                }
+            };
+            // A missing author is reported as a missing receipt.
+            let Some(target) = authors.get(place).copied() else {
+                continue;
+            };
+            let moderated = (actor != target).then_some(Moderated { actor, target });
+            if self.moderated.get(place) != moderated.as_ref() {
+                problems.push((
+                    "audit",
+                    "deletions by a moderator that are missing or differ",
+                ));
+            }
+        }
+        for place in self.moderated.keys() {
+            if !self.deleted.contains_key(place) {
+                problems.push((
+                    "messages",
+                    "deleted messages that exist again or are missing",
+                ));
+            }
+        }
+        problems
+    }
+
+    /// Every edit and deletion added one row to the log of its channel. Other
+    /// changes of a message may be there too.
+    fn message_log(&self) -> Vec<Problem> {
+        const LOG: &str = "message_changes";
+        let mut problems = Vec::new();
+        let mut numbers: HashMap<Name, (i64, i64)> = HashMap::new();
+        // The updates of each message, the last one and the deletions.
+        let mut messages: HashMap<(Name, i64), (i64, i64, Vec<i64>)> = HashMap::new();
+        for row in &self.logged {
+            let (count, last) = numbers.entry(row.channel).or_default();
+            *count += 1;
+            *last = (*last).max(row.change);
+            let (updates, last, deletions) = messages.entry((row.channel, row.seq)).or_default();
+            if row.deleted {
+                deletions.push(row.change);
+            } else {
+                *updates += 1;
+                *last = (*last).max(row.change);
+            }
+        }
+        for _ in numbers.values().filter(|(count, last)| count != last) {
+            problems.push((LOG, "channels with a gap between changes"));
+        }
+        let mut edits: HashMap<(Name, i64), i64> = HashMap::new();
+        for receipt in &self.message_receipts {
+            if receipt.asked == Asked::Edit {
+                *edits.entry((receipt.channel, receipt.seq)).or_default() += 1;
+            }
+        }
+        for (place, edits) in &edits {
+            if messages
+                .get(place)
+                .is_none_or(|(updates, ..)| updates < edits)
+            {
+                problems.push((LOG, "edits that are missing"));
+            }
+        }
+        for (place, (_, last, deletions)) in &messages {
+            match (self.deleted.contains_key(place), &deletions[..]) {
+                (true, [deletion]) if deletion > last => {}
+                (false, []) if self.messages.contains_key(place) => {}
+                (false, []) => problems.push(("messages", "messages that are missing")),
+                (false, _) => problems.push(("messages", "deleted messages that exist again")),
+                (true, _) => problems.push((LOG, "deletions that are missing or not the last")),
+            }
+        }
+        for place in self.deleted.keys() {
+            if !messages.contains_key(place) {
+                problems.push((LOG, "deletions that are missing or not the last"));
+            }
+        }
+        problems
+    }
+
+    /// The counts of a message are those of its members' rows, and a deletion
+    /// takes them all away. A moderator's request has an audit row if it took
+    /// something away.
+    fn reactions(&self) -> Vec<Problem> {
+        let mut problems = Vec::new();
+        for place in self.counted.keys().chain(self.reacted.keys()) {
+            // See `older_data`.
+            if !self.messages.contains_key(place) && !self.deleted.contains_key(place) {
+                problems.push(("message_reactions", "reactions to a message that is gone"));
+            }
+        }
+        let places: HashSet<_> = self.counted.keys().chain(self.reacted.keys()).collect();
+        for place in places {
+            if self.counted.get(place) != self.reacted.get(place) {
+                problems.push(("message_reactions", "counts that differ from who reacted"));
+            }
+        }
+        for member in &self.reactors {
+            if !self.people.contains_key(member) {
+                problems.push(("message_reactions", "reactions of an unknown member"));
+            }
+        }
+        for (request, seq) in &self.removed_reactions {
+            if self.removals.get(request) != Some(seq) {
+                problems.push(("nonces", "removed reactions without a receipt"));
+            }
+        }
+        problems
+    }
+
+    /// Nobody can have read more than there is, and a departure ends it. Workers
+    /// from before that left the row under the older generation.
+    fn reads(&self) -> Vec<Problem> {
+        let mut problems = Vec::new();
+        let channels = self.known_channels();
+        let mut newest: HashMap<Name, i64> = HashMap::new();
+        for (channel, seq) in self.messages.keys().chain(self.deleted.keys()) {
+            let last = newest.entry(*channel).or_default();
+            *last = (*last).max(*seq);
+        }
+        for reads in &self.reads {
+            match self.person(&reads.member) {
+                None => problems.push(("members", "members who are missing")),
+                Some(person) if reads.generation > person.generation => {
+                    problems.push(("members", "members older than what they have read"));
+                }
+                Some(person)
+                    if reads.generation == person.generation && !person.active && !reads.empty =>
+                {
+                    problems.push(("read_states", "what someone read who has left"));
+                }
+                Some(_) => {}
+            }
+            for (channel, read) in &reads.positions {
+                if !channels.contains(channel) {
+                    problems.push(("read_states", "what was read in an unknown channel"));
+                } else if *read > newest.get(channel).copied().unwrap_or(0) {
+                    problems.push(("messages", "messages that were read and are missing"));
+                }
+            }
+        }
+        for (member, channel) in &self.limits {
+            if !self.people.contains_key(member) {
+                problems.push(("message_limits", "limits of an unknown member"));
+            }
+            if !channels.contains(channel) {
+                problems.push(("message_limits", "limits in an unknown channel"));
+            }
+        }
+        problems
     }
 }
 

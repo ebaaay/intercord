@@ -18,7 +18,7 @@ use super::{
 use crate::rows;
 use intercord_storage::roles::{Config, Role};
 use mongodb::{
-    bson::{Bson, Document, RawDocument},
+    bson::{Bson, DateTime, Document, RawDocument},
     error::Result as MongoResult,
 };
 use std::{
@@ -40,19 +40,13 @@ const NOT_YET: &[&str] = &[
     "forum_messages",
     "forum_nonces",
     "forum_threads",
-    "message_changes",
-    "message_limits",
-    "message_reactions",
-    "messages",
-    "nonces",
     "outbox",
-    "reaction_limits",
-    "read_states",
 ];
 const SKIPPED: &str = "rows that this version cannot check yet";
 
 /// A member or a channel.
 type Name = u32;
+type Hash = [u8; 32];
 
 struct Person {
     active: bool,
@@ -103,6 +97,61 @@ struct Invited {
 struct Transfer {
     from: (Name, i64),
     to: (Name, i64),
+}
+
+struct Message {
+    author: Name,
+    /// Of the last edit, or of the post if there was none.
+    hash: Hash,
+    edited: bool,
+    day: i64,
+}
+
+/// What a message request asked for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Asked {
+    Post,
+    Edit,
+    Delete,
+    /// To take reactions of others away.
+    RemoveReactions,
+}
+
+struct MessageReceipt {
+    asked: Asked,
+    channel: Name,
+    seq: i64,
+    author: Name,
+    /// A deletion takes it away from the receipts of the author.
+    hash: Option<Hash>,
+    /// Only a post has it, and older ones do not.
+    day: Option<i64>,
+}
+
+/// One row in the log of a channel's changed messages.
+struct Logged {
+    channel: Name,
+    change: i64,
+    seq: i64,
+    deleted: bool,
+}
+
+/// A deletion by someone other than the author.
+#[derive(PartialEq, Eq)]
+struct Moderated {
+    actor: Name,
+    target: Name,
+}
+
+/// A moderator's request to take reactions away: the channel, who and the nonce.
+type Removal = (Name, Name, String);
+
+/// What one member has read.
+struct Reads {
+    member: String,
+    generation: i64,
+    empty: bool,
+    positions: Vec<(Name, i64)>,
 }
 
 /// The settings that a member can save.
@@ -171,6 +220,29 @@ pub(in crate::worker) struct Survey<'a> {
     bans: Vec<rows::Ban>,
     ban_receipts: Vec<rows::ActionReceipt>,
     unban_receipts: Vec<rows::ActionReceipt>,
+    messages: HashMap<(Name, i64), Message>,
+    /// The time of the latest message in each channel.
+    last_message: HashMap<Name, DateTime>,
+    /// The time of the first upload or thread.
+    first_upload_or_thread: Option<DateTime>,
+    message_receipts: Vec<MessageReceipt>,
+    /// Deleted messages, with the day of writing if the row still has it.
+    deleted: HashMap<(Name, i64), Option<i64>>,
+    logged: Vec<Logged>,
+    moderated: HashMap<(Name, i64), Moderated>,
+    /// The emoji of each message, as its own row counts them and as the rows of
+    /// the members add up.
+    counted: HashMap<(Name, i64), HashMap<String, i64>>,
+    reacted: HashMap<(Name, i64), HashMap<String, i64>>,
+    /// Members who reacted or did so a moment ago.
+    reactors: HashSet<Name>,
+    /// The message of each such request.
+    removals: HashMap<Removal, i64>,
+    /// Those that found something to take away.
+    removed_reactions: HashMap<Removal, i64>,
+    reads: Vec<Reads>,
+    /// Members and channels that a row of limits names.
+    limits: Vec<(Name, Name)>,
 }
 
 impl<'a> Survey<'a> {
@@ -224,6 +296,20 @@ impl<'a> Survey<'a> {
             bans: Vec::new(),
             ban_receipts: Vec::new(),
             unban_receipts: Vec::new(),
+            messages: HashMap::new(),
+            last_message: HashMap::new(),
+            first_upload_or_thread: None,
+            message_receipts: Vec::new(),
+            deleted: HashMap::new(),
+            logged: Vec::new(),
+            moderated: HashMap::new(),
+            counted: HashMap::new(),
+            reacted: HashMap::new(),
+            reactors: HashSet::new(),
+            removals: HashMap::new(),
+            removed_reactions: HashMap::new(),
+            reads: Vec::new(),
+            limits: Vec::new(),
         }
     }
 
