@@ -6,7 +6,7 @@
 //!
 //! A deleted message keeps its sequence number and creation and deletion times.
 use super::{
-    changed,
+    audit_log, changed,
     chat::{field, tagged_hash, valid_content, valid_post_content, Message, MessageId, PAGE},
     chat_commands::{TextChannel, TextGrant},
     corrupt,
@@ -516,6 +516,16 @@ impl Store<'_> {
                 })
                 .session(&mut *session)
                 .run()?;
+            let entry = audit_log::Entry {
+                action: audit_log::Action::MessageDelete,
+                actor: Some(actor),
+                target: Some(author),
+                channel: Some(channel),
+                reason: None,
+                count: Some(1),
+                changes: vec![],
+            };
+            self.log(session, entry)?;
         }
         self.db
             .collection::<Document>("nonces")

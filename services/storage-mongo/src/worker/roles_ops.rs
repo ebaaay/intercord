@@ -1,6 +1,7 @@
 //! Reading and replacing the stored roles, assignments and overwrites.
 use super::{
     access::OwnerOnly,
+    audit_changes, audit_log,
     catalog::{forum_from_wire, forum_value, ChannelInput},
     chat::exact_key,
     corrupt,
@@ -275,6 +276,10 @@ impl MemberCommand for ReplaceRoles {
             Err(error) => return Ok(Err(error)),
         };
         ctx.store.replace_roles(ctx.session, &current, &next)?;
+        let changes = audit_changes::all(&current, &next)?;
+        let found = (audit_log::Action::RoleUpdate, None, changes);
+        ctx.store
+            .log_changes(ctx.session, &ctx.actor.member, found)?;
         Ok(Ok(json!({"ok":true,"revision":config.revision + 1})))
     }
 }
