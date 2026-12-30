@@ -282,7 +282,7 @@ defmodule Intercord.Gateway.Member.Messages do
 
   defp valid_attachment_reference?(_), do: false
 
-  defp valid_attachment_text?(value, limit) do
+  def valid_attachment_text?(value, limit) do
     is_binary(value) and length(String.to_charlist(value)) in 1..limit and
       not Regex.match?(~r/[\p{Cc}\x{202D}\x{202E}]/u, value)
   end
