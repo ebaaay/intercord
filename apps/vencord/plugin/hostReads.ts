@@ -198,9 +198,9 @@ export function createHostReads(host: ReadsHost, notify: () => void, behind = ()
                     if (!now) continue;
                     // The member did something else meanwhile. That comes after this mark,
                     // but not after what another device did. A read needs to be sure of it.
-                    const alone = now.unread || !mark.unread || next.revision <= known + 1;
-                    if (saved.get(channel) !== mark.number - (mark.unread ? 1n : 0n) || !alone) pending.delete(channel);
-                    else if (now.unread !== mark.unread) now.revision = next.revision;
+                    // Otherwise it keeps its revision, and the host decides.
+                    const ours = saved.get(channel) === mark.number - (mark.unread ? 1n : 0n);
+                    if (ours && now.unread !== mark.unread && (now.unread || next.revision <= known + 1)) now.revision = next.revision;
                 }
                 // The host knew better, for example because another device marked
                 // the channel as unread after the member had read it here.

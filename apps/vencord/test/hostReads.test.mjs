@@ -808,7 +808,7 @@ test("a read that waits behind a save does not undo the other device's mark unre
     await tick(60_000);
     assert.equal(host.read("general"), 3);
     assert.deepEqual(laptop.unread(), ["general"]);
-    assert.deepEqual(host.requests.slice(1).map(([revision]) => revision), [1], "the mark that waited is dropped");
+    assert.deepEqual(host.requests.slice(1).map(([revision]) => revision), [1, 1], "the mark that waited keeps its revision, and the host ignores it");
 });
 
 test("a notice of the other device's mark unread drops the read that waits here", async t => {
@@ -854,6 +854,28 @@ test("the open channel is read again after the first answer, which a view hears 
     laptop.see("general", 5);
     await tick(5000);
     assert.equal(host.read("general"), 5);
+    assert.deepEqual(laptop.unread(), []);
+});
+
+test("a read made after the other device's mark unread is known survives an older save's answer", async t => {
+    const tick = clock(t), host = createHost(), answer = Promise.withResolvers();
+    host.apply(0, [{ channel: "general", message: "msg-4", unread: false }]);
+    let sends = 0;
+    const laptop = device(t, host, { general: 6 }, { async save(revision, marks) {
+        if (++sends === 1) await answer.promise;
+        return host.apply(revision, marks);
+    } });
+    await laptop.start();
+    laptop.see("general", 5);
+    await tick(1000);
+    host.apply(1, [{ channel: "general", message: "msg-4", unread: true }]);
+    await laptop.snapshot().reload();
+    assert.deepEqual(laptop.unread(), ["general"]);
+    laptop.snapshot().markRead("general", "msg-6");
+    answer.resolve();
+    await settle();
+    await tick(60_000);
+    assert.equal(host.read("general"), 6);
     assert.deepEqual(laptop.unread(), []);
 });
 
