@@ -39,6 +39,8 @@ defmodule Intercord.Gateway.Member.DiscordGuild do
       {:error, 404} -> {:error, :unknown_guild}
       result -> result
     end
+  after
+    UploadSlots.snapshot_done()
   end
 
   defp valid?(
