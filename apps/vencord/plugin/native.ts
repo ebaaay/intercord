@@ -331,7 +331,7 @@ export function unwatch({ sender }: { sender: Sender; }, key: string) {
 }
 
 export function watchDirectory({ sender }: { sender: Sender; }, key: string, visit: string,
-    origin: string, id: string, follow: { reads?: boolean; unread?: boolean; } = {}) {
+    origin: string, id: string, follow: { reads?: boolean; unread?: boolean; typing?: boolean; } = {}) {
     if (typeof key !== "string" || !/^[a-f0-9-]{36}$/.test(key) || typeof visit !== "string" ||
         !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(visit) ||
         typeof origin !== "string" || typeof id !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(id) || !record(follow)) {
@@ -339,7 +339,9 @@ export function watchDirectory({ sender }: { sender: Sender; }, key: string, vis
     }
     if (new URL(origin).protocol !== "https:") throw new Error("Invalid directory origin");
     const bridge = liveBridge((query, handlers) => membership.watch(sender, visit,
-        `/v1/communities/${id}/channels/live${query}`, handlers), { reads: follow.reads === true, unread: follow.unread === true });
+        `/v1/communities/${id}/channels/live${query}`, handlers), {
+        reads: follow.reads === true, unread: follow.unread === true, typing: follow.typing === true
+    });
     let lease: ReturnType<typeof setTimeout>;
     function stop() {
         clearTimeout(lease);
@@ -382,6 +384,16 @@ export async function nextMessages({ sender }: { sender: Sender; }, key: string,
 
 export function unwatchMessages({ sender }: { sender: Sender; }, key: string, channel: string) {
     directoryWatches.get(sender)?.get(key)?.unwatchMessages(channel);
+}
+
+// Who types in the open channel, on the same socket, and that this member does.
+export async function nextTyping({ sender }: { sender: Sender; }, key: string, channel: string, fresh: boolean) {
+    if (typeof channel !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(channel)) throw new Error("Invalid typing subscription");
+    return directoryWatches.get(sender)?.get(key)?.nextTyping(channel, fresh === true) ?? "closed" as const;
+}
+
+export async function sendTyping({ sender }: { sender: Sender; }, key: string, channel: string) {
+    directoryWatches.get(sender)?.get(key)?.sendTyping(channel);
 }
 
 export async function discover(_event: unknown, address: string) {

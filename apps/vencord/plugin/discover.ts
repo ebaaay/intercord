@@ -107,6 +107,11 @@ export async function resolveCommunity(address: string, getJson: GetJson) {
         Object.keys(metadata.unreadNotices).length === 1) {
         unreadNotices = { version: 1 };
     }
+    let memberTyping: { version: 1; } | undefined;
+    if (record(metadata) && record(metadata.memberTyping) && metadata.memberTyping.version === 1 &&
+        Object.keys(metadata.memberTyping).length === 1 && membership) {
+        memberTyping = { version: 1 };
+    }
     return {
         domain, origin, id, name, ...branding && { branding }, ...membership && { membership }, ...signIn && { signIn }, ...guildSnapshot && { guildSnapshot },
         ...aliases.length > 1 && { aliases },
@@ -115,7 +120,7 @@ export async function resolveCommunity(address: string, getJson: GetJson) {
         ...memberMessageActions && { memberMessageActions }, ...forumPagination && { forumPagination },
         ...memberMessageReactions && { memberMessageReactions },
         ...invites && { invites },
-        ...readState && { readState }, ...unreadNotices && { unreadNotices },
+        ...readState && { readState }, ...unreadNotices && { unreadNotices }, ...memberTyping && { memberTyping },
         ...auditLog && { auditLog }, ...memberDirectory && { memberDirectory }, ...voiceChat && { voiceChat },
         ...memberDirectory && record(metadata) && record(metadata.memberRoles) && metadata.memberRoles.version === 1 && Object.keys(metadata.memberRoles).length === 1 && { memberRoles: { version: 1 as const } },
         ...attachmentLimits && { attachmentLimits }

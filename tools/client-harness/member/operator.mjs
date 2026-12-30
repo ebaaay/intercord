@@ -184,7 +184,7 @@ export async function startMemberOperator(_host, {assets, build, extraPeople, tw
     }
     const forumData = new Set();
     const media = new Set();
-    return {...operator, owner, second, hidden, hiddenName, openMember, rememberDirectory, ownershipState: backend.ownershipState,
+    return {...operator, get owner() { return owner; }, second, hidden, hiddenName, openMember, rememberDirectory, ownershipState: backend.ownershipState,
       moderationAudit: backend.moderationAudit, forumCounts: backend.forumCounts,
       mediaAudit: backend.mediaAudit, rememberMedia: (...values) => values.forEach(value => media.add(value)),
       rememberForumData: (...values) => values.forEach(value => forumData.add(value)),

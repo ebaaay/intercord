@@ -298,6 +298,10 @@ impl Host<'_> {
         self.store.ready()
     }
 
+    pub(super) fn offers_search(&self) -> bool {
+        self.store.offers_search()
+    }
+
     pub(super) fn settings(&self) -> Result<CommunitySettings, StoreError> {
         self.store.settings()
     }
@@ -834,7 +838,8 @@ mod tests {
                 "react",
                 "reactors",
                 "read_state",
-                "renew"
+                "renew",
+                "search"
             ]
         );
     }
@@ -924,6 +929,7 @@ mod tests {
                 "role_move",
                 "role_settings",
                 "role_update",
+                "search",
                 "sync_channel_permissions",
                 "timeouts",
                 "unban",

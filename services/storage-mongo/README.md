@@ -273,6 +273,34 @@ Every attachment file is read in full, one after the other: about 85 MB a second
 
 Every collection that a feature lists must name its check in [read.rs](src/worker/verify/survey/read.rs), or the worker does not compile. Links to other rows belong in [compare.rs](src/worker/verify/survey/compare.rs). Every storage test ends with `--verify`, so a new field, event or row that its check does not know fails the tests of the feature that writes it. A test that damages rows itself calls `skip_final_check` and says why.
 
+## Back up a community
+
+**There is no command yet that checks or restores a backup, so do not rely on one alone.** `intercord-mongo --backup` saves one community while it is in use, with the same settings and system user as the worker. It needs the same rights as [`--verify`](#check-a-communitys-data) and never writes to the database. Make a directory that only this user can open, here the user `intercord-host`:
+
+```sh
+sudo install -d -m 0700 -o intercord-host /var/backups/intercord
+intercord-mongo --backup /var/backups/intercord
+```
+
+It creates `intercord-<community>-<UTC time>` in that directory:
+
+| File | Content |
+| --- | --- |
+| `rows/<collection>.bson` | Every row of this community as MongoDB stores it, all from one moment. No other community's rows |
+| `files/<sha256>` | The attachment files, without those of deleted messages |
+| `manifest.json` | The community, the time, the version that made the backup, the finished [upgrade steps](#upgrading-an-existing-community), and the size and SHA-256 of every file |
+| `manifest.sha256` | The checksum of the manifest |
+
+A backup gets its name only once everything that could be read is on disk. A run that is interrupted leaves at most a directory that begins with `.partial-`, and the next run removes it. Every backup needs the space for all files again. The command never deletes a finished one. Do not use a directory inside another backup or inside the attachment directory.
+
+It also makes the checks of `--verify`. Exit code 0 means saved, no problems found. With 1 it is saved, but with the problems that stdout names, so keep the older backups. It can then lack attachment files that are lost, damaged or closed to this user, even all of them if their volume is not mounted. Correct the cause and run it again. With 2 no backup was made, and stderr says why.
+
+A community that still needs `--upgrade` can be saved. The backup keeps it as it is, without the missing steps. One that a newer version has upgraded is refused, and so is a database with a collection that this version does not know, if a row in it can be of this community.
+
+**It is not encrypted.** Whoever can read a backup can read all messages, Discord IDs and files of the community, including private threads. Directories have mode 0700 and files 0600. Encrypt every copy that leaves the machine. The checksums find damage, not a deliberate change.
+
+**It does not hold any key or password.** Save these separately: the member key and signing key of the ID service, the gateway's keys and settings, and the MongoDB password. Without the ID service's member key every member gets another host-local ID and is locked out of the restored community.
+
 ## Running the private port
 
 Build from the root with `cargo build --locked --release --manifest-path services/storage-mongo/Cargo.toml --bin intercord-mongo`. Set `INTERCORD_ORIGIN`, `INTERCORD_COMMUNITY_ID` and `INTERCORD_MONGO_URI_FILE`. The gateway reads the same community ID and starts only when it is a lower-case UUID with hyphens. It serves that one community and answers 404 for every other. `INTERCORD_MONGO_URI_FILE` is an absolute path to a private read-only file (0400 or 0440) with no trailing newline. The [parser](src/worker/config.rs) accepts only a direct, authenticated Unix socket for the `intercord` replica set and database, using `intercord_app` and a random 64-character lowercase hex password. Keep the socket owner-only. No TCP fallback. Run `intercord-mongo --check` with the same configuration: exit zero means a writable primary, scoped policy, counter, collections, the proof-expiry index, the scoped canonical-member unique partial index, the forum write-limit index on `audit` and a finished [upgrade](#upgrading-an-existing-community) were found. Index keys must be in the documented order. The worker makes the same checks when it starts and on every ping. The features [list every collection and index](src/worker/schema.rs) and say which of them these checks require. Neither the worker nor `--check` creates or repairs anything. To set up a new community, use [`--init`](#create-a-community).
@@ -578,7 +606,7 @@ As in Discord, a timed-out member keeps only [`VIEW_CHANNEL` and `READ_MESSAGE_H
 | --- | --- |
 | `join`, `resume`, `revoke`, `auth`, `renew`, `leave` | |
 | `channels`, `directory`, `ownership` | every settings, channel, role, permission, invite, ban and moderation command, also those that only read |
-| `history`, `history_page`, `message_page`, `discord_messages`, `attachment_get` | `post`, `message_edit`, `attachment_upload`, `voice_admit` |
+| `history`, `history_page`, `message_page`, `discord_messages`, `search`, `attachment_get` | `post`, `message_edit`, `attachment_upload`, `voice_admit` |
 | `message_delete` for one's own message | `message_delete` for the message of somebody else |
 | `channel_read` | `channel_read` with `post`, which asks for the right to post |
 | `reactors` and `react` to remove one's own | `react` to add one and `reactions_remove` |
@@ -597,11 +625,21 @@ A kick shares the departure transaction with `leave`. It strips role assignments
 
 ### The word index
 
-The host prepares a search for messages. There is no command for it yet. `message_search` has one row per live message in a text or announcement channel, with the author, the time and the different words of the text. The words are sorted, so the row does not hold the text itself, but whoever can read the database can read them. The transaction that posts, edits or deletes a message also writes, replaces or deletes its row.
+`message_search` has one row per live message in a text or announcement channel, with the author, the time and the different words of the text. The words are sorted, so the row does not hold the text itself, but whoever can read the database can read them. The transaction that posts, edits or deletes a message also writes, replaces or deletes its row.
 
-- **Words** are runs of letters and digits. Case, accents and the width of letters make no difference, and only the first 40 characters count. Chinese, Japanese, Thai, Lao, Burmese and Khmer are written without spaces, so there each pair of neighbouring characters counts as a word. A single such character is a word only where it stands alone. Mentions leave no word.
-- **A community from before the index works without it.** The worker keeps the rows of everything written from now on. Older messages and the index over the rows come with `--upgrade`. Until then `--check` and `--verify` recommend it and still pass. `Store::search_complete` says whether that has happened. A search must ask it first.
+- **Words** are runs of letters and digits. Case, accents and the width of letters make no difference, and only the first 40 characters count. Chinese, Japanese, Thai, Lao, Burmese and Khmer are written without spaces, so there each pair of neighbouring characters counts as a word. A single such character is a word only where it stands alone, so **a search for one Chinese or Japanese character finds only messages where it stands alone.** Mentions leave no word.
+- **A community from before the index works without it.** The worker keeps the rows of everything written from now on. Older messages and the index over the rows come with `--upgrade`. Until then `--check` and `--verify` recommend it and still pass. Only after that does `ping` say `messageSearch`. `Store::search_complete` decides it.
 - **An older worker beside a newer one** does not know the rows. What it posts is missing, what it edits keeps the old words, and **what it deletes leaves its words behind until the next `--upgrade`.** So stop it, and then run `--upgrade` again. `--check` does not notice such rows, `--verify` does.
+
+### Searching messages
+
+`search` finds messages by up to ten different words, by author, or by both. All must match. `channel` limits it to one text or announcement channel. The answer has up to 25 messages, newest first, in the form of `message_page` with their channel.
+
+- **Only what the member may read now.** Their readable channels are found in the search's transaction, and only those go into the query. MongoDB then walks one exact range of the index for each channel, so it reads no key of a hidden one. A hidden channel changes no byte of an answer, and asking for one is refused like asking for a channel that does not exist. The next page checks the rights again.
+- **The message itself decides.** The index says only where to look. Each message found is read and its words are worked out again, so words that an older worker left of a changed or deleted text match nothing and count nowhere.
+- **`total` and `atLeast`.** `total` counts from this page on. One request looks at no more than 2,000 rows of its rarest word. If there may be more, `atLeast` is `true`, and `total` is only what it saw.
+- **`next`** goes into `before` for the next page, until it is `null`. A page can be short or empty and still have a next one. It is only a place in time and gives nobody a right.
+- The search asks for its index by name. If the index or the upgrade is missing, it answers `unavailable` and does not read everything.
 
 ### Upgrading an existing community
 
