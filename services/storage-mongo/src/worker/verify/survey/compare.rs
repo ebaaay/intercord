@@ -23,7 +23,7 @@ impl Survey<'_> {
         for (collection, what) in self.older_data() {
             self.note(collection, what);
         }
-        for (collection, what) in self.set_by_hand() {
+        for (collection, what) in self.set_by_hand().into_iter().chain(self.other_icon()) {
             self.note(collection, what);
         }
         for _ in self.single_changes()..self.role_changes.len() {
@@ -49,6 +49,7 @@ impl Survey<'_> {
         let problems = [
             self.single_rows(),
             self.settings(),
+            self.icon(),
             self.roles(),
             self.people(),
             self.owner(),
@@ -187,6 +188,27 @@ impl Survey<'_> {
             "settings older than the audit history",
         );
         found.then_some(problem).into_iter().collect()
+    }
+
+    /// Each picture that was ever there has the record of the change that set it.
+    fn icon(&self) -> Vec<Problem> {
+        let set: HashSet<_> = self.icon_changes.iter().map(|(_, [_, to])| to).collect();
+        let replaced = self.icon_changes.iter().map(|(_, [from, _])| from);
+        let unknown = replaced
+            .chain([&self.icon])
+            .any(|icon| icon.is_some() && !set.contains(icon));
+        let problem = ("audit", "changes of the picture that are missing");
+        unknown.then_some(problem).into_iter().collect()
+    }
+
+    /// An operator may delete the row.
+    fn other_icon(&self) -> Option<Problem> {
+        let (_, [_, last]) = self.icon_changes.iter().max_by_key(|(at, _)| at)?;
+        let differs = *last != self.icon && !self.unread("community_icons");
+        differs.then_some((
+            "community_icons",
+            "not the picture of the last change, so changed by hand or lost",
+        ))
     }
 
     fn roles(&self) -> Vec<Problem> {

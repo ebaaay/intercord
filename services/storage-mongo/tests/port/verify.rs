@@ -254,6 +254,10 @@ pub fn populate(fixture: &Fixture) -> Port {
         );
     }
 
+    for (from, to) in [(None, "first"), (Some("first"), "second")] {
+        send(super::community_icon::set("ann", from, Some(to), to));
+    }
+
     let mut named = proof(&bob, "bob-named", None);
     named["profile"] = json!({"username":"bob.b","global_name":"Bob the Builder"});
     send(named);
@@ -636,6 +640,7 @@ fn each_kind_of_damage_is_found() {
         });
         let unrecorded = [
             "audit_log",
+            "community_icons",
             "invites",
             "member_profiles",
             "message_limits",

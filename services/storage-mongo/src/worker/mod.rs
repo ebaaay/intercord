@@ -18,6 +18,7 @@ mod channel_permissions;
 mod channel_readers;
 mod chat;
 mod chat_commands;
+mod community_icon;
 mod community_settings;
 mod config;
 mod departure;
@@ -181,6 +182,7 @@ const FEATURES: &[Feature] = &[
     channel_permissions::FEATURE,
     channel_readers::FEATURE,
     chat_commands::FEATURE,
+    community_icon::FEATURE,
     community_settings::FEATURE,
     departure::FEATURE,
     directory::FEATURE,

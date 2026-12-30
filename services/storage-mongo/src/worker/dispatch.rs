@@ -9,6 +9,7 @@ use super::{
     access::{Access, Policy},
     attachment_objects::AttachmentObjects,
     chat::RateLimit,
+    community_icon::Icon,
     config::AttachmentLimits,
     denied, directory,
     grants::{Grant, Grants, Key, Presented, Renewal},
@@ -300,6 +301,14 @@ impl Host<'_> {
 
     pub(super) fn settings(&self) -> Result<CommunitySettings, StoreError> {
         self.store.settings()
+    }
+
+    pub(super) fn icon(&self) -> Result<Option<Icon>, StoreError> {
+        self.store.icon()
+    }
+
+    pub(super) fn icon_hash(&self) -> Result<Option<String>, StoreError> {
+        self.store.icon_hash()
     }
 
     pub(super) fn scope(&self) -> Scope<'_> {
@@ -851,7 +860,7 @@ mod tests {
             names.sort_unstable();
             names
         };
-        assert_eq!(open(Access::Public), ["ping", "settings"]);
+        assert_eq!(open(Access::Public), ["icon_get", "ping", "settings"]);
         assert_eq!(open(Access::Gateway), ["channel_readers", "voice_review"]);
         assert_eq!(open(Access::Proof), ["join", "resume"]);
         assert_eq!(open(Access::SignOut), ["revoke"]);
@@ -905,6 +914,7 @@ mod tests {
                 "forum_update",
                 "history",
                 "history_page",
+                "icon_set",
                 "invite_create",
                 "invite_revoke",
                 "invites",

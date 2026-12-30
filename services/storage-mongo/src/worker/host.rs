@@ -33,7 +33,7 @@ impl PublicCommand for Ping {
                     "communityId":host.scope().community_id, "direct":direct,
                     "historyPagination":1, "deadlines":1, "profiles":1, "invites":1, "messageAttachments":1,
                     "forumPagination":1, "memberDirectory":1, "messageActions":1, "messageReactions":1,
-                    "readState":1, "auditLog":1, "typing":1, "memberRoles":{"version":1},
+                    "readState":1, "auditLog":1, "typing":1, "communityIcon":1, "memberRoles":{"version":1},
                     "discordApi":{"version":1,"guildId":super::discord_guild::guild_id(host.scope())},
                     "attachmentLimits":{"version":1,
                         "maxFileBytes": host.attachment_limits().max_file_bytes,
@@ -54,7 +54,8 @@ impl PublicCommand for Settings {
         Ok(json!({
             "ok": true,
             "name": settings.name,
-            "branding": branding
+            "branding": branding,
+            "icon": host.icon_hash()?
         }))
     }
 }
