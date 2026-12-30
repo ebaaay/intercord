@@ -1,25 +1,40 @@
 import { createLive, type LiveConnect } from "./live";
 
-type Notice = "refresh" | "resync" | "offline" | "reads" | "idle" | "closed" | "revoked";
+// `unread` has the newest message of each channel that got one.
+export type Unread = { unread: [channel: string, message: string][]; };
+type Notice = Unread | "refresh" | "resync" | "offline" | "reads" | "idle" | "closed" | "revoked";
 // "refresh": read the messages now, and the next change will be announced.
 // "offline": no change will be announced, so keep polling.
 type MessageNotice = "refresh" | "offline" | "idle" | "closed";
 
+const MAX_CHANNELS = 200;
+
 // Vencord native helpers use request/response IPC. Hold one request until
 // something changes and coalesce bursts while the renderer fetches history.
-export function liveBridge(connect: LiveConnect, follow: { reads?: boolean; } = {}) {
+export function liveBridge(connect: LiveConnect, follow: { reads?: boolean; unread?: boolean; } = {}) {
     let pending: Notice | undefined;
     let waiting: ((value: Notice) => void) | undefined;
-    let timer: ReturnType<typeof setTimeout>;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     let ready = false;
     let reconnecting = false;
     let readsPending = false;
+    const news = new Map<string, string>();
+    function takeNews(): Unread {
+        const unread = [...news];
+        news.clear();
+        return { unread };
+    }
+    // An open forum is read again only when idle, because its posts send no notice.
+    // Reads and unread notices say nothing about it, so they leave the wait running.
     function notify(value: Notice) {
         if (pending === "closed" || pending === "revoked") return;
         if (pending === "resync" && value === "refresh") return;
+        if (value !== "reads" && typeof value !== "object") {
+            clearTimeout(timer);
+            timer = undefined;
+        }
         if (!waiting || value === "closed" || value === "revoked") pending = value;
         if (!waiting) return;
-        clearTimeout(timer);
         const resolve = waiting;
         waiting = undefined;
         resolve(value);
@@ -75,6 +90,11 @@ export function liveBridge(connect: LiveConnect, follow: { reads?: boolean; } = 
             if (waiting) notify("reads");
             else readsPending = true;
         } : undefined,
+        unread: follow.unread ? (name, message) => {
+            // No community has more channels than this.
+            if (news.size < MAX_CHANNELS || news.has(name)) news.set(name, message);
+            if (waiting) notify(takeNews());
+        } : undefined,
         messages(notice) {
             if (channel === undefined) return;
             tell(notice === "watching" || notice === "changed" ? "refresh" : "offline");
@@ -103,11 +123,12 @@ export function liveBridge(connect: LiveConnect, follow: { reads?: boolean; } = 
                 readsPending = false;
                 return Promise.resolve("reads");
             }
+            if (news.size) return Promise.resolve(takeNews());
             return new Promise(resolve => {
                 waiting = resolve;
                 // Every client gets a live notice at the same moment. With one fixed
                 // wait after it, all would read their forum together from then on.
-                timer = setTimeout(() => notify(ready ? "idle" : "offline"), ready ? 16_000 + Math.random() * 8000 : 4000);
+                timer ??= setTimeout(() => notify(ready ? "idle" : "offline"), ready ? 16_000 + Math.random() * 8000 : 4000);
             });
         },
         stop() {

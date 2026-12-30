@@ -188,6 +188,15 @@ one actor and event, so it needs a table like the one for forum writes. MongoDB
 saves the change, the receipt and the shared write fence in one transaction. An
 adapter must not confirm a change whose receipt may be missing.
 
+## Audit log
+
+An entry for people to read, beside the receipt of the action. Partition by scope
+and month and cluster by `entry` descending, a time-based number that no other
+row counts. A page then reads at most three partitions, from the newest. Give the
+rows a time to live of 45 days. MongoDB saves the entry with its action in one
+transaction. An adapter must write both in one logged batch or repeat the entry,
+under the same number, until it is stored.
+
 ## Durable events
 
 Every committed message, channel, role, membership and moderation change gets

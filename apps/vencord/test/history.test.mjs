@@ -305,6 +305,12 @@ test("historyPagination metadata is additive, strict and requires membership", a
         assert.ok(info.membership);
     }
     assert.equal((await resolveCommunity(address, lookup({ id: metadata.id, name: metadata.name, readState: { version: 1 } }))).readState, undefined);
+    const both = { ...capability, readState: { version: 1 } };
+    assert.deepEqual((await resolveCommunity(address, lookup({ ...both, unreadNotices: { version: 1 } }))).unreadNotices, { version: 1 });
+    for (const unreadNotices of [undefined, null, true, {}, { version: 2 }, { version: 1, extra: true }]) {
+        assert.equal((await resolveCommunity(address, lookup({ ...both, unreadNotices }))).unreadNotices, undefined);
+    }
+    assert.equal((await resolveCommunity(address, lookup({ ...capability, unreadNotices: { version: 1 } }))).unreadNotices, undefined);
     await assert.rejects(resolveCommunity(address, lookup({ id: metadata.id, name: metadata.name, historyPagination: { version: 1 } })),
         /Unsupported history pagination/);
 });

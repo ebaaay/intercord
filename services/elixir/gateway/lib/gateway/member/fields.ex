@@ -2,6 +2,7 @@ defmodule Intercord.Gateway.Member.Fields do
   @moduledoc "Checks and limits that more than one member feature file needs."
 
   @max_reason 512
+  @hidden_text ~r/[\p{Cc}\p{Cs}\p{Zl}\p{Zp}\x{061C}\x{200E}\x{200F}\x{202A}-\x{202E}\x{2066}-\x{2069}]/u
 
   # The same rule as `moderation.rs` in services/storage. Both are tested with
   # services/storage/fixtures/moderation-reasons.json.
@@ -17,6 +18,13 @@ defmodule Intercord.Gateway.Member.Fields do
   def max_sequence, do: 9_223_372_036_854_775_807
   def max_attachment_bytes, do: 8 * 1024 * 1024
   def max_message_attachments, do: 4
+
+  # Stored text can include surrounding spaces or characters no longer allowed
+  # in a new name. Keep the original text so an editor can name what it saw.
+  def valid_stored_text?(value, max) when is_binary(value),
+    do: length(String.to_charlist(String.trim(value))) in 1..max and not Regex.match?(@hidden_text, value)
+
+  def valid_stored_text?(_, _), do: false
 
   def valid_id?(value),
     do:

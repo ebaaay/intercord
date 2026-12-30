@@ -4,6 +4,44 @@ use intercord_storage::roles::{ADMINISTRATOR, CONNECT, KICK_MEMBERS, MANAGE_ROLE
 
 const UNKNOWN: u64 = 1 << 63;
 
+#[test]
+#[ignore = "requires pinned MongoDB and Phoenix dependencies"]
+fn gateway_reviews_only_voice_seats_that_lost_access_after_role_changes() {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+    use std::process::Command;
+
+    let fixture = Fixture::create();
+    let tokens = [1, 2, 3].map(|n| URL_SAFE_NO_PAD.encode([n; 32]));
+    let members = [4, 5, 6].map(|n| format!("m_{}", URL_SAFE_NO_PAD.encode([n; 32])));
+    let joins: Vec<_> = members
+        .iter()
+        .zip(&tokens)
+        .map(|(id, token)| proof(id, token, Some(0)))
+        .collect();
+    let input = fixture.dir.join("role-gateway.json");
+    fs::write(&input, json!({"tokens":tokens,"joins":joins}).to_string()).unwrap();
+    let mut mix = Command::new("mix");
+    fixture.configure(&mut mix);
+    let output = mix
+        .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../elixir/gateway"))
+        .env("MIX_ENV", "test")
+        .args([
+            "run",
+            "--no-start",
+            concat!(env!("CARGO_MANIFEST_DIR"), "/tests/port/role_gateway.exs"),
+        ])
+        .arg(env!("CARGO_BIN_EXE_intercord-mongo"))
+        .arg(input)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 fn member(seed: &str) -> String {
     format!("m_{seed:_<43}")
 }

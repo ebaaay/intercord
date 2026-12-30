@@ -8,7 +8,7 @@ use super::{
 use crate::{
     rows::{self, ActionEvent, ActionReceipt},
     worker::{
-        attachment, channel_commands, chat, community_settings, corrupt,
+        attachment, audit_log as log, channel_commands, chat, community_settings, corrupt,
         forum::{self, Visibility, POST_CREATED, REPLY_CREATED, THREAD_UPDATED},
         invites, message_actions, message_changes, message_reactions as reactions, pairwise,
         profiles::Profile,
@@ -338,6 +338,14 @@ pub(in crate::worker) fn audit(survey: &mut Survey<'_>, row: &Document) -> Mongo
             survey.audited.insert(write, origin);
         }
         _ => survey.problem("audit", UNKNOWN_EVENT),
+    }
+    Ok(())
+}
+
+/// Entries go after 45 days, so nothing says that one is missing.
+pub(in crate::worker) fn audit_log(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
+    if !log::known(survey.store.scope, row)? {
+        survey.problem("audit_log", "actions that this version does not know");
     }
     Ok(())
 }

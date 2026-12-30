@@ -169,20 +169,21 @@ defmodule Intercord.Gateway.Retro do
     %{directory | channels: channels}
   end
 
-  def authorize(id, action) do
-    directory = configured_directory()
+  @doc "The channel with this `:id` or `:discordId`. One that guests cannot open does not exist for them."
+  def channel(id, key \\ :id) do
+    case Enum.find(configured_directory().channels, &(Map.fetch!(&1, key) == id)) do
+      %{publicPermissions: bits} = channel ->
+        if Roles.allowed?(bits, :history), do: {:ok, channel}, else: {:error, :unavailable_channel}
 
-    case Enum.find(directory.channels, &(&1.id == id)) do
       nil ->
-        {:error, :not_found}
+        {:error, :unavailable_channel}
+    end
+  end
 
-      channel ->
-        readable = Roles.allowed?(channel.publicPermissions, :history)
-        writable = channel.type == "text" and Roles.allowed?(channel.guestPermissions, :send)
-
-        if readable and (action == :history or (action == :send and writable)),
-          do: :ok,
-          else: {:error, :forbidden}
+  def authorize(id, action) do
+    with {:ok, channel} <- channel(id) do
+      writable = channel.type == "text" and Roles.allowed?(channel.guestPermissions, :send)
+      if action == :history or (action == :send and writable), do: :ok, else: {:error, :forbidden}
     end
   end
 

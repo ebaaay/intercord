@@ -31,6 +31,7 @@ export function createHostReads(host: ReadsHost, notify: () => void, behind = ()
     let phase: "open" | "finishing" | "stopped" = "open";
     let saved = new Map<string, bigint>();
     let latest = new Map<string, bigint>();
+    let listed = new Set<string>();
     const pending = new Map<string, Pending>();
     // Channels that were marked as unread. Seeing the newest message no longer
     // marks them as read, until the member opens the channel again.
@@ -352,9 +353,12 @@ export function createHostReads(host: ReadsHost, notify: () => void, behind = ()
                 if (number !== undefined) next.set(id, number);
             }
             // The host leaves out positions of channels that the member cannot see.
-            // Another device may have changed one that comes back.
-            const back = loaded && [...next.keys()].some(id => !latest.has(id));
+            // Another device may have changed one that comes back. One that was
+            // here without messages has none, and its first message is announced to
+            // everybody at once, who must not all ask the host then.
+            const back = loaded && [...next.keys()].some(id => !listed.has(id));
             latest = next;
+            listed = new Set(channels.map(({ id }) => id));
             if (back) void load();
         },
         finish,
