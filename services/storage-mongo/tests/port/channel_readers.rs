@@ -114,17 +114,22 @@ fn one_question_answers_like_channel_read_for_every_member() {
 
     // A Discord account that was bound to somebody else ends the right as well.
     let members = fixture.database().collection::<Document>("members");
-    members
-        .update_one(
-            doc! {"_id":member_key(&id('c'))},
-            doc! {"$set":{"discord_id":"7"}},
-        )
-        .run()
-        .checked();
-    assert_eq!(
-        ask(&mut port, "general", &["plain", "crew"]),
-        json!({"ok":true,"allowed":[false, true]})
-    );
+    let bind = |discord_id: &str| {
+        members
+            .update_one(
+                doc! {"_id":member_key(&id('c'))},
+                doc! {"$set":{"discord_id":discord_id}},
+            )
+            .run()
+            .checked();
+    };
+    for (discord_id, may) in [("7", false), (&canonical(&id('c')), true)] {
+        bind(discord_id);
+        assert_eq!(
+            ask(&mut port, "general", &["plain", "crew"]),
+            json!({"ok":true,"allowed":[may, true]})
+        );
+    }
 
     for sessions in [json!([]), json!(vec![hash("crew"); 257]), json!(["crew"])] {
         let request = json!({"op":"channel_readers","channel":"general","sessions":sessions});
