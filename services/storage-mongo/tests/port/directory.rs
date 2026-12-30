@@ -873,6 +873,7 @@ fn a_large_list_arrives_in_pages_and_one_member_too_many_is_refused() {
 #[ignore = "supply a pinned local mongod for the private temporary server"]
 fn the_widest_names_of_the_largest_list_fit_what_the_gateway_and_client_accept() {
     let fixture = Fixture::create();
+    fixture.skip_final_check("it adds members and their names by hand");
     let db = fixture.database();
     let mut port = Port::start(&fixture);
     join(&mut port, &id("a"), "dir-owner");
