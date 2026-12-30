@@ -177,14 +177,14 @@ fn leaving_removes_the_name_and_picture() {
     );
     assert_eq!(author(&mut port, &left), unnamed(&left));
 
-    // A row that no client could show stops the read instead of reaching one.
+    // A row that no client could show is left out, and the page still opens.
     old.insert("generation", revision + 1);
     old.insert("global_name", "a\u{202e}b");
     db.collection::<Document>("member_profiles")
         .replace_one(doc! {"_id": member_key(&left)}, old)
         .run()
         .checked();
-    port.reject(page("owner", COMMUNITY, "general", 50), "unavailable");
+    assert_eq!(author(&mut port, &left), unnamed(&left));
 }
 
 #[test]
@@ -304,7 +304,10 @@ fn the_directory_names_members_for_a_gateway_that_asks() {
     );
     assert_eq!(shown(&row(&mut port, "owner", &ann, true)), nothing());
 
-    // A row that no client could show stops the read instead of reaching one.
+    // A row that no client could show is left out. The others keep their names.
+    let bob = member("bob");
+    let joined = port.send(with(proof(&bob, "bob", Some(0)), profile("Bob")));
+    assert_eq!(joined["active"], true, "{joined}");
     old.insert("generation", revision + 1);
     old.insert("global_name", "a\u{202e}b");
     db.collection::<Document>("member_profiles")
@@ -313,8 +316,11 @@ fn the_directory_names_members_for_a_gateway_that_asks() {
         .checked();
     let mut fresh = Port::start(&fixture);
     assert_eq!(fresh.send(proof(&owner, "owner-c", None))["active"], true);
-    let request = json!({"op":"directory","session":hash("owner-c"),"profiles":true});
-    fresh.reject(request, "unavailable");
+    assert_eq!(shown(&row(&mut fresh, "owner-c", &ann, true)), nothing());
+    assert_eq!(
+        shown(&row(&mut fresh, "owner-c", &bob, true)),
+        profile("Bob")
+    );
 }
 
 /// A community with test commands, in which each of `names` joined with a

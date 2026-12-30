@@ -245,7 +245,11 @@ impl Store<'_> {
                 id,
             };
             exact_key(&row, rows::member_key(member))?;
-            profiles.insert(id.to_owned(), Profile::from_row(&row)?);
+            // One row that no client could show costs only that name, not the
+            // whole answer. `intercord-mongo --verify` reports it.
+            if let Ok(profile) = Profile::from_row(&row) {
+                profiles.insert(id.to_owned(), profile);
+            }
         }
         Ok(profiles)
     }
