@@ -17,7 +17,11 @@ defmodule Intercord.Gateway.MemberGatewayTest do
     end
 
     assert get(request(), "/v1/channels/general/live").status == 404
-    assert get(request(), "/api/v10/channels/1/messages").status == 404
+
+    discord = get(request(), "/api/v10/channels/1/messages")
+    assert json_response(discord, 401) == %{"message" => "401: Unauthorized", "code" => 0}
+    assert get_resp_header(discord, "access-control-allow-origin") == []
+    assert get_resp_header(discord, "cache-control") == ["no-store"]
     assert post(request(), @messages, "").status == 401
 
     payload = Jason.encode!(%{nonce: "anonymous-post", content: "Hello"})
