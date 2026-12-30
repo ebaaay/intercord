@@ -335,7 +335,7 @@ export default definePlugin({
         group: true,
         replacement: [
             {
-                match: /(\i)(?=\(\i\.memo\(function\(\i\)\{let \i,\{channel:\i,connectChannelDragSource:\i,connectChannelDropTarget:\i,disableManageChannels:\i,position:\i,sortingPosition:\i,hideIcon:)/,
+                match: /(\i\.memo)(?=\(function\(\i\)\{let \i,\{channel:\i,connectChannelDragSource:\i,connectChannelDropTarget:\i,disableManageChannels:\i,position:\i,sortingPosition:\i,hideIcon:)/,
                 replace: "$self.captureCategory($1)"
             },
             {
