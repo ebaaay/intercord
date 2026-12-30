@@ -7,12 +7,26 @@ import {request} from "node:http";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {buffer, json} from "node:stream/consumers";
+import {setTimeout} from "node:timers/promises";
 import {fileURLToPath} from "node:url";
 import {hostHeaders} from "../services/storage-mongo/tests/port/hostProxy.mjs";
 
 const revision = "d1ab63966a129f93577bf82f5279a573975331c7";
 const origin = "https://intercord.test";
 const types = {text: 0, voice: 2, category: 4, announcement: 5, forum: 15};
+// v1 and v10 share the worker's reads, so both could be wrong in the same way.
+// These values come from the fixture. Newest first: content, author, edited, reply target, deleted parent.
+const written = community => ({
+  general: [
+    ["Newest row", 1, false, null, false],
+    ["Edited reply", 0, true, "msg-2", true],
+    ["Live parent", 2, false, "msg-1", false],
+    ["A parent to keep in " + community, 0, false, null, false]
+  ],
+  news: [["An announcement in " + community, 0, false, null, false]],
+  secret: [["Private history in " + community, 0, false, null, false]]
+});
+const order = ["general", "arcade", "news", "secret", "voice", "forum"];
 const newest = (a, b) => b.position - a.position;
 const ascendingId = (a, b) => BigInt(a.discordId) < BigInt(b.discordId) ? -1 : 1;
 const index = rows => Object.fromEntries(rows.map(row => [row.id, row]));
@@ -30,6 +44,14 @@ async function read(readRoute, route, status = 200) {
   const answer = await readRoute(route);
   assert.equal(answer.status, status, route);
   return JSON.parse(answer.bytes);
+}
+// The gateway spaces guild snapshots out and says when to come back.
+async function readGuild(readRoute, id) {
+  for (let tries = 0; ; tries++) {
+    const answer = await readRoute("/api/v10/guilds/" + id);
+    if (answer.status !== 429 || tries === 5) return answer;
+    await setTimeout(JSON.parse(answer.bytes).retry_after * 1000);
+  }
 }
 
 function scoped(community, kind, local) {
@@ -57,6 +79,7 @@ function checkHistory(rows, local, people, channel, guild, beforeDelete, ids) {
       message_id: message.parentDeleted ? beforeDelete : messageIds[reply]
     } : undefined, "Reply target");
     assert.equal(row.referenced_message, message.parentDeleted ? null : undefined, "Deleted parent");
+    assert.equal(Number(BigInt(row.id) >> 22n) + 1_420_070_400_000, Date.parse(row.timestamp), "Creation time in the message ID");
     ids.add(row.id);
   }
 }
@@ -109,6 +132,8 @@ function checkSnapshot(guild, directory, stored, metadata, historyIds) {
 
 // These are the actions this fixture exposes through signed-in history and the
 // directory. Include negative bits in the mask so unexpected grants fail too.
+const offered = {text: ["canSend", "canAttach", "canReact"], voice: ["canConnect", "canSpeak"], forum: ["canPost"], category: []};
+offered.announcement = offered.text;
 function hostRights(channel) {
   const view = 1 << 10, history = view | 1 << 16;
   // The host reserves posting announcements for members who manage messages.
@@ -116,6 +141,7 @@ function hostRights(channel) {
   const connect = view | 1 << 20;
   const actions = {canSend: send, canAttach: send | 1 << 15, canReact: history | 1 << 6,
     canPost: send, canConnect: connect, canSpeak: connect | 1 << 21};
+  for (const field of offered[channel.type]) assert.equal(typeof channel[field], "boolean", `${field} in ${channel.id}`);
   const expected = [[channel.type === "voice" ? view : history, true]];
   for (const [field, required] of Object.entries(actions)) {
     if (field in channel) expected.push([required, channel[field]]);
@@ -149,6 +175,7 @@ async function checkHost({port, community, tokens, parent, people: actors}, othe
   await read(host(), path("general"), 401);
   await read(host(other.tokens[0]), path("general"), 401);
   const stored = await read(host(tokens[0]), base + "/roles");
+  const truth = written(community);
   const ids = new Set([guildId, parent]);
 
   for (const [i, token] of tokens.entries()) {
@@ -156,18 +183,27 @@ async function checkHost({port, community, tokens, parent, people: actors}, othe
     const directory = await read(signedIn, base + "/directory");
     const people = directory.buckets.flatMap(bucket => bucket.members);
     assert.equal(people.length, 3);
+    for (const {member, discordId, profile} of actors) {
+      const {roleIds: _, generation: __, ...shown} = people.find(({id}) => id === member);
+      assert.deepEqual(shown, {id: member, discordId, ...profile}, "The profile that the member joined with");
+    }
     const visible = directory.head.channels;
-    const allowed = stored.channels.filter(row => i === 0 || row.id !== "secret").sort((a, b) => a.position - b.position);
-    assert.deepEqual(visible.map(row => row.id), allowed.map(row => row.id), "Visibility and position must match stored channels");
+    assert.deepEqual(visible.map(row => row.id), order.filter(id => i === 0 || id !== "secret"), "Visibility and position must match the fixture");
     const missing = await signedIn("/api/v10/channels/1/messages");
     assert.equal(missing.status, 403);
     assert.deepEqual(JSON.parse(missing.bytes), {message: "Missing Access", code: 50001});
     const foreign = scoped(other.community, "channel", "general");
     assert.deepEqual(await signedIn(`/api/v10/channels/${foreign}/messages`), missing);
+    if (i === 0) {
+      const unknown = await readGuild(signedIn, "1");
+      assert.equal(unknown.status, 404);
+      assert.deepEqual(await readGuild(signedIn, scoped(other.community, "community", other.community)), unknown);
+    }
     const latest = {};
     for (const {id, type} of stored.channels) {
       if (![0, 5].includes(types[type]) || !visible.some(row => row.id === id)) {
         assert.deepEqual(await signedIn(path(id)), missing, "Denied and missing channels must return identical bytes");
+        assert.deepEqual(await signedIn(path(id) + "?limit=2&before=" + parent), missing, "A cursor must not change a refusal");
         continue;
       }
       const legacy = await read(signedIn, base + "/channels/" + id + "/messages");
@@ -175,6 +211,8 @@ async function checkHost({port, community, tokens, parent, people: actors}, othe
       const check = rows => checkHistory(rows, local, people, scoped(community, "channel", id), guildId, parent, ids);
       const full = await read(signedIn, path(id));
       check(full);
+      assert.deepEqual(full.map(row => [row.content, actors.findIndex(({discordId}) => discordId === row.author.id), row.edited_timestamp !== null,
+        row.message_reference?.intercord_id ?? null, row.referenced_message === null]), truth[id], "History as the fixture wrote it");
       if (plant && id === "general") {
         const wrong = structuredClone(full);
         wrong[0].content += " (planted)";
@@ -201,7 +239,7 @@ async function checkHost({port, community, tokens, parent, people: actors}, othe
       }
     }
 
-    const guild = await read(signedIn, "/api/v10/guilds/" + guildId);
+    const guild = await read(() => readGuild(signedIn, guildId), "guild snapshot");
     const check = snapshot => checkSnapshot(snapshot, directory, stored, metadata, latest);
     check(guild);
     if (plant) {

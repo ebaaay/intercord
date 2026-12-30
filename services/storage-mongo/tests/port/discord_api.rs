@@ -16,15 +16,31 @@ const MEMBERS: [&str; 3] = [
     "m_ccccccccccccccccccccccccccccccccccccccccccA",
 ];
 
+/// The owner has a full profile, the moderator a user name. In the second
+/// community the plain member joined without one.
+fn profile(community: &str, actor: usize, discord_id: &str) -> Value {
+    let username = format!("fixture_{}", &discord_id[16..]);
+    match actor {
+        0 => json!({"username":username, "global_name":format!("Owner {}", &community[24..]),
+            "avatar":"0123456789abcdef".repeat(2)}),
+        2 if community == SECOND => json!({}),
+        _ => json!({"username":username}),
+    }
+}
+
 fn prepare(port: &mut Port, community: &str, discord_ids: &[String; 3]) -> Value {
     let [owner, moderator, member] = ["dir-owner", "api-mod", "api-member"];
-    for ((member, seed), id) in MEMBERS
+    for (actor, ((member, seed), id)) in MEMBERS
         .into_iter()
         .zip([owner, moderator, member])
         .zip(discord_ids)
+        .enumerate()
     {
         let mut join = proof_with_discord(member, seed, Some(0), id);
-        join["profile"] = json!({"username":format!("fixture_{}", &id[16..])});
+        let profile = profile(community, actor, id);
+        if profile != json!({}) {
+            join["profile"] = profile;
+        }
         assert_eq!(port.send(join)["revision"], 1);
     }
     let mut public = everyone();
@@ -61,7 +77,8 @@ fn prepare(port: &mut Port, community: &str, discord_ids: &[String; 3]) -> Value
     let reply = port.send(replace_channels(
         owner,
         1,
-        json!([general, group, news, hidden, voice, forum]),
+        // Not in the order of their positions.
+        json!([forum, voice, general, hidden, news, group]),
     ));
     assert_eq!(reply["ok"], true, "{reply}");
 
@@ -71,7 +88,8 @@ fn prepare(port: &mut Port, community: &str, discord_ids: &[String; 3]) -> Value
         (owner, "news", "api-6", "An announcement"),
         (owner, "secret", "api-7", "Private history"),
     ] {
-        chat::sent(port, chat::say(seed, channel, nonce, content));
+        let content = format!("{content} in {community}");
+        chat::sent(port, chat::say(seed, channel, nonce, &content));
     }
     chat::sent(
         port,
@@ -142,7 +160,10 @@ fn member_discord_api() {
         let people = MEMBERS
             .into_iter()
             .zip(discord_ids)
-            .map(|(member, id)| json!({"member":member,"discordId":id}))
+            .enumerate()
+            .map(|(actor, (member, id))| {
+                json!({"member":member,"profile":profile(community, actor, &id),"discordId":id})
+            })
             .collect::<Vec<_>>();
         hosts.push(json!({"port":port,"community":community,"people":people,"parent":parent}));
     }
