@@ -14,7 +14,7 @@ use super::{
     Verdict,
 };
 use crate::rows;
-use intercord_storage::roles::{Config, Role};
+use intercord_storage::roles::{Channel, Config, Role};
 use mongodb::{
     bson::{Bson, DateTime, Document, RawDocument},
     error::Result as MongoResult,
@@ -267,6 +267,8 @@ pub(in crate::worker) struct Survey<'a> {
     kept_channels: Vec<Name>,
     /// Channels that a member deleted.
     deleted_channels: Vec<Name>,
+    /// A channel before and after each request to change that one channel.
+    channel_edits: Vec<(Option<Channel>, Option<Channel>)>,
     counter: Option<i64>,
     owner: Option<Owner>,
     config: Option<Config>,
@@ -362,6 +364,7 @@ impl<'a> Survey<'a> {
             upgrades: Vec::new(),
             kept_channels: Vec::new(),
             deleted_channels: Vec::new(),
+            channel_edits: Vec::new(),
             counter: None,
             owner: None,
             config: None,

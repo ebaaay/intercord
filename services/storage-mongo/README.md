@@ -246,10 +246,12 @@ It cannot notice a loss that nothing else records:
 
 - an invite that is gone, or one that has its uses back, and the audit row of one that was revoked,
 - a pending ownership consent, a spent sign-in proof, the receipt of an ownership transfer, the audit row of a role, channel or settings change, or a removed channel that had no messages and was not deleted through `delete_channel`,
-- what is inside `role_config`, if the worker still accepts it: a role, its permissions, its place or its members, or a channel that only `replace_channels` made. If every change so far was made with the commands for one role or one channel, a role that is missing, came back or has permissions it never had is noticed. One that is back to earlier permissions is not,
+- what is inside `role_config`, if the worker still accepts it: a role, its permissions, its place or its members, or the settings, permissions and place of a channel. If every change so far was made with the commands for one role or one channel, a role that is missing, came back or has permissions it never had is noticed. One that is back to earlier permissions is not. Then a channel must also be as its last change left it, apart from its place in the list. The check knows nothing about a channel that was never changed on its own, such as `general` in a new community. If the last change of `general` brought back what it was at first, any earlier version of it passes,
 - an older ban in place of the last one, if the person did not join again in between,
 - who gave the ownership away in the first transfer, if that one has no receipt,
 - the name and picture that a sign-in told,
+- the icon, and the name and `direct` of a community whose settings nobody has saved yet,
+- how someone joined, and the duration and the reason of a timeout,
 - older community settings, or a Discord ID that is missing or belongs to another member,
 - the time of a chat message, as long as the day is right, the time of an edit, and an edit that a later one replaced,
 - which message an edited message answers, and whether it shows another file of the same author in the same channel,
