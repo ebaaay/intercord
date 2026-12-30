@@ -83,6 +83,8 @@ fn each_real_action_has_one_entry_and_nothing_else_has() {
     let fixture = Fixture::create();
     let mut port = start(&fixture, &["owner", "mod", "viewer", "plain", "target"]);
     assign(&mut port, &[("mod", "mod"), ("viewer", "viewer")]);
+    // That has an entry too. See the tests of the other actions.
+    log(&fixture.database()).drop().run().checked();
     let mut other = Port::start(&fixture);
     assert_eq!(
         other.send(proof(&member("viewer"), "viewer-2", None))["active"],
@@ -300,6 +302,7 @@ fn pages_and_filters_miss_nothing_and_end_with_the_right() {
     let mut port = start(&fixture, &["owner", "viewer"]);
     assign(&mut port, &[("viewer", "viewer")]);
     let db = fixture.database();
+    log(&db).drop().run().checked();
     // Newest first: 600 by the owner, but the first, the 300th and the last.
     let start = now() - DAY_MS;
     let rare = [0, 299, 599];
@@ -388,4 +391,397 @@ fn pages_and_filters_miss_nothing_and_end_with_the_right() {
         .run()
         .checked();
     port.reject(with(read("owner", 50), "action", json!(22)), "unavailable");
+}
+
+/// Send a request twice, and compare the entry that the first one adds. The
+/// second adds none, and neither does a request that is refused.
+fn logs(port: &mut Port, db: &Database, request: Value, expected: Value) -> Value {
+    let before = stored(db);
+    let reply = port.send(request.clone());
+    let wanted = before + u64::from(expected != Value::Null);
+    assert_eq!(stored(db), wanted, "{request}: {reply}");
+    port.send(request.clone());
+    assert_eq!(stored(db), wanted, "a repeat of {request}");
+    if expected != Value::Null {
+        let mut entry = port.send(read("owner", 1))["entries"][0].take();
+        let entry = entry.as_object_mut().unwrap();
+        entry.remove("id");
+        assert_eq!(entry.remove("actor"), Some(json!(member("owner"))));
+        assert_eq!(json!(entry), expected, "{request}: {reply}");
+    }
+    reply
+}
+
+fn by_owner(op: &str, body: Value) -> Value {
+    let mut request = body;
+    request["op"] = json!(op);
+    request["session"] = json!(hash("owner"));
+    request["request_id"] = json!(test_nonce());
+    request
+}
+
+const NONE: Value = Value::Null;
+
+#[test]
+#[ignore = "requires pinned MongoDB"]
+fn a_whole_list_has_one_entry_with_every_difference_that_fits() {
+    let fixture = Fixture::create();
+    let mut port = start(&fixture, &["owner", "one"]);
+    let db = fixture.database();
+    let role = |id: &str, name: &str, position: i32, permissions: &str| {
+        json!({"id":id,"name":name,"position":position,"color":null,"hoist":false,
+            "permissions":permissions})
+    };
+    let mut lists = json!({"op":"replace_roles","session":hash("owner"),"revision":0,
+        "roles":[role("everyone", "@everyone", 0, "68608"), role("helper", "Helper", 1, "0")],
+        "assignments":[{"member":member("one"),"generation":1,"roleIds":["helper"]}],
+        "channels":[{"id":"general","overwrites":[
+            {"type":"role","id":"helper","allow":"0","deny":"2048"}]}]});
+    let expected = json!({"action":31,"changes":[
+        {"key":"$add","id":member("one"),"about":"helper","new":"Helper"},
+        {"key":"permissions","id":"everyone","old":"101440","new":"68608"},
+        {"key":"name","id":"helper","new":"Helper"},
+        {"key":"permissions","id":"helper","new":"0"},
+        {"key":"hoist","id":"helper","new":false},
+        {"key":"position","id":"helper","new":1},
+        {"key":"allow","id":"general","about":"helper","new":"0"},
+        {"key":"deny","id":"general","about":"helper","new":"2048"}]});
+    logs(&mut port, &db, lists.clone(), expected);
+    // Saving the same again is accepted and changes nothing.
+    lists["revision"] = json!(1);
+    assert_eq!(logs(&mut port, &db, lists.clone(), NONE)["ok"], true);
+
+    let channels = json!([{"id":"general","topic":"New"},
+        {"id":"help","name":"Help","type":"forum","forum":{"guidelines":"Be kind.",
+            "tags":[{"id":"bug","name":"Bug","required":false,"restricted":true}]}}]);
+    let expected = json!({"action":11,"changes":[
+        {"key":"topic","id":"general","new":"New"},
+        {"key":"name","id":"help","new":"Help"},
+        {"key":"type","id":"help","new":"forum"},
+        {"key":"position","id":"help","new":1},
+        {"key":"rate_limit_per_user","id":"help","new":0},
+        {"key":"guidelines","id":"help","new":"Be kind."},
+        {"key":"synced","id":"help","new":false},
+        {"key":"available_tags","id":"help","new":"Bug (moderated)"}]});
+    let request = replace_channels("owner", 2, channels.clone());
+    logs(&mut port, &db, request, expected);
+    let same = logs(&mut port, &db, replace_channels("owner", 3, channels), NONE);
+    assert_eq!(same["ok"], true);
+
+    // Too much for one entry, which says so.
+    lists["revision"] = json!(4);
+    lists["roles"]
+        .as_array_mut()
+        .unwrap()
+        .extend((2..10).map(|n| role(&format!("r{n}"), "More", n, "0")));
+    let before = stored(&db);
+    assert_eq!(port.send(lists)["ok"], true);
+    assert_eq!(stored(&db), before + 1);
+    let entry = port.send(read("owner", 1))["entries"][0].take();
+    assert_eq!(entry["changes"].as_array().unwrap().len(), 25);
+    assert_eq!(entry["cut"], true);
+}
+
+#[test]
+#[ignore = "requires pinned MongoDB"]
+fn every_other_action_has_one_entry_that_says_what_changed() {
+    let fixture = Fixture::create();
+    let mut port = start(&fixture, &["owner", "one", "two"]);
+    let db = fixture.database();
+    let mut run = |request, expected| logs(&mut port, &db, request, expected);
+
+    let make = |name: &str, kind: &str, parent: Value| {
+        by_owner(
+            "create_channel",
+            json!({"name":name,"type":kind,"parent":parent}),
+        )
+    };
+    // The ID comes with the answer, so ask first and compare after.
+    let id_of = |request: &Value| {
+        let seed = json!([[ORIGIN, COMMUNITY], member("owner"), request["request_id"]]);
+        json!(format!("c-{}", &hash(&seed.to_string())[..32]))
+    };
+    let request = make("Top", "category", NONE);
+    let top = id_of(&request);
+    run(
+        request,
+        json!({"action":10,"target":top,"changes":[
+        {"key":"name","new":"Top"}, {"key":"type","new":"category"},
+        {"key":"position","new":1}, {"key":"rate_limit_per_user","new":0},
+        {"key":"synced","new":false}]}),
+    );
+    let request = make("plans", "text", top.clone());
+    let plans = id_of(&request);
+    run(
+        request,
+        json!({"action":10,"target":plans,"changes":[
+        {"key":"name","new":"plans"}, {"key":"type","new":"text"},
+        {"key":"parent_id","new":top}, {"key":"position","new":2},
+        {"key":"rate_limit_per_user","new":0}, {"key":"synced","new":true}]}),
+    );
+    let on_plans = |op: &str, mut body: Value| {
+        body["channel"] = plans.clone();
+        by_owner(op, body)
+    };
+    let edits = json!({"changes":{"name":{"from":"plans","to":"news"},
+        "slowmode":{"from":0,"to":5}}});
+    run(
+        on_plans("update_channel", edits.clone()),
+        json!({"action":11,"target":plans,
+        "changes":[{"key":"name","old":"plans","new":"news"},
+            {"key":"rate_limit_per_user","old":0,"new":5}]}),
+    );
+    let same = run(on_plans("update_channel", edits), NONE);
+    assert_eq!(
+        (&same["ok"], &same["changed"]),
+        (&json!(true), &json!(false))
+    );
+    let rule = |from: [&str; 2], to: [&str; 2]| {
+        on_plans(
+            "update_channel_permissions",
+            json!({"changes":[{"type":"role","id":"everyone",
+            "from":{"allow":from[0],"deny":from[1]},"to":{"allow":to[0],"deny":to[1]}}]}),
+        )
+    };
+    let bits = |field: &str, old: Option<&str>, new: Option<&str>| {
+        let mut change = json!({"key":field,"about":"everyone"});
+        for (side, value) in [("old", old), ("new", new)] {
+            if let Some(value) = value {
+                change[side] = json!(value);
+            }
+        }
+        change
+    };
+    run(
+        rule(["0", "0"], ["1024", "0"]),
+        json!({"action":13,"target":plans,"changes":[
+        {"key":"synced","old":true,"new":false},
+        bits("allow", None, Some("1024")), bits("deny", None, Some("0"))]}),
+    );
+    run(
+        rule(["1024", "0"], ["0", "2048"]),
+        json!({"action":14,"target":plans,"changes":[
+        bits("allow", Some("1024"), Some("0")), bits("deny", Some("0"), Some("2048"))]}),
+    );
+    run(
+        rule(["0", "2048"], ["0", "0"]),
+        json!({"action":15,"target":plans,"changes":[
+        bits("allow", Some("0"), None), bits("deny", Some("2048"), None)]}),
+    );
+    run(
+        on_plans("sync_channel_permissions", json!({"from":[]})),
+        json!({"action":14,
+        "target":plans,"changes":[{"key":"synced","old":false,"new":true}]}),
+    );
+    run(
+        on_plans(
+            "move_channel",
+            json!({"from":{"parent":top,"after":null},
+            "to":{"parent":null,"after":null}}),
+        ),
+        json!({"action":11,"target":plans,"changes":[
+            {"key":"parent_id","old":top}, {"key":"position","old":2,"new":0},
+            {"key":"synced","old":true,"new":false}]}),
+    );
+    run(
+        on_plans(
+            "move_channel",
+            json!({"from":{"parent":null,"after":null},
+            "to":{"parent":null,"after":"general"}}),
+        ),
+        json!({"action":16,"target":plans,"changes":[{"key":"position","old":0,"new":1}]}),
+    );
+    run(
+        on_plans("delete_channel", json!({"name":"news"})),
+        json!({"action":12,"target":plans,"changes":[
+            {"key":"name","old":"news"}, {"key":"type","old":"text"},
+            {"key":"position","old":1}, {"key":"rate_limit_per_user","old":5},
+            {"key":"synced","old":false}]}),
+    );
+
+    // Roles. The host picks their IDs, so look at the entry with the answer.
+    let make = |port: &mut Port, name: &str| {
+        let reply = port.send(by_owner(
+            "role_create",
+            json!({"name":name,"color":"#123456",
+            "hoist":true,"permissions":"0"}),
+        ));
+        let id = reply["role"]["id"].clone();
+        let entry = port.send(read("owner", 1))["entries"][0].take();
+        assert_eq!((&entry["action"], &entry["target"]), (&json!(30), &id));
+        assert_eq!(
+            entry["changes"],
+            json!([{"key":"name","new":name},
+            {"key":"permissions","new":"0"}, {"key":"color","new":"#123456"},
+            {"key":"hoist","new":true}, {"key":"position","new":1}])
+        );
+        id
+    };
+    let (first, second) = (make(&mut port, "First"), make(&mut port, "Second"));
+    let mut run = |request, expected| logs(&mut port, &db, request, expected);
+    run(
+        by_owner(
+            "role_update",
+            json!({"role":first,"from":{"permissions":"0","color":"#123456"},
+            "to":{"permissions":"2","color":null}}),
+        ),
+        json!({"action":31,"target":first,"changes":[
+            {"key":"permissions","old":"0","new":"2"}, {"key":"color","old":"#123456"}]}),
+    );
+    let order =
+        |from: [&Value; 2], to: [&Value; 2]| by_owner("role_move", json!({"from":from,"to":to}));
+    let mut moved = [
+        (
+            first.as_str(),
+            json!({"key":"position","id":first,"old":2,"new":1}),
+        ),
+        (
+            second.as_str(),
+            json!({"key":"position","id":second,"old":1,"new":2}),
+        ),
+    ];
+    moved.sort_by_key(|(id, _)| *id);
+    run(
+        order([&first, &second], [&second, &first]),
+        json!({"action":33,"changes":moved.map(|(_, change)| change)}),
+    );
+    run(order([&second, &first], [&second, &first]), NONE);
+    let hold = |give: bool| {
+        by_owner(
+            "member_role",
+            json!({"member":member("two"),"generation":1,"role":first,
+            "give":give}),
+        )
+    };
+    for (give, key) in [(true, "$add"), (false, "$remove")] {
+        run(
+            hold(give),
+            json!({"action":25,"target":member("two"),
+            "changes":[{"key":key,"about":first,"new":"First"}]}),
+        );
+        run(hold(give), NONE);
+    }
+    run(
+        by_owner("role_delete", json!({"role":second})),
+        json!({"action":32,"target":second,"changes":[
+            {"key":"name","old":"Second"}, {"key":"permissions","old":"0"},
+            {"key":"color","old":"#123456"}, {"key":"hoist","old":true},
+            {"key":"position","old":2}]}),
+    );
+
+    // Settings and invites.
+    let shown = "A community for classic games, hardware and high scores.";
+    run(
+        by_owner(
+            "update_settings",
+            json!({"revision":0,"name":"Arcade","description":null,
+            "direct":false,"from":{"name":"Retro Games","description":shown,"direct":true}}),
+        ),
+        json!({"action":1,"changes":[{"key":"name","old":"Retro Games","new":"Arcade"},
+            {"key":"description","old":shown}, {"key":"direct","old":true,"new":false}]}),
+    );
+    let code = hash("invite code");
+    let reply = port.send(by_owner(
+        "invite_create",
+        json!({"digest":code,"max_age":3600,
+        "max_uses":5}),
+    ));
+    let invite = reply["invite"]["id"].clone();
+    let mut entry = port.send(read("owner", 1))["entries"][0].take();
+    entry.as_object_mut().unwrap().remove("id");
+    assert_eq!(
+        entry,
+        json!({"action":40,"actor":member("owner"),"target":invite,
+        "changes":[{"key":"max_age","new":3600}, {"key":"max_uses","new":5}]})
+    );
+    logs(
+        &mut port,
+        &db,
+        by_owner("invite_revoke", json!({"invite":invite})),
+        json!({"action":42,"target":invite,"changes":[{"key":"uses_left","old":5},
+            {"key":"inviter_id","old":member("owner")}]}),
+    );
+
+    // Messages and threads. What a member does with their own is not logged.
+    let mut say = |seed: &str| {
+        let mut request = post(seed, "Secret words");
+        request["nonce"] = json!(test_nonce());
+        logs(&mut port, &db, request, NONE)["message"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let [theirs, own, owners] = [say("one"), say("one"), say("owner")];
+    let delete = |seed: &str, id: &str| message_actions::delete(seed, "general", id, &test_nonce());
+    logs(&mut port, &db, delete("one", &owners), NONE);
+    logs(&mut port, &db, delete("one", &own), NONE);
+    logs(
+        &mut port,
+        &db,
+        delete("owner", &theirs),
+        json!({"action":72,"target":member("one"),
+        "channel":"general","count":1}),
+    );
+    let current = port.send(json!({"op":"roles","session":hash("owner")}))["revision"].as_i64();
+    let mut channels = forum_channels("Be kind.", forum_tags(&[("bug", "Bug", false, false)]));
+    channels
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":top,"name":"Top","type":"category","position":2}));
+    let reply = port.send(replace_channels("owner", current.unwrap(), channels));
+    assert_eq!(reply["ok"], true, "{reply}");
+    let thread = forum_post(
+        "one",
+        "help",
+        &test_nonce(),
+        "Secret title",
+        &[],
+        "Secret words",
+    );
+    let thread = port.send(thread)["thread"]["id"].clone();
+    let update = |seed: &str, pinned, locked| {
+        forum_update(
+            seed,
+            thread.as_str().unwrap(),
+            &test_nonce(),
+            pinned,
+            locked,
+            None,
+        )
+    };
+    logs(&mut port, &db, update("one", Some(true), None), NONE);
+    logs(
+        &mut port,
+        &db,
+        update("owner", Some(true), Some(false)),
+        json!({"action":111,
+        "target":thread,"channel":"help","changes":[{"key":"pinned","old":false,"new":true}]}),
+    );
+    logs(&mut port, &db, update("owner", Some(true), None), NONE);
+
+    // The new owner reads that they are.
+    let consent = json!({"op":"consent_ownership","session":hash("two"),"revision":0});
+    logs(&mut port, &db, consent, NONE);
+    let before = stored(&db);
+    let transfer = by_owner(
+        "transfer_ownership",
+        json!({"target":member("two"),
+        "target_generation":1,"revision":0}),
+    );
+    assert_eq!(port.send(transfer.clone())["retry"], false);
+    assert_eq!(port.send(transfer)["retry"], true);
+    assert_eq!(stored(&db), before + 1);
+    let entry = port.send(read("two", 1))["entries"][0].take();
+    assert_eq!(
+        (&entry["action"], &entry["changes"]),
+        (
+            &json!(1),
+            &json!([
+        {"key":"owner_id","old":member("owner"),"new":member("two")}])
+        )
+    );
+
+    let all = log(&db).find(doc! {}).run().checked();
+    let all = all.map(|row| row.checked().to_string()).collect::<String>();
+    assert!(!all.contains("Secret") && !all.contains(&code));
 }

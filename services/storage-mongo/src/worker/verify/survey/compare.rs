@@ -26,6 +26,13 @@ impl Survey<'_> {
         for (collection, what) in self.set_by_hand() {
             self.note(collection, what);
         }
+        for _ in self.single_changes()..self.role_changes.len() {
+            self.note(
+                "role_config",
+                "changes that the audit history does not describe, so roles and channels were not \
+                 compared with it",
+            );
+        }
         // Lost rows look the same, but the worker refuses to start either way.
         let upgraded = upgrade::complete(&self.upgrades);
         if !upgraded {
@@ -223,17 +230,22 @@ impl Survey<'_> {
         problems
     }
 
-    /// Each change of one role or channel also has a row that every change of
-    /// `role_config` leaves. If there are more of those, something replaced the
-    /// roles or channels as a whole and left no word about what it did. Only
-    /// without that, the changes say what must be there. Making a role moves the
-    /// others up, so the position says nothing.
-    fn single_roles(&self, config: &Config) -> Vec<Problem> {
-        let mut problems = Vec::new();
+    /// How many changes of `role_config` say what they did.
+    fn single_changes(&self) -> usize {
         let edits = self.role_edits.iter();
         let edits = edits.filter(|(before, after)| before != after).count();
-        let single =
-            edits + self.role_moves + self.kept_channels.len() + self.deleted_channels.len();
+        edits + self.role_moves + self.channel_edits.len()
+    }
+
+    /// Each change of one role or channel also has a row that every change of
+    /// `role_config` leaves. If there are more of those, something replaced the
+    /// roles or channels as a whole and left no word about what it did, or such
+    /// a word was lost. `compare` notes that. Only without it, the changes say
+    /// what must be there. Making a role moves the others up, so the position
+    /// says nothing.
+    fn single_roles(&self, config: &Config) -> Vec<Problem> {
+        let mut problems = Vec::new();
+        let single = self.single_changes();
         if self.role_changes.len() < single {
             problems.push(("audit", "changes of roles or channels that are missing"));
         }

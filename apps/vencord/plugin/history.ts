@@ -4,6 +4,7 @@ import { api as Native, attachmentApi, live, messageLive, webLive } from "./api"
 import type { Message } from "./chat";
 import { readAttachmentFile, uploadName } from "./attachment";
 import { refusedByHost, uploadDraftAttachments, type Draft } from "./draft";
+import { applyWishes, createWishes, grant, sameEmoji, withReactions, type Wish } from "./membershipReactions";
 import { applyHistoryChanges, createHistorySync, guardHistoryWrite, memberHistoryRefreshHasGap, mergeHistoryPages, refreshHistory } from "./historySync";
 import { unlessLimited } from "./rateLimit";
 import type { Room } from "./room";
@@ -17,6 +18,11 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
     const [pageAuthors, setPageAuthors] = useState<string[]>([]);
     const requestOlder = useRef<(cursor: string | undefined, capture: () => void) => void>(() => {});
     const sync = useMemo(createHistorySync, []);
+    const [wished, setWished] = useState<Wish[]>([]);
+    const wishes = useMemo(() => createWishes(setWished), []);
+    // A host that doesn't say who may add an emoji has refused one here.
+    const [addRefused, setAddRefused] = useState(false);
+    const shown = useMemo(() => applyWishes(messages, wished), [messages, wished]);
     const expanded = useRef(false);
     const viewOpen = useRef(false);
     const pollNow = useRef<() => void>(() => {});
@@ -147,6 +153,7 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
                     lastChange.current = changes.latest;
                     setCanManage(changes.canManage);
                 }
+                wishes.dropDone();
                 setMessages(old => refreshHistory(changes ? applyHistoryChanges(old, changes) : old, page, keepOlder));
                 setOffline(false);
                 success = true;
@@ -308,7 +315,10 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
     // A role change can add or remove the controls without any new message.
     useEffect(() => {
         if (!messageRefresh || !memberMessageActions) return;
-        messageRefresh.current = () => pollNow.current();
+        messageRefresh.current = () => {
+            setAddRefused(false);
+            pollNow.current();
+        };
         return () => { messageRefresh.current = () => {}; };
     }, [messageRefresh, memberMessageActions?.version]);
 
@@ -394,9 +404,34 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
             () => session ? attempt(["edit", message.id, content, message.editedAt], nonce =>
                 Native.edit(address, origin, id, channel.id, message.id, content, undefined, session.visit, nonce))
                 : Native.edit(address, origin, id, channel.id, message.id, content, message.discordId),
-            saved => setMessages(old => old?.map(m => m.id === saved.id ? { ...saved, discordId: m.discordId } : m)),
+            saved => setMessages(old => old?.map(m => m.id === saved.id ? { ...saved, discordId: m.discordId, ...m.reactions && { reactions: m.reactions } } : m)),
             refresh
         );
+    }
+    async function react(message: Message, emoji: string, reacted: boolean) {
+        const wish = wishes.make(message.id, emoji, reacted);
+        if (!wish) return;
+        try {
+            await sync.write(
+                () => grant(wish, async reacted => unlessLimited(await Native.react(address, origin, id, channel.id, message.id, emoji, reacted, session?.visit))),
+                reactions => {
+                    wishes.drop(wish);
+                    setMessages(old => old?.map(m => m.id === message.id ? withReactions(m, reactions) : m));
+                },
+                refresh
+            );
+        } catch (error) {
+            wishes.drop(wish);
+            if (!viewOpen.current) return;
+            session?.check();
+            if (refusedByHost(error) && wish.reacted) {
+                if (!loaded.current?.find(m => m.id === message.id)?.reactions?.some(entry => sameEmoji(entry.emoji, emoji))) setAddRefused(true);
+                refreshDirectory.current();
+            }
+            // The host may have it all the same. A read that is under way is followed by another.
+            refresh();
+            throw error;
+        }
     }
     async function remove(message: Message) {
         const confirmDeleted = beginDelete(channel.id, message.id);
@@ -412,9 +447,10 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
         confirmDeleted();
     }
     return {
-        messages, offline, refresh, older, loadOlder, authors: pageAuthors, canManage,
+        messages: shown, offline, refresh, addRefused, older, loadOlder, authors: pageAuthors, canManage,
         send: guardHistoryWrite(viewOpen, send),
         edit: guardHistoryWrite(viewOpen, edit),
+        react: guardHistoryWrite(viewOpen, react),
         remove: guardHistoryWrite(viewOpen, remove)
     };
 }

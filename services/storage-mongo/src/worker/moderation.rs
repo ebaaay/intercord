@@ -117,11 +117,11 @@ fn timeout_change(old: Option<i64>, new: Option<i64>) -> MongoResult<Option<Chan
             .transpose()
             .map_err(|_| corrupt())
     };
-    Ok(Some(Change {
-        key: "communication_disabled_until".to_owned(),
-        old: text(old)?,
-        new: text(new)?,
-    }))
+    Ok(Some(Change::new(
+        "communication_disabled_until",
+        text(old)?,
+        text(new)?,
+    )))
 }
 
 impl Store<'_> {

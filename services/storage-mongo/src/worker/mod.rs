@@ -7,6 +7,7 @@ mod access;
 mod attachment;
 mod attachment_commands;
 mod attachment_objects;
+mod audit_changes;
 mod audit_log;
 mod bans;
 mod catalog;

@@ -1,6 +1,7 @@
 //! Scoped role edits. The permission check and write share one transaction.
 use super::{
     access::{Access, Policy},
+    audit_changes,
     change_request::Request,
     corrupt,
     dispatch::{member, Context, Feature, MemberCommand},
@@ -536,6 +537,9 @@ fn save(
     };
     if changed {
         ctx.store.replace_roles(ctx.session, current, &next)?;
+        let found = audit_changes::role_command(current, &next, &before, &after)?;
+        ctx.store
+            .log_changes(ctx.session, &ctx.actor.member, found)?;
     } else {
         ctx.store.departure_fence(ctx.session)?;
     }

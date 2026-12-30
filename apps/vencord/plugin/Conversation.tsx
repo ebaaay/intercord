@@ -31,7 +31,7 @@ export function Conversation({ markRead, arrived, newAfter, room, draft, update,
 }) {
     const { channel, server, ids } = room;
     const record = useChannelRecord(channel, ids);
-    const { messages, offline, send, refresh, edit, remove, older, loadOlder, authors = [], canManage } = useHistory(room);
+    const { messages, offline, send, refresh, edit, remove, react, addRefused, older, loadOlder, authors = [], canManage } = useHistory(room);
     const titleText = useRef<HTMLElement>(null);
     useLayoutEffect(() => { restoreAdmissionFocus?.(titleText.current); }, [restoreAdmissionFocus]);
     const historyAlert = useRef<HTMLDivElement | null>(null);
@@ -76,7 +76,11 @@ export function Conversation({ markRead, arrived, newAfter, room, draft, update,
     // Members may correct and remove their messages where they may no longer post.
     // Someone who is timed out may only remove them, as in Discord.
     const actions = room.session ? server.memberMessageActions && {
-        edit: server.timedOutUntil === undefined ? edit : undefined, remove, reply, self: room.session.memberId, removeOthers: canManage
+        edit: server.timedOutUntil === undefined ? edit : undefined, remove, reply, self: room.session.memberId, removeOthers: canManage,
+        react: server.memberMessageReactions && {
+            set: react, join: server.timedOutUntil === undefined,
+            add: server.timedOutUntil === undefined && (channel.canReact ?? !addRefused)
+        }
     } : reply && { edit, remove, reply };
     const [query, setFilter] = useState<MessageQuery>("");
     // A member action selects an identity. Only typing starts a free-text search.
