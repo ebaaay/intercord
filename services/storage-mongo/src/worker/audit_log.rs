@@ -13,6 +13,7 @@ use super::{
     pairwise, rows,
     schema::optional,
     valid_id,
+    verify::survey::read,
     wire::{optional_non_null, request, Digest},
     wire_ids::{DISCORD_EPOCH, SHIFT},
     Failure, Reply,
@@ -44,7 +45,7 @@ const MAX_ENTRY_BYTES: usize = 8 * 1024;
 
 pub(super) const FEATURE: Feature = Feature {
     commands: &[member::<AuditLog>()],
-    collections: &[optional(LOG)],
+    collections: &[optional(LOG, read::audit_log)],
 };
 
 /// What was done, with Discord's number for it.
@@ -161,6 +162,15 @@ impl Entry<'_> {
             cut = true;
         }
     }
+}
+
+/// For `--verify`: whether this version writes such entries. An error means that
+/// the entry cannot be read. Old ones are removed on purpose, so a missing one
+/// is no damage.
+pub(super) fn known(scope: Scope, stored: &Document) -> MongoResult<bool> {
+    let (_, entry) = shown(scope, stored)?;
+    let known = [Action::Kick, Action::Ban, Action::Unban, Action::Member];
+    Ok(known.iter().any(|action| entry["action"] == *action as i32))
 }
 
 /// The number of a stored entry and what a reader gets. Any action has a place

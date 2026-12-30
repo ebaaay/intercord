@@ -408,6 +408,7 @@ fn a_kick_ends_the_members_own_invites_but_not_the_one_they_used() {
 #[ignore = "supply a pinned local mongod for the private temporary server"]
 fn invites_are_limited_per_member_and_over_time() {
     let fixture = Fixture::create();
+    fixture.skip_final_check("it changes when invites expire by hand");
     let mut port = start(&fixture);
     let age = |event_age_ms: i64| {
         let then = DateTime::from_millis(DateTime::now().timestamp_millis() - event_age_ms);
@@ -858,6 +859,7 @@ fn leaving_ends_the_members_own_invites_too() {
 #[ignore = "supply a pinned local mongod for the private temporary server"]
 fn an_invite_that_expires_during_a_join_is_not_spent() {
     let fixture = Fixture::create();
+    fixture.skip_final_check("it changes when an invite expires by hand");
     let mut port = start(&fixture);
     let mut other = another(&fixture);
     made(&mut port, "owner", "short", 5, "one");
@@ -881,6 +883,7 @@ fn an_invite_that_expires_during_a_join_is_not_spent() {
 #[ignore = "supply a pinned local mongod for the private temporary server"]
 fn a_malformed_row_does_not_block_the_others() {
     let fixture = Fixture::create();
+    fixture.skip_final_check("it adds malformed rows by hand");
     let mut port = start(&fixture);
     let good = made(&mut port, "owner", "good", 5, "one");
     let rows = fixture.database().collection::<Document>("invites");

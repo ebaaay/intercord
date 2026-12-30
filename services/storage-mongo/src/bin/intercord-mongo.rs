@@ -1,4 +1,4 @@
-use intercord_storage_mongo::{Ended, Mismatch};
+use intercord_storage_mongo::{Ended, Mismatch, Verdict};
 use std::{env, io, process::ExitCode};
 
 fn main() -> ExitCode {
@@ -14,6 +14,11 @@ fn main() -> ExitCode {
             io::stdout().lock(),
             io::stderr().lock(),
         ),
+        Some(flag) if flag == "--verify" => {
+            let verdict =
+                intercord_storage_mongo::run_verify(args, io::stdout().lock(), io::stderr().lock());
+            return ExitCode::from(verdict as u8);
+        }
         Some(flag) if flag == "--upgrade" => {
             intercord_storage_mongo::run_upgrade(args, io::stdout().lock(), io::stderr().lock())
         }
@@ -21,7 +26,11 @@ fn main() -> ExitCode {
             let check = match (flag, args.next()) {
                 (None, None) => false,
                 (Some(flag), None) if flag == "--check" => true,
-                _ => return ExitCode::FAILURE,
+                // 1 would look like damage to a script that runs --verify.
+                _ => {
+                    intercord_storage_mongo::explain_usage(io::stderr().lock());
+                    return ExitCode::from(Verdict::Unchecked as u8);
+                }
             };
             let ended = intercord_storage_mongo::run_port(
                 check,

@@ -1,0 +1,567 @@
+//! One function for each collection, in alphabetical order. Each is named in
+//! the table in schema.rs.
+use super::{Change, Consent, Invited, Owner, Person, Settings, Survey, TimeoutStep, Transfer};
+use crate::{
+    rows::{self, ActionEvent, ActionReceipt},
+    worker::{
+        attachment, audit_log as log, channel_commands, chat, community_settings, corrupt, invites,
+        pairwise, profiles::Profile, role_commands, upgrade, valid_id, MAX_GENERATION,
+    },
+};
+use intercord_storage::admission::{InviteDigest, Member, Membership, MAX_INVITE_MS};
+use mongodb::{
+    bson::{doc, Bson, DateTime, Document},
+    error::{Error, Result as MongoResult},
+};
+
+use std::collections::HashSet;
+
+const UNKNOWN_EVENT: &str = "events that this version does not know";
+
+fn text<'a>(row: &'a Document, field: &str) -> MongoResult<&'a str> {
+    row.get_str(field).map_err(|_| corrupt())
+}
+
+fn number(row: &Document, field: &str) -> MongoResult<i64> {
+    row.get_i64(field).map_err(|_| corrupt())
+}
+
+fn time(row: &Document, field: &str) -> MongoResult<DateTime> {
+    let time = *row.get_datetime(field).map_err(|_| corrupt())?;
+    chat::timestamp(time)?;
+    Ok(time)
+}
+
+fn id(row: &Document) -> MongoResult<&Document> {
+    row.get_document("_id").map_err(|_| corrupt())
+}
+
+fn flag(row: &Document, field: &str) -> MongoResult<bool> {
+    row.get_bool(field).map_err(|_| corrupt())
+}
+
+fn require(valid: bool) -> MongoResult<()> {
+    if valid {
+        Ok(())
+    } else {
+        Err(corrupt())
+    }
+}
+
+/// The key must have exactly these fields, in this order.
+fn exact(row: &Document, key: &Document) -> MongoResult<()> {
+    require(id(row)?.iter().eq(key.iter()))
+}
+
+pub(in crate::worker) fn audit(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
+    let (key, scope) = (id(row)?, survey.store.scope);
+    match text(row, "event")? {
+        event @ ("joined" | "left" | "kicked" | "banned") => {
+            let member = text(key.get_document("member").map_err(|_| corrupt())?, "member")?;
+            let generation = number(key, "generation")?;
+            let key = rows::member_key(Member { scope, id: member });
+            exact(row, &doc! { "member": key, "generation": generation })?;
+            require(row.len() == 2 && pairwise(member) && generation > 0)?;
+            let change = match event {
+                "joined" => Change::Joined,
+                "left" => Change::Left,
+                "kicked" => Change::Kicked,
+                _ => Change::Banned,
+            };
+            let member = survey.name(member);
+            survey.changes.insert((member, generation), change);
+        }
+        "ownership_transferred" => {
+            let revision = number(key, "revision")?;
+            exact(
+                row,
+                &doc! { "scope": rows::key(scope), "revision": revision },
+            )?;
+            let (from, to) = (text(row, "from")?, text(row, "to")?);
+            let from_generation = number(row, "fromGeneration")?;
+            let to_generation = number(row, "toGeneration")?;
+            require(
+                row.len() == 6
+                    && revision > 0
+                    && pairwise(from)
+                    && pairwise(to)
+                    && from_generation > 0
+                    && to_generation > 0,
+            )?;
+            survey.involve(from, from_generation, true);
+            survey.involve(to, to_generation, true);
+            let transfer = Transfer {
+                from: (survey.name(from), from_generation),
+                to: (survey.name(to), to_generation),
+            };
+            survey.transfers.insert(revision, transfer);
+        }
+        "ownership_transfer_receipt" => {
+            let receipt = rows::transfer_receipt(scope, text(key, "request")?, row);
+            let receipt = receipt.map_err(Error::custom)?;
+            let transfer = Transfer {
+                from: (survey.name(&receipt.actor), receipt.actor_generation),
+                to: (survey.name(&receipt.target), receipt.target_generation),
+            };
+            let made = receipt.expected_revision + 1;
+            survey.transfer_receipts.push((made, transfer));
+        }
+        "roles" => {
+            let revision = number(key, "revision")?;
+            let key = survey.key(&[("event", "roles".into()), ("revision", revision.into())]);
+            exact(row, &key)?;
+            require(row.len() == 2 && revision > 0)?;
+            survey.role_changes.insert(revision);
+        }
+        "timeout_applied" => {
+            let request = text(key, "request")?;
+            let receipt = rows::timeout_receipt(scope, request, row).map_err(Error::custom)?;
+            survey.involve(&receipt.actor, receipt.actor_generation, true);
+            survey.involve(&receipt.target, receipt.target_generation, true);
+            let step = TimeoutStep {
+                generation: receipt.target_generation,
+                revision: receipt.revision,
+                until: Some(receipt.until),
+                request: request.to_owned(),
+            };
+            let steps = survey.timeout_steps.entry(receipt.target);
+            steps.or_default().push(step);
+        }
+        "timeout_removed" => {
+            let receipt = action(survey, row, ActionEvent::TimeoutRemoved)?;
+            let step = TimeoutStep {
+                generation: receipt.target_generation,
+                revision: receipt.revision,
+                until: None,
+                request: receipt.request_id,
+            };
+            let steps = survey.timeout_steps.entry(receipt.target);
+            steps.or_default().push(step);
+        }
+        "member_kicked" => {
+            let receipt = action(survey, row, ActionEvent::Kicked)?;
+            survey.kicks.push(receipt);
+        }
+        "member_banned" => {
+            let receipt = action(survey, row, ActionEvent::Banned)?;
+            survey.ban_receipts.push(receipt);
+        }
+        "member_unbanned" => {
+            let receipt = action(survey, row, ActionEvent::Unbanned)?;
+            survey.unban_receipts.push(receipt);
+        }
+        event @ (invites::CREATED | invites::REVOKED) => invite_event(survey, row, event)?,
+        community_settings::EVENT => settings_event(survey, row)?,
+        channel_commands::EVENT => channel_event(survey, row)?,
+        role_commands::EVENT => role_event(survey, row)?,
+        role_commands::MEMBER_EVENT => member_role_event(survey, row)?,
+        "message_deleted"
+        | "reactions_removed"
+        | "forum_post_created"
+        | "forum_reply_created"
+        | "forum_thread_updated" => survey.skip("audit"),
+        _ => survey.problem("audit", UNKNOWN_EVENT),
+    }
+    Ok(())
+}
+
+/// Entries go after 45 days, so nothing says that one is missing.
+pub(in crate::worker) fn audit_log(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
+    if !log::known(survey.store.scope, row)? {
+        survey.problem("audit_log", "actions that this version does not know");
+    }
+    Ok(())
+}
+
+fn action(
+    survey: &mut Survey<'_>,
+    row: &Document,
+    event: ActionEvent,
+) -> MongoResult<ActionReceipt> {
+    let request = text(id(row)?, "request")?;
+    let receipt = rows::action_receipt(survey.store.scope, event, request, row);
+    let receipt = receipt.map_err(Error::custom)?;
+    survey.involve(&receipt.actor, receipt.actor_generation, true);
+    // A ban can also be lifted from or put on someone who had left before.
+    let active = match event {
+        ActionEvent::Kicked | ActionEvent::TimeoutRemoved => true,
+        ActionEvent::Banned => receipt.revision > receipt.target_generation,
+        ActionEvent::Unbanned => false,
+    };
+    survey.involve(&receipt.target, receipt.target_generation, active);
+    Ok(receipt)
+}
+
+fn invite_event(survey: &mut Survey<'_>, row: &Document, event: &str) -> MongoResult<()> {
+    let request = text(id(row)?, "request")?;
+    let key = survey.key(&[("event", event.into()), ("request", request.into())]);
+    exact(row, &key)?;
+    let (actor, generation) = (text(row, "actor")?, number(row, "actorGeneration")?);
+    let created = time(row, "createdAt")?.timestamp_millis();
+    let invite = text(row, "invite")?.to_owned();
+    require(valid_id(request) && pairwise(actor) && generation > 0)?;
+    survey.involve(actor, generation, true);
+    if event == invites::REVOKED {
+        // An invite that an operator made by hand has no inviter.
+        let inviter = row.get("inviter").ok_or_else(corrupt)?;
+        let made = *inviter != Bson::Null;
+        require(
+            row.len() == 7
+                && rows::valid_invite_id(&invite)
+                && (!made || inviter.as_str().is_some_and(pairwise)),
+        )?;
+        survey.invites_revoked.insert(invite, made);
+        return Ok(());
+    }
+    let max_age = number(row, "maxAge")?;
+    let max_uses = row.get_i32("maxUses").map_err(|_| corrupt())?;
+    require(
+        row.len() == 8
+            && invite == invites::requested_id(survey.store.scope, request)
+            && (invites::MIN_AGE_SECONDS..=MAX_INVITE_MS / 1_000).contains(&max_age)
+            && (1..=rows::MAX_INVITE_USES).contains(&max_uses),
+    )?;
+    let invited = Invited {
+        inviter: survey.name(actor),
+        max_uses,
+        created,
+        expires: created + max_age * 1_000,
+    };
+    survey.invites_created.insert(invite, (invited, generation));
+    Ok(())
+}
+
+/// The request and the acting member, which the rows of these events share.
+fn requested(survey: &mut Survey<'_>, row: &Document, event: &str) -> MongoResult<()> {
+    let request = text(id(row)?, "request")?;
+    let key = survey.key(&[("event", event.into()), ("request", request.into())]);
+    exact(row, &key)?;
+    time(row, "createdAt")?;
+    let (actor, generation) = (text(row, "actor")?, number(row, "actorGeneration")?);
+    require(valid_id(request) && pairwise(actor) && generation > 0)?;
+    survey.involve(actor, generation, true);
+    Ok(())
+}
+
+/// A request that made, changed or deleted one role. It does not name the
+/// revision that it made, and one that changed nothing has a row too.
+fn role_event(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
+    let action = text(row, "action")?;
+    if action == "moved" {
+        return role_order(survey, row);
+    }
+    if !["created", "updated", "deleted"].contains(&action) {
+        survey.problem("audit", UNKNOWN_EVENT);
+        return Ok(());
+    }
+    requested(survey, row, role_commands::EVENT)?;
+    let version = |field: &str| match row.get(field) {
+        Some(Bson::Null) => Ok(None),
+        Some(Bson::Document(role)) => rows::role(role).map(Some).map_err(Error::custom),
+        _ => Err(corrupt()),
+    };
+    let (before, after) = (version("before")?, version("after")?);
+    let fits = match (&before, &after) {
+        (None, Some(_)) => action == "created",
+        (Some(before), Some(after)) => action == "updated" && before.id == after.id,
+        (Some(_), None) => action == "deleted",
+        (None, None) => false,
+    };
+    require(
+        fits && row.len() == 9
+            && attachment::digest_text(text(row, "intent")?)
+            && [&before, &after]
+                .into_iter()
+                .flatten()
+                .all(|role| valid_id(&role.id)),
+    )?;
+    survey.role_edits.push((before, after));
+    Ok(())
+}
+
+fn settings_event(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
+    requested(survey, row, community_settings::EVENT)?;
+    let settings = |field: &str| {
+        let row = row.get_document(field).map_err(|_| corrupt())?;
+        require(row.len() == 3)?;
+        Ok::<_, Error>(Settings {
+            name: text(row, "name")?.to_owned(),
+            description: optional_text(row, "description")?,
+            direct: flag(row, "direct")?,
+        })
+    };
+    let revision = number(row, "revision")?;
+    settings("before")?;
+    let after = settings("after")?;
+    require(row.len() == 8 && revision > 0)?;
+    if survey.saves.insert(revision, after).is_some() {
+        survey.problem("audit", "settings saved twice under one revision");
+    }
+    Ok(())
+}
+
+/// A new order of all roles but `everyone`, highest first.
+fn role_order(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
+    requested(survey, row, role_commands::EVENT)?;
+    let order = |field: &str| {
+        let ids = row.get_array(field).map_err(|_| corrupt())?;
+        let ids = ids.iter().map(|id| id.as_str().ok_or_else(corrupt));
+        ids.collect::<MongoResult<Vec<_>>>()
+    };
+    let (before, after) = (order("before")?, order("after")?);
+    let roles: HashSet<_> = before.iter().collect();
+    require(
+        row.len() == 9
+            && attachment::digest_text(text(row, "intent")?)
+            && roles.len() == before.len()
+            && roles.len() == after.len()
+            && roles == after.iter().collect()
+            && before.iter().all(|id| valid_id(id) && *id != "everyone"),
+    )?;
+    survey.role_moves += usize::from(before != after);
+    Ok(())
+}
+
+/// A role that a member got or lost.
+fn member_role_event(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
+    let given = match text(row, "action")? {
+        "given" => true,
+        "taken" => false,
+        _ => {
+            survey.problem("audit", UNKNOWN_EVENT);
+            return Ok(());
+        }
+    };
+    requested(survey, row, role_commands::MEMBER_EVENT)?;
+    let state = |field: &str| {
+        let state = row.get_document(field).map_err(|_| corrupt())?;
+        require(state.len() == 4)?;
+        let member = (text(state, "member")?, number(state, "generation")?);
+        Ok::<_, Error>((member, text(state, "role")?, flag(state, "held")?))
+    };
+    let (before, after) = (state("before")?, state("after")?);
+    let ((member, generation), role, held) = after;
+    require(
+        row.len() == 9
+            && attachment::digest_text(text(row, "intent")?)
+            && (before.0, before.1) == (after.0, after.1)
+            && held == given
+            && pairwise(member)
+            && generation > 0
+            && valid_id(role)
+            && role != "everyone",
+    )?;
+    survey.involve(member, generation, true);
+    survey.role_moves += usize::from(before != after);
+    Ok(())
+}
+
+fn optional_text(row: &Document, field: &str) -> MongoResult<Option<String>> {
+    match row.get(field) {
+        Some(Bson::Null) => Ok(None),
+        Some(Bson::String(value)) => Ok(Some(value.clone())),
+        _ => Err(corrupt()),
+    }
+}
+
+fn channel_event(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
+    requested(survey, row, channel_commands::EVENT)?;
+    let channel = text(row, "target")?;
+    // Whether the channel existed then.
+    let version = |field: &str| match row.get(field) {
+        Some(Bson::Null) => Ok(false),
+        Some(Bson::Document(version)) if text(version, "id")? == channel => Ok(true),
+        _ => Err(corrupt()),
+    };
+    let (before, after) = (version("before")?, version("after")?);
+    let released = row.get_array("released").map_err(|_| corrupt())?;
+    require(
+        row.len() == 11
+            && valid_id(channel)
+            && !text(row, "action")?.is_empty()
+            && attachment::digest_text(text(row, "intent")?)
+            && (before || after)
+            && released
+                .iter()
+                .all(|channel| channel.as_str().is_some_and(valid_id)),
+    )?;
+    let channel = survey.name(channel);
+    if after {
+        survey.kept_channels.push(channel);
+    } else {
+        survey.deleted_channels.push(channel);
+    }
+    Ok(())
+}
+
+pub(in crate::worker) fn bans(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
+    let ban = rows::ban(survey.store.scope, row).map_err(Error::custom)?;
+    survey.bans.push(ban);
+    Ok(())
+}
+
+pub(in crate::worker) fn channel_tombstones(
+    survey: &mut Survey<'_>,
+    row: &Document,
+) -> MongoResult<()> {
+    let channel = text(id(row)?, "channel")?;
+    exact(
+        row,
+        &rows::channel_tombstone_key(survey.store.scope, channel),
+    )?;
+    let revision = number(row, "revision")?;
+    require(row.len() == 2 && valid_id(channel) && revision >= 0)?;
+    let channel = survey.name(channel);
+    survey.removed.insert(channel, revision);
+    Ok(())
+}
+
+pub(in crate::worker) fn chat_counters(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
+    exact(row, &rows::key(survey.store.scope))?;
+    survey.counter = Some(chat::counter_values(row)?.0);
+    Ok(())
+}
+
+pub(in crate::worker) fn community_settings(
+    survey: &mut Survey<'_>,
+    row: &Document,
+) -> MongoResult<()> {
+    let settings = rows::settings(survey.store.scope, row).map_err(Error::custom)?;
+    survey.settings = Some(settings);
+    Ok(())
+}
+
+pub(in crate::worker) fn invites(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
+    let digest = id(row)?
+        .get_binary_generic("digest")
+        .map_err(|_| corrupt())?;
+    let digest = InviteDigest(digest.as_slice().try_into().map_err(|_| corrupt())?);
+    exact(row, &rows::invite_key(survey.store.scope, digest))?;
+    rows::invite(survey.store.scope, digest, row).map_err(Error::custom)?;
+    let expires = number(row, "expires")?;
+    let invite = match rows::invite_origin(row).map_err(Error::custom)? {
+        None => (invites::operator_id(digest), None),
+        Some(origin) => {
+            let invited = Invited {
+                inviter: survey.name(&origin.inviter),
+                max_uses: origin.max_uses,
+                created: origin.created,
+                expires,
+            };
+            (origin.id, Some(invited))
+        }
+    };
+    survey.invites.push(invite);
+    Ok(())
+}
+
+/// For a collection that `NOT_YET` names. Any other one would look damaged.
+pub(in crate::worker) fn later(_: &mut Survey<'_>, _: &Document) -> MongoResult<()> {
+    Err(corrupt())
+}
+
+pub(in crate::worker) fn member_profiles(
+    survey: &mut Survey<'_>,
+    row: &Document,
+) -> MongoResult<()> {
+    let name = text(id(row)?, "member")?;
+    let member = Member {
+        scope: survey.store.scope,
+        id: name,
+    };
+    exact(row, &rows::member_key(member))?;
+    let (generation, _) = Profile::from_row(row)?;
+    require(pairwise(name) && generation > 0)?;
+    let name = survey.name(name);
+    survey.profiles.push((name, generation));
+    Ok(())
+}
+
+pub(in crate::worker) fn member_timeouts(
+    survey: &mut Survey<'_>,
+    row: &Document,
+) -> MongoResult<()> {
+    let record = rows::timeout_from_row(survey.store.scope, row).map_err(Error::custom)?;
+    survey.timeouts.push(record);
+    Ok(())
+}
+
+pub(in crate::worker) fn members(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
+    let name = text(id(row)?, "member")?;
+    let member = Member {
+        scope: survey.store.scope,
+        id: name,
+    };
+    exact(row, &rows::member_key(member))?;
+    let (active, generation) = match rows::membership(member, Some(row)).map_err(Error::custom)? {
+        Membership::Active { generation, .. } => (true, generation),
+        Membership::Inactive { generation, .. } => (false, generation),
+    };
+    require(pairwise(name) && generation <= MAX_GENERATION)?;
+    let name = survey.name(name);
+    let discord_id = rows::discord_id(row).map_err(Error::custom)?;
+    let person = Person {
+        active,
+        generation,
+        discord_id,
+    };
+    survey.people.insert(name, person);
+    Ok(())
+}
+
+pub(in crate::worker) fn ownership(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
+    let owner = rows::ownership(survey.store.scope, row).map_err(Error::custom)?;
+    survey.owner = Some(Owner {
+        member: survey.name(owner.member.id),
+        generation: owner.generation,
+        revision: owner.revision,
+    });
+    Ok(())
+}
+
+pub(in crate::worker) fn ownership_consents(
+    survey: &mut Survey<'_>,
+    row: &Document,
+) -> MongoResult<()> {
+    let scope = survey.store.scope;
+    let id = text(id(row)?, "member")?;
+    let target = Member { scope, id };
+    exact(row, &rows::consent_key(scope, target))?;
+    let consent = rows::consent(scope, target, row).map_err(Error::custom)?;
+    let consent = Consent {
+        member: survey.name(id),
+        generation: consent.target_generation,
+        revision: consent.revision,
+    };
+    survey.consents.push(consent);
+    Ok(())
+}
+
+pub(in crate::worker) fn policies(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
+    exact(row, &rows::key(survey.store.scope))?;
+    let (policy, joins) = rows::policy(survey.store.scope, row).map_err(Error::custom)?;
+    survey.joins = Some(joins);
+    survey.direct = policy.allow_direct;
+    Ok(())
+}
+
+/// Spent sign-in proofs. MongoDB deletes them once they expire, so nothing can
+/// be said about one that is gone.
+pub(in crate::worker) fn proofs(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
+    let proof = text(id(row)?, "proof")?;
+    exact(row, &survey.key(&[("proof", proof.into())]))?;
+    require(row.len() == 2 && attachment::digest_text(proof) && row.get_datetime("expires").is_ok())
+}
+
+pub(in crate::worker) fn role_config(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
+    survey.config = Some(rows::role_config(survey.store.scope, row).map_err(Error::custom)?);
+    Ok(())
+}
+
+/// Later versions may add fields, and steps that this one does not know.
+pub(in crate::worker) fn upgrades(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
+    let (name, _) = upgrade::finished_step(row)?;
+    exact(row, &survey.key(&[("upgrade", name.as_str().into())]))?;
+    survey.upgrades.push(name);
+    Ok(())
+}

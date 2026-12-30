@@ -353,7 +353,7 @@ fn pages_and_filters_miss_nothing_and_end_with_the_right() {
     let quotes = "\"".repeat(250);
     let wide: Vec<_> = (0..50)
         .map(|n| {
-            let mut row = entry(COMMUNITY, now() - n * 1_000, 9, "owner", 1);
+            let mut row = entry(COMMUNITY, now() - n * 1_000, 9, "owner", 24);
             let changes: Vec<_> = (0..14)
                 .map(|n| doc! {"key": n.to_string(), "old": &quotes, "new": &quotes})
                 .collect();
@@ -378,6 +378,7 @@ fn pages_and_filters_miss_nothing_and_end_with_the_right() {
     assert_eq!(port.send(next.clone())["ok"], true);
     assign(&mut port, &[]);
     port.reject(next, "denied");
+    fixture.skip_final_check("it damages an entry");
     // A damaged entry stops the page and is not left out in silence.
     log(&db)
         .update_one(

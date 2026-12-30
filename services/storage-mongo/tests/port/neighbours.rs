@@ -11,39 +11,12 @@ const DESCRIPTION: &str = "A community for classic games, hardware and high scor
 
 /// What members do for themselves, and until slice 2 of the audit log also
 /// actions of moderators.
-const NOT_LOGGED: &[&str] = &[
-    "attachment_upload",
-    "consent_ownership",
-    "create_channel",
-    "delete_channel",
-    "forum_post",
-    "forum_reply",
-    "forum_update",
-    "invite_create",
-    "invite_revoke",
-    "join",
-    "leave",
-    "mark_read",
-    "member_role",
-    "message_delete",
-    "message_edit",
-    "move_channel",
-    "post",
-    "react",
-    "reactions_remove",
-    "replace_channels",
-    "replace_roles",
-    "resume",
-    "role_create",
-    "role_delete",
-    "role_move",
-    "role_update",
-    "sync_channel_permissions",
-    "transfer_ownership",
-    "update_channel",
-    "update_channel_permissions",
-    "update_settings",
-];
+const NOT_LOGGED: &str = "\
+    attachment_upload consent_ownership create_channel delete_channel forum_post forum_reply \
+    forum_update invite_create invite_revoke join leave mark_read member_role message_delete \
+    message_edit move_channel post react reactions_remove replace_channels replace_roles \
+    resume role_create role_delete role_move role_update sync_channel_permissions \
+    transfer_ownership update_channel update_channel_permissions update_settings";
 
 fn id(ch: char) -> String {
     format!("m_{}", ch.to_string().repeat(43))
@@ -345,6 +318,10 @@ fn no_command_reads_the_rows_of_other_communities() {
         logged,
         ["apply_timeout", "ban", "kick", "remove_timeout", "unban"]
     );
-    assert_eq!(not_logged, NOT_LOGGED, "log the action or name it here");
+    assert_eq!(
+        not_logged.join(" "),
+        NOT_LOGGED,
+        "log the action or name it here"
+    );
     assert!(wide.is_empty(), "{wide:#?}");
 }
