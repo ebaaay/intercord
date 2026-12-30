@@ -8,10 +8,11 @@ type Notice = Unread | "refresh" | "resync" | "offline" | "reads" | "idle" | "cl
 type MessageNotice = "refresh" | "offline" | "idle" | "closed";
 
 const MAX_CHANNELS = 200;
+const MAX_TYPISTS = 50;
 
 // Vencord native helpers use request/response IPC. Hold one request until
 // something changes and coalesce bursts while the renderer fetches history.
-export function liveBridge(connect: LiveConnect, follow: { reads?: boolean; unread?: boolean; } = {}) {
+export function liveBridge(connect: LiveConnect, follow: { reads?: boolean; unread?: boolean; typing?: boolean; } = {}) {
     let pending: Notice | undefined;
     let waiting: ((value: Notice) => void) | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -65,10 +66,51 @@ export function liveBridge(connect: LiveConnect, follow: { reads?: boolean; unre
             messageTimer = setTimeout(() => tell("idle"), 20_000);
         });
     }
+    type TypingNotice = string[] | "reset" | "closed";
+    let typingIn: string | undefined;
+    let typingWaiting: ((value: TypingNotice) => void) | undefined;
+    let typingTimer: ReturnType<typeof setTimeout>;
+    let typingReset = false;
+    let stopped = false;
+    const typists = new Set<string>();
+    function answerTyping(value: TypingNotice) {
+        const resolve = typingWaiting;
+        typingWaiting = undefined;
+        clearTimeout(typingTimer);
+        resolve?.(value);
+    }
+    function resetTyping() {
+        typists.clear();
+        typingReset = !typingWaiting;
+        answerTyping("reset");
+    }
+    function nextTyping(name: string, fresh = false): Promise<TypingNotice> {
+        if (!follow.typing || stopped) return Promise.resolve("closed");
+        answerTyping("closed");
+        if (fresh || name !== typingIn) {
+            typists.clear();
+            typingReset = false;
+            typingIn = name;
+        }
+        if (typingReset) {
+            typingReset = false;
+            return Promise.resolve("reset");
+        }
+        if (typists.size) {
+            const members = [...typists];
+            typists.clear();
+            return Promise.resolve(members);
+        }
+        return new Promise(resolve => {
+            typingWaiting = resolve;
+            typingTimer = setTimeout(() => answerTyping([]), 20_000);
+        });
+    }
     function selectMessages(name?: string) {
         // End the old channel's request before the new one can wait.
         if (messageWaiting) tell("closed");
         messagePending = undefined;
+        if (channel !== name && channel === typingIn) resetTyping();
         channel = name;
         session.watch(name);
     }
@@ -81,6 +123,7 @@ export function liveBridge(connect: LiveConnect, follow: { reads?: boolean; unre
         status(active) {
             ready = active;
             if (active) return;
+            resetTyping();
             reconnecting = true;
             queueMicrotask(() => { if (!ready) notify("offline"); });
         },
@@ -95,15 +138,27 @@ export function liveBridge(connect: LiveConnect, follow: { reads?: boolean; unre
             if (news.size < MAX_CHANNELS || news.has(name)) news.set(name, message);
             if (waiting) notify(takeNews());
         } : undefined,
+        typing: follow.typing ? members => {
+            if (channel !== typingIn) return;
+            if (typingWaiting) answerTyping(members);
+            else for (const id of members) if (typists.size < MAX_TYPISTS) typists.add(id);
+        } : undefined,
         messages(notice) {
             if (channel === undefined) return;
             tell(notice === "watching" || notice === "changed" ? "refresh" : "offline");
             // The channel may be gone or hidden. The directory knows.
-            if (notice === "refused") notify("refresh");
+            if (notice === "refused") {
+                resetTyping();
+                notify("refresh");
+            }
         }
     });
     return {
         nextMessages,
+        nextTyping,
+        sendTyping(name: string) {
+            if (name === channel) session.typed();
+        },
         watchMessages(name: string) {
             selectMessages();
             selectMessages(name);
@@ -132,6 +187,8 @@ export function liveBridge(connect: LiveConnect, follow: { reads?: boolean; unre
             });
         },
         stop() {
+            stopped = true;
+            answerTyping("closed");
             selectMessages();
             session.stop();
             notify("closed");

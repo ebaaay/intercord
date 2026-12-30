@@ -80,6 +80,8 @@ function fixture(messages, requestAnimationFrame = assert.fail, attachmentLimits
         }
         function composer() {
             const element = view.chat.children.find(child => child?.draft);
+            // The composer needs them to end the typing mark of an author.
+            assert.equal(element.messages, messages);
             return element.type(element);
         }
         return { select, composer, rows: rows.map(props => props.message.id), input, openReply, menuAuthor, clear: () => transcript.find("") };
@@ -253,7 +255,7 @@ test("keyboard activation of the reply bar follows the jump without stealing lat
             const deferred = mode !== "visible" && mode !== "pointer";
             view().input.onChange({ target: { value: deferred ? "unrelated" : "" } });
             const footer = view().composer();
-            const bar = footer.children[0];
+            const bar = footer.children.find(child => child?.fallback);
             const jump = fallback ? bar.fallback().children[0].children[0].children[0].onClick : bar.children[0].jump;
             const calls = [];
             const trigger = {};
