@@ -14,6 +14,7 @@ import { validInviteCode } from "./inviteCodes";
 import { createInvites } from "./membershipInvites";
 import { createModeration, type ModerationAction } from "./membershipModeration";
 import { createOwnership } from "./membershipOwnership";
+import { createReadState, READ_FLUSH_MS, type ReadMark } from "./membershipReadState";
 import { createRenewal } from "./membershipRenewal";
 import { allowedLivePath, allowedMemberRequest, allowedRequest, memberRequests } from "./membershipRequests";
 import { type CommunitySettings, createSettings, type SettingsValues } from "./membershipSettings";
@@ -98,6 +99,7 @@ function session(route: Driver, owner: Owner, target: Destination) {
     };
     let offer: ReturnType<typeof admission> | undefined;
     const liveSockets = new Set<MemberLiveSocket>();
+    const readFlushes = new Map<string, AbortSignal>();
     const uploads = createUploads();
     let active: {
         member: string; chat: Chat; logout: () => void; use: (run?: (token: string) => undefined) => boolean;
@@ -107,6 +109,7 @@ function session(route: Driver, owner: Owner, target: Destination) {
     function stop(reason: "expired" | "failed" | "disconnected", why?: FailureReason) {
         for (const socket of liveSockets) socket.close();
         liveSockets.clear();
+        readFlushes.clear();
         active?.logout();
         active = undefined;
         offer = undefined;
@@ -348,7 +351,10 @@ function session(route: Driver, owner: Owner, target: Destination) {
                 stop("disconnected");
                 throw new Error("Unsupported member request");
             }
-            const deadline = AbortSignal.any([signal, AbortSignal.timeout(5000)]);
+            const signals = [signal, AbortSignal.timeout(5000)];
+            if (request.signal) signals.push(request.signal);
+            const deadline = AbortSignal.any(signals);
+            deadline.throwIfAborted();
             let response: Promise<unknown> | undefined;
             if (!withBearer(credential => {
                 response = driver.request(origin, { path, method, body, limit, credential, signal: deadline });
@@ -364,9 +370,10 @@ function session(route: Driver, owner: Owner, target: Destination) {
         ...createInvites(feature("invites")),
         ...createModeration(feature("moderation")),
         ...createOwnership(feature("ownership")),
+        ...createReadState(feature("readState")),
         ...createSettings(feature("settings")),
         ...createVoice(feature("voice")),
-        target, start, status, stop, revoke, watch, uploads, chat: () => {
+        target, start, status, stop, revoke, watch, uploads, readFlushes, chat: () => {
             const current = status();
             return current.state === "active" ? active?.chat : undefined;
         }
@@ -418,7 +425,7 @@ export function createDesktopMembership(driver: Driver) {
     }
 
     // Leave the view but stay signed in.
-    function hide(sender: Sender, visit: string) {
+    function hide(sender: Sender, visit: string, flushReads = false) {
         const owner = find(sender, visit);
         const { session, accountId, address } = owner ?? {};
         if (!owner || !session || session.status().state !== "active") return owner?.close();
@@ -431,6 +438,11 @@ export function createDesktopMembership(driver: Driver) {
         let mine = kept.get(sender);
         // One set of listeners for all of them.
         if (!mine) kept.set(sender, mine = { entries: new Map(), stopWatching: onPageEnd(sender, () => endKept(sender, () => true)) });
+        if (flushReads) {
+            const deadline = AbortSignal.timeout(READ_FLUSH_MS);
+            session.readFlushes.set(visit, deadline);
+            deadline.addEventListener("abort", () => session.readFlushes.delete(visit), { once: true });
+        }
         mine.entries.set(key, { accountId: accountId!, address: address!, session });
     }
 
@@ -637,6 +649,23 @@ export function createDesktopMembership(driver: Driver) {
             const status = session?.status();
             if (!session || status?.state !== "active") return Promise.reject(new Error("No member session"));
             return session.voiceLeave(status.memberId, lease);
+        },
+        readState(sender: Sender, visit: string) {
+            const session = find(sender, visit)?.session;
+            const status = session?.status();
+            if (!session || status?.state !== "active") return Promise.reject(new Error("No member session"));
+            return session.readState(status.memberId);
+        },
+        markRead(sender: Sender, visit: string, revision: number, marks: ReadMark[]) {
+            const owner = find(sender, visit);
+            // Only read marks can outlive the visit, even after reattachment.
+            const active = owners.get(sender)?.session;
+            const hidden = active?.readFlushes.has(visit) ? active
+                : [...kept.get(sender)?.entries.values() ?? []].find(entry => entry.session.readFlushes.has(visit))?.session;
+            const session = owner?.session ?? hidden;
+            const status = session?.status();
+            if (!session || status?.state !== "active") return Promise.reject(new Error("No member session"));
+            return session.markRead(status.memberId, revision, marks, hidden?.readFlushes.get(visit));
         },
         watch(sender: Sender, visit: string, path: string, handlers: MemberLiveHandlers) {
             const owner = find(sender, visit);

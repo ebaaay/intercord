@@ -113,9 +113,10 @@ fn a_consent_waits_for_a_timeout_or_departure() {
     let mut fixture = Fixture::create();
     fixture.stop();
     fixture.start_with(&["--setParameter", "enableTestCommands=1"]);
+    // Waits until the server accepts writes again.
+    let db = fixture.database();
     let mut left = Port::start(&fixture);
     let mut right = Port::start(&fixture);
-    let db = fixture.database();
     let admin = server_admin(&fixture);
     let [muted, kicked, gone, early] = ["muted", "kicked", "gone", "early"].map(member);
     assert_eq!(
@@ -255,6 +256,7 @@ fn a_repeated_consent_writes_nothing() {
 fn a_consent_racing_a_timeout_never_outlives_it() {
     const ROUNDS: u64 = 150;
     let fixture = Fixture::create();
+    fixture.skip_final_check("it removes timeouts by hand");
     let mut left = Port::start(&fixture);
     let mut right = Port::start(&fixture);
     let db = fixture.database();
@@ -410,9 +412,10 @@ fn a_repeat_cannot_restore_a_consent_that_is_being_removed() {
     let mut fixture = Fixture::create();
     fixture.stop();
     fixture.start_with(&["--setParameter", "enableTestCommands=1"]);
+    // Waits until the server accepts writes again.
+    let db = fixture.database();
     let mut left = Port::start(&fixture);
     let mut right = Port::start(&fixture);
-    let db = fixture.database();
     let admin = server_admin(&fixture);
     for name in ["owner", "kicked", "heir", "last", "late"] {
         let id = member(name);

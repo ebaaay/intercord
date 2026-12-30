@@ -3,7 +3,8 @@
 //! anything: the Discord user ID does. A row belongs to one generation of a
 //! membership and goes when that membership ends.
 use super::{
-    chat::exact_key, corrupt, dispatch::Feature, rows, schema::optional, wire::optional_non_null,
+    chat::exact_key, corrupt, dispatch::Feature, rows, schema::optional, verify::survey::read,
+    wire::optional_non_null,
 };
 use crate::{attempt::Attempt, run_transaction, Store};
 use intercord_storage::admission::Member;
@@ -20,7 +21,7 @@ const PROFILES: &str = "member_profiles";
 
 pub(super) const FEATURE: Feature = Feature {
     commands: &[],
-    collections: &[optional(PROFILES)],
+    collections: &[optional(PROFILES, read::member_profiles)],
 };
 
 /// The gateway sends the fields that the sign-in service signed, and no others.
@@ -114,7 +115,7 @@ impl Profile {
         row
     }
 
-    fn from_row(row: &Document) -> MongoResult<(i64, Self)> {
+    pub(super) fn from_row(row: &Document) -> MongoResult<(i64, Self)> {
         let text = |field: &str| {
             row.get(field)
                 .map(|value| value.as_str().map(str::to_owned).ok_or_else(corrupt))

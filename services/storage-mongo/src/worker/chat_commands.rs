@@ -7,6 +7,7 @@ use super::{
     dispatch::{member, Context, Feature, MemberCommand},
     schema::{collection, indexed, Index, Kind},
     valid_id,
+    verify::survey::read,
     wire::{optional_non_null, request, Digest},
     Failure, Reply,
 };
@@ -98,10 +99,11 @@ pub(super) const FEATURE: Feature = Feature {
         member::<Post>(),
     ],
     collections: &[
-        collection("chat_counters"),
+        collection("chat_counters", read::chat_counters),
         // Queries are correct without these indexes, only slower.
         indexed(
             "messages",
+            read::later,
             &[
                 Index {
                     keys: &[
@@ -141,6 +143,7 @@ pub(super) const FEATURE: Feature = Feature {
         ),
         indexed(
             "nonces",
+            read::later,
             // The receipts of a message, which a deletion strips.
             &[Index {
                 keys: &[

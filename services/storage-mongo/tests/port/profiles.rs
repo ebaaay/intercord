@@ -136,6 +136,7 @@ fn history_authors_are_named_as_their_sign_in_said() {
 #[ignore = "requires pinned MongoDB"]
 fn leaving_removes_the_name_and_picture() {
     let fixture = Fixture::create();
+    fixture.skip_final_check("it adds a name that no client can show");
     let db = fixture.database();
     let mut port = Port::start(&fixture);
     let [owner, left, kicked, banned] = ["owner", "left", "kicked", "banned"].map(member);

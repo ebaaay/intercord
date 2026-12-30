@@ -49,6 +49,7 @@ mod transfers;
 mod two_communities;
 mod upgrade;
 mod upload_flood;
+mod verify;
 mod voice;
 
 use fixture::{key, Checked, Fixture, COMMUNITY, ORIGIN};

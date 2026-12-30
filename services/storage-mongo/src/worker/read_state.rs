@@ -14,6 +14,7 @@ use super::{
     now, rows,
     schema::optional,
     valid_id,
+    verify::survey::read,
     wire::{request, Digest},
     Failure, Reply, MAX_GENERATION,
 };
@@ -79,7 +80,7 @@ request!(
 pub(super) const FEATURE: Feature = Feature {
     commands: &[member::<MarkRead>(), member::<ReadState>()],
     // Without it, nobody has read anything yet.
-    collections: &[optional(COLLECTION)],
+    collections: &[optional(COLLECTION, read::later)],
 };
 
 struct Mark {

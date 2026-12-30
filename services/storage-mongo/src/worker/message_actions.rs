@@ -15,6 +15,7 @@ use super::{
     rows,
     schema::optional,
     valid_id,
+    verify::survey::read,
     wire::{optional_non_null, request, Digest},
     ClientSession, DateTime, Document, Failure, MongoResult, Reply, Store,
 };
@@ -36,7 +37,10 @@ pub(super) const FEATURE: Feature = Feature {
         member::<ChannelRead>(),
     ],
     // Both start empty, and MongoDB creates them with the first edit or deletion.
-    collections: &[optional("message_changes"), optional("message_limits")],
+    collections: &[
+        optional("message_changes", read::later),
+        optional("message_limits", read::later),
+    ],
 };
 
 /// `history_page` with replies, edits and what changed since the last read.
