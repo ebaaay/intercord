@@ -10,7 +10,7 @@ mod compare;
 pub(in crate::worker) mod read;
 
 use super::{
-    super::{schema::Collection, Store},
+    super::{schema::Collection, Layout},
     Verdict,
 };
 use crate::rows;
@@ -248,7 +248,7 @@ struct Origin {
 }
 
 pub(in crate::worker) struct Survey<'a> {
-    store: &'a Store<'a>,
+    layout: Layout<'a>,
     problems: BTreeMap<(&'static str, &'static str), u64>,
     notes: BTreeMap<(&'static str, &'static str), u64>,
     /// What could not be looked at.
@@ -350,9 +350,9 @@ pub(in crate::worker) struct Survey<'a> {
 }
 
 impl<'a> Survey<'a> {
-    pub(super) fn new(store: &'a Store<'a>) -> Self {
+    pub(in crate::worker) fn new(layout: Layout<'a>) -> Self {
         Self {
-            store,
+            layout,
             problems: BTreeMap::new(),
             notes: BTreeMap::new(),
             unchecked: BTreeMap::new(),
@@ -444,7 +444,7 @@ impl<'a> Survey<'a> {
     }
 
     /// Damage is certain, also if something else could not be looked at.
-    pub(super) fn verdict(&self) -> Verdict {
+    pub(in crate::worker) fn verdict(&self) -> Verdict {
         if !self.problems.is_empty() {
             Verdict::Damaged
         } else if !self.unchecked.is_empty() {
@@ -458,7 +458,7 @@ impl<'a> Survey<'a> {
         self.rows
     }
 
-    pub(super) fn read(&mut self, collection: &Collection, row: &RawDocument) {
+    pub(in crate::worker) fn read(&mut self, collection: &Collection, row: &RawDocument) {
         self.rows += 1;
         let read = Document::try_from(row).is_ok_and(|row| (collection.check)(self, &row).is_ok());
         if !read {
@@ -512,7 +512,7 @@ impl<'a> Survey<'a> {
     }
 
     fn key(&self, fields: &[(&str, Bson)]) -> Document {
-        let mut key = rows::key(self.store.scope);
+        let mut key = rows::key(self.layout.scope);
         for (name, value) in fields {
             key.insert(*name, value.clone());
         }

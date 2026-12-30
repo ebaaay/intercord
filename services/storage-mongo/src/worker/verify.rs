@@ -17,7 +17,7 @@ use super::{
 use crate::Store;
 use intercord_storage::admission::Scope;
 use mongodb::{
-    bson::{doc, Document, RawDocumentBuf},
+    bson::{doc, Document, RawDocument, RawDocumentBuf},
     error::Error,
     sync::ClientSession,
 };
@@ -35,15 +35,31 @@ pub enum Verdict {
 }
 
 impl Store<'_> {
-    /// Read the whole community at one moment and compare its rows. The files
-    /// come last. They never change once a row names them, so they need no
-    /// snapshot, and reading them does not use up its time.
+    /// The files come last. They never change once a row names them, so they
+    /// need no snapshot, and reading them does not use up its time.
     fn verify(&self, objects: Option<&AttachmentObjects>) -> Result<Survey<'_>, Refusal> {
-        self.check_primary()?;
         // Listed before the rows are read, or every upload during the check
         // would look like a file without a row.
-        let files = objects.map(|objects| (objects, objects.list()));
-        let mut survey = Survey::new(self);
+        let listed = objects.map(AttachmentObjects::list);
+        let mut survey = self.survey(|_, _| Ok(()))?;
+        match objects.zip(listed) {
+            None => survey.skip_files(),
+            Some((objects, listed)) => {
+                survey.read_files(|digest, size| Ok(objects.get(digest, size)))?;
+                survey.note_strays(listed);
+            }
+        }
+        Ok(survey)
+    }
+
+    /// Read the whole community at one moment and compare its rows. `keep` gets
+    /// each one as it is stored.
+    fn survey(
+        &self,
+        mut keep: impl FnMut(&Collection, &RawDocument) -> Result<(), Refusal>,
+    ) -> Result<Survey<'_>, Refusal> {
+        self.check_primary()?;
+        let mut survey = Survey::new(self.layout);
         let names = self.db.list_collection_names().run()?;
         for collection in collections() {
             if !names.iter().any(|name| name == collection.name) {
@@ -76,17 +92,16 @@ impl Store<'_> {
         for collection in collections() {
             // Raw, because the driver gives up on text that is not UTF-8.
             let rows = self.db.collection::<RawDocumentBuf>(collection.name);
-            let mut read = || {
-                let mut cursor = rows
-                    .find(owned_by(self.scope))
-                    .session(&mut session)
-                    .run()?;
-                while let Some(row) = cursor.next(&mut session) {
-                    survey.read(collection, &row?);
-                }
-                Ok(())
-            };
-            read().map_err(|error| self.unread(error, started, survey.rows()))?;
+            let mut cursor = rows
+                .find(owned_by(self.scope))
+                .session(&mut session)
+                .run()
+                .map_err(|error| self.unread(error, started, survey.rows()))?;
+            while let Some(row) = cursor.next(&mut session) {
+                let row = row.map_err(|error| self.unread(error, started, survey.rows()))?;
+                survey.read(collection, &row);
+                keep(collection, &row)?;
+            }
         }
         for name in names.iter().filter(|name| {
             !name.starts_with("system.") && collections().iter().all(|known| known.name != *name)
@@ -107,7 +122,6 @@ impl Store<'_> {
             return Err(Refusal::NoCommunity);
         }
         survey.compare();
-        survey.read_files(files);
         Ok(survey)
     }
 

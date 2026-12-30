@@ -219,3 +219,50 @@ pub(super) fn channel_command(before: &Config, after: &Config, id: &str) -> Mong
     };
     found(action, changes)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// No command can store this today: leaving removes the rules of a member.
+    /// Should one stay, the log must not hide that it is replaced.
+    #[test]
+    fn a_rule_of_an_earlier_membership_is_another_rule() {
+        let config = |generation| Config {
+            revision: 1,
+            roles: vec![],
+            assignments: vec![],
+            channels: vec![Channel {
+                id: "general".into(),
+                name: "general".into(),
+                kind: "text".into(),
+                parent_id: None,
+                position: 0,
+                topic: None,
+                slowmode_seconds: 0,
+                permissions_mode: "custom".into(),
+                overwrites: vec![Overwrite {
+                    kind: "member".into(),
+                    id: "m".into(),
+                    generation: Some(generation),
+                    allow: 1024,
+                    deny: 0,
+                }],
+                forum: None,
+            }],
+        };
+        assert_eq!(channel(&config(1), &config(1), "general").unwrap(), []);
+        let side = |key, old: Option<&str>, new: Option<&str>| {
+            Change::new(key, old.map(str::to_owned), new.map(str::to_owned)).about("m")
+        };
+        assert_eq!(
+            channel(&config(1), &config(3), "general").unwrap(),
+            [
+                side("allow", Some("1024"), None),
+                side("deny", Some("0"), None),
+                side("allow", None, Some("1024")),
+                side("deny", None, Some("0")),
+            ]
+        );
+    }
+}
