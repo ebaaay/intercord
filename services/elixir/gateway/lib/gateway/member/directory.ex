@@ -98,7 +98,7 @@ defmodule Intercord.Gateway.Member.Directory do
           do: Map.put(metadata, :forumPagination, %{version: 1}),
           else: metadata
 
-      {:ok, metadata}
+      {:ok, if(policy.discord_api, do: Map.put(metadata, :memberDiscordApi, policy.discord_api), else: metadata)}
     end
   end
 
@@ -180,7 +180,8 @@ defmodule Intercord.Gateway.Member.Directory do
              # Departed authors are only in the pages, not in this directory.
              true <- not Map.has_key?(reply, "memberDirectory") or (directory === 1 and pagination === 1),
              true <- Map.get(reply, "memberRoles", %{"version" => 1}) === %{"version" => 1},
-             {:ok, limits} <- attachment_limits(reply, attachments === 1) do
+             {:ok, limits} <- attachment_limits(reply, attachments === 1),
+             {:ok, discord_api} <- Intercord.Gateway.Member.DiscordGuild.capability(reply) do
           {:ok,
            %{
              direct: direct,
@@ -194,7 +195,8 @@ defmodule Intercord.Gateway.Member.Directory do
              typing: Map.has_key?(reply, "typing"),
              member_directory: directory === 1,
              member_roles: Map.has_key?(reply, "memberRoles"),
-             attachment_limits: limits
+             attachment_limits: limits,
+             discord_api: discord_api
            }}
         else
           _ -> {:error, 503}

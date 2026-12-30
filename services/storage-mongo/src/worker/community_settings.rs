@@ -6,6 +6,8 @@
 //! therefore meets the save at that row, and is decided again under the new one.
 use super::{
     access::{Access, Policy},
+    audit_changes::field,
+    audit_log::{self, Action},
     corrupt,
     dispatch::{member, Context, Feature, MemberCommand},
     moderation::duplicate_key,
@@ -113,6 +115,18 @@ pub(super) struct Settings {
 }
 
 impl Settings {
+    fn changes(&self, after: &Self) -> Vec<audit_log::Change> {
+        let pair = (Some(self), Some(after));
+        [
+            field("name", pair, |one| Some(one.name.clone())),
+            field("description", pair, |one| one.description.clone()),
+            field("direct", pair, |one| Some(one.direct)),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+
     fn row(&self) -> Document {
         doc! { "name": &self.name, "description": nullable_text(&self.description),
         "direct": self.direct }
@@ -363,6 +377,10 @@ impl MemberCommand for UpdateSettings {
                     error
                 }
             })?;
+        let changes = before.settings.changes(&change.settings);
+        let found = (Action::Community, None, changes);
+        ctx.store
+            .log_changes(ctx.session, &ctx.actor.member, found)?;
         Ok(saved(next, false))
     }
 }
