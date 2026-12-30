@@ -60,7 +60,7 @@ defmodule Intercord.Gateway.ChatController do
   end
 
   def discord_messages(conn, %{"channel_id" => id}) do
-    directory = Application.fetch_env!(:gateway, :retro_directory)
+    directory = Retro.configured_directory()
 
     with {:ok, {limit, before}} <- history_query(conn.query_string),
          %{} = channel <- Enum.find(directory.channels, &(&1.discordId == id)),
@@ -111,7 +111,7 @@ defmodule Intercord.Gateway.ChatController do
   end
 
   def discord_write(conn, %{"channel_id" => id}) do
-    directory = Application.fetch_env!(:gateway, :retro_directory)
+    directory = Retro.configured_directory()
 
     with :ok <- authenticate(conn),
          %{} = channel <- Enum.find(directory.channels, &(&1.discordId == id)),

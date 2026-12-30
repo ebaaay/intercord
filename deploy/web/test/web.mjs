@@ -43,7 +43,8 @@ async function standIns(answer = () => {}, pair = { cert, key }) {
         await text(req);
         // The gateway knows who is a member. Here a header says so.
         if (req.headers["x-test-stranger"] && req.url.endsWith("/channels")) return res.writeHead(401).end('{"error":"Unauthorized"}');
-        await answer(name, req);
+        await answer(name, req, res);
+        if (res.headersSent) return;
         res.writeHead(200, { "x-stand-in": name });
         res.end(JSON.stringify(req.headers));
     };
@@ -369,7 +370,16 @@ const steps = {
     },
 
     async community() {
-        const s = await standIns();
+        const stream = "/v1/public/live/general";
+        const s = await standIns((name, req, res) => {
+            if (name !== "community" || req.url !== stream) return;
+            assert.equal(req.headers["x-intercord-live-address"], "203.0.113.32");
+            for (const header of ["cookie", "authorization", "referer", "upgrade"]) {
+                assert.equal(req.headers[header], undefined, header);
+            }
+            res.writeHead(200, { "content-type": "application/x-ndjson" });
+            res.write('{"op":"ready"}\n');
+        });
         let total = 0;
         for (let i = 0; i < 6; i++) total += await passed(30, () => call(community, "/.well-known/communities", { from: "203.0.113.30" }));
         assert.ok(total >= 60 && total <= 110, "one client: " + total);
@@ -387,6 +397,29 @@ const steps = {
         const live = [];
         for (let i = 0; i < 12; i++) live.push(await openLive("203.0.113.32"));
         assert.deepEqual(live.slice(10), [429, 429]);
+        // Receive data while the upstream is still open and the socket limit
+        // for member notices at this address is already full.
+        const streams = [];
+        for (let i = 0; i < 11; i++) {
+            const outgoing = request({
+                host: "127.0.0.1", port: web, path: stream, agent: false, signal: AbortSignal.timeout(3000),
+                headers: { host: community, "x-forwarded-proto": "https", "cf-connecting-ip": "203.0.113.32",
+                    cookie: "bait=fake", authorization: "Bearer fake", referer: "https://discord.com",
+                    "x-intercord-live-address": "192.0.2.99" }
+            }).end();
+            const [response] = await once(outgoing, "response");
+            assert.equal(response.statusCode, i < 10 ? 200 : 429);
+            if (i < 10) {
+                const [first] = await once(response, "data", { signal: AbortSignal.timeout(2000) });
+                assert.equal(first.toString(), '{"op":"ready"}\n');
+            }
+            streams.push(outgoing);
+        }
+        for (const outgoing of streams) outgoing.destroy();
+        for (const path of [stream + "/extra", stream + "_", "/v1/public/live", "/v1/channels/general/live"]) {
+            assert.equal((await call(community, path)).status, 404);
+        }
+        assert.equal((await call(community, stream, { method: "POST" })).status, 404);
         await delay(12_000);
         for (const socket of live.slice(0, 10)) {
             socket.write("still here");
