@@ -130,6 +130,7 @@ export function Workspace({ reads, pin, accountId, onClose, onMenu, onInvite, on
 
     if (!slots) return null;
     return <>
+        {/* Until the community has told its own name, which Community.tsx puts in front. */}
         <PageTitle location={pin.name} />
         {ReactDOM.createPortal(<SidebarLoader page={slots.page}><Membership key={accountId + ":" + pin.address} accountId={accountId} address={pin.address} onClose={onClose} onJoined={onJoined} onLeft={onLeft}>
             {session => <OpenVisit address={pin.address} session={session}><Community reads={reads} address={pin.address} accountId={accountId} sidebar={slots.sidebar}

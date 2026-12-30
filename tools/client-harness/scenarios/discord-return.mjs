@@ -47,10 +47,11 @@ export async function run({client}) {
   const title = await client.page.title();
   await client.open();
   // Discord's own form, "#channel | Server". Without one, its desktop app has an empty page title.
-  await client.eventually(async () => {
-    const own = await client.page.title();
-    return own !== title && /(?:^|\| )#[^|]+ \| [^|]+$/.test(own);
-  }, true, "The page title must name the open channel and community");
+  const sidebar = client.page.locator('[data-ic-slot="sidebar"]');
+  const label = async (locator, end) => (await locator.first().getAttribute("aria-label")).replace(/^unread, /, "").replace(end, "");
+  const own = `#${await label(sidebar.locator('[aria-current="page"]'), / \([^)]*channel\)$/)} | ${await label(sidebar.locator("nav"), / \(server\)$/)}`;
+  await client.eventually(async () => (await client.page.title()).replace(/^Discord \| /, ""), own,
+    "The page title must name the open channel and community");
   await client.page.keyboard.press("Escape");
   const checks = await Promise.allSettled([
     client.closed(before, "Returning must restore the original Discord conversation"),

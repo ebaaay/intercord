@@ -342,7 +342,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
     const draftKey = channel && channelDraftKey(channel);
     const owner = draftKey && view?.owners.get(draftKey);
     return <>
-        {channel && <PageTitle subsection={(channel.type === "voice" ? "" : "#") + channel.name} />}
+        {server && <PageTitle location={server.name} subsection={channel && (channel.type === "voice" ? "" : "#") + channel.name} />}
         {ReactDOM.createPortal(<GuildSidebar guildId={ids.guild} name={server?.name ?? address} onMenu={onMenu} onKeyDown={navigateChannels}
             header={<ServerHeader guildId={ids.guild} name={server?.name ?? address} description={server?.branding?.description}
                 onMenu={onMenu} onInvite={onInvite} />}
