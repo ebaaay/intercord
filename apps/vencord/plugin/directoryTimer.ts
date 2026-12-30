@@ -1,4 +1,4 @@
-export function createDirectoryTimer(read: () => void, pacedNotices = false) {
+export function createDirectoryTimer(read: () => void) {
     let cancel: (() => void) | undefined;
     let live: boolean | undefined;
     let pending: ReturnType<typeof setTimeout> | undefined;
@@ -15,8 +15,8 @@ export function createDirectoryTimer(read: () => void, pacedNotices = false) {
         // Operator and other gateway writes can bypass this gateway's live feed.
         const timer = setTimeout(() => {
             schedule(also);
-            if (!pacedNotices || (pending === undefined && performance.now() - lastNoticeRead >= 60_000)) {
-                if (pacedNotices) lastNoticeRead = performance.now();
+            if (pending === undefined && performance.now() - lastNoticeRead >= 60_000) {
+                lastNoticeRead = performance.now();
                 read();
             }
             also?.();
