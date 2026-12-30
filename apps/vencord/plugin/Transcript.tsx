@@ -7,7 +7,7 @@ import type { ComponentProps } from "react";
 
 import type { ViewIds } from "./viewIds";
 import type { ChannelRecord } from "./ChannelView";
-import { observeReadTail, type useReadState } from "./readState";
+import { observeReadTail, unattended } from "./readState";
 import type { FindMessages } from "./MemberRoles";
 import type { Channel, Member, Message } from "./chat";
 import { DiscordMessage } from "./DiscordMessage";
@@ -15,6 +15,8 @@ import { RowNavigatorProvider, useRowNavigator } from "./listNavigator";
 import { createRowMemory, focusComposer, limitTabStops } from "./rowFocus";
 import { MessageAttachments } from "./MessageAttachments";
 import type { LoadAttachment } from "./picture";
+import type { Reads } from "./memberReads";
+import { messageNumber } from "./membershipReadState";
 import { matchesSearch } from "./transcriptSearch";
 import type { useHistory } from "./history";
 
@@ -29,8 +31,11 @@ function groupingRecord(message: Message) {
     };
 }
 
-export function Transcript({ ids, record, messages, channel, people, filter, authorId, actions, find, markRead, older, loadOlder, loadAttachment }: {
-    markRead: ReturnType<typeof useReadState>["markRead"];
+export function Transcript({ ids, record, messages, channel, people, filter, authorId, actions, find, markRead, arrived, newAfter, older, loadOlder, loadAttachment }: {
+    markRead: Reads["markRead"];
+    arrived?: Reads["arrived"];
+    // The last message that was read when the member opened the channel.
+    newAfter?: bigint;
     find: FindMessages;
     ids: ViewIds;
     record: ChannelRecord;
@@ -112,8 +117,17 @@ export function Transcript({ ids, record, messages, channel, people, filter, aut
     const tail = useRef<HTMLDivElement>(null);
     useLayoutEffect(() => {
         const latest = messages.at(-1)?.id;
-        if (tail.current && latest) return observeReadTail(tail.current, needle, () => markRead(channel.id, latest, messages));
-    }, [channel.id, messages, markRead, needle]);
+        if (tail.current && latest) return observeReadTail(tail.current, needle, () => markRead(channel.id, latest, messages), !!arrived);
+    }, [channel.id, messages, markRead, needle, arrived]);
+
+    useLayoutEffect(() => {
+        const latest = messages.at(-1)?.id;
+        if (arrived && latest && unattended()) arrived(channel.id, latest);
+    }, [arrived, channel.id, messages]);
+
+    // Search results leave out messages, so a line between them would mislead.
+    const firstNew = needle || authorId || newAfter === undefined ? undefined
+        : visible.find(message => (messageNumber(message.id) ?? 0n) > newAfter)?.id;
 
     let groupId = "";
     function capturePosition() {
@@ -158,12 +172,13 @@ export function Transcript({ ids, record, messages, channel, people, filter, aut
                 const before = visible[index - 1];
                 const date = new Date(message.createdAt);
                 const newDay = !before || date.toDateString() !== new Date(before.createdAt).toDateString();
-                const grouped = !needle && !newDay && !message.replyTo && !startGroup(undefined, groupingRecord(before), groupingRecord(message));
+                const isNew = message.id === firstNew;
+                const grouped = !needle && !newDay && !isNew && !message.replyTo && !startGroup(undefined, groupingRecord(before), groupingRecord(message));
                 if (!grouped) groupId = message.id;
                 const parent = message.replyTo && !message.parentDeleted ? messages.find(m => m.id === message.replyTo) : undefined;
                 const attachmentsId = loadAttachment && message.attachments ? "ic-attachments-" + message.id : undefined;
                 return <li key={message.id} ref={index === 0 ? firstRow : undefined} id={"ic-post-" + message.id}>
-                    {newDay && <DateDivider isBeforeGroup>{dateLabel.format(date)}</DateDivider>}
+                    {(newDay || isNew) && <DateDivider isBeforeGroup isUnread={isNew}>{newDay ? dateLabel.format(date) : undefined}</DateDivider>}
                     <DiscordMessage ids={ids} channel={record} find={find} actions={actions} message={message}
                         member={authors.get(message.authorId)} groupId={groupId} parent={parent} attachmentsId={attachmentsId}
                         limitTabs={limitTabsSoon} restoreFocus={() => memory.afterDialog(rows.current)}

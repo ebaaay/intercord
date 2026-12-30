@@ -44,6 +44,8 @@ export const requests = [
     ["voice", "DELETE", base + "/voice/lease", lease],
     ["channels", "GET", base + "/roles"],
     ["channels", "PUT", base + "/channels", { revision: 1, channels: [] }],
+    ["readState", "GET", base + "/read-state"],
+    ["readState", "POST", base + "/read-state", { revision: 0, marks: [] }],
     ["invites", "GET", base + "/invites"],
     ["invites", "POST", base + "/invites", { max_age: 3600, max_uses: 1, request_id: "r" }],
     ["invites", "POST", base + "/invites/revoke", { id: "inv-" + "a".repeat(32), request_id: "r" }],
