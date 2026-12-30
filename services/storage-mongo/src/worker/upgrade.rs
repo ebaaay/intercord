@@ -289,6 +289,17 @@ impl Store<'_> {
         Ok(row.is_some())
     }
 
+    /// For a step whose repeated part found something to do. It counts as open
+    /// until the run has finished.
+    pub(super) fn forget_step(&self, session: &mut ClientSession, step: &str) -> MongoResult<()> {
+        self.db
+            .collection::<Document>(UPGRADES)
+            .delete_one(doc! {"_id": key(self.scope, step)})
+            .session(session)
+            .run()?;
+        Ok(())
+    }
+
     fn upgrade(&self, output: &mut impl Write) -> Result<(), Stop> {
         self.check_primary()?;
         let mut session = self.client.start_session().run()?;

@@ -68,11 +68,20 @@ fn forget(db: &Database) {
 
 /// Posts that are already stored with their receipts, but without their words.
 fn seed(db: &Database, channel: &str, numbers: std::ops::RangeInclusive<i64>) {
+    store(db, channel, numbers, |seq| format!("Old Canción {seq}"));
+}
+
+fn store(
+    db: &Database,
+    channel: &str,
+    numbers: std::ops::RangeInclusive<i64>,
+    text: impl Fn(i64) -> String,
+) {
     let at = DateTime::from_millis(DateTime::now().timestamp_millis() - 3_600_000);
     let day = at.timestamp_millis().div_euclid(86_400_000);
     let (messages, nonces): (Vec<_>, Vec<_>) = numbers
         .map(|seq| {
-            let content = format!("Old Canción {seq}");
+            let content = text(seq);
             let mut nonce = key();
             nonce.extend(doc! {"channel":channel, "author":ANN, "nonce":format!("old-{seq}")});
             let hash = hex::encode(Sha256::digest(content.as_bytes()));
@@ -84,12 +93,12 @@ fn seed(db: &Database, channel: &str, numbers: std::ops::RangeInclusive<i64>) {
             )
         })
         .unzip();
-    let store = |name: &str, rows: Vec<Document>| {
+    let insert = |name: &str, rows: Vec<Document>| {
         let done = db.collection::<Document>(name).insert_many(rows).run();
         done.checked();
     };
-    store("messages", messages);
-    store("nonces", nonces);
+    insert("messages", messages);
+    insert("nonces", nonces);
 }
 
 #[test]
@@ -298,4 +307,130 @@ fn a_message_that_changes_during_the_upgrade_keeps_the_right_words() {
     assert_eq!(reply["ok"], true, "{reply}");
     complete(&fixture, &db, 19);
     assert_eq!(found(&db, "general", 3), None);
+}
+
+/// A text of 2,000 characters without spaces, with a new word at each one.
+fn long(seq: i64) -> String {
+    let letters = (0..2_000).map(|n| 0x4e00 + ((seq * 7_919 + n * (n + 13)) % 20_000) as u32);
+    letters.map(|n| char::from_u32(n).unwrap()).collect()
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn long_texts_without_spaces_fit_into_a_small_cache() {
+    // The test server has a cache of 0.25 GB, as in our host setup.
+    let fixture = Fixture::create();
+    let db = fixture.database();
+    drop(community(&fixture));
+    forget(&db);
+    store(&db, "general", 1..=600, long);
+    set_counter(&db, COMMUNITY, 600);
+    upgrade(&fixture);
+    complete(&fixture, &db, 600);
+    let tokens = |row: &Document| row.get_array("tokens").unwrap().len();
+    assert!(all(&db).iter().all(|row| tokens(row) > 1_800));
+
+    // Rows without a message are as much work to remove.
+    let left: Vec<_> = all(&db).split_off(100);
+    for (name, field) in [("messages", "_id.seq"), ("nonces", "seq")] {
+        let gone = doc! {"_id.channel":"general", field:{"$gt":100}};
+        let rows = db.collection::<Document>(name);
+        assert_eq!(rows.delete_many(gone).run().checked().deleted_count, 500);
+    }
+    assert_eq!(left.len(), 500);
+    assert_eq!(notes(&fixture), [format!("{LEFT}500")]);
+    upgrade(&fixture);
+    complete(&fixture, &db, 100);
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn a_repair_that_stops_halfway_does_not_look_complete() {
+    let fixture = Fixture::create();
+    let db = fixture.database();
+    drop(community(&fixture));
+    seed(&db, "general", 1..=1_000);
+    set_counter(&db, COMMUNITY, 1_000);
+    upgrade(&fixture);
+    let step = || {
+        let steps = db.collection::<Document>("upgrades");
+        let step = doc! {"_id.upgrade":"message-search"};
+        steps.find_one(step).run().checked()
+    };
+    let finished = step();
+    assert!(finished.is_some());
+    // A run that finds nothing wrong leaves it alone.
+    upgrade(&fixture);
+    assert_eq!(step(), finished);
+
+    // Many messages of an older worker, then a lost collection.
+    for (lost, skip) in [(false, 2), (true, 0)] {
+        if lost {
+            rows(&db).drop().run().checked();
+        } else {
+            rows(&db).delete_many(doc! {}).run().checked();
+        }
+        fixture.fail_commands(
+            doc! {"skip":skip},
+            doc! {"failCommands":["insert"], "namespace":"intercord.message_search",
+            "errorCode":2},
+        );
+        let stopped = command(&fixture).arg("--upgrade").output().unwrap();
+        fixture.fail_commands("off", doc! {});
+        assert!(!stopped.status.success());
+        assert!(all(&db).len() < 1_000);
+        assert_eq!(step(), None);
+        assert!(advice(&fixture).contains(RECOMMENDED));
+        assert!(notes(&fixture).contains(&OPEN.to_owned()));
+        upgrade(&fixture);
+        complete(&fixture, &db, 1_000);
+    }
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn the_upgrade_finishes_in_a_busy_community() {
+    use std::{
+        sync::atomic::{AtomicBool, Ordering},
+        thread,
+        time::{Duration, Instant},
+    };
+    let fixture = Fixture::create();
+    let db = fixture.database();
+    let mut port = community(&fixture);
+    forget(&db);
+    seed(&db, "general", 1..=5_000);
+    set_counter(&db, COMMUNITY, 5_000);
+    let stop = AtomicBool::new(false);
+    let (took, writes) = thread::scope(|scope| {
+        let busy = scope.spawn(|| {
+            // Every write moves this counter. The limits of the worker would
+            // not let so few members write this often.
+            let counters = db.collection::<Document>("chat_counters");
+            let mut writes = 0;
+            while !stop.load(Ordering::Relaxed) {
+                let one = doc! {"$inc":{"next":1_i64}};
+                counters.update_one(doc! {"_id":key()}, one).run().checked();
+                writes += 1;
+                thread::sleep(Duration::from_millis(20));
+            }
+            writes
+        });
+        let filling = scope.spawn(|| {
+            let began = Instant::now();
+            let output = command(&fixture).arg("--upgrade").output();
+            stop.store(true, Ordering::Relaxed);
+            assert!(output.unwrap().status.success());
+            began.elapsed()
+        });
+        // Members notice nothing.
+        for n in 0..8 {
+            let text = say("bob", "general", &format!("p{n}"), "Busy");
+            sent(&mut port, text);
+        }
+        (filling.join().unwrap(), busy.join().unwrap())
+    });
+    println!("filled in {took:?} beside {writes} writes");
+    assert!(took < Duration::from_secs(60), "{took:?}");
+    complete(&fixture, &db, 5_008);
 }

@@ -27,7 +27,11 @@ pub(super) const STEP: &str = "message-search";
 /// Enough for every word that people type. Longer ones match by their start.
 const MAX_WORD: usize = 40;
 /// Messages in one transaction of `fill_search`.
-const BATCH: i64 = 200;
+const BATCH: usize = 200;
+/// It ends early once it has this many words. Each one is a key in the index,
+/// and MongoDB refuses a transaction that its cache cannot hold. A text of
+/// 2,000 characters without spaces has almost as many words.
+const BATCH_WORDS: usize = 5_000;
 
 /// Finds the messages with one word in several channels, newest first.
 const WORDS: Index = Index {
@@ -201,9 +205,12 @@ impl Store<'_> {
     /// the missing rows, correct the outdated ones and remove those without a
     /// message. Workers may write meanwhile, and stopping halfway is safe.
     pub(super) fn fill_search(&self) -> MongoResult<()> {
+        let mut session = self.client.start_session().run()?;
+        if !self.search_complete(&mut session)? {
+            self.in_transaction(&mut session, |session| self.forget_step(session, STEP))?;
+        }
         // A worker's first message may have made the collection without it.
         self.create_missing(SEARCH)?;
-        let mut session = self.client.start_session().run()?;
         let [mut after, end] = rows::key_bounds(self.scope);
         while let Some(last) = self.in_transaction(&mut session, |session| {
             self.fill_batch(session, &after, &end)
@@ -213,7 +220,7 @@ impl Store<'_> {
         Ok(())
     }
 
-    /// The next messages after this key. Returns the last one, if there may be
+    /// The next messages after this key. Returns where to go on, if there may be
     /// more.
     fn fill_batch(
         &self,
@@ -222,35 +229,38 @@ impl Store<'_> {
         end: &Document,
     ) -> MongoResult<Option<Document>> {
         let mut last = None;
-        let mut read = 0;
+        let (mut read, mut size) = (0, 0);
         let mut missing = BTreeMap::new();
-        let mut messages = self
-            .db
-            .collection::<Document>("messages")
+        let messages = self.db.collection::<Document>("messages");
+        let mut found = messages
             .find(doc! {"_id":{"$gt":after, "$lt":end}})
             .sort(doc! {"_id":1})
-            .limit(BATCH)
+            .limit(BATCH as i64)
             .session(&mut *session)
             .run()?;
-        for row in messages.iter(session) {
+        for row in found.iter(session) {
             let row = row?;
             let key = row.get_document("_id").map_err(|_| corrupt())?;
             if !super::chat::deleted(&row)? {
                 let channel = key.get_str("channel").map_err(|_| corrupt())?;
                 let (seq, message) = self.load_message(&row, channel)?;
                 let words = self.search_row(channel, seq, &message);
+                size += word_count(&words);
                 missing.insert(fingerprint(&words)?, words);
             }
             read += 1;
             last = Some(key.clone());
+            if size >= BATCH_WORDS {
+                break;
+            }
         }
-        let last = last.filter(|_| read == BATCH);
+        let last = last.filter(|_| read == BATCH || size >= BATCH_WORDS);
         let range = match &last {
             Some(last) => doc! {"$gt":after, "$lte":last},
             None => doc! {"$gt":after, "$lt":end},
         };
         let words = self.db.collection::<Document>(SEARCH);
-        let mut wrong = Vec::new();
+        let (mut wrong, mut size) = (Vec::new(), 0);
         let mut stored = words
             .find(doc! {"_id":range})
             .session(&mut *session)
@@ -258,32 +268,59 @@ impl Store<'_> {
         for row in stored.iter(session) {
             let row = row?;
             if missing.remove(&fingerprint(&row)?).is_none() {
+                size += word_count(&row);
                 wrong.push(row.get("_id").cloned().unwrap_or(Bson::Null));
+                if size >= BATCH_WORDS {
+                    break;
+                }
             }
         }
         if wrong.is_empty() && missing.is_empty() {
             return Ok(last);
         }
+        // Until everything is right, the index must not look complete.
+        self.forget_step(session, STEP)?;
         if !wrong.is_empty() {
             words
                 .delete_many(doc! {"_id":{"$in":wrong}})
                 .session(&mut *session)
                 .run()?;
         }
-        if !missing.is_empty() {
-            words
-                .insert_many(missing.into_values())
+        if size >= BATCH_WORDS {
+            // That was enough for one transaction. Look at the same ones again.
+            return Ok(Some(after.clone()));
+        }
+        if missing.is_empty() {
+            return Ok(last);
+        }
+        let places: Vec<_> = missing
+            .values()
+            .filter_map(|row| row.get("_id").cloned())
+            .collect();
+        words
+            .insert_many(missing.into_values())
+            .session(&mut *session)
+            .run()?;
+        // MongoDB does not notice that somebody else changed what was only read
+        // here. A deletion that saw no row yet would leave its words behind. So
+        // change these messages and change them back: whoever edits or deletes
+        // one meanwhile then conflicts with this, and one of the two runs again.
+        // New messages do not, however many there are.
+        for change in [
+            doc! {"$set":{"indexing":true}},
+            doc! {"$unset":{"indexing":true}},
+        ] {
+            messages
+                .update_many(doc! {"_id":{"$in":&places}}, change)
                 .session(&mut *session)
                 .run()?;
         }
-        // Posts, edits and deletions move the counter too. So whoever changed
-        // one of these messages meanwhile makes this transaction run again.
-        // Without that, a deletion that saw no row yet would leave its words.
-        // This comes last, because it holds up everybody who writes.
-        let seen = self.counter(session)?;
-        self.advance(session, seen, doc! {"next":1_i64})?;
         Ok(last)
     }
+}
+
+fn word_count(row: &Document) -> usize {
+    row.get_array("tokens").map_or(1, Vec::len)
 }
 
 #[cfg(test)]
