@@ -1,7 +1,7 @@
 defmodule Intercord.Gateway.MemberGateway do
   @moduledoc """
   Opt-in, private member API. This plug owns the entire endpoint in member mode:
-  unsupported routes cannot fall through to demo, v10 or anonymous live reads.
+  unsupported routes cannot fall through to the demo or anonymous live reads.
 
   This file keeps the TLS and origin check, the community check, sign-in and
   sessions, body limits, and the choice of feature module. Each module in
@@ -25,9 +25,8 @@ defmodule Intercord.Gateway.MemberGateway do
        That notice reaches every member, so use it only for what all may know.
        Add the route to the tables in `test/member/changes_test.exs`.
     5. Add the first path segment to `feature/1` below.
-       Add the module to the `alias` list above it. Keep the routes below the
-       community path: apart from discovery, `feature/1` sends every other path
-       to `Messages`.
+       Add the module to the `alias` list above it. Keep member routes below
+       the community path. `DiscordApi` owns the `/api/v10` namespace.
     6. Put tests in `test/member/<name>_test.exs`, with a denied case. Add the
        routes to `@routes` in `test/member_community_test.exs`.
 
@@ -57,6 +56,7 @@ defmodule Intercord.Gateway.MemberGateway do
     ChannelSettings,
     ChannelMessages,
     Directory,
+    DiscordApi,
     Fields,
     Forum,
     Invites,
@@ -72,7 +72,7 @@ defmodule Intercord.Gateway.MemberGateway do
     Voice
   }
 
-  @type path :: {:community, String.t()} | String.t()
+  @type path :: {:community | :discord, String.t()} | String.t()
 
   @doc "Answer one request. The origin is already checked, the session is not."
   @callback dispatch(Plug.Conn.t(), map, method :: String.t(), path) ::
@@ -129,7 +129,8 @@ defmodule Intercord.Gateway.MemberGateway do
 
       {:ok, config} ->
         conn = put_resp_header(conn, "cache-control", "no-store")
-        answer = route(conn, config, conn.method, scoped_path(config, conn.request_path))
+        path = scoped_path(config, conn.request_path)
+        answer = route(conn, config, conn.method, path)
         conn = RequestBody.finish(conn)
 
         case answer do
@@ -150,6 +151,9 @@ defmodule Intercord.Gateway.MemberGateway do
 
           {:ok, data} ->
             json(conn, data)
+
+          {:error, error} when is_tuple(path) and elem(path, 0) == :discord ->
+            DiscordApi.error(conn, error)
 
           {:error, {:rate_limited, wait, slowmode}} ->
             # The header has whole seconds, so round up. Never invite a client
@@ -197,6 +201,9 @@ defmodule Intercord.Gateway.MemberGateway do
   # The one community this gateway serves comes from its configuration. Its
   # routes are matched as `{:community, rest}`. Every other path stays a string,
   # so another community's ID matches no route and never reaches the store.
+  defp scoped_path(_, "/api/v10" = path), do: {:discord, path}
+  defp scoped_path(_, "/api/v10/" <> path), do: {:discord, path}
+
   defp scoped_path(config, path) do
     prefix = "/v1/communities/" <> config.community
 
@@ -231,6 +238,7 @@ defmodule Intercord.Gateway.MemberGateway do
   end
 
   defp feature("/.well-known/communities"), do: {:ok, Directory}
+  defp feature({:discord, _}), do: {:ok, DiscordApi}
   defp feature(_), do: {:ok, Messages}
 
   defp channel_feature(path) do
@@ -240,6 +248,8 @@ defmodule Intercord.Gateway.MemberGateway do
       true -> Directory
     end
   end
+
+  defp route(conn, config, method, {:discord, _} = path), do: checked(conn, config, method, path)
 
   defp route(%{query_string: query} = conn, config, method, path) when query != "" do
     with {:ok, module} <- feature(path), true <- module.query?(method, path) do

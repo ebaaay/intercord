@@ -1,6 +1,6 @@
 //! `intercord-mongo --verify` against a real server: a community with a row in
-//! every collection has no problems, also while it is in use, and each kind of
-//! damage to the part that is checked is found.
+//! every collection is sound, also while it is in use, and each kind of damage
+//! to it is found.
 use super::{
     message_actions::{delete, edit, reply, say},
     two_communities::keep_proofs,
@@ -15,18 +15,6 @@ const CONTENT: &str = "a private message";
 const RIGHTS: &[&str] = &["find", "listCollections", "listIndexes"];
 
 const DESCRIPTION: &str = "A community for classic games, hardware and high scores.";
-
-/// Collections and events that this version does not check yet.
-const NOT_YET: &[&str] = &["forum_messages", "forum_nonces", "forum_threads", "outbox"];
-const EVENTS_NOT_YET: &[&str] = &[
-    "forum_post_created",
-    "forum_reply_created",
-    "forum_thread_updated",
-];
-
-fn checked(row: &Document) -> bool {
-    !EVENTS_NOT_YET.contains(&row.get_str("event").unwrap_or_default())
-}
 
 /// Give an upload the ID that workers from before files had their own did.
 fn name_by_content(db: &Database, file: &Value) -> Value {
@@ -361,18 +349,8 @@ fn sound(fixture: &Fixture) -> String {
     let output = verify(fixture);
     let report = String::from_utf8(output.stdout).unwrap();
     let errors = String::from_utf8(output.stderr).unwrap();
-    // Never "no problems", because a part is not checked yet. Each such part has
-    // its own line, and nothing else was left out.
-    assert_eq!(output.status.code(), Some(2), "{report}{errors}");
-    assert!(!report.contains("PROBLEM") && !report.contains("No problems"));
-    assert_eq!(errors, "The community was not checked completely.\n");
-    let mut skipped: Vec<_> = report
-        .lines()
-        .filter_map(|line| line.strip_prefix("NOT CHECKED ")?.split_once(": "))
-        .map(|(name, _)| name)
-        .collect();
-    skipped.retain(|name| !["audit", "chat_counters"].contains(name));
-    assert_eq!(skipped, NOT_YET, "{report}");
+    assert_eq!(output.status.code(), Some(0), "{report}{errors}");
+    assert!(report.ends_with("No problems found.\n") && errors.is_empty());
     report
 }
 
@@ -651,9 +629,6 @@ fn each_kind_of_damage_is_found() {
         if collection == "upgrades" {
             continue;
         }
-        if NOT_YET.contains(&collection) {
-            continue;
-        }
         let unreadable = format!("{collection}: rows that the worker cannot read: 1\n");
         spoil(&fixture, &db, collection, &unreadable, |rows| {
             rows[0].insert("extra", 1);
@@ -692,9 +667,6 @@ fn each_kind_of_damage_is_found() {
             // A transfer may have no receipt, and an upload in the database can
             // be older than upload receipts.
             let inline = format!("att-{}", hash("a"));
-            if !checked(&found) {
-                continue;
-            }
             if unrecorded.contains(&collection)
                 || found.get_str("event") == Ok("roles")
                 || found.get_str("event") == Ok("ownership_transfer_receipt")
@@ -739,6 +711,19 @@ fn each_kind_of_damage_is_found() {
             "policies: a join count lower",
             "joins",
             1_i64.into(),
+        ),
+        (
+            "chat_counters",
+            "chat_counters: a counter lower",
+            "next",
+            3_i64.into(),
+        ),
+        // More than the rows, but the next forum number would be one in use.
+        (
+            "chat_counters",
+            "chat_counters: a counter lower",
+            "next",
+            1_000_i64.into(),
         ),
         (
             "ownership",
@@ -819,6 +804,18 @@ fn each_kind_of_damage_is_found() {
             0_i64.into(),
         ),
         (
+            "forum_threads",
+            "forum_threads: threads with replies",
+            "revision",
+            9_i64.into(),
+        ),
+        (
+            "forum_threads",
+            "forum_threads: threads in an unknown",
+            "channel",
+            "gone".into(),
+        ),
+        (
             "attachments",
             "attachments: files whose content",
             "data",
@@ -835,6 +832,18 @@ fn each_kind_of_damage_is_found() {
             "audit: events that this version",
             "event",
             "new".into(),
+        ),
+        (
+            "outbox",
+            "outbox: events that this version",
+            "type",
+            "new".into(),
+        ),
+        (
+            "outbox",
+            "outbox: forum writes that differ",
+            "actor",
+            member('c').into(),
         ),
     ] {
         match (collection, field) {
@@ -913,6 +922,24 @@ fn each_kind_of_damage_is_found() {
             rows.push(doc! {"_id":id,"revision":1_i64});
         },
     );
+    spoil(
+        &fixture,
+        &db,
+        "forum_messages",
+        "forum_messages: replies",
+        |rows| {
+            rows.retain(|row| row.get_bool("starter") == Ok(true));
+        },
+    );
+    spoil(
+        &fixture,
+        &db,
+        "forum_messages",
+        "forum_messages: messages that differ",
+        |rows| {
+            rows[0].insert("author", member('c'));
+        },
+    );
 
     // What upgrades did. The worker refuses to start as well.
     let upgrades = db.collection::<Document>("upgrades");
@@ -977,6 +1004,14 @@ fn each_kind_of_damage_is_found() {
     );
     fs::write(&stray, "stray").unwrap();
     assert!(sound(&fixture).contains("Note attachments: files without an upload"));
+    fs::remove_file(&stray).unwrap();
+    // An upload during the check has a file, but no row in the snapshot.
+    let report = fixture.during(
+        "listIndexes",
+        || sound(&fixture),
+        || fs::write(&stray, "new").unwrap(),
+    );
+    assert!(!report.contains("without an upload"), "{report}");
     fs::remove_file(stray).unwrap();
     let mut blind = command(&fixture);
     blind
@@ -1087,6 +1122,12 @@ fn changed_details_are_found() {
             key.insert(field, value.clone());
         }
     };
+    let flip = |field: &'static str| {
+        move |row: &mut Document| {
+            let value = row.get_bool(field).unwrap();
+            row.insert(field, !value);
+        }
+    };
     let later = |field: &'static str| {
         move |row: &mut Document| {
             let time = row.get_datetime(field).unwrap().timestamp_millis();
@@ -1096,19 +1137,25 @@ fn changed_details_are_found() {
     let event = |name: &'static str| {
         move |row: &Document| row.get_str("event").or(row.get_str("type")) == Ok(name)
     };
+    let operation = |name: &'static str| {
+        move |row: &Document| row.get_document("_id").unwrap().get_str("operation") == Ok(name)
+    };
 
     // The fields of a key have one order. The first two name the community.
     for collection in [
         "attachment_nonces",
         "audit",
+        "forum_messages",
+        "forum_nonces",
         "message_changes",
         "message_limits",
         "message_reactions",
         "messages",
         "nonces",
+        "outbox",
     ] {
         let problem = format!("{collection}: rows that the worker cannot read: 1");
-        let long = |row: &Document| checked(row) && row.get_document("_id").unwrap().len() > 3;
+        let long = |row: &Document| row.get_document("_id").unwrap().len() > 3;
         each(collection, &problem, &long, &|row| {
             let key = row.get_document("_id").unwrap().clone();
             let mut fields: Vec<_> = key.into_iter().collect();
@@ -1116,6 +1163,167 @@ fn changed_details_are_found() {
             row.insert("_id", Document::from_iter(fields));
         });
     }
+
+    // Forum text, and threads. Bob's thread is private.
+    let text = "forum_messages: messages that differ from their receipt";
+    each("forum_messages", text, &all, &set("content", "x".into()));
+    each("forum_messages", text, &all, &later("createdAt"));
+    let thread = "forum_threads: threads that differ from their receipts";
+    each("forum_threads", thread, &all, &set("title", "x".into()));
+    each(
+        "forum_threads",
+        thread,
+        &all,
+        &set("tags", Bson::Array(vec![])),
+    );
+    each("forum_threads", thread, &all, &|row| {
+        let private = row.get_str("visibility") == Ok("private");
+        row.insert("visibility", if private { "public" } else { "private" });
+    });
+    for field in ["pinned", "locked", "archived"] {
+        let problem = "forum_threads: threads that differ from their last update";
+        each("forum_threads", problem, &all, &flip(field));
+        let updated = event("forum_thread_updated");
+        for name in ["audit", "outbox"] {
+            let problem = "outbox: forum writes that differ from the audit history";
+            each(name, problem, &updated, &flip(field));
+        }
+    }
+    let activity = "forum_threads: threads with replies or updates missing";
+    each("forum_threads", activity, &all, &later("activityAt"));
+    // Each kind of row that is gone, and whoever wrote the others.
+    let starter = |row: &Document| row.get_bool("starter") == Ok(true);
+    let of_forum = |row: &Document| {
+        row.get_str("event")
+            .is_ok_and(|event| event.starts_with("forum_"))
+    };
+    let posted = |row: &Document| !operation("update")(row);
+    let bobs =
+        |row: &Document| row.get_document("_id").unwrap().get_str("member") == Ok(&member('b'));
+    for (name, problem, lost) in [
+        (
+            "forum_messages",
+            "forum_messages: first messages that are missing: 2",
+            &starter as &dyn Fn(&Document) -> bool,
+        ),
+        (
+            "forum_threads",
+            "forum_threads: threads that are missing",
+            &all,
+        ),
+        ("audit", "audit: forum writes that are missing", &of_forum),
+        ("outbox", "outbox: forum writes that are missing", &all),
+        (
+            "forum_nonces",
+            "forum_nonces: forum writes without a receipt",
+            &posted,
+        ),
+        (
+            "members",
+            "forum_threads: threads of an unknown member: 1",
+            &bobs,
+        ),
+        (
+            "members",
+            "forum_messages: messages of an unknown member",
+            &bobs,
+        ),
+    ] {
+        spoil(&fixture, &db, name, problem, |rows| {
+            rows.retain(|row| !lost(row))
+        });
+    }
+    // Threads that are gone with all their messages are still in the history.
+    let messages = db.collection::<Document>("forum_messages");
+    let found = messages.find(doc! {}).run().checked();
+    let kept: Vec<_> = found.map(Checked::checked).collect();
+    messages.delete_many(doc! {}).run().checked();
+    let missing = "forum_threads: threads that are missing";
+    spoil(&fixture, &db, "forum_threads", missing, Vec::clear);
+    messages.insert_many(kept).run().checked();
+    let author = "forum_messages: messages that differ from their thread: 1";
+    each(
+        "forum_messages",
+        author,
+        &starter,
+        &set("author", member('c').into()),
+    );
+
+    // Forum receipts, audit rows and outbox rows.
+    let request = "forum_nonces: receipts that differ from their request";
+    each(
+        "forum_nonces",
+        request,
+        &all,
+        &set("hash", hash("x").into()),
+    );
+    let unreadable = "forum_nonces: rows that the worker cannot read";
+    each(
+        "forum_nonces",
+        unreadable,
+        &all,
+        &set_key("target", "thread-9"),
+    );
+    let update = "forum_nonces: updates that differ from their receipt";
+    for (name, problem) in [
+        ("post", unreadable),
+        ("reply", unreadable),
+        ("update", update),
+    ] {
+        let author = set_key("author", &member('e'));
+        each("forum_nonces", problem, &operation(name), &author);
+    }
+    for (name, problem) in [
+        ("post", "forum_nonces: forum writes with two receipts"),
+        ("reply", "forum_nonces: forum writes with two receipts"),
+        ("update", update),
+    ] {
+        spoil(&fixture, &db, "forum_nonces", problem, |rows| {
+            let mut copy = rows
+                .iter()
+                .find(|row| operation(name)(row))
+                .unwrap()
+                .clone();
+            set_key("nonce", "another")(&mut copy);
+            rows.push(copy);
+        });
+    }
+    for name in ["audit", "outbox"] {
+        for event in [
+            event("forum_post_created"),
+            event("forum_reply_created"),
+            event("forum_thread_updated"),
+        ] {
+            let problem = format!("{name}: forum writes that differ from their thread");
+            each(name, &problem, &event, &set("channel", "general".into()));
+            each(name, &problem, &event, &|row| {
+                let private = row.get_str("visibility") == Ok("private");
+                row.insert("visibility", if private { "public" } else { "private" });
+            });
+        }
+    }
+    for name in ["audit", "outbox"] {
+        for event in [event("forum_post_created"), event("forum_reply_created")] {
+            let problem = format!("{name}: forum writes that differ from their thread");
+            each(name, &problem, &event, &set("actor", member('e').into()));
+        }
+    }
+    let unreadable = "outbox: rows that the worker cannot read";
+    for name in ["forum_post_created", "forum_reply_created"] {
+        each(
+            "outbox",
+            unreadable,
+            &event(name),
+            &set("order", 99_i64.into()),
+        );
+    }
+    let reply = event("forum_reply_created");
+    each(
+        "outbox",
+        unreadable,
+        &reply,
+        &set("messageId", "fmsg-99".into()),
+    );
 
     // Uploads: two in files, one of them with an ID of its own.
     let whole = |row: &Document| row.contains_key("filename");
@@ -1315,6 +1523,8 @@ fn changed_details_are_found() {
     for (field, value) in [("invite", "x"), ("actor", "x"), ("inviter", "x")] {
         each("audit", unreadable, &ended, &set(field, value.into()));
     }
+    let posted = event("forum_post_created");
+    each("audit", unreadable, &posted, &set("starterId", "x".into()));
     let unmade = "audit: new invites that are missing";
     spoil(&fixture, &db, "audit", unmade, |rows| {
         rows.retain(|row| !created(row))
@@ -2097,4 +2307,12 @@ fn older_data_is_not_damage() {
     sound(&fixture);
     removed.delete_many(doc! {}).run().checked();
     damaged(&fixture, "messages: messages in an unknown channel: 2");
+    // No forum number shows here that the counter is too low.
+    let counter = db.collection::<Document>("chat_counters");
+    let low = counter.update_one(doc! {}, doc! {"$set":{"next":1_i64}});
+    assert_eq!(low.run().checked().modified_count, 1);
+    damaged(
+        &fixture,
+        "chat_counters: a counter lower than the rows it counted: 1",
+    );
 }

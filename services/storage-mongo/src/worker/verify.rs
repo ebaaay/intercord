@@ -40,6 +40,9 @@ impl Store<'_> {
     /// snapshot, and reading them does not use up its time.
     fn verify(&self, objects: Option<&AttachmentObjects>) -> Result<Survey<'_>, Refusal> {
         self.check_primary()?;
+        // Listed before the rows are read, or every upload during the check
+        // would look like a file without a row.
+        let files = objects.map(|objects| (objects, objects.list()));
         let mut survey = Survey::new(self);
         let names = self.db.list_collection_names().run()?;
         for collection in collections() {
@@ -104,7 +107,7 @@ impl Store<'_> {
             return Err(Refusal::NoCommunity);
         }
         survey.compare();
-        survey.read_files(objects);
+        survey.read_files(files);
         Ok(survey)
     }
 
@@ -114,8 +117,7 @@ impl Store<'_> {
     }
 
     /// Why reading stopped after this many rows. If MongoDB no longer has the
-    /// moment that the session reads, say how long it must keep it: enough to
-    /// read everything at this speed, with half as much again to spare.
+    /// moment that the session reads, say how long it must keep it.
     fn unread(&self, error: Error, started: Instant, read: u64) -> Refusal {
         if !expired(&error) {
             return error.into();
@@ -125,9 +127,16 @@ impl Store<'_> {
             rows.estimated_document_count().run().unwrap_or(0)
         };
         let all: u64 = collections().into_iter().map(count).sum();
-        let seconds = started.elapsed().as_secs() * all.max(read) / read.max(1) * 3 / 2;
-        Refusal::TooSlow(seconds.max(600).next_multiple_of(100))
+        Refusal::TooSlow(window(started.elapsed().as_secs(), read, all))
     }
+}
+
+/// How many seconds MongoDB must keep the past: enough to read all rows at the
+/// speed so far, with half as much again to spare. A few large files at the start
+/// make that speed look far too low, so it is never more than four hours.
+fn window(seconds: u64, read: u64, all: u64) -> u64 {
+    let needed = seconds * all.max(read) / read.max(1) * 3 / 2;
+    needed.clamp(600, 4 * 60 * 60).next_multiple_of(100)
 }
 
 /// Rows that do not name another community. In a collection that this version
@@ -176,4 +185,17 @@ pub fn run_verify(
         let _ = writeln!(errors, "{refusal}\nThe community was not checked.");
         Verdict::Unchecked
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::window;
+
+    #[test]
+    fn the_suggested_window_is_enough_and_never_absurd() {
+        assert_eq!(window(0, 0, 0), 600);
+        assert_eq!(window(300, 1_000, 4_000), 1_800);
+        // Three files took all the time, and a million small rows follow.
+        assert_eq!(window(300, 3, 1_000_000), 14_400);
+    }
 }
