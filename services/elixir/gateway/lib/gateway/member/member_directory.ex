@@ -243,6 +243,10 @@ defmodule Intercord.Gateway.Member.MemberDirectory do
   defp valid_rights?(%{"canConnect" => connect, "canSpeak" => speak} = channel, "voice"),
     do: map_size(channel) == 8 and is_boolean(connect) and is_boolean(speak)
 
+  # A worker from before `canReact` does not send it.
+  defp valid_rights?(%{"canReact" => react} = channel, type) when type in ["text", "announcement"],
+    do: is_boolean(react) and valid_rights?(Map.delete(channel, "canReact"), type)
+
   defp valid_rights?(%{"canSend" => send, "canAttach" => attach} = channel, type)
        when type in ["text", "announcement"],
        do: map_size(channel) == 8 and is_boolean(send) and is_boolean(attach)
