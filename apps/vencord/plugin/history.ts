@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "@webpack/common";
 
-import { api as Native, attachmentApi, live, messageLive } from "./api";
+import { api as Native, attachmentApi, live, messageLive, webLive } from "./api";
 import type { Message } from "./chat";
 import { readAttachmentFile, uploadName } from "./attachment";
 import { refusedByHost, uploadDraftAttachments, type Draft } from "./draft";
@@ -10,7 +10,7 @@ import type { Room } from "./room";
 import { refreshWhenShown } from "./shownRefresh";
 
 export function useHistory({ address, server: { origin, id, liveDelivery, memberMessageActions, members }, session, channel, revoked, refreshDirectory,
-    attachmentReceipts, beginDelete, liveKey, messageRefresh }: Room) {
+    attachmentReceipts, beginDelete, liveKey, messageRefresh, publicDirectory }: Room) {
     const [messages, setMessages] = useState<Message[]>();
     const [offline, setOffline] = useState(false);
     const [older, setOlder] = useState<"idle" | "loading" | "failed" | "restarted" | "end">("idle");
@@ -55,6 +55,8 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
         // A read was due while the client was hidden.
         let missed = false;
         let streaming = !session && !!live && !!liveDelivery;
+        let webHealthy = false;
+        let stopWeb: (() => void) | undefined;
         const key = crypto.randomUUID();
         function revoke() {
             viewOpen.current = false;
@@ -64,6 +66,8 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
             setMessages(undefined);
             setOffline(true);
             if (streaming) live?.unwatch(key).catch(() => {});
+            stopWeb?.();
+            publicDirectory?.pace(false);
             streaming = false;
             onRevoked.current();
         }
@@ -156,7 +160,7 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
                 // A member's host may lose a notice, or have a second gateway that
                 // knows nothing of this one's, so still look once a minute.
                 const wait = queued ? 50 : announced.current && success ? 60_000 : 4000;
-                if (!stopped && (queued || !streaming || !success)) timer = setTimeout(poll, wait);
+                if (!stopped && (queued || !success || !streaming && !webHealthy)) timer = setTimeout(poll, wait);
             }
         }
         let loading = false;
@@ -233,16 +237,38 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
         pollNow.current = poll;
         poll();
         subscribe();
-        const stopShown = refreshWhenShown(poll, () => missed);
+        if (publicDirectory && liveDelivery?.publicStream === 1) {
+            stopWeb = webLive?.(origin, channel.id, notice => {
+                if (stopped) return;
+                webHealthy = notice !== "offline";
+                publicDirectory.pace(webHealthy, poll);
+                if (notice === "catalog" || notice === "activity") return publicDirectory.notice(notice);
+                if (notice !== "event" && notice !== "create" && !document.hidden) refreshDirectory.current();
+                // Guest history has no change cursor for older pages. Start them
+                // again after an invalidation so stale edits or deletions cannot survive.
+                // A new message changes none of them, and after a lost connection
+                // the stream says whether it missed anything.
+                if ((notice === "event" || notice === "resync") && expanded.current && !document.hidden) {
+                    expanded.current = false;
+                    sync.invalidate();
+                    setOlder("restarted");
+                }
+                poll();
+            });
+        }
+        const stopShown = stopWeb ? undefined : refreshWhenShown(poll, () => missed);
         return () => {
             stopped = true;
             sync.invalidate();
             pollNow.current = () => {};
             if (streaming) live?.unwatch(key).catch(() => {});
             clearTimeout(timer);
-            stopShown();
+            stopWeb?.();
+            publicDirectory?.pace(false);
+            stopShown?.();
         };
-    }, [address, origin, id, channel.id, sync, liveDelivery?.version, refreshDirectory, session]);
+    }, [address, origin, id, channel.id, sync, liveDelivery?.version, liveDelivery?.publicStream,
+        refreshDirectory, session, publicDirectory]);
 
     // A member's live socket belongs to the directory. While it announces this
     // channel's changes, one read a minute is enough. Otherwise the four-second

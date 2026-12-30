@@ -64,6 +64,7 @@ defmodule Intercord.Gateway.MemberGateway do
     Messages,
     Moderation,
     Ownership,
+    Reactions,
     ReadState,
     Roles,
     Settings,
@@ -210,7 +211,7 @@ defmodule Intercord.Gateway.MemberGateway do
     case String.split(path, "/", parts: 3) do
       ["", "channel-permissions" | _] -> {:ok, ChannelPermissions}
       ["", "channel-settings" | _] -> {:ok, ChannelSettings}
-      ["", "channels", rest] -> {:ok, if(rest =~ "/", do: ChannelMessages, else: Directory)}
+      ["", "channels", rest] -> {:ok, channel_feature(rest)}
       ["", "channels"] -> {:ok, Directory}
       ["", "directory" | _] -> {:ok, MemberDirectory}
       ["", name | _] when name in ["forums", "threads"] -> {:ok, Forum}
@@ -229,6 +230,14 @@ defmodule Intercord.Gateway.MemberGateway do
 
   defp feature("/.well-known/communities"), do: {:ok, Directory}
   defp feature(_), do: {:ok, Messages}
+
+  defp channel_feature(path) do
+    cond do
+      Reactions.path?(path) -> Reactions
+      path =~ "/" -> ChannelMessages
+      true -> Directory
+    end
+  end
 
   defp route(%{query_string: query} = conn, config, method, path) when query != "" do
     with {:ok, module} <- feature(path), true <- module.query?(method, path) do

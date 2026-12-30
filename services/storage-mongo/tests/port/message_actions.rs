@@ -243,7 +243,10 @@ fn authors_edit_and_delete_their_own_messages() {
         json!({"ok":true,"id":"msg-2","replay":false})
     );
     let left = row(&db, "general", 2);
-    assert_eq!(left.keys().collect::<Vec<_>>(), ["_id", "deletedAt"]);
+    assert_eq!(
+        left.keys().collect::<Vec<_>>(),
+        ["_id", "deletedAt", "createdAt"]
+    );
     let mut nonce = key();
     for (name, value) in [
         ("channel", "general"),
@@ -849,7 +852,11 @@ fn concurrent_changes_agree() {
             // Exactly one of them deleted it.
             assert_ne!(first["ok"], second["ok"]);
         }
-        assert_eq!(row(&db, "general", n).len(), 2);
+        let left = row(&db, "general", n);
+        assert_eq!(
+            left.keys().collect::<Vec<_>>(),
+            ["_id", "deletedAt", "createdAt"]
+        );
         let audited = deletions(&db)
             .iter()
             .filter(|row| row.get_i64("seq") == Ok(n))
