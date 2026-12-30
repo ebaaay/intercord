@@ -96,7 +96,56 @@ fn saved(fixture: &Fixture, target: &Path) -> (PathBuf, Value) {
     assert!(said(&output).contains(&format!("\nSaved {}.\n", path.display())));
     let manifest = intact(&path);
     assert_eq!(manifest["sound"], true);
+    let checked = check(&[&path]);
+    assert_eq!(checked.status.code(), Some(0), "{}", said(&checked));
     (path, manifest)
+}
+
+/// Without the worker's settings, as on another machine.
+fn check(backups: &[&Path]) -> Output {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_intercord-mongo"));
+    cmd.env_clear().arg("--check-backup").args(backups);
+    cmd.output().unwrap()
+}
+
+/// The check says this, and nothing that a row holds.
+#[track_caller]
+fn judged(backups: &[&Path], code: i32, reason: &str) {
+    let output = check(backups);
+    let said = said(&output);
+    assert_eq!(output.status.code(), Some(code), "{reason}: {said}");
+    assert!(said.contains(reason), "{reason}: {said}");
+    for private in ["m_a", "m_b", "m_c", "spam", "Retro", "a private message"] {
+        assert!(!said.contains(private), "{said}");
+    }
+}
+
+/// Change the manifest and one file with rows, with checksums that fit.
+fn reseal(backup: &Path, name: &str, change: impl Fn(&mut Value, &mut Vec<Document>)) {
+    let mut manifest = intact(backup);
+    let path = backup.join(format!("rows/{name}.bson"));
+    let before = fs::read(&path).unwrap().len();
+    let saved = rows(backup, name).into_iter();
+    let mut saved: Vec<_> = saved.map(|row| Document::try_from(row).unwrap()).collect();
+    change(&mut manifest, &mut saved);
+    let count = saved.len();
+    let saved = saved
+        .iter()
+        .map(|row| RawDocumentBuf::try_from(row).unwrap());
+    let bytes: Vec<u8> = saved.flat_map(RawDocumentBuf::into_bytes).collect();
+    let entries = manifest["collections"].as_array_mut().unwrap().iter_mut();
+    for entry in entries.filter(|entry| entry["name"] == name) {
+        entry["sha256"] = json!(hex::encode(Sha256::digest(&bytes)));
+        entry["rows"] = json!(count);
+        if bytes.len() != before {
+            entry["bytes"] = json!(bytes.len());
+        }
+    }
+    fs::write(path, bytes).unwrap();
+    let text = manifest.to_string();
+    fs::write(backup.join("manifest.json"), &text).unwrap();
+    let sum = format!("{}  manifest.json\n", hash(&text));
+    fs::write(backup.join("manifest.sha256"), sum).unwrap();
 }
 
 /// No backup, a reason, and nothing left behind.
@@ -238,6 +287,10 @@ fn only_a_complete_backup_gets_a_name() {
     let link = fixture.dir.join("link");
     symlink(&target, &link).unwrap();
     none(&target, run(&link), "and not a link");
+    let inside = fixture.dir.join("objects/backups");
+    DirBuilder::new().mode(0o700).create(&inside).unwrap();
+    none(&target, run(&inside), "must not be inside INTERCORD_ATTACH");
+    fs::remove_dir(&inside).unwrap();
     fs::set_permissions(&target, Permissions::from_mode(0o701)).unwrap();
     none(&target, run(&target), "mode 0700");
     fs::set_permissions(&target, Permissions::from_mode(0o700)).unwrap();
@@ -323,6 +376,9 @@ fn only_a_complete_backup_gets_a_name() {
     let manifest = intact(backups(&target).last().unwrap());
     assert_eq!(manifest["sound"], false);
     assert_eq!(manifest["attachments"], json!({}));
+    let last = backups(&target).pop().unwrap();
+    judged(&[&last], 1, "attachments: files that are missing: 1");
+    judged(&[&last], 1, "not all of its attachment files could");
     fs::rename(&kept, &lost).unwrap();
     saved(&fixture, &target);
 
@@ -335,4 +391,262 @@ fn only_a_complete_backup_gets_a_name() {
     assert!(said(&output).ends_with("Do not delete older backups.\n"));
     let manifest = intact(backups(&target).last().unwrap());
     assert_eq!(manifest["sound"], false);
+    let last = backups(&target).pop().unwrap();
+    judged(&[&last], 1, "but the community had problems then");
+
+    // Two uploads share a file, and the row of one has another size. That is no
+    // damage of the backup, whose files are all as they were saved.
+    let uploads = db.collection::<Document>("attachments");
+    let stored = uploads.find_one(doc! {"storage":{"$exists":true}});
+    let mut wrong = stored.run().checked().unwrap();
+    let id = wrong.get_document_mut("_id").unwrap();
+    id.insert("attachment", format!("att-{}", hash("another upload")));
+    wrong.insert("size", 4_i64);
+    uploads.insert_one(wrong).run().checked();
+    assert_eq!(run(&target).status.code(), Some(1));
+    let last = backups(&target).pop().unwrap();
+    judged(&[&last], 1, "attachments: files that are damaged or not");
+    judged(&[&last], 1, "but the community had problems then");
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn a_backup_that_is_not_as_it_was_saved_is_noticed() {
+    let fixture = Fixture::create();
+    drop(populate(&fixture));
+    let (good, manifest) = saved(&fixture, &target(&fixture));
+    let bad = fixture.dir.join("bad");
+    let fresh = || {
+        let _ = fs::remove_dir_all(&bad);
+        let copied = Command::new("cp").arg("-a").args([&good, &bad]).status();
+        assert!(copied.unwrap().success());
+    };
+    // Each file in turn is gone, has another bit, is longer or is a link to the
+    // same content.
+    let find = Command::new("find")
+        .arg(&good)
+        .args(["-type", "f", "-printf", "%P\n"])
+        .output();
+    for name in said(&find.unwrap()).lines() {
+        let content = fs::read(good.join(name)).unwrap();
+        let mut flipped = content.clone();
+        flipped[content.len() / 2] ^= 1;
+        let longer = [&content[..], b" "].concat();
+        let changed = match name {
+            _ if name.starts_with("files") => "files that are damaged or not private: 1",
+            _ => "files that are not as they were saved: 1",
+        };
+        for (new, problem) in [
+            (None, "files that are missing: 1"),
+            (Some(flipped), changed),
+            (Some(longer), "files that are not as they were saved: 1"),
+            (Some(vec![]), "links or directories in place of a file: 1"),
+        ] {
+            fresh();
+            let path = bad.join(name);
+            fs::remove_file(&path).unwrap();
+            let there = new.as_ref().is_some_and(|new| !new.is_empty());
+            match new {
+                None => {}
+                Some(new) if new.is_empty() => symlink(good.join(name), &path).unwrap(),
+                Some(new) => fs::write(&path, new).unwrap(),
+            }
+            match name.starts_with("manifest") {
+                true if there => judged(&[&bad], 2, "its manifest was changed or damaged"),
+                true => judged(&[&bad], 2, "it has no manifest"),
+                false => {
+                    judged(&[&bad], 1, problem);
+                    judged(&[&bad], 1, "This backup is damaged or cannot be read.");
+                }
+            }
+        }
+    }
+    for extra in ["x", "rows/x", "files/x"] {
+        fresh();
+        symlink("/dev/zero", bad.join(extra)).unwrap();
+        judged(
+            &[&bad],
+            1,
+            "backup: files that the manifest does not name: 1",
+        );
+        judged(&[&bad], 1, "Use another copy or an earlier one.");
+    }
+    fresh();
+    fs::remove_dir_all(bad.join("rows")).unwrap();
+    symlink(good.join("rows"), bad.join("rows")).unwrap();
+    judged(&[&bad], 2, "a directory in it is missing");
+    let link = fixture.dir.join("link");
+    symlink(&good, &link).unwrap();
+    judged(&[&link], 2, "it is not a directory");
+
+    // Manifests whose checksum fits, but that this version did not write.
+    let newer = "A newer version of Intercord made this backup.";
+    let invalid = "its manifest is not valid";
+    let first = |field: &str| format!("/collections/0/{field}");
+    for (field, value, code, reason) in [
+        ("/format".into(), json!(2), 2, newer),
+        ("/format".into(), json!(0), 2, invalid),
+        ("/community".into(), json!("../x"), 2, invalid),
+        ("/takenAt".into(), json!("\u{1b}[2J"), 2, invalid),
+        (first("name"), json!("polls"), 2, newer),
+        (first("name"), json!("audit"), 2, invalid),
+        (
+            first("bytes"),
+            json!(u64::MAX),
+            1,
+            "not as they were saved: 1",
+        ),
+        (first("rows"), json!(1_u64 << 40), 2, "could not be read"),
+        (first("rows"), json!(0), 2, invalid),
+        // Such as a missing index, which the rows do not show.
+        (
+            "/sound".into(),
+            json!(false),
+            1,
+            "backup: made with problems",
+        ),
+    ] {
+        fresh();
+        reseal(&bad, "audit", |manifest, _| {
+            *manifest.pointer_mut(&field).unwrap() = value.clone();
+        });
+        judged(&[&bad], code, reason);
+    }
+    assert_ne!(manifest["collections"][0]["name"], "audit");
+    fresh();
+    reseal(&bad, "audit", |manifest, _| {
+        fs::write(bad.join("files").join(hash("x")), "x").unwrap();
+        manifest["attachments"][hash("x")] = json!(1);
+    });
+    judged(&[&bad], 1, "files that no message or upload names: 1");
+    fresh();
+    reseal(&bad, "upgrades", |_, rows| {
+        rows[0].insert("oldestWorker", 99);
+    });
+    judged(&[&bad], 2, newer);
+    fresh();
+    reseal(&bad, "nonces", |_, rows| {
+        rows[0].insert("poll", "new");
+    });
+    judged(&[&bad], 1, "So a newer version of Intercord probably made");
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn what_cannot_be_opened_is_not_called_damaged() {
+    let fixture = Fixture::create();
+    drop(populate(&fixture));
+    let target = target(&fixture);
+    let (good, _) = saved(&fixture, &target);
+    let bad = fixture.dir.join("bad");
+    let fresh = || {
+        let _ = fs::remove_dir_all(&bad);
+        let copied = Command::new("cp").arg("-a").args([&good, &bad]).status();
+        assert!(copied.unwrap().success());
+    };
+
+    let gone = "The backup could not be read: not found.";
+    let closed = "The backup could not be read: permission denied.";
+    judged(&[&bad], 2, gone);
+    let mode = |path: &Path, mode| {
+        fs::set_permissions(path, Permissions::from_mode(mode)).unwrap();
+    };
+    let parent = fixture.dir.join("closed");
+    fs::create_dir(&parent).unwrap();
+    fresh();
+    fs::rename(&bad, parent.join("backup")).unwrap();
+    // Opened again before anything can fail, or the test could not clean up.
+    mode(&parent, 0);
+    let inside = check(&[&parent.join("backup")]);
+    mode(&parent, 0o700);
+    fresh();
+    mode(&bad, 0);
+    let alone = check(&[&bad]);
+    mode(&bad, 0o700);
+    for output in [inside, alone] {
+        let said = said(&output);
+        assert_eq!(output.status.code(), Some(2), "{said}");
+        assert!(said.contains(closed), "{said}");
+    }
+    mode(&bad.join("rows/audit.bson"), 0);
+    judged(&[&bad], 1, "audit: files that cannot be opened or read: 1");
+    judged(&[&bad], 1, "This backup is damaged or cannot be read.");
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn a_backup_cannot_exhaust_the_check() {
+    let fixture = Fixture::create();
+    drop(populate(&fixture));
+    let (good, manifest) = saved(&fixture, &target(&fixture));
+    let bad = fixture.dir.join("bad");
+    let fresh = || {
+        let _ = fs::remove_dir_all(&bad);
+        let copied = Command::new("cp").arg("-a").args([&good, &bad]).status();
+        assert!(copied.unwrap().success());
+    };
+    // Every second level is a list, which counts as another one.
+    let deep = |levels: usize| {
+        fresh();
+        let write = || {
+            let nested = (0..levels).fold(doc! {}, |inner, level| match level % 2 {
+                0 => doc! {"x":inner},
+                _ => doc! {"x":[inner]},
+            });
+            reseal(&bad, "nonces", |_, rows| {
+                rows[0].insert("x", nested.clone());
+            });
+        };
+        // To write it takes more stack than a test has.
+        let large = thread::Builder::new().stack_size(64 << 20);
+        thread::scope(|scope| large.spawn_scoped(scope, write).unwrap().join().unwrap());
+    };
+    deep(160);
+    judged(&[&bad], 1, "nonces: rows that the worker cannot read: 1");
+    deep(180);
+    judged(&[&bad], 2, "The backup could not be read: invalid data.");
+
+    // 2 GiB of nothing, as an attachment and as a checksum, in 1 GiB of memory.
+    let limited = |reason: &str, code: i32| {
+        let mut cmd = Command::new("sh");
+        cmd.env_clear()
+            .args(["-c", "ulimit -v 1048576; exec \"$@\"", "-"])
+            .arg(env!("CARGO_BIN_EXE_intercord-mongo"))
+            .arg("--check-backup")
+            .arg(&bad);
+        let output = cmd.output().unwrap();
+        let said = said(&output);
+        assert_eq!(output.status.code(), Some(code), "{said}");
+        assert!(said.contains(reason), "{said}");
+    };
+    let size = 2_u64 << 30;
+    let huge = |path: PathBuf| {
+        let file = File::options().write(true).open(path).unwrap();
+        file.set_len(size).unwrap();
+    };
+    fresh();
+    let name = hash("hello");
+    reseal(&bad, "audit", |manifest, _| {
+        manifest["attachments"][&name] = json!(size);
+        huge(bad.join("files").join(&name));
+    });
+    limited("files that are damaged or not private: 1", 1);
+    fresh();
+    huge(bad.join("manifest.sha256"));
+    limited("it has no manifest", 2);
+
+    // One without any row, and an answer that nobody gets.
+    fresh();
+    for entry in manifest["collections"].as_array().unwrap() {
+        reseal(&bad, entry["name"].as_str().unwrap(), |_, rows| {
+            rows.clear()
+        });
+    }
+    judged(&[&bad], 2, "its manifest is not valid");
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_intercord-mongo"));
+    cmd.env_clear().arg("--check-backup").arg(&good);
+    cmd.stdout(File::options().write(true).open("/dev/full").unwrap());
+    let output = cmd.output().unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(said(&output).contains("The result could not be printed."));
 }

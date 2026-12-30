@@ -39,6 +39,7 @@ const USAGE: &str = "Usage: intercord-mongo --init --name <text> --join open|inv
        intercord-mongo --owner-invite
        intercord-mongo --verify
        intercord-mongo --backup <directory>
+       intercord-mongo --check-backup <backup>
 
 --join applies once the owner has joined with the invite that --init shows:
   --join open    anyone can join
@@ -100,6 +101,10 @@ pub(super) enum Refusal {
     /// Another run is making a backup.
     Busy,
     Write(io::ErrorKind),
+    /// What was named is not a complete backup, and why.
+    NotABackup(&'static str),
+    NewerBackup,
+    Read(io::ErrorKind),
 }
 
 impl fmt::Display for Refusal {
@@ -207,6 +212,23 @@ impl fmt::Display for Refusal {
             Self::Backups(problem) => write!(out, "The directory for backups {problem}."),
             Self::Busy => write!(out, "Another backup of this community is running."),
             Self::Write(kind) => write!(out, "The backup could not be written: {kind}."),
+            Self::NotABackup(problem) => write!(out, "This is not a complete backup: {problem}."),
+            Self::NewerBackup => write!(
+                out,
+                "A newer version of Intercord made this backup. Use that version."
+            ),
+            Self::Read(io::ErrorKind::NotFound) => {
+                write!(
+                    out,
+                    "The backup could not be read: not found. Check the path."
+                )
+            }
+            Self::Read(io::ErrorKind::PermissionDenied) => write!(
+                out,
+                "The backup could not be read: permission denied. Run this as the user that owns \
+                 it."
+            ),
+            Self::Read(kind) => write!(out, "The backup could not be read: {kind}."),
         }
     }
 }
