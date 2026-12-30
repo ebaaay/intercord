@@ -257,4 +257,12 @@ arrive within 15 seconds. An upload that takes longer than 90 seconds in all is
 cut off. A web server in front that passes on only complete files lets
 slower lines take their time.
 
+A signed-in guild snapshot, `GET /api/v10/guilds/{id}`, answers Discord's 429
+body with `retry_after` in seconds, and `Retry-After` rounded up. One member
+gets a snapshot every two seconds. All members of a community together get one
+at a time, followed by a pause of three times as long as it took, so snapshots
+leave the storage worker at least three quarters of its time. Members who come
+too early get different times, and those who were given a time go ahead of those
+who ask again. A client waits for that time and then repeats the request.
+
 Start with direct domain joins, login, text, roles and forum posts. Prove one complete end-to-end path on MongoDB, then run the same tests on ScyllaDB. Add media previews, directory handles and voice after the core permissions and recovery tests pass.
