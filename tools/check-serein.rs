@@ -16,14 +16,22 @@ fn main() -> Result<(), Box<dyn Error>> {
 fn check(file: &OsStr) -> Result<(), Box<dyn Error>> {
     let bytes = fs::read(file)?;
     let raw: Value = serde_json::from_slice(&bytes)?;
-    if raw.is_object() {
-        return check_guild(&bytes, &raw);
+    if let Some(guild) = raw.get("guild") {
+        return check_guild(&serde_json::to_vec(guild)?, guild, Some(&raw));
     }
-    let page: Vec<MessageDto> = serde_json::from_slice(&bytes)?;
-    let rows = raw
+    let member_page = raw.get("history");
+    if raw.is_object() && member_page.is_none() {
+        return check_guild(&bytes, &raw, None);
+    }
+    let page: Vec<MessageDto> = match member_page {
+        Some(rows) => serde_json::from_value(rows.clone())?,
+        None => serde_json::from_slice(&bytes)?,
+    };
+    let rows = member_page
+        .unwrap_or(&raw)
         .as_array()
         .ok_or("Expected history array or guild object")?;
-    if !(1..=50).contains(&page.len()) {
+    if page.len() > 50 || (member_page.is_none() && page.is_empty()) {
         return Err("Supply a populated history page of 1 to 50 messages".into());
     }
 
@@ -68,7 +76,11 @@ fn check(file: &OsStr) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-fn check_guild(bytes: &[u8], raw: &Value) -> Result<(), Box<dyn Error>> {
+fn check_guild(
+    bytes: &[u8],
+    raw: &Value,
+    member_check: Option<&Value>,
+) -> Result<(), Box<dyn Error>> {
     let guild: GuildDto = serde_json::from_slice(bytes)?;
     if raw["intercord_version"] != 1
         || guild.id.0 == 0
@@ -148,7 +160,10 @@ fn check_guild(bytes: &[u8], raw: &Value) -> Result<(), Box<dyn Error>> {
         }
         users.insert(user.id);
     }
-    if !users.contains(&owner) || raw["owner_id"] != owner.to_string() || !names.contains("guest") {
+    if !users.contains(&owner)
+        || raw["owner_id"] != owner.to_string()
+        || (member_check.is_none() && !names.contains("guest"))
+    {
         return Err("Missing owner or lab guest".into());
     }
 
@@ -157,6 +172,12 @@ fn check_guild(bytes: &[u8], raw: &Value) -> Result<(), Box<dyn Error>> {
     let mut category = None;
     let mut children = 0;
     let mut local_channels = BTreeSet::new();
+    let category_ids: BTreeSet<_> = guild
+        .channels
+        .iter()
+        .filter(|channel| channel.kind == 4)
+        .map(|channel| channel.id)
+        .collect();
     for (i, dto) in guild.channels.into_iter().enumerate() {
         let row = &raw["channels"][i];
         let overwrites = dto
@@ -182,7 +203,19 @@ fn check_guild(bytes: &[u8], raw: &Value) -> Result<(), Box<dyn Error>> {
         }
         let empty = overwrites.is_empty();
         let channel = dto.into_model();
+        let mut local_id = || {
+            row["intercord_id"]
+                .as_str()
+                .is_some_and(|id| !id.is_empty() && local_channels.insert(id))
+        };
         let linked = match (channel.kind, channel.parent_id) {
+            (4, None) if member_check.is_some() => {
+                categories += 1;
+                local_id()
+            }
+            (0 | 2 | 5 | 15, parent) if member_check.is_some() => {
+                parent.is_none_or(|id| category_ids.contains(&id)) && local_id()
+            }
             (4, None) if category.is_none() || children > 0 => {
                 categories += 1;
                 category = Some(channel.id);
@@ -209,11 +242,14 @@ fn check_guild(bytes: &[u8], raw: &Value) -> Result<(), Box<dyn Error>> {
         }
     }
 
-    if (categories > 0 && children == 0) || public.channels.len() != channel_count {
+    if (member_check.is_none() && categories > 0 && children == 0)
+        || public.channels.len() != channel_count
+    {
         return Err("Empty category or dropped public channel".into());
     }
 
     // Serein retains only the current user's member overwrites and assignments.
+    let mut compared = false;
     for member in &members {
         let user = &member.user;
         let view = permissions::guild(bytes, user.id).map_err(|_| "Invalid member permissions")?;
@@ -225,7 +261,11 @@ fn check_guild(bytes: &[u8], raw: &Value) -> Result<(), Box<dyn Error>> {
             .roles
             .clone();
         assigned.sort_unstable();
-        if assigned != member.roles || view.channels.len() != channel_count {
+        let mut dto_roles = member.roles.clone();
+        if member_check.is_some() {
+            dto_roles.sort_unstable();
+        }
+        if assigned != dto_roles || view.channels.len() != channel_count {
             return Err("Dropped channels or changed membership".into());
         }
         for (i, channel) in view.channels.iter().enumerate() {
@@ -235,7 +275,23 @@ fn check_guild(bytes: &[u8], raw: &Value) -> Result<(), Box<dyn Error>> {
             if row["id"] != channel.id.to_string() {
                 return Err("Channel identity changed".into());
             }
-            if user.username == "guest" && row["type"] != 4 {
+            if let Some(check) = member_check {
+                if check["viewer"] == user.id.to_string() {
+                    let id = channel.id.to_string();
+                    let actions: Vec<(u128, bool)> =
+                        serde_json::from_value(check["rights"][id].clone())?;
+                    for (required, allowed) in actions {
+                        if (bits & required == required) != allowed {
+                            return Err(format!(
+                                "Host permission mismatch for {} in channel {} (bits {required})",
+                                user.id, channel.id
+                            )
+                            .into());
+                        }
+                    }
+                    compared = true;
+                }
+            } else if user.username == "guest" && row["type"] != 4 {
                 let everyone = effective(
                     metadata,
                     guild.id,
@@ -250,6 +306,9 @@ fn check_guild(bytes: &[u8], raw: &Value) -> Result<(), Box<dyn Error>> {
                 }
             }
         }
+    }
+    if member_check.is_some() && !compared {
+        return Err("Missing member permission comparison".into());
     }
     println!(
         "Serein decoded {} ({} categories, {} channels, {} roles, {} members)",
