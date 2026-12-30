@@ -1,6 +1,6 @@
 use super::{message_actions as chat, two_communities, *};
 
-fn scoped_id(community: &str, kind: &str, local: &str) -> String {
+pub(super) fn scoped_id(community: &str, kind: &str, local: &str) -> String {
     let body = json!(["intercord-id-v1", ORIGIN, community, kind, local]);
     let digest = Sha256::digest(body.to_string());
     ((u64::from_be_bytes(digest[..8].try_into().unwrap()) >> 4) + 1).to_string()
