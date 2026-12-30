@@ -25,7 +25,6 @@ defmodule Intercord.Gateway.NoticeTurns do
   """
 
   use GenServer
-  use Intercord.Gateway.Redacted
 
   alias Intercord.Gateway.MemberStore
 

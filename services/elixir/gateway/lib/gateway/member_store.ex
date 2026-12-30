@@ -5,7 +5,6 @@ defmodule Intercord.Gateway.MemberStore do
   """
 
   use GenServer
-  use Intercord.Gateway.Redacted
   require Logger
 
   @timeout 5_000
@@ -51,14 +50,6 @@ defmodule Intercord.Gateway.MemberStore do
   }
 
   def start_link(config), do: GenServer.start_link(__MODULE__, config, name: __MODULE__)
-
-  # What a crash report may say about the state: no command and no answer.
-  def report_facts(%{port: port, current: current, waiting: {rear, front}}),
-    do: %{
-      port_open: port != nil,
-      in_flight: current != nil,
-      waiting: length(rear) + length(front)
-    }
 
   def with_voice_authority(effect, fun) do
     Process.put(:voice_authority, {:pending, effect})

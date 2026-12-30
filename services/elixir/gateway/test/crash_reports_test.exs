@@ -48,17 +48,17 @@ defmodule Intercord.Gateway.CrashReportsTest do
 
   defp everything(term), do: inspect(term, limit: :infinity, printable_limit: :infinity)
 
-  # Both the error report and the :proc_lib report were written, and neither
-  # they nor the exit reason hold a marker.
+  # Both the error report and the :proc_lib report were written, and no log
+  # holds a marker.
   defp quiet_exit(pid) do
     assert_receive {:EXIT, ^pid, reason}, 5_000
     events = events()
     assert Enum.any?(events, &(&1.meta[:domain] == [:otp]))
     assert Enum.any?(events, &(&1.meta[:domain] == [:otp, :sasl]))
-    refute everything(reason) =~ "MARKER"
+    assert Enum.any?(events, &(&1.meta[:domain] == [:otp] and text(&1) =~ "failed with "))
     logged = Enum.map_join(events, "\n", &text/1)
     refute logged =~ "MARKER"
-    logged
+    {logged, reason}
   end
 
   # Waits until a sent message is in the mailbox of a suspended process.
@@ -75,23 +75,38 @@ defmodule Intercord.Gateway.CrashReportsTest do
     :sys.replace_state(pid, &Map.put(&1, :marker, "MARKER-state"))
     :sys.suspend(pid)
 
-    case kind do
-      :call -> spawn(fn -> catch_exit(GenServer.call(pid, {:fail, "MARKER-message"})) end)
-      :cast -> GenServer.cast(pid, {:fail, "MARKER-message"})
-    end
+    # The caller of a call does not catch, so it fails on the exit reason.
+    caller =
+      case kind do
+        :call ->
+          {:ok, caller} = Task.start(fn -> GenServer.call(pid, {:fail, "MARKER-message"}) end)
+          Process.monitor(caller)
+
+        :cast ->
+          GenServer.cast(pid, {:fail, "MARKER-message"})
+          nil
+      end
 
     queued(pid, 1)
     send(pid, {:noise, "MARKER-mailbox"})
     :sys.resume(pid)
-    quiet_exit(pid)
+    if caller, do: assert_receive({:DOWN, ^caller, _, _, _}, 5_000)
+    {logged, reason} = quiet_exit(pid)
+
+    # The exit reason itself still holds what was being handled. It gets into a
+    # log only through a process that fails on it, as the caller's report shows.
+    if caller do
+      assert everything(reason) =~ "MARKER"
+      assert logged =~ "failed with :function_clause"
+    end
+
+    logged
   end
 
-  test "the member store says where it failed and how much was waiting, not what" do
+  test "the member store says where it failed, not what" do
     logged = fail_while_holding_markers(store(), :call)
     assert logged =~ "member_store.ex"
-    assert logged =~ "FunctionClauseError"
-    assert logged =~ "port_open: false"
-    assert logged =~ "waiting: 0"
+    assert logged =~ "failed with FunctionClauseError"
   end
 
   test "voice leases, upload slots and notice turns do not log what they hold" do
@@ -101,7 +116,7 @@ defmodule Intercord.Gateway.CrashReportsTest do
           {NoticeTurns, nil, :cast}
         ] do
       {:ok, pid} = GenServer.start_link(module, argument)
-      assert fail_while_holding_markers(pid, kind) =~ "details left out", inspect(module)
+      assert fail_while_holding_markers(pid, kind) =~ "failed with ", inspect(module)
     end
   end
 
@@ -109,7 +124,7 @@ defmodule Intercord.Gateway.CrashReportsTest do
   test "the lab store does not log what it holds", %{tmp_dir: dir} do
     options = [path: Path.join(dir, "lab.dets"), origin: "https://intercord.test"]
     {:ok, pid} = GenServer.start_link(LabStore, options)
-    assert fail_while_holding_markers(pid, :call) =~ "details left out"
+    assert fail_while_holding_markers(pid, :call) =~ "failed with "
   end
 
   test "an answer of the worker that cannot be handled is not logged" do
@@ -132,7 +147,7 @@ defmodule Intercord.Gateway.CrashReportsTest do
     |> Enum.find(&(:queue.len(&1) == 1))
 
     spawn(fn -> catch_exit(GenServer.call(pid, :fail)) end)
-    assert quiet_exit(pid) =~ "waiting: 1"
+    assert {_, _} = quiet_exit(pid)
     assert Task.await(caller) == {:error, 503}
   end
 

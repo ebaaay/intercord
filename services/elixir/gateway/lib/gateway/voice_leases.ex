@@ -36,7 +36,6 @@ defmodule Intercord.Gateway.VoiceLeases do
   """
 
   use GenServer
-  use Intercord.Gateway.Redacted
 
   @ttl_ms 60_000
   # Longer than a worker request can take. A later answer is refused.
