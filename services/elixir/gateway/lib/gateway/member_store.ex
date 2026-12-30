@@ -51,6 +51,9 @@ defmodule Intercord.Gateway.MemberStore do
 
   def start_link(config), do: GenServer.start_link(__MODULE__, config, name: __MODULE__)
 
+  @doc "Whether the worker keeps names and pictures. One from before refuses the fields."
+  def profiles?, do: :persistent_term.get({__MODULE__, :profiles}, false)
+
   def with_voice_authority(effect, fun) do
     Process.put(:voice_authority, {:pending, effect})
 
@@ -293,6 +296,7 @@ defmodule Intercord.Gateway.MemberStore do
       when origin == state.origin and id == state.community and is_boolean(direct) and
              (not is_map_key(ping, "historyPagination") or
                 :erlang.map_get("historyPagination", ping) == 1) ->
+        :persistent_term.put({__MODULE__, :profiles}, ping["profiles"] == 1)
         {:noreply, next(%{state | deadlines: ping["deadlines"] == 1, told: nil})}
 
       _ ->

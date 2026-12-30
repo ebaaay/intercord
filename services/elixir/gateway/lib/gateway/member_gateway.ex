@@ -65,6 +65,7 @@ defmodule Intercord.Gateway.MemberGateway do
     Messages,
     Moderation,
     Ownership,
+    Profile,
     Reactions,
     ReadState,
     RoleChanges,
@@ -376,7 +377,8 @@ defmodule Intercord.Gateway.MemberGateway do
   defp dispatch(conn, config, "POST", {:community, "/membership/resume"}) do
     with {:ok, %{"proof" => assertion} = fields} when map_size(fields) == 1 <- body(conn),
          {:ok, proof} <- MemberProof.verify(config, assertion) do
-      exchange(config, proof, %{op: "resume"})
+      command = Map.merge(%{op: "resume"}, Profile.of(conn, config, proof))
+      exchange(config, proof, command)
     else
       {:error, _} = error -> error
       _ -> {:error, 422}
@@ -388,7 +390,7 @@ defmodule Intercord.Gateway.MemberGateway do
          when revision in 0..@max_revision <- body(conn),
          {:ok, command} <- join_command(fields, revision),
          {:ok, proof} <- MemberProof.accept(config, offer, revision) do
-      exchange(config, proof, command)
+      exchange(config, proof, Map.merge(command, Profile.of(conn, config, proof)))
     else
       {:error, _} = error -> error
       _ -> {:error, 422}

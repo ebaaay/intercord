@@ -736,31 +736,42 @@ fn communities_with_the_same_ids_do_not_mix() {
     assert!(a.member(&member).is_none() && b.member(&member).is_some());
 }
 
-/// `canSend` and `canAttach` must say what the commands do, whoever may post where.
+/// `canSend`, `canAttach` and `canReact` must say what the commands do, whoever
+/// may post or react where.
 #[test]
 #[ignore = "supply a pinned local mongod for the private temporary server"]
-fn both_directories_agree_with_the_post_command() {
+fn both_directories_agree_with_the_commands() {
     let fixture = Fixture::create();
     let (owner, member, helper) = (id("a"), id("b"), id("c"));
     let mut port = Port::start(&fixture);
     join(&mut port, &owner, "dir-owner");
     join(&mut port, &member, "dir-member");
     join(&mut port, &helper, "dir-helper");
-    // Manage messages, which decides who may announce, and attach files.
-    let roles = json!([everyone(), role("helper", 1, Value::Null, false, "40960")]);
+    // Manage messages, which decides who may announce, attach files and add reactions.
+    let roles = json!([everyone(), role("helper", 1, Value::Null, false, "41024")]);
     let general = json!([{"id":"general","overwrites":[]}]);
     set_roles(&mut port, 0, roles, &[(&helper, &["helper"])], general);
     let mut quiet = channel("quiet", "text", None, 1);
     quiet["overwrites"] =
-        json!([{"type":"role","id":"everyone","generation":null,"allow":"0","deny":"2048"}]);
-    let channels = json!([
-        channel("general", "text", None, 0),
-        quiet,
-        channel("news", "announcement", None, 2)
-    ]);
+        json!([{"type":"role","id":"everyone","generation":null,"allow":"64","deny":"2048"}]);
+    let mut news = channel("news", "announcement", None, 2);
+    news["overwrites"] =
+        json!([{"type":"role","id":"helper","generation":null,"allow":"0","deny":"64"}]);
+    let channels = json!([channel("general", "text", None, 0), quiet, news]);
     let reply = port.send(replace_channels("dir-owner", 1, channels));
     assert_eq!(reply["revision"], 2);
-    for seed in ["dir-owner", "dir-member", "dir-helper"] {
+    let posts = ["general", "quiet", "news"].map(|name| {
+        let mut message = post("dir-owner", "react to this");
+        message["channel"] = json!(name);
+        message["nonce"] = json!(test_nonce());
+        port.send(message)["message"]["id"].clone()
+    });
+    let mut may_react = Vec::new();
+    for (seed, emoji) in [
+        ("dir-owner", "🍇"),
+        ("dir-member", "🍈"),
+        ("dir-helper", "🍉"),
+    ] {
         let mut view = View::new(seed);
         view.sync(&mut port);
         let older = port.send(json!({"op":"channels","session":hash(seed)}));
@@ -782,8 +793,19 @@ fn both_directories_agree_with_the_post_command() {
             message["channel"] = new["id"].clone();
             let reply = port.send(message);
             assert_eq!(reply["ok"], new["canSend"], "{seed} in {}", new["id"]);
+            // The emoji is new to the message.
+            let reply = port.send(
+                json!({"op":"react","session":hash(seed),"channel":new["id"],
+                "message":posts[n],"emoji":emoji,"reacted":true}),
+            );
+            assert_eq!(reply["ok"], new["canReact"], "{seed} in {}", new["id"]);
+            may_react.push(new["canReact"] == true);
         }
     }
+    // The owner everywhere, a member only where the channel allows it, and the
+    // helper by their role, except where the channel denies it.
+    let expected = [true, true, true, false, true, false, true, true, false];
+    assert_eq!(may_react, expected);
 }
 
 #[test]

@@ -577,9 +577,10 @@ As in Discord, a timed-out member keeps only [`VIEW_CHANNEL` and `READ_MESSAGE_H
 | Works | Answers `denied` |
 | --- | --- |
 | `join`, `resume`, `revoke`, `auth`, `renew`, `leave` | |
-| `channels`, `directory`, `ownership`, `channel_read` | every settings, channel, role, permission, invite, ban and moderation command, also those that only read |
+| `channels`, `directory`, `ownership` | every settings, channel, role, permission, invite, ban and moderation command, also those that only read |
 | `history`, `history_page`, `message_page`, `discord_messages`, `attachment_get` | `post`, `message_edit`, `attachment_upload`, `voice_admit` |
 | `message_delete` for one's own message | `message_delete` for the message of somebody else |
+| `channel_read` | `channel_read` with `post`, which asks for the right to post |
 | `reactors` and `react` to remove one's own | `react` to add one and `reactions_remove` |
 | `forum_list`, `forum_thread`, `forum_thread_page` | `forum_post`, `forum_reply`, `forum_update`, and `forum_list` for the archive |
 | | `consent_ownership`, `transfer_ownership` and every command that does not say `DURING_TIMEOUT` |

@@ -151,6 +151,7 @@ async function ready(route, name) {
         memberDiscordApi: { version: 1, guildId: discordId("community", id) },
         unreadNotices: { version: 1 },
         auditLog: { version: 1 },
+        memberTyping: { version: 1 },
         attachmentLimits: { version: 1, maxFileBytes: 1048576, maxFilesPerMessage: 2 }
     });
 }

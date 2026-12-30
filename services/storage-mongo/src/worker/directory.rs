@@ -11,6 +11,7 @@ use super::{
     corrupt,
     dispatch::{member, After, Context, Feature, MemberCommand},
     grants::Grant,
+    message_reactions::may_start,
     pairwise,
     profiles::Profile,
     rows,
@@ -595,6 +596,8 @@ fn directory_channel(
         _ => {
             value["canSend"] = json!(posts(config, grant, owner, channel));
             value["canAttach"] = json!(attaches(config, grant, owner, channel));
+            let viewer = (grant.member.as_str(), grant.revision);
+            value["canReact"] = json!(may_start(config, viewer, owner, &channel.id)?);
         }
     }
     Ok(value)
