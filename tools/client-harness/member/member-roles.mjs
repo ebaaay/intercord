@@ -185,12 +185,11 @@ export async function run({operators: [host], openSecond, ...first}) {
       await client.eventually(() => client.composer.count(), Number(writable), label + " composer");
       await client.row(post).getByRole("article").click({button: "right"});
       const actions = writable ? ["Reply", "Copy Text", "Copy Message ID"] : ["Copy Text", "Copy Message ID"];
+      // The roles here never give the member Add Reactions. member-reactions checks somebody who has it.
       if (client === admin) {
-        actions.unshift("Edit Message");
+        actions.unshift("Add Reaction", "Edit Message");
         actions.splice(-1, 0, "Delete Message");
       }
-      // Also for a member who may only read, as in Discord.
-      actions.unshift("Add Reaction");
       assert.ok(JSON.stringify(await client.menuItems()) === JSON.stringify(actions), "Role message menu disagreed with the fixture");
       await client.closeMenu();
     } else {
