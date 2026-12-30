@@ -273,6 +273,34 @@ Every attachment file is read in full, one after the other: about 85 MB a second
 
 Every collection that a feature lists must name its check in [read.rs](src/worker/verify/survey/read.rs), or the worker does not compile. Links to other rows belong in [compare.rs](src/worker/verify/survey/compare.rs). Every storage test ends with `--verify`, so a new field, event or row that its check does not know fails the tests of the feature that writes it. A test that damages rows itself calls `skip_final_check` and says why.
 
+## Back up a community
+
+**There is no command yet that checks or restores a backup, so do not rely on one alone.** `intercord-mongo --backup` saves one community while it is in use, with the same settings and system user as the worker. It needs the same rights as [`--verify`](#check-a-communitys-data) and never writes to the database. Make a directory that only this user can open, here the user `intercord-host`:
+
+```sh
+sudo install -d -m 0700 -o intercord-host /var/backups/intercord
+intercord-mongo --backup /var/backups/intercord
+```
+
+It creates `intercord-<community>-<UTC time>` in that directory:
+
+| File | Content |
+| --- | --- |
+| `rows/<collection>.bson` | Every row of this community as MongoDB stores it, all from one moment. No other community's rows |
+| `files/<sha256>` | The attachment files, without those of deleted messages |
+| `manifest.json` | The community, the time, the version that made the backup, the finished [upgrade steps](#upgrading-an-existing-community), and the size and SHA-256 of every file |
+| `manifest.sha256` | The checksum of the manifest |
+
+A backup gets its name only once everything that could be read is on disk. A run that is interrupted leaves at most a directory that begins with `.partial-`, and the next run removes it. Every backup needs the space for all files again. The command never deletes a finished one. Do not use a directory inside another backup or inside the attachment directory.
+
+It also makes the checks of `--verify`. Exit code 0 means saved, no problems found. With 1 it is saved, but with the problems that stdout names, so keep the older backups. It can then lack attachment files that are lost, damaged or closed to this user, even all of them if their volume is not mounted. Correct the cause and run it again. With 2 no backup was made, and stderr says why.
+
+A community that still needs `--upgrade` can be saved. The backup keeps it as it is, without the missing steps. One that a newer version has upgraded is refused, and so is a database with a collection that this version does not know, if a row in it can be of this community.
+
+**It is not encrypted.** Whoever can read a backup can read all messages, Discord IDs and files of the community, including private threads. Directories have mode 0700 and files 0600. Encrypt every copy that leaves the machine. The checksums find damage, not a deliberate change.
+
+**It does not hold any key or password.** Save these separately: the member key and signing key of the ID service, the gateway's keys and settings, and the MongoDB password. Without the ID service's member key every member gets another host-local ID and is locked out of the restored community.
+
 ## Running the private port
 
 Build from the root with `cargo build --locked --release --manifest-path services/storage-mongo/Cargo.toml --bin intercord-mongo`. Set `INTERCORD_ORIGIN`, `INTERCORD_COMMUNITY_ID` and `INTERCORD_MONGO_URI_FILE`. The gateway reads the same community ID and starts only when it is a lower-case UUID with hyphens. It serves that one community and answers 404 for every other. `INTERCORD_MONGO_URI_FILE` is an absolute path to a private read-only file (0400 or 0440) with no trailing newline. The [parser](src/worker/config.rs) accepts only a direct, authenticated Unix socket for the `intercord` replica set and database, using `intercord_app` and a random 64-character lowercase hex password. Keep the socket owner-only. No TCP fallback. Run `intercord-mongo --check` with the same configuration: exit zero means a writable primary, scoped policy, counter, collections, the proof-expiry index, the scoped canonical-member unique partial index, the forum write-limit index on `audit` and a finished [upgrade](#upgrading-an-existing-community) were found. Index keys must be in the documented order. The worker makes the same checks when it starts and on every ping. The features [list every collection and index](src/worker/schema.rs) and say which of them these checks require. Neither the worker nor `--check` creates or repairs anything. To set up a new community, use [`--init`](#create-a-community).

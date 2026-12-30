@@ -1201,7 +1201,7 @@ impl Survey<'_> {
     /// Read every attachment file, and compare the content of all uploads with
     /// their rows and with the requests that made them. `read` must only return
     /// content that has this SHA-256 and size. A refusal stops everything.
-    pub(in crate::worker::verify) fn read_files(
+    pub(in crate::worker) fn read_files(
         &mut self,
         mut read: impl FnMut(&str, usize) -> Result<io::Result<Vec<u8>>, Refusal>,
     ) -> Result<(), Refusal> {
