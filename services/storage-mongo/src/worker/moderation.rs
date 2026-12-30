@@ -106,19 +106,22 @@ fn valid_request_id(value: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
 }
 
-/// Discord's name and form for the end of a timeout.
-fn timeout_change(old: Option<i64>, new: Option<i64>) -> MongoResult<Change> {
+/// Discord's name and form for the end of a timeout. Nothing if it stays the same.
+fn timeout_change(old: Option<i64>, new: Option<i64>) -> MongoResult<Option<Change>> {
+    if old == new {
+        return Ok(None);
+    }
     let text = |until: Option<i64>| {
         until
             .map(|until| DateTime::from_millis(until).try_to_rfc3339_string())
             .transpose()
             .map_err(|_| corrupt())
     };
-    Ok(Change {
+    Ok(Some(Change {
         key: "communication_disabled_until".to_owned(),
         old: text(old)?,
         new: text(new)?,
-    })
+    }))
 }
 
 impl Store<'_> {
@@ -315,21 +318,21 @@ impl Store<'_> {
                 }
             })?;
         let running = current.filter(|entry| now < entry.until);
-        self.log(
-            session,
-            Entry {
-                action: Action::Member,
-                actor: Some(actor),
-                target: Some(target),
-                channel: None,
-                reason,
-                count: None,
-                changes: vec![timeout_change(
-                    running.map(|entry| entry.until),
-                    Some(until),
-                )?],
-            },
-        )?;
+        let change = timeout_change(running.map(|entry| entry.until), Some(until))?;
+        if let Some(change) = change {
+            self.log(
+                session,
+                Entry {
+                    action: Action::Member,
+                    actor: Some(actor),
+                    target: Some(target),
+                    channel: None,
+                    reason,
+                    count: None,
+                    changes: vec![change],
+                },
+            )?;
+        }
 
         Ok(TimeoutOutcome::Committed {
             until,
@@ -529,7 +532,8 @@ impl Store<'_> {
         changed(stored)?;
         let ended = timeout_change(Some(current.until), None)?;
         let receipt = request.receipt(event, target_generation, revision);
-        self.commit_action(session, &receipt, Action::Member, vec![ended])
+        let ended = ended.into_iter().collect();
+        self.commit_action(session, &receipt, Action::Member, ended)
     }
 
     /// Whether the owner's position or a current administrator role exempts
@@ -648,5 +652,24 @@ impl Store<'_> {
             "members": members,
             "timeouts": timeouts
         }))
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn a_timeout_with_the_same_end_is_no_change() {
+    let end = 1_800_000_000_000;
+    assert_eq!(timeout_change(Some(end), Some(end)).unwrap(), None);
+    for (old, new) in [
+        (None, Some(end)),
+        (Some(end), Some(end + 1)),
+        (Some(end), None),
+    ] {
+        let change = timeout_change(old, new).unwrap().unwrap();
+        assert_eq!(
+            (change.old.is_some(), change.new.is_some()),
+            (old.is_some(), new.is_some())
+        );
+        assert_ne!(change.old, change.new);
     }
 }
