@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { createRuntime } from "./componentRuntime.mjs";
+import { createRuntime, modules } from "./componentRuntime.mjs";
 
 const alice = "m_" + "A".repeat(43), bob = "m_" + "B".repeat(43), at = "2026-01-02T03:04:05.000Z";
 const row = (number, authorId, content) => ({ id: "msg-" + number, authorId, content, createdAt: at });
@@ -9,7 +9,7 @@ const text = (id, more) => ({ id, name: id, category: "Text channels", topic: ""
 
 // The real community view, conversation and history hook of a signed-in member.
 // The native bridge answers, and the transcript shows which controls it was given.
-async function open({ general, older } = {}) {
+async function open({ general, older, forum } = {}) {
     const timers = [];
     const ui = createRuntime({ globals: { setTimeout: (call, wait) => timers.push({ call, wait }) } });
     const calls = [], notices = [], messages = [], visit = { ended: 0, checks: 0 };
@@ -21,7 +21,7 @@ async function open({ general, older } = {}) {
     const wait = queue => new Promise(resolve => queue.push(resolve));
     const { Session } = ui.load("Community.tsx", "Session", {
         api: {
-            community: async () => ({
+            community: async () => (calls.push(["community"]), {
                 id: "retro", origin: session.origin, domain: "host.test", name: "Retro", canSend: true, memberId: alice,
                 historyPagination: { version: 1 }, ...!older && { memberMessageActions: { version: 1 } },
                 members: [{ id: alice, name: "Alice" }, { id: bob, name: "Bob" }], channels: state.channels
@@ -35,6 +35,7 @@ async function open({ general, older } = {}) {
                 };
             }
         },
+        forum,
         directoryLive: {
             watchDirectory(key) {
                 calls.push(["directory", key]);
@@ -64,7 +65,7 @@ async function open({ general, older } = {}) {
     };
     return {
         state, calls, visit, timers, settle: ui.settle,
-        directory: notice => answer(notices, notice), messages: notice => answer(messages, notice),
+        ui, directory: notice => answer(notices, notice), messages: notice => answer(messages, notice),
         of: kind => calls.filter(call => call[0] === kind)
     };
 }
@@ -87,6 +88,51 @@ test("the open channel gets its notices on the directory's socket, and stops whe
     assert.deepEqual(view.of("watch").at(-1), ["watch", key, "other"]);
     assert.equal(view.visit.ended, 0);
     assert.ok(view.visit.checks > 0);
+});
+
+test("a forum that the host refuses closes alone, whatever was asked for", async () => {
+    const { ForbiddenResponse } = modules["./chat"];
+    const thread = { id: "thread-1", channelId: "help", title: "Title", authorId: alice, tags: [], starterId: "fmsg-2",
+        pinned: false, locked: false, archived: false, visibility: "public", createdAt: at, activityAt: at };
+    const starter = { id: "fmsg-2", authorId: alice, content: "Private words", createdAt: at };
+    const press = (ui, label) => ui.button(label).props.onClick();
+    const submit = ui => ui.all(({ type }) => type === "form")[0].props.onSubmit({ preventDefault() {} });
+    const type = (ui, label, value) => ui.find(label).props.onChange({ target: { value } });
+    const enter = ui => ui.all(({ props }) => props.className === "ic-forum-thread")[0].props.onClick();
+    for (const act of [
+        [view => view.directory("refresh")],
+        [({ ui }) => { type(ui, "New thread title", "T"); type(ui, "Starter message", "S"); }, ({ ui }) => submit(ui)],
+        [({ ui }) => enter(ui), ({ ui }) => type(ui, "Reply to thread", "R"), ({ ui }) => submit(ui)],
+        [({ ui }) => enter(ui), ({ ui }) => press(ui, "Lock")]
+    ]) {
+        let hidden = false, lists = 0;
+        const write = async () => { throw new ForbiddenResponse("Unexpected HTTP status 403"); };
+        const view = await open({
+            general: { type: "forum", canPost: true, canModerate: true, forum: { guidelines: "Read.", tags: [] } },
+            forum: {
+                forumList: async () => (lists++, hidden ? "revoked" : { threads: [{ thread, starter }], nextCursor: null }),
+                // Older hosts refuse the thread as well.
+                forumThread: async () => hidden ? "revoked" : { thread, messages: [starter] },
+                forumPost: write, forumReply: write, forumUpdate: write
+            }
+        });
+        assert.match(view.ui.text(), /Private words/);
+        assert.equal(lists, 1, "a new directory or render does not read the list again");
+        for (const step of act.slice(0, -1)) {
+            await step(view);
+            await view.settle();
+        }
+        hidden = true;
+        view.state.channels = [text("other")];
+        const read = view.of("community").length;
+        await act.at(-1)(view);
+        await view.settle();
+        assert.doesNotMatch(view.ui.text(), /Private words/);
+        assert.deepEqual(view.of("history").at(-1), ["history", "other"]);
+        assert.equal(view.visit.ended, 0);
+        assert.ok(view.visit.checks > 0, "it finds out whether the session is over too");
+        assert.ok(view.of("community").length > read, "the channel list is read again");
+    }
 });
 
 test("the open channel asks for its notices again when the directory's socket opens again", async () => {

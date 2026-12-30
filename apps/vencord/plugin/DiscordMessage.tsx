@@ -19,6 +19,8 @@ import { openMessageMenu } from "./MessageMenu";
 import { escapeFirst, handleSubmitKey, messageAction, quickDelete } from "./messageKeys";
 import { plainMarkup, webLink } from "./links";
 import { ChatMessage } from "./nativeMessage";
+import { addReaction, ReactionIcon, ReactionPicker, setReaction, type Reacting } from "./Reactions";
+import { hasRoom } from "./membershipReactions";
 
 const ChannelMessage = findComponentByCodeLazy("childrenExecutedCommand:", ".hideAccessories");
 const ReplyQuote = findComponentByCodeLazy("isReplyAuthorBlocked:", ".onClickReply", "repliedAuthor:");
@@ -68,6 +70,7 @@ interface Props {
         // Whose messages these controls edit and remove. The lab has one guest.
         self?: string;
         removeOthers?: boolean;
+        react?: Reacting;
     };
 }
 
@@ -245,6 +248,7 @@ function MessageActions({ handlers, menu, limitTabs }: Pick<Props, "limitTabs"> 
     useLayoutEffect(() => limitTabs?.(), [shift]);
     return <>
         {shift && <Action label={getIntlMessage("COPY_ID_MESSAGE")} icon={Id} onClick={handlers.copyId} />}
+        {handlers.react && <Action label={addReaction()} icon={ReactionIcon} onClick={handlers.react} />}
         {handlers.edit && <Action label={getIntlMessage("EDIT_MESSAGE")} icon={Edit} onClick={handlers.edit} />}
         {handlers.reply && <Action label={getIntlMessage("MESSAGE_ACTION_REPLY")} icon={Reply} onClick={handlers.reply} />}
         {shift && handlers.remove
@@ -269,6 +273,8 @@ export function DiscordMessage(props: Props) {
         if (editRequested && !edit) setEditRequested(false);
     }, [editRequested, !edit]);
     const root = useRef<HTMLDivElement>(null);
+    const [picking, setPicking] = useState(false);
+    const react = actions?.react?.add && hasRoom(message.reactions) ? actions.react : undefined;
     const author = useRef<HTMLElement | null>(null);
     const [showAuthor, setShowAuthor] = useState<"member" | "parent">();
     const shown = showAuthor === "parent" ? props.parentMember : member;
@@ -303,6 +309,7 @@ export function DiscordMessage(props: Props) {
     const handlers: MenuActions = {
         edit: edit ? () => setEditRequested(true) : undefined,
         remove: removable ? remove : undefined,
+        react: react && (() => setPicking(true)),
         reply: actions?.reply && (() => actions.reply?.(message)),
         copy: () => copy(message.content),
         copyId: () => copy(message.id)
@@ -357,6 +364,10 @@ export function DiscordMessage(props: Props) {
                         }} /> : undefined} />
             </ErrorBoundary>
         </div>
+        {picking && react && <ReactionPicker close={() => {
+            setPicking(false);
+            props.restoreFocus?.();
+        }} choose={emoji => setReaction(react, message, emoji, true)} />}
         {showAuthor && shown && <Popout targetElementRef={author} position="right" shouldShow
             onRequestClose={() => setShowAuthor(undefined)}
             renderPopout={() => <MemberRoles ids={props.ids} member={shown} avatar={<MemberAvatar member={shown} size={40} />}

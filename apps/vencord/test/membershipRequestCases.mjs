@@ -27,6 +27,10 @@ export const requests = [
     ["chat", "POST", scoped, { content: "", nonce: "n", attachments: [file], replyTo: "msg-1" }],
     ["chat", "PATCH", scoped + "/msg-1", { content: "hi", nonce: "n" }],
     ["chat", "DELETE", scoped + "/msg-1", { nonce: "n" }],
+    ["chat", "GET", scoped + "?with=reactions"],
+    ["chat", "GET", scoped + "?cursor=" + cursor + "&since=12.0a&with=reactions"],
+    ["chat", "PUT", scoped + "/msg-1/reactions/" + encodeURIComponent("👍") + "/@me"],
+    ["chat", "DELETE", scoped + "/msg-1/reactions/" + encodeURIComponent("1️⃣") + "/@me"],
     ["attachments", "POST", base + "/attachments", upload],
     ["attachments", "POST", base + "/attachments", { ...upload, scoped: true }],
     ["attachments", "GET", base + "/attachments/" + file],
@@ -92,12 +96,15 @@ export const refusedLivePaths = [
 // its rule accepts any object without "replyTo" or "attachments".
 const plainMessage = (method, path, body) => method === "POST" && path === messages && !("attachments" in body);
 
+// One path adds and takes back a reaction, so there both methods are right.
+const ownReaction = (method, path) => (method === "PUT" || method === "DELETE") && path.endsWith("/@me");
+
 // [label, community ID, method, path, body, allowed]
 export function* nearMisses([, method, path, body]) {
     const [plain, query] = path.split("?");
     const withQuery = value => value + (query === undefined ? "" : "?" + query);
     const last = plain.lastIndexOf("/");
-    for (const other of methods) if (other !== method) yield ["method " + other, communityId, other, path, body, false];
+    for (const other of methods) if (other !== method) yield ["method " + other, communityId, other, path, body, ownReaction(other, path)];
     for (const [label, changed] of [
         ["extra segment", withQuery(plain + "/extra")],
         ["trailing slash", withQuery(plain + "/")],
