@@ -34,7 +34,7 @@ const BATCH: usize = 200;
 const BATCH_WORDS: usize = 5_000;
 
 /// Finds the messages with one word in several channels, newest first.
-const WORDS: Index = Index {
+pub(super) const WORDS: Index = Index {
     keys: &[
         ("_id.origin", 1),
         ("_id.community", 1),
@@ -142,11 +142,16 @@ pub(super) fn fingerprint(row: &Document) -> MongoResult<[u8; 32]> {
     Ok(Sha256::digest(bson::to_vec(row).map_err(|_| corrupt())?).into())
 }
 
+/// Finds the messages of one author. No word of a text starts with `@`, so
+/// nobody can write this into a message.
+pub(super) fn author_token(member: &str) -> String {
+    format!("@{member}")
+}
+
 impl Store<'_> {
-    /// The row that a live message must have. No word starts with `@`, so
-    /// nobody can write the author of a message into its text.
+    /// The row that a live message must have.
     pub(super) fn search_row(&self, channel: &str, seq: i64, message: &Message) -> Document {
-        let mut words = vec![format!("@{}", message.author_id)];
+        let mut words = vec![author_token(&message.author_id)];
         words.extend(tokens(&message.content));
         doc! {"_id":self.message_key(channel, seq), "at":message.created, "tokens":words}
     }

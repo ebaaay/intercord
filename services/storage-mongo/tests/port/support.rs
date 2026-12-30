@@ -65,16 +65,19 @@ impl Port {
 
     pub fn start_configured(cmd: Command, max_file_bytes: usize, max_files: usize) -> Self {
         let mut worker = Self::spawn(cmd);
+        let mut ping = worker.send(json!({"op":"ping"}));
+        // Missing until `--upgrade` has filled the word index. search.rs tests it.
+        let search = ping.as_object_mut().unwrap().remove("messageSearch");
+        assert!(search.is_none_or(|version| version == 1));
         assert!(
-            worker.send(json!({"op":"ping"}))
-                == json!({
-                    "ok":true,"origin":ORIGIN,"communityId":COMMUNITY,"direct":true,
-                    "historyPagination":1, "deadlines":1, "profiles":1, "invites":1, "messageAttachments":1,
-                    "forumPagination":1, "memberDirectory":1, "messageActions":1, "messageReactions":1,
-                    "readState":1, "memberRoles":{"version":1},
-                    "discordApi":{"version":1,"guildId":super::discord_guild::id(COMMUNITY)},
-                    "attachmentLimits":{"version":1,"maxFileBytes":max_file_bytes,"maxFilesPerMessage":max_files}
-                })
+            ping == json!({
+                "ok":true,"origin":ORIGIN,"communityId":COMMUNITY,"direct":true,
+                "historyPagination":1, "deadlines":1, "profiles":1, "invites":1, "messageAttachments":1,
+                "forumPagination":1, "memberDirectory":1, "messageActions":1, "messageReactions":1,
+                "readState":1, "memberRoles":{"version":1},
+                "discordApi":{"version":1,"guildId":super::discord_guild::id(COMMUNITY)},
+                "attachmentLimits":{"version":1,"maxFileBytes":max_file_bytes,"maxFilesPerMessage":max_files}
+            })
         );
         assert!(
             worker.send(json!({"op":"settings"}))

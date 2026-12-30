@@ -200,6 +200,7 @@ fn no_command_reads_the_rows_of_other_communities() {
         history_page("b", None),
         again,
         page("b", "general"),
+        json!({"op":"search","session":hash("b"),"content":"Hello","author":id('b')}),
         discord_history::page("b", COMMUNITY, "general", 4),
         reaction,
         reactors,
