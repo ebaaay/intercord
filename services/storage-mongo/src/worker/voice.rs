@@ -2,7 +2,7 @@
 use super::{
     access::{Access, Policy},
     corrupt,
-    dispatch::{gateway, member, Context, Feature, GatewayCommand, MemberCommand},
+    dispatch::{gateway, member, Context, Feature, GatewayCommand, MemberCommand, Worker},
     pairwise, rows, valid_id,
     wire::{request, Digest},
     Failure, Reply, MAX_GENERATION,
@@ -68,7 +68,10 @@ request!(
 );
 
 impl GatewayCommand for VoiceReview {
-    fn run(self, store: &Store<'_>) -> Reply {
+    /// The reviewed seats go on after the answer.
+    const NEEDS_SETTLED: bool = true;
+
+    fn run(self, _: &Worker<'_>, store: &Store<'_>) -> Reply {
         if !(1..=MAX_REVIEW).contains(&self.seats.len())
             || self.seats.iter().any(|seat| {
                 !pairwise(&seat.member)

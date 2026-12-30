@@ -106,5 +106,10 @@ export function useForum(room: Room, tag: string, sort: "latest" | "created", vi
             }
         }
     }
-    return { page, offline, loading, loadingMore, reload, loadMore };
+    function remove(threadId: string) {
+        setState(old => old?.page ? {
+            ...old, page: { ...old.page, threads: old.page.threads.filter(({ thread }) => thread.id !== threadId) }
+        } : old);
+    }
+    return { page, offline, loading, loadingMore, reload, loadMore, remove };
 }

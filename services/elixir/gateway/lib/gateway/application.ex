@@ -5,6 +5,8 @@ defmodule Intercord.Gateway.Application do
 
   @impl true
   def start(_type, _args) do
+    Intercord.Gateway.CrashLog.install()
+
     # As with the guest lab, a test runner with the HTTP server disabled
     # must not read an operator's real keys or launch its persistence worker.
     profile = if Application.fetch_env!(:gateway, Endpoint)[:server], do: MemberConfig.load!()
