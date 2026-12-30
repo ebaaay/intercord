@@ -19,7 +19,12 @@ fn readiness_requires_every_listed_collection_and_index() {
     check(&fixture, true);
     for entry in collections() {
         fixture.rename(entry.name, "elsewhere");
-        check(&fixture, !entry.required);
+        if entry.name == "message_search" {
+            // `--upgrade` makes it anew.
+            assert_eq!(advice(&fixture).lines().count(), 1);
+        } else {
+            check(&fixture, !entry.required);
+        }
         fixture.rename("elsewhere", entry.name);
 
         let rows = db.collection::<Document>(entry.name);

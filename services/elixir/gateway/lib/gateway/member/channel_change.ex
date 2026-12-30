@@ -27,5 +27,6 @@ defmodule Intercord.Gateway.Member.ChannelChange do
   def read(_, _), do: {:error, 503}
 
   @doc "What the client gets."
-  def reply(answer), do: Map.take(answer, ["channel", "retry"])
+  def reply(%{"channel" => _} = answer), do: Map.take(answer, ["channel", "retry"])
+  def reply(answer), do: Map.take(answer, ["role", "retry", "changed"])
 end
