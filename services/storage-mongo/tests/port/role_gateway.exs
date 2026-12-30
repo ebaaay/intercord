@@ -115,7 +115,7 @@ lookup = fn lease, token -> VoiceLeases.lookup(scope, lease, MemberProof.digest(
 assert call.(
          "PUT",
          editor <> "/order",
-         %{from: [spare, role], to: [role, spare], requestId: "move"},
+         %{from: [role, spare], to: [spare, role], requestId: "move"},
          owner
        )["changed"]
 
