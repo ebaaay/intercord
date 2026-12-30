@@ -9,14 +9,15 @@ defmodule Intercord.Gateway.LiveFeed do
   alias Intercord.Gateway.Retro
 
   @window 32
+  @heartbeat 5_000
   # Of one member, with all their sign-ins together. A client has one socket for
   # each open community, and a lost connection keeps its own for up to 45 seconds.
   @max_member_sockets 20
 
   def start_link(_opts), do: GenServer.start_link(__MODULE__, %{}, name: __MODULE__)
 
-  def publish(channel, kind) when kind in [:create, :update, :delete] do
-    GenServer.cast(__MODULE__, {:publish, channel, kind})
+  def publish(channel, kind, latest_changed \\ false) when kind in [:create, :update, :delete] do
+    GenServer.cast(__MODULE__, {:publish, channel, kind, latest_changed})
   end
 
   # Only tells clients to reload. It takes nobody out of a call: a route that
@@ -51,9 +52,9 @@ defmodule Intercord.Gateway.LiveFeed do
   """
   def fingerprint(session), do: :crypto.hash(:sha256, "live socket" <> session)
 
-  def subscribe(channel, cursor) do
-    GenServer.call(__MODULE__, {:subscribe, channel, cursor})
-  end
+  def subscribe(channel, cursor), do: GenServer.call(__MODULE__, {:subscribe, channel, cursor, nil})
+  def subscribe_web(channel, cursor), do: GenServer.call(__MODULE__, {:subscribe, channel, cursor, :web})
+  def web_written(feed, channel, ref), do: GenServer.cast(feed, {:web_written, channel, ref})
 
   @doc "`{:error, :full}` when the member has too many sockets already."
   def subscribe_catalog(origin, community, cursor, member \\ nil) do
@@ -71,13 +72,11 @@ defmodule Intercord.Gateway.LiveFeed do
   end
 
   @impl true
-  def handle_call({:subscribe, channel, cursor}, {pid, _}, state) do
-    case Retro.authorize(channel, :history) do
-      :ok ->
-        subscribe_stream(state, channel, cursor, pid)
-
-      error ->
-        {:reply, error, state}
+  def handle_call({:subscribe, channel, cursor, owner}, {pid, _}, state) do
+    access = if owner == :web, do: Intercord.Gateway.PublicLive.authorize(channel), else: Retro.authorize(channel, :history)
+    case access do
+      :ok -> subscribe_stream(state, channel, cursor, pid, owner)
+      error -> {:reply, error, state}
     end
   end
 
@@ -89,12 +88,18 @@ defmodule Intercord.Gateway.LiveFeed do
       else: {:reply, {:error, :full}, state}
   end
 
-  defp subscribe_stream(state, key, cursor, pid, member \\ nil) do
+  defp subscribe_stream(state, key, cursor, pid, member) do
     current = stream(state, key)
     ready = %{op: "ready", epoch: current.epoch, seq: current.seq}
     frames = replay(current, cursor, ready)
-    next = put_in(current.listeners[Process.monitor(pid)], {pid, member})
-    {:reply, {:ok, frames, self()}, Map.put(state, key, next)}
+    ref = Process.monitor(pid)
+    {owner, answer} =
+      if member == :web,
+        do: {{:web, length(frames) - 1}, {:ok, frames, self(), ref}},
+        else: {member, {:ok, frames, self()}}
+
+    state = Map.put(state, key, put_in(current.listeners[ref], {pid, owner}))
+    {:reply, answer, if(member == :web, do: Map.put_new_lazy(state, :web_tick, &tick/0), else: state)}
   end
 
   defp replay(_, nil, ready), do: [ready]
@@ -107,13 +112,32 @@ defmodule Intercord.Gateway.LiveFeed do
   defp replay(_, _, ready), do: [%{ready | op: "reset"}, ready]
 
   @impl true
+  def handle_cast({:publish, channel, kind, latest_changed}, state) do
+    # Do not even assign a sequence to a write outside the public feed.
+    case Intercord.Gateway.PublicLive.authorize(channel) do
+      :ok ->
+        state =
+          if latest_changed and Map.has_key?(state, :web_tick),
+            do: update_in(state.web_tick.dirty, &MapSet.put(&1, channel)),
+            else: state
+
+        publish_to(state, channel, kind)
+      _ -> {:noreply, state}
+    end
+  end
+
   def handle_cast({:publish, channel, kind}, state) do
-    current = stream(state, channel)
-    seq = current.seq + 1
-    event = %{op: "event", epoch: current.epoch, seq: seq, kind: Atom.to_string(kind)}
-    for {_, {pid, _}} <- current.listeners, do: send(pid, {:live, event})
-    next = %{current | seq: seq, recent: Enum.take([event | current.recent], @window)}
-    {:noreply, Map.put(state, channel, next)}
+    publish_to(state, channel, kind)
+  end
+
+  def handle_cast({:web_written, channel, ref}, state) do
+    case get_in(state, [channel, :listeners, ref]) do
+      {pid, {:web, n}} when is_integer(n) and n > 0 ->
+        {:noreply, put_in(state[channel].listeners[ref], {pid, {:web, n - 1}})}
+
+      _ ->
+        {:noreply, state}
+    end
   end
 
   def handle_cast({:message, scope, channel, kind}, state) do
@@ -122,12 +146,70 @@ defmodule Intercord.Gateway.LiveFeed do
 
   def handle_cast({:tell, scope, message}, state), do: tell(state, scope, message)
 
+  defp publish_to(state, channel, kind) do
+    current = stream(state, channel)
+    seq = current.seq + 1
+    event = %{op: "event", epoch: current.epoch, seq: seq, kind: Atom.to_string(kind)}
+
+    listeners =
+      Map.new(current.listeners, fn {ref, listener} -> {ref, enqueue(ref, listener, event)} end)
+
+    next = %{
+      current
+      | seq: seq,
+        listeners: listeners,
+        recent: Enum.take([event | current.recent], @window)
+    }
+
+    {:noreply, Map.put(state, channel, next)}
+  end
+
+  defp enqueue(ref, {pid, {:web, n}}, event) when is_integer(n) and n < @window do
+    send(pid, {:web_live, ref, event})
+    {pid, {:web, n + 1}}
+  end
+
+  defp enqueue(ref, {pid, {:web, @window}}, _) do
+    send(pid, {:web_end, ref})
+    {pid, {:web, :ended}}
+  end
+
+  defp enqueue(_ref, {_pid, {:web, :ended}} = listener, _), do: listener
+
+  defp enqueue(_ref, {pid, _} = listener, event) do
+    send(pid, {:live, event})
+    listener
+  end
+
   defp tell(state, scope, message) do
     for {_, {pid, _}} <- stream(state, {:catalog, scope}).listeners, do: send(pid, message)
     {:noreply, state}
   end
 
+  defp tick do
+    %{timer: :erlang.start_timer(@heartbeat, self(), :web_tick), dirty: MapSet.new(), listeners: %{}}
+  end
+
   @impl true
+  def handle_info({:timeout, timer, :web_tick}, %{web_tick: %{timer: timer, dirty: dirty}} = state) do
+    streams = Map.delete(state, :web_tick)
+    readers = for {key, stream} <- streams, {ref, {_, {:web, n}} = reader} <- stream.listeners,
+                  is_integer(n), do: {key, ref, reader}
+
+    if readers == [] do
+      {:noreply, streams}
+    else
+      {revision, public} = Retro.public_index()
+      beat = {:beat, revision, not MapSet.disjoint?(dirty, public)}
+      next = Enum.reduce(readers, streams, fn {key, ref, reader}, acc ->
+        put_in(acc[key].listeners[ref], enqueue(ref, reader, beat))
+      end)
+      {:noreply, Map.put(next, :web_tick, tick())}
+    end
+  end
+
+  def handle_info({:timeout, _, :web_tick}, state), do: {:noreply, state}
+
   def handle_info({:DOWN, ref, :process, _, _}, state) do
     # The lab has a fixed set of channels. No state is kept for a dead socket.
     {:noreply,

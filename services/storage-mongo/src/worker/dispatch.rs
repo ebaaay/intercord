@@ -773,6 +773,8 @@ mod tests {
                 "message_delete",
                 "message_page",
                 "ownership",
+                "react",
+                "reactors",
                 "read_state",
                 "renew"
             ]
@@ -850,6 +852,9 @@ mod tests {
                 "message_page",
                 "move_channel",
                 "post",
+                "react",
+                "reactions_remove",
+                "reactors",
                 "remove_timeout",
                 "sync_channel_permissions",
                 "timeouts",

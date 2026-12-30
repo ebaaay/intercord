@@ -457,7 +457,7 @@ export function parseMessagePage(doc: unknown, before?: bigint, since?: string):
         memberMessageSequence(item);
         return item as string;
     });
-    const page = historyRows({ messages, authors, nextCursor }, before, parseMemberMessage, updated);
+    const page = historyRows({ messages, authors, nextCursor }, before, parseMemberMessage, updated, true);
     const existing = new Set([...page.messages, ...updated].map(message => message.id));
     if (!ascending(updated.map(message => message.id)) || !ascending(deleted) || deleted.some(item => existing.has(item))) {
         throw new Error("Invalid message changes");
@@ -476,7 +476,7 @@ export function parseHistoryPage(doc: unknown, before?: bigint, allowAttachments
 }
 
 function historyRows(doc: Record<string, unknown>, before: bigint | undefined, parse: (item: unknown) => Message,
-    updated: Message[]): HistoryPage {
+    updated: Message[], allowShort = false): HistoryPage {
     // The authors of changed messages outside the page count as well.
     if (!Array.isArray(doc.messages) || !Array.isArray(doc.authors) ||
         doc.messages.length > 50 || doc.authors.length > 50 + updated.length) throw new Error("Invalid member history page");
@@ -509,7 +509,7 @@ function historyRows(doc: Record<string, unknown>, before: bigint | undefined, p
     else {
         if (typeof doc.nextCursor !== "string") throw new Error("Invalid member history cursor");
         const sequence = parseMemberHistoryCursor(doc.nextCursor);
-        if (messages.length !== 50 || sequence !== sequences[0]) throw new Error("Invalid member history cursor");
+        if ((!allowShort && messages.length !== 50) || sequence !== sequences[0]) throw new Error("Invalid member history cursor");
         nextCursor = doc.nextCursor;
     }
     return { messages, authors: [...authors], nextCursor };
