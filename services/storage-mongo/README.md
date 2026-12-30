@@ -208,13 +208,14 @@ It reads all rows as they were at one moment, so the community can stay in use, 
 - a missing collection or index, a row that the worker cannot read, and a collection that this version does not know, unless its rows name another community,
 - the owner, roles, timeouts, bans, consents, invites, names and removed channels, compared with the members and the audit history, for example an invite that was revoked but exists, or a member who is banned,
 - joins, departures, kicks, timeouts and ownership transfers that the audit history should have but does not, or the other way round,
-- messages without their request receipt, and the reverse,
+- messages and uploads without their request receipt, and the reverse,
 - edits and deletions without their receipt or their row in `message_changes`, a deleted message that exists again, and a receipt that still describes one,
 - reactions whose counts differ from who reacted, or whose message never existed,
 - a gap in the numbers of a channel's messages or changes, and read marks beyond the last message,
-- messages that differ from their receipt or last edit.
+- messages and uploads that differ from their receipt or last edit,
+- every attachment: its row, its receipt, its file, the SHA-256 of its content, and that nobody but the uploader can open one that is in no message.
 
-**This version checks only a part of the community.** Not yet: uploads and their files, the forum, and whether the message counter fits. Every answer names each of these in a line that starts with `NOT CHECKED`, with the number of rows that were not checked, and the exit code is never 0. So exit code 2 without a `PROBLEM` line says that nothing is wrong in the part that was checked, and nothing about the rest.
+**This version checks only a part of the community.** Not yet: the forum, and whether the message counter fits. Every answer names each of these in a line that starts with `NOT CHECKED`, with the number of rows that were not checked, and the exit code is never 0. So exit code 2 without a `PROBLEM` line says that nothing is wrong in the part that was checked, and nothing about the rest.
 
 | Exit code | Meaning |
 | --- | --- |
@@ -223,12 +224,11 @@ It reads all rows as they were at one moment, so the community can stay in use, 
 | 2 | No damage in the part that was checked, or the check could not be completed, or the command is not known. Stderr says why |
 
 ```text
-Checked 63 rows and 0 attachment files.
-PROBLEM messages: messages that are missing: 1
-NOT CHECKED attachments: rows that this version cannot check yet: 3
+Checked 75 rows and 1 attachment files.
+PROBLEM attachments: files that are missing: 1
 ```
 
-The output holds no names, IDs or content. One lost row can cause several problems. A damaged row does not stop the check. Versions from before `--verify` answer it with exit code 1 and no output, so a script should also look for `Checked`.
+The output holds no names, IDs or content. One lost row can cause several problems. A damaged row or file does not stop the check. Without `INTERCORD_ATTACHMENT_OBJECT_DIR` the files are not read: a line that starts with `NOT CHECKED` says how many, and the exit code is 2 unless there is other damage. Versions from before `--verify` answer it with exit code 1 and no output, so a script should also look for `Checked`.
 
 The exit code is also 2 for a community that still needs [`--upgrade`](#upgrading-an-existing-community), and other damage is reported all the same. A community that a newer version has upgraded is not read at all.
 
@@ -236,7 +236,9 @@ The exit code is also 2 for a community that still needs [`--upgrade`](#upgradin
 
 A line that starts with `Note` is not damage:
 
-- `older data` was written by a version that stored less, and the worker still accepts it: removed channels without a record of it (before [#161](https://github.com/ebaaay/intercord/pull/161)), and timeouts that were numbered from zero after someone joined again (before [#207](https://github.com/ebaaay/intercord/pull/207)). If this community never ran such a version, treat the note as a loss.
+- `files without an upload` are left by an upload that failed. They are also what remains if the rows of an upload that nobody posted are lost.
+- `older data` was written by a version that stored less, and the worker still accepts it: uploads without a receipt (before [#173](https://github.com/ebaaay/intercord/pull/173)), removed channels without a record of it (before [#161](https://github.com/ebaaay/intercord/pull/161)), and timeouts that were numbered from zero after someone joined again (before [#207](https://github.com/ebaaay/intercord/pull/207)). An upload counts as damage instead if it is newer than the first one that is stored as a file or has an ID of its own, because those always had a receipt. So does a removed channel with a message that is newer than the first upload or thread. If this community never ran such a version, treat the note as a loss.
+- `files that only their uploader can open` were posted by an older worker after the upgrade. Run `--upgrade` again.
 - `reactions that an older worker left` belong to a message that a worker from before [#333](https://github.com/ebaaay/intercord/pull/333) deleted. Nobody can see them.
 - `names of an earlier membership` were left by a worker from before [#408](https://github.com/ebaaay/intercord/pull/408). Nobody can see them.
 - `values that differ from the last save` and `values that clients cannot show` are community settings that were changed in the database. If nobody did that, treat the note as damage.
@@ -250,10 +252,12 @@ It cannot notice a loss that nothing else records:
 - who gave the ownership away in the first transfer, if that one has no receipt,
 - the name and picture that a sign-in told,
 - older community settings, or a Discord ID that is missing or belongs to another member,
-- the time of a chat message, as long as the day is right, and an edit that a later one replaced,
+- the time of a chat message, as long as the day is right, the time of an edit, and an edit that a later one replaced,
+- which message an edited message answers, and whether it shows another file of the same author in the same channel,
 - the newest message of a channel that is lost together with its receipt, if nobody has read, changed or answered it,
 - the record of a moderator who took reactions away,
-- all reactions of a community lost at once. A part of them is noticed, because the counts no longer fit,
+- all reactions of a message lost at once, its counts and the rows of its members. A part of them is noticed, because the counts no longer fit,
+- the newest row of a channel in `message_changes`, if it was for a reaction,
 - what a member has read, and their recent times in `message_limits` and `reaction_limits`,
 - several collections that are all from the same older moment, for example `messages`, `nonces` and `chat_counters`, or `attachments` and `attachment_nonces`. Always restore a whole backup.
 

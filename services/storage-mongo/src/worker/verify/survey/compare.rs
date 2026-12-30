@@ -1,8 +1,15 @@
 //! Compare the rows with each other, once all have been read.
-use super::{Asked, Change, Moderated, Name, Survey, TimeoutStep, NO_ROW, UNREADABLE};
-use crate::worker::{upgrade, MAX_MEMBERS};
+use super::{
+    Asked, Change, Details, Moderated, Name, Survey, TimeoutStep, Upload, NO_ROW, UNREADABLE,
+};
+use crate::worker::{attachment, attachment_objects::AttachmentObjects, upgrade, MAX_MEMBERS};
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use intercord_storage::roles::{self, Config, Role};
-use std::collections::{HashMap, HashSet};
+use mongodb::error::Result as MongoResult;
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    io,
+};
 
 /// The collection that is damaged, and how.
 type Problem = (&'static str, &'static str);
@@ -16,11 +23,17 @@ impl Survey<'_> {
             self.note(collection, what);
         }
         // Lost rows look the same, but the worker refuses to start either way.
-        if !upgrade::complete(&self.upgrades) {
+        let upgraded = upgrade::complete(&self.upgrades);
+        if !upgraded {
             self.unchecked(
                 "upgrades",
                 "what --upgrade changes, because it has not finished",
             );
+        }
+        let (problems, notes) = self.open_files();
+        self.add(problems);
+        for (collection, what) in notes.into_iter().filter(|_| upgraded) {
+            self.note(collection, what);
         }
         let problems = [
             self.single_rows(),
@@ -36,6 +49,7 @@ impl Survey<'_> {
             self.message_log(),
             self.reactions(),
             self.reads(),
+            self.uploads(),
         ];
         self.add(problems.into_iter().flatten());
     }
@@ -44,6 +58,13 @@ impl Survey<'_> {
     /// still accepts.
     fn older_data(&self) -> Vec<Problem> {
         let mut found = Vec::new();
+        for _ in self
+            .uploads_without_receipt()
+            .iter()
+            .filter(|older| **older)
+        {
+            found.push(("attachments", "older data, uploads without a receipt"));
+        }
         for _ in self.channels_without_tombstone() {
             found.push((
                 "messages",
@@ -632,6 +653,22 @@ impl Survey<'_> {
             }
         }
         problems.extend(self.deletions(&answered));
+        for shown in &self.shown {
+            match self.uploads.get(&shown.file) {
+                None if self.withdrawn.contains_key(&shown.file) => {
+                    problems.push(("attachments", "withdrawn files that a message shows"));
+                }
+                None => problems.push(("attachments", "uploads that are missing")),
+                Some(upload)
+                    if upload.author != shown.author
+                        || self.names.get(&upload.channel) != Some(&shown.channel)
+                        || upload.details != shown.details =>
+                {
+                    problems.push(("attachments", "uploads that differ from their message"));
+                }
+                Some(_) => {}
+            }
+        }
         problems
     }
 
@@ -769,7 +806,9 @@ impl Survey<'_> {
     /// from before that left the row under the older generation.
     fn reads(&self) -> Vec<Problem> {
         let mut problems = Vec::new();
-        let channels = self.known_channels();
+        // Messages in a channel that was removed without a record get a note.
+        let mut channels = self.known_channels();
+        channels.extend(self.channels_without_tombstone());
         let mut newest: HashMap<Name, i64> = HashMap::new();
         for (channel, seq) in self.messages.keys().chain(self.deleted.keys()) {
             let last = newest.entry(*channel).or_default();
@@ -806,9 +845,191 @@ impl Survey<'_> {
         }
         problems
     }
+
+    /// Whether the readers of a channel can open exactly the files that its
+    /// messages show. An older worker says nothing about files that it posts,
+    /// and `--upgrade` repairs that.
+    fn open_files(&self) -> (Vec<Problem>, Vec<Problem>) {
+        let (mut problems, mut notes) = (Vec::new(), Vec::new());
+        let shown: HashSet<_> = self.shown.iter().map(|shown| shown.file.as_str()).collect();
+        for (file, upload) in self.uploads.iter().filter(|(_, upload)| !upload.revoked) {
+            match (upload.open, shown.contains(file.as_str())) {
+                (true, false) => {
+                    problems.push(("attachments", "open files that no message shows"));
+                }
+                (false, true) => notes.push((
+                    "attachments",
+                    "files that only their uploader can open until --upgrade runs again",
+                )),
+                _ => {}
+            }
+        }
+        (problems, notes)
+    }
+
+    /// Each upload has exactly one receipt too. `read_files` compares the
+    /// content.
+    fn uploads(&self) -> Vec<Problem> {
+        let mut problems = Vec::new();
+        let channels = self.known_channels();
+        for upload in self.uploads.values() {
+            if !self.people.contains_key(&upload.author) {
+                problems.push(("attachments", "uploads of an unknown member"));
+            }
+            let channel = self.names.get(&upload.channel);
+            if !channel.is_some_and(|channel| channels.contains(channel)) {
+                problems.push(("attachments", "uploads in an unknown channel"));
+            }
+        }
+        for receipt in &self.upload_receipts {
+            match self.uploads.get(&receipt.file) {
+                None if self.withdrawn.contains_key(&receipt.file) => {
+                    problems.push(("attachment_nonces", "receipts of withdrawn files"));
+                }
+                None => problems.push(("attachments", "uploads that are missing")),
+                Some(upload)
+                    if self.names.get(&receipt.author) != Some(&upload.author)
+                        || upload.nonce != receipt.nonce =>
+                {
+                    problems.push(("attachments", "uploads that differ from their receipt"));
+                }
+                Some(_) => {}
+            }
+        }
+        for _ in self
+            .uploads_without_receipt()
+            .iter()
+            .filter(|older| !**older)
+        {
+            problems.push(("attachment_nonces", "uploads without a receipt"));
+        }
+        problems
+    }
+
+    /// Uploads that have none, and whether each can be from before receipts.
+    /// Those workers kept every file in its row, under an ID made from its
+    /// content. The kinds of upload that came later always had a receipt, so
+    /// nothing after the first of those can be that old. An older upload can have
+    /// one too, because the worker adds it when it sees the request again.
+    fn uploads_without_receipt(&self) -> Vec<bool> {
+        let receipts = self.upload_receipts.iter();
+        let answered: HashSet<_> = receipts.map(|receipt| receipt.file.as_str()).collect();
+        let (with, without): (Vec<_>, Vec<_>) =
+            (self.uploads.iter()).partition(|(file, _)| answered.contains(file.as_str()));
+        let newer = with.into_iter().map(|(_, upload)| upload);
+        let newer = newer.filter(|upload| upload.in_file || !upload.named_by_content);
+        let first = newer.map(|upload| upload.created_at).min();
+        let older = |upload: &Upload| {
+            !upload.in_file
+                && upload.named_by_content
+                && first.is_none_or(|first| upload.created_at <= first)
+        };
+        without.iter().map(|(_, upload)| older(upload)).collect()
+    }
+
+    /// Read every attachment file, and compare the content of all uploads with
+    /// their rows and with the requests that made them.
+    pub(in crate::worker::verify) fn read_files(&mut self, objects: Option<&AttachmentObjects>) {
+        let mut problems = Vec::new();
+        // Uploads of the same content share a file.
+        let mut files: BTreeMap<(String, i64), Vec<String>> = BTreeMap::new();
+        for (id, upload) in &self.uploads {
+            if upload.in_file && !upload.revoked {
+                let Details { sha256, size, .. } = &upload.details;
+                let uploads = files.entry((sha256.clone(), *size)).or_default();
+                uploads.push(id.clone());
+            }
+        }
+        match objects {
+            None => {
+                for _ in &files {
+                    self.unchecked(
+                        "attachments",
+                        "files, because INTERCORD_ATTACHMENT_OBJECT_DIR is not set",
+                    );
+                }
+            }
+            Some(objects) => {
+                for ((digest, size), uploads) in &files {
+                    let bytes = match objects.get(digest, usize::try_from(*size).unwrap_or(0)) {
+                        Ok(bytes) => bytes,
+                        Err(error) => {
+                            let what = match error.kind() {
+                                io::ErrorKind::NotFound => "files that are missing",
+                                // The worker also refuses a file that others
+                                // can read.
+                                io::ErrorKind::InvalidData => {
+                                    "files that are damaged or not private"
+                                }
+                                // A bad disk, or a file of another user.
+                                _ => "files that cannot be opened or read",
+                            };
+                            problems.push(("attachments", what));
+                            continue;
+                        }
+                    };
+                    self.files += 1;
+                    let data = STANDARD.encode(bytes);
+                    for id in uploads {
+                        if let Some(upload) = self.uploads.get_mut(id) {
+                            upload.requests = upload.requests(&data).ok();
+                        }
+                    }
+                }
+                // The file of a withdrawn upload stays until a clean-up.
+                let known: HashSet<_> = (self.uploads.values())
+                    .map(|upload| &upload.details.sha256)
+                    .chain(self.withdrawn.values().flatten())
+                    .map(String::as_str)
+                    .collect();
+                match objects.strays(|digest| known.contains(digest)) {
+                    Ok(strays) => {
+                        for _ in 0..strays {
+                            self.note("attachments", "files without an upload");
+                        }
+                    }
+                    Err(_) => self.unchecked("attachments", "whether files have an upload"),
+                }
+            }
+        }
+        for receipt in &self.upload_receipts {
+            let upload = self.uploads.get(&receipt.file);
+            let Some((upload, [plain, scoped])) =
+                upload.and_then(|upload| Some((upload, upload.requests.as_ref()?)))
+            else {
+                continue;
+            };
+            let named =
+                |hash| attachment::own_id(self.store.scope, &receipt.author, &receipt.nonce, hash);
+            let matches = if receipt.file == format!("att-{}", upload.details.sha256) {
+                receipt.hash == *plain
+            } else {
+                // Only the first workers that made such IDs asked for the flag.
+                [plain, scoped].contains(&&receipt.hash)
+                    && named(&receipt.hash).is_ok_and(|id| id == receipt.file)
+            };
+            if !matches {
+                problems.push(("attachments", "uploads that differ from their receipt"));
+            }
+        }
+        self.add(problems);
+    }
 }
 
 /// Before 2026-12-26, a member who joined again started with timeout zero.
 fn restarted(earlier: &TimeoutStep, later: &TimeoutStep) -> bool {
     later.revision == 0 && later.generation > earlier.generation
+}
+
+impl Upload {
+    pub(super) fn requests(&self, data: &str) -> MongoResult<[String; 2]> {
+        let Details {
+            filename,
+            content_type,
+            ..
+        } = &self.details;
+        let hash =
+            |scoped| attachment::request_hash(&self.channel, filename, content_type, data, scoped);
+        Ok([hash(false)?, hash(true)?])
+    }
 }
