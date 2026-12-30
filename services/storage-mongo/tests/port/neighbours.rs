@@ -181,6 +181,7 @@ fn no_command_reads_the_rows_of_other_communities() {
         by("auth", "b"),
         by("channels", "b"),
         by("directory", "b"),
+        discord_guild::request("b", COMMUNITY),
         by("ownership", "a"),
         by("roles", "a"),
         json!({"op":"read_state","session":hash("b")}),

@@ -157,6 +157,9 @@ fn every_command_during_a_timeout() {
         if command.op == "discord_messages" {
             request = discord_history::page("muted", COMMUNITY, "general", 4);
         }
+        if command.op == "discord_guild" {
+            request = discord_guild::request("muted", COMMUNITY);
+        }
         // The command can remove an own reaction, and msg-1 was deleted above.
         if command.op == "react" {
             request["reacted"] = json!(false);
@@ -188,7 +191,7 @@ fn every_command_during_a_timeout() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:?}");
-    assert_eq!(works.len(), 18, "{works:?}");
+    assert_eq!(works.len(), 19, "{works:?}");
 
     // The session renews, and they may leave. Coming back does not help.
     let mut renew = session("renew", "muted");
