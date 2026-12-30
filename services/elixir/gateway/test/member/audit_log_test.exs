@@ -74,6 +74,45 @@ defmodule Intercord.Gateway.Member.AuditLogTest do
            }
   end
 
+  test "accepts an entry at the field limits", %{token: token, actor: actor} do
+    max = 9_223_372_036_854_775_807
+    id = Integer.to_string(max)
+    target = String.duplicate("t", 128)
+    reason = String.duplicate("🛠", 512)
+    text = String.duplicate("🛠", 256)
+
+    changes = [
+      %{key: String.duplicate("x", 64), id: target, old: -max, new: text}
+      | for(n <- 2..25, do: %{key: "future#{n}", new: n})
+    ]
+
+    item =
+      Map.merge(entry(actor, id), %{
+        action: 65_535,
+        reason: reason,
+        changes: changes,
+        count: max,
+        cut: true
+      })
+
+    assert %{"entries" => [shown], "next" => ^id} =
+             token |> page(%{entries: [item], next: id}) |> json_response(200)
+
+    assert %{
+             "id" => ^id,
+             "action_type" => 65_535,
+             "reason" => ^reason,
+             "options" => %{"count" => ^id},
+             "cut" => true,
+             "changes" => [first | rest]
+           } = shown
+
+    assert %{"old_value" => -max, "new_value" => text, "target_id" => target} ==
+             Map.delete(first, "key")
+
+    assert length(rest) == 24
+  end
+
   test "a query is passed on only in its one form", %{token: token, actor: actor} do
     empty = %{entries: [], next: nil}
 
@@ -168,6 +207,7 @@ defmodule Intercord.Gateway.Member.AuditLogTest do
     asked = %{"limit" => 1, "before" => "900", "action" => 20}
     query = "?limit=1&before=900&action=20"
     earlier = %{good | id: "899"}
+    assert page(token, %{entries: [earlier], next: "899"}, query, asked).status == 200
     assert page(token, %{entries: [earlier], next: "5"}, query, asked).status == 200
     assert page(token, %{entries: [], next: "5"}, query, asked).status == 200
 

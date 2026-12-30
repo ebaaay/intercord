@@ -15,6 +15,7 @@ import { validInviteCode } from "./inviteCodes";
 import { createInvites } from "./membershipInvites";
 import { createModeration, type ModerationAction } from "./membershipModeration";
 import { createOwnership } from "./membershipOwnership";
+import { type AuditQuery, createAudit } from "./membershipAudit";
 import { createReadState, READ_FLUSH_MS, type ReadMark } from "./membershipReadState";
 import { createRenewal } from "./membershipRenewal";
 import { allowedLivePath, allowedMemberRequest, allowedRequest, memberRequests } from "./membershipRequests";
@@ -374,6 +375,7 @@ function session(route: Driver, owner: Owner, target: Destination) {
     }
 
     return {
+        ...createAudit(feature("audit")),
         ...createChannelEditor(feature("channelEditor")),
         ...createChannels(feature("channels")),
         ...createInvites(feature("invites")),
@@ -631,6 +633,12 @@ export function createDesktopMembership(driver: Driver) {
             const status = session?.status();
             if (!session || status?.state !== "active") return Promise.reject(new Error("No member session"));
             return session.bans(status.memberId, after);
+        },
+        auditLog(sender: Sender, visit: string, query?: AuditQuery) {
+            const session = find(sender, visit)?.session;
+            const status = session?.status();
+            if (!session || status?.state !== "active") return Promise.reject(new Error("No member session"));
+            return session.auditLog(status.memberId, query);
         },
         voiceAdmit(sender: Sender, visit: string, channelId: string, seat: "listen" | "publish") {
             const owner = find(sender, visit);
