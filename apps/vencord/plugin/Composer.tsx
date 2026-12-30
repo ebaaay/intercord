@@ -9,6 +9,7 @@ import type { MouseEvent, ReactNode } from "react";
 import { attachmentApi } from "./api";
 import { canAttach, canPost, type Member } from "./chat";
 import { DEFAULT_ATTACHMENT_LIMITS } from "./attachment";
+import { forumMemberName } from "./memberProfile";
 import { authorColor } from "./nameColor";
 import { ReplyBar } from "./replyBar";
 import { escapeFirst, handleSubmitKey } from "./messageKeys";
@@ -68,7 +69,7 @@ export function Composer({ room, people, draft, update, send, sent, clearSearch 
     people: Member[]; room: Room; draft: Draft; update: (change: DraftChange) => void; send: SendDraft; sent: () => void;
 }) {
     const { channel, server, session } = room;
-    const sender = session ? people.find(person => person.id === session.memberId)?.name ?? session.memberLabel : "Lab guest";
+    const sender = session ? forumMemberName(people, session.memberId) : "Lab guest";
     const audience = session ? "as " + sender : "publicly as Lab guest";
     const { text, failedNonce, refused, reply, limited } = draft;
     const rules = limitRules(room);

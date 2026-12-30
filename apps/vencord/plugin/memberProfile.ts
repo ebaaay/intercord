@@ -59,13 +59,26 @@ const mixed = /^(?=.*\p{Script=Latin})(?=.*[\p{Script=Cyrillic}\p{Script=Greek}]
 
 type Person = { id: string; profile?: Profile; };
 
+// Somebody without a name here, such as an author who has left.
+export function neutralName(id: string) {
+    return "Member " + id.slice(2, 10);
+}
+
+// What every screen calls a member. `memberLabels` has chosen the name.
+export function forumMemberName(members: { id: string; name: string; }[], id: string) {
+    return members.find(member => member.id === id)?.name ?? neutralName(id);
+}
+
 // What each member is called on screen. Anybody can copy a name, so one that
 // sounds like a rank or like the neutral label is not used, and one that another
-// member also goes by gets the user name beside it.
+// member also goes by gets the user name beside it. So does one that ends in
+// brackets, or it could copy "Ann (ann1)" as a whole.
 export function memberLabels(people: Person[], roles: string[]) {
     const ranks = new Set([...reserved, ...roles.map(sound)]);
     const taken = (text: string) => ranks.has(sound(text)) || text.split(/\s+/).some(word => mixed.test(word)) ||
         /^\s*member\s+[\w-]{8}\s*$/iu.test(text.normalize("NFKC").replace(/\p{Default_Ignorable_Code_Point}/gu, ""));
+    const bracketed = (text: string) =>
+        /\p{Ps}.*\p{Pe}$/u.test(text.normalize("NFKC").replace(/[\p{Default_Ignorable_Code_Point}\p{White_Space}]/gu, ""));
     const count = (of: (profile: Profile) => (string | undefined)[]) => {
         const found = new Map<string, number>();
         for (const { profile = {} } of people) {
@@ -82,11 +95,11 @@ export function memberLabels(people: Person[], roles: string[]) {
         const short = id.slice(2, 10);
         const handle = username && !taken(username) ? username : undefined;
         const shown = name && !taken(name) ? name : handle;
-        if (!shown) return [id, "Member " + short];
+        if (!shown) return [id, neutralName(id)];
         const key = sound(shown);
         // Discord gives a user name to one account only, so its owner keeps it.
         const own = username !== undefined && sound(username) === key;
         const others = own ? usernames.get(key)! - 1 : names.get(key)! - (name && sound(name) === key ? 1 : 0);
-        return [id, others > 0 ? `${shown} (${own ? short : handle ?? short})` : shown];
+        return [id, others > 0 || bracketed(shown) ? `${shown} (${own && others > 0 ? short : handle ?? short})` : shown];
     }));
 }

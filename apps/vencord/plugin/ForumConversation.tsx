@@ -14,7 +14,8 @@ import { InviteWarning } from "./InviteWarning";
 import { RateLimitNotice, useSecondsLeft } from "./RateLimitNotice";
 import { TimeoutNotice } from "./TimeoutNotice";
 import type { Room } from "./room";
-import { forumMemberName, useForum } from "./forumList";
+import { useForum } from "./forumList";
+import { forumMemberName } from "./memberProfile";
 import { ForumThreadView, type ReplyDraft } from "./ForumThreadView";
 import { RowList, useListItem } from "./listNavigator";
 
@@ -226,7 +227,7 @@ export function ForumConversation({ room: given, expanded, toggle, restoreAdmiss
                                     {thread.locked && <span className="ic-forum-flag">Locked</span>}
                                     {thread.archived && <span className="ic-forum-flag">Archived</span>}
                                 </span>
-                                <span className="ic-forum-sub">{forumMemberName(people, starter.authorId)} · {new Date(starter.createdAt).toLocaleString()}</span>
+                                <span className="ic-forum-sub"><bdi>{forumMemberName(people, starter.authorId)}</bdi> · {new Date(starter.createdAt).toLocaleString()}</span>
                                 <span className="ic-forum-preview">{starter.content}</span>
                         </ThreadRow>)}
                     </RowList>

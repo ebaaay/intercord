@@ -11,7 +11,7 @@ const hooks = registerHooks({
     }
 });
 const { readMemberDirectory } = await import("../plugin/memberDirectory.ts");
-const { memberLabels } = await import("../plugin/memberProfile.ts");
+const { forumMemberName, memberLabels } = await import("../plugin/memberProfile.ts");
 hooks.deregister();
 
 const id = letter => "m_" + letter.repeat(43);
@@ -42,6 +42,16 @@ test("a name that somebody else goes by gets the user name beside it", () => {
     }
     // Only a community that invents people gives two the same user name.
     assert.deepEqual(labels([{ username: "alice" }, { username: "alice" }]), ["alice (aaaaaaaa)", "alice (bbbbbbbb)"]);
+});
+
+test("a name that copies another member's whole label stays apart", () => {
+    const anns = [{ global_name: "Ann", username: "ann1" }, { global_name: "Ann", username: "ann2" }];
+    for (const copy of ["Ann (ann1)", "Ann （ann1）", "Ann [ann1]", "Ann (ann1)\u200b"]) {
+        assert.deepEqual(labels([...anns, { global_name: copy, username: "mallory" }]),
+            ["Ann (ann1)", "Ann (ann2)", `${copy} (mallory)`], copy);
+        assert.equal(labels([...anns, { global_name: copy }])[2], `${copy} (cccccccc)`, copy);
+    }
+    assert.deepEqual(labels([{ global_name: "Ann :)", username: "ann1" }]), ["Ann :)"]);
 });
 
 test("a name that sounds like a rank, a mention or the neutral label is not used", () => {
@@ -127,7 +137,7 @@ test("the message box calls a member what the member list does", () => {
     const { Composer } = runtime.load("Composer.tsx", "Composer");
     const room = {
         channel: { id: "general", name: "general", type: "text", canSend: true }, server: { origin: "https://a.example", members: [], canSend: true },
-        session: { memberId: id("a"), memberLabel: neutral("a") }
+        session: { memberId: id("a") }
     };
     const box = people => {
         runtime.render(Composer, { room, people, draft: { text: "", plain: true }, update() {}, send() {}, sent() {} });
@@ -156,4 +166,23 @@ test("handing over ownership names the account beside a claimed name", () => {
     const target = { id: id("a"), name: "Ann", discordId: account };
     assert.match(shown({ ...target, profile: { global_name: "Ann" } }), new RegExp("Discord account " + account + ". Nobody has checked that"));
     assert.doesNotMatch(shown(target), /Discord account/);
+});
+
+test("somebody who is not listed keeps the neutral label", () => {
+    const members = [{ id: id("a"), name: "Ann" }];
+    assert.equal(forumMemberName(members, id("a")), "Ann");
+    assert.equal(forumMemberName(members, id("b")), neutral("b"));
+});
+
+test("a new message is read out with its author's name, also after they left", () => {
+    const say = letter => {
+        const messages = [{ id: "msg-1", authorId: id("c"), content: "Old" }, { id: "msg-2", authorId: id(letter), content: "Hello" }];
+        const ui = createRuntime(), view = ui.load("Announcements.tsx", "").Announcements;
+        const people = [{ id: id("a"), name: "Ann" }];
+        ui.render(view, { messages: messages.slice(0, 1), people, own: id("c") });
+        ui.render(view, { messages, people, own: id("c") });
+        return ui.text();
+    };
+    assert.equal(say("a"), "Ann: Hello");
+    assert.equal(say("b"), neutral("b") + ": Hello");
 });

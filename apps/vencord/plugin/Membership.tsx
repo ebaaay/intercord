@@ -94,7 +94,6 @@ export interface MemberVisit {
     origin: string;
     id: string;
     memberId: string;
-    memberLabel: string;
     admissionFocus?: AdmissionFocus;
     // Settles once a session that is over shows so.
     check: () => void | Promise<void>;
@@ -266,7 +265,6 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
 
     function ready(host: Destination, status: Extract<MembershipStatus, { memberId: string; }>) {
         const { memberId } = status;
-        const memberLabel = "Member " + memberId.slice(2, 10);
         function verify(next: MembershipStatus) {
             if (next.state === "expired") return expired();
             if (next.state !== status.state || !("memberId" in next) || next.memberId !== memberId) disconnected(next);
@@ -361,7 +359,7 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
                 }
             },
             onEnding(lifetime) { if (current === screen) readLifetime = lifetime; },
-            visit, memberId, memberLabel, domain: host.domain, origin: host.origin, id: host.id, admissionFocus,
+            visit, memberId, domain: host.domain, origin: host.origin, id: host.id, admissionFocus,
             check: () => check(),
             disconnect: () => { if (current === screen) disconnected(); },
             async signOut() {

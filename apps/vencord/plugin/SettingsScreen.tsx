@@ -65,6 +65,11 @@ export function settingsFor(address: string) {
     return source && sectionsFor(source.current()).length ? () => openSettings(source) : undefined;
 }
 
+// The people of an open community, for the dialogs outside its screen.
+export function membersAt(address: string) {
+    return sources.get(address)?.current().members ?? [];
+}
+
 // The owner cannot leave. Until the community has said who that is, nobody is offered to.
 export function mayLeave(address: string) {
     const source = sources.get(address);

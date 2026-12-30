@@ -203,6 +203,10 @@ test("the list names the maker, use and end of each invite, and revokes only aft
     await view.ui.settle();
     const rows = () => view.ui.all(({ type }) => type === "li").map(node => view.ui.text(node));
     assert.match(rows()[0], /Made by Member BBBBBBBB3 of 10 used/);
+    const named = dialog("InviteManager", { list: async () => ({ state: "listed", all: true, invites }) },
+        { membersAt: address => address === pin.address ? [{ id: bob, name: "Bo" }] : [] });
+    await named.ui.settle();
+    assert.match(named.ui.text(), /Made by Bo3 of 10 used/);
     assert.match(rows()[1], /Made by you0 of 1 used/);
     assert.match(rows()[2], /Added by the operator4 left/);
     const first = () => view.ui.all(({ props }) => props["aria-label"]?.startsWith("Revoke invite. Made by Member"))[0];

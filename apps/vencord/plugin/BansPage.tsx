@@ -1,6 +1,7 @@
 import { Button } from "@components/Button";
 import { TextInput, useEffect, useMemo, useRef, useState } from "@webpack/common";
 
+import { neutralName } from "./memberProfile";
 import type { Ban } from "./membershipModeration";
 import { openModeration } from "./ModerationDialog";
 import { SettingsForm, type SettingsPageProps, useSettingsStatus } from "./SettingsParts";
@@ -8,13 +9,9 @@ import { SettingsForm, type SettingsPageProps, useSettingsStatus } from "./Setti
 // The host sends 100 at a time. Read this many pages without being asked.
 const PAGES = 10;
 
-function memberName(id: string) {
-    return "Member " + id.slice(2, 10);
-}
-
 export function matchesBan(ban: Ban, search: string) {
     const words = search.toLowerCase().trim();
-    return [ban.discordId, ban.member, memberName(ban.member), ban.reason].some(text => text?.toLowerCase().includes(words));
+    return [ban.discordId, ban.member, neutralName(ban.member), ban.reason].some(text => text?.toLowerCase().includes(words));
 }
 
 export function BansPage({ session, source, server, guard }: SettingsPageProps) {
@@ -73,18 +70,18 @@ export function BansPage({ session, source, server, guard }: SettingsPageProps) 
         {!busy && !more && !bans.length && <p>Nobody is banned.</p>}
         <ul className="ic-bans">
             {found.map(ban => {
-                const name = memberName(ban.member);
+                const name = neutralName(ban.member);
                 return <li key={ban.member}>
                     <div>
                         <strong>{name}</strong>
                         <span>{ban.discordId ? "Discord ID " + ban.discordId : "Discord ID unknown"}</span>
                         <span>{ban.reason === null ? "No reason given" : <>Reason: <bdi>{ban.reason}</bdi></>}</span>
-                        <span>Banned {dates.format(ban.at)} by <bdi>{names.get(ban.by) ?? memberName(ban.by)}</bdi></span>
+                        <span>Banned {dates.format(ban.at)} by <bdi>{names.get(ban.by) ?? neutralName(ban.by)}</bdi></span>
                     </div>
                     <Button type="button" variant="secondary" disabled={guard.ended} aria-label={"Remove ban of " + name}
                         onClick={() => openModeration(source, {
                             id: ban.member, name, discordId: ban.discordId ?? undefined,
-                            alike: bans.some(other => other.member !== ban.member && memberName(other.member) === name)
+                            alike: bans.some(other => other.member !== ban.member && neutralName(other.member) === name)
                         }, "unban", { onDone: () => {
                             setBans(current => current.filter(entry => entry.member !== ban.member));
                             tell(`${name} is no longer banned.`);
