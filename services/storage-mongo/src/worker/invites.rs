@@ -5,6 +5,7 @@
 //! the list cannot show it again and a copy of the database lets nobody in.
 use super::{
     access::{Access, Policy},
+    audit_log::{Action, Change},
     chat::{exact_key, RateLimit},
     corrupt,
     dispatch::{member, Context, Feature, MemberCommand},
@@ -435,6 +436,12 @@ impl MemberCommand for InviteCreate {
             })
             .session(&mut *ctx.session)
             .run()?;
+        let changes = vec![
+            Change::new("max_age", None, Some(input.max_age)),
+            Change::new("max_uses", None, Some(i64::from(input.max_uses))),
+        ];
+        let found = (Action::InviteCreate, Some(invite.id.clone()), changes);
+        store.log_changes(ctx.session, &actor.member, found)?;
         Ok(Ok(json!({
             "ok": true, "retry": false, "code": true, "invite": invite.value()
         })))
@@ -538,11 +545,17 @@ impl MemberCommand for InviteRevoke {
                 "actor": &actor.member,
                 "actorGeneration": actor.revision,
                 "invite": &invite.id,
-                "inviter": invite.inviter,
+                "inviter": invite.inviter.clone(),
                 "createdAt": at(now)
             })
             .session(&mut *ctx.session)
             .run()?;
+        let uses = Some(i64::from(invite.remaining));
+        let mut changes = vec![Change::new("uses_left", uses, None)];
+        // An invite that an operator made has no inviter.
+        changes.extend((invite.inviter).map(|id| Change::new("inviter_id", Some(id), None)));
+        let found = (Action::InviteDelete, Some(invite.id), changes);
+        store.log_changes(ctx.session, &actor.member, found)?;
         Ok(Ok(reply(false)))
     }
 }

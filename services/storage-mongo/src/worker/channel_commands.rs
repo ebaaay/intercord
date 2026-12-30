@@ -6,6 +6,7 @@
 //! not see answers like one that does not exist.
 use super::{
     access::{Access, Policy},
+    audit_changes,
     catalog::{forum_from_wire, forum_value, ForumInput, ForumTagInput},
     change_request, corrupt,
     directory::shown,
@@ -437,6 +438,9 @@ impl<'a> Request<'a> {
         }
         ctx.store
             .replace_channels(ctx.session, &manager.config, &next)?;
+        let found = audit_changes::channel_command(&manager.config, &next, id)?;
+        ctx.store
+            .log_changes(ctx.session, &ctx.actor.member, found)?;
         self.0.record(
             ctx,
             doc! {
