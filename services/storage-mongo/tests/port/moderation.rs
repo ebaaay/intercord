@@ -5,6 +5,7 @@ use super::*;
 #[ignore = "supply a pinned local mongod for the private temporary server"]
 fn durable_member_timeouts() {
     let mut fixture = Fixture::create();
+    fixture.skip_final_check("it changes timeouts by hand");
     check(&fixture, true);
     let member = |ch: char| format!("m_{}", ch.to_string().repeat(43));
     let a = member('a');

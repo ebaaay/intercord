@@ -27,7 +27,7 @@ use mongodb::{
 use serde::{Deserialize, Deserializer};
 use serde_json::json;
 
-const EVENT: &str = "settings_changed";
+pub(super) const EVENT: &str = "settings_changed";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

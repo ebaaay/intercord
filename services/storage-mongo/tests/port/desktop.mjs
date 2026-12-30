@@ -1,6 +1,6 @@
 // Run only under desktop.rs, in its private fixture directory.
 import assert from "node:assert/strict";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { writeFile } from "node:fs/promises";
 import { createServer, get, request } from "node:https";
@@ -56,6 +56,29 @@ async function inspect(route, path) {
     if (response.statusCode === 503) return null;
     assert.equal(response.statusCode, 200);
     return body;
+}
+
+async function checkDiscordHistory(route) {
+    const [authorization] = traffic.credentials;
+    const scope = JSON.stringify(["intercord-id-v1", "https://" + host, id, "channel", "general"]);
+    const channel = (createHash("sha256").update(scope).digest().readBigUInt64BE() >> 4n) + 1n;
+    const path = `/api/v10/channels/${channel}/messages`;
+    const read = async (url, status, headers) => {
+        const response = await open(route, url, headers);
+        assert.equal(response.statusCode, status);
+        return json(response);
+    };
+
+    assert.deepEqual(await read(path, 401), { message: "401: Unauthorized", code: 0 });
+    assert.deepEqual(await read("/api/v10/channels/1/messages", 403, { authorization }),
+        { message: "Missing Access", code: 50001 });
+    const legacy = await read(community + "/channels/general/messages", 200, { authorization });
+    const first = await read(path + "?limit=4", 200, { authorization });
+    assert.equal(first.length, 4);
+    const next = await read(path + `?limit=4&before=${first[3].id}`, 200, { authorization });
+    assert.equal(next.length, 4);
+    assert.deepEqual([...first, ...next].map(row => [row.intercord_id, row.content, row.timestamp]),
+        legacy.messages.slice(-8).reverse().map(row => [row.id, row.content, row.createdAt]));
 }
 
 // Ask the host itself. Two sessions ended with the old worker and one signed
@@ -156,6 +179,7 @@ async function run() {
             process.stdout.write("discovery\n");
             if (phase === "before") {
                 await desktop.beforeRestart();
+                if (process.argv[2] === "messages") await checkDiscordHistory(route);
                 assert.ok(traffic.liveSockets > 0);
             } else if (phase === "after") await desktop.afterRestart({ ...route, checkSessions: () => checkSessions(route) });
             else await desktop.moderation();

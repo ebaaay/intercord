@@ -47,6 +47,20 @@ impl AttachmentObjects {
         Ok(false)
     }
 
+    /// The digest in the name of every file of this community.
+    pub(super) fn list(&self) -> io::Result<Vec<String>> {
+        let mut digests = Vec::new();
+        for file in fs::read_dir(&self.root)? {
+            let name = file?.file_name();
+            let digest = name
+                .to_str()
+                .and_then(|name| name.strip_prefix(&self.scope)?.strip_prefix('-'))
+                .map(|rest| rest.strip_suffix(".blob").unwrap_or(rest).to_owned());
+            digests.extend(digest);
+        }
+        Ok(digests)
+    }
+
     pub(super) fn get(&self, digest: &str, size: usize) -> io::Result<Vec<u8>> {
         if !(1..=attachment::MAX_BYTES).contains(&size) {
             return Err(invalid_object());

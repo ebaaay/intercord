@@ -7,6 +7,7 @@ use super::{
     forum,
     schema::collection,
     valid_id,
+    verify::survey::read,
     wire::{optional_non_null, request, Digest},
     Failure, Reply,
 };
@@ -150,10 +151,10 @@ pub(super) const FEATURE: Feature = Feature {
     ],
     collections: &[
         // Threads are read as a range of whole keys, which the `_id` index serves.
-        collection("forum_messages"),
-        collection("forum_nonces"),
-        collection("forum_threads"),
-        collection("outbox"),
+        collection("forum_messages", read::forum_messages),
+        collection("forum_nonces", read::forum_nonces),
+        collection("forum_threads", read::forum_threads),
+        collection("outbox", read::outbox),
     ],
 };
 

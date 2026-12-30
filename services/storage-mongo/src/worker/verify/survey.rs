@@ -1,0 +1,515 @@
+//! What one community stores, and whether it fits together.
+//!
+//! `read` takes the rows of each collection, parses them as the worker does and
+//! keeps what `compare` needs. A row that a transaction wrote together with
+//! another one is checked in both directions, so losing either is noticed.
+//!
+//! A large community has far more messages than anything else, so names are kept
+//! once and rows refer to them by number.
+mod compare;
+pub(in crate::worker) mod read;
+
+use super::{
+    super::{schema::Collection, Store},
+    Verdict,
+};
+use crate::rows;
+use intercord_storage::roles::{Config, Role};
+use mongodb::{
+    bson::{Bson, DateTime, Document, RawDocument},
+    error::Result as MongoResult,
+};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    io::{self, Write},
+};
+
+/// Takes one row of a collection. An error means that the worker cannot read
+/// the row.
+pub(in crate::worker) type Check = fn(&mut Survey<'_>, &Document) -> MongoResult<()>;
+
+const UNREADABLE: &str = "rows that the worker cannot read";
+const NO_ROW: &str = "the row is missing";
+
+/// A member or a channel.
+type Name = u32;
+type Hash = [u8; 32];
+
+struct Person {
+    active: bool,
+    generation: i64,
+    discord_id: Option<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Change {
+    Joined,
+    Left,
+    Kicked,
+    Banned,
+}
+
+/// A timeout, or the removal of one, which also counts as a change of it.
+struct TimeoutStep {
+    generation: i64,
+    revision: i64,
+    /// Known only for a timeout. A removal keeps its time in the row alone.
+    until: Option<i64>,
+    request: String,
+}
+
+struct Owner {
+    member: Name,
+    generation: i64,
+    revision: i64,
+}
+
+struct Consent {
+    member: Name,
+    generation: i64,
+    revision: i64,
+}
+
+/// An invite as its row and its creation record both describe it.
+#[derive(PartialEq, Eq)]
+struct Invited {
+    inviter: Name,
+    max_uses: i32,
+    created: i64,
+    expires: i64,
+}
+
+/// Members with their generations.
+#[derive(PartialEq, Eq)]
+struct Transfer {
+    from: (Name, i64),
+    to: (Name, i64),
+}
+
+struct Message {
+    author: Name,
+    /// Of the last edit, or of the post if there was none.
+    hash: Hash,
+    edited: bool,
+    day: i64,
+}
+
+/// What a message request asked for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Asked {
+    Post,
+    Edit,
+    Delete,
+    /// To take reactions of others away.
+    RemoveReactions,
+}
+
+struct MessageReceipt {
+    asked: Asked,
+    channel: Name,
+    seq: i64,
+    author: Name,
+    /// A deletion takes it away from the receipts of the author.
+    hash: Option<Hash>,
+    /// Only a post has it, and older ones do not.
+    day: Option<i64>,
+}
+
+/// One row in the log of a channel's changed messages.
+struct Logged {
+    channel: Name,
+    change: i64,
+    seq: i64,
+    deleted: bool,
+}
+
+/// A deletion by someone other than the author.
+#[derive(PartialEq, Eq)]
+struct Moderated {
+    actor: Name,
+    target: Name,
+}
+
+/// A moderator's request to take reactions away: the channel, who and the nonce.
+type Removal = (Name, Name, String);
+
+/// What one member has read.
+struct Reads {
+    member: String,
+    generation: i64,
+    empty: bool,
+    positions: Vec<(Name, i64)>,
+}
+
+/// The settings that a member can save.
+#[derive(PartialEq, Eq)]
+struct Settings {
+    name: String,
+    description: Option<String>,
+    direct: bool,
+}
+
+/// A file as the message that shows it describes it.
+struct Shown {
+    file: String,
+    author: Name,
+    channel: Name,
+    details: Details,
+}
+
+#[derive(PartialEq, Eq)]
+struct Details {
+    filename: String,
+    content_type: String,
+    size: i64,
+    sha256: String,
+}
+
+struct Upload {
+    author: Name,
+    nonce: String,
+    channel: String,
+    details: Details,
+    in_file: bool,
+    /// Whether its ID is the SHA-256 of its content. The other kind of ID is
+    /// made from the request.
+    named_by_content: bool,
+    revoked: bool,
+    /// Whether everyone who can read the channel may open it.
+    open: bool,
+    created_at: DateTime,
+    /// The hash of the request that made it.
+    request: Option<String>,
+}
+
+struct UploadReceipt {
+    author: String,
+    nonce: String,
+    file: String,
+    hash: String,
+}
+
+/// What moderators change about a thread.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
+struct State {
+    pinned: bool,
+    locked: bool,
+    archived: bool,
+}
+
+struct Thread {
+    channel: Name,
+    author: Name,
+    starter: i64,
+    created_order: i64,
+    activity_order: i64,
+    created_at: DateTime,
+    activity_at: DateTime,
+    revision: i64,
+    private: bool,
+    state: State,
+    /// A hash of everything that never changes. Every receipt repeats it.
+    facts: Hash,
+}
+
+struct ForumMessage {
+    thread: i64,
+    seq: i64,
+    author: Name,
+    created_at: DateTime,
+    starter: bool,
+    /// A hash of the message as its receipt repeats it.
+    facts: Hash,
+}
+
+/// The receipts of one post or reply.
+struct Answer {
+    count: u64,
+    message: Hash,
+}
+
+/// One accepted forum write. The same transaction stores it as an audit row,
+/// an outbox row and a request receipt.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum ForumWrite {
+    Post { thread: i64 },
+    Reply { thread: i64, message: i64 },
+    Update { thread: i64, revision: i64 },
+}
+
+#[derive(PartialEq, Eq)]
+struct Origin {
+    actor: Name,
+    actor_generation: i64,
+    channel: Name,
+    private: bool,
+    /// After an update.
+    state: Option<State>,
+}
+
+pub(in crate::worker) struct Survey<'a> {
+    store: &'a Store<'a>,
+    problems: BTreeMap<(&'static str, &'static str), u64>,
+    notes: BTreeMap<(&'static str, &'static str), u64>,
+    /// What could not be looked at.
+    unchecked: BTreeMap<(&'static str, &'static str), u64>,
+    rows: u64,
+    files: u64,
+    names: HashMap<String, Name>,
+    joins: Option<i64>,
+    direct: bool,
+    settings: Option<rows::CommunitySettings>,
+    /// Settings that members saved, by revision.
+    saves: BTreeMap<i64, Settings>,
+    /// The finished upgrades.
+    upgrades: Vec<String>,
+    /// Channels that a member made, changed or moved.
+    kept_channels: Vec<Name>,
+    /// Channels that a member deleted.
+    deleted_channels: Vec<Name>,
+    counter: Option<i64>,
+    owner: Option<Owner>,
+    config: Option<Config>,
+    people: HashMap<Name, Person>,
+    consents: Vec<Consent>,
+    timeouts: Vec<rows::TimeoutRecord>,
+    /// Members with the generation in which they told their name.
+    profiles: Vec<(Name, i64)>,
+    /// Removed channels, with the role revision that removed them.
+    removed: HashMap<Name, i64>,
+    changes: HashMap<(Name, i64), Change>,
+    transfers: BTreeMap<i64, Transfer>,
+    /// Receipts of transfers that had a request ID, with the revision that each
+    /// one made.
+    transfer_receipts: Vec<(i64, Transfer)>,
+    role_changes: BTreeSet<i64>,
+    /// A role before and after each request to change that one role.
+    role_edits: Vec<(Option<Role>, Option<Role>)>,
+    /// Other requests that changed `role_config`: a new order, or a role given
+    /// to a member or taken away.
+    role_moves: usize,
+    /// Who acted, or whom it concerned, in which generation, and whether they
+    /// must have been a member then or must have left.
+    involved: HashSet<(Name, i64, bool)>,
+    /// By public ID. An invite that an operator made by hand has no details.
+    invites: Vec<(String, Option<Invited>)>,
+    /// Also names the generation of the member who made it.
+    invites_created: HashMap<String, (Invited, i64)>,
+    /// Whether a member had made it.
+    invites_revoked: HashMap<String, bool>,
+    /// Every change of a member's timeout, by member.
+    timeout_steps: HashMap<String, Vec<TimeoutStep>>,
+    kicks: Vec<rows::ActionReceipt>,
+    bans: Vec<rows::Ban>,
+    ban_receipts: Vec<rows::ActionReceipt>,
+    unban_receipts: Vec<rows::ActionReceipt>,
+    messages: HashMap<(Name, i64), Message>,
+    /// The time of the latest message in each channel.
+    last_message: HashMap<Name, DateTime>,
+    /// The time of the first upload or thread.
+    first_upload_or_thread: Option<DateTime>,
+    message_receipts: Vec<MessageReceipt>,
+    /// Deleted messages, with the day of writing if the row still has it.
+    deleted: HashMap<(Name, i64), Option<i64>>,
+    logged: Vec<Logged>,
+    moderated: HashMap<(Name, i64), Moderated>,
+    /// The emoji of each message, as its own row counts them and as the rows of
+    /// the members add up.
+    counted: HashMap<(Name, i64), HashMap<String, i64>>,
+    reacted: HashMap<(Name, i64), HashMap<String, i64>>,
+    /// Members who reacted or did so a moment ago.
+    reactors: HashSet<Name>,
+    /// The message of each such request.
+    removals: HashMap<Removal, i64>,
+    /// Those that found something to take away.
+    removed_reactions: HashMap<Removal, i64>,
+    reads: Vec<Reads>,
+    /// Members and channels that a row of limits names.
+    limits: Vec<(Name, Name)>,
+    /// Files of deleted messages, with the content of those in a file.
+    withdrawn: HashMap<String, Option<String>>,
+    shown: Vec<Shown>,
+    uploads: HashMap<String, Upload>,
+    upload_receipts: Vec<UploadReceipt>,
+    threads: HashMap<i64, Thread>,
+    forum_messages: Vec<ForumMessage>,
+    audited: HashMap<ForumWrite, Origin>,
+    queued: HashMap<ForumWrite, Origin>,
+    /// The highest number that an outbox row holds.
+    queued_order: i64,
+    answered: HashMap<ForumWrite, Answer>,
+    /// Receipts of updates. They do not name the revision, but they do name the
+    /// thread, who changed it and its new state.
+    updates_answered: HashMap<(i64, Name, State), u64>,
+    /// Each thread as receipts repeat it.
+    described: HashSet<(i64, Hash)>,
+}
+
+impl<'a> Survey<'a> {
+    pub(super) fn new(store: &'a Store<'a>) -> Self {
+        Self {
+            store,
+            problems: BTreeMap::new(),
+            notes: BTreeMap::new(),
+            unchecked: BTreeMap::new(),
+            rows: 0,
+            files: 0,
+            names: HashMap::new(),
+            joins: None,
+            direct: false,
+            settings: None,
+            saves: BTreeMap::new(),
+            upgrades: Vec::new(),
+            kept_channels: Vec::new(),
+            deleted_channels: Vec::new(),
+            counter: None,
+            owner: None,
+            config: None,
+            people: HashMap::new(),
+            consents: Vec::new(),
+            timeouts: Vec::new(),
+            profiles: Vec::new(),
+            removed: HashMap::new(),
+            changes: HashMap::new(),
+            transfers: BTreeMap::new(),
+            transfer_receipts: Vec::new(),
+            role_changes: BTreeSet::new(),
+            role_edits: Vec::new(),
+            role_moves: 0,
+            involved: HashSet::new(),
+            invites: Vec::new(),
+            invites_created: HashMap::new(),
+            invites_revoked: HashMap::new(),
+            timeout_steps: HashMap::new(),
+            kicks: Vec::new(),
+            bans: Vec::new(),
+            ban_receipts: Vec::new(),
+            unban_receipts: Vec::new(),
+            messages: HashMap::new(),
+            last_message: HashMap::new(),
+            first_upload_or_thread: None,
+            message_receipts: Vec::new(),
+            deleted: HashMap::new(),
+            logged: Vec::new(),
+            moderated: HashMap::new(),
+            counted: HashMap::new(),
+            reacted: HashMap::new(),
+            reactors: HashSet::new(),
+            removals: HashMap::new(),
+            removed_reactions: HashMap::new(),
+            reads: Vec::new(),
+            limits: Vec::new(),
+            withdrawn: HashMap::new(),
+            shown: Vec::new(),
+            uploads: HashMap::new(),
+            upload_receipts: Vec::new(),
+            threads: HashMap::new(),
+            forum_messages: Vec::new(),
+            audited: HashMap::new(),
+            queued: HashMap::new(),
+            queued_order: 0,
+            answered: HashMap::new(),
+            updates_answered: HashMap::new(),
+            described: HashSet::new(),
+        }
+    }
+
+    pub(super) fn problem(&mut self, collection: &'static str, what: &'static str) {
+        *self.problems.entry((collection, what)).or_default() += 1;
+    }
+
+    pub(super) fn note(&mut self, collection: &'static str, what: &'static str) {
+        *self.notes.entry((collection, what)).or_default() += 1;
+    }
+
+    fn unchecked(&mut self, collection: &'static str, what: &'static str) {
+        *self.unchecked.entry((collection, what)).or_default() += 1;
+    }
+
+    pub(super) fn unknown_collection(&mut self) {
+        self.problem(
+            "other collections",
+            "collections that this version does not know, with rows that can be of this community",
+        );
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.rows == 0
+    }
+
+    /// Damage is certain, also if something else could not be looked at.
+    pub(super) fn verdict(&self) -> Verdict {
+        if !self.problems.is_empty() {
+            Verdict::Damaged
+        } else if !self.unchecked.is_empty() {
+            Verdict::Unchecked
+        } else {
+            Verdict::Sound
+        }
+    }
+
+    pub(super) fn rows(&self) -> u64 {
+        self.rows
+    }
+
+    pub(super) fn read(&mut self, collection: &Collection, row: &RawDocument) {
+        self.rows += 1;
+        let read = Document::try_from(row).is_ok_and(|row| (collection.check)(self, &row).is_ok());
+        if !read {
+            self.problem(collection.name, UNREADABLE);
+        }
+    }
+
+    /// Collections, problems and counts. Never a name, an ID or content.
+    pub(super) fn report(&self, out: &mut impl Write) -> io::Result<()> {
+        writeln!(
+            out,
+            "Checked {} rows and {} attachment files.",
+            self.rows, self.files
+        )?;
+        for (kind, found) in [
+            ("PROBLEM", &self.problems),
+            ("NOT CHECKED", &self.unchecked),
+            ("Note", &self.notes),
+        ] {
+            for ((collection, what), count) in found {
+                writeln!(out, "{kind} {collection}: {what}: {count}")?;
+            }
+        }
+        if self.verdict() == Verdict::Sound {
+            writeln!(out, "No problems found.")?;
+        }
+        out.flush()
+    }
+
+    fn upload_or_thread(&mut self, time: DateTime) {
+        let first = self.first_upload_or_thread.get_or_insert(time);
+        *first = time.min(*first);
+    }
+
+    fn name(&mut self, text: &str) -> Name {
+        if let Some(name) = self.names.get(text) {
+            return *name;
+        }
+        let name = self.names.len() as Name;
+        self.names.insert(text.to_owned(), name);
+        name
+    }
+
+    fn involve(&mut self, member: &str, generation: i64, active: bool) {
+        let member = self.name(member);
+        self.involved.insert((member, generation, active));
+    }
+
+    fn person(&self, member: &str) -> Option<&Person> {
+        self.people.get(self.names.get(member)?)
+    }
+
+    fn key(&self, fields: &[(&str, Bson)]) -> Document {
+        let mut key = rows::key(self.store.scope);
+        for (name, value) in fields {
+            key.insert(*name, value.clone());
+        }
+        key
+    }
+}
