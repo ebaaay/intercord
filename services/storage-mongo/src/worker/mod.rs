@@ -22,6 +22,7 @@ mod discord_history;
 mod dispatch;
 mod forum;
 mod forum_commands;
+mod forum_numbers;
 mod grants;
 mod host;
 mod init;

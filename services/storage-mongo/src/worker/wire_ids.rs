@@ -3,8 +3,8 @@ use super::{corrupt, DateTime, MongoResult, Scope};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-const DISCORD_EPOCH: i64 = 1_420_070_400_000;
-const SHIFT: u32 = 22;
+pub(super) const DISCORD_EPOCH: i64 = 1_420_070_400_000;
+pub(super) const SHIFT: u32 = 22;
 const SEQ_STEP: i64 = 1 << SHIFT;
 
 fn prefix(scope: Scope<'_>, kind: &str, local: &str) -> u64 {
