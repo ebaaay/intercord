@@ -1,0 +1,509 @@
+//! What moderators did, for people to read, as in Discord's audit log.
+//!
+//! The receipts in `audit` answer repeated requests and are kept. These entries
+//! are written beside them, in the transaction of the action, and go after 45
+//! days. An entry never holds message text, an invite code or a file name.
+//! Whoever holds `VIEW_AUDIT_LOG` sees every entry, as in Discord also those
+//! about channels that are private.
+use super::{
+    access::{Access, Policy},
+    corrupt,
+    dispatch::{member, Context, Feature, MemberCommand},
+    moderation::duplicate_key,
+    pairwise, rows,
+    schema::optional,
+    valid_id,
+    verify::survey::read,
+    wire::{optional_non_null, request, Digest},
+    wire_ids::{DISCORD_EPOCH, SHIFT},
+    Failure, Reply,
+};
+use crate::{CompareMiss, Store, StoreError};
+use intercord_storage::{admission::Scope, moderation::valid_reason, roles};
+use mongodb::{
+    bson::{doc, from_document, to_document, Bson, DateTime, Document, RawDocumentBuf},
+    error::{Error, Result as MongoResult},
+    sync::ClientSession,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::num::NonZeroU16;
+
+const LOG: &str = "audit_log";
+/// As long as Discord keeps its own.
+const KEPT_MS: i64 = 45 * 24 * 60 * 60 * 1_000;
+/// How many entries past that time one new entry removes.
+const REMOVED_AT_ONCE: i64 = 20;
+const MAX_LIMIT: usize = 50;
+/// How many entries one page looks at to find those that a filter asks for.
+const MAX_LOOKED_AT: usize = 500;
+/// The gateway reads answers of up to 512 KiB, with the frame around the entries.
+const MAX_PAGE_BYTES: usize = 500 * 1024;
+const MAX_CHANGES: usize = 25;
+const MAX_VALUE_CHARS: usize = 256;
+const MAX_ENTRY_BYTES: usize = 8 * 1024;
+
+pub(super) const FEATURE: Feature = Feature {
+    commands: &[member::<AuditLog>()],
+    collections: &[optional(LOG, read::audit_log)],
+};
+
+/// What was done, with Discord's number for it.
+#[derive(Clone, Copy)]
+pub(super) enum Action {
+    Kick = 20,
+    Ban = 22,
+    Unban = 23,
+    /// A timeout set, changed or removed. Discord calls it a change of the member.
+    Member = 24,
+}
+
+/// One value before and after. A missing side means that there was none.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(super) struct Change {
+    pub(super) key: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) old: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) new: Option<String>,
+}
+
+/// What an action hands to `Store::log`. One that changed nothing has no entry.
+pub(super) struct Entry<'a> {
+    pub(super) action: Action,
+    /// Nobody, if the host acted by itself.
+    pub(super) actor: Option<&'a str>,
+    pub(super) target: Option<&'a str>,
+    pub(super) channel: Option<&'a str>,
+    pub(super) reason: Option<&'a str>,
+    pub(super) count: Option<i64>,
+    pub(super) changes: Vec<Change>,
+}
+
+/// An entry as it is stored.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Row {
+    #[serde(rename = "_id")]
+    id: Document,
+    action: i32,
+    actor: Option<String>,
+    created_at: DateTime,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    target: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    channel: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    count: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    changes: Option<Vec<Change>>,
+    /// Set if changes or parts of them did not fit.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cut: Option<bool>,
+}
+
+/// The number of an entry has the layout of Discord's IDs: milliseconds since
+/// 2015, then 22 random bits. So it does not tell how many entries there are.
+fn number(at: DateTime, random: u32) -> Option<i64> {
+    let time = at.timestamp_millis().checked_sub(DISCORD_EPOCH)?;
+    (0..=i64::MAX >> SHIFT)
+        .contains(&time)
+        .then_some((time << SHIFT) | i64::from(random >> (32 - SHIFT)))
+}
+
+fn key(scope: Scope, entry: impl Into<Bson>) -> Document {
+    let mut id = rows::key(scope);
+    id.insert("entry", entry);
+    id
+}
+
+/// The first number that is still shown and kept.
+fn oldest() -> i64 {
+    number(DateTime::from_millis(super::now() - KEPT_MS), 0).unwrap_or(0)
+}
+
+fn size(row: &Document) -> MongoResult<usize> {
+    let raw = RawDocumentBuf::from_document(row).map_err(|_| corrupt())?;
+    Ok(raw.as_bytes().len())
+}
+
+impl Entry<'_> {
+    /// Shorten the changes until the entry fits.
+    fn row(mut self, scope: Scope, at: DateTime, random: u32) -> MongoResult<Document> {
+        let mut cut = self.changes.len() > MAX_CHANGES;
+        self.changes.truncate(MAX_CHANGES);
+        for change in &mut self.changes {
+            for value in [&mut change.old, &mut change.new].into_iter().flatten() {
+                if let Some((end, _)) = value.char_indices().nth(MAX_VALUE_CHARS) {
+                    value.truncate(end);
+                    cut = true;
+                }
+            }
+        }
+        loop {
+            let row = Row {
+                id: key(scope, number(at, random).ok_or_else(corrupt)?),
+                action: self.action as i32,
+                actor: self.actor.map(str::to_owned),
+                created_at: at,
+                target: self.target.map(str::to_owned),
+                channel: self.channel.map(str::to_owned),
+                reason: self.reason.map(str::to_owned),
+                count: self.count,
+                changes: (!self.changes.is_empty()).then(|| self.changes.clone()),
+                cut: cut.then_some(true),
+            };
+            let row = to_document(&row).map_err(|_| corrupt())?;
+            if size(&row)? <= MAX_ENTRY_BYTES || self.changes.pop().is_none() {
+                return Ok(row);
+            }
+            cut = true;
+        }
+    }
+}
+
+/// For `--verify`: whether this version writes such entries. An error means that
+/// the entry cannot be read. Old ones are removed on purpose, so a missing one
+/// is no damage.
+pub(super) fn known(scope: Scope, stored: &Document) -> MongoResult<bool> {
+    let (_, entry) = shown(scope, stored)?;
+    let known = [Action::Kick, Action::Ban, Action::Unban, Action::Member];
+    Ok(known.iter().any(|action| entry["action"] == *action as i32))
+}
+
+/// The number of a stored entry and what a reader gets. Any action has a place
+/// here, so that this version can show what a newer one wrote.
+fn shown(scope: Scope, stored: &Document) -> MongoResult<(i64, Value)> {
+    let row: Row = from_document(stored.clone()).map_err(|_| corrupt())?;
+    // Written again, it must be the same. That refuses other fields and types.
+    let same = to_document(&row).map_err(|_| corrupt())?.iter().eq(stored);
+    let entry = row.id.get_i64("entry").map_err(|_| corrupt())?;
+    let fits = |value: &Option<String>| {
+        value
+            .as_ref()
+            .is_none_or(|value| value.chars().count() <= MAX_VALUE_CHARS)
+    };
+    let sound = same
+        && row.id.iter().eq(&key(scope, entry))
+        && number(row.created_at, 0) == Some(entry >> SHIFT << SHIFT)
+        && row.action > 0
+        && row.actor.as_deref().is_none_or(pairwise)
+        && row.target.as_deref().is_none_or(valid_id)
+        && row.channel.as_deref().is_none_or(valid_id)
+        && row.reason.as_deref().is_none_or(valid_reason)
+        && row.count.is_none_or(|count| count > 0)
+        && row.changes.as_ref().is_none_or(|changes| {
+            (1..=MAX_CHANGES).contains(&changes.len())
+                && changes.iter().all(|change| {
+                    (1..=64).contains(&change.key.len())
+                        && (change.old.is_some() || change.new.is_some())
+                        && fits(&change.old)
+                        && fits(&change.new)
+                })
+        })
+        && row.cut != Some(false)
+        && size(stored)? <= MAX_ENTRY_BYTES;
+    if !sound {
+        return Err(corrupt());
+    }
+    let mut value = json!({"id": entry.to_string(), "action": row.action, "actor": row.actor});
+    for (field, found) in [
+        ("target", row.target.map(Value::from)),
+        ("channel", row.channel.map(Value::from)),
+        ("reason", row.reason.map(Value::from)),
+        ("count", row.count.map(Value::from)),
+        ("changes", row.changes.map(|changes| json!(changes))),
+        ("cut", row.cut.map(Value::from)),
+    ] {
+        if let Some(found) = found {
+            value[field] = found;
+        }
+    }
+    Ok((entry, value))
+}
+
+impl Store<'_> {
+    /// Write the entry of an action that this transaction has carried out, and
+    /// remove some that are too old. Never call it for a repeated request.
+    pub(super) fn log(&self, session: &mut ClientSession, entry: Entry<'_>) -> MongoResult<()> {
+        let mut random = [0; 4];
+        getrandom::fill(&mut random).map_err(|_| Error::custom(StoreError::Unavailable))?;
+        let row = entry.row(self.scope, DateTime::now(), u32::from_be_bytes(random))?;
+        // One that cannot be read would close the log for everybody.
+        shown(self.scope, &row)?;
+        let log = self.db.collection::<Document>(LOG);
+        log.insert_one(row)
+            .session(&mut *session)
+            .run()
+            .map_err(|error| {
+                if duplicate_key(&error) {
+                    // The transaction runs again, with other random bits.
+                    Error::custom(CompareMiss)
+                } else {
+                    error
+                }
+            })?;
+        let mut cursor = log
+            .find(
+                doc! { "_id": { "$gte": rows::key(self.scope), "$lt": key(self.scope, oldest()) } },
+            )
+            .projection(doc! { "_id": 1 })
+            .sort(doc! { "_id": 1 })
+            .limit(REMOVED_AT_ONCE)
+            .session(&mut *session)
+            .run()?;
+        let mut old = Vec::new();
+        while let Some(row) = cursor.next(&mut *session) {
+            old.push(row?.remove("_id").ok_or_else(corrupt)?);
+        }
+        if !old.is_empty() {
+            log.delete_many(doc! { "_id": { "$in": old } })
+                .session(session)
+                .run()?;
+        }
+        Ok(())
+    }
+
+    /// One page, newest first. `next` is the last entry looked at while there are
+    /// more, also if a filter left nothing of this page.
+    fn log_page(&self, session: &mut ClientSession, input: &AuditLog) -> MongoResult<Value> {
+        let before = match input.before.as_deref() {
+            Some(before) => Bson::Int64(entry_id(before).ok_or_else(corrupt)?),
+            None => Bson::MaxKey,
+        };
+        let filtered = input.actor.is_some() || input.action.is_some();
+        let most = if filtered { MAX_LOOKED_AT } else { input.limit };
+        let mut cursor = self
+            .db
+            .collection::<Document>(LOG)
+            .find(doc! { "_id": { "$gte": key(self.scope, oldest()), "$lt": key(self.scope, before) } })
+            .sort(doc! { "_id": -1 })
+            .limit(most as i64 + 1)
+            .session(&mut *session)
+            .run()?;
+        let (mut entries, mut bytes) = (Vec::new(), 0);
+        let (mut looked_at, mut last, mut next) = (0, None, None);
+        while let Some(row) = cursor.next(&mut *session) {
+            if entries.len() == input.limit || looked_at == most {
+                next = last;
+                break;
+            }
+            let (id, entry) = shown(self.scope, &row?)?;
+            let wanted = input
+                .actor
+                .as_deref()
+                .is_none_or(|actor| entry["actor"] == actor)
+                && input
+                    .action
+                    .is_none_or(|action| entry["action"] == action.get());
+            if wanted {
+                bytes += entry.to_string().len() + 1;
+                if bytes > MAX_PAGE_BYTES {
+                    next = last;
+                    break;
+                }
+                entries.push(entry);
+            }
+            looked_at += 1;
+            last = Some(id.to_string());
+        }
+        Ok(json!({"ok": true, "entries": entries, "next": next}))
+    }
+}
+
+fn entry_id(value: &str) -> Option<i64> {
+    let id = value.parse::<i64>().ok()?;
+    (id > 0 && id.to_string() == value).then_some(id)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct AuditLog {
+    pub session: Digest,
+    /// The `next` of the page before.
+    #[serde(default, deserialize_with = "optional_non_null")]
+    pub before: Option<String>,
+    #[serde(default, deserialize_with = "optional_non_null")]
+    pub actor: Option<String>,
+    #[serde(default, deserialize_with = "optional_non_null")]
+    pub action: Option<NonZeroU16>,
+    pub limit: usize,
+}
+
+request!(
+    AuditLog,
+    "audit_log",
+    optional: ["before", "actor", "action"],
+    example: { "session": "b".repeat(64), "before": "1585000000000000000",
+        "actor": "m_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "action": 24, "limit": 50 }
+);
+
+pub(super) struct ViewAuditLog;
+
+impl Policy for ViewAuditLog {
+    const ACCESS: Access = Access::Permission;
+    type Granted = ();
+
+    fn check(&self, ctx: &mut Context<'_>) -> MongoResult<Result<(), Failure>> {
+        let (owner, owner_generation) = ctx.store.ownership_binding(ctx.session)?;
+        let config = ctx.store.roles(ctx.session)?;
+        let allowed = roles::holds(
+            &config,
+            (&ctx.actor.member, ctx.actor.revision),
+            (&owner, owner_generation),
+            roles::VIEW_AUDIT_LOG,
+        );
+        Ok(if allowed {
+            Ok(())
+        } else {
+            Err(Failure::Denied)
+        })
+    }
+}
+
+impl MemberCommand for AuditLog {
+    type Input = Self;
+    type Policy = ViewAuditLog;
+    /// The page is only a view of that moment.
+    const NEEDS_SETTLED: bool = false;
+    const MAY_TAKE_RIGHTS: bool = false;
+
+    fn prepare(self) -> Result<(Digest, Self), Failure> {
+        let before = self.before.as_deref();
+        if !(1..=MAX_LIMIT).contains(&self.limit)
+            || before.is_some_and(|before| entry_id(before).is_none())
+            || self.actor.as_deref().is_some_and(|actor| !pairwise(actor))
+        {
+            return Err(Failure::Invalid);
+        }
+        Ok((self.session, self))
+    }
+
+    fn policy(_: &Self) -> ViewAuditLog {
+        ViewAuditLog
+    }
+
+    fn run(input: &Self, ctx: &mut Context<'_>, (): ()) -> MongoResult<Reply> {
+        Ok(Ok(ctx.store.log_page(ctx.session, input)?))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SCOPE: Scope<'static> = Scope {
+        origin: "https://intercord.test",
+        community_id: "community",
+    };
+    const MOD: &str = "m_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+    fn entry(changes: Vec<Change>) -> Entry<'static> {
+        Entry {
+            action: Action::Member,
+            actor: Some(MOD),
+            target: Some("target"),
+            channel: Some("general"),
+            reason: Some("Spam"),
+            count: Some(2),
+            changes,
+        }
+    }
+
+    fn change(key: &str, old: Option<String>, new: Option<String>) -> Change {
+        let key = key.to_owned();
+        Change { key, old, new }
+    }
+
+    #[test]
+    fn an_entry_is_numbered_by_time_and_22_random_bits() {
+        let at = |ms: i64| DateTime::from_millis(DISCORD_EPOCH + ms);
+        assert_eq!(number(at(5), 0), Some(5 << 22));
+        assert_eq!(number(at(5), u32::MAX), Some((5 << 22) | 0x3f_ffff));
+        assert_eq!(number(at(i64::MAX >> 22), u32::MAX), Some(i64::MAX));
+        assert_eq!(number(at((i64::MAX >> 22) + 1), 0), None);
+        assert_eq!(number(at(-1), 0), None);
+        for bad in ["", "0", "-1", "+1", "01", "1.0", "9223372036854775808"] {
+            assert_eq!(entry_id(bad), None, "{bad}");
+        }
+        assert_eq!(entry_id("9223372036854775807"), Some(i64::MAX));
+    }
+
+    #[test]
+    fn a_large_entry_is_cut_and_says_so() {
+        let at = DateTime::now();
+        let read = |changes| {
+            let row = entry(changes).row(SCOPE, at, 7).unwrap();
+            assert!(size(&row).unwrap() <= MAX_ENTRY_BYTES);
+            shown(SCOPE, &row).unwrap().1
+        };
+        let small = read(vec![change("name", Some("a".into()), Some("b".into()))]);
+        assert_eq!(
+            small["changes"],
+            json!([{"key":"name","old":"a","new":"b"}])
+        );
+        assert!(small.get("cut").is_none());
+        assert!(read(vec![]).get("changes").is_none());
+
+        let long = read(vec![change("topic", None, Some("é".repeat(257)))]);
+        assert_eq!(long["changes"][0]["new"], "é".repeat(256));
+        assert_eq!(long["cut"], true);
+        let many = read(
+            (0..26)
+                .map(|n| change(&n.to_string(), None, Some("x".into())))
+                .collect(),
+        );
+        assert_eq!(many["changes"].as_array().unwrap().len(), 25);
+        assert_eq!(many["cut"], true);
+        let wide = "\u{1f980}".repeat(256);
+        let heavy = vec![change("topic", Some(wide.clone()), Some(wide)); 25];
+        let heavy = read(heavy);
+        assert_eq!(heavy["changes"].as_array().unwrap().len(), 3);
+        assert_eq!(heavy["cut"], true);
+    }
+
+    #[test]
+    fn only_an_exact_row_is_shown() {
+        let good = || {
+            let changes = vec![change("nick", Some("a".into()), None)];
+            entry(changes).row(SCOPE, DateTime::now(), 7).unwrap()
+        };
+        assert!(shown(SCOPE, &good()).is_ok());
+        let mut newer = good();
+        newer.insert("action", 143);
+        newer.insert("actor", Bson::Null);
+        assert_eq!(shown(SCOPE, &newer).unwrap().1["actor"], Value::Null);
+        for (field, bad) in [
+            ("extra", Bson::Boolean(true)),
+            ("action", Bson::Int64(24)),
+            ("action", Bson::Int32(0)),
+            ("actor", "somebody".into()),
+            ("createdAt", DateTime::from_millis(DISCORD_EPOCH).into()),
+            ("target", "two words".into()),
+            ("target", Bson::Null),
+            ("channel", "".into()),
+            ("reason", "two\nlines".into()),
+            ("count", Bson::Int64(0)),
+            ("changes", Bson::Array(vec![])),
+            ("changes", vec![doc! {"key":"nick"}].into()),
+            ("changes", vec![doc! {"key":"nick","old":1}].into()),
+            ("changes", vec![doc! {"key":"nick","old":"a","x":1}].into()),
+            ("cut", Bson::Boolean(false)),
+            ("_id", key(SCOPE, 7_i64).into()),
+        ] {
+            let mut row = good();
+            row.insert(field, bad.clone());
+            assert!(shown(SCOPE, &row).is_err(), "{field} {bad}");
+        }
+        let mut row = good();
+        row.remove("actor");
+        assert!(shown(SCOPE, &row).is_err(), "a missing actor");
+        let elsewhere = Scope {
+            community_id: "other",
+            ..SCOPE
+        };
+        assert!(shown(elsewhere, &good()).is_err());
+    }
+}

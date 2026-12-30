@@ -7,9 +7,10 @@
 //! the same transaction as the membership and ownership checks.
 
 use super::{
-    access::Moderator, corrupt, pairwise, rows, ClientSession, DateTime, Document, Error,
-    ErrorKind, Member, Membership, MongoResult, Store, StoreError, WriteFailure, MAX_GENERATION,
-    MAX_MEMBERS,
+    access::Moderator,
+    audit_log::{Action, Change, Entry},
+    corrupt, pairwise, rows, ClientSession, DateTime, Document, Error, ErrorKind, Member,
+    Membership, MongoResult, Store, StoreError, WriteFailure, MAX_GENERATION, MAX_MEMBERS,
 };
 use crate::{changed, CompareMiss};
 use intercord_storage::{
@@ -103,6 +104,24 @@ fn valid_request_id(value: &str) -> bool {
         && value
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+}
+
+/// Discord's name and form for the end of a timeout. Nothing if it stays the same.
+fn timeout_change(old: Option<i64>, new: Option<i64>) -> MongoResult<Option<Change>> {
+    if old == new {
+        return Ok(None);
+    }
+    let text = |until: Option<i64>| {
+        until
+            .map(|until| DateTime::from_millis(until).try_to_rfc3339_string())
+            .transpose()
+            .map_err(|_| corrupt())
+    };
+    Ok(Some(Change {
+        key: "communication_disabled_until".to_owned(),
+        old: text(old)?,
+        new: text(new)?,
+    }))
 }
 
 impl Store<'_> {
@@ -286,7 +305,7 @@ impl Store<'_> {
         self.db
             .collection::<Document>("audit")
             .insert_one(rows::timeout_receipt_row(self.scope, &receipt))
-            .session(session)
+            .session(&mut *session)
             .run()
             .map_err(|error| {
                 if duplicate_key(&error) {
@@ -298,6 +317,22 @@ impl Store<'_> {
                     error
                 }
             })?;
+        let running = current.filter(|entry| now < entry.until);
+        let change = timeout_change(running.map(|entry| entry.until), Some(until))?;
+        if let Some(change) = change {
+            self.log(
+                session,
+                Entry {
+                    action: Action::Member,
+                    actor: Some(actor),
+                    target: Some(target),
+                    channel: None,
+                    reason,
+                    count: None,
+                    changes: vec![change],
+                },
+            )?;
+        }
 
         Ok(TimeoutOutcome::Committed {
             until,
@@ -336,15 +371,18 @@ impl Store<'_> {
         }))
     }
 
+    /// Save the receipt of a completed action, and its entry in the audit log.
     pub(super) fn commit_action(
         &self,
         session: &mut ClientSession,
         receipt: &rows::ActionReceipt,
+        action: Action,
+        changes: Vec<Change>,
     ) -> MongoResult<ActionOutcome> {
         self.db
             .collection::<Document>("audit")
             .insert_one(rows::action_receipt_row(self.scope, receipt))
-            .session(session)
+            .session(&mut *session)
             .run()
             .map_err(|error| {
                 if duplicate_key(&error) {
@@ -355,6 +393,18 @@ impl Store<'_> {
                     error
                 }
             })?;
+        self.log(
+            session,
+            Entry {
+                action,
+                actor: Some(&receipt.actor),
+                target: Some(&receipt.target),
+                channel: None,
+                reason: receipt.reason.as_deref(),
+                count: None,
+                changes,
+            },
+        )?;
         Ok(ActionOutcome::Committed {
             revision: receipt.revision,
             retry: false,
@@ -401,10 +451,8 @@ impl Store<'_> {
         // The timeout row is left alone. It keeps binding this member until its
         // original expiry, whatever generation a rejoin starts.
         let revision = self.depart(session, member, target_generation, "kicked")?;
-        self.commit_action(
-            session,
-            &request.receipt(event, target_generation, revision),
-        )
+        let receipt = request.receipt(event, target_generation, revision);
+        self.commit_action(session, &receipt, Action::Kick, vec![])
     }
 
     /// End the running timeout of one active, exact-generation member at once.
@@ -482,10 +530,10 @@ impl Store<'_> {
             .session(&mut *session)
             .run()?;
         changed(stored)?;
-        self.commit_action(
-            session,
-            &request.receipt(event, target_generation, revision),
-        )
+        let ended = timeout_change(Some(current.until), None)?;
+        let receipt = request.receipt(event, target_generation, revision);
+        let ended = ended.into_iter().collect();
+        self.commit_action(session, &receipt, Action::Member, ended)
     }
 
     /// Whether the owner's position or a current administrator role exempts
@@ -604,5 +652,24 @@ impl Store<'_> {
             "members": members,
             "timeouts": timeouts
         }))
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn a_timeout_with_the_same_end_is_no_change() {
+    let end = 1_800_000_000_000;
+    assert_eq!(timeout_change(Some(end), Some(end)).unwrap(), None);
+    for (old, new) in [
+        (None, Some(end)),
+        (Some(end), Some(end + 1)),
+        (Some(end), None),
+    ] {
+        let change = timeout_change(old, new).unwrap().unwrap();
+        assert_eq!(
+            (change.old.is_some(), change.new.is_some()),
+            (old.is_some(), new.is_some())
+        );
+        assert_ne!(change.old, change.new);
     }
 }

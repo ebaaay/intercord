@@ -6,7 +6,7 @@ use super::{
     chat::exact_key, corrupt, dispatch::Feature, rows, schema::optional, verify::survey::read,
     wire::optional_non_null,
 };
-use crate::Store;
+use crate::{attempt::Attempt, run_transaction, Store};
 use intercord_storage::admission::Member;
 use mongodb::{
     bson::{doc, Document},
@@ -96,7 +96,7 @@ impl Profile {
             .all(|(_, value, fits)| value.as_deref().is_none_or(fits))
     }
 
-    /// Set what there is on a person in Discord's shape.
+    /// Set what there is on a person, in the directory or in Discord's shape.
     pub(super) fn show(&self, person: &mut Value) {
         for (field, value, _) in self.fields() {
             if let Some(value) = value {
@@ -188,6 +188,39 @@ impl Store<'_> {
         Ok(())
     }
 
+    /// Delete the rows of memberships that have ended. A departure does that
+    /// itself, but a worker from before profiles leaves them behind.
+    pub(super) fn forget_ended_profiles(&self, deadline: &Attempt) -> MongoResult<()> {
+        let ours = rows::of_community(self.scope);
+        let profiles = self.db.collection::<Document>(PROFILES);
+        // Without a row there is nothing to do, and nothing to commit.
+        if profiles.find_one(ours.clone()).run()?.is_none() {
+            return Ok(());
+        }
+        let ids = |rows: &[Document]| {
+            let ids = rows.iter().filter_map(|row| row.get("_id").cloned());
+            ids.collect::<Vec<_>>()
+        };
+        let mut session = self.client.start_session().run()?;
+        run_transaction(&mut session, deadline, |session| {
+            let mut found = profiles.find(ours.clone()).session(&mut *session).run()?;
+            let mut ended = found.iter(session).collect::<MongoResult<Vec<_>>>()?;
+            let members = self.db.collection::<Document>("members");
+            let query = members.find(doc! {"_id": {"$in": ids(&ended)}, "active": true});
+            let mut active = query.session(&mut *session).run()?;
+            for member in active.iter(session) {
+                let (member, same) = (member?, ["_id", "generation"]);
+                ended.retain(|row| same.iter().any(|f| row.get(f) != member.get(f)));
+            }
+            if !ended.is_empty() {
+                self.departure_fence(session)?;
+                let delete = profiles.delete_many(doc! {"_id": {"$in": ids(&ended)}});
+                delete.session(session).run()?;
+            }
+            Ok(())
+        })
+    }
+
     /// The stored profiles with these keys, by member and with their generation.
     pub(super) fn profiles(
         &self,
@@ -212,7 +245,11 @@ impl Store<'_> {
                 id,
             };
             exact_key(&row, rows::member_key(member))?;
-            profiles.insert(id.to_owned(), Profile::from_row(&row)?);
+            // One row that no client could show costs only that name, not the
+            // whole answer. `intercord-mongo --verify` reports it.
+            if let Ok(profile) = Profile::from_row(&row) {
+                profiles.insert(id.to_owned(), profile);
+            }
         }
         Ok(profiles)
     }

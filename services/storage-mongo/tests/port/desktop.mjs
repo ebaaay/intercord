@@ -137,7 +137,9 @@ async function ready(route, name) {
         memberMessageReactions: { version: 1 },
         forumPagination: { version: 1 },
         memberDirectory: { version: 1 },
+        memberRoles: { version: 1 },
         readState: { version: 1 },
+        unreadNotices: { version: 1 },
         attachmentLimits: { version: 1, maxFileBytes: 1048576, maxFilesPerMessage: 2 }
     });
 }

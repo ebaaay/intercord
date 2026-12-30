@@ -843,8 +843,11 @@ test("a restart keeps no session: the person must sign in again, without joining
     assert.equal(w.host.requests.filter(r => r.path.endsWith("/membership/join")).length, 1);
 });
 
-test("a window that follows read state asks the host over the socket and hears of changes", async t => {
-    for (const reads of [true, false]) {
+test("a window that follows read state or unread notices asks the host over the socket and hears of changes", async t => {
+    const unread = { op: "unread", channel: "news", message: "msg-9" };
+    for (const [follow, frame, expected] of [
+        [{ reads: true }, { op: "reads" }, "reads"], [{ unread: true }, unread, { unread: [["news", "msg-9"]] }], [{}]
+    ]) {
         const received = [];
         let send;
         const w = await world(t, { upgrade: (req, socket, head) => new WebSocketServer({ noServer: true }).handleUpgrade(req, socket, head, client => {
@@ -855,15 +858,15 @@ test("a window that follows read state asks the host over the socket and hears o
         await w.signIn();
         await w.join();
         const key = randomUUID();
-        let notice = w.native.watchDirectory(w.event, key, w.visit, w.origin, id, { reads });
+        let notice = w.native.watchDirectory(w.event, key, w.visit, w.origin, id, follow);
         assert.equal(await notice, "refresh");
-        if (reads) {
+        if (frame) {
             while (!received.length) await delay(5);
-            send('{"op":"reads"}');
+            send(JSON.stringify(frame));
             while ((notice = await w.native.nextDirectoryUpdate(w.event, key)) === "refresh");
-            assert.equal(notice, "reads");
+            assert.deepEqual(notice, expected);
         } else await delay(50);
-        assert.deepEqual(received, reads ? ['{"op":"reads"}'] : []);
+        assert.deepEqual(received, frame ? [JSON.stringify({ op: frame.op })] : []);
         w.native.unwatchDirectory(w.event, key);
     }
 });

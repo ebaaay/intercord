@@ -246,10 +246,12 @@ It cannot notice a loss that nothing else records:
 
 - an invite that is gone, or one that has its uses back, and the audit row of one that was revoked,
 - a pending ownership consent, a spent sign-in proof, the receipt of an ownership transfer, the audit row of a role, channel or settings change, or a removed channel that had no messages and was not deleted through `delete_channel`,
-- what is inside `role_config`, if the worker still accepts it: a role, its permissions, its place or its members, or a channel that only `replace_channels` made. If every change so far was made with the commands for one role or one channel, a role that is missing, came back or has permissions it never had is noticed. One that is back to earlier permissions is not,
+- what is inside `role_config`, if the worker still accepts it: a role, its permissions, its place or its members, or the settings, permissions and place of a channel. If every change so far was made with the commands for one role or one channel, a role that is missing, came back or has permissions it never had is noticed. One that is back to earlier permissions is not. Then a channel must also be as its last change left it, apart from its place in the list. The check knows nothing about a channel that was never changed on its own, such as `general` in a new community. If the last change of `general` brought back what it was at first, any earlier version of it passes,
 - an older ban in place of the last one, if the person did not join again in between,
 - who gave the ownership away in the first transfer, if that one has no receipt,
 - the name and picture that a sign-in told,
+- the icon, and the name and `direct` of a community whose settings nobody has saved yet,
+- how someone joined, and the duration and the reason of a timeout,
 - older community settings, or a Discord ID that is missing or belongs to another member,
 - the time of a chat message, as long as the day is right, the time of an edit, and an edit that a later one replaced,
 - which message an edited message answers, and whether it shows another file of the same author in the same channel,
@@ -582,7 +584,7 @@ As in Discord, a timed-out member keeps only [`VIEW_CHANNEL` and `READ_MESSAGE_H
 
 The commands that work read the roles through `Context::roles`, which leaves only those two permissions, so no other right of a role reaches them. `directory` then has `timedOutUntil` in its head, for that member only. A worker from before this rule signs a timed-out member out instead, which refuses more and never less. Stored timeouts need no upgrade.
 
-`apply_timeout`, `remove_timeout` and `kick` take an optional `reason`, as Discord's audit log does: one line of 1 to 512 characters without control characters, direction marks or line separators, and with at least one visible character. It is stored in the audit receipt only, as one more field, and is part of the exact repeat. Answers do not repeat it. Nothing reads it yet: the audit log view comes with milestone 11C. The gateway and the worker check the same rule against [`moderation-reasons.json`](../storage/fixtures/moderation-reasons.json). An older worker cannot read a receipt with a reason and answers `unavailable` to a repeat of that request.
+`apply_timeout`, `remove_timeout` and `kick` take an optional `reason`, as Discord's audit log does: one line of 1 to 512 characters without control characters, direction marks or line separators, and with at least one visible character. It is stored in the audit receipt, as one more field, and in the entry of the [audit log](#audit-log). It is part of the exact repeat. The answers of these commands do not repeat it. The gateway and the worker check the same rule against [`moderation-reasons.json`](../storage/fixtures/moderation-reasons.json). An older worker cannot read a receipt with a reason and answers `unavailable` to a repeat of that request.
 
 When upgrading from a version without the rank rule, update every worker of a community, because older workers do not check it. Moderators whose permission comes only from `@everyone` can no longer time anyone out, and a moderator can no longer change or end a timeout on someone of equal or higher rank.
 
@@ -637,9 +639,9 @@ A mark writes only this row and never `chat_counters`, so it cannot conflict wit
 
 ## Names and pictures
 
-`member_profiles` holds the user name, display name and picture ID that a member's own sign-in told the community. `resume` and `join` take them as `profile`, in the same transaction as the membership check. An author in `discord_messages` has them: without a stored user name `username` is the member key, and without the others `global_name` and `avatar` are null. Whoever has left shows none of them. All three fields are optional text from outside. The Discord ID stays the only identity. No gateway sends a profile yet.
+`member_profiles` holds the user name, display name and picture ID that a member's own sign-in told the community. `resume` and `join` take them as `profile`, in the same transaction as the membership check, and `directory` returns them when the gateway asks with `profiles`. The gateway sends either field only if ping reports `profiles: 1`. An author in `discord_messages` has them too: without a stored user name `username` is the member key, and without the others `global_name` and `avatar` are null. Whoever has left shows none of them. All three fields are optional text from outside. The Discord ID stays the only identity. No gateway sends a profile yet.
 
-Without `profile` the row stays as it was, and an empty one removes it. Leaving, kicks and bans delete it. A changed row also writes the `departures` fence, so that a departure cannot miss it. The worker runs without this collection, and MongoDB creates it with the first row. Operators have nothing to do. An older worker ignores the collection and does not delete a row when a member leaves. Its generation keeps a later membership from showing it. Backups hold the rows as they were when they were made.
+Without `profile` the row stays as it was, and an empty one removes it. Leaving, kicks and bans delete it. A changed row also writes the `departures` fence, so that a departure cannot miss it. The worker runs without this collection, and MongoDB creates it with the first row. Operators have nothing to do. An older worker ignores the collection and does not delete a row when a member leaves. Its generation keeps a later membership from showing it, and the next start of this worker deletes it, without holding up the start. Backups hold the rows as they were when they were made.
 
 ## Public and private forum projection
 
@@ -713,6 +715,8 @@ A command from a sign-in whose membership a moderator ended answers `unauthorize
 
 The private `voice_review` command accepts up to 64 live seats from one community and returns one Boolean per seat in request order. Each batch checks current membership generations, timeouts and permissions in a snapshot. Like `voice_admit`, it is refused while this worker has an unresolved authority commit.
 
+The private `channel_readers` command takes a channel and up to 256 `sessions`, as bearer digests or sign-in IDs, and returns one Boolean per session in request order: whether `channel_read` would accept it. An unknown or ended session, a departed member and a removed channel are `false`. All of them are decided in one snapshot with the same few reads, whatever their number. No route passes its answer to a member.
+
 The gateway gives a command five seconds, including its time in the queue. It allows two more for the worker's answer before it gives up the worker, which ends every session. One command is with the worker at a time and at most 32 wait; more are refused at once. A worker that reports `deadlines: 1` in its ping receives the time that is left, as `{"within_ms":4200,"command":{...}}`.
 
 The worker answers by that deadline, even if MongoDB does not. It keeps running, so nobody is signed out. Retries of a transaction stop at the same deadline. There are three outcomes without a result, which clients all see as 503:
@@ -728,6 +732,14 @@ If the answer to a commit is lost, the transaction may run again and meet its ow
 A command past its deadline may still wait for the server, but it can no longer commit. While four such commands wait, new ones answer `unavailable`. Signing out still works then.
 
 After an `unknown` answer, that commit may stay open for a while. If it belongs to a kick, a timeout, a departure, an ownership transfer or a change of roles or channels, it may take a right away. The gateway then ends every running call and tells the live connections to check their rights again. The worker gives and renews no seat until that commit has ended, or for 60 seconds if it never learns the result. After that time MongoDB gives up a transaction by default (`transactionLifetimeLimitSeconds`). Any other command, such as a post, blocks no seat, and running calls go on.
+
+### Audit log
+
+`audit_log` holds what moderators did, for people to read. Kicks, bans, lifted bans and timeouts that are set, changed or removed each write one entry in their own transaction. Refused, repeated and unchanged requests write none. Other actions are not logged yet. The receipts in `audit` are separate and stay as they are. The log starts with this version: older actions, and those of an older worker beside a new one, have no entry.
+
+The `audit_log` command needs `VIEW_AUDIT_LOG` or `ADMINISTRATOR`, or the owner. As in Discord, whoever has it sees every entry, also about private channels. It takes a `limit` of 1 to 50 and optionally `actor`, `action` (Discord's number) and `before`, and answers `entries`, newest first, and `next`. An entry has `id`, `action`, `actor` (null if the host acted by itself) and, where they apply, `target`, `channel`, `reason`, `count`, `changes` (`key`, `old`, `new`) and `cut`, which says that some changes did not fit. An ID holds the time in the layout of Discord's IDs and random bits, so it does not tell how many entries there are. Send `next` as `before` for the next page; null means the end. With a filter, one answer looks at 500 entries at most and can be empty although `next` is set. An answer stays below 512 KiB. A damaged entry answers `unavailable`.
+
+Entries are kept for 45 days, as in Discord. Reading leaves older ones out, and each new entry removes up to 20 of them. In a community where nothing more is logged they stay in the database, unseen. The worker runs without this collection, and MongoDB creates it with the first entry.
 
 ## Changing the worker
 
@@ -761,6 +773,7 @@ Use a complete, validated database on a replica set. `--init` creates one. The a
 | invites | origin, community, digest | Boolean revoked; int32 remaining (0 to 1000); int64 expires (Unix milliseconds). Rows from the invite commands also have id, inviter, maxUses (int32) and BSON datetime createdAt |
 | bans | origin, community, member | Pairwise actor, int64 createdAt (Unix ms), optional discord_id and reason; unique per Discord ID in a community; deleted when the ban is lifted |
 | audit | member (full member key), generation (int64), scoped transfer revision, scoped transfer, timeout, timeout removal, kick, ban, unban, invite, settings, channel or role request, or scoped forum event key | event: joined, left, kicked, banned, invite_created, invite_revoked, ownership_transferred, ownership_transfer_receipt, timeout_applied, timeout_removed, member_kicked, member_banned, member_unbanned, settings_changed, channel_changed, role_changed, forum_post_created, forum_reply_created, forum_thread_updated or message_deleted (with actor, actorGeneration, channel, seq, the author as target and createdAt), or reactions_removed (with actor, actorGeneration, channel, seq, createdAt and, unless it removed all, emoji and target; the key also has the actor and the request nonce); forum events include actor, actorGeneration, channel, thread and event-specific starterId, visibility, messageId or lifecycle booleans |
+| audit_log | origin, community, entry (int64: milliseconds since 2015 in the upper bits, 22 random bits) | int32 action, nullable pairwise actor, BSON datetime createdAt; optional target, channel, reason, int64 count, changes (1 to 25, each with key and old, new or both, up to 256 characters) and `cut: true`. At most 8 KiB. Removed after 45 days |
 | proofs | origin, community, proof (lowercase SHA-256 hex) | BSON datetime expires, TTL index with expireAfterSeconds 0 |
 | chat_counters | origin, community | int64 next, initially 0, the highest number given out: a forum write moves it to its time-based number, everything else by one; optional int64 departures fence |
 | messages | origin, community, channel, seq (int64) | author, content, BSON datetime createdAt, logical `messageId` decimal string and UTC `bucket` (legacy rows derive these from seq); optional attachments, replyTo (an earlier seq, int64) and BSON datetime editedAt, not before createdAt. A deleted message retains BSON datetime deletedAt and, on new tombstones, its original createdAt |

@@ -23,7 +23,7 @@ import { channelDraftKey, syncChannelDrafts, updateChannelDraft, type ChannelDra
 import { keepDrafts, keptDrafts } from "./draftStore";
 import { guardHeldKeys, scrollPage } from "./messageKeys";
 import { focusView } from "./rowFocus";
-import { createDirectoryRefresh, reconcileDirectory } from "./directoryRefresh";
+import { createDirectoryRefresh, reconcileDirectory, withNewest } from "./directoryRefresh";
 import { createDirectoryTimer } from "./directoryTimer";
 import { createSpread } from "./liveSpread";
 import { refreshWhenShown } from "./shownRefresh";
@@ -202,6 +202,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
     // One socket for the whole visit. Opening it again after each new directory
     // would read the directory a second time.
     const followReads = !!source?.readState;
+    const followUnread = !!source?.unreadNotices;
     useEffect(() => {
         const live = directoryLive;
         if (origin === undefined || communityId === undefined || !session || !live) return;
@@ -212,7 +213,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
         const next = async () => {
             try {
                 const first = followReads
-                    ? live.watchDirectory(key, session.visit, origin, communityId, { reads: true })
+                    ? live.watchDirectory(key, session.visit, origin, communityId, { reads: true, ...followUnread && { unread: true } })
                     : live.watchDirectory(key, session.visit, origin, communityId);
                 // The open channel asks for its notices on this same socket.
                 setLiveKey(key);
@@ -222,6 +223,15 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
                     pause = 2000;
                     if (notice === "reads") {
                         reloadReads.current?.();
+                        notice = await live.nextDirectoryUpdate(key);
+                        continue;
+                    }
+                    if (typeof notice === "object") {
+                        const { unread } = notice;
+                        setView(current => {
+                            const server = current && withNewest(current.server, unread);
+                            return server === current?.server ? current : { ...current!, server: server! };
+                        });
                         notice = await live.nextDirectoryUpdate(key);
                         continue;
                     }
@@ -269,7 +279,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
             setLiveKey(current => current === key ? undefined : current);
             live.unwatchDirectory(key);
         };
-    }, [address, origin, communityId, session, directoryTimer, followReads, accountId]);
+    }, [address, origin, communityId, session, directoryTimer, followReads, followUnread, accountId]);
 
     // The sign-in screens, the leave dialog and the sidebar still have the name
     // from the start of the visit.
