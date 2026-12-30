@@ -725,6 +725,61 @@ test("bans are read in checked pages", async () => {
     assert.equal(ended.state(), "disconnected");
 });
 
+test("audit pages accept host limits and preserve unknown actions and keys", async () => {
+    const id = "9223372036854775807", key = "x".repeat(64), reason = "\u{1BCA0}" + " ".repeat(511);
+    const changes = Array.from({ length: 25 }, () => ({ key, old_value: -Number(id), new_value: "🛠".repeat(256) }));
+    const doc = { entries: [{ id, action_type: 65_535, user_id: alice, target_id: null, reason, changes, options: { count: id } }], next: id };
+    const { call, requests } = await signedIn(() => doc);
+    const result = await call("auditLog", { actor: alice, action: 65_535 });
+    assert.deepEqual(requests[0].slice(0, 3), ["GET", base + "/audit-log?actor=" + alice + "&action=65535&limit=50", undefined]);
+    assert.deepEqual(result.entries[0], {
+        id, action: 65_535, userId: alice, targetId: null, reason, count: id, cut: false,
+        changes: changes.map(({ old_value: old, new_value: now }) => ({ key, old, new: now }))
+    });
+    const empty = await signedIn(() => ({ entries: [], next: "80" }));
+    assert.equal((await empty.call("auditLog", { before: "90", action: 20 })).next, "80");
+    await assert.rejects(empty.call("auditLog", { before: "90" }), /Invalid audit log/);
+    for (const query of [{ before: "01" }, { actor: alice + "&bad=1" }, { action: 65_536 }, { limit: 50 }]) {
+        await assert.rejects(call("auditLog", query), /Invalid audit log request/);
+    }
+    assert.equal(requests.length, 1);
+});
+
+test("audit pages reject malformed or inconsistent fields and handle refusals", async () => {
+    const item = { id: "90", action_type: 20, user_id: alice, target_id: bob };
+    for (const changes of [[], [{ key: "bad key", new_value: 1 }], [{ key: "name" }], [{ key: "name", old_value: {} }]]) {
+        const { call } = await signedIn(() => ({ entries: [{ ...item, changes }], next: null }));
+        await assert.rejects(call("auditLog"), /Invalid audit log/);
+    }
+    for (const changes of [Array.from({ length: 26 }, () => ({ key: "name", new_value: "test" })),
+        [{ key: "name", new_value: "🛠".repeat(257) }]]) {
+        const { call } = await signedIn(() => ({ entries: [{ ...item, changes }], next: null }));
+        await assert.rejects(call("auditLog"), /Invalid audit log/);
+    }
+    const bad = await signedIn(() => ({ entries: [{ ...item, reason: "\u202E" }], next: null }));
+    await assert.rejects(bad.call("auditLog"), /Invalid audit log/);
+    const { call } = await signedIn(() => ({ entries: [item], next: "89" }));
+    for (const query of [{}, { actor: bob }, { action: 22 }, { before: "90", action: 20 }]) {
+        await assert.rejects(call("auditLog", query), /Invalid audit log/);
+    }
+    const refused = await signedIn(fail(new ForbiddenResponse()));
+    assert.equal(await refused.call("auditLog"), undefined);
+    const ended = await signedIn(fail(new UnauthorizedResponse()));
+    await assert.rejects(ended.call("auditLog"), UnauthorizedResponse);
+    assert.equal(ended.state(), "disconnected");
+});
+
+test("audit reads share the visit's in-flight guard and rate limit", async () => {
+    const wait = Promise.withResolvers();
+    const { call, requests } = await signedIn(() => wait.promise);
+    const pending = call("auditLog");
+    await assert.rejects(call("auditLog"), /already running/);
+    wait.reject(new RateLimitedResponse({ retryAfterMs: 60_000, slowmode: false }));
+    await assert.rejects(pending, RateLimitedResponse);
+    await assert.rejects(call("auditLog", { action: 20 }), RateLimitedResponse);
+    assert.equal(requests.length, 1);
+});
+
 test("the live socket opens only for the session's own community", async () => {
     const opened = [], live = base + "/channels/live";
     const { requests, call, state } = await signedIn(() => undefined, (target, path, token) => {
