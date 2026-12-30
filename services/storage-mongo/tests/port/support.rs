@@ -1,7 +1,7 @@
 //! The worker process, request builders and checks that several tests share.
 use super::fixture::{key, Checked, Fixture, COMMUNITY, ORIGIN};
 use mongodb::{
-    bson::{doc, DateTime, Document},
+    bson::{doc, Bson, DateTime, Document},
     sync::{Client, Database},
 };
 use serde_json::{json, Value};
@@ -71,7 +71,7 @@ impl Port {
                     "ok":true,"origin":ORIGIN,"communityId":COMMUNITY,"direct":true,
                     "historyPagination":1, "deadlines":1, "invites":1, "messageAttachments":1,
                     "forumPagination":1, "memberDirectory":1, "messageActions":1, "messageReactions":1,
-                    "readState":1,
+                    "readState":1, "memberRoles":{"version":1},
                     "discordApi":{"version":1,"guildId":super::discord_guild::id(COMMUNITY)},
                     "attachmentLimits":{"version":1,"maxFileBytes":max_file_bytes,"maxFilesPerMessage":max_files}
                 })
@@ -462,6 +462,60 @@ pub fn counter_next(db: &Database) -> i64 {
         .unwrap()
         .get_i64("next")
         .unwrap()
+}
+
+/// The number of a thread or forum message ID.
+pub fn number(id: &Value) -> i64 {
+    let id = id.as_str().unwrap();
+    let digits = id
+        .strip_prefix("thread-")
+        .or_else(|| id.strip_prefix("fmsg-"));
+    digits.unwrap().parse().unwrap()
+}
+
+pub fn set_counter(db: &Database, community: &str, next: i64) {
+    let changed = db
+        .collection::<Document>("chat_counters")
+        .update_one(
+            doc! {"_id.community": community},
+            doc! {"$set": {"next": next}},
+        )
+        .run()
+        .checked();
+    assert_eq!(changed.matched_count, 1);
+}
+
+/// Gives a thread or forum message the number that a worker which counts from
+/// one would have stored, in every row and receipt that names it.
+pub fn renumber(db: &Database, community: &str, from: i64, to: i64) {
+    let mut changed = 0;
+    for name in [
+        "forum_threads",
+        "forum_messages",
+        "forum_nonces",
+        "audit",
+        "outbox",
+    ] {
+        let rows = db.collection::<Document>(name);
+        let found = rows.find(doc! {"_id.community": community}).run().checked();
+        for row in found.map(Checked::checked).collect::<Vec<_>>() {
+            let id = row.get_document("_id").unwrap().clone();
+            let old = Bson::Document(row).into_canonical_extjson().to_string();
+            let mut new = old.clone();
+            for form in ["thread-#", "fmsg-#", "\"$numberLong\":\"#\""] {
+                let [from, to] = [from, to].map(|n| form.replace('#', &n.to_string()));
+                new = new.replace(&from, &to);
+            }
+            if new == old {
+                continue;
+            }
+            let new = Bson::try_from(serde_json::from_str::<Value>(&new).unwrap()).unwrap();
+            rows.delete_one(doc! {"_id": id}).run().checked();
+            rows.insert_one(new.as_document().unwrap()).run().checked();
+            changed += 1;
+        }
+    }
+    assert!(changed >= 4, "a write has at least four rows: {changed}");
 }
 
 pub fn assert_counts(db: &Database, expected: &[(&str, u64)]) {

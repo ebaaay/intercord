@@ -178,16 +178,28 @@ fn snapshot_projects_only_the_viewers_channels() {
 
     assert!(fixture.open(two_communities::SECOND, "Second"));
     let mut other = two_communities::start_second(&fixture);
-    assert_eq!(
-        other.send(proof(chat::OWNER, "second", Some(0)))["active"],
-        true
-    );
+    let mut named = proof(chat::OWNER, "second", Some(0));
+    named["profile"] = json!({"global_name":"Ann"});
+    assert_eq!(other.send(named)["active"], true);
     other.reject(request("second", COMMUNITY), "not_found");
     let second = snapshot(&mut other, "second", two_communities::SECOND);
     assert_eq!(second["owner_id"], visible["owner_id"]);
     assert_eq!(second["roles"][0]["id"], second["id"]);
     assert_ne!(second["id"], visible["id"]);
     assert_ne!(second["channels"][0]["id"], visible["channels"][0]["id"]);
+    // The name is of this membership only.
+    assert_eq!(second["members"][0]["user"]["global_name"], "Ann");
+    fixture
+        .database()
+        .collection::<Document>("member_profiles")
+        .update_one(
+            doc! {"_id.community": two_communities::SECOND},
+            doc! {"$set": {"generation": 2_i64}},
+        )
+        .run()
+        .checked();
+    let earlier = snapshot(&mut other, "second", two_communities::SECOND);
+    assert!(earlier["members"][0]["user"]["global_name"].is_null());
 }
 
 #[test]

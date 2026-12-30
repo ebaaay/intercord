@@ -441,14 +441,15 @@ fn directory_response(ctx: &mut Context<'_>, known: &str, cache: &mut Cache) -> 
     // Nobody can time out an administrator. A moderator sees which roles make
     // one, so that their client does not offer what would be refused.
     let acts = moderate || kick || ban;
-    // The worker accepts role changes from the owner only. Widen this together
-    // with that rule, never before it.
+    // The legacy full replacement and its revision still belong to the owner.
     let owns = viewer == Some(bound);
+    let edit_roles = ctx.timed_out_until.is_none() && holds(roles::MANAGE_ROLES);
 
     let channels = visible_channels(&config, grant, bound);
     let mut head = json!({
         "owner": owner,
         "can": {"manageCommunity": holds(roles::MANAGE_GUILD), "manageRoles": owns,
+            "editRoles": edit_roles,
             // Clients from before `editChannels` refuse the whole directory if
             // this is true without a revision. So it stays the owner's.
             "manageChannels": owns,
@@ -482,7 +483,7 @@ fn directory_response(ctx: &mut Context<'_>, known: &str, cache: &mut Cache) -> 
     let latest = store.latest_messages(session, cache, messages, &channels)?;
 
     let roster = store.roster_now(session, cache, departures)?;
-    let generations = owns || moderate || kick;
+    let generations = owns || moderate || kick || edit_roles;
     let slot = &mut cache.buckets[usize::from(generations)];
     let buckets = match slot {
         Some(buckets) if buckets.revision == config.revision => buckets.clone(),

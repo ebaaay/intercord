@@ -7,15 +7,12 @@ use super::{
     access::{Access, Policy},
     channel_commands::{effective, unchanged, ManageChannels, Manager, Request},
     dispatch::{member, Context, Feature, MemberCommand},
-    pairwise, rows, valid_id,
+    pairwise, valid_id,
     wire::{request, Digest},
     Failure, Reply,
 };
-use intercord_storage::{
-    admission::{Member, Membership},
-    roles::{self, Channel, Overwrite},
-};
-use mongodb::error::{Error, Result as MongoResult};
+use intercord_storage::roles::{self, Channel, Overwrite};
+use mongodb::error::Result as MongoResult;
 use serde::{de::Error as _, Deserialize, Deserializer};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -324,7 +321,7 @@ impl MemberCommand for UpdatePermissions {
             }
             // Someone may have deleted the role, or the member may have left.
             let generation = if edit.kind == "member" {
-                let Some(generation) = active_generation(ctx, &edit.id)? else {
+                let Some(generation) = ctx.active_generation(&edit.id)? else {
                     return Ok(Err(Failure::Conflict));
                 };
                 Some(generation)
@@ -354,22 +351,6 @@ impl MemberCommand for UpdatePermissions {
         changed.overwrites.clone_from(&overwrites);
         save(ctx, &manager, &request, stored, changed, &overwrites)
     }
-}
-
-fn active_generation(ctx: &mut Context<'_>, id: &str) -> MongoResult<Option<i64>> {
-    let member = Member {
-        scope: ctx.store.scope,
-        id,
-    };
-    let row = ctx
-        .store
-        .read(ctx.session, "members", rows::member_key(member))?;
-    Ok(
-        match rows::membership(member, row.as_ref()).map_err(Error::custom)? {
-            Membership::Active { generation, .. } => Some(generation),
-            Membership::Inactive { .. } => None,
-        },
-    )
 }
 
 impl MemberCommand for SyncChannel {

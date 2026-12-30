@@ -118,6 +118,9 @@ fn no_command_reads_the_rows_of_other_communities() {
     ok(edit("b", "general", hello, "e-1", "Hello all"));
     ok(delete("b", "general", slip.as_str().unwrap(), "d-1"));
     let by_owner = |op: &str, target: char, request: &str| json!({"op":op,"session":hash("a"),"target":id(target),"request_id":request});
+    let mut named = proof(&id('b'), "named", None);
+    named["profile"] = json!({"global_name":"Bea"});
+    ok(named);
     ok(by_owner("ban", 'g', "ban-1"));
     ok(apply_timeout("a", &id('d'), 1, 600, "timeout-1"));
     ok(json!({"op":"consent_ownership","session":hash("c"),"revision":0}));
@@ -214,10 +217,14 @@ fn no_command_reads_the_rows_of_other_communities() {
         role_replace("a", 2, json!([]), json!([])),
         replace_channels("a", 3, channels),
         by("role_settings", "a"),
+        json!({"op":"role_move","session":hash("a"),"from":["writer"],"to":["writer"],
+            "request_id":"r-0"}),
         json!({"op":"role_create","session":hash("a"),"name":"Plans","color":null,
             "hoist":false,"permissions":"0","request_id":"r-1"}),
         json!({"op":"role_update","session":hash("a"),"role":"writer","request_id":"r-2",
             "from":{"name":"Writer"},"to":{"name":"Author"}}),
+        json!({"op":"member_role","session":hash("a"),"member":id('b'),"generation":1,
+            "role":"writer","give":true,"request_id":"r-1"}),
         json!({"op":"role_delete","session":hash("a"),"role":"writer","request_id":"r-3"}),
         read("channel_settings"),
         read("channel_permissions"),

@@ -3,13 +3,17 @@ use super::{
     access::AnyMember,
     corrupt, directory,
     dispatch::{member, After, Context, Feature, MemberCommand},
+    profiles::Profile,
     rows,
     wire::{request, Digest},
     wire_ids::{person, scoped_id, MessageIds},
     Failure, MongoResult, Reply, Scope,
 };
 use crate::valid_discord_id;
-use intercord_storage::roles::{self, Channel, Config};
+use intercord_storage::{
+    admission::Member,
+    roles::{self, Channel, Config},
+};
 use mongodb::error::Error;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -82,7 +86,17 @@ impl MemberCommand for DiscordGuild {
             .map_err(Error::custom)?
             .name;
         let roster = store.active_people(ctx.session)?;
-        let (people, members) = members(scope, &config, &roster)?;
+        let keys = roster
+            .iter()
+            .map(|entry| {
+                rows::member_key(Member {
+                    scope,
+                    id: &entry.id,
+                })
+            })
+            .collect();
+        let profiles = store.profiles(ctx.session, keys)?;
+        let (people, members) = members(scope, &config, &roster, &profiles)?;
         let owner_id = &people
             .get(owner.as_str())
             .filter(|(_, of)| *of == generation)
@@ -151,6 +165,7 @@ fn members<'a>(
     scope: Scope<'_>,
     config: &Config,
     roster: &'a [directory::Person],
+    profiles: &HashMap<String, (i64, Profile)>,
 ) -> MongoResult<(People<'a>, Vec<Value>)> {
     let positions: HashMap<_, _> = config
         .roles
@@ -165,7 +180,11 @@ fn members<'a>(
     let mut people = HashMap::new();
     let mut members = Vec::new();
     for entry in roster {
-        let user = person(scope, &entry.id, entry.discord_id.clone());
+        let profile = profiles
+            .get(&entry.id)
+            .filter(|(of, _)| *of == entry.generation)
+            .map(|(_, profile)| profile);
+        let user = person(scope, &entry.id, entry.discord_id.clone(), profile);
         let id = user["id"].as_str().ok_or_else(corrupt)?;
         let number = id.parse::<u64>().map_err(|_| corrupt())?;
         people.insert(entry.id.as_str(), (id.to_owned(), entry.generation));
