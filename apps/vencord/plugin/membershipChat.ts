@@ -3,6 +3,7 @@ import { parseMemberHistoryCursor, parseMemberHistoryPath } from "./chat";
 import { parseMemberForumRequest } from "./forum";
 import { allowedDirectoryPath } from "./memberDirectory";
 import { type MemberRequest, noBody, requestTable, type RequestRule, route, validRequestId } from "./membershipFeature";
+import { reactionTarget } from "./membershipReactions";
 import { record } from "./validation";
 
 // The directory, history, messages, attachments and forums are built by chat.ts.
@@ -43,6 +44,7 @@ function messageRoute(method: MemberRequest["method"], rest: RegExp, valid: (bod
 
 function pageQuery(body: unknown, query?: string) {
     if (body !== undefined) return false;
+    query = query?.replace(/(?:^|&)with=reactions$/, "") || undefined;
     if (query === undefined) return true;
     const [first, second, ...more] = query.split("&");
     const since = (part: string | undefined) => part !== undefined && /^since=[0-9a-f.]{1,64}$/.test(part);
@@ -74,11 +76,17 @@ function writeBody(required: string[], optional: string[] = []) {
     };
 }
 
+function ownReaction(body: unknown, rest = "") {
+    return body === undefined && reactionTarget(rest);
+}
+
 export const chatRequests = requestTable(
     messageRoute("GET", /^(?:\?(.+))?$/, pageQuery),
     messageRoute("POST", /^$/, writeBody(["content", "nonce"], ["attachments", "replyTo"])),
     messageRoute("PATCH", /^\/msg-[1-9][0-9]{0,18}$/, writeBody(["content", "nonce"])),
     messageRoute("DELETE", /^\/msg-[1-9][0-9]{0,18}$/, writeBody(["nonce"])),
+    messageRoute("PUT", /^(\/.+\/@me)$/s, ownReaction),
+    messageRoute("DELETE", /^(\/.+\/@me)$/s, ownReaction),
     route("GET", "/channels", noBody),
     { method: "GET", allows: (communityId, path, body) => body === undefined && allowedDirectoryPath(communityId, path) },
     { method: "GET", allows: (_communityId, path, body) => body === undefined && historyPath(path) },

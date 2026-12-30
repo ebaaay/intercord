@@ -60,6 +60,12 @@ export async function resolveCommunity(address: string, getJson: GetJson) {
         }
         memberMessageActions = { version: 1 };
     }
+    // An unknown version hides reactions. The rest still works.
+    let memberMessageReactions: { version: 1; } | undefined;
+    if (memberMessageActions && record(metadata) && record(metadata.memberMessageReactions) &&
+        metadata.memberMessageReactions.version === 1 && Object.keys(metadata.memberMessageReactions).length === 1) {
+        memberMessageReactions = { version: 1 };
+    }
     // A version this client does not know means the older directory, which the
     // host still has. Failing instead would sign every member out. Departed
     // authors come only with history pages, so both are needed.
@@ -103,6 +109,7 @@ export async function resolveCommunity(address: string, getJson: GetJson) {
         ...messageActions && { messageActions }, ...liveDelivery && { liveDelivery },
         ...historyPagination && { historyPagination }, ...messageAttachments && { messageAttachments },
         ...memberMessageActions && { memberMessageActions }, ...forumPagination && { forumPagination },
+        ...memberMessageReactions && { memberMessageReactions },
         ...invites && { invites },
         ...readState && { readState }, ...unreadNotices && { unreadNotices },
         ...memberDirectory && { memberDirectory }, ...voiceChat && { voiceChat },

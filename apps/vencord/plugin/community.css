@@ -976,3 +976,15 @@
     25% { transform: translateX(-6px); }
     75% { transform: translateX(6px); }
 }
+
+/* Below the message and its attachments, in line with the text. */
+.ic-reactions {
+    margin-inline: clamp(16px, 9%, 72px) 16px;
+    margin-block: 4px;
+}
+
+.ic-reaction-anchor {
+    display: block;
+    inline-size: 1px;
+    margin-inline: auto 48px;
+}
