@@ -377,7 +377,7 @@ echo '== an update that needs an upgrade'
 # As in a community from before the first upgrade.
 INTERCORD_URI=$(<$etc/mongo-uri) mongosh --quiet --nodb --norc --eval '
     const db = new Mongo(process.env.INTERCORD_URI).getDB("intercord");
-    if (db.upgrades.deleteMany({}).deletedCount !== 1) throw new Error("no finished upgrade");
+    if (db.upgrades.deleteMany({}).deletedCount < 1) throw new Error("no finished upgrade");
 ' >/dev/null || fail 'the upgrade could not be taken back'
 refused 'does not work' "${tool[@]}" install "$build" "$mongod"
 journalctl --no-pager -o cat -u intercord-host | grep 'This community needs an upgrade' >/dev/null || fail 'the journal does not name the upgrade'

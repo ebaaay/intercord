@@ -1,7 +1,7 @@
 defmodule Intercord.Gateway.Application do
   use Application
 
-  alias Intercord.Gateway.{Endpoint, LabStore, LiveFeed, MemberConfig, MemberStore, NoticeTurns, ReadFeed, Retro, WebSocketFile}
+  alias Intercord.Gateway.{Endpoint, LabStore, LiveFeed, MemberConfig, MemberStore, NoticeTurns, ReadFeed, Retro, UnreadFeed, WebSocketFile}
 
   @impl true
   def start(_type, _args) do
@@ -25,6 +25,7 @@ defmodule Intercord.Gateway.Application do
             ReadFeed,
             {Intercord.Gateway.UploadSlots, []},
             NoticeTurns,
+            UnreadFeed,
             LiveFeed,
             Endpoint,
             # Last, so that its end takes nothing else down.

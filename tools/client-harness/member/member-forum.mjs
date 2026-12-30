@@ -452,6 +452,7 @@ async function verifyForum({operators: [host], openSecond, ...primary}) {
     const elapsed = Date.now() - started;
     assert.ok(elapsed < 5000, "The forum must disappear within five seconds of saving");
     console.log(`member-forum: the live notice cleared the forum in ${elapsed} ms with renderer timers paused`);
+    await member.client.room("general").waitFor();
     await read(member, listPath, 403);
     await read(member, pathOf(thread), 404);
     await member.wait(() => host.received.filter(forumRead).every(row => row.answered !== undefined), true,

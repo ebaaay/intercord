@@ -31,7 +31,7 @@ impl PublicCommand for Ping {
         let direct = host.ready().map_err(|_| Failure::Unavailable)?;
         Ok(json!({"ok":true, "origin":host.scope().origin,
                     "communityId":host.scope().community_id, "direct":direct,
-                    "historyPagination":1, "deadlines":1, "invites":1, "messageAttachments":1,
+                    "historyPagination":1, "deadlines":1, "profiles":1, "invites":1, "messageAttachments":1,
                     "forumPagination":1, "memberDirectory":1, "messageActions":1, "messageReactions":1,
                     "readState":1, "memberRoles":{"version":1},
                     "discordApi":{"version":1,"guildId":super::discord_guild::guild_id(host.scope())},

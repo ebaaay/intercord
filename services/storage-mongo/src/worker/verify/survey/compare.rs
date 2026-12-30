@@ -3,11 +3,13 @@ use super::{
     Asked, Change, Details, ForumWrite, Hash, Moderated, Name, State, Survey, TimeoutStep, Upload,
     NO_ROW, UNREADABLE,
 };
-use crate::worker::{attachment, attachment_objects::AttachmentObjects, upgrade, MAX_MEMBERS};
+use crate::worker::{
+    attachment, attachment_objects::AttachmentObjects, search_index, upgrade, MAX_MEMBERS,
+};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use intercord_storage::{
     admission::Scope,
-    roles::{self, Config, Role},
+    roles::{self, Channel, Config, Overwrite, Role},
 };
 use mongodb::{bson::DateTime, error::Result as MongoResult};
 use std::{
@@ -100,6 +102,19 @@ impl Survey<'_> {
             found.push((
                 "message_reactions",
                 "reactions that an older worker left when it deleted their message",
+            ));
+        }
+        // `messages` took away the rows whose message is there.
+        for _ in &self.words {
+            found.push((
+                search_index::SEARCH,
+                "words without their message, which --upgrade removes",
+            ));
+        }
+        if !self.upgrades.iter().any(|step| step == search_index::STEP) {
+            found.push((
+                search_index::SEARCH,
+                "the word index is not complete, run --upgrade",
             ));
         }
         found
@@ -255,7 +270,66 @@ impl Survey<'_> {
                 _ => {}
             }
         }
+        problems.extend(self.single_channels(config));
         problems
+    }
+
+    /// Each version of a channel but the last is also where another change
+    /// began. Their times say less, because workers can have different clocks.
+    /// If a channel ended as it began, any version can be the last.
+    fn single_channels(&self, config: &Config) -> Vec<Problem> {
+        let edits = self.channel_edits.iter();
+        let deleted: HashMap<_, _> = edits
+            .filter(|(_, after)| after.is_none())
+            .filter_map(|(before, _)| before.as_ref())
+            .map(|channel| (channel.id.as_str(), channel))
+            .collect();
+        let kept = |rule: &Overwrite| match rule.kind.as_str() {
+            "member" => (self.person(&rule.id))
+                .is_some_and(|person| person.active && Some(person.generation) == rule.generation),
+            _ => config.roles.iter().any(|role| role.id == rule.id),
+        };
+        // Some changes leave no row for the channel: another one moves it down,
+        // a departure or a deleted role takes its rules along, and a deleted
+        // category leaves its own rules behind. Make them in every version.
+        let settled = |channel: &Channel| {
+            let mut channel = channel.clone();
+            channel.position = 0;
+            let parent = channel.parent_id.as_deref();
+            if let Some(category) = parent.and_then(|parent| deleted.get(parent)) {
+                if channel.permissions_mode == "category" {
+                    channel.overwrites.clone_from(&category.overwrites);
+                }
+                channel.permissions_mode = "custom".into();
+                channel.parent_id = None;
+            }
+            channel.overwrites.retain(kept);
+            channel
+        };
+        let mut versions: HashMap<&str, Vec<(Channel, i32)>> = HashMap::new();
+        for (before, after) in &self.channel_edits {
+            for (version, step) in [(before, -1), (after, 1)] {
+                let Some(version) = version else { continue };
+                let known = versions.entry(&version.id).or_default();
+                let version = settled(version);
+                match known.iter_mut().find(|(other, _)| *other == version) {
+                    Some((_, count)) => *count += step,
+                    None => known.push((version, step)),
+                }
+            }
+        }
+        let differs = |channel: &&Channel| {
+            let Some(versions) = versions.get(channel.id.as_str()) else {
+                return false;
+            };
+            let now = settled(channel);
+            let last = versions.iter().any(|(_, count)| *count > 0);
+            let mut last = versions.iter().filter(|(_, count)| *count > 0 || !last);
+            !last.any(|(version, _)| *version == now)
+        };
+        let problem = ("role_config", "channels that differ from the audit history");
+        let channels = config.channels.iter().filter(differs);
+        channels.map(|_| problem).collect()
     }
 
     /// Every join and departure raises a member's generation by one and is in

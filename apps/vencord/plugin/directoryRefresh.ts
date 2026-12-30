@@ -8,7 +8,26 @@ export function reconcileDirectory(started: Directory, current: Directory, next:
     if (started === current) return next;
     const removed = new Set(started.channels.map(channel => channel.id));
     for (const channel of current.channels) removed.delete(channel.id);
-    return removed.size ? { ...next, channels: next.channels.filter(channel => !removed.has(channel.id)) } : next;
+    const kept = removed.size ? { ...next, channels: next.channels.filter(channel => !removed.has(channel.id)) } : next;
+    // The read may have begun before a message that was announced meanwhile.
+    const before = new Map(started.channels.map(channel => [channel.id, channel.latestMessageId]));
+    return withNewest(kept, current.channels.flatMap(({ id, latestMessageId }) =>
+        latestMessageId && latestMessageId !== before.get(id) ? [[id, latestMessageId]] : []));
+}
+
+const messageNumber = (id = "msg-0") => BigInt(id.slice(4));
+
+// The same directory with the messages that the host has announced since.
+export function withNewest(directory: Directory, news: [channel: string, message: string][]): Directory {
+    const newest = new Map(news);
+    let changed = false;
+    const channels = directory.channels.map(channel => {
+        const message = newest.get(channel.id);
+        if (!message || messageNumber(message) <= messageNumber(channel.latestMessageId)) return channel;
+        changed = true;
+        return { ...channel, latestMessageId: message };
+    });
+    return changed ? { ...directory, channels } : directory;
 }
 
 // A reconnect or foreground event can arrive while the minute poll is in flight.

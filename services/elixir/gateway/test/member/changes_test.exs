@@ -14,6 +14,11 @@ defmodule Intercord.Gateway.Member.ChangesTest do
     {"DELETE", {:community, "/membership"}, :ends_voice},
     {"PUT", {:community, "/channels"}, :ends_voice},
     {"PUT", {:community, "/roles"}, :ends_voice},
+    {"POST", {:community, "/role-settings"}, :channels},
+    {"PATCH", {:community, "/role-settings/:id"}, :channels},
+    {"DELETE", {:community, "/role-settings/:id"}, :channels},
+    {"PUT", {:community, "/role-settings/order"}, :channels},
+    {"PUT", {:community, "/role-settings/members/:id"}, :channels},
     {"PUT", {:community, "/settings"}, :keeps_voice},
     {"POST", {:community, "/channel-settings"}, :keeps_voice},
     {"PATCH", {:community, "/channel-settings/:id"}, :channels},
@@ -69,6 +74,7 @@ defmodule Intercord.Gateway.Member.ChangesTest do
           {"/messages/:id", "/messages/msg-1"},
           {"/reactions/:id/:id", "/reactions/:id/m_" <> String.duplicate("A", 43)},
           {"/reactions/:id", "/reactions/%F0%9F%91%8D"},
+          {"/role-settings/members/:id", "/role-settings/members/m_" <> String.duplicate("A", 43)},
           {":id", "thread-1"}
         ],
         reduce: path,
@@ -94,6 +100,8 @@ defmodule Intercord.Gateway.Member.ChangesTest do
 
     for {_, route} <- known,
         method <- ~w(HEAD OPTIONS POST PUT PATCH DELETE),
+        # An older role can have the ID "order", so PATCH and DELETE also match it.
+        not (route == {:community, "/role-settings/order"} and method in ~w(PATCH DELETE)),
         {method, route} not in known do
       assert send_empty(auth(random()), method, route).status == 404, "#{method} #{inspect(route)}"
     end
@@ -105,12 +113,23 @@ defmodule Intercord.Gateway.Member.ChangesTest do
   defp samples do
     target = "m_" <> random()
     general = %{id: "general", name: "general", type: "text", parentId: nil, position: 0, topic: nil, slowmode: 0}
+    role = %{id: "thread-1", name: "Talkers", color: nil, hoist: false, permissions: "1048576", position: 1}
+    reply = %{changed: true, retry: false, voice: ["voice"]}
 
     [
       {"DELETE", {:community, "/membership"}, nil, %{}},
       {"PUT", {:community, "/channels"}, %{revision: 1, channels: [general]}, %{revision: 2}},
       {"PUT", {:community, "/roles"},
        %{revision: 1, roles: [], assignments: [], channels: [%{id: "general", overwrites: []}]}, %{revision: 2}},
+      {"POST", {:community, "/role-settings"},
+       role |> Map.drop([:id, :position]) |> Map.put(:requestId, "c"),
+       Map.put(reply, :role, %{role | id: "role-" <> String.duplicate("A", 22)})},
+      {"PATCH", {:community, "/role-settings/:id"},
+       %{from: %{name: "Members"}, to: %{name: "Talkers"}, requestId: "p"}, Map.put(reply, :role, role)},
+      {"DELETE", {:community, "/role-settings/:id"}, %{requestId: "d"}, reply},
+      {"PUT", {:community, "/role-settings/order"}, %{from: ["a", "b"], to: ["b", "a"], requestId: "o"}, reply},
+      {"PUT", {:community, "/role-settings/members/:id"},
+       %{generation: 3, role: "thread-1", give: false, requestId: "m"}, reply},
       {"POST", {:community, "/moderation/timeouts"},
        %{target: target, target_generation: 3, duration_seconds: 60, request_id: "t"},
        %{member: target, generation: 3, until: 1_800_000_000_000, revision: 1, retry: false}},
@@ -285,7 +304,7 @@ defmodule Intercord.Gateway.Member.ChangesTest do
     for {method, route, body, reply} <- samples() do
       label = "#{method} #{inspect(route)}"
       # Saved: seats end and connected clients are told.
-      status = if method == "DELETE", do: 204, else: 200
+      status = if route == {:community, "/membership"}, do: 204, else: 200
       assert outcome(method, route, body, [reply, %{allowed: [false]}]) == {status, 0, :told}, label
 
       # Unclear: no answer, an unknown error, or a success that makes no sense.
@@ -420,6 +439,7 @@ defmodule Intercord.Gateway.Member.ChangesTest do
           "/channels",
           "/channels/live",
           "/roles",
+          "/role-settings",
           "/ownership",
           "/moderation/timeouts",
           "/attachments/att-" <> String.duplicate("a", 64),
@@ -493,7 +513,7 @@ defmodule Intercord.Gateway.Member.ChangesTest do
     on_exit(fn -> {:ok, _} = Supervisor.restart_child(Intercord.Gateway.Supervisor, LiveFeed) end)
 
     for {method, route, body, reply} <- samples() do
-      status = if method == "DELETE", do: 204, else: 200
+      status = if route == {:community, "/membership"}, do: 204, else: 200
 
       assert outcome(method, route, body, [reply, %{allowed: [false]}]) == {status, 0, :not_told},
              "#{method} #{inspect(route)}"

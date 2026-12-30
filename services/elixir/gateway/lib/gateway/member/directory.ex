@@ -72,13 +72,16 @@ defmodule Intercord.Gateway.Member.Directory do
 
       metadata =
         if policy.read_state,
-          do: Map.put(metadata, :readState, %{version: 1}),
+          do: Map.merge(metadata, %{readState: %{version: 1}, unreadNotices: %{version: 1}}),
           else: metadata
 
       metadata =
         if policy.member_directory,
           do: Map.put(metadata, :memberDirectory, %{version: 1}),
           else: metadata
+
+      metadata =
+        if policy.member_roles, do: Map.put(metadata, :memberRoles, %{version: 1}), else: metadata
 
       metadata =
         if policy.attachment_limits,
@@ -170,6 +173,7 @@ defmodule Intercord.Gateway.Member.Directory do
              true <- Map.get(reply, "readState", 1) === 1,
              # Departed authors are only in the pages, not in this directory.
              true <- not Map.has_key?(reply, "memberDirectory") or (directory === 1 and pagination === 1),
+             true <- Map.get(reply, "memberRoles", %{"version" => 1}) === %{"version" => 1},
              {:ok, limits} <- attachment_limits(reply, attachments === 1) do
           {:ok,
            %{
@@ -182,6 +186,7 @@ defmodule Intercord.Gateway.Member.Directory do
              forum_pagination: Map.has_key?(reply, "forumPagination"),
              read_state: Map.has_key?(reply, "readState"),
              member_directory: directory === 1,
+             member_roles: Map.has_key?(reply, "memberRoles"),
              attachment_limits: limits
            }}
         else

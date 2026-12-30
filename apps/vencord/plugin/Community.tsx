@@ -23,7 +23,7 @@ import { channelDraftKey, syncChannelDrafts, updateChannelDraft, type ChannelDra
 import { keepDrafts, keptDrafts } from "./draftStore";
 import { guardHeldKeys, scrollPage } from "./messageKeys";
 import { focusView } from "./rowFocus";
-import { createDirectoryRefresh, reconcileDirectory } from "./directoryRefresh";
+import { createDirectoryRefresh, reconcileDirectory, withNewest } from "./directoryRefresh";
 import { createDirectoryTimer } from "./directoryTimer";
 import { createSpread } from "./liveSpread";
 import { refreshWhenShown } from "./shownRefresh";
@@ -202,6 +202,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
     // One socket for the whole visit. Opening it again after each new directory
     // would read the directory a second time.
     const followReads = !!source?.readState;
+    const followUnread = !!source?.unreadNotices;
     useEffect(() => {
         const live = directoryLive;
         if (origin === undefined || communityId === undefined || !session || !live) return;
@@ -212,7 +213,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
         const next = async () => {
             try {
                 const first = followReads
-                    ? live.watchDirectory(key, session.visit, origin, communityId, { reads: true })
+                    ? live.watchDirectory(key, session.visit, origin, communityId, { reads: true, ...followUnread && { unread: true } })
                     : live.watchDirectory(key, session.visit, origin, communityId);
                 // The open channel asks for its notices on this same socket.
                 setLiveKey(key);
@@ -222,6 +223,15 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
                     pause = 2000;
                     if (notice === "reads") {
                         reloadReads.current?.();
+                        notice = await live.nextDirectoryUpdate(key);
+                        continue;
+                    }
+                    if (typeof notice === "object") {
+                        const { unread } = notice;
+                        setView(current => {
+                            const server = current && withNewest(current.server, unread);
+                            return server === current?.server ? current : { ...current!, server: server! };
+                        });
                         notice = await live.nextDirectoryUpdate(key);
                         continue;
                     }
@@ -269,7 +279,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
             setLiveKey(current => current === key ? undefined : current);
             live.unwatchDirectory(key);
         };
-    }, [address, origin, communityId, session, directoryTimer, followReads, accountId]);
+    }, [address, origin, communityId, session, directoryTimer, followReads, followUnread, accountId]);
 
     // The sign-in screens, the leave dialog and the sidebar still have the name
     // from the start of the visit.
@@ -378,6 +388,20 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
 
     const draftKey = channel && channelDraftKey(channel);
     const owner = draftKey && view?.owners.get(draftKey);
+    // Losing one channel does not end a visit. If the session is over, this check
+    // finds out.
+    function closeChannel() {
+        session?.check();
+        setView(current => {
+            if (!current || !channel || !draftKey || current.owners.get(draftKey) !== owner) return current;
+            const channels = current.server.channels.filter(c => c.id !== channel.id);
+            return {
+                source: current.source, server: { ...current.server, channels },
+                channel: current.channel?.id === channel.id ? channels[0] : current.channel,
+                ...syncChannelDrafts(channels, current)
+            };
+        });
+    }
     return <>
         {server && <PageTitle location={server.name} subsection={channel && (channel.type === "voice" ? "" : "#") + channel.name} />}
         {ReactDOM.createPortal(<GuildSidebar guildId={ids.guild} name={server?.name ?? address} onMenu={onMenu} onKeyDown={navigateChannels}
@@ -409,15 +433,11 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
                 ? <ForumConversation key={draftKey} room={{ ids, server, address, channel, session, refreshDirectory,
                     forumRefresh,
                     beginDelete: read.beginDelete,
-                    revoked: session?.disconnect ?? (() => setView(current => {
-                        if (!current || current.owners.get(draftKey) !== owner) return current;
-                        const channels = current.server.channels.filter(c => c.id !== channel.id);
-                        return {
-                            source: current.source, server: { ...current.server, channels },
-                            channel: current.channel?.id === channel.id ? channels[0] : current.channel,
-                            ...syncChannelDrafts(channels, current)
-                        };
-                    }))
+                    revoked() {
+                        // The channel list says whether the forum is still there.
+                        closeChannel();
+                        refreshDirectory.current();
+                    }
                 }}
                     expanded={expanded} toggle={() => setExpanded(!expanded)}
                     restoreAdmissionFocus={session?.admissionFocus && (title => session.admissionFocus?.restore({
@@ -426,15 +446,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
                 : channel.type === "voice"
                 ? <VoiceConversation key={draftKey} room={{ ids, server, address, channel, session, refreshDirectory,
                     beginDelete: read.beginDelete,
-                    revoked: session?.disconnect ?? (() => setView(current => {
-                        if (!current || current.owners.get(draftKey) !== owner) return current;
-                        const channels = current.server.channels.filter(c => c.id !== channel.id);
-                        return {
-                            source: current.source, server: { ...current.server, channels },
-                            channel: current.channel?.id === channel.id ? channels[0] : current.channel,
-                            ...syncChannelDrafts(channels, current)
-                        };
-                    }))
+                    revoked: session?.disconnect ?? closeChannel
                 }} expanded={expanded} toggle={() => setExpanded(!expanded)}
                     restoreAdmissionFocus={session?.admissionFocus && (title => session.admissionFocus?.restore({
                         accountId, address, visit: session.visit, origin: server.origin, id: server.id
@@ -443,20 +455,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
                 attachmentReceipts, liveKey, messageRefresh,
                 publicDirectory: publicHistory ? directoryTimer : undefined,
                 beginDelete: read.beginDelete,
-                revoked: session && !server.memberMessageActions ? session.disconnect : () => {
-                    // Losing one channel does not end a visit. If the session is
-                    // over, this check finds out.
-                    session?.check();
-                    setView(current => {
-                        if (!current || current.owners.get(draftKey) !== owner) return current;
-                        const channels = current.server.channels.filter(c => c.id !== channel.id);
-                        return {
-                            source: current.source, server: { ...current.server, channels },
-                            channel: current.channel?.id === channel.id ? channels[0] : current.channel,
-                            ...syncChannelDrafts(channels, current)
-                        };
-                    });
-                }
+                revoked: session && !server.memberMessageActions ? session.disconnect : closeChannel
             }}
                 expanded={expanded} toggle={() => setExpanded(!expanded)}
                 restoreAdmissionFocus={session?.admissionFocus && (title => session.admissionFocus?.restore({
