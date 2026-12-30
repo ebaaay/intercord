@@ -30,7 +30,7 @@ use std::{
     collections::HashMap,
     ffi::OsString,
     fmt,
-    io::{IsTerminal, Write},
+    io::{self, IsTerminal, Write},
     path::PathBuf,
 };
 
@@ -38,6 +38,7 @@ const USAGE: &str = "Usage: intercord-mongo --init --name <text> --join open|inv
 [--description <text>]
        intercord-mongo --owner-invite
        intercord-mongo --verify
+       intercord-mongo --backup <directory>
 
 --join applies once the owner has joined with the invite that --init shows:
   --join open    anyone can join
@@ -92,6 +93,13 @@ pub(super) enum Refusal {
     NoOutput,
     /// This version cannot read the community.
     Mismatch(upgrade::Mismatch),
+    /// Another collection can hold more of this community.
+    UnknownData,
+    /// The directory for backups cannot be used, and why.
+    Backups(&'static str),
+    /// Another run is making a backup.
+    Busy,
+    Write(io::ErrorKind),
 }
 
 impl fmt::Display for Refusal {
@@ -190,6 +198,15 @@ impl fmt::Display for Refusal {
             ),
             Self::NoOutput => write!(out, "The result could not be printed."),
             Self::Mismatch(mismatch) => mismatch.fmt(out),
+            Self::UnknownData => write!(
+                out,
+                "The database has a collection that this version does not know, and it can hold \
+                 data of this community. Use the version of Intercord that made it. If it is not \
+                 from Intercord, move it to another database."
+            ),
+            Self::Backups(problem) => write!(out, "The directory for backups {problem}."),
+            Self::Busy => write!(out, "Another backup of this community is running."),
+            Self::Write(kind) => write!(out, "The backup could not be written: {kind}."),
         }
     }
 }

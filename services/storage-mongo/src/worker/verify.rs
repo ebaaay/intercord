@@ -54,7 +54,7 @@ impl Store<'_> {
 
     /// Read the whole community at one moment and compare its rows. `keep` gets
     /// each one as it is stored.
-    fn survey(
+    pub(super) fn survey(
         &self,
         mut keep: impl FnMut(&Collection, &RawDocument) -> Result<(), Refusal>,
     ) -> Result<Survey<'_>, Refusal> {
@@ -103,6 +103,8 @@ impl Store<'_> {
                 keep(collection, &row)?;
             }
         }
+        // Listed after the snapshot began, so that none that it holds is missed.
+        let names = self.db.list_collection_names().run()?;
         for name in names.iter().filter(|name| {
             !name.starts_with("system.") && collections().iter().all(|known| known.name != *name)
         }) {

@@ -30,6 +30,7 @@ pub(in crate::worker) type Check = fn(&mut Survey<'_>, &Document) -> MongoResult
 
 const UNREADABLE: &str = "rows that the worker cannot read";
 const NO_ROW: &str = "the row is missing";
+const OTHERS: &str = "other collections";
 
 /// A member or a channel.
 type Name = u32;
@@ -434,9 +435,18 @@ impl<'a> Survey<'a> {
 
     pub(super) fn unknown_collection(&mut self) {
         self.problem(
-            "other collections",
+            OTHERS,
             "collections that this version does not know, with rows that can be of this community",
         );
+    }
+
+    /// Whether there may be data of this community that `read` never got.
+    pub(in crate::worker) fn incomplete(&self) -> bool {
+        self.problems.keys().any(|(place, _)| *place == OTHERS)
+    }
+
+    pub(in crate::worker) fn sound(&self) -> bool {
+        self.problems.is_empty()
     }
 
     pub(super) fn is_empty(&self) -> bool {
@@ -467,7 +477,7 @@ impl<'a> Survey<'a> {
     }
 
     /// Collections, problems and counts. Never a name, an ID or content.
-    pub(super) fn report(&self, out: &mut impl Write) -> io::Result<()> {
+    pub(in crate::worker) fn report(&self, out: &mut impl Write) -> io::Result<()> {
         writeln!(
             out,
             "Checked {} rows and {} attachment files.",

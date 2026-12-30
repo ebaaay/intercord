@@ -19,6 +19,11 @@ fn main() -> ExitCode {
                 intercord_storage_mongo::run_verify(args, io::stdout().lock(), io::stderr().lock());
             return ExitCode::from(verdict as u8);
         }
+        Some(flag) if flag == "--backup" => {
+            let verdict =
+                intercord_storage_mongo::run_backup(args, io::stdout().lock(), io::stderr().lock());
+            return ExitCode::from(verdict as u8);
+        }
         Some(flag) if flag == "--upgrade" => {
             intercord_storage_mongo::run_upgrade(args, io::stdout().lock(), io::stderr().lock())
         }
