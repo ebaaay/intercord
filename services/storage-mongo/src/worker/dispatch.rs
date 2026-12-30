@@ -74,6 +74,11 @@ pub(super) trait PublicCommand: Request {
     fn run(self, host: &Host<'_>) -> Reply;
 }
 
+/// A private gateway decision whose answer outlives the transaction.
+pub(super) trait GatewayCommand: Request {
+    fn run(self, store: &Store<'_>) -> Reply;
+}
+
 /// Starts a session from a fresh identity proof. Dispatch spends the proof.
 pub(super) trait ProofCommand: Request {
     fn admit(self) -> Admit;
@@ -146,6 +151,14 @@ pub(super) const fn public<C: PublicCommand>() -> Command {
     command::<C>(Access::Public, |worker, store, body| {
         parse::<C>(body)?.run(&Host { worker, store })
     })
+}
+
+pub(super) const fn gateway<C: GatewayCommand>() -> Command {
+    let mut registered = command::<C>(Access::Gateway, |_, store, body| {
+        parse::<C>(body)?.run(store)
+    });
+    registered.settled = true;
+    registered
 }
 
 pub(super) const fn proof<C: ProofCommand>() -> Command {
@@ -530,9 +543,9 @@ pub(super) struct Runner {
     undecided: Arc<Mutex<Undecided>>,
 }
 
-/// MongoDB gives up a transaction after this time, unless its operator changed
-/// `transactionLifetimeLimitSeconds`. A lease for a call lasts as long.
-const OPEN_COMMIT: Duration = Duration::from_secs(60);
+/// MongoDB's default transaction lifetime is 60 seconds. Its cleanup runs
+/// every 30 seconds. Allow one cleanup interval after the lifetime expires.
+const OPEN_COMMIT: Duration = Duration::from_secs(90);
 
 /// Changes of rights that may still take effect although nobody waits for them.
 #[derive(Default)]
@@ -671,7 +684,7 @@ mod tests {
                 let mut without = example.clone();
                 without.as_object_mut().unwrap().remove("session");
                 let (missing, unknown) = match command.access {
-                    Access::Public => {
+                    Access::Public | Access::Gateway => {
                         assert!(example.get("session").is_none(), "{}", command.op);
                         continue;
                     }
@@ -690,7 +703,7 @@ mod tests {
     }
 
     #[test]
-    fn a_commit_without_a_known_result_counts_as_open_for_a_minute() {
+    fn a_commit_without_a_known_result_counts_through_the_cleanup_interval() {
         let now = Instant::now();
         let mut undecided = Undecided::default();
         assert!(!undecided.any(now));
@@ -703,8 +716,8 @@ mod tests {
 
         undecided.never_learned(now);
         undecided.never_learned(now + Duration::from_secs(5));
-        assert!(undecided.any(now + Duration::from_secs(64)));
-        assert!(!undecided.any(now + Duration::from_secs(65)));
+        assert!(undecided.any(now + Duration::from_secs(94)));
+        assert!(!undecided.any(now + Duration::from_secs(95)));
     }
 
     /// Their answer outlives the check, so they wait for open commits.
@@ -714,7 +727,7 @@ mod tests {
             .filter(|command| command.settled)
             .map(|command| command.op)
             .collect::<Vec<_>>();
-        assert_eq!(settled, ["voice_admit"]);
+        assert_eq!(settled, ["voice_admit", "voice_review"]);
     }
 
     /// Everything that can take a right away. The gateway ends all calls for
@@ -797,6 +810,7 @@ mod tests {
             names
         };
         assert_eq!(open(Access::Public), ["ping", "settings"]);
+        assert_eq!(open(Access::Gateway), ["voice_review"]);
         assert_eq!(open(Access::Proof), ["join", "resume"]);
         assert_eq!(open(Access::SignOut), ["revoke"]);
         assert_eq!(

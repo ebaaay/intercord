@@ -204,6 +204,9 @@ fn no_command_reads_the_rows_of_other_communities() {
         forum_update("a", &thread, &test_nonce(), Some(true), None, None),
         observe_timeouts("a"),
         admit,
+        json!({"op":"voice_review","seats":[
+            {"member":id('a'),"generation":1,"channel":"talk","seat":"listen"}
+        ]}),
         invite("i-2"),
         by("invites", "a"),
         revoke,
