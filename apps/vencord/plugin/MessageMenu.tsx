@@ -9,6 +9,7 @@ import type { ViewIds } from "./viewIds";
 interface Actions {
     edit?: () => void;
     reply?: () => void;
+    react?: () => void;
     remove?: (event: MouseEvent) => void;
     copy: () => void;
     copyId: () => void;
@@ -45,7 +46,9 @@ function capture(source: string, kind: "menu" | "delete") {
         const label = source.match(/navId:"message",ariaLabel:(\w+\.intl\.string\(\w+\.t\.\w+\))/)?.[1];
         const items = [item("edit", "edit"), item("reply", "reply"), item("copy-text", "copy"), item("copy-message-id", "copyId")];
         if (!shell || !group || !label || items.some(i => !i)) return source;
-        const groups = [items.slice(0, 2).join(","), items[2], "ic.remove&&icDelete?.(ic)", items[3]];
+        // A build without this item keeps the rest of the menu.
+        const react = item("add-reaction", "react");
+        const groups = [[react, ...items.slice(0, 2)].filter(Boolean).join(","), items[2], "ic.remove&&icDelete?.(ic)", items[3]];
         body = shell + 'navId:"intercord-message",onClose:icClose,"aria-label":' + label + ',children:[' +
             groups.map(children => group + '[' + children + ']})').join(",") + ']})';
     }

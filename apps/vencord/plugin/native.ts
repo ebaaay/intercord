@@ -462,6 +462,10 @@ export async function edit(event: Event, address: string, origin: string, id: st
     return client(event, visit, address).edit(address, origin, id, channelId, messageId, content, messageDiscordId, nonce);
 }
 
+export async function react(event: Event, address: string, origin: string, id: string, channelId: string, messageId: string, emoji: unknown, reacted: boolean, visit?: string) {
+    return reportLimit(client(event, visit, address).react(address, origin, id, channelId, messageId, emoji, reacted === true));
+}
+
 export async function remove(event: Event, address: string, origin: string, id: string, channelId: string, messageId: string, messageDiscordId?: string, visit?: string, nonce?: string) {
     if (visit !== undefined && messageDiscordId !== undefined) throw new Error("Unsupported member action");
     return client(event, visit, address).remove(address, origin, id, channelId, messageId, messageDiscordId, nonce);

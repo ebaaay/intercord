@@ -77,6 +77,7 @@ function fixture(t, options = {}) {
     const metadata = { id, name, branding: { version: 1, description: "A community for classic games, hardware and high scores." }, membership: { version: 1, direct: true },
         ...options.historyPagination !== undefined && { historyPagination: options.historyPagination === true ? { version: 1 } : options.historyPagination },
         ...options.memberMessages && { memberMessageActions: { version: 1 } },
+        ...options.memberReactions && { memberMessageReactions: { version: 1 } },
         ...options.messageAttachments && { messageAttachments: { version: 1 } },
         ...options.forumPage && { forumPagination: { version: 1 } } };
     const discovery = { version: 1, default: "retro", communities: { retro: id }, origin };
