@@ -204,7 +204,7 @@ fn every_reply_of_a_long_thread_is_readable() {
         json!([{"type":"role","id":"everyone","generation":null,"allow":"0","deny":"65536"}]);
     assert_eq!(port.send(replace_channels("owner", 1, closed))["ok"], true);
     for before in [None, position] {
-        port.reject(forum_thread_page("other", &thread, before), "denied");
+        port.reject(forum_thread_page("other", &thread, before), "not_found");
         page(&mut port, "owner", &thread, before);
     }
     assert_eq!(
@@ -277,4 +277,71 @@ fn every_reply_of_a_long_thread_is_readable() {
         .run()
         .checked();
     port.reject(forum_thread_page("back", &thread, None), "unavailable");
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn a_thread_in_an_unavailable_channel_is_unknown() {
+    let fixture = Fixture::create();
+    let mut port = Port::start(&fixture);
+    for (letter, seed) in [('a', "owner"), ('b', "writer"), ('c', "other")] {
+        let joined = port.send(proof(&member(letter), seed, Some(0)));
+        assert_eq!(joined["revision"], 1);
+    }
+    let channels = |deny: &str| {
+        let mut channels = forum_channels("Hi.", forum_tags(&[("bug", "Bug", false, false)]));
+        channels[1]["overwrites"] =
+            json!([{"type":"role","id":"everyone","generation":null,"allow":"0","deny":deny}]);
+        channels
+    };
+    let mut deleted = channels("0");
+    deleted.as_array_mut().unwrap().pop();
+    let mut revision = 0;
+    let mut replace = |port: &mut Port, channels: Value| {
+        let saved = port.send(replace_channels("owner", revision, channels));
+        revision += 1;
+        assert_eq!(saved, json!({"ok":true, "revision":revision}));
+    };
+    replace(&mut port, channels("0"));
+    let (posted, replied) = (test_nonce(), test_nonce());
+    let created = port.send(forum_post(
+        "writer",
+        "help",
+        &posted,
+        "Title",
+        &[],
+        "Starter",
+    ));
+    let thread = created["thread"]["id"].as_str().unwrap().to_owned();
+    let reply = |thread: &str, nonce: &str| forum_reply("writer", thread, nonce, "Reply.");
+    assert_eq!(port.send(reply(&thread, &replied))["ok"], true);
+    let requests = |thread: &str| {
+        let mut requests = vec![reply(thread, &replied), reply(thread, &test_nonce())];
+        for seed in ["writer", "other"] {
+            requests.extend([
+                forum_thread(seed, thread),
+                forum_thread_page(seed, thread, None),
+                forum_thread_page(seed, thread, Some(1)),
+                forum_update(seed, thread, &test_nonce(), Some(true), None, None),
+            ]);
+        }
+        requests
+    };
+
+    // Whoever may read it learns why a write is refused.
+    replace(&mut port, channels("2048"));
+    assert_eq!(port.send(forum_thread("writer", &thread))["ok"], true);
+    port.reject(reply(&thread, &test_nonce()), "denied");
+    let update = forum_update("other", &thread, &test_nonce(), Some(true), None, None);
+    port.reject(update, "denied");
+
+    // Hidden, without its history, and deleted.
+    for state in [channels("1024"), channels("65536"), deleted] {
+        replace(&mut port, state);
+        for id in [thread.as_str(), "thread-999"] {
+            for request in requests(id) {
+                port.reject(request, "not_found");
+            }
+        }
+    }
 }

@@ -724,10 +724,12 @@ impl Store<'_> {
         let Some(thread) = self.load_thread(session, thread)? else {
             return Ok(Err(Failure::NotFound));
         };
-        if thread.visibility == Visibility::Private
+        let private = thread.visibility == Visibility::Private
             && thread.author != access.member
-            && !access.is_moderator()
-        {
+            && !access.is_moderator();
+        // Nor does a thread exist for someone who cannot read its channel.
+        let readable = self.found_channel(access.config, &thread.channel, access, false)?;
+        if private || readable.is_err() {
             return Ok(Err(Failure::NotFound));
         }
         Ok(Ok(thread))
