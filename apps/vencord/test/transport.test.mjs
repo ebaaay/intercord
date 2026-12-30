@@ -689,3 +689,35 @@ test("bounds directory and message fields and discards unknown properties", () =
         assert.throws(() => parseSend(content, "n"));
     }
 });
+
+test("unread notices wait together, and a host that was not asked cannot send any", async t => {
+    let handlers;
+    const open = follow => {
+        const bridge = liveBridge((_query, callbacks) => {
+            handlers = callbacks;
+            return { close() {}, send() {} };
+        }, follow);
+        t.after(bridge.stop);
+        handlers.message('{"op":"ready","epoch":"first","seq":0}');
+        return bridge;
+    };
+    const say = (channel, number) => handlers.message(JSON.stringify({ op: "unread", channel, message: "msg-" + number }));
+    const bridge = open({ unread: true });
+    say("news", 4);
+    say("general", 7);
+    say("news", 5);
+    assert.equal(await bridge.wait(), "refresh");
+    assert.deepEqual(await bridge.wait(), { unread: [["news", "msg-5"], ["general", "msg-7"]] });
+    const waiting = bridge.wait();
+    say("news", 6);
+    assert.deepEqual(await waiting, { unread: [["news", "msg-6"]] });
+    for (let n = 0; n < 250; n++) say("c" + n, 1);
+    assert.equal((await bridge.wait()).unread.length, 200);
+
+    const older = open({ reads: true });
+    assert.equal(await older.wait(), "refresh");
+    const next = older.wait();
+    say("news", 7);
+    await setImmediate();
+    assert.equal(await next, "offline");
+});
