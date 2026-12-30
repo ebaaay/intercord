@@ -344,9 +344,10 @@ export default definePlugin({
             }
         ]
     }, {
-        find: "GuildContextMenu: user cannot be undefined",
+        // Only the server menu takes hideSettings this way. Its assertion text is gone in newer builds.
+        find: /function \i\(\i\)\{var \i;let [^{}]{0,60}\{[^{}]{0,80}hideSettings:\i[,}]/,
         replacement: {
-            match: /function (\i)\(\i\)\{(?=var \i;let .{0,100}hideSettings:.{0,250}GuildContextMenu: user cannot be undefined)/,
+            match: /function (\i)\(\i\)\{(?=var \i;let [^{}]{0,60}\{[^{}]{0,80}hideSettings:\i[,}])/,
             replace: "$self.bindGuildMenu($1);$&"
         }
     }],

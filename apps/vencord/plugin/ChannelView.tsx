@@ -47,6 +47,7 @@ export function ChannelView({ record, header, chat, members }: Props) {
         props: { channel: record, hasModalOpen: true, intercord: true },
         state: {},
         shouldRenderCall: () => false,
+        isAppChannelSearchInSidebar: () => false,
         renderCall: () => null,
         renderEmbeddedActivityPanel: () => null,
         renderThreadSidebar: () => null,
