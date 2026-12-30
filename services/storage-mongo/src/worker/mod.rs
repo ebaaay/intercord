@@ -39,6 +39,7 @@ mod read_state;
 mod role_commands;
 mod roles_ops;
 pub mod schema;
+mod search_index;
 mod session;
 mod upgrade;
 mod verify;
@@ -187,6 +188,7 @@ const FEATURES: &[Feature] = &[
     read_state::FEATURE,
     role_commands::FEATURE,
     roles_ops::FEATURE,
+    search_index::FEATURE,
     session::FEATURE,
     upgrade::FEATURE,
     voice::FEATURE,

@@ -33,7 +33,7 @@ pub const WORKER_RIGHTS: &[&str] = &[
 
 /// Everything a community stores. The second community must have a row in each,
 /// or an unchanged snapshot would say nothing about that collection.
-const COLLECTIONS: [&str; 27] = [
+const COLLECTIONS: [&str; 28] = [
     "attachment_nonces",
     "attachments",
     "audit",
@@ -50,6 +50,7 @@ const COLLECTIONS: [&str; 27] = [
     "message_changes",
     "message_limits",
     "message_reactions",
+    "message_search",
     "messages",
     "nonces",
     "outbox",

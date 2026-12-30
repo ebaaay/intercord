@@ -134,6 +134,24 @@ column and the reader's own row.
 - "Who reacted" reads the partition in member order and filters by emoji.
 - The limit per member needs a conditional update on one row.
 
+## Message search
+
+MongoDB keeps one `message_search` row per live message, with its author and
+different words, and changes it in the transaction of the message. ScyllaDB has
+no index over several channels at once and no such transaction. There a separate
+search service is fed from the change log.
+
+- It lags behind and can miss an entry, so every hit must be read again: the
+  message must exist, contain the words and be in a channel that the member may
+  read now. A hit that fails tells the member nothing.
+- A deletion must reach the service, and be repeated until it has, because the
+  words of a deleted message may not stay there.
+- Posts are not in the change log today. They need an entry too, or a second feed.
+- Words come from the same function `search_index::tokens`, for storing and for
+  asking. After a change of that function, every message must be fed again.
+- The service can be made anew from the messages, so it needs no backup. Until
+  that has finished, the host offers no search.
+
 ## Forum write limits
 
 The limit on forum posts and replies needs its own table, partitioned by

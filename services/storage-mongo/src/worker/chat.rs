@@ -820,6 +820,7 @@ impl Store<'_> {
             .insert_one(row)
             .session(&mut *session)
             .run()?;
+        self.index_words(session, channel, seq, &msg)?;
         self.mark_attached(session, attachments)?;
         self.db
             .collection::<Document>("nonces")

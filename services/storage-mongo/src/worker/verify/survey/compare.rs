@@ -2,7 +2,9 @@
 use super::{
     Asked, Change, Details, Moderated, Name, Survey, TimeoutStep, Upload, NO_ROW, UNREADABLE,
 };
-use crate::worker::{attachment, attachment_objects::AttachmentObjects, upgrade, MAX_MEMBERS};
+use crate::worker::{
+    attachment, attachment_objects::AttachmentObjects, search_index, upgrade, MAX_MEMBERS,
+};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use intercord_storage::roles::{self, Config, Role};
 use mongodb::error::Result as MongoResult;
@@ -95,6 +97,19 @@ impl Survey<'_> {
             found.push((
                 "message_reactions",
                 "reactions that an older worker left when it deleted their message",
+            ));
+        }
+        // `messages` took away the rows whose message is there.
+        for _ in &self.words {
+            found.push((
+                search_index::SEARCH,
+                "words without their message, which --upgrade removes",
+            ));
+        }
+        if !self.upgrades.iter().any(|step| step == search_index::STEP) {
+            found.push((
+                search_index::SEARCH,
+                "the word index is not complete, run --upgrade",
             ));
         }
         found
