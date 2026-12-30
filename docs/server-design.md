@@ -146,6 +146,25 @@ session and the channel before each one, and again after every change of roles,
 channels or members. Notices that arrive close together are combined, up to two
 times a second.
 
+A host with `"memberTyping": {"version": 1}` in its metadata also says who is
+typing. A client that wants this watches with
+`{"op":"watch","channel":"general","typing":true}`. It sends
+`{"op":"typing","channel":"general"}` while its member types, and receives
+`{"op":"typing","channel":"general","members":["m_…"]}` with at most ten members.
+A mark lasts ten seconds in the client, or until a message of that member arrives.
+Nothing announces its end. The writer needs the right to post, which the worker
+checks at most once a minute and again after every change of roles, channels or
+members. A reader gets marks only if a check in the last minute has allowed the
+channel, and none while a change is being checked. A mark that waits when a change
+is announced is dropped. Marks can still pass for up to a minute after a right has
+ended without an announcement: through another gateway, directly in the database,
+because a sign-in expired, or because a change whose result was unclear was saved
+after it had been announced. On a host with voice chat a change is announced only
+after the voice seats have been checked, which a slow worker can delay by about
+five seconds. A socket passes on one mark in five seconds and receives one frame
+a second. Nothing is stored. Members on other gateways don't see the mark, and
+forum threads have none.
+
 All sockets of a gateway share one queue for these checks, about 30 a second, so
 that they never crowd out reads and posts. The price is delay on a busy host.
 Measured with everyone in one channel on a 4-core machine: with 240 sockets the
@@ -173,6 +192,14 @@ storage worker show the same.
 A member can have 20 live sockets, all sign-ins together. One more is closed with
 1013. The client then reads by polling and tries again, each time later, up to
 every 30 seconds.
+
+A member can send 600 frames in 60 seconds, all live sockets together, and a
+guest as many on each socket. Every frame counts, also a ping or one that the
+host does not know, and so does opening a socket. The next one ends its
+connection with 4008, the code Discord uses for its own limit of 120 on each
+connection. The client connects again as after a lost connection. It sends a
+ping every 15 seconds and two frames when it changes the channel, so this leaves
+room for about five changes a second for a whole minute.
 
 A client also reads its
 channel once a minute, in case a notice was lost or came to another gateway.
@@ -221,6 +248,22 @@ names what is left. `reason` is `slowmode` or `burst`, whichever ends later.
 and the same nonce may be sent again after the wait. Hosts from before this send
 only `error`.
 
+The members of a community share the time of its one storage worker. The gateway
+measures how long each command takes, and next comes the waiting command of the
+member who had the least time while the line was there. All sign-ins of a member
+count together. The gateway's own checks, posts and sign-in, page reads, and long
+commands such as the member directory share the time first. Long ones get a
+smaller part while others wait, and bearers that the worker has not named the
+smallest.
+
+In each of these groups one member can have 31 commands waiting, and fewer while
+many wait. One command of each group always finds a place, so what a member reads
+does not refuse their post or their call. A command beyond the limit is not sent
+to the worker and answers 429 with `burst` and an estimate of when there is a
+place again, on `/api/v10` with Discord's body. One device rarely gets there.
+Several devices of a member, or many members who open the community at the same
+moment, can.
+
 An upload answers the same 429, with `burst` and two seconds, while its member
 already has two uploads in progress or the community has four. The gateway
 decides this before it reads the file, because each upload takes several times
@@ -229,5 +272,13 @@ slow line has 45 seconds to deliver a file, and each 512 KiB of it have to
 arrive within 15 seconds. An upload that takes longer than 90 seconds in all is
 cut off. A web server in front that passes on only complete files lets
 slower lines take their time.
+
+A signed-in guild snapshot, `GET /api/v10/guilds/{id}`, answers Discord's 429
+body with `retry_after` in seconds, and `Retry-After` rounded up. One member
+gets a snapshot every two seconds. All members of a community together get one
+at a time, followed by a pause of three times as long as it took, so snapshots
+leave the storage worker at least three quarters of its time. Members who come
+too early get different times, and those who were given a time go ahead of those
+who ask again. A client waits for that time and then repeats the request.
 
 Start with direct domain joins, login, text, roles and forum posts. Prove one complete end-to-end path on MongoDB, then run the same tests on ScyllaDB. Add media previews, directory handles and voice after the core permissions and recovery tests pass.

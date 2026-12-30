@@ -571,7 +571,12 @@ pub(super) fn report(result: Result<(), Refusal>, mut errors: impl Write) -> boo
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        worker::verify::{survey::Survey, Verdict},
+        Layout,
+    };
     use intercord_storage::admission::InviteDigest;
+    use mongodb::bson::RawDocumentBuf;
 
     const SCOPE: Scope = Scope {
         origin: "https://intercord.test",
@@ -698,6 +703,16 @@ mod tests {
         assert_eq!(settings.description.as_deref(), Some("B"));
         let config = rows::role_config(SCOPE, &role_config).ok().unwrap();
         assert_eq!(roles::validate(&config, |_| None), Ok(()));
+        // Backups are checked like this, without a database.
+        let mut survey = Survey::new(Layout { scope: SCOPE });
+        for (name, rows) in &rows {
+            let known = collections().into_iter().find(|known| known.name == *name);
+            for row in rows {
+                survey.read(known.unwrap(), &RawDocumentBuf::try_from(row).unwrap());
+            }
+        }
+        survey.compare();
+        assert_eq!(survey.verdict(), Verdict::Sound);
         // The upgrade has nothing left to grant.
         assert!(!roles::grant_attach_files(&mut config.clone()));
     }

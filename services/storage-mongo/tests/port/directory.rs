@@ -372,13 +372,13 @@ fn each_viewer_receives_only_what_they_may_see() {
     assert_eq!(a.member(&member).unwrap()["generation"], 1);
     assert_eq!(
         a.head["can"],
-        json!({"manageCommunity":true,"manageRoles":true,"editRoles":true,"manageChannels":true,"editChannels":true,"managePermissions":true,"moderate":true,"kick":true,"ban":true})
+        json!({"manageCommunity":true,"manageRoles":true,"editRoles":true,"viewAuditLog":true,"manageChannels":true,"editChannels":true,"managePermissions":true,"moderate":true,"kick":true,"ban":true})
     );
 
     // Managing channels shows an empty category, but not a hidden one.
     assert_eq!(c.channels(), ["general", "empty", "mixed"]);
     assert_eq!(b.channels(), ["general"]);
-    let none = json!({"manageCommunity":false,"manageRoles":false,"editRoles":false,"manageChannels":false,"editChannels":false,"managePermissions":false,"moderate":false,"kick":false,"ban":false});
+    let none = json!({"manageCommunity":false,"manageRoles":false,"editRoles":false,"viewAuditLog":false,"manageChannels":false,"editChannels":false,"managePermissions":false,"moderate":false,"kick":false,"ban":false});
     let mut channels = none.clone();
     channels["editChannels"] = json!(true);
     for (view, can) in [(&b, none), (&c, channels)] {
@@ -736,31 +736,42 @@ fn communities_with_the_same_ids_do_not_mix() {
     assert!(a.member(&member).is_none() && b.member(&member).is_some());
 }
 
-/// `canSend` and `canAttach` must say what the commands do, whoever may post where.
+/// `canSend`, `canAttach` and `canReact` must say what the commands do, whoever
+/// may post or react where.
 #[test]
 #[ignore = "supply a pinned local mongod for the private temporary server"]
-fn both_directories_agree_with_the_post_command() {
+fn both_directories_agree_with_the_commands() {
     let fixture = Fixture::create();
     let (owner, member, helper) = (id("a"), id("b"), id("c"));
     let mut port = Port::start(&fixture);
     join(&mut port, &owner, "dir-owner");
     join(&mut port, &member, "dir-member");
     join(&mut port, &helper, "dir-helper");
-    // Manage messages, which decides who may announce, and attach files.
-    let roles = json!([everyone(), role("helper", 1, Value::Null, false, "40960")]);
+    // Manage messages, which decides who may announce, attach files and add reactions.
+    let roles = json!([everyone(), role("helper", 1, Value::Null, false, "41024")]);
     let general = json!([{"id":"general","overwrites":[]}]);
     set_roles(&mut port, 0, roles, &[(&helper, &["helper"])], general);
     let mut quiet = channel("quiet", "text", None, 1);
     quiet["overwrites"] =
-        json!([{"type":"role","id":"everyone","generation":null,"allow":"0","deny":"2048"}]);
-    let channels = json!([
-        channel("general", "text", None, 0),
-        quiet,
-        channel("news", "announcement", None, 2)
-    ]);
+        json!([{"type":"role","id":"everyone","generation":null,"allow":"64","deny":"2048"}]);
+    let mut news = channel("news", "announcement", None, 2);
+    news["overwrites"] =
+        json!([{"type":"role","id":"helper","generation":null,"allow":"0","deny":"64"}]);
+    let channels = json!([channel("general", "text", None, 0), quiet, news]);
     let reply = port.send(replace_channels("dir-owner", 1, channels));
     assert_eq!(reply["revision"], 2);
-    for seed in ["dir-owner", "dir-member", "dir-helper"] {
+    let posts = ["general", "quiet", "news"].map(|name| {
+        let mut message = post("dir-owner", "react to this");
+        message["channel"] = json!(name);
+        message["nonce"] = json!(test_nonce());
+        port.send(message)["message"]["id"].clone()
+    });
+    let mut may_react = Vec::new();
+    for (seed, emoji) in [
+        ("dir-owner", "🍇"),
+        ("dir-member", "🍈"),
+        ("dir-helper", "🍉"),
+    ] {
         let mut view = View::new(seed);
         view.sync(&mut port);
         let older = port.send(json!({"op":"channels","session":hash(seed)}));
@@ -782,8 +793,19 @@ fn both_directories_agree_with_the_post_command() {
             message["channel"] = new["id"].clone();
             let reply = port.send(message);
             assert_eq!(reply["ok"], new["canSend"], "{seed} in {}", new["id"]);
+            // The emoji is new to the message.
+            let reply = port.send(
+                json!({"op":"react","session":hash(seed),"channel":new["id"],
+                "message":posts[n],"emoji":emoji,"reacted":true}),
+            );
+            assert_eq!(reply["ok"], new["canReact"], "{seed} in {}", new["id"]);
+            may_react.push(new["canReact"] == true);
         }
     }
+    // The owner everywhere, a member only where the channel allows it, and the
+    // helper by their role, except where the channel denies it.
+    let expected = [true, true, true, false, true, false, true, true, false];
+    assert_eq!(may_react, expected);
 }
 
 #[test]
@@ -808,6 +830,8 @@ fn members_who_may_act_on_others_receive_generations() {
         ("268435456", true, false, false, false),
         ("268435472", true, false, false, false),
         ("8192", false, false, false, false),
+        // View the audit log.
+        ("128", false, false, false, false),
     ];
     for (revision, (bits, generations, moderate, kick, ban)) in (0..).zip(cases) {
         let roles = json!([everyone(), role("helper", 1, Value::Null, false, bits)]);
@@ -824,13 +848,14 @@ fn members_who_may_act_on_others_receive_generations() {
         let community = ["8", "32"].contains(&bits);
         let channels = ["8", "16", "268435472"].contains(&bits);
         let permissions = ["8", "268435472"].contains(&bits);
+        let audit = ["8", "128"].contains(&bits);
         let edit_roles = ["8", "268435456", "268435472"].contains(&bits);
         // An older client refuses the directory if `manageChannels` is true and
         // the revision is missing.
         assert_eq!(view.head.get("revision"), None);
         assert_eq!(
             view.head["can"],
-            json!({"manageCommunity":community,"manageRoles":false,"editRoles":edit_roles,"manageChannels":false,"editChannels":channels,"managePermissions":permissions,"moderate":moderate,"kick":kick,"ban":ban}),
+            json!({"manageCommunity":community,"manageRoles":false,"editRoles":edit_roles,"viewAuditLog":audit,"manageChannels":false,"editChannels":channels,"managePermissions":permissions,"moderate":moderate,"kick":kick,"ban":ban}),
             "{bits}"
         );
         for person in view.members() {

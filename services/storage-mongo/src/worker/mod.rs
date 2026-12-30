@@ -7,6 +7,7 @@ mod access;
 mod attachment;
 mod attachment_commands;
 mod attachment_objects;
+mod audit_changes;
 mod audit_log;
 mod bans;
 mod catalog;
@@ -59,7 +60,7 @@ pub use owner_invite::run_owner_invite;
 pub use upgrade::{run_upgrade, Mismatch};
 pub use verify::{run_verify, Verdict};
 
-use super::{attempt::Attempt, changed, rows, Store, StoreError};
+use super::{attempt::Attempt, changed, rows, Layout, Store, StoreError};
 use intercord_storage::admission::{valid_member, Member, Membership, Scope};
 use intercord_storage::roles::{Channel, Config};
 use mongodb::{

@@ -3,9 +3,7 @@ use super::{
     Asked, Change, Details, ForumWrite, Hash, Moderated, Name, State, Survey, TimeoutStep, Upload,
     NO_ROW, UNREADABLE,
 };
-use crate::worker::{
-    attachment, attachment_objects::AttachmentObjects, search_index, upgrade, MAX_MEMBERS,
-};
+use crate::worker::{attachment, init::Refusal, search_index, upgrade, MAX_MEMBERS};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use intercord_storage::{
     admission::Scope,
@@ -21,12 +19,19 @@ use std::{
 type Problem = (&'static str, &'static str);
 
 impl Survey<'_> {
-    pub(in crate::worker::verify) fn compare(&mut self) {
+    pub(in crate::worker) fn compare(&mut self) {
         for (collection, what) in self.older_data() {
             self.note(collection, what);
         }
         for (collection, what) in self.set_by_hand() {
             self.note(collection, what);
+        }
+        for _ in self.single_changes()..self.role_changes.len() {
+            self.note(
+                "role_config",
+                "changes that the audit history does not describe, so roles and channels were not \
+                 compared with it",
+            );
         }
         // Lost rows look the same, but the worker refuses to start either way.
         let upgraded = upgrade::complete(&self.upgrades);
@@ -225,17 +230,22 @@ impl Survey<'_> {
         problems
     }
 
-    /// Each change of one role or channel also has a row that every change of
-    /// `role_config` leaves. If there are more of those, something replaced the
-    /// roles or channels as a whole and left no word about what it did. Only
-    /// without that, the changes say what must be there. Making a role moves the
-    /// others up, so the position says nothing.
-    fn single_roles(&self, config: &Config) -> Vec<Problem> {
-        let mut problems = Vec::new();
+    /// How many changes of `role_config` say what they did.
+    fn single_changes(&self) -> usize {
         let edits = self.role_edits.iter();
         let edits = edits.filter(|(before, after)| before != after).count();
-        let single =
-            edits + self.role_moves + self.kept_channels.len() + self.deleted_channels.len();
+        edits + self.role_moves + self.channel_edits.len()
+    }
+
+    /// Each change of one role or channel also has a row that every change of
+    /// `role_config` leaves. If there are more of those, something replaced the
+    /// roles or channels as a whole and left no word about what it did, or such
+    /// a word was lost. `compare` notes that. Only without it, the changes say
+    /// what must be there. Making a role moves the others up, so the position
+    /// says nothing.
+    fn single_roles(&self, config: &Config) -> Vec<Problem> {
+        let mut problems = Vec::new();
+        let single = self.single_changes();
         if self.role_changes.len() < single {
             problems.push(("audit", "changes of roles or channels that are missing"));
         }
@@ -1174,16 +1184,10 @@ impl Survey<'_> {
         problems
     }
 
-    /// Read every attachment file, and compare the content of all uploads with
-    /// their rows and with the requests that made them. The names of the files
-    /// are from before the rows were read.
-    pub(in crate::worker::verify) fn read_files(
-        &mut self,
-        objects: Option<(&AttachmentObjects, io::Result<Vec<String>>)>,
-    ) {
-        let mut problems = Vec::new();
+    /// The attachment files that uploads need, by SHA-256 and size.
+    fn files(&self) -> BTreeMap<(String, i64), Vec<String>> {
         // Uploads of the same content share a file.
-        let mut files: BTreeMap<(String, i64), Vec<String>> = BTreeMap::new();
+        let mut files: BTreeMap<_, Vec<_>> = BTreeMap::new();
         for (id, upload) in &self.uploads {
             if upload.in_file && !upload.revoked {
                 let Details { sha256, size, .. } = &upload.details;
@@ -1191,64 +1195,78 @@ impl Survey<'_> {
                 uploads.push(id.clone());
             }
         }
-        match objects {
-            None => {
-                for _ in &files {
-                    self.unchecked(
-                        "attachments",
-                        "files, because INTERCORD_ATTACHMENT_OBJECT_DIR is not set",
-                    );
-                }
-            }
-            Some((objects, listed)) => {
-                let authors: HashMap<_, _> = (self.upload_receipts.iter())
-                    .map(|receipt| (receipt.file.as_str(), receipt.author.as_str()))
-                    .collect();
-                for ((digest, size), uploads) in &files {
-                    let bytes = match objects.get(digest, usize::try_from(*size).unwrap_or(0)) {
-                        Ok(bytes) => bytes,
-                        Err(error) => {
-                            let what = match error.kind() {
-                                io::ErrorKind::NotFound => "files that are missing",
-                                // The worker also refuses a file that others
-                                // can read.
-                                io::ErrorKind::InvalidData => {
-                                    "files that are damaged or not private"
-                                }
-                                // A bad disk, or a file of another user.
-                                _ => "files that cannot be opened or read",
-                            };
-                            problems.push(("attachments", what));
-                            continue;
-                        }
+        files
+    }
+
+    /// Read every attachment file, and compare the content of all uploads with
+    /// their rows and with the requests that made them. `read` must only return
+    /// content that has this SHA-256 and size. A refusal stops everything.
+    pub(in crate::worker::verify) fn read_files(
+        &mut self,
+        mut read: impl FnMut(&str, usize) -> Result<io::Result<Vec<u8>>, Refusal>,
+    ) -> Result<(), Refusal> {
+        let mut problems = Vec::new();
+        let authors: HashMap<_, _> = (self.upload_receipts.iter())
+            .map(|receipt| (receipt.file.as_str(), receipt.author.as_str()))
+            .collect();
+        for ((digest, size), uploads) in self.files() {
+            let bytes = match read(&digest, usize::try_from(size).unwrap_or(0))? {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    let what = match error.kind() {
+                        io::ErrorKind::NotFound => "files that are missing",
+                        // The worker also refuses a file that others can read.
+                        io::ErrorKind::InvalidData => "files that are damaged or not private",
+                        // A bad disk, or a file of another user.
+                        _ => "files that cannot be opened or read",
                     };
-                    self.files += 1;
-                    let data = STANDARD.encode(bytes);
-                    for id in uploads {
-                        let author = authors.get(id.as_str());
-                        if let Some((upload, author)) = self.uploads.get_mut(id).zip(author) {
-                            let request = upload.request(self.store.scope, id, author, &data);
-                            upload.request = request.ok();
-                        }
-                    }
+                    problems.push(("attachments", what));
+                    continue;
                 }
-                // The file of a withdrawn upload stays until a clean-up.
-                let known: HashSet<_> = (self.uploads.values())
-                    .map(|upload| &upload.details.sha256)
-                    .chain(self.withdrawn.values().flatten())
-                    .map(String::as_str)
-                    .collect();
-                match listed {
-                    Ok(listed) => {
-                        let strays = listed.iter().filter(|file| !known.contains(file.as_str()));
-                        for _ in 0..strays.count() {
-                            self.note("attachments", "files without an upload");
-                        }
-                    }
-                    Err(_) => self.unchecked("attachments", "whether files have an upload"),
+            };
+            self.files += 1;
+            let data = STANDARD.encode(bytes);
+            for id in &uploads {
+                let author = authors.get(id.as_str());
+                if let Some((upload, author)) = self.uploads.get_mut(id).zip(author) {
+                    let request = upload.request(self.layout.scope, id, author, &data);
+                    upload.request = request.ok();
                 }
             }
         }
+        self.add(problems);
+        self.compare_content();
+        Ok(())
+    }
+
+    pub(in crate::worker::verify) fn skip_files(&mut self) {
+        for _ in self.files() {
+            self.unchecked(
+                "attachments",
+                "files, because INTERCORD_ATTACHMENT_OBJECT_DIR is not set",
+            );
+        }
+        self.compare_content();
+    }
+
+    /// Of the files that were there before the rows were read.
+    pub(in crate::worker::verify) fn note_strays(&mut self, listed: io::Result<Vec<String>>) {
+        let Ok(listed) = listed else {
+            return self.unchecked("attachments", "whether files have an upload");
+        };
+        // The file of a withdrawn upload stays until a clean-up.
+        let known: HashSet<_> = (self.uploads.values())
+            .map(|upload| &upload.details.sha256)
+            .chain(self.withdrawn.values().flatten())
+            .collect();
+        let strays = listed.iter().filter(|file| !known.contains(file)).count();
+        for _ in 0..strays {
+            self.note("attachments", "files without an upload");
+        }
+    }
+
+    fn compare_content(&mut self) {
+        let mut problems = Vec::new();
         for receipt in &self.upload_receipts {
             let upload = self.uploads.get(&receipt.file);
             let Some((upload, request)) =
@@ -1257,7 +1275,7 @@ impl Survey<'_> {
                 continue;
             };
             let named = || {
-                attachment::own_id(self.store.scope, &receipt.author, &receipt.nonce, request)
+                attachment::own_id(self.layout.scope, &receipt.author, &receipt.nonce, request)
                     .is_ok_and(|id| id == receipt.file)
             };
             if receipt.hash != *request || !(upload.named_by_content || named()) {

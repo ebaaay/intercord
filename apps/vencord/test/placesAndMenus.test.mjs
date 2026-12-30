@@ -55,12 +55,13 @@ test("the settings list every community that is signed in, with its account, and
     const over = address => { calls.push(address); rows = rows.filter(row => row.address !== address); };
     const { Accounts } = ui.load("Accounts.tsx", "", {
         membership: { signedIn: async () => rows }, forgetCommunity: async address => over(address),
+        membersAt: address => address === "open.example" ? [{ id: rows[0].memberId, name: "Ann" }] : [],
         memberVisits: new Map([["open.example", { signOut: async () => { calls.push("visit"); over("open.example"); } }]]),
         useRef: () => ({ current: { focus: () => focused.push(calls.length) } })
     });
     ui.render(Accounts, {});
     await ui.settle();
-    assert.match(ui.text(), /OpenMember AAAAAAAA · https:\/\/open\.example.*KeptMember BBBBBBBB · https:\/\/kept\.example/);
+    assert.match(ui.text(), /OpenAnn · https:\/\/open\.example.*KeptMember BBBBBBBB · https:\/\/kept\.example/);
     for (const name of ["Open", "Kept"]) {
         ui.find("Sign out of " + name).props.onClick();
         await ui.settle();
@@ -75,7 +76,7 @@ test("the message box has no account line, sign out, leave or ownership buttons 
     const { Composer } = ui.load("Composer.tsx", "Composer");
     const room = {
         channel: { id: "general", name: "general", type: "text", canSend: true }, server: { name: "Retro", origin: "https://a.example", members: [], canSend: true },
-        ownership: { owner: bob, revision: 1 }, session: { memberId: alice, memberLabel: "Member AAAAAAAA", signOut() {}, leave() {}, transfer() {} }
+        ownership: { owner: bob, revision: 1 }, session: { memberId: alice, signOut() {}, leave() {}, transfer() {} }
     };
     ui.render(Composer, { room, people: [], draft: { text: "", plain: true }, update() {}, send() {}, sent() {} });
     assert.doesNotMatch(ui.text(), /Signed in|https:|Sign out|Leave|ownership/i);

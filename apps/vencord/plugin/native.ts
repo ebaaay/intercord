@@ -14,6 +14,7 @@ import type { ReadMark } from "./membershipReadState";
 import { createMemberRoute, noMemberRoute } from "./memberRoute";
 import type { ChannelAction } from "./membershipChannelEditor";
 import type { ModerationAction } from "./membershipModeration";
+import type { RoleAction } from "./membershipRoles";
 import type { CommunitySettings, SettingsValues } from "./membershipSettings";
 import type { VoiceGrant, VoiceLease } from "./membershipVoice";
 import * as pairingBrowser from "./pairingBrowser";
@@ -152,6 +153,10 @@ export async function changeChannel({ sender }: Event, visit: string, action: Ch
 
 export async function readSettings({ sender }: Event, visit: string) {
     return membership.readSettings(sender, visit);
+}
+
+export async function roleSettings({ sender }: Event, visit: string, action?: RoleAction, requestId?: string) {
+    return membership.roleSettings(sender, visit, action, requestId);
 }
 
 export async function saveSettings({ sender }: Event, visit: string, before: CommunitySettings, values: SettingsValues, requestId: string) {
@@ -460,6 +465,10 @@ export async function attachmentGet(event: Event, address: string, origin: strin
 export async function edit(event: Event, address: string, origin: string, id: string, channelId: string, messageId: string, content: string, messageDiscordId?: string, visit?: string, nonce?: string) {
     if (visit !== undefined && messageDiscordId !== undefined) throw new Error("Unsupported member action");
     return client(event, visit, address).edit(address, origin, id, channelId, messageId, content, messageDiscordId, nonce);
+}
+
+export async function react(event: Event, address: string, origin: string, id: string, channelId: string, messageId: string, emoji: unknown, reacted: boolean, visit?: string) {
+    return reportLimit(client(event, visit, address).react(address, origin, id, channelId, messageId, emoji, reacted === true));
 }
 
 export async function remove(event: Event, address: string, origin: string, id: string, channelId: string, messageId: string, messageDiscordId?: string, visit?: string, nonce?: string) {

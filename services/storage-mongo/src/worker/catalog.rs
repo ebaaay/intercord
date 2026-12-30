@@ -1,7 +1,7 @@
 //! The channel catalog: what each member may see and the owner's changes.
 use super::{
     access::{AnyMember, OwnerOnly},
-    corrupt,
+    audit_changes, audit_log, corrupt,
     dispatch::{member, Context, Feature, MemberCommand},
     grants::Grant,
     roles_ops::{decimal, OverwriteInput},
@@ -321,6 +321,10 @@ impl MemberCommand for ReplaceChannels {
             channels,
         };
         ctx.store.replace_channels(ctx.session, &current, &next)?;
+        let changes = audit_changes::all(&current, &next)?;
+        let found = (audit_log::Action::ChannelUpdate, None, changes);
+        ctx.store
+            .log_changes(ctx.session, &ctx.actor.member, found)?;
         Ok(Ok(json!({"ok": true, "revision": input.revision + 1})))
     }
 }

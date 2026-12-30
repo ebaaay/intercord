@@ -74,7 +74,7 @@ impl Port {
                 "ok":true,"origin":ORIGIN,"communityId":COMMUNITY,"direct":true,
                 "historyPagination":1, "deadlines":1, "profiles":1, "invites":1, "messageAttachments":1,
                 "forumPagination":1, "memberDirectory":1, "messageActions":1, "messageReactions":1,
-                "readState":1, "memberRoles":{"version":1},
+                "readState":1, "auditLog":1, "typing":1, "memberRoles":{"version":1},
                 "discordApi":{"version":1,"guildId":super::discord_guild::id(COMMUNITY)},
                 "attachmentLimits":{"version":1,"maxFileBytes":max_file_bytes,"maxFilesPerMessage":max_files}
             })

@@ -9,14 +9,11 @@ const NEIGHBOURS: usize = 150;
 const MOST: i64 = 50;
 const DESCRIPTION: &str = "A community for classic games, hardware and high scores.";
 
-/// What members do for themselves, and until slice 2 of the audit log also
-/// actions of moderators.
+/// What members do for themselves. `reactions_remove` is a moderator's, but
+/// Discord's audit log has no entry for it either.
 const NOT_LOGGED: &str = "\
-    attachment_upload consent_ownership create_channel delete_channel forum_post forum_reply \
-    forum_update invite_create invite_revoke join leave mark_read member_role message_delete \
-    message_edit move_channel post react reactions_remove replace_channels replace_roles \
-    resume role_create role_delete role_move role_update sync_channel_permissions \
-    transfer_ownership update_channel update_channel_permissions update_settings";
+    attachment_upload consent_ownership forum_post forum_reply join leave mark_read \
+    message_edit post react reactions_remove resume";
 
 fn id(ch: char) -> String {
     format!("m_{}", ch.to_string().repeat(43))
@@ -183,6 +180,12 @@ fn no_command_reads_the_rows_of_other_communities() {
     let mut seed_reaction = reaction.clone();
     seed_reaction["session"] = json!(hash("a"));
     ok(seed_reaction);
+    let mut two_roles = role_replace("a", 2, json!([]), json!([]));
+    two_roles["roles"].as_array_mut().unwrap().push(
+        json!({"id":"helper","name":"Helper","position":2,"color":null,"hoist":false,
+            "permissions":"0"}),
+    );
+    channels[0]["topic"] = json!("Another topic");
     add_neighbours(&db);
     let requests = [
         json!({"op":"ping"}),
@@ -208,7 +211,7 @@ fn no_command_reads_the_rows_of_other_communities() {
         json!({"op":"channel_read","session":hash("b"),"channel":"general"}),
         json!({"op":"channel_readers","channel":"general","sessions":[hash("a"),hash("b"),hash("c")]}),
         edit("b", "general", hello, "e-2", "Hello everyone"),
-        delete("b", "general", hello, "d-2"),
+        delete("a", "general", hello, "d-2"),
         upload(&test_nonce(), "Yg=="),
         attachment_get("b", file.as_str().unwrap()),
         forum_list("b", "help"),
@@ -225,10 +228,10 @@ fn no_command_reads_the_rows_of_other_communities() {
         invite("i-2"),
         by("invites", "a"),
         revoke,
-        role_replace("a", 2, json!([]), json!([])),
+        two_roles,
         replace_channels("a", 3, channels),
         by("role_settings", "a"),
-        json!({"op":"role_move","session":hash("a"),"from":["writer"],"to":["writer"],
+        json!({"op":"role_move","session":hash("a"),"from":["helper","writer"],"to":["writer","helper"],
             "request_id":"r-0"}),
         json!({"op":"role_create","session":hash("a"),"name":"Plans","color":null,
             "hoist":false,"permissions":"0","request_id":"r-1"}),
@@ -318,8 +321,12 @@ fn no_command_reads_the_rows_of_other_communities() {
     logged.sort_unstable();
     not_logged.sort_unstable();
     assert_eq!(
-        logged,
-        ["apply_timeout", "ban", "kick", "remove_timeout", "unban"]
+        logged.join(" "),
+        "apply_timeout ban create_channel delete_channel forum_update invite_create \
+         invite_revoke kick member_role message_delete move_channel remove_timeout \
+         replace_channels replace_roles role_create role_delete role_move role_update \
+         sync_channel_permissions transfer_ownership unban update_channel \
+         update_channel_permissions update_settings"
     );
     assert_eq!(
         not_logged.join(" "),

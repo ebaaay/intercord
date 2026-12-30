@@ -14,11 +14,14 @@ import type { ViewIds } from "./viewIds";
 import type { ChannelRecord } from "./ChannelView";
 import type { Member, Message } from "./chat";
 import { type FindMessages, MemberRoles, openMemberMenu } from "./MemberRoles";
+import { pictureAddress } from "./memberProfile";
 import { authorColor } from "./nameColor";
 import { openMessageMenu } from "./MessageMenu";
 import { escapeFirst, handleSubmitKey, messageAction, quickDelete } from "./messageKeys";
 import { plainMarkup, webLink } from "./links";
 import { ChatMessage } from "./nativeMessage";
+import { addReaction, ReactionIcon, ReactionPicker, setReaction, type Reacting } from "./Reactions";
+import { hasRoom } from "./membershipReactions";
 
 const ChannelMessage = findComponentByCodeLazy("childrenExecutedCommand:", ".hideAccessories");
 const ReplyQuote = findComponentByCodeLazy("isReplyAuthorBlocked:", ".onClickReply", "repliedAuthor:");
@@ -40,13 +43,17 @@ function avatarSeed(value: string) {
     return String(hash + 1);
 }
 
-function avatar(id: string) {
-    return IconUtils.getDefaultAvatarURL(String(Number(avatarSeed(id)) * 4194304), "0");
+// The member's own picture, or Discord's default one for their account. Without
+// an account ID, a default picture by member ID.
+function avatar(id: string, member?: Member) {
+    const discordId = member?.discordId;
+    if (discordId && member.profile?.avatar) return pictureAddress(discordId, member.profile.avatar);
+    return IconUtils.getDefaultAvatarURL(discordId ?? String(Number(avatarSeed(id)) * 4194304), "0");
 }
 
 export function MemberAvatar({ member, size }: { member: Member; size: 32 | 40; }) {
     return <Avatar size={size === 32 ? "SIZE_32" : "SIZE_40"} aria-hidden
-        src={avatar(member.id)} />;
+        src={avatar(member.id, member)} />;
 }
 
 interface Props {
@@ -68,6 +75,7 @@ interface Props {
         // Whose messages these controls edit and remove. The lab has one guest.
         self?: string;
         removeOthers?: boolean;
+        react?: Reacting;
     };
 }
 
@@ -183,7 +191,7 @@ function NativeMessage({ ids, channel, message, member, parent, parentMember, gr
         ? <><strong>{parentMember?.name}</strong> {parent.content}</> : "Original message unavailable"}</div>;
     // Never supply NOT_LOADED. Discord plugins can try to fetch that ID on hover.
     const reply = message.replyTo && (quoted || message.parentDeleted ? <ErrorBoundary fallback={() => fallback}>
-        <div className="ic-quote" ref={quote} style={parent && messageStyle(parent)}>
+        <div className="ic-quote" ref={quote} style={parent && messageStyle(parent, parentMember)}>
             <ReplyQuote baseMessage={record} baseAuthor={{ nick: member?.name, ...authorColor(member) }} channel={channel}
                 referencedMessage={quoted ? { state: referenceState.LOADED, message: quoted } : { state: referenceState.DELETED }}
                 repliedAuthor={quoted && { nick: parentMember?.name, ...authorColor(parentMember) }}
@@ -205,8 +213,8 @@ function NativeMessage({ ids, channel, message, member, parent, parentMember, gr
         }} />;
 }
 
-function messageStyle(message: Message) {
-    return { "--ic-avatar": `url("${avatar(message.authorId)}")` } as CSSProperties;
+function messageStyle(message: Message, member?: Member) {
+    return { "--ic-avatar": `url("${avatar(message.authorId, member)}")` } as CSSProperties;
 }
 
 function DeleteConfirmation({ ids, channel, message, member, actions, modal, find }: Props & { modal: RenderModalProps; }) {
@@ -231,7 +239,7 @@ function DeleteConfirmation({ ids, channel, message, member, actions, modal, fin
             { text: getIntlMessage("CANCEL"), variant: "secondary", onClick: modal.onClose, disabled: busy },
             { text: getIntlMessage("DELETE"), variant: "critical-primary", onClick: remove, loading: busy, disabled: busy }
         ]}>
-        <div className="ic-message ic-delete-preview" style={messageStyle(message)} inert>
+        <div className="ic-message ic-delete-preview" style={messageStyle(message, member)} inert>
             <NativeMessage ids={ids} channel={channel} message={message} member={member} groupId={message.id} find={find} preview />
         </div>
     </Modal>;
@@ -245,6 +253,7 @@ function MessageActions({ handlers, menu, limitTabs }: Pick<Props, "limitTabs"> 
     useLayoutEffect(() => limitTabs?.(), [shift]);
     return <>
         {shift && <Action label={getIntlMessage("COPY_ID_MESSAGE")} icon={Id} onClick={handlers.copyId} />}
+        {handlers.react && <Action label={addReaction()} icon={ReactionIcon} onClick={handlers.react} />}
         {handlers.edit && <Action label={getIntlMessage("EDIT_MESSAGE")} icon={Edit} onClick={handlers.edit} />}
         {handlers.reply && <Action label={getIntlMessage("MESSAGE_ACTION_REPLY")} icon={Reply} onClick={handlers.reply} />}
         {shift && handlers.remove
@@ -269,6 +278,8 @@ export function DiscordMessage(props: Props) {
         if (editRequested && !edit) setEditRequested(false);
     }, [editRequested, !edit]);
     const root = useRef<HTMLDivElement>(null);
+    const [picking, setPicking] = useState(false);
+    const react = actions?.react?.add && hasRoom(message.reactions) ? actions.react : undefined;
     const author = useRef<HTMLElement | null>(null);
     const [showAuthor, setShowAuthor] = useState<"member" | "parent">();
     const shown = showAuthor === "parent" ? props.parentMember : member;
@@ -303,6 +314,7 @@ export function DiscordMessage(props: Props) {
     const handlers: MenuActions = {
         edit: edit ? () => setEditRequested(true) : undefined,
         remove: removable ? remove : undefined,
+        react: react && (() => setPicking(true)),
         reply: actions?.reply && (() => actions.reply?.(message)),
         copy: () => copy(message.content),
         copyId: () => copy(message.id)
@@ -326,7 +338,7 @@ export function DiscordMessage(props: Props) {
         if (event.type === "click") toggleAuthor(event.target);
     }
     return <>
-        <div className="ic-message" ref={root} style={messageStyle(message)}
+        <div className="ic-message" ref={root} style={messageStyle(message, member)}
             onContextMenuCapture={menu} onClickCapture={guard} onDoubleClickCapture={guard}
             onMouseDownCapture={guard} onAuxClickCapture={guard}
             onKeyDownCapture={e => {
@@ -357,6 +369,10 @@ export function DiscordMessage(props: Props) {
                         }} /> : undefined} />
             </ErrorBoundary>
         </div>
+        {picking && react && <ReactionPicker close={() => {
+            setPicking(false);
+            props.restoreFocus?.();
+        }} choose={emoji => setReaction(react, message, emoji, true)} />}
         {showAuthor && shown && <Popout targetElementRef={author} position="right" shouldShow
             onRequestClose={() => setShowAuthor(undefined)}
             renderPopout={() => <MemberRoles ids={props.ids} member={shown} avatar={<MemberAvatar member={shown} size={40} />}

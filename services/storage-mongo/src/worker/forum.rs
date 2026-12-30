@@ -3,8 +3,8 @@
 //! never advance the scope counter. All forum IDs are host-local strings.
 use super::chat::{self, valid_content};
 use super::{
-    changed, corrupt, forum_numbers, pairwise, rows, Channel, ClientSession, Config, DateTime,
-    Document, Failure, MongoResult, Reply, Store,
+    audit_log, changed, corrupt, forum_numbers, pairwise, rows, Channel, ClientSession, Config,
+    DateTime, Document, Failure, Layout, MongoResult, Reply, Store,
 };
 use intercord_storage::roles::{self, Action};
 use mongodb::bson::{doc, Bson};
@@ -619,7 +619,7 @@ fn keyset(cursor: &Cursor, sort: Sort) -> Document {
         result
     }
 }
-impl Store<'_> {
+impl Layout<'_> {
     fn forum_key(&self) -> Document {
         rows::key(self.scope)
     }
@@ -770,7 +770,9 @@ impl Store<'_> {
             "activityAt": timestamp(thread.activity_at)?
         }))
     }
+}
 
+impl Store<'_> {
     fn load_thread(
         &self,
         session: &mut ClientSession,
@@ -1548,6 +1550,7 @@ impl Store<'_> {
         }
 
         let previous_revision = thread.revision;
+        let before = [thread.pinned, thread.locked, thread.archived];
         if let Some(pinned) = request.pinned {
             thread.pinned = pinned;
         }
@@ -1604,6 +1607,25 @@ impl Store<'_> {
             clock,
             now,
         )?;
+        let after = [thread.pinned, thread.locked, thread.archived];
+        let changes = ["pinned", "locked", "archived"]
+            .into_iter()
+            .zip(before.into_iter().zip(after))
+            .filter(|(_, (old, new))| old != new)
+            .map(|(key, (old, new))| audit_log::Change::new(key, Some(old), Some(new)))
+            .collect::<Vec<_>>();
+        if !changes.is_empty() {
+            let entry = audit_log::Entry {
+                action: audit_log::Action::ThreadUpdate,
+                actor: Some(access.member),
+                target: Some(&thread.id),
+                channel: Some(&entry.id),
+                reason: None,
+                count: None,
+                changes,
+            };
+            self.log(session, entry)?;
+        }
         Ok(Ok(with_replay(core, false)?))
     }
 }

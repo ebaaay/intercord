@@ -77,7 +77,7 @@ function clock() {
     };
 }
 
-const session = { visit: "visit", memberId: alice, memberLabel: "Alice", check() {}, disconnect() {} };
+const session = { visit: "visit", memberId: alice, check() {}, disconnect() {} };
 const server = { id: "retro", origin: "https://host.test", name: "Retro", canSend: true, members: [{ id: alice, name: "Alice" }] };
 const at = "2026-01-02T03:04:05.000Z", event = { preventDefault() {}, stopPropagation() {} };
 const timer = ui => ui.all(({ props }) => props.role === "timer").map(node => ui.text(node))[0];

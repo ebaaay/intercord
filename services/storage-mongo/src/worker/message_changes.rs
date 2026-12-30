@@ -9,7 +9,7 @@
 use super::{
     attachment,
     chat::{exact_key, rate_limit, Message, MessageId, RateLimit, BURST_MS, BURST_WRITES},
-    corrupt, ClientSession, DateTime, Document, Error, MongoResult, Store, StoreError,
+    corrupt, ClientSession, DateTime, Document, Error, Layout, MongoResult, Store, StoreError,
 };
 use mongodb::bson::{doc, oid::ObjectId, Bson};
 use serde::{de::Error as _, Deserialize, Deserializer, Serialize, Serializer};
@@ -172,13 +172,15 @@ fn within(times: &[DateTime], now: DateTime, millis: i64) -> Vec<i64> {
 
 const TENTH: usize = BURST_WRITES as usize - 1;
 
-impl Store<'_> {
+impl Layout<'_> {
     fn change_key(&self, channel: &str, change: i64) -> Document {
         let mut key = self.channel_key(channel);
         key.insert("change", change);
         key
     }
+}
 
+impl Store<'_> {
     /// The channel's last change, or the start of its log.
     pub(super) fn latest_change(
         &self,
@@ -201,7 +203,9 @@ impl Store<'_> {
         };
         row.map_or(Ok(start), |row| Ok(self.change(&row, channel)?.0))
     }
+}
 
+impl Layout<'_> {
     /// The change and its message.
     pub(super) fn change(&self, row: &Document, channel: &str) -> MongoResult<(Marker, i64)> {
         let change = row
@@ -222,7 +226,9 @@ impl Store<'_> {
         let mark = Some(mark);
         Ok((Marker { change, mark }, seq))
     }
+}
 
+impl Store<'_> {
     /// The caller holds the scope's write fence, so numbers follow commit order.
     pub(super) fn record_change(
         &self,

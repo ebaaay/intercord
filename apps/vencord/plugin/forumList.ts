@@ -1,14 +1,10 @@
 import { useEffect, useRef, useState } from "@webpack/common";
 
 import { forum as ForumApi } from "./api";
-import { ForbiddenResponse, UnauthorizedResponse, type Member } from "./chat";
+import { ForbiddenResponse, UnauthorizedResponse } from "./chat";
 import { parseForumList, type ForumPage, type ForumVisibility } from "./forum";
 import { RateLimitedResponse, unlessLimited } from "./rateLimit";
 import type { Room } from "./room";
-
-export function forumMemberName(members: Member[], id: string) {
-    return members.find(member => member.id === id)?.name ?? "Member " + id.slice(2, 10);
-}
 
 export function useForum(room: Room, tag: string, sort: "latest" | "created", visibility: ForumVisibility, archived: boolean) {
     const { address, server: { origin, id }, channel, session, revoked } = room;

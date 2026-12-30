@@ -47,6 +47,15 @@ test("only the app document and plain asset GETs may reach Discord", () => {
   ]) assert.equal(classify(method, address, type), "blocked", `${method} ${address}`);
 });
 
+test("of Discord's picture server only a member's picture is answered, and only for a member", () => {
+  const picture = "https://cdn.discordapp.com/avatars/81/a_0123456789abcdef0123456789abcdef.png?size=80";
+  assert.equal(classify("GET", picture, "image", true), "local");
+  for (const [method, address, member] of [["GET", picture, false], ["POST", picture, true], ["GET", picture + "&x=1", true],
+    ["GET", picture.replace("size=80", "size=4096"), true], ["GET", picture.replace("/81/", "/81/../"), true],
+    ["GET", picture.replace("discordapp.com", "discordapp.net"), true]
+  ]) assert.equal(classify(method, address, "image", member), "blocked", `${method} ${address}`);
+});
+
 test("the downloader refuses anything but assets", async () => {
   const assets = new Assets();
   await assert.rejects(assets.get("https://discord.com/api/v9/users/@me"), /Refused/);

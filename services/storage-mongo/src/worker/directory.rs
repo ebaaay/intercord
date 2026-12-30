@@ -11,6 +11,7 @@ use super::{
     corrupt,
     dispatch::{member, After, Context, Feature, MemberCommand},
     grants::Grant,
+    message_reactions::may_start,
     pairwise,
     profiles::Profile,
     rows,
@@ -487,6 +488,7 @@ fn directory_response(
         "owner": owner,
         "can": {"manageCommunity": holds(roles::MANAGE_GUILD), "manageRoles": owns,
             "editRoles": edit_roles,
+            "viewAuditLog": holds(roles::VIEW_AUDIT_LOG),
             // Clients from before `editChannels` refuse the whole directory if
             // this is true without a revision. So it stays the owner's.
             "manageChannels": owns,
@@ -594,6 +596,8 @@ fn directory_channel(
         _ => {
             value["canSend"] = json!(posts(config, grant, owner, channel));
             value["canAttach"] = json!(attaches(config, grant, owner, channel));
+            let viewer = (grant.member.as_str(), grant.revision);
+            value["canReact"] = json!(may_start(config, viewer, owner, &channel.id)?);
         }
     }
     Ok(value)

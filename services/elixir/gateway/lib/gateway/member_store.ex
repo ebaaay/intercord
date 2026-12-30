@@ -7,6 +7,8 @@ defmodule Intercord.Gateway.MemberStore do
   use GenServer
   require Logger
 
+  alias Intercord.Gateway.WorkerLine
+
   @timeout 5_000
   # The worker answers by the deadline that it was given. Giving it up ends
   # every session, so allow for a busy machine.
@@ -15,7 +17,8 @@ defmodule Intercord.Gateway.MemberStore do
   @call_timeout @timeout + @grace + 1_000
   # Allow the old worker's budget plus MongoDB's lifetime and cleanup interval.
   @voice_quiet_ms 95_000
-  @max_waiting 32
+  # Callers that this process has not looked at yet. `WorkerLine` has the exact limits.
+  @max_unread 1_024
   @max_request 262_144
   @max_reply 1_048_576
   @max_attachment_request 12 * 1024 * 1024
@@ -34,6 +37,8 @@ defmodule Intercord.Gateway.MemberStore do
       "A newer version has upgraded this community, and this version cannot read it. " <>
         "Run the newer version, or restore a backup from before that upgrade."
   }
+  # A bearer lives for 15 minutes, and a live socket asks about its sign-in more often.
+  @forget_ms 20 * 60_000
   @retry 1_000
   @mismatch_retry 60_000
   @errors %{
@@ -50,6 +55,9 @@ defmodule Intercord.Gateway.MemberStore do
   }
 
   def start_link(config), do: GenServer.start_link(__MODULE__, config, name: __MODULE__)
+
+  @doc "Whether the worker keeps names and pictures. One from before refuses the fields."
+  def profiles?, do: :persistent_term.get({__MODULE__, :profiles}, false)
 
   def with_voice_authority(effect, fun) do
     Process.put(:voice_authority, {:pending, effect})
@@ -80,7 +88,8 @@ defmodule Intercord.Gateway.MemberStore do
     * `{:error, 503}`: the commit may have happened.
 
   Clients see all three as 503. `{:error, {:rate_limited, wait_ms, slowmode?}}`
-  is a 429 whose wait is known.
+  is a 429 whose wait is known. A member who already has many commands in the line
+  gets it as well, and then the worker never received this one.
   """
   def request(command, deadline \\ nil) do
     forget_removal()
@@ -90,14 +99,15 @@ defmodule Intercord.Gateway.MemberStore do
     with {:ok, bytes} <- Jason.encode(command),
          true <- byte_size(bytes) <= max_request,
          pid when is_pid(pid) <- Process.whereis(__MODULE__),
-         # A stuck process must not collect messages. The exact limit is
+         # A stuck process must not collect messages. The exact limits are
          # enforced inside, where callers cannot race each other.
-         {:message_queue_len, n} when n < @max_waiting <- Process.info(pid, :message_queue_len) do
+         {:message_queue_len, n} when n < @max_unread <- Process.info(pid, :message_queue_len) do
       now = System.monotonic_time(:millisecond)
       within = if deadline, do: min(deadline - now, @timeout), else: @timeout
       wait = if deadline, do: within, else: @call_timeout
       timing = timing(command, now + within)
-      wire = if wait > 0, do: GenServer.call(pid, {timing, bytes, max_reply}, wait), else: :not_sent
+      from = {:from, WorkerLine.place(command), names(command), timing}
+      wire = if wait > 0, do: GenServer.call(pid, {from, bytes, max_reply}, wait), else: :not_sent
       reply = unwrap(wire, pid, timing)
 
       case reply do
@@ -106,6 +116,7 @@ defmodule Intercord.Gateway.MemberStore do
         %{"ok" => false, "error" => "unauthorized", "because" => why} -> removed(why)
         %{"ok" => false, "error" => error} -> {:error, Map.get(@errors, error, 503)}
         :not_sent -> {:error, :not_sent}
+        {:full, wait} -> {:error, {:rate_limited, wait, false}}
         _ -> {:error, 503}
       end
     else
@@ -116,6 +127,11 @@ defmodule Intercord.Gateway.MemberStore do
     :exit, {:noproc, _} -> {:error, :not_sent}
     :exit, _ -> {:error, 503}
   end
+
+  # The digests that stand for the member whom the worker names in its answer.
+  defp names(%{op: "renew", session: session, next: next}), do: [session, next]
+  defp names(%{op: op, session: session}) when op in ["auth", "join", "resume"], do: [session]
+  defp names(_), do: []
 
   defp unwrap({:authority, monitor, result}, pid, _) do
     Process.put(:voice_authority, {pid, monitor})
@@ -160,8 +176,11 @@ defmodule Intercord.Gateway.MemberStore do
 
   defp rate_limit(_), do: 429
 
-  # One command is with the worker at a time (`current`). The others wait here,
-  # so the process always sees every caller and can refuse the 33rd.
+  # One command is with the worker at a time (`current`). The others wait here in
+  # `line`. `members` says which member a bearer or sign-in stands for, so that all
+  # devices of one share a turn. It only orders the line: the worker checks every
+  # command itself. A bearer that this worker has not named yet waits with all
+  # others of that kind.
   @impl true
   def init(config) do
     Process.flag(:trap_exit, true)
@@ -171,7 +190,9 @@ defmodule Intercord.Gateway.MemberStore do
      Map.merge(config, %{
        port: nil,
        current: nil,
-       waiting: :queue.new(),
+       line: WorkerLine.new(),
+       members: %{},
+       swept: System.monotonic_time(:millisecond),
        deadlines: false,
        told: nil,
        voice_ready_at: System.monotonic_time(:millisecond) + @voice_quiet_ms
@@ -192,15 +213,16 @@ defmodule Intercord.Gateway.MemberStore do
       )
       when byte_size(data) <= max_reply do
     Process.cancel_timer(current.timer)
-    state = %{state | current: nil}
 
     case Jason.decode(data) do
       {:ok, %{"ok" => ok} = reply} when is_boolean(ok) ->
+        state = learn(state, current.names, reply)
         reply = if not state.deadlines and reply["error"] == "unavailable",
           do: %{reply | "error" => "unknown"}, else: reply
         answered(current.from, watch_authority(current, reply), state)
 
-      _ -> failed(current.from, state)
+      # As with any other end of the stream.
+      _ -> {:noreply, disconnect(state)}
     end
   end
 
@@ -211,7 +233,7 @@ defmodule Intercord.Gateway.MemberStore do
       when is_port(port) and from != :connect do
     Process.cancel_timer(current.timer)
     Logger.error("Refused an answer of #{byte_size(data)} bytes. The limit is #{current.max_reply}.")
-    answered(from, nil, %{state | current: nil})
+    answered(from, nil, state)
   end
 
   # The worker looked at the community and refused to serve it.
@@ -249,26 +271,48 @@ defmodule Intercord.Gateway.MemberStore do
   end
 
   @impl true
-  def handle_call({{:voice, deadline}, bytes, max_reply}, from, state) do
+  def handle_call({{:from, place, names, {:voice, deadline}}, bytes, max_reply}, from, state) do
     if state.deadlines and remaining(state.voice_ready_at) <= 0 do
-      handle_call({deadline, bytes, max_reply}, from, state)
+      handle_call({{:from, place, names, deadline}, bytes, max_reply}, from, state)
     else
       {:reply, :not_sent, state}
     end
   end
 
-  def handle_call({timing, _, _} = command, from, state) do
-    cond do
-      state.port == nil or remaining(deadline(timing)) <= 0 ->
-        {:reply, :not_sent, state}
+  def handle_call({{:from, place, names, timing}, bytes, max_reply}, from, state) do
+    if state.port == nil or remaining(deadline(timing)) <= 0 do
+      {:reply, :not_sent, state}
+    else
+      {{lane, who}, state} = known(place, state)
 
-      :queue.len(state.waiting) >= @max_waiting ->
-        {:reply, :not_sent, state}
-
-      true ->
-        {:noreply, next(%{state | waiting: :queue.in({from, command}, state.waiting)})}
+      case WorkerLine.put(state.line, {lane, who}, {from, timing, names, bytes, max_reply}) do
+        {:ok, line} -> {:noreply, next(%{state | line: line})}
+        # Only a member's own commands say when there is a place again.
+        {:full, wait} -> {:reply, if(match?({:member, _}, who), do: {:full, wait}, else: :not_sent), state}
+      end
     end
   end
+
+  defp known({lane, {:session, session}}, state) do
+    case state.members do
+      %{^session => {member, _}} -> {{lane, {:member, member}}, put_in(state.members[session], {member, now()})}
+      _ -> {{:unknown, :unknown}, state}
+    end
+  end
+
+  defp known(place, state), do: {place, state}
+
+  defp learn(state, [_ | _] = names, %{"ok" => true, "active" => true, "member" => member} = reply)
+       when is_binary(member) do
+    now = now()
+    members = for name <- names ++ List.wrap(reply["sign_in"]), into: state.members, do: {name, {member, now}}
+
+    if now - state.swept < 60_000,
+      do: %{state | members: members},
+      else: %{state | swept: now, members: Map.filter(members, fn {_, {_, used}} -> now - used < @forget_ms end)}
+  end
+
+  defp learn(state, _, _), do: state
 
   defp deadline({:authority, deadline, _}), do: deadline
   defp deadline(deadline), do: deadline
@@ -287,12 +331,18 @@ defmodule Intercord.Gateway.MemberStore do
 
   defp watch_authority(_, reply), do: reply
 
+  defp answered(from, reply, %{current: %{began: began}} = state) do
+    line = WorkerLine.spent(state.line, System.monotonic_time(:microsecond) - began)
+    answered(from, reply, %{state | current: nil, line: line})
+  end
+
   defp answered(:connect, reply, state) do
     case reply do
       %{"ok" => true, "origin" => origin, "communityId" => id, "direct" => direct} = ping
       when origin == state.origin and id == state.community and is_boolean(direct) and
              (not is_map_key(ping, "historyPagination") or
                 :erlang.map_get("historyPagination", ping) == 1) ->
+        :persistent_term.put({__MODULE__, :profiles}, ping["profiles"] == 1)
         {:noreply, next(%{state | deadlines: ping["deadlines"] == 1, told: nil})}
 
       _ ->
@@ -305,24 +355,19 @@ defmodule Intercord.Gateway.MemberStore do
     {:noreply, next(state)}
   end
 
-  defp failed(from, state) do
-    if from != :connect, do: GenServer.reply(from, nil)
-    {:noreply, disconnect(state)}
-  end
-
   # Send the next command whose caller still waits.
   defp next(%{current: nil, port: port} = state) when port != nil do
-    case :queue.out(state.waiting) do
-      {:empty, _} ->
+    case WorkerLine.next(state.line) do
+      nil ->
         state
 
-      {{:value, {{pid, _} = from, {timing, bytes, max_reply}}}, waiting} ->
-        state = %{state | waiting: waiting}
+      {{{pid, _} = from, timing, names, bytes, max_reply}, line} ->
+        state = %{state | line: line}
         left = remaining(deadline(timing))
 
         if left > 0 and Process.alive?(pid) do
           effect = if match?({:authority, _, _}, timing), do: elem(timing, 2)
-          start(state, from, timed(bytes, left, state), max_reply, left, effect)
+          start(state, from, timed(bytes, left, state), max_reply, left, names, effect)
         else
           GenServer.reply(from, :not_sent)
           next(state)
@@ -332,11 +377,12 @@ defmodule Intercord.Gateway.MemberStore do
 
   defp next(state), do: state
 
-  defp start(state, from, bytes, max_reply, left, authority \\ nil) do
+  defp start(state, from, bytes, max_reply, left, names \\ [], authority \\ nil) do
     if send_frame(state.port, bytes) do
       id = make_ref()
       timer = Process.send_after(self(), {:expired, id}, left + @grace)
-      %{state | current: %{from: from, id: id, timer: timer, max_reply: max_reply, authority: authority}}
+      current = %{from: from, id: id, timer: timer, max_reply: max_reply, names: names, authority: authority}
+      %{state | current: Map.put(current, :began, System.monotonic_time(:microsecond))}
     else
       if from != :connect, do: GenServer.reply(from, :not_sent)
       disconnect(state)
@@ -348,7 +394,8 @@ defmodule Intercord.Gateway.MemberStore do
 
   defp timed(bytes, _, _), do: bytes
 
-  defp remaining(deadline), do: deadline - System.monotonic_time(:millisecond)
+  defp remaining(deadline), do: deadline - now()
+  defp now, do: System.monotonic_time(:millisecond)
 
   defp open(path) do
     Port.open({:spawn_executable, String.to_charlist(path)}, [
@@ -376,7 +423,7 @@ defmodule Intercord.Gateway.MemberStore do
   defp reply_limit(%{op: op}) when op in ["attachment_upload", "attachment_get"],
     do: @max_attachment_reply
 
-  defp reply_limit(%{op: "directory"}), do: @max_directory_reply
+  defp reply_limit(%{op: op}) when op in ["directory", "discord_guild"], do: @max_directory_reply
   defp reply_limit(_), do: @max_reply
 
   # The current command may have been carried out. The waiting ones were not.
@@ -396,8 +443,9 @@ defmodule Intercord.Gateway.MemberStore do
       if state.current.from != :connect, do: GenServer.reply(state.current.from, nil)
     end
 
-    for {from, _} <- :queue.to_list(state.waiting), do: GenServer.reply(from, :not_sent)
+    for command <- WorkerLine.commands(state.line), do: GenServer.reply(elem(command, 0), :not_sent)
     Process.send_after(self(), :connect, retry)
-    %{state | port: nil, current: nil, waiting: :queue.new(), deadlines: false}
+    # The next worker knows none of the sign-ins.
+    %{state | port: nil, current: nil, line: WorkerLine.new(), members: %{}, deadlines: false}
   end
 end

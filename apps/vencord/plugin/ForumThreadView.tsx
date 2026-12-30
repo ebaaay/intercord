@@ -12,7 +12,7 @@ import { InviteWarning } from "./InviteWarning";
 import { RateLimitNotice } from "./RateLimitNotice";
 import { TimeoutNotice } from "./TimeoutNotice";
 import type { Room } from "./room";
-import { forumMemberName } from "./forumList";
+import { forumMemberName } from "./memberProfile";
 import { chat } from "./discordParts";
 import { RowList, useListItem } from "./listNavigator";
 import { focusHeading } from "./rowFocus";
@@ -22,7 +22,7 @@ function ThreadMessage({ message, author, rowRef }: { message: ForumMessage; aut
     const date = new Date(message.createdAt);
     return <li key={message.id} ref={rowRef} className="ic-forum-message">
         <div {...useListItem(message.id)} role="article" aria-labelledby={`${id}-author ${id}-time ${id}-text`}>
-            <strong id={id + "-author"}>{author}</strong>
+            <strong id={id + "-author"}><bdi>{author}</bdi></strong>
             <time id={id + "-time"} className="ic-forum-time" dateTime={date.toISOString()}>{date.toLocaleString()}</time>
             <p id={id + "-text"}>{message.content}</p>
         </div>

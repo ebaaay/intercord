@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import test from "node:test";
 
-import { defaultDiscordId, encodeOffer, encodeProof, formatSpec, makeOffer, makeProof, wireFormats } from "./identityWireFixture.mjs";
+import { defaultDiscordId, encodeOffer, encodeProof, formatSpec, makeOffer, makeProof, makeStatement, wireFormats } from "./identityWireFixture.mjs";
 
 const hooks = registerHooks({
     resolve(specifier, context, next) {
@@ -10,7 +10,7 @@ const hooks = registerHooks({
             specifier + ".ts" : specifier, context);
     }
 });
-const { parseOffer, parseProof } = await import("../plugin/identityWire.ts").finally(() => hooks.deregister());
+const { parseOffer, parseProof, parseStatement } = await import("../plugin/identityWire.ts").finally(() => hooks.deregister());
 
 const member = "m_" + Buffer.alloc(32, 1).toString("base64url");
 const otherMember = "m_" + Buffer.alloc(32, 2).toString("base64url");
@@ -278,4 +278,29 @@ test("client rejects tampered, reordered or invalid offer fields in every format
             /Invalid lifetime/);
         }
     }
+});
+
+test("a profile statement counts only beside its own proof", () => {
+    const proof = makeProof({ member });
+    const statement = makeStatement(proof.claims);
+    const all = { username: "ann.smith", global_name: "Ann", avatar: "0123456789abcdef0123456789abcdef" };
+    assert.deepEqual(parseStatement(statement, proof.proof), all);
+    assert.deepEqual(parseStatement(makeStatement(proof.claims, { global_name: null, avatar: null }), proof.proof),
+        { username: "ann.smith" });
+    // One value that does not fit, and none of it is passed on.
+    for (const unfit of [
+        { global_name: "\u2800\u200b " }, { global_name: "x".repeat(33) }, { global_name: "Ann\u202e" }, { global_name: 5 },
+        { username: "Ann Smith" }, { avatar: "https://elsewhere.unregisteredzone/a.png" }, { avatar: "../" + all.avatar.slice(3) }
+    ]) assert.equal(parseStatement(makeStatement(proof.claims, unfit), proof.proof), undefined, JSON.stringify(unfit));
+    assert.equal(parseStatement(makeStatement(proof.claims, { global_name: "x".repeat(32) }), proof.proof).global_name.length, 32);
+    for (const claim of ["iss", "aud", "community_id", "discord_id", "sub", "jti"]) {
+        assert.equal(parseStatement(makeStatement({ ...proof.claims, [claim]: "other" }), proof.proof), undefined, claim);
+    }
+    const [, payload, signature] = statement.split(".");
+    const reordered = Object.fromEntries(Object.entries(JSON.parse(Buffer.from(payload, "base64url"))).reverse());
+    for (const bad of [
+        "icp2." + payload + "." + signature, "ipr1." + payload, statement + ".x", "ipr1." + payload + "." + signature.slice(2),
+        encodeProof("ipr1", reordered).proof, makeStatement(proof.claims, { email: "ann@example.test" }),
+        proof.proof, "x".repeat(2049), undefined, 5
+    ]) assert.equal(parseStatement(bad, proof.proof), undefined, String(bad).slice(0, 40));
 });

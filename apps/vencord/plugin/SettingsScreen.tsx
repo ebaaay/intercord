@@ -65,6 +65,11 @@ export function settingsFor(address: string) {
     return source && sectionsFor(source.current()).length ? () => openSettings(source) : undefined;
 }
 
+// The people of an open community, for the dialogs outside its screen.
+export function membersAt(address: string) {
+    return sources.get(address)?.current().members ?? [];
+}
+
 // The owner cannot leave. Until the community has said who that is, nobody is offered to.
 export function mayLeave(address: string) {
     const source = sources.get(address);
@@ -100,7 +105,12 @@ export function SettingsScreen({ modal, source, section, target, onLeave }: Scre
     const sections = sectionsFor(server);
     const { dirty, busy, stay } = state.current;
     const kept = dirty || busy || stay || ended;
-    const open = settingsSections.find(entry => entry.id === selected && (sections.includes(entry) || kept)) ?? sections[0];
+    const chosen = settingsSections.find(entry => entry.id === selected);
+    const revoked = chosen?.closeOnRevoke && !sections.includes(chosen);
+    const open = chosen && (sections.includes(chosen) || kept && !revoked) ? chosen : sections[0];
+    useEffect(() => {
+        if (revoked) { select(open?.id); setHeld(0); setGoal(undefined); }
+    }, [revoked, open]);
     const guard = useMemo(() => ({
         report: (dirty: boolean, busy = false, stay = false) => { state.current = { dirty, busy, stay }; },
         release: () => setHeld(0),

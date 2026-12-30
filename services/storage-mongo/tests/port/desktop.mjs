@@ -58,10 +58,14 @@ async function inspect(route, path) {
     return body;
 }
 
+function discordId(kind, local) {
+    const scope = JSON.stringify(["intercord-id-v1", "https://" + host, id, kind, local]);
+    return String((createHash("sha256").update(scope).digest().readBigUInt64BE() >> 4n) + 1n);
+}
+
 async function checkDiscordHistory(route) {
     const [authorization] = traffic.credentials;
-    const scope = JSON.stringify(["intercord-id-v1", "https://" + host, id, "channel", "general"]);
-    const channel = (createHash("sha256").update(scope).digest().readBigUInt64BE() >> 4n) + 1n;
+    const channel = discordId("channel", "general");
     const path = `/api/v10/channels/${channel}/messages`;
     const read = async (url, status, headers) => {
         const response = await open(route, url, headers);
@@ -79,6 +83,11 @@ async function checkDiscordHistory(route) {
     assert.equal(next.length, 4);
     assert.deepEqual([...first, ...next].map(row => [row.intercord_id, row.content, row.timestamp]),
         legacy.messages.slice(-8).reverse().map(row => [row.id, row.content, row.createdAt]));
+    const guild = await read(`/api/v10/guilds/${discordId("community", id)}`, 200, { authorization });
+    assert.equal(guild.intercord_id, id);
+    assert.equal(guild.intercord_overwrites, "all");
+    assert.equal(guild.members.length, 1);
+    assert.equal(guild.channels.find(row => row.id === channel).last_message_id, first[0].id);
 }
 
 // Ask the host itself. Two sessions ended with the old worker and one signed
@@ -139,7 +148,10 @@ async function ready(route, name) {
         memberDirectory: { version: 1 },
         memberRoles: { version: 1 },
         readState: { version: 1 },
+        memberDiscordApi: { version: 1, guildId: discordId("community", id) },
         unreadNotices: { version: 1 },
+        auditLog: { version: 1 },
+        memberTyping: { version: 1 },
         attachmentLimits: { version: 1, maxFileBytes: 1048576, maxFilesPerMessage: 2 }
     });
 }

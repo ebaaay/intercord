@@ -50,6 +50,7 @@ defmodule Intercord.Gateway.MemberGateway do
 
   alias Intercord.Gateway.Member.{
     Attachments,
+    AuditLog,
     Bans,
     ChannelChange,
     ChannelPermissions,
@@ -64,6 +65,7 @@ defmodule Intercord.Gateway.MemberGateway do
     Messages,
     Moderation,
     Ownership,
+    Profile,
     Reactions,
     ReadState,
     RoleChanges,
@@ -227,6 +229,7 @@ defmodule Intercord.Gateway.MemberGateway do
       ["", "moderation" | _] -> {:ok, Moderation}
       ["", "read-state" | _] -> {:ok, ReadState}
       ["", "bans" | _] -> {:ok, Bans}
+      ["", "audit-log" | _] -> {:ok, AuditLog}
       ["", "roles" | _] -> {:ok, Roles}
       ["", "role-settings" | _] -> {:ok, RoleChanges}
       ["", "settings" | _] -> {:ok, Settings}
@@ -374,7 +377,8 @@ defmodule Intercord.Gateway.MemberGateway do
   defp dispatch(conn, config, "POST", {:community, "/membership/resume"}) do
     with {:ok, %{"proof" => assertion} = fields} when map_size(fields) == 1 <- body(conn),
          {:ok, proof} <- MemberProof.verify(config, assertion) do
-      exchange(config, proof, %{op: "resume"})
+      command = Map.merge(%{op: "resume"}, Profile.of(conn, config, proof))
+      exchange(config, proof, command)
     else
       {:error, _} = error -> error
       _ -> {:error, 422}
@@ -386,7 +390,7 @@ defmodule Intercord.Gateway.MemberGateway do
          when revision in 0..@max_revision <- body(conn),
          {:ok, command} <- join_command(fields, revision),
          {:ok, proof} <- MemberProof.accept(config, offer, revision) do
-      exchange(config, proof, command)
+      exchange(config, proof, Map.merge(command, Profile.of(conn, config, proof)))
     else
       {:error, _} = error -> error
       _ -> {:error, 422}
@@ -454,6 +458,7 @@ defmodule Intercord.Gateway.MemberGateway do
         case {voice_enabled?(config), op, result} do
           {disabled, _, _} when disabled != true -> :ok
           {true, "leave", {:error, reason}} when reason in [:not_sent, :not_committed] -> :ok
+          {true, "leave", {:error, {:rate_limited, _, _}}} -> :ok
           {true, _, {:error, 403}} -> :ok
           {true, _, {:error, 401}} -> VoiceLeases.revoke_unknown(scope, session)
           {true, "revoke", {:ok, reply}} when reply == %{} -> VoiceLeases.revoke_unknown(scope, session)

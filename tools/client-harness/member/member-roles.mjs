@@ -7,8 +7,8 @@ import {memberPageState} from "./screen-cleanup.mjs";
 import {signIn} from "./sign-in.mjs";
 
 export const operator = startMemberOperator;
-export const title = "Signed-in roles and permissions in Vesktop (overrides in Settings, roles via owner fixture)";
-export const limit = 240_000;
+export const title = "Signed-in roles and permission overrides in Vesktop Server Settings";
+export const limit = 300_000;
 
 const base = "/v1/communities/" + acceptanceTarget.id;
 const category = "Fixture role category", room = "fixture-role-room";
@@ -63,6 +63,22 @@ export async function run({operators: [host], openSecond, ...first}) {
     await admin.page.keyboard.press("Escape");
     await settings.waitFor({state: "hidden"});
   }
+  await admin.pin().click({button: "right"});
+  await admin.choose("Server Settings");
+  await option("Roles").click();
+  await option("Create role").click();
+  const roleName = settings.getByRole("textbox", {name: "Role name", exact: true});
+  await roleName.fill("Temporary role editor check");
+  await option("Save changes").click();
+  await option("Temporary role editor check").click();
+  await roleName.fill("Renamed role editor check");
+  await option("Save changes").click();
+  await option("Renamed role editor check").click();
+  await option("Delete role").click();
+  await option("Confirm deletion").click();
+  await option("Create role").waitFor();
+  await closeSettings();
+
   async function create(name, type, parent) {
     await openSettings();
     await option("Create channel or category").click();
@@ -169,8 +185,9 @@ export async function run({operators: [host], openSecond, ...first}) {
       await client.eventually(() => client.composer.count(), Number(writable), label + " composer");
       await client.row(post).getByRole("article").click({button: "right"});
       const actions = writable ? ["Reply", "Copy Text", "Copy Message ID"] : ["Copy Text", "Copy Message ID"];
+      // The roles here never give the member Add Reactions. member-reactions checks somebody who has it.
       if (client === admin) {
-        actions.unshift("Edit Message");
+        actions.unshift("Add Reaction", "Edit Message");
         actions.splice(-1, 0, "Delete Message");
       }
       assert.ok(JSON.stringify(await client.menuItems()) === JSON.stringify(actions), "Role message menu disagreed with the fixture");
@@ -231,6 +248,42 @@ export async function run({operators: [host], openSecond, ...first}) {
       () => hostAccess(readable, writable, label, draft), draft && {label, check: revoked});
   }
 
+  const grantName = "Manage Roles assignment check";
+  const originalSockets = screens.map(watchedSocket);
+  await admin.pin().click({button: "right"});
+  await admin.choose("Server Settings");
+  await option("Roles").click();
+  await option("Create role").click();
+  await roleName.fill(grantName);
+  await settings.locator("label.vc-form-switch-wrapper").filter({hasText: "Manage Roles"}).click();
+  await option("Save changes").click();
+  await option(grantName).click();
+  await option("Members").click();
+  await settings.getByLabel("Add a member", {exact: true}).selectOption({label: bob.name});
+  await option("Add member").click();
+  const removeGrant = settings.getByRole("button", {name: "Remove " + bob.name, exact: true});
+  await removeGrant.waitFor();
+  const rolesDialog = member.page.getByRole("dialog").filter({hasText: "Server settings"});
+  await member.eventually(async () => {
+    await member.pin().click({button: "right"});
+    const entry = member.menu.getByRole("menuitem", {name: "Server Settings", exact: true});
+    if (await entry.count()) { await entry.click(); return true; }
+    await member.closeMenu();
+    return false;
+  }, true, "An open member gains Manage Roles after the owner assigns it");
+  await button(rolesDialog, "Create role").waitFor();
+  await removeGrant.click();
+  await removeGrant.waitFor({state: "hidden"});
+  await button(rolesDialog, "Create role").waitFor({state: "hidden"});
+  assert.ok(originalSockets.every((socket, index) => socket && socket === watchedSocket(screens[index])),
+    "Grant and removal must update both signed-in clients without reconnecting");
+  await member.page.keyboard.press("Escape");
+  await option("Role settings").click();
+  await option("Delete role").click();
+  await option("Confirm deletion").click();
+  await closeSettings();
+  console.log("member-roles: owner assigned and removed Manage Roles on screen over the original sockets");
+
   await liveAccess(config => {
     everyone(config, reader | send);
     config.roles.push(ownerRole, {...memberRole, permissions: String(manageRoles)}, otherRole);
@@ -274,11 +327,22 @@ export async function run({operators: [host], openSecond, ...first}) {
   await rulesAre(false, [rule("role", "everyone", 0n, view), rule("role", memberRole.id, view, 0n), higherDeny]);
   await checkAccess(true, true, "Member rule removed");
 
-  // The member has Manage Roles, but replacement is owner-only on this host.
+  // Manage Roles opens the scoped editor. The member's highest role is Fixture Other, so only roles below it can be edited.
   await member.pin().click({button: "right"});
-  const menu = await member.menuItems();
-  assert.ok(!menu.some(name => /Server Settings|Manage Roles|Edit Roles/.test(name)), "Role settings visibility disagreed with the fixture");
-  await member.closeMenu();
+  await member.choose("Server Settings");
+  const memberSettings = member.page.getByRole("dialog").filter({hasText: "Server settings"});
+  await button(memberSettings, "Create role").waitFor();
+  for (const [name, editable] of [[otherRole.name, false], [memberRole.name, true]]) {
+    await memberSettings.getByRole("button", {name: new RegExp("^" + name)}).click();
+    const roleField = memberSettings.getByRole("textbox", {name: "Role name", exact: true});
+    assert.equal(await roleField.inputValue(), name, "The editor must open the chosen role");
+    assert.equal(await roleField.isEditable(), editable, "Only roles below the member's highest role can be edited");
+    await button(memberSettings, "Back to roles").click();
+  }
+  await member.page.keyboard.press("Escape");
+  await memberSettings.waitFor({state: "hidden"});
+
+  // Full replacement still requires the owner.
   const stored = await readRoles();
   await result(await roleWrite(config => { config.roles.find(({id}) => id === memberRole.id).name = "Fixture Rename"; }, via(second)),
     403, "Role replacement result disagreed with the fixture");
