@@ -1,3 +1,4 @@
+import { type Profile, profileOf } from "./memberProfile";
 import { record } from "./validation";
 
 export type WireFormat = "icp1-unbound" | "icp1-bound" | "icp2";
@@ -124,6 +125,30 @@ export function parseProof(value: unknown, memberId: string, destination: Destin
     lifetime(claims.iat, claims.exp);
     if (claims.intent !== "join") throw new Error("Invalid proof intent");
     return id === undefined ? { format } : { format, discordId: id };
+}
+
+const profileClaims = ["iss", "aud", "community_id", "discord_id", "sub", "jti", "username", "global_name", "avatar"];
+
+// The sign-in service's second statement, beside a proof that `parseProof` has
+// accepted. The gateway verifies its signature. Here it must be about the same
+// person and proof. Anything else is not sent on, and the sign-in goes on.
+export function parseStatement(value: unknown, proof: string): Profile | undefined {
+    try {
+        if (typeof value !== "string" || value.length > maxProof) return;
+        const [prefix, payload, signature, ...rest] = value.split(".");
+        if (prefix !== "ipr1" || rest.length) return;
+        decode(signature, 64);
+        const claims = json(decode(payload));
+        const proven = json(decode(proof.split(".")[1]));
+        if (!record(claims) || !record(proven) || !sameKeys(Object.keys(claims), profileClaims) ||
+            profileClaims.slice(0, 6).some(key => claims[key] !== proven[key])) return;
+        const profile = profileOf(claims);
+        // A value that does not fit would make the gateway drop all of it.
+        if (profileClaims.slice(6).some(key => claims[key] !== null && !Object.hasOwn(profile, key))) return;
+        return profile;
+    } catch {
+        return;
+    }
 }
 
 // Offer MACs are verified by the gateway. The client still enforces the exact

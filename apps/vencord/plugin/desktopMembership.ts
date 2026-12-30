@@ -1,7 +1,8 @@
 import { type Connection, BadRequestResponse, createChat, ForbiddenResponse, NonceConflict, NotFoundResponse, type Removal, UnauthorizedResponse, UnavailableResponse } from "./chat";
 import { createHostSessionCoordinator } from "./hostSessionCoordinator";
 import { parseOffer, type WireFormat } from "./identityWire";
-import type { MemberRoute } from "./memberRoute";
+import type { Profile } from "./memberProfile";
+import type { MemberRoute, SignedProfile } from "./memberRoute";
 import { parseAddress } from "./protocol";
 import { RateLimitedResponse } from "./rateLimit";
 import { record, snowflake } from "./validation";
@@ -32,7 +33,7 @@ export type MembershipObservation =
     | ({ state: "active"; memberId: string; } & Destination)
     | ({ state: "unavailable" | "untrusted"; } & CommunityLocation)
     | { state: "unsupported" | "failed"; };
-export type MembershipStatus = { state: "active" | "inactive"; memberId: string; } |
+export type MembershipStatus = { state: "active" | "inactive"; memberId: string; shares?: Profile; } |
     { state: "pending" | "expired"; } | { state: "disconnected"; reason?: Removal; } | { state: "failed"; reason?: FailureReason; };
 
 // The page behind a visit is gone: its window closed, it reloaded or went to
@@ -66,7 +67,7 @@ interface Driver extends MemberRoute {
 }
 
 function admission(doc: Record<string, unknown>, memberId: string, wall: number, started: number,
-    expectedFormat: WireFormat, expectedDiscordId?: string) {
+    expectedFormat: WireFormat, expectedDiscordId?: string, profile?: SignedProfile) {
     const { admission, revision, remaining_ms: remaining } = doc;
     if (Object.keys(doc).length !== 5 || doc.member_id !== memberId ||
         typeof admission !== "string" || typeof revision !== "number" ||
@@ -77,7 +78,8 @@ function admission(doc: Record<string, unknown>, memberId: string, wall: number,
     parseOffer(admission, memberId, revision, expectedFormat, expectedDiscordId);
     // Don't give time back to the client if the machine slept during the request.
     const valid = () => Date.now() < wall + remaining && performance.now() < started + remaining;
-    return { memberId, valid, body: { admission, revision } };
+    // Joining sends the same profile as the sign-in that made the offer.
+    return { memberId, valid, body: { admission, revision }, profile };
 }
 
 function session(route: Driver, owner: Owner, target: Destination) {
@@ -211,7 +213,7 @@ function session(route: Driver, owner: Owner, target: Destination) {
 
     async function exchange(memberId: string, action: "resume" | "join", body: object | undefined,
         valid?: (current: Awaited<ReturnType<Chat["discover"]>>) => boolean,
-        expectedFormat?: WireFormat, expectedDiscordId?: string) {
+        expectedFormat?: WireFormat, expectedDiscordId?: string, profile?: SignedProfile) {
         // Recheck after external browser consent and again at the Join click.
         const current = await driver.anonymous.discover(address);
         signal.throwIfAborted();
@@ -228,9 +230,13 @@ function session(route: Driver, owner: Owner, target: Destination) {
             operate: () => undefined,
             async exchange() {
                 const wall = Date.now(), at = performance.now();
-                const request = driver.request(origin, { path: base + "/membership/" + action, method: "POST", body, signal });
+                const sent = profile;
+                const request = driver.request(origin, {
+                    path: base + "/membership/" + action, method: "POST", body, signal, profile: sent?.statement
+                });
                 const withInvite = !!body && "invite" in body;
-                body = undefined;
+                // The session keeps this function. Only an offer to join keeps the statement.
+                body = profile = undefined;
                 const result = await request.catch(error => {
                     // The host answers the same for every code that does not work.
                     if (error instanceof ForbiddenResponse) refused = error.removal === "banned" ? "banned" : withInvite ? "invite" : undefined;
@@ -239,7 +245,7 @@ function session(route: Driver, owner: Owner, target: Destination) {
                 signal.throwIfAborted();
                 if (record(result) && result.state === "inactive" && action === "resume") {
                     if (!expectedFormat) throw new Error("Invalid offer");
-                    next = admission(result, memberId, wall, at, expectedFormat, expectedDiscordId);
+                    next = admission(result, memberId, wall, at, expectedFormat, expectedDiscordId, sent);
                     return;
                 }
                 if (!record(result) || Object.keys(result).length !== 2 || !record(result.metadata) ||
@@ -275,7 +281,7 @@ function session(route: Driver, owner: Owner, target: Destination) {
             state = { state: "active", memberId };
         } else if (next) {
             offer = next;
-            state = { state: "inactive", memberId };
+            state = { state: "inactive", memberId, ...next.profile && { shares: next.profile.shares } };
         } else stop("failed", refused ?? "community");
     }
 
@@ -289,11 +295,11 @@ function session(route: Driver, owner: Owner, target: Destination) {
         const work = selected ? exchange(selected.memberId, "join", invite ? { ...selected.body, invite } : selected.body, current => {
             if (alias !== undefined && !current.aliases?.includes(alias)) throw new SignInFailure("invite");
             return selected.valid();
-        }) :
-            driver.identify(target, signal, { sender, accountId }).then(({ memberId, proof, format, discordId }) => {
+        }, undefined, undefined, selected.profile) :
+            driver.identify(target, signal, { sender, accountId }).then(({ memberId, proof, format, discordId, profile }) => {
                 signal.throwIfAborted();
                 // From here on the community decides, not the sign-in service.
-                return exchange(memberId, "resume", { proof }, undefined, format, discordId)
+                return exchange(memberId, "resume", { proof }, undefined, format, discordId, profile)
                     .catch(() => { throw new SignInFailure("community"); });
             });
         void work.catch(error => { if (!signal.aborted) stop("failed", error instanceof SignInFailure ? error.reason : undefined); });

@@ -11,7 +11,7 @@ import { WebSocketServer } from "ws";
 
 import { ephemeralTls } from "../../../services/identity/test/ephemeralTls.mjs";
 import { publicNetwork, releaseDesktop } from "../fixtures/publicNetwork.mjs";
-import { encodeProof, makeOffer } from "./identityWireFixture.mjs";
+import { encodeProof, makeOffer, makeStatement } from "./identityWireFixture.mjs";
 
 // An ordinary desktop build against local TLS servers. See publicNetwork.mjs for
 // what stands in for public DNS and certificates.
@@ -78,7 +78,9 @@ async function world(t, options = {}) {
             iss: options.iss ?? issuer, aud: origin, community_id: id, discord_id: discordId,
             sub: member, jti: random(), iat, exp: iat + 60_000, intent: "join"
         };
-        return [200, { member_id: member, origin, community_id: id, proof: options.proof?.(claims) ?? encodeProof("icp2", claims).proof }];
+        const proof = options.proof?.(claims) ?? encodeProof("icp2", claims).proof;
+        const profile = options.profile?.(claims);
+        return [200, { member_id: member, origin, community_id: id, proof, ...profile && { profile } }];
     }, { redirect: options.moveService });
 
     const host = await serve(t, options.hostNames?.(domain, login) ?? [domain], async ({ path, method, body, headers }, res) => {
@@ -169,6 +171,42 @@ test("an ordinary build with a pinned service signs in, joins, reads and signs o
     // One DNS answer per connection, and that answer is what it dialled.
     assert.equal(w.network.lookups.length, w.network.connections.length);
     assert.ok(w.network.connections.every(([name, ...used]) => [login, domain].includes(name) && used.join() === "1.1.1.1"));
+});
+
+const picture = "0123456789abcdef0123456789abcdef";
+
+test("the signed profile goes to the host with the sign-in and with the join, and nowhere else", async t => {
+    let statement;
+    const w = await world(t, { profile: claims => statement = makeStatement(claims) });
+    const shares = { username: "ann.smith", global_name: "Ann", avatar: picture };
+    assert.deepEqual(await w.signIn(), { state: "inactive", memberId: w.member, shares });
+    assert.deepEqual(await w.join(), { state: "active", memberId: w.member });
+
+    const [attempt] = w.service.requests;
+    assert.equal(attempt.path, "/v1/native/attempts");
+    assert.equal(attempt.headers["intercord-profile"], "1");
+    const sent = w.host.requests.filter(r => r.headers["intercord-profile"] !== undefined);
+    assert.deepEqual(sent.map(r => [r.path, r.headers["intercord-profile"]]),
+        [[base + "/membership/resume", statement], [base + "/membership/join", statement]]);
+    // Only the header carries it, so that an older host still reads the body.
+    assert.deepEqual(Object.keys(sent[0].body), ["proof"]);
+    assert.deepEqual(Object.keys(sent[1].body), ["admission", "revision"]);
+});
+
+test("a statement about another proof or with an unfit value is not sent on, and the sign-in goes on", async t => {
+    for (const profile of [
+        claims => makeStatement({ ...claims, jti: random() }),
+        claims => makeStatement({ ...claims, discord_id: "7" }),
+        claims => makeStatement(claims, { global_name: "Ann\u202e" }),
+        claims => makeStatement(claims, { avatar: "https://elsewhere.unregisteredzone/a.png" }),
+        () => "ipr1.e30.AA",
+        () => 5
+    ]) {
+        const w = await world(t, { profile });
+        assert.deepEqual(await w.signIn(), { state: "inactive", memberId: w.member });
+        assert.deepEqual(await w.join(), { state: "active", memberId: w.member });
+        assert.ok(w.host.requests.every(r => r.headers["intercord-profile"] === undefined));
+    }
 });
 
 test("pairing shows the code natively, opens only the pinned page and keeps the code out of the URL", async t => {
