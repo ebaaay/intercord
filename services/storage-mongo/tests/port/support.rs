@@ -70,7 +70,8 @@ impl Port {
                 == json!({
                     "ok":true,"origin":ORIGIN,"communityId":COMMUNITY,"direct":true,
                     "historyPagination":1, "deadlines":1, "invites":1, "messageAttachments":1,
-                    "forumPagination":1, "memberDirectory":1, "messageActions":1, "readState":1,
+                    "forumPagination":1, "memberDirectory":1, "messageActions":1, "messageReactions":1,
+                    "readState":1,
                     "attachmentLimits":{"version":1,"maxFileBytes":max_file_bytes,"maxFilesPerMessage":max_files}
                 })
         );
@@ -117,7 +118,7 @@ impl Port {
             Some(why) => json!({"ok":false,"error":"unauthorized","because":why}),
             None => json!({"ok":false,"error":expected}),
         };
-        assert!(self.send(request) == expected);
+        assert_eq!(self.send(request.clone()), expected, "request: {request}");
     }
 
     /// The wait in milliseconds of a refused write, and whether slowmode is

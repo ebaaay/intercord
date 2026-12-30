@@ -33,7 +33,7 @@ pub const WORKER_RIGHTS: &[&str] = &[
 
 /// Everything a community stores. The second community must have a row in each,
 /// or an unchanged snapshot would say nothing about that collection.
-const COLLECTIONS: [&str; 25] = [
+const COLLECTIONS: [&str; 27] = [
     "attachment_nonces",
     "attachments",
     "audit",
@@ -49,6 +49,7 @@ const COLLECTIONS: [&str; 25] = [
     "members",
     "message_changes",
     "message_limits",
+    "message_reactions",
     "messages",
     "nonces",
     "outbox",
@@ -56,6 +57,7 @@ const COLLECTIONS: [&str; 25] = [
     "ownership_consents",
     "policies",
     "proofs",
+    "reaction_limits",
     "read_states",
     "role_config",
     "upgrades",
@@ -225,6 +227,11 @@ fn change(op: &str, seed: &str, channel: &str, message: &str, nonce: &str) -> Va
     body
 }
 
+fn react(seed: &str, channel: &str, message: &str, reacted: bool) -> Value {
+    json!({"op":"react","session":hash(seed),"channel":channel,"message":message,
+        "emoji":"👍","reacted":reacted})
+}
+
 fn read(seed: &str, channel: &str) -> Value {
     json!({"op":"history","session":hash(seed),"channel":channel})
 }
@@ -347,6 +354,7 @@ fn foreign_session(port: &mut Port, seed: &str) {
         owned("read_state", seed),
         change("message_edit", seed, "general", "msg-1", &test_nonce()),
         change("message_delete", seed, "general", "msg-1", &test_nonce()),
+        react(seed, "general", "msg-1", true),
         owned("auth", seed),
         owned("channels", seed),
         owned("ownership", seed),
@@ -603,6 +611,13 @@ fn communities_sharing_a_database_stay_separate() {
     let [edit, delete, last]: [String; 3] = std::array::from_fn(|_| test_nonce());
     let edited = change("message_edit", "bob-2", "news", "msg-2", &edit);
     assert_eq!(two.send(edited)["ok"], true);
+    for reply in [
+        two.send(react("ann-2", "news", "msg-1", true)),
+        one.send(react("ann-1", "news", "msg-1", true)),
+        one.send(react("ann-1", "general", "msg-1", true)),
+    ] {
+        assert_eq!(reply["reactions"][0]["count"], 1, "{reply}");
+    }
 
     keep_proofs(&db);
     let second = snapshot(&fixture, &db, SECOND);
@@ -639,6 +654,20 @@ fn communities_sharing_a_database_stay_separate() {
     assert_eq!(
         moderated(&mut two, "ann-2"),
         [everyone.to_vec(), vec![dan.clone()]]
+    );
+
+    let gone = one.send(react("ann-1", "news", "msg-1", false));
+    assert_eq!(
+        (&gone["changed"], &gone["reactions"]),
+        (&json!(true), &json!([]))
+    );
+    let mut seen = json!({"op":"message_page","session":hash("ann-2"),"channel":"news"});
+    seen["with"] = json!(["reactions"]);
+    let seen = two.send(seen);
+    let first = &seen["messages"][0];
+    assert_eq!(
+        first["reactions"],
+        json!([{"emoji":"👍","count":1,"me":true}])
     );
 
     // His marks in the first do not count in the second, nor the other way.

@@ -16,7 +16,7 @@ const plain = value => JSON.parse(JSON.stringify(value));
 
 test("each switch changes the permission that Discord gives that number", () => {
     assert.deepEqual(Object.fromEntries(channelPermissions.map(({ name, bit }) => [name, Number(bit)])), {
-        "View Channels": 10, "Send Messages": 11, "Attach Files": 15, "Read Message History": 16, "Manage Messages": 13, "Bypass Slowmode": 52, Connect: 20, Speak: 21
+        "View Channels": 10, "Send Messages": 11, "Attach Files": 15, "Read Message History": 16, "Add Reactions": 6, "Manage Messages": 13, "Bypass Slowmode": 52, Connect: 20, Speak: 21
     });
 });
 
@@ -445,7 +445,7 @@ test("a voice channel and a category offer what they can use", async () => {
     const names = page => page.ui.all(({ type }) => type === "legend").map(node => page.ui.text(node));
     assert.deepEqual(names(await open({ channel: { type: "voice" } })), ["View Channels", "Connect", "Speak"]);
     assert.deepEqual(names(await open({ channel: { type: "category", parent: null, synced: false } })),
-        ["View Channels", "Send Messages", "Attach Files", "Read Message History", "Manage Messages", "Bypass Slowmode", "Connect", "Speak"]);
+        ["View Channels", "Send Messages", "Attach Files", "Read Message History", "Add Reactions", "Manage Messages", "Bypass Slowmode", "Connect", "Speak"]);
     // Forums have no messages that this permission lets somebody delete.
     assert.deepEqual(names(await open({ channel: { type: "forum" } })),
         ["View Channels", "Send Messages", "Read Message History", "Bypass Slowmode"]);

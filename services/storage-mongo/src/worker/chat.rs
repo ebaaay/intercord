@@ -2,8 +2,8 @@
 //! together. A retry never advances the counter. `message_actions.rs` edits and
 //! deletes messages, and a deleted one keeps its sequence number for good.
 use super::{
-    attachment, changed, corrupt, pairwise, rows, ClientSession, DateTime, Document, Failure,
-    Member, Membership, MongoResult, Reply, Store, MAX_MEMBERS,
+    attachment, changed, corrupt, message_reactions::Reaction, pairwise, rows, ClientSession,
+    DateTime, Document, Failure, Member, Membership, MongoResult, Reply, Store, MAX_MEMBERS,
 };
 use mongodb::bson::{doc, Bson};
 use serde::{de::Error as _, Deserialize, Deserializer, Serialize, Serializer};
@@ -77,9 +77,17 @@ pub(super) struct Message {
     pub(super) parent_deleted: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(super) attachments: Vec<attachment::Reference>,
+    /// Only in a page whose reader asked for them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(super) reactions: Vec<Reaction>,
 }
 
 impl Message {
+    pub(super) fn number(&self) -> MongoResult<i64> {
+        let digits = self.id.strip_prefix("msg-").ok_or_else(corrupt)?;
+        digits.parse().map_err(|_| corrupt())
+    }
+
     /// The shape from before replies and edits. An older gateway refuses a
     /// whole page that has a field it does not know.
     fn plain(self) -> Self {
@@ -494,6 +502,7 @@ impl Store<'_> {
             reply_to,
             parent_deleted: false,
             attachments,
+            reactions: Vec::new(),
         })
     }
 
