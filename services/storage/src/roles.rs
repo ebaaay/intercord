@@ -20,6 +20,7 @@ pub const BAN_MEMBERS: u64 = 1 << 2;
 pub const ADMINISTRATOR: u64 = 1 << 3;
 pub const MANAGE_CHANNELS: u64 = 1 << 4;
 pub const MANAGE_GUILD: u64 = 1 << 5;
+pub const ADD_REACTIONS: u64 = 1 << 6;
 pub const VIEW_CHANNEL: u64 = 1 << 10;
 pub const SEND_MESSAGES: u64 = 1 << 11;
 pub const MANAGE_MESSAGES: u64 = 1 << 13;
@@ -34,8 +35,26 @@ pub const MODERATE_MEMBERS: u64 = 1 << 40;
 // They never did here.
 pub const BYPASS_SLOWMODE: u64 = 1 << 52;
 
+/// Only permissions enforced by this version may change in the role editor.
+const ROLE_EDITOR_BITS: u64 = CREATE_INSTANT_INVITE
+    | KICK_MEMBERS
+    | BAN_MEMBERS
+    | ADMINISTRATOR
+    | MANAGE_CHANNELS
+    | MANAGE_GUILD
+    | ADD_REACTIONS
+    | VIEW_CHANNEL
+    | SEND_MESSAGES
+    | MANAGE_MESSAGES
+    | ATTACH_FILES
+    | READ_MESSAGE_HISTORY
+    | CONNECT
+    | SPEAK
+    | MANAGE_ROLES
+    | MODERATE_MEMBERS
+    | BYPASS_SLOWMODE;
+
 // Named for later features. Nothing checks these yet.
-pub const ADD_REACTIONS: u64 = 1 << 6;
 pub const VIEW_AUDIT_LOG: u64 = 1 << 7;
 pub const STREAM: u64 = 1 << 9;
 pub const EMBED_LINKS: u64 = 1 << 14;
@@ -139,6 +158,7 @@ pub enum Action {
     History,
     Send,
     ManageMessages,
+    React,
     Connect,
     Speak,
 }
@@ -415,6 +435,7 @@ pub fn permissions(
         Action::Connect => VIEW_CHANNEL | CONNECT,
         Action::Speak => VIEW_CHANNEL | CONNECT | SPEAK,
         Action::ManageMessages => VIEW_CHANNEL | READ_MESSAGE_HISTORY | MANAGE_MESSAGES,
+        Action::React => VIEW_CHANNEL | READ_MESSAGE_HISTORY | ADD_REACTIONS,
     };
     Ok(channel_bits(config, member, owner, channel)? & required)
 }
@@ -621,6 +642,40 @@ fn highest_role_position(config: &Config, member: (&str, i64)) -> u16 {
                 .max()
         })
         .unwrap_or(0)
+}
+
+pub struct RoleEditor {
+    top: u16,
+    pub own: u64,
+}
+
+impl RoleEditor {
+    pub fn new(config: &Config, actor: (&str, i64), owner: (&str, i64)) -> Option<Self> {
+        holds(config, actor, owner, MANAGE_ROLES).then(|| Self {
+            top: if actor == owner {
+                u16::MAX
+            } else {
+                highest_role_position(config, actor)
+            },
+            own: if actor == owner || administrator(config, Some(actor)) {
+                ROLE_EDITOR_BITS
+            } else {
+                assigned_role_bits(config, Some(actor)) & ROLE_EDITOR_BITS
+            },
+        })
+    }
+
+    pub fn can_edit(&self, role: &Role) -> bool {
+        role.position < self.top
+    }
+
+    pub fn can_move(&self, role: &Role, position: u16) -> bool {
+        role.position == position || self.can_edit(role)
+    }
+
+    pub fn can_change_bits(&self, before: u64, after: u64) -> bool {
+        (before ^ after) & !self.own == 0
+    }
 }
 
 /// Whether an exact-generation member may see and lift bans. A banned person is

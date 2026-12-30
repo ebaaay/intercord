@@ -8,7 +8,7 @@ opt=/opt/intercord-id
 etc=/etc/intercord-id
 units=(intercord-id.service)
 # What startIdentity.mjs imports. The rest of that folder is for tests and labs.
-sources=(startIdentity discordIdentity discordGrant discordRevocation intercordIssuer nativeHandoff)
+sources=(startIdentity discordIdentity discordGrant discordRevocation intercordIssuer nativeHandoff profile)
 # shellcheck source=../lib/releases.sh
 . "$here/../lib/releases.sh"
 

@@ -113,6 +113,12 @@ export async function client(native, slot, expectedMember, name = "Retro Games",
                 return page.messages;
             },
             send: (content, nonce) => native.send(event, address, origin, id, channel, content, nonce, undefined, undefined, visit),
+            keepsReads: !!server.readState,
+            reads: async () => (await native.readState(event, visit)).positions,
+            markRead: async (message, unread = false) => {
+                const { revision } = await native.readState(event, visit);
+                return (await native.markRead(event, visit, revision, [{ channel, message, unread }])).positions;
+            },
             status: () => native.status(event, visit),
             settings: () => native.readSettings(event, visit),
             save: (...change) => native.saveSettings(event, visit, ...change),
@@ -172,6 +178,14 @@ export async function createDesktopAcceptance({ gatewayCA, gatewayPort, network,
         for (const c of clients) assert.deepEqual(await c.history(), messages);
     }
 
+    // A fresh sign-in reads the same positions, and another member sees none.
+    async function checkReads() {
+        const [alice, bob] = clients;
+        assert.equal(alice.keepsReads, true, "The MongoDB desktop fixture advertises read state");
+        assert.deepEqual(await alice.reads(), [{ channel, message: messages[0].id }]);
+        assert.deepEqual(await bob.reads(), []);
+    }
+
     return {
         async beforeRestart() {
             assert.equal(clients.length, 0);
@@ -209,6 +223,12 @@ export async function createDesktopAcceptance({ gatewayCA, gatewayPort, network,
             assert.deepEqual([seen, other].map(({ can, roles }) => [can.manageRoles, "permissions" in roles[0]]), [[true, true], [false, false]]);
             assert.notEqual(messages[0].id, messages[1].id);
             await checkHistories();
+            assert.equal(clients[0].keepsReads, true, "The MongoDB desktop fixture advertises read state");
+            const [first, last] = messages.map(message => ({ channel, message: message.id }));
+            assert.deepEqual(await clients[0].markRead(last.message), [last]);
+            assert.deepEqual(await clients[0].markRead(first.message), [last]);
+            assert.deepEqual(await clients[0].markRead(last.message, true), [first]);
+            await checkReads();
             return { users: 2, messages: 2, joined: 2, retried: true, conflict: 409 };
         },
         async afterRestart({ gatewayCA: renewed, checkSessions }) {
@@ -222,6 +242,7 @@ export async function createDesktopAcceptance({ gatewayCA, gatewayPort, network,
             close();
             for (const [slot, native] of bridges.entries()) clients.push(await client(native, slot, members[slot]));
             await checkHistories();
+            await checkReads();
 
             // Alice joined first, so she owns the community. Both members are
             // connected when she renames it. They hear of it and stay signed in.

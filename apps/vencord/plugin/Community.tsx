@@ -5,15 +5,18 @@ import { ReactDOM, useEffect, useLayoutEffect, useMemo, useRef, useState } from 
 import type { KeyboardEvent, MouseEvent } from "react";
 
 import { createViewIds } from "./viewIds";
+import { type Reads, useMemberReads } from "./memberReads";
+import { setUnreadBadge } from "./unreadBadge";
 import { trackLastChannel, useReadState } from "./readState";
 import { GuildSidebar } from "./GuildSidebar";
 import { GuildChannels } from "./GuildChannels";
+import { PageTitle } from "./PageTitle";
 import { ServerHeader } from "./ServerHeader";
 import { offerModeration } from "./ModerationMenu";
 import { offerOwnership } from "./Ownership";
 import { createSettingsSource, offerSettings, openSettings } from "./SettingsScreen";
 import { leaveServer } from "./discordText";
-import { api as Native, directoryLive, type OwnershipState } from "./api";
+import { api as Native, directoryLive, type OwnershipState, webLive } from "./api";
 import type { MemberVisit } from "./Membership";
 import type { Channel } from "./chat";
 import { channelDraftKey, syncChannelDrafts, updateChannelDraft, type ChannelDrafts, type DraftAttachment } from "./draft";
@@ -34,7 +37,7 @@ interface Props {
     address: string;
     accountId: string;
     session?: MemberVisit;
-    reads: Map<string, ReturnType<typeof useReadState>>;
+    reads: Map<string, Reads>;
     sidebar: HTMLElement;
     onMenu: (event: MouseEvent) => void;
     onInvite: () => void;
@@ -96,18 +99,40 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
     const source = view?.source;
     const server = view?.server;
     const channel = view?.channel;
+    const publicWeb = !session && server?.liveDelivery?.publicStream === 1 ? webLive : undefined;
+    const publicHistory = publicWeb && channel && channel.type !== "forum" && channel.type !== "voice";
     const visible = useRef(server);
     const ids = useMemo(createViewIds, [server?.origin, server?.id, server?.guildSnapshot?.id]);
-    const read = useReadState(session ? null : accountId, address, server);
+    const refreshDirectory = useRef<() => void>(() => {});
+    const directoryTimer = useMemo(() => createDirectoryTimer(() => refreshDirectory.current()), []);
+    // Another device read a message that this directory doesn't have yet. The
+    // timer asks at most once a minute, however fast the other device reads.
+    const read = useMemberReads(useReadState(session ? null : accountId, address, server), server, session,
+        () => directoryTimer.notice("activity"));
     useLayoutEffect(() => {
         visible.current = server;
         if (!server) return;
         reads.set(address, read);
         return () => { reads.delete(address); };
     }, [reads, address, read, server]);
+    const unread = read.loaded === true && [...read.unread].some(id => !read.muted.has(id));
+    useLayoutEffect(() => {
+        // The icon keeps the last known state after this view closes.
+        if (server && read.loaded !== false) setUnreadBadge(accountId, address, unread);
+    }, [accountId, address, server, read.loaded, unread]);
+    const { opened, reload } = read;
+    useLayoutEffect(() => {
+        if (channel?.id) opened?.(channel.id);
+    }, [opened, channel?.id]);
+    useEffect(() => {
+        if (!reload) return;
+        // Covers a missed live notice, and a change made through another gateway.
+        const timer = setInterval(() => { if (!document.hidden) reload(); }, 60_000);
+        return () => { clearInterval(timer); };
+    }, [reload]);
+    const reloadReads = useRef(reload);
+    reloadReads.current = reload;
     const [expanded, setExpanded] = useState(() => window.innerWidth >= 1000);
-    const refreshDirectory = useRef<() => void>(() => {});
-    const directoryTimer = useMemo(() => createDirectoryTimer(() => refreshDirectory.current()), []);
     const spread = useMemo(createSpread, []);
     useEffect(() => spread.stop, []);
     const forumRefresh = useRef<(idle?: boolean) => void>(() => {});
@@ -118,7 +143,13 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
 
     useTimeoutEnd(server?.timedOutUntil, () => refreshDirectory.current());
     // Outlives each directory, so that a new one neither restarts the wait nor drops a check.
-    useEffect(() => refreshWhenShown(() => refreshDirectory.current()), []);
+    useEffect(() => {
+        if (publicWeb) return;
+        return refreshWhenShown(() => {
+            refreshDirectory.current();
+            reloadReads.current?.();
+        });
+    }, [publicWeb]);
 
     // Permissions may change while the community is open. Refresh the directory
     // independently of history so a newly inaccessible channel can be removed.
@@ -154,8 +185,23 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
         return directoryTimer.stop;
     }, [address, origin, communityId, session, directoryTimer]);
 
+    // Empty communities still need notices about their public channel list.
+    useEffect(() => {
+        if (!origin || !publicWeb || publicHistory) return;
+        const stop = publicWeb(origin, "catalog", notice => {
+            directoryTimer.pace(notice !== "offline");
+            if (notice === "catalog" || notice === "activity") directoryTimer.notice(notice);
+            else if (!document.hidden) refreshDirectory.current();
+        });
+        return () => {
+            stop?.();
+            directoryTimer.pace(false);
+        };
+    }, [origin, publicWeb, publicHistory, directoryTimer]);
+
     // One socket for the whole visit. Opening it again after each new directory
     // would read the directory a second time.
+    const followReads = !!source?.readState;
     useEffect(() => {
         const live = directoryLive;
         if (origin === undefined || communityId === undefined || !session || !live) return;
@@ -165,13 +211,20 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
         let pause = 2000;
         const next = async () => {
             try {
-                const first = live.watchDirectory(key, session.visit, origin, communityId);
+                const first = followReads
+                    ? live.watchDirectory(key, session.visit, origin, communityId, { reads: true })
+                    : live.watchDirectory(key, session.visit, origin, communityId);
                 // The open channel asks for its notices on this same socket.
                 setLiveKey(key);
                 let notice = await first;
                 let healthy = false;
                 while (!stopped && notice !== "closed" && notice !== "revoked") {
                     pause = 2000;
+                    if (notice === "reads") {
+                        reloadReads.current?.();
+                        notice = await live.nextDirectoryUpdate(key);
+                        continue;
+                    }
                     const refresh = notice !== "idle" && (notice !== "offline" || healthy);
                     healthy = notice !== "offline";
                     directoryTimer.pace(healthy);
@@ -191,7 +244,10 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
                     if (!stopped) directoryTimer.stop();
                     // The notice says no more than this. An ordinary request learns why.
                     if (!stopped) await loadDirectory(address, session).catch(() => {});
-                    if (!stopped) session.disconnect();
+                    if (!stopped) {
+                        setUnreadBadge(accountId, address, false);
+                        session.disconnect();
+                    }
                     return;
                 }
             } catch {
@@ -213,7 +269,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
             setLiveKey(current => current === key ? undefined : current);
             live.unwatchDirectory(key);
         };
-    }, [address, origin, communityId, session, directoryTimer]);
+    }, [address, origin, communityId, session, directoryTimer, followReads, accountId]);
 
     // The sign-in screens, the leave dialog and the sidebar still have the name
     // from the start of the visit.
@@ -323,6 +379,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
     const draftKey = channel && channelDraftKey(channel);
     const owner = draftKey && view?.owners.get(draftKey);
     return <>
+        {server && <PageTitle location={server.name} subsection={channel && (channel.type === "voice" ? "" : "#") + channel.name} />}
         {ReactDOM.createPortal(<GuildSidebar guildId={ids.guild} name={server?.name ?? address} onMenu={onMenu} onKeyDown={navigateChannels}
             header={<ServerHeader guildId={ids.guild} name={server?.name ?? address} description={server?.branding?.description}
                 onMenu={onMenu} onInvite={onInvite} />}
@@ -382,8 +439,9 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
                     restoreAdmissionFocus={session?.admissionFocus && (title => session.admissionFocus?.restore({
                         accountId, address, visit: session.visit, origin: server.origin, id: server.id
                     }, channel, title))} />
-                : <Conversation markRead={read.markRead} key={draftKey} room={{ ids, server, address, channel, session, refreshDirectory,
+                : <Conversation markRead={read.markRead} key={draftKey} arrived={read.arrived} newAfter={read.newAfter} room={{ ids, server, address, channel, session, refreshDirectory,
                 attachmentReceipts, liveKey, messageRefresh,
+                publicDirectory: publicHistory ? directoryTimer : undefined,
                 beginDelete: read.beginDelete,
                 revoked: session && !server.memberMessageActions ? session.disconnect : () => {
                     // Losing one channel does not end a visit. If the session is

@@ -3,8 +3,8 @@
 //! never advance the scope counter. All forum IDs are host-local strings.
 use super::chat::{self, valid_content};
 use super::{
-    changed, corrupt, pairwise, rows, Channel, ClientSession, Config, DateTime, Document, Failure,
-    MongoResult, Reply, Store,
+    changed, corrupt, forum_numbers, pairwise, rows, Channel, ClientSession, Config, DateTime,
+    Document, Failure, MongoResult, Reply, Store,
 };
 use intercord_storage::roles::{self, Action};
 use mongodb::bson::{doc, Bson};
@@ -1068,8 +1068,8 @@ impl Store<'_> {
         if let Some(limit) = self.forum_write_limited(session, access, entry, now)? {
             return Ok(Err(Failure::RateLimited(limit)));
         }
-        let created_order = seen.checked_add(1).ok_or_else(corrupt)?;
-        let starter_seq = seen.checked_add(2).ok_or_else(corrupt)?;
+        let created_order = forum_numbers::next(seen, now)?;
+        let starter_seq = created_order.checked_add(1).ok_or_else(corrupt)?;
         let thread_id = format!("thread-{created_order}");
         let starter = MessageRow {
             id: format!("fmsg-{starter_seq}"),
@@ -1098,7 +1098,7 @@ impl Store<'_> {
         let summary = self.thread_value(&thread)?;
         let starter_value = self.message_value(&starter)?;
         let core = json!({"ok": true, "thread": summary, "starter": starter_value});
-        self.advance(session, seen, doc! {"next": 2_i64})?;
+        self.advance(session, seen, doc! {"next": starter_seq - seen})?;
         self.db
             .collection::<Document>("forum_threads")
             .insert_one(self.thread_doc(&thread))
@@ -1379,7 +1379,7 @@ impl Store<'_> {
         if let Some(limit) = self.forum_write_limited(session, access, entry, clock)? {
             return Ok(Err(Failure::RateLimited(limit)));
         }
-        let seq = seen.checked_add(1).ok_or_else(corrupt)?;
+        let seq = forum_numbers::next(seen, clock)?;
         let previous_revision = thread.revision;
         let now = DateTime::from_millis(
             clock
@@ -1399,7 +1399,7 @@ impl Store<'_> {
         let summary = self.thread_value(&thread)?;
         let message_value = self.message_value(&message)?;
         let core = json!({"ok": true, "thread": summary, "message": message_value});
-        self.advance(session, seen, doc! {"next": 1_i64})?;
+        self.advance(session, seen, doc! {"next": seq - seen})?;
         changed(
             self.db
                 .collection::<Document>("forum_threads")

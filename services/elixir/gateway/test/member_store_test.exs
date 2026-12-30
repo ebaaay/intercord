@@ -2,7 +2,7 @@ defmodule Intercord.Gateway.MemberStoreTest do
   use ExUnit.Case, async: false
   import ExUnit.CaptureLog
 
-  alias Intercord.Gateway.MemberStore
+  alias Intercord.Gateway.{MemberStore, VoiceLeases}
 
   defp store do
     config = %{origin: "https://intercord.test", community: "c", executable: "/no/such/worker"}
@@ -139,6 +139,59 @@ defmodule Intercord.Gateway.MemberStoreTest do
 
     # Wait until it runs, so that no test measures its start.
     assert {:ok, _} = MemberStore.request(%{op: "echo"})
+  end
+
+  test "restarting the port ends seats and fences new voice decisions" do
+    pid = store()
+    fake(pid, true)
+    start_supervised!(VoiceLeases)
+    scope = {"https://intercord.test", "c"}
+    :sys.replace_state(pid, &%{&1 | voice_ready_at: System.monotonic_time(:millisecond)})
+    assert {:ok, _} = MemberStore.request(%{op: "voice_admit"})
+    {:ok, reservation} = VoiceLeases.reserve(scope, "session")
+    {:ok, lease} =
+      VoiceLeases.admit(reservation, %{
+        member: "m_" <> String.duplicate("a", 43), generation: 1, channel: "voice", seat: "listen",
+        session_expires: System.system_time(:millisecond) + 60_000
+      })
+    assert {:ok, %{seats: [_]}, _} = VoiceLeases.subscribe(scope)
+
+    assert {:error, 503} = MemberStore.request(%{op: "exit"})
+    assert_receive {:voice_cancel, %{target: :community, seats: [%{seat_id: seat_id}]}}
+    assert seat_id == lease.seat_id
+    fake(pid, true)
+    assert {:error, :not_sent} = MemberStore.request(%{op: "voice_admit"})
+    assert {:ok, _} = MemberStore.request(%{op: "echo"})
+  end
+
+  test "an oversized answer refuses only its own caller" do
+    pid = store()
+    fake(pid, true)
+    port = :sys.get_state(pid).port
+    limit = 1_048_576
+    assert {:ok, %{"fill" => _}} = MemberStore.request(%{op: "size", bytes: limit})
+
+    log =
+      capture_log(fn ->
+        # Commands of others already wait when the large answer arrives.
+        test = self()
+
+        for n <- 1..9 do
+          command = if n == 1, do: %{op: "size", bytes: limit + 1}, else: %{op: "echo", n: n}
+          spawn_link(fn -> send(test, {n, MemberStore.request(command)}) end)
+        end
+
+        assert_receive {1, {:error, 503}}, 5_000
+
+        for n <- 2..9 do
+          assert_receive {^n, {:ok, %{"received" => received}}}, 5_000
+          assert %{"command" => %{"n" => ^n}} = Jason.decode!(received)
+        end
+      end)
+
+    assert log =~ "Refused an answer of 1048577 bytes. The limit is 1048576."
+    # The same worker goes on, with all its sessions.
+    assert %{port: ^port, current: nil} = :sys.get_state(pid)
   end
 
   test "64 callers at once cannot get past the queue limit" do

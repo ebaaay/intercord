@@ -8,6 +8,7 @@ import { record } from "../plugin/validation.ts";
 import { createHistorySync, guardHistoryWrite, memberHistoryRefreshHasGap, refreshHistory, mergeHistoryPages } from "../plugin/historySync.ts";
 import { address, alice, base, bob, first as destination, fixture as hostFixture, native, origin, id } from "./desktopFixture.mjs";
 import { forgetInvite, keepInvitesOf, rememberInvite, splitInvite, waitingInvite } from "../plugin/inviteCodes.ts";
+import * as unreadBadges from "../plugin/unreadBadge.ts";
 import { createLoader } from "./pluginLoader.mjs";
 
 const { createRuntime } = await import("./componentRuntime.mjs");
@@ -91,7 +92,7 @@ function fixture(overrides = {}, api = {}, accountId = "123", room = {}) {
         createHistorySync, guardHistoryWrite, memberHistoryRefreshHasGap, refreshHistory, mergeHistoryPages, deliverDraft,
         forgetInvite, splitInvite, waitingInvite
     };
-    const load = createLoader({ host, globals: {
+    const load = createLoader({ host, modules: { "./unreadBadge": unreadBadges }, globals: {
         document: { addEventListener: stub, removeEventListener: stub, activeElement: { matches: () => false } }, crypto, URL,
         React: { createElement: (type, props, ...children) => ({ ...props, inputType: props?.type, type, children }) },
         setTimeout(fn, ms) {
@@ -1702,4 +1703,64 @@ test("file names are cleaned the same way on every upload attempt", async () => 
     }
     assert.equal(attachments.uploadName("a\ud800b"), "ab");
     harness.unmount();
+});
+
+test("an ordinary close releases the visit before sending the last read marks", async t => {
+    const mark = [{ channel: "general", message: "msg-5", unread: false }];
+    const pending = Promise.withResolvers();
+    const ui = await activeVisit(t, { markRead: () => pending.promise });
+    const { reads, onEnding } = ui.screen.session;
+    const finish = async () => { await reads.save(0, mark); };
+    onEnding(Object.assign(finish, { finish, stop() {} }));
+    ui.close();
+    const actions = () => ui.calls.map(([key]) => key).filter(key => ["markRead", "hide", "close"].includes(key));
+    await setImmediate();
+    assert.deepEqual(actions(), ["hide", "markRead"]);
+    pending.resolve();
+    await setImmediate();
+    assert.deepEqual(actions(), ["hide", "markRead"]);
+    await assert.rejects(reads.save(0, mark), /No member session/);
+    await assert.rejects(reads.load(), /No member session/);
+});
+
+test("sign-out never sends a waiting mark after an earlier save was dispatched", async t => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    t.mock.method(Math, "random", () => 0);
+    const pending = Promise.withResolvers();
+    const ui = await activeVisit(t, { readState: () => ({ revision: 0, positions: [{ channel: "general", message: "msg-4" }] }), markRead: () => pending.promise });
+    const view = createRuntime({ globals: { setTimeout, clearTimeout, Math } });
+    const { createHostReads } = view.load("hostReads.ts");
+    const session = ui.screen.session;
+    const tracker = createHostReads(session.reads, () => {});
+    session.onEnding(Object.assign(tracker.finish, tracker));
+    tracker.updateChannels([{ id: "general", latestMessageId: "msg-5" }]);
+    await tracker.start();
+    tracker.snapshot().markRead("general", "msg-5", [{ id: "msg-5" }]);
+    t.mock.timers.tick(1000);
+    tracker.snapshot().markUnread("general");
+    await session.signOut();
+    pending.resolve({ revision: 1, positions: [{ channel: "general", message: "msg-5" }] });
+    await setImmediate();
+    assert.deepEqual(ui.calls.map(([key]) => key).filter(key => ["markRead", "signOut"].includes(key)), ["markRead", "signOut"]);
+});
+
+test("a read state that cannot be loaded leaves the visit open", async t => {
+    let status = { state: "active", memberId: alice };
+    const ui = await activeVisit(t, { readState: () => { throw new Error("offline"); }, status: () => status });
+    const { reads } = ui.screen.session;
+    await assert.rejects(reads.load(), /offline/);
+    assert.equal(ui.screen.state, "active");
+    status = { state: "expired" };
+    await assert.rejects(reads.load(), /offline/);
+    assert.equal(ui.screen.title, "Session expired");
+});
+
+test("community sign-out clears the unread badge while the host reply is pending", async t => {
+    const pending = new Promise(() => {});
+    const ui = await activeVisit(t, { signOut: () => pending });
+    unreadBadges.setUnreadBadge("123", address, true);
+    t.after(() => unreadBadges.keepUnreadBadgesOf());
+    void ui.screen.session.signOut();
+    assert.equal(ui.screen.title, "Signing out");
+    assert.equal(unreadBadges.hasUnreadBadge("123", address), false);
 });

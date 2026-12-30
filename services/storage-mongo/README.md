@@ -392,6 +392,31 @@ the owner. A hidden channel answers 404 here too.
   the meantime gives 409, and then nothing of the request is saved.
 - **Calls.** A call ends only in the voice channels whose rules changed.
 
+### Changing roles
+
+The worker has four commands for the owner and for members who hold
+`MANAGE_ROLES` or `ADMINISTRATOR` in the whole community. The gateway has no
+routes for them yet.
+
+| Command | What it does |
+| --- | --- |
+| `role_settings` | All roles, highest first, which of them the reader may change (`editable`) and which permissions (`own`) |
+| `role_create` | Creates a role just above `everyone`. The host chooses the ID |
+| `role_update` with `from` and `to` | Changes any of `name`, `color`, `hoist` and `permissions` |
+| `role_delete` | Deletes a role with all its assignments and channel rules |
+
+- **Rank.** Only the owner can change a role at or above their own highest one.
+  `everyone` cannot be renamed or deleted.
+- **Only what you have.** A member can set or clear a permission only if they have
+  it in the whole community and this version enforces it. Other stored bits stay.
+- **Deleting a role lifts its denials too,** in every channel, for the members who
+  had it. As in Discord, this needs no permission in those channels.
+- **Retries and limit.** The audit row `role_changed` answers the same request
+  again, with the role as it was then. Unlike for channels, a request that
+  changes nothing also writes one and counts towards the ten changes in ten seconds.
+- **Calls.** `voice` names every voice channel if a role was deleted or its
+  permissions changed. It can name hidden ones, so it is not for the client.
+
 Message parity fields (`messageId`, `bucket`) and nonce parity fields are an
 explicit operator backfill for existing databases. Derive `messageId` from the
 canonical message sequence and `bucket` from `createdAt` in UTC. Verify every
@@ -403,7 +428,11 @@ This increment stores a bounded ordered channel set in the durable role aggregat
 
 A post can name an earlier message of the same channel in `replyTo`. The author can change the text with `message_edit` and remove the message with `message_delete`, as long as they can read the channel, even if they may no longer post there. `MANAGE_MESSAGES`, `ADMINISTRATOR` and the owner can delete the messages of others, whatever their rank, and nobody can edit them. These are Discord's rules. Each edit and deletion carries a nonce, and an exact retry returns the current state without writing.
 
-A deleted message keeps only its `_id` and `deletedAt`, so its sequence is never used again. Text, author, reply and file references leave the row in the same transaction, the content hashes leave the author's nonce receipts, and its files are withdrawn unless another message of the author still shows them. Nobody can read a withdrawn file, and its bytes in MongoDB, name, type and upload receipt are erased.
+A deleted message keeps its `_id`, `deletedAt` and original `createdAt`, so its sequence and Discord-shaped ID stay the same. Text, author, reply and file references leave the row in the same transaction, the content hashes leave the author's nonce receipts, and its files are withdrawn unless another message of the author still shows them. Nobody can read a withdrawn file, and its bytes in MongoDB, name, type and upload receipt are erased.
+
+`discord_messages` reads up to 50 rows, newest first, using a channel Snowflake and an optional `before` Snowflake. It checks the same text and announcement history permissions as `message_page`. Message Snowflakes derive from the stored creation time, sequence and a channel-specific 22-bit offset. A collision across channels remains possible when both the millisecond and the low bits match. Pages resolve cursors within their channel and use sequence order across clock jumps and low-bit wraparound. All 50 rows fit within the gateway's 1 MiB reply limit.
+
+An older tombstone supplies `deletedAt` in place of `createdAt`. During a rolling upgrade, a delete by an older worker can therefore change a reply's parent Snowflake. Its original `before` cursor still works when the sequence is unambiguous. An older worker can report `unavailable` when directly addressing a tombstone written by the new worker.
 
 What stays after a deletion:
 
@@ -415,7 +444,7 @@ What stays after a deletion:
 
 Two collections belong to this. MongoDB creates them with the first edit or deletion, so an upgrade needs no preparation:
 
-- `message_changes` has one row for each edit and deletion, numbered per channel, without content or author. `message_page` returns a marker of the last change, and with that marker in `since` also what became of every message that changed after it. A client that was away learns of edits and deletions in pages it scrolled back to. The marker has a random part, so after a restore a change with the same number does not pass for the one the client knew. After more than 100 changes, more than 256 KiB of changed messages or an unknown marker, the answer says `reset`, and the client starts again from the newest page. A restore that also undid posts is noticed only if the client knew a change that is gone. Sessions end with the worker, so stop it for a restore. The rows are never pruned.
+- `message_changes` has one row for each edit, deletion and change of reactions, numbered per channel, without content or author. `message_page` returns a marker of the last change, and with that marker in `since` also what became of every message that changed after it. A client that was away learns of edits and deletions in pages it scrolled back to. The marker has a random part, so after a restore a change with the same number does not pass for the one the client knew. After more than 100 changes (1,000 with reactions), more than 100 changed messages, more than 256 KiB of them or an unknown marker, the answer says `reset`, and the client starts again from the newest page. A restore that also undid posts is noticed only if the client knew a change that is gone. Sessions end with the worker, so stop it for a restore. The rows are never pruned.
 - `message_limits` has one row per member and channel. It allows ten edits and deletions in ten seconds and remembers when deleted posts were written, so that deleting a message does not end slowmode or free a place in the burst limit. Edits and deletions neither wait for slowmode nor start it. A refused one says how long to wait, as for posts.
 
 Deleted rows are never removed, so pages and the channel directory skip them through an index. Two more indexes keep the cost of a deletion apart from how much its author has written. The worker runs without all three, only slower. `--init` creates them. On an existing database, run this in `mongosh`, connected to the `intercord` database. Older workers can keep running meanwhile. Do it at a quiet time: each build reads the whole collection, which slows everything else down while it lasts.
@@ -429,6 +458,27 @@ db.nonces.createIndex({ "_id.origin": 1, "_id.community": 1, "_id.channel": 1, "
 The worker starts to use the first one at the next readiness check after its build has ended, without a restart. An index that is still being built counts as missing, also a required one. Without them, reading a channel behind a million deleted messages took about a second and the channel list 1.5 seconds, and deleting a message of someone with a million receipts 1.4 seconds, each while everyone else waits. With them, a page took 13 ms, the channel list 22 ms and a deletion under 20 ms, as with 100,000 rows.
 
 The older `history` and `history_page` commands keep their exact answers for older gateways. They leave out deleted messages and do not mention replies or edits. **Replace every worker of a community before anyone replies, edits or deletes.** After the first of these, a worker from before this version answers `unavailable` for every page of messages in that channel that would show a reply, an edited or a deleted message. Its channel list still works, but can name a deleted message as the newest. For the same reason, do not go back to one later. The same holds for a file: an upload without `scoped` that this version stored has an ID of its own, and an older worker that gets the same request again answers `unavailable`. A post repeated by an older gateway after an edit is answered with the text it sent.
+
+Members react to messages with `react`, which says whether their own reaction with one emoji should be there. Repeating it changes nothing, so it carries no nonce. The permission rules follow Discord's [reaction endpoints](https://docs.discord.com/developers/resources/message#create-reaction) and [timeout permissions](https://docs.discord.com/developers/topics/permissions#permissions-for-timed-out-members).
+
+- Everyone who can read the channel may join a reaction and take back their own. Being the first with an emoji on a message needs `ADD_REACTIONS` (64). `--init` gives it to `@everyone`, as Discord does. **On an existing community, only the owner and administrators can start a reaction until the owner gives `ADD_REACTIONS` to a role.**
+- A message has at most 20 different emoji. The 21st is refused with `conflict`.
+- With `MANAGE_MESSAGES`, `reactions_remove` takes away one member's reaction, one emoji or all of them, whatever the member's rank. A new request uses the reaction allowance and stores a nonce receipt even when nothing was removed. An actual removal also writes one `reactions_removed` audit row. Repeating a receipt does not remove newer reactions.
+- Only Unicode emoji are accepted, from the table of the `emojis` crate. Different spellings of one emoji are stored as one. An emoji from a newer worker is shown by an older one, but the older one refuses to add it.
+
+`message_page` includes reactions only with `"with": ["reactions"]`, because an older gateway refuses a page with a field that it does not know. `reactors` names the members who used one emoji, 100 at a time, also those who have left. MongoDB creates the two collections on their first write, so an upgrade needs no preparation.
+
+- `message_reactions` has one row for each member who reacted to a message and one row with the counts, which change together. Deleting the message deletes them in the same transaction. **A worker from before reactions leaves these rows behind when it deletes a message.** Nobody can read them, and they stay until someone removes them by hand.
+- `reaction_limits` has one row per member. Twenty writes are allowed at once and then two a second, in all channels together and apart from posts and edits.
+
+The complete `message_page` reply is at most 1,047,552 JSON bytes (1,023 KiB),
+including the authors, the change list and every reaction. That leaves 1 KiB
+below the gateway's port limit for framing and the HTTP cursor. A short page
+continues from the oldest message it returned. The `updated` array still has
+its own 256 KiB limit and asks the client to reset if it exceeds that limit.
+Each `reactors` reply is at most 4,836 bytes with 100 member IDs. A reaction
+write reply is at most 8,761 bytes, counting 20 entries, 19 digits for each count
+and a conservative six JSON bytes for each of the 64 bytes allowed per emoji.
 
 The `directory` command returns the owner, roles, channels and active members as one viewer may see them, in sections with digests. See [the member directory](../../docs/member-directory.md). It reads no messages apart from the newest ID of each visible channel, and it needs no collection or index of its own. The older `channels` command lists active members only: authors who left come with the history page that shows them.
 
@@ -448,8 +498,9 @@ As in Discord, a timed-out member keeps only [`VIEW_CHANNEL` and `READ_MESSAGE_H
 | --- | --- |
 | `join`, `resume`, `revoke`, `auth`, `renew`, `leave` | |
 | `channels`, `directory`, `ownership`, `channel_read` | every settings, channel, role, permission, invite, ban and moderation command, also those that only read |
-| `history`, `history_page`, `message_page`, `attachment_get` | `post`, `message_edit`, `attachment_upload`, `voice_admit` |
+| `history`, `history_page`, `message_page`, `discord_messages`, `attachment_get` | `post`, `message_edit`, `attachment_upload`, `voice_admit` |
 | `message_delete` for one's own message | `message_delete` for the message of somebody else |
+| `reactors` and `react` to remove one's own | `react` to add one and `reactions_remove` |
 | `forum_list`, `forum_thread`, `forum_thread_page` | `forum_post`, `forum_reply`, `forum_update`, and `forum_list` for the archive |
 | | `consent_ownership`, `transfer_ownership` and every command that does not say `DURING_TIMEOUT` |
 
@@ -508,6 +559,12 @@ The worker takes a missing row for no ban, so a restore that loses `bans` would 
 
 A mark writes only this row and never `chat_counters`, so it cannot conflict with a post. Leaving, kicks and bans replace the row with an empty one for the next generation. A mark that races them conflicts with that write and then finds an ended membership. An older worker does not empty the row when a member leaves, but its generation keeps a later membership from seeing it. Positions of a deleted channel are dropped with the member's next changing mark, and are never returned before that.
 
+## Names and pictures
+
+`member_profiles` holds the user name, display name and picture ID that a member's own sign-in told the community. `resume` and `join` take them as `profile`, in the same transaction as the membership check. An author in `discord_messages` has them: without a stored user name `username` is the member key, and without the others `global_name` and `avatar` are null. Whoever has left shows none of them. All three fields are optional text from outside. The Discord ID stays the only identity. No gateway sends a profile yet.
+
+Without `profile` the row stays as it was, and an empty one removes it. Leaving, kicks and bans delete it. A changed row also writes the `departures` fence, so that a departure cannot miss it. The worker runs without this collection, and MongoDB creates it with the first row. Operators have nothing to do. An older worker ignores the collection and does not delete a row when a member leaves. Its generation keeps a later membership from showing it. Backups hold the rows as they were when they were made.
+
 ## Public and private forum projection
 
 The forum slice projects configured forum channels, public and private threads, starter posts, replies, pagination and moderator lifecycle controls; it does not implement direct messages, message editing, deletion or automatic pruning. A forum channel must have validated guidelines and one to twenty uniquely named tags; pinned, locked and archived are moderator-controlled booleans. The directory reports `canPost` and `canModerate` explicitly, with moderation matching owner, `ADMINISTRATOR` and `MODERATE_MEMBERS` authority.
@@ -515,6 +572,8 @@ The forum slice projects configured forum channels, public and private threads, 
 Threads carry a required `visibility` of `public` or `private`, and posting or listing without one defaults to public. Public lists exclude private threads. Private lists return only the caller's own private threads to non-moderators and every private thread to moderators; for a private thread, detail, reply and update routes allow only its author or a moderator, subject to the existing channel checks. Missing threads and inaccessible private threads return `not_found` without revealing whether the thread exists. Lists exclude archived threads by default. An explicit `archived=true` list filter is moderator-only, and pagination cursors bind the channel, tag, sort, archived and visibility filters so a cursor cannot cross into another view. Posting, replying and updates validate nonce, title, tags, content, thread state and moderator authority. Each mutation writes its forum row, nonce receipt, audit event and outbox event in one transaction; exact retries return the original receipt without advancing the scope counter, while changed reuse of a nonce conflicts. Stored threads, messages and receipts are parsed strictly, including starter linkage, message ordering and millisecond timestamps, and malformed state fails closed. Legacy `forum_threads` rows without `visibility` remain readable as public, receipts written before visibility replay exact public retries with `visibility: public`, and `vfc1` cursors issued before the flags byte remain accepted for open public lists.
 
 `forum_thread_page` returns the starter and up to 50 replies strictly older than the optional positive `before`, or the newest ones without it, in ascending order. `nextBefore` is the first of them if older replies exist, otherwise null. It checks the thread, its visibility and the channel for every page, so a position alone gives no access. The gateway signs it into a cursor for one member and thread. Ping reports `forumPagination: 1`. `forum_thread` still returns the first 200 messages for older clients. Both read a range of whole `_id` values in `forum_messages`, which the automatic `_id` index serves, so neither needs another index. Filters on `_id.thread` or `_id.seq` would scan the collection.
+
+The numbers in `thread-` and `fmsg-` IDs have the layout of Discord's IDs: the milliseconds since 2015, shifted left by 22 bits, and random low bits. The first message of a thread has the number after its thread. The worker reads and moves `chat_counters.next` in the same transaction, so each number is higher than every earlier one in the community, also with several workers. If the clock is behind the last number, the next one takes the millisecond after it until the clock has caught up. Threads and replies from before keep their small numbers and sort before all new ones, and an older worker beside a new one continues from the last number. New numbers do not fit exactly in a JavaScript number, so clients get them only as text or inside a cursor.
 
 New posts and replies are limited per member and forum channel, with one shared allowance for both: ten writes in ten seconds, then the channel's slowmode since that member's last post or reply. The owner, administrators and members with `BYPASS_SLOWMODE` (bit 52) in that channel skip slowmode, as in text channels, but not the burst limit. As in Discord since 23 February 2026, `MANAGE_MESSAGES`, `MANAGE_CHANNELS` and `MANAGE_THREADS` do not skip it. The worker answers `rate_limited` and stores nothing. The reply also has `retryAfterMs`, the wait until the same write would pass, and `slowmode`, true if slowmode ends last. Text channels answer the same way. A row stamped ahead of the clock never makes the wait longer than its limit, so the wait can then be too short, and the next refusal names the rest. Exact retries return their receipt first, so they are never limited or counted, and pin, lock and archive updates do not count either. The check reads the member's `forum_post_created` and `forum_reply_created` audit rows inside the write transaction, so a restart, a new session or a rejoin does not reset it, and concurrent writes conflict on the scope counter and check again. Audit rows hold the real time of the write. A message, its thread and its outbox event may be stamped later, because they never go before the thread's last activity. Keep forum audit rows for at least the longest slowmode (six hours).
 
@@ -576,6 +635,8 @@ A command from a sign-in whose membership a moderator ended answers `unauthorize
 
 ## Deadlines and lost answers
 
+The private `voice_review` command accepts up to 64 live seats from one community and returns one Boolean per seat in request order. Each batch checks current membership generations, timeouts and permissions in a snapshot. Like `voice_admit`, it is refused while this worker has an unresolved authority commit.
+
 The gateway gives a command five seconds, including its time in the queue. It allows two more for the worker's answer before it gives up the worker, which ends every session. One command is with the worker at a time and at most 32 wait; more are refused at once. A worker that reports `deadlines: 1` in its ping receives the time that is left, as `{"within_ms":4200,"command":{...}}`.
 
 The worker answers by that deadline, even if MongoDB does not. It keeps running, so nobody is signed out. Retries of a transaction stop at the same deadline. There are three outcomes without a result, which clients all see as 503:
@@ -618,17 +679,20 @@ Use a complete, validated database on a replica set. `--init` creates one. The a
 | community_settings | origin, community | Name, nullable validated description and HTTPS icon, nonnegative revision, which also counts changes of `direct` in policies |
 | role_config | origin, community | Nonnegative int64 revision; roles, assignments and channels arrays. A role has id, name, int32 position, nullable color, hoist and permissions as a decimal string. An assignment has member, int64 generation and roleIds. A channel has id, name, type, nullable parentId, int32 position, nullable topic, int64 slowmode, permissionsMode, overwrites and, for a forum, forum. An overwrite has type, id, nullable int64 generation, and allow and deny as decimal strings |
 | members | origin, community, member | Boolean active; nonnegative int64 generation; receipt only while active; optional canonical positive uint64 decimal string `discord_id` |
+| member_profiles | origin, community, member | Positive int64 generation; optional `username`, `global_name` and `avatar`, as a sign-in told them; deleted when the membership ends |
 | member_timeouts | origin, community, member | Pairwise member; positive int64 generation and until (Unix ms), nonnegative int64 revision, validated requestId; retained after expiry and generation replacement |
 | channel_tombstones | origin, community, channel | Nonnegative removal revision; retained to fence identifier reuse |
 | invites | origin, community, digest | Boolean revoked; int32 remaining (0 to 1000); int64 expires (Unix milliseconds). Rows from the invite commands also have id, inviter, maxUses (int32) and BSON datetime createdAt |
 | bans | origin, community, member | Pairwise actor, int64 createdAt (Unix ms), optional discord_id and reason; unique per Discord ID in a community; deleted when the ban is lifted |
-| audit | member (full member key), generation (int64), scoped transfer revision, scoped transfer, timeout, timeout removal, kick, ban, unban, invite, settings or channel request, or scoped forum event key | event: joined, left, kicked, banned, invite_created, invite_revoked, ownership_transferred, ownership_transfer_receipt, timeout_applied, timeout_removed, member_kicked, member_banned, member_unbanned, settings_changed, channel_changed, forum_post_created, forum_reply_created, forum_thread_updated or message_deleted (with actor, actorGeneration, channel, seq, the author as target and createdAt); forum events include actor, actorGeneration, channel, thread and event-specific starterId, visibility, messageId or lifecycle booleans |
+| audit | member (full member key), generation (int64), scoped transfer revision, scoped transfer, timeout, timeout removal, kick, ban, unban, invite, settings, channel or role request, or scoped forum event key | event: joined, left, kicked, banned, invite_created, invite_revoked, ownership_transferred, ownership_transfer_receipt, timeout_applied, timeout_removed, member_kicked, member_banned, member_unbanned, settings_changed, channel_changed, role_changed, forum_post_created, forum_reply_created, forum_thread_updated or message_deleted (with actor, actorGeneration, channel, seq, the author as target and createdAt), or reactions_removed (with actor, actorGeneration, channel, seq, createdAt and, unless it removed all, emoji and target; the key also has the actor and the request nonce); forum events include actor, actorGeneration, channel, thread and event-specific starterId, visibility, messageId or lifecycle booleans |
 | proofs | origin, community, proof (lowercase SHA-256 hex) | BSON datetime expires, TTL index with expireAfterSeconds 0 |
-| chat_counters | origin, community | int64 next, initially 0; optional int64 departures fence |
-| messages | origin, community, channel, seq (int64) | author, content, BSON datetime createdAt, logical `messageId` decimal string and UTC `bucket` (legacy rows derive these from seq); optional attachments, replyTo (an earlier seq, int64) and BSON datetime editedAt, not before createdAt. A deleted message has only BSON datetime deletedAt |
-| nonces | origin, community, channel, author, nonce | For a post: seq (int64), hash (SHA-256 hex of the content, or of content, files and parent), logical `messageId` and `bucket` for adapter parity. For an edit or deletion: seq, `kind` (`edit` or `delete`) and, for an edit, hash. The hash goes when the message is deleted |
-| message_changes | origin, community, channel, change (int64 from 1, without gaps) | seq (int64) of the message, kind (`update` or `delete`), ObjectId mark, BSON datetime createdAt; never pruned |
+| chat_counters | origin, community | int64 next, initially 0, the highest number given out: a forum write moves it to its time-based number, everything else by one; optional int64 departures fence |
+| messages | origin, community, channel, seq (int64) | author, content, BSON datetime createdAt, logical `messageId` decimal string and UTC `bucket` (legacy rows derive these from seq); optional attachments, replyTo (an earlier seq, int64) and BSON datetime editedAt, not before createdAt. A deleted message retains BSON datetime deletedAt and, on new tombstones, its original createdAt |
+| nonces | origin, community, channel, author, nonce | For a post: seq (int64), hash (SHA-256 hex of the content, or of content, files and parent), logical `messageId` and `bucket` for adapter parity. For an edit, a deletion or a removal of reactions: seq, `kind` (`edit`, `delete` or `reactions`) and, except for a deletion, hash. The hash goes when the message is deleted |
+| message_changes | origin, community, channel, change (int64 from 1, without gaps) | seq (int64) of the message, kind (`update`, also for reactions, or `delete`), ObjectId mark, BSON datetime createdAt; never pruned |
 | message_limits | origin, community, channel, member | changes and posts, each at most ten BSON datetimes |
+| message_reactions | origin, community, channel, seq (int64), member | emojis, 1 to 20 entries that each name another emoji. A member's row has `emoji` and BSON datetime `at`, oldest first. The row with an empty member has `emoji` and int64 `count`, the number of members' rows that name it, in the order of first use. No row without entries |
+| reaction_limits | origin, community, member | BSON datetime until, when the whole allowance is back |
 | forum_threads | origin, community, thread | channel, required visibility (`public` or `private`; legacy rows without it read as public), validated title, author, unique tags (at most 20), starterSeq, pinned/locked/archived booleans, createdOrder/activityOrder, BSON datetime createdAt/activityAt, nonnegative revision |
 | forum_messages | origin, community, thread, seq (int64) | pairwise author, validated content, BSON datetime createdAt and starter boolean; the starter must match the thread author and createdAt |
 | forum_nonces | origin, community, operation, target, author, nonce | lowercase SHA-256 request hash and canonical JSON response receipt; exact retries only |

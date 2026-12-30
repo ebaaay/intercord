@@ -19,6 +19,8 @@ export interface LiveEvents {
     status?(ready: boolean): void;
     revoked?(): void;
     messages?(notice: MessageNotice): void;
+    // Opt in only when the host advertises read state.
+    reads?(): void;
 }
 
 export type LiveConnect = (query: string, handlers: LiveHandlers) => LiveSocket;
@@ -45,7 +47,7 @@ function parseNotice(text: string): { op: "watching" | "unwatched" | "message"; 
     }
 }
 
-function parse(text: string): (Cursor & { op: "ready" | "reset" | "event" | "pong"; }) | undefined {
+export function parseLiveFrame(text: string): (Cursor & { op: "ready" | "reset" | "event" | "pong" | "catalog" | "activity"; kind?: "create" | "update" | "delete"; }) | undefined {
     if (typeof text !== "string" || text.length > 1024) return;
     try {
         const frame = JSON.parse(text);
@@ -53,7 +55,8 @@ function parse(text: string): (Cursor & { op: "ready" | "reset" | "event" | "pon
             !Number.isSafeInteger(frame.seq) || frame.seq < 0) return;
         if (frame.op === "event") {
             if (!["create", "update", "delete"].includes(frame.kind)) return;
-        } else if (!["ready", "reset", "pong"].includes(frame.op)) return;
+            return { op: "event", epoch: frame.epoch, seq: frame.seq, kind: frame.kind };
+        } else if (!["ready", "reset", "pong", "catalog", "activity"].includes(frame.op)) return;
         return { op: frame.op, epoch: frame.epoch, seq: frame.seq };
     } catch {
         return;
@@ -62,7 +65,7 @@ function parse(text: string): (Cursor & { op: "ready" | "reset" | "event" | "pon
 
 // One subscription per channel. The socket only signals that the authoritative
 // history may have changed. No message content or credentials pass through it.
-export function createLive(connect: LiveConnect, { invalidate, status, revoked, messages }: LiveEvents) {
+export function createLive(connect: LiveConnect, { invalidate, status, revoked, messages, reads }: LiveEvents) {
     let cursor: Cursor | undefined;
     let retry = 1000;
     let timer: ReturnType<typeof setTimeout>;
@@ -141,6 +144,7 @@ export function createLive(connect: LiveConnect, { invalidate, status, revoked, 
 
         function message(text: string) {
             if (closed || stopped) return;
+            if (reads && ready && text === '{"op":"reads"}') return reads();
             const notice = messages && ready ? parseNotice(text) : undefined;
             if (notice) {
                 // An answer about a channel that was left meanwhile means nothing.
@@ -157,7 +161,7 @@ export function createLive(connect: LiveConnect, { invalidate, status, revoked, 
                 refused = true;
                 return;
             }
-            const frame = parse(text);
+            const frame = parseLiveFrame(text);
             if (!frame) return close();
             const { op, epoch, seq } = frame;
             const matches = next?.epoch === epoch && next.seq === seq;
@@ -171,6 +175,13 @@ export function createLive(connect: LiveConnect, { invalidate, status, revoked, 
                 clearTimeout(timer);
                 timer = setTimeout(ping, PING_MS);
                 status?.(true);
+                if (reads) {
+                    try {
+                        socket?.send('{"op":"reads"}');
+                    } catch {
+                        return close();
+                    }
+                }
                 // Refresh even on the first connection to cover a change
                 // between fetching history and subscribing to this channel.
                 invalidate();

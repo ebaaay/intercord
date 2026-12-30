@@ -9,14 +9,14 @@ A host offers it with `"memberDirectory": {"version": 1}` in the community metad
 | Data | Who receives it |
 | --- | --- |
 | Name, colour, position and hoist of every role, and who has it | Every member, as in Discord |
-| Permission bits of roles | Only a member who may manage roles. Today that is the owner |
+| Permission bits of roles | Only the owner, for legacy role settings |
 | Whether a role is an administrator role | Members who may time out, kick or ban. Nobody can time out an administrator |
 | The owner's member ID | Every member |
 | Member key (`m_…`) and Discord user ID | Every member |
-| `generation` of each membership, needed to act on it | The owner, and members who may kick or time out |
+| `generation` of each membership, needed to act on it | The owner, and members who may edit roles, kick or time out |
 | Channels and forum settings | Members who may see the channel |
 | Categories | Members who see a channel in it. Also empty ones for the owner, `ADMINISTRATOR` and `MANAGE_CHANNELS`, if they may see the category |
-| `revision` of roles and channels | Only a member who may manage roles. Today that is the owner, because it also counts hidden changes |
+| `revision` of roles and channels | Only the owner, because it also counts hidden changes |
 
 The Discord user ID is the one in the signed proof at sign-in. A member who joined before proofs carried it has none until they sign in again. The proof has no user name or avatar, so the host knows neither. The Discord ID is never used to decide what someone may do.
 
@@ -61,6 +61,8 @@ The head also has `"timedOutUntil": 1800000000000`, in Unix milliseconds, while 
 `can` says what the host accepts from this member today. It helps a client decide which controls to show. The host checks every change again.
 
 `editChannels` allows changing single channels, and `manageChannels` replacing the whole list, which only the owner may do. A client from before `editChannels` expects a `revision` with `manageChannels` and refuses the directory without it, so the two stay apart.
+
+`editRoles` allows scoped role changes, and `manageRoles` still identifies the owner. A gateway from before `editRoles` refuses the new directory shape, so update the gateway before or together with the worker.
 
 ## Adding to version 1
 

@@ -8,7 +8,9 @@ import {createServer} from "node:net";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {createInterface} from "node:readline";
+import {Readable} from "node:stream";
 import {buffer} from "node:stream/consumers";
+import {pipeline} from "node:stream/promises";
 import WebSocket from "ws";
 import {hostHeaders} from "../../../services/storage-mongo/tests/port/hostProxy.mjs";
 import {repository} from "./config.mjs";
@@ -49,13 +51,13 @@ export function openLine(port, memberHost) {
   return {
     received, sockets, connections, events,
     setPort(next) { port = next; },
-    async request(via, path, {method = "GET", headers = {}, raw = [], body} = {}) {
+    async request(via, path, {method = "GET", headers = {}, raw = [], body, signal = AbortSignal.timeout(15_000)} = {}) {
       // Record before sending, including requests the gateway rejects.
       const record = {at: Date.now(), via, method, path, headers, raw, body: body?.toString(), status: "no answer"};
       received.push(record);
       const response = memberHost
         ? await proxyRequest(httpRequest, {port, path, method, headers: {...headers, ...hostHeaders(memberHost)}}, body)
-        : await fetch(`http://127.0.0.1:${port}${path}`, {method, headers, body, redirect: "error", signal: AbortSignal.timeout(15_000)});
+        : await fetch(`http://127.0.0.1:${port}${path}`, {method, headers, body, redirect: "error", signal});
       record.answered = ++sequence;
       if (memberHost && response.ok && method === "GET" && path.split("?")[0].endsWith("/directory")) {
         const answer = await response.clone().json();
@@ -181,17 +183,24 @@ export async function startOperator(host) {
         "-subj", "/CN=" + host, "-keyout", key, "-out", certificate], {stdio: "ignore"});
       front = createTlsServer({key: await readFile(key), cert: await readFile(certificate)}, async (incoming, outgoing) => {
         try {
+          const streams = incoming.url.startsWith("/v1/public/live/");
+          const abort = new AbortController();
+          outgoing.once("close", () => abort.abort());
           const chunks = [];
           for await (const chunk of incoming) chunks.push(chunk);
           const {host: _host, connection: _connection, ...headers} = incoming.headers;
           const response = await request("browser", incoming.url, {
-            method: incoming.method, headers, raw: headerPairs(incoming), body: chunks.length ? Buffer.concat(chunks) : undefined
+            method: incoming.method, headers, raw: headerPairs(incoming), body: chunks.length ? Buffer.concat(chunks) : undefined,
+            signal: streams ? abort.signal : undefined
           });
           const reply = Object.fromEntries(["content-type", "access-control-allow-origin"]
             .map(name => [name, response.headers.get(name)]).filter(([, value]) => value));
-          outgoing.writeHead(response.status, reply).end(Buffer.from(await response.arrayBuffer()));
+          outgoing.writeHead(response.status, reply);
+          if (streams && response.body) await pipeline(Readable.fromWeb(response.body), outgoing);
+          else outgoing.end(Buffer.from(await response.arrayBuffer()));
         } catch {
-          outgoing.writeHead(502).end();
+          if (!outgoing.headersSent) outgoing.writeHead(502).end();
+          else outgoing.destroy();
         }
       }).listen(0, "127.0.0.1");
       await once(front, "listening");

@@ -2,8 +2,8 @@
 //! together. A retry never advances the counter. `message_actions.rs` edits and
 //! deletes messages, and a deleted one keeps its sequence number for good.
 use super::{
-    attachment, changed, corrupt, pairwise, rows, ClientSession, DateTime, Document, Failure,
-    Member, Membership, MongoResult, Reply, Store, MAX_MEMBERS,
+    attachment, changed, corrupt, message_reactions::Reaction, pairwise, rows, ClientSession,
+    DateTime, Document, Failure, Member, Membership, MongoResult, Reply, Store, MAX_MEMBERS,
 };
 use mongodb::bson::{doc, Bson};
 use serde::{de::Error as _, Deserialize, Deserializer, Serialize, Serializer};
@@ -17,6 +17,7 @@ use std::{
 use time::OffsetDateTime;
 
 pub(super) const PAGE: i64 = 50;
+pub(super) const MAX_CONTENT_CHARS: usize = 2_000;
 pub(super) const BURST_WRITES: u64 = 10;
 pub(super) const BURST_MS: i64 = 10_000;
 
@@ -52,7 +53,7 @@ pub(super) fn rate_limit(
 
 pub(super) fn valid_content(s: &str) -> bool {
     !s.trim().is_empty()
-        && s.chars().count() <= 2000
+        && s.chars().count() <= MAX_CONTENT_CHARS
         && !s
             .bytes()
             .any(|b| matches!(b, 0..=8 | 11 | 12 | 14..=31 | 127))
@@ -69,6 +70,8 @@ pub(super) struct Message {
     pub(super) author_id: String,
     pub(super) content: String,
     pub(super) created_at: String,
+    #[serde(skip)]
+    pub(super) created: DateTime,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) edited_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -77,9 +80,17 @@ pub(super) struct Message {
     pub(super) parent_deleted: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(super) attachments: Vec<attachment::Reference>,
+    /// Only in a page whose reader asked for them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(super) reactions: Vec<Reaction>,
 }
 
 impl Message {
+    pub(super) fn number(&self) -> MongoResult<i64> {
+        let digits = self.id.strip_prefix("msg-").ok_or_else(corrupt)?;
+        digits.parse().map_err(|_| corrupt())
+    }
+
     /// The shape from before replies and edits. An older gateway refuses a
     /// whole page that has a field it does not know.
     fn plain(self) -> Self {
@@ -159,6 +170,21 @@ fn bucket(value: DateTime) -> i64 {
 
 pub(super) fn field<'a>(doc: &'a Document, name: &str) -> MongoResult<&'a str> {
     doc.get_str(name).map_err(|_| corrupt())
+}
+
+/// A tombstone from an older worker has only the time of deletion.
+pub(super) fn message_time(row: &Document) -> MongoResult<DateTime> {
+    if row.contains_key("deletedAt") {
+        let deleted = *row.get_datetime("deletedAt").map_err(|_| corrupt())?;
+        match row.len() {
+            2 => return Ok(deleted),
+            3 => (),
+            _ => return Err(corrupt()),
+        }
+    }
+    row.get_datetime("createdAt")
+        .copied()
+        .map_err(|_| corrupt())
 }
 
 fn message_attachments(row: &Document) -> MongoResult<Vec<attachment::Reference>> {
@@ -253,7 +279,9 @@ impl Store<'_> {
         channel: &str,
     ) -> MongoResult<i64> {
         let (existing, newest_first) = self.live_messages(channel, None);
-        self.highest_message(session, channel, existing, newest_first)
+        Ok(self
+            .highest_message(session, channel, existing, newest_first)?
+            .map_or(0, |(seq, _)| seq))
     }
 
     fn roster(&self, session: &mut ClientSession) -> MongoResult<BTreeMap<String, bool>> {
@@ -354,7 +382,11 @@ impl Store<'_> {
     /// The highest persisted sequence in this channel, also when that message
     /// was deleted: a sequence is never used twice. `chat_counters.next`
     /// is a scope-wide write fence, not a per-channel message count.
-    fn channel_latest(&self, session: &mut ClientSession, channel: &str) -> MongoResult<i64> {
+    pub(super) fn channel_latest(
+        &self,
+        session: &mut ClientSession,
+        channel: &str,
+    ) -> MongoResult<Option<(i64, Document)>> {
         let every = self.message_bounds(channel);
         self.highest_message(session, channel, every, doc! {"_id":-1})
     }
@@ -390,7 +422,7 @@ impl Store<'_> {
         channel: &str,
         filter: Document,
         newest_first: Document,
-    ) -> MongoResult<i64> {
+    ) -> MongoResult<Option<(i64, Document)>> {
         let mut cursor = self
             .db
             .collection::<Document>("messages")
@@ -400,7 +432,7 @@ impl Store<'_> {
             .session(&mut *session)
             .run()?;
         let Some(row) = cursor.next(session) else {
-            return Ok(0);
+            return Ok(None);
         };
         let row = row?;
         let key = row.get_document("_id").map_err(|_| corrupt())?;
@@ -409,7 +441,7 @@ impl Store<'_> {
         if seq <= 0 {
             return Err(corrupt());
         }
-        Ok(seq)
+        Ok(Some((seq, row)))
     }
 
     pub(super) fn load_message(
@@ -437,9 +469,7 @@ impl Store<'_> {
         if !row.contains_key("deletedAt") {
             return Ok(Some(row));
         }
-        if row.len() != 2 || row.get_datetime("deletedAt").is_err() {
-            return Err(corrupt());
-        }
+        message_time(&row)?;
         Ok(None)
     }
 
@@ -490,10 +520,12 @@ impl Store<'_> {
             author_id: author.to_owned(),
             content: content.to_owned(),
             created_at: timestamp(at)?,
+            created: at,
             edited_at,
             reply_to,
             parent_deleted: false,
             attachments,
+            reactions: Vec::new(),
         })
     }
 
@@ -734,10 +766,21 @@ impl Store<'_> {
             }
         }
         let _ = seen.checked_add(1).ok_or_else(corrupt)?;
-        let seq = self
-            .channel_latest(session, channel)?
-            .checked_add(1)
-            .ok_or_else(corrupt)?;
+        let (seq, created) = match self.channel_latest(session, channel)? {
+            Some((latest, row)) => {
+                let previous = message_time(&row)?;
+                let ahead = previous
+                    .timestamp_millis()
+                    .saturating_sub(now.timestamp_millis());
+                let created = if (1..=60_000).contains(&ahead) {
+                    previous
+                } else {
+                    now
+                };
+                (latest.checked_add(1).ok_or_else(corrupt)?, created)
+            }
+            None => (1, now),
+        };
         let mut references = Vec::with_capacity(attachments.len());
         for id in attachments {
             let Some(reference) = self.attachment_reference(session, id, author, channel)? else {
@@ -746,7 +789,7 @@ impl Store<'_> {
             references.push(Bson::Document(reference));
         }
         let mut row = doc! {"_id":self.message_key(channel, seq),"author":author,"content":content,
-        "createdAt":now,"messageId":seq.to_string(),"bucket":bucket(now)};
+        "createdAt":created,"messageId":seq.to_string(),"bucket":bucket(created)};
         if !references.is_empty() {
             row.insert("attachments", references);
         }
@@ -763,7 +806,7 @@ impl Store<'_> {
         self.mark_attached(session, attachments)?;
         self.db
             .collection::<Document>("nonces")
-            .insert_one(doc! {"_id":key,"seq":seq,"hash":hash,"messageId":seq.to_string(),"bucket":bucket(now)})
+            .insert_one(doc! {"_id":key,"seq":seq,"hash":hash,"messageId":seq.to_string(),"bucket":bucket(created)})
             .session(session)
             .run()?;
         Ok(Ok(json!({"ok":true,"message":msg,"replay":false})))

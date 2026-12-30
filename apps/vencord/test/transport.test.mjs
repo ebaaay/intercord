@@ -204,6 +204,34 @@ test("clients that heard the same notice do not go on in step", async t => {
     assert.deepEqual(await after(4000), [[2, "idle"]]);
 });
 
+test("a read notice is kept beside a refresh, and neither replaces the other", async t => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    t.mock.method(Math, "random", () => 0);
+    let handlers;
+    const bridge = liveBridge((_query, callbacks) => {
+        handlers = callbacks;
+        return { close() {}, send() {} };
+    }, { reads: true });
+    t.after(bridge.stop);
+    // A lost notice fails here instead of waiting for ever.
+    const next = () => Promise.race([bridge.wait(), setImmediate("nothing")]);
+    handlers.message('{"op":"ready","epoch":"first","seq":0}');
+    for (let i = 0; i < 2; i++) handlers.message('{"op":"reads"}');
+    assert.equal(await next(), "refresh");
+    assert.equal(await next(), "reads");
+    const waiting = bridge.wait();
+    handlers.message('{"op":"reads"}');
+    assert.equal(await waiting, "reads");
+    const idle = bridge.wait();
+    t.mock.timers.tick(16_000);
+    assert.equal(await idle, "idle");
+    handlers.message('{"op":"reads"}');
+    handlers.close();
+    await setImmediate();
+    assert.equal(await next(), "offline", "a lost socket is news of its own");
+    assert.equal(await next(), "reads");
+});
+
 test("an open directory socket that misses a pong reports offline", async t => {
     t.mock.timers.enable({ apis: ["setTimeout"] });
     let handlers;
