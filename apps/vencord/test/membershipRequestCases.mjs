@@ -76,6 +76,7 @@ export const requests = [
     ["roles", "POST", base + "/role-settings", { name: "Helper", color: null, hoist: false, permissions: "0", requestId: "r" }],
     ["roles", "PATCH", base + "/role-settings/helper", { from: { hoist: false }, to: { hoist: true }, requestId: "r" }],
     ["roles", "PUT", base + "/role-settings/order", { from: ["one", "two"], to: ["two", "one"], requestId: "r" }],
+    ["roles", "PUT", base + "/role-settings/members/m_" + "a".repeat(43), { generation: 1, role: "helper", give: true, requestId: "r" }],
     ["roles", "DELETE", base + "/role-settings/helper", { requestId: "r" }],
     ["ownership", "GET", base + "/ownership"],
     ["ownership", "POST", base + "/ownership/consent", { revision: 1 }],

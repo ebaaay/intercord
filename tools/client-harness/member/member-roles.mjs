@@ -8,7 +8,7 @@ import {signIn} from "./sign-in.mjs";
 
 export const operator = startMemberOperator;
 export const title = "Signed-in roles and permission overrides in Vesktop Server Settings";
-export const limit = 240_000;
+export const limit = 300_000;
 
 const base = "/v1/communities/" + acceptanceTarget.id;
 const category = "Fixture role category", room = "fixture-role-room";
@@ -248,6 +248,42 @@ export async function run({operators: [host], openSecond, ...first}) {
     return liveChange(change, absent => screenPair(readable, writable, label, absent),
       () => hostAccess(readable, writable, label, draft), draft && {label, check: revoked});
   }
+
+  const grantName = "Manage Roles assignment check";
+  const originalSockets = screens.map(watchedSocket);
+  await admin.pin().click({button: "right"});
+  await admin.choose("Server Settings");
+  await option("Roles").click();
+  await option("Create role").click();
+  await roleName.fill(grantName);
+  await settings.locator("label.vc-form-switch-wrapper").filter({hasText: "Manage Roles"}).click();
+  await option("Save changes").click();
+  await option(grantName).click();
+  await option("Members").click();
+  await settings.getByLabel("Add a member", {exact: true}).selectOption({label: bob.name});
+  await option("Add member").click();
+  const removeGrant = settings.getByRole("button", {name: "Remove " + bob.name, exact: true});
+  await removeGrant.waitFor();
+  const rolesDialog = member.page.getByRole("dialog").filter({hasText: "Server settings"});
+  await member.eventually(async () => {
+    await member.pin().click({button: "right"});
+    const entry = member.menu.getByRole("menuitem", {name: "Server Settings", exact: true});
+    if (await entry.count()) { await entry.click(); return true; }
+    await member.closeMenu();
+    return false;
+  }, true, "An open member gains Manage Roles after the owner assigns it");
+  await button(rolesDialog, "Create role").waitFor();
+  await removeGrant.click();
+  await removeGrant.waitFor({state: "hidden"});
+  await button(rolesDialog, "Create role").waitFor({state: "hidden"});
+  assert.ok(originalSockets.every((socket, index) => socket && socket === watchedSocket(screens[index])),
+    "Grant and removal must update both signed-in clients without reconnecting");
+  await member.page.keyboard.press("Escape");
+  await option("Role settings").click();
+  await option("Delete role").click();
+  await option("Confirm deletion").click();
+  await closeSettings();
+  console.log("member-roles: owner assigned and removed Manage Roles on screen over the original sockets");
 
   await liveAccess(config => {
     everyone(config, reader | send);
