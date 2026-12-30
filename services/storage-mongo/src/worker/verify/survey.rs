@@ -141,6 +141,8 @@ pub(in crate::worker) struct Survey<'a> {
     people: HashMap<Name, Person>,
     consents: Vec<Consent>,
     timeouts: Vec<rows::TimeoutRecord>,
+    /// Members with the generation in which they told their name.
+    profiles: Vec<(Name, i64)>,
     /// Removed channels, with the role revision that removed them.
     removed: HashMap<Name, i64>,
     changes: HashMap<(Name, i64), Change>,
@@ -151,6 +153,9 @@ pub(in crate::worker) struct Survey<'a> {
     role_changes: BTreeSet<i64>,
     /// A role before and after each request to change that one role.
     role_edits: Vec<(Option<Role>, Option<Role>)>,
+    /// Other requests that changed `role_config`: a new order, or a role given
+    /// to a member or taken away.
+    role_moves: usize,
     /// Who acted, or whom it concerned, in which generation, and whether they
     /// must have been a member then or must have left.
     involved: HashSet<(Name, i64, bool)>,
@@ -202,12 +207,14 @@ impl<'a> Survey<'a> {
             people: HashMap::new(),
             consents: Vec::new(),
             timeouts: Vec::new(),
+            profiles: Vec::new(),
             removed: HashMap::new(),
             changes: HashMap::new(),
             transfers: BTreeMap::new(),
             transfer_receipts: Vec::new(),
             role_changes: BTreeSet::new(),
             role_edits: Vec::new(),
+            role_moves: 0,
             involved: HashSet::new(),
             invites: Vec::new(),
             invites_created: HashMap::new(),

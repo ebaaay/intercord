@@ -30,6 +30,7 @@ impl Survey<'_> {
             self.owner(),
             self.moderation(),
             self.bans(),
+            self.profiles(),
             self.invites(),
         ];
         self.add(problems.into_iter().flatten());
@@ -47,6 +48,15 @@ impl Survey<'_> {
                         "older data, timeouts numbered from zero after joining again",
                     ));
                 }
+            }
+        }
+        for (member, generation) in &self.profiles {
+            let person = self.people.get(member);
+            if person.is_some_and(|person| *generation < person.generation) {
+                found.push((
+                    "member_profiles",
+                    "names of an earlier membership, which an older worker left",
+                ));
             }
         }
         found
@@ -166,7 +176,8 @@ impl Survey<'_> {
         let mut problems = Vec::new();
         let edits = self.role_edits.iter();
         let edits = edits.filter(|(before, after)| before != after).count();
-        let single = edits + self.kept_channels.len() + self.deleted_channels.len();
+        let single =
+            edits + self.role_moves + self.kept_channels.len() + self.deleted_channels.len();
         if self.role_changes.len() < single {
             problems.push(("audit", "changes of roles or channels that are missing"));
         }
@@ -413,6 +424,24 @@ impl Survey<'_> {
             (member.as_str(), steps)
         });
         sorted.collect()
+    }
+
+    /// A name belongs to one membership and goes when that ends.
+    fn profiles(&self) -> Vec<Problem> {
+        let mut problems = Vec::new();
+        for (member, generation) in &self.profiles {
+            match self.people.get(member) {
+                None => problems.push(("members", "members who are missing")),
+                Some(person) if person.generation < *generation => {
+                    problems.push(("members", "members older than their name"));
+                }
+                Some(_) if self.changes.get(&(*member, *generation)) != Some(&Change::Joined) => {
+                    problems.push(("member_profiles", "names from a time without a membership"));
+                }
+                Some(_) => {}
+            }
+        }
+        problems
     }
 
     /// Whom the audit history calls banned has a ban, is no member and has the

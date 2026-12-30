@@ -281,11 +281,26 @@ pub fn populate(fixture: &Fixture) -> Port {
         );
     }
 
+    let mut named = proof(&bob, "bob-named", None);
+    named["profile"] = json!({"username":"bob.b","global_name":"Bob the Builder"});
+    send(named);
+
     // One role is made and renamed, and another one is deleted.
     let helper = send(role_create("ann", "Helper", "1"))["role"].clone();
     send(role_update("ann", &helper, json!({"name":"Guide"}), "2"));
     let other = send(role_create("ann", "Other", "3"))["role"].clone();
     send(role_delete("ann", &other, "4"));
+
+    // The roles change places, and Cara gets one of them and loses it again.
+    let order = |from: [&str; 2], to: [&str; 2], request: &str| json!({"op":"role_move","session":hash("ann"),"request_id":request,"from":from,"to":to});
+    let guide = helper["id"].as_str().unwrap();
+    send(order(["writer", guide], [guide, "writer"], "5"));
+    for (give, request) in [(true, "6"), (false, "7")] {
+        send(
+            json!({"op":"member_role","session":hash("ann"),"request_id":request,"member":cara,
+            "generation":1,"role":guide,"give":give}),
+        );
+    }
 
     // One invite that works, and one that was revoked.
     for request in ["keep", "drop"] {
@@ -394,8 +409,8 @@ fn damaged(fixture: &Fixture, problem: &str) {
     );
     assert!(!report.contains("No problems"));
     for private in [
-        "m_a", "m_b", "m_c", "m_d", "m_e", "m_f", "m_g", "spam", CONTENT, "general", "news",
-        "Retro", ".txt", "0194",
+        "m_a", "m_b", "m_c", "m_d", "m_e", "m_f", "m_g", "spam", "Builder", CONTENT, "general",
+        "news", "Retro", ".txt", "0194",
     ] {
         assert!(!report.contains(private), "{report}");
     }
@@ -613,6 +628,7 @@ fn each_kind_of_damage_is_found() {
         });
         let unrecorded = [
             "invites",
+            "member_profiles",
             "message_limits",
             "ownership_consents",
             "proofs",
@@ -654,6 +670,7 @@ fn each_kind_of_damage_is_found() {
                 || found.get_str("event") == Ok("settings_changed")
                 || found.get_str("event") == Ok("channel_changed")
                 || found.get_str("event") == Ok("role_changed")
+                || found.get_str("event") == Ok("member_role_changed")
                 // Only the message in it says that this channel existed.
                 || collection == "channel_tombstones"
                     && found.get_document("_id").unwrap().get_str("channel") == Ok("old")
@@ -947,12 +964,42 @@ fn changed_details_are_found() {
         each("audit", unreadable, &role, &set(field, value));
     }
     for action in ["created", "updated", "deleted"] {
-        let others = |row: &Document| role(row) && row.get_str("action") != Ok(action);
+        let others = |row: &Document| {
+            role(row) && ![Ok(action), Ok("moved")].contains(&row.get_str("action"))
+        };
         each("audit", unreadable, &others, &set("action", action.into()));
     }
     // A later version may do more with roles.
     let unknown = "audit: events that this version does not know: 1";
-    each("audit", unknown, &role, &set("action", "moved".into()));
+    let moved = |row: &Document| row.get_str("action") == Ok("moved");
+    for ids in [
+        vec!["writer"],
+        vec!["writer", "writer"],
+        vec!["writer", "everyone"],
+    ] {
+        each("audit", unreadable, &moved, &set("after", ids.into()));
+    }
+    let assigned = event("member_role_changed");
+    for (field, value) in [
+        ("held", Bson::from(1)),
+        ("role", "everyone".into()),
+        ("generation", 2_i64.into()),
+        ("member", member('b').into()),
+    ] {
+        each("audit", unreadable, &assigned, &|row| {
+            let after = row.get_document_mut("after").unwrap();
+            after.insert(field, value.clone());
+        });
+    }
+    each("audit", unknown, &assigned, &set("action", "lent".into()));
+    let gone = "audit: actions by or on someone who was not a member, or still was one";
+    each("audit", gone, &assigned, &|row| {
+        for field in ["before", "after"] {
+            let state = row.get_document_mut(field).unwrap();
+            state.insert("generation", 2_i64);
+        }
+    });
+    each("audit", unknown, &role, &set("action", "merged".into()));
     let missing = "audit: timeouts that are missing";
     each("audit", missing, &|row| row.contains_key("until"), &|row| {
         let revision = row.get_i64("revision").unwrap();
@@ -1041,6 +1088,42 @@ fn changed_details_are_found() {
     let differs = "bans: bans that differ from their receipt";
     each("bans", differs, &all, &set("actor", member('c').into()));
     each("bans", differs, &all, &set("reason", "other".into()));
+    // The name that Bob's sign-in told.
+    let left =
+        "Note member_profiles: names of an earlier membership, which an older worker left: 1";
+    let names = db.collection::<Document>("member_profiles");
+    let mut old = names.find_one(doc! {}).run().checked().unwrap();
+    old.insert("_id", super::member_key(&member('e')));
+    old.insert("generation", 3_i64);
+    names.insert_one(&old).run().checked();
+    assert!(sound(&fixture).contains(left));
+    names
+        .delete_one(doc! {"_id":old.get("_id")})
+        .run()
+        .checked();
+    let never = "member_profiles: names from a time without a membership: 1";
+    each("member_profiles", never, &all, &|row| {
+        row.insert("_id", super::member_key(&member('e')));
+        row.insert("generation", 2_i64);
+    });
+    let newer = "members: members older than their name: 1";
+    each(
+        "member_profiles",
+        newer,
+        &all,
+        &set("generation", 9_i64.into()),
+    );
+    let unknown = "members: members who are missing: 1";
+    each("member_profiles", unknown, &all, &|row| {
+        row.insert("_id", super::member_key(&member('z')));
+    });
+    let unreadable = "member_profiles: rows that the worker cannot read: 1";
+    each(
+        "member_profiles",
+        unreadable,
+        &all,
+        &set("username", "Not One".into()),
+    );
     let other = "bans: bans with another Discord ID than the member";
     each("bans", other, &all, &set("discord_id", "1".into()));
     let frank =
@@ -1171,8 +1254,8 @@ fn single_role_changes_are_compared() {
     let mut port = Port::start(&fixture);
     let ann = member('a');
     let mut send = |request: Value| {
-        let reply = port.send(request);
-        assert_eq!(reply["ok"], true, "{reply}");
+        let reply = port.send(request.clone());
+        assert_eq!(reply["ok"], true, "{request}: {reply}");
         reply
     };
     send(proof(&ann, "ann", Some(0)));
@@ -1184,6 +1267,30 @@ fn single_role_changes_are_compared() {
         json!({"name":"Guide","permissions":"3072"}),
         "3",
     ));
+    // Neither a new order nor who has a role says anything about the roles.
+    let (up, down) = (&other["id"], &helper["id"]);
+    let kept_order = send(json!({"op":"roles","session":hash("ann")}));
+    let mut order: Vec<_> = kept_order["roles"].as_array().unwrap().clone();
+    order.sort_by_key(|role| std::cmp::Reverse(role["position"].as_i64().unwrap()));
+    let order: Vec<_> = order
+        .iter()
+        .map(|role| &role["id"])
+        .filter(|id| *id != "everyone")
+        .collect();
+    assert!(order.contains(&up) && order.contains(&down));
+    let turned: Vec<_> = order.iter().rev().collect();
+    send(
+        json!({"op":"role_move","session":hash("ann"),"request_id":"m1","from":order,"to":turned}),
+    );
+    send(
+        json!({"op":"role_move","session":hash("ann"),"request_id":"m2","from":turned,"to":turned}),
+    );
+    for request in ["g1", "g2"] {
+        send(
+            json!({"op":"member_role","session":hash("ann"),"request_id":request,"member":ann,
+            "generation":1,"role":helper["id"],"give":true}),
+        );
+    }
     // Nothing changes, so only the request is recorded.
     let everyone = json!({"id":"everyone","hoist":false});
     send(role_update("ann", &everyone, json!({"hoist":false}), "4"));
@@ -1255,7 +1362,7 @@ fn single_role_changes_are_compared() {
     });
     send(json!({"op":"replace_roles","session":hash("ann"),
         "revision":kept.get_i64("revision").unwrap() + 1,"roles":[everyone, again, back],
-        "assignments":[],"channels":news.collect::<Vec<_>>()}));
+        "assignments":[{"member":ann,"generation":1,"roleIds":[helper["id"]]}],"channels":news.collect::<Vec<_>>()}));
     sound(&fixture);
 }
 

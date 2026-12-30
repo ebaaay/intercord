@@ -22,6 +22,7 @@ mod discord_history;
 mod dispatch;
 mod forum;
 mod forum_commands;
+mod forum_numbers;
 mod grants;
 mod host;
 mod init;
@@ -33,6 +34,7 @@ mod moderation;
 mod moderation_commands;
 mod owner_invite;
 mod ownership;
+mod profiles;
 mod read_state;
 mod role_commands;
 mod roles_ops;
@@ -181,6 +183,7 @@ const FEATURES: &[Feature] = &[
     message_reactions::FEATURE,
     moderation_commands::FEATURE,
     ownership::FEATURE,
+    profiles::FEATURE,
     read_state::FEATURE,
     role_commands::FEATURE,
     roles_ops::FEATURE,

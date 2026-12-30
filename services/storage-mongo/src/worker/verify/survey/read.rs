@@ -5,7 +5,7 @@ use crate::{
     rows::{self, ActionEvent, ActionReceipt},
     worker::{
         attachment, channel_commands, chat, community_settings, corrupt, invites, pairwise,
-        role_commands, upgrade, valid_id, MAX_GENERATION,
+        profiles::Profile, role_commands, upgrade, valid_id, MAX_GENERATION,
     },
 };
 use intercord_storage::admission::{InviteDigest, Member, Membership, MAX_INVITE_MS};
@@ -13,6 +13,8 @@ use mongodb::{
     bson::{doc, Bson, DateTime, Document},
     error::{Error, Result as MongoResult},
 };
+
+use std::collections::HashSet;
 
 const UNKNOWN_EVENT: &str = "events that this version does not know";
 
@@ -152,6 +154,7 @@ pub(in crate::worker) fn audit(survey: &mut Survey<'_>, row: &Document) -> Mongo
         community_settings::EVENT => settings_event(survey, row)?,
         channel_commands::EVENT => channel_event(survey, row)?,
         role_commands::EVENT => role_event(survey, row)?,
+        role_commands::MEMBER_EVENT => member_role_event(survey, row)?,
         "message_deleted"
         | "reactions_removed"
         | "forum_post_created"
@@ -236,6 +239,9 @@ fn requested(survey: &mut Survey<'_>, row: &Document, event: &str) -> MongoResul
 /// revision that it made, and one that changed nothing has a row too.
 fn role_event(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
     let action = text(row, "action")?;
+    if action == "moved" {
+        return role_order(survey, row);
+    }
     if !["created", "updated", "deleted"].contains(&action) {
         survey.problem("audit", UNKNOWN_EVENT);
         return Ok(());
@@ -283,6 +289,62 @@ fn settings_event(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
     if survey.saves.insert(revision, after).is_some() {
         survey.problem("audit", "settings saved twice under one revision");
     }
+    Ok(())
+}
+
+/// A new order of all roles but `everyone`, highest first.
+fn role_order(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
+    requested(survey, row, role_commands::EVENT)?;
+    let order = |field: &str| {
+        let ids = row.get_array(field).map_err(|_| corrupt())?;
+        let ids = ids.iter().map(|id| id.as_str().ok_or_else(corrupt));
+        ids.collect::<MongoResult<Vec<_>>>()
+    };
+    let (before, after) = (order("before")?, order("after")?);
+    let roles: HashSet<_> = before.iter().collect();
+    require(
+        row.len() == 9
+            && attachment::digest_text(text(row, "intent")?)
+            && roles.len() == before.len()
+            && roles.len() == after.len()
+            && roles == after.iter().collect()
+            && before.iter().all(|id| valid_id(id) && *id != "everyone"),
+    )?;
+    survey.role_moves += usize::from(before != after);
+    Ok(())
+}
+
+/// A role that a member got or lost.
+fn member_role_event(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
+    let given = match text(row, "action")? {
+        "given" => true,
+        "taken" => false,
+        _ => {
+            survey.problem("audit", UNKNOWN_EVENT);
+            return Ok(());
+        }
+    };
+    requested(survey, row, role_commands::MEMBER_EVENT)?;
+    let state = |field: &str| {
+        let state = row.get_document(field).map_err(|_| corrupt())?;
+        require(state.len() == 4)?;
+        let member = (text(state, "member")?, number(state, "generation")?);
+        Ok::<_, Error>((member, text(state, "role")?, flag(state, "held")?))
+    };
+    let (before, after) = (state("before")?, state("after")?);
+    let ((member, generation), role, held) = after;
+    require(
+        row.len() == 9
+            && attachment::digest_text(text(row, "intent")?)
+            && (before.0, before.1) == (after.0, after.1)
+            && held == given
+            && pairwise(member)
+            && generation > 0
+            && valid_id(role)
+            && role != "everyone",
+    )?;
+    survey.involve(member, generation, true);
+    survey.role_moves += usize::from(before != after);
     Ok(())
 }
 
@@ -388,6 +450,23 @@ pub(in crate::worker) fn invites(survey: &mut Survey<'_>, row: &Document) -> Mon
 /// For a collection that `NOT_YET` names. Any other one would look damaged.
 pub(in crate::worker) fn later(_: &mut Survey<'_>, _: &Document) -> MongoResult<()> {
     Err(corrupt())
+}
+
+pub(in crate::worker) fn member_profiles(
+    survey: &mut Survey<'_>,
+    row: &Document,
+) -> MongoResult<()> {
+    let name = text(id(row)?, "member")?;
+    let member = Member {
+        scope: survey.store.scope,
+        id: name,
+    };
+    exact(row, &rows::member_key(member))?;
+    let (generation, _) = Profile::from_row(row)?;
+    require(pairwise(name) && generation > 0)?;
+    let name = survey.name(name);
+    survey.profiles.push((name, generation));
+    Ok(())
 }
 
 pub(in crate::worker) fn member_timeouts(

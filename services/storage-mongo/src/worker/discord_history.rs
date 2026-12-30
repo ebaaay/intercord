@@ -11,6 +11,7 @@ use super::{
     ClientSession, Document, Failure, Member, MongoResult, Reply, Scope, Store,
 };
 use crate::valid_discord_id;
+use intercord_storage::admission::Membership;
 use mongodb::bson::doc;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -177,6 +178,7 @@ impl Store<'_> {
         if keys.is_empty() {
             return Ok(people);
         }
+        let profiles = self.profiles(session, keys.clone())?;
         let mut cursor = self
             .db
             .collection::<Document>("members")
@@ -191,9 +193,17 @@ impl Store<'_> {
                 id,
             };
             exact_key(&row, rows::member_key(member))?;
-            rows::membership(member, Some(&row)).map_err(|_| corrupt())?;
+            let membership = rows::membership(member, Some(&row)).map_err(|_| corrupt())?;
             let canonical = rows::discord_id(&row).map_err(|_| corrupt())?;
-            people.insert(id.to_owned(), person(self.scope, id, canonical));
+            // A profile belongs to one membership. Who has left shows none.
+            let profile = match membership {
+                Membership::Active { generation, .. } => profiles
+                    .get(id)
+                    .filter(|(of, _)| *of == generation)
+                    .map(|(_, profile)| profile),
+                Membership::Inactive { .. } => None,
+            };
+            people.insert(id.to_owned(), person(self.scope, id, canonical, profile));
         }
         Ok(people)
     }
@@ -291,10 +301,14 @@ fn widest_discord_page_fits_under_900_kib() {
         origin: &origin,
         community_id: &"a".repeat(128),
     };
+    let widest = serde_json::from_value(json!({"username":"a".repeat(32),
+        "global_name":"🟩".repeat(32), "avatar":format!("a_{}", "0".repeat(32))}))
+    .unwrap();
     let author = person(
         scope,
         &format!("m_{}", "a".repeat(43)),
         Some(u64::MAX.to_string()),
+        Some(&widest),
     );
     let messages: Vec<_> = (0..PAGE).map(|n| {
         let seq = i64::MAX - n;
