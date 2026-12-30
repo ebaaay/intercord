@@ -111,6 +111,7 @@ async function ready(route, name) {
         invites: { version: 1 },
         messageAttachments: { version: 1 },
         memberMessageActions: { version: 1 },
+        memberMessageReactions: { version: 1 },
         forumPagination: { version: 1 },
         memberDirectory: { version: 1 },
         readState: { version: 1 },
