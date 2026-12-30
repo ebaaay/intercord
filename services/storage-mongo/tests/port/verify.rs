@@ -13,7 +13,7 @@ use std::{os::unix::fs::PermissionsExt, path::PathBuf, process::Output, sync::at
 
 const CONTENT: &str = "a private message";
 /// The least that `--verify` needs.
-const RIGHTS: &[&str] = &["find", "listCollections", "listIndexes"];
+pub const RIGHTS: &[&str] = &["find", "listCollections", "listIndexes"];
 
 const DESCRIPTION: &str = "A community for classic games, hardware and high scores.";
 

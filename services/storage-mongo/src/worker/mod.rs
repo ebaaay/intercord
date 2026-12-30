@@ -9,6 +9,7 @@ mod attachment_commands;
 mod attachment_objects;
 mod audit_changes;
 mod audit_log;
+mod backup;
 mod bans;
 mod catalog;
 mod change_request;
@@ -53,6 +54,7 @@ mod wire;
 mod wire_ids;
 
 pub use access::Access;
+pub use backup::run_backup;
 pub use dispatch::{commands, Command};
 use dispatch::{Feature, Runner, Worker};
 pub use init::{explain_usage, run_init};

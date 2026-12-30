@@ -7,7 +7,7 @@ import { Clickable, i18n, Tooltip, useEffect, useLayoutEffect, useMemo, useRef, 
 import type { MouseEvent, ReactNode } from "react";
 
 import { attachmentApi } from "./api";
-import { canAttach, canPost, type Member } from "./chat";
+import { canAttach, canPost, type Member, type Message } from "./chat";
 import { DEFAULT_ATTACHMENT_LIMITS } from "./attachment";
 import { forumMemberName } from "./memberProfile";
 import { authorColor } from "./nameColor";
@@ -20,6 +20,7 @@ import { InviteWarning } from "./InviteWarning";
 import { RateLimitNotice, useSecondsLeft } from "./RateLimitNotice";
 import type { Room } from "./room";
 import { TimeoutNotice } from "./TimeoutNotice";
+import { Typing, useTyping } from "./Typing";
 import { UploadStatus } from "./UploadStatus";
 
 const SendIcon = findExportedComponentLazy("SendMessageIcon");
@@ -64,8 +65,8 @@ function DiscordComposer({ name, audience, draft, change, submit, attach }: {
         onSubmit={async () => ({ shouldClear: await submit(), shouldRefocus: true })} />;
 }
 
-export function Composer({ room, people, draft, update, send, sent, clearSearch }: {
-    clearSearch?: () => void;
+export function Composer({ room, messages, people, draft, update, send, sent, clearSearch }: {
+    clearSearch?: () => void; messages?: Message[];
     people: Member[]; room: Room; draft: Draft; update: (change: DraftChange) => void; send: SendDraft; sent: () => void;
 }) {
     const { channel, server, session } = room;
@@ -78,6 +79,13 @@ export function Composer({ room, people, draft, update, send, sent, clearSearch 
     useEffect(() => {
         if (reply) footer.current?.querySelector<HTMLElement>("[contenteditable=true],textarea")?.focus();
     }, [reply]);
+    const canSend = server.canSend && canPost(channel);
+    const { typists, typed } = useTyping(room, canSend && server.timedOutUntil === undefined, messages);
+    function write(next: string) {
+        // The editor also reports the text that it was given.
+        if (!sending && next !== text && next.trim()) typed();
+        update(changeDraft(draft, next, reply));
+    }
     const editor = useRef<HTMLTextAreaElement>(null);
     const footer = useRef<HTMLDivElement>(null);
     const [sentCount, setSentCount] = useState(0);
@@ -95,7 +103,6 @@ export function Composer({ room, people, draft, update, send, sent, clearSearch 
         if (sending) footer.current?.focus({ preventScroll: true });
         else if (restore) footer.current?.querySelector<HTMLElement>("[contenteditable=true],textarea")?.focus();
     }, [sending, sentCount]);
-    const canSend = server.canSend && canPost(channel);
     const attachmentLimits = canSend && session && server.messageAttachments && attachmentApi && canAttach(channel)
         ? server.attachmentLimits ?? DEFAULT_ATTACHMENT_LIMITS : undefined;
     const files = draft.attachments ?? [];
@@ -182,6 +189,7 @@ export function Composer({ room, people, draft, update, send, sent, clearSearch 
             cancelReply();
         }
     }}>
+        {typists && <Typing members={typists} people={people} />}
         {canSend && reply && <ErrorBoundary fallback={fallback}>
             {ReplyBar ? <ReplyBar name={author?.name ?? "Unknown"} color={color.colorString} roleName={color.colorRoleName} jump={jump} cancel={cancelReply} /> : fallback()}
         </ErrorBoundary>}
@@ -232,7 +240,7 @@ export function Composer({ room, people, draft, update, send, sent, clearSearch 
         {canSend && <InviteWarning text={text} />}
         {canSend && <ErrorBoundary key={sentCount} fallback={() => null} onError={() => update(current => ({ ...current, plain: true }))}>
             {!draft.plain && <div className="ic-native-editor" inert={sending}>
-                <DiscordComposer name={channel.name} audience={audience} draft={draft} change={text => update(changeDraft(draft, text, reply))}
+                <DiscordComposer name={channel.name} audience={audience} draft={draft} change={write}
                     submit={submit} attach={attach} />
             </div>}
         </ErrorBoundary>}
@@ -242,7 +250,7 @@ export function Composer({ room, people, draft, update, send, sent, clearSearch 
                     {attach?.()}
                     <textarea ref={editor} rows={1} placeholder={`Message #${channel.name}`} value={text}
                         aria-label={`Message #${channel.name} ${audience}`} readOnly={sending}
-                        onChange={e => update(changeDraft(draft, e.target.value, reply))}
+                        onChange={e => write(e.target.value)}
                         onKeyDown={e => {
                             handleSubmitKey(e, submit);
                             if (e.key !== "Escape") e.stopPropagation();

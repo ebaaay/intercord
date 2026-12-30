@@ -114,7 +114,7 @@ export function Conversation({ markRead, arrived, newAfter, room, draft, update,
                     people={people} filter={filter} authorId={typeof query === "string" ? undefined : query.authorId}
                     older={older} loadOlder={loadOlder} loadAttachment={loadAttachment} />
                     : <div className="ic-loading" role="status">{!offline && "Loading messages…"}</div>}
-                <Composer room={room} people={people} draft={draft} update={update} send={send}
+                <Composer room={room} messages={messages} people={people} draft={draft} update={update} send={send}
                     clearSearch={hasReplyTarget(draft, messages) ? () => setFilter("") : undefined}
                     sent={() => setFilter("")} />
                 {/* Lab clients share one guest, so another client's posts count as the reader's own. */}

@@ -203,6 +203,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
     // would read the directory a second time.
     const followReads = !!source?.readState;
     const followUnread = !!source?.unreadNotices;
+    const followTyping = !!source?.memberTyping;
     useEffect(() => {
         const live = directoryLive;
         if (origin === undefined || communityId === undefined || !session || !live) return;
@@ -212,8 +213,10 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
         let pause = 2000;
         const next = async () => {
             try {
-                const first = followReads
-                    ? live.watchDirectory(key, session.visit, origin, communityId, { reads: true, ...followUnread && { unread: true } })
+                const first = followReads || followTyping
+                    ? live.watchDirectory(key, session.visit, origin, communityId, {
+                        ...followReads && { reads: true }, ...followUnread && { unread: true }, ...followTyping && { typing: true }
+                    })
                     : live.watchDirectory(key, session.visit, origin, communityId);
                 // The open channel asks for its notices on this same socket.
                 setLiveKey(key);
@@ -279,7 +282,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
             setLiveKey(current => current === key ? undefined : current);
             live.unwatchDirectory(key);
         };
-    }, [address, origin, communityId, session, directoryTimer, followReads, followUnread, accountId]);
+    }, [address, origin, communityId, session, directoryTimer, followReads, followUnread, followTyping, accountId]);
 
     // The sign-in screens, the leave dialog and the sidebar still have the name
     // from the start of the visit.

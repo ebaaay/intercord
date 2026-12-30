@@ -31,7 +31,7 @@ const NAMESPACE_EXISTS: i32 = 48;
 /// Which stored data this worker understands. Add one when a step leads to
 /// rows that earlier workers would refuse, misread or overwrite, and name the
 /// new number in that step.
-const WORKER: i32 = 1;
+pub(super) const WORKER: i32 = 1;
 
 pub(super) const FEATURE: Feature = Feature {
     commands: &[],

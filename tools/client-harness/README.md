@@ -56,6 +56,8 @@ Install the root and identity dependencies with `npm ci --ignore-scripts` and `n
 
 `member-reads` signs the same member in on two Vesktop profiles. It reads a text channel on one and checks that the mark leaves the other, together with the icon's, after a notice on the socket. It then marks the channel as unread, leaves both devices on it, takes away and restores the right to see an announcement channel, and marks the whole server as read. Muted channels, closing with a mark still waiting and failures of the host are covered by the client's unit tests.
 
+`member-typing` lets one member type in a second Vesktop profile. The other one sees the sentence above the text box, sees the same sentence in the accessible status, and sees it go when the message arrives.
+
 `member-admin-catalog` uses two signed-in Vesktop profiles to check category and announcement management, announcement posting rights, category permission inheritance, and permissions when moving a channel. The owner makes changes through Server Settings and the member sees their effects live and after reconnecting.
 
 `member-roles` opens two signed-in Vesktop profiles. The owner uses Server Settings for category, channel and member overwrites and the signed-in fixture for role changes. It compares both screens with direct history and post requests, checks the owner-only role command, and exercises live revocation, missed revocation on reconnect, and member-list order and colors.
