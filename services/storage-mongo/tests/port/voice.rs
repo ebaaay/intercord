@@ -173,12 +173,28 @@ fn voice_admission_checks_one_snapshot() {
     bind_owner(1);
     allowed(&mut port, "va-owner", &owner, 1, "publish");
 
+    let question = |member: &str, generation: i64, seat: &str| json!({"member":member,"generation":generation,"channel":"voice","seat":seat});
+    let review = |port: &mut Port, expected: [bool; 4]| {
+        let seats = [
+            question(&owner, 1, "publish"),
+            question(&speaker, 1, "publish"),
+            question(&speaker, 1, "listen"),
+            question(&listener, 1, "listen"),
+        ];
+        assert_eq!(
+            port.send(json!({"op":"voice_review","seats":seats})),
+            json!({"ok":true,"allowed":expected})
+        );
+    };
+    review(&mut port, [true, true, true, true]);
+
     // A channel deny and a removed role apply to the next admission.
     assert_eq!(
         port.send(replace_channels("va-owner", 2, catalog(connect))),
         json!({"ok":true,"revision":3})
     );
     port.reject(admit("va-listener", "voice", "listen"), "denied");
+    review(&mut other, [true, false, false, false]);
     assert_eq!(
         port.send(replace_channels("va-owner", 3, catalog(0))),
         json!({"ok":true,"revision":4})
@@ -189,24 +205,37 @@ fn voice_admission_checks_one_snapshot() {
         json!({"ok":true,"revision":5})
     );
     port.reject(admit("va-speaker", "voice", "publish"), "denied");
+    review(&mut other, [true, false, true, true]);
     allowed(&mut port, "va-speaker", &speaker, 1, "listen");
 
-    // A timeout committed elsewhere denies a session this worker still holds.
-    assert_eq!(
-        other.send(apply_timeout("va-moderator", &listener, 1, 600, "va-t"))["ok"],
-        true
+    // Hold the first read of a renewal while the second worker commits a timeout.
+    let renewal = fixture.during(
+        "find",
+        || port.send(admit("va-listener", "voice", "listen")),
+        || {
+            assert_eq!(
+                other.send(apply_timeout("va-moderator", &listener, 1, 600, "va-t"))["ok"],
+                true
+            );
+        },
     );
-    port.reject(admit("va-listener", "voice", "listen"), "denied");
+    assert_eq!(renewal, json!({"ok":false,"error":"denied"}));
+    review(&mut port, [true, false, true, false]);
 
-    // A kick ends generation 1. A rejoin does not revive its old session, and
-    // the new session is admitted under the new generation.
-    assert_eq!(
-        other.send(kick("va-moderator", &speaker, 1, "va-k"))["revision"],
-        2
+    // A kick racing a fresh admission ends generation 1, even after rejoin.
+    let admission = fixture.during(
+        "find",
+        || port.send(admit("va-speaker", "voice", "listen")),
+        || {
+            assert_eq!(
+                other.send(kick("va-moderator", &speaker, 1, "va-k"))["revision"],
+                2
+            );
+        },
     );
-    port.reject(
-        admit("va-speaker", "voice", "listen"),
-        "unauthorized: kicked",
+    assert_eq!(
+        admission,
+        json!({"ok":false,"error":"unauthorized","because":"kicked"})
     );
     assert_eq!(
         other.send(proof(&speaker, "va-rejoined", Some(2)))["revision"],
@@ -217,4 +246,16 @@ fn voice_admission_checks_one_snapshot() {
         "unauthorized: kicked",
     );
     allowed(&mut other, "va-rejoined", &speaker, 3, "listen");
+    drop(port);
+    let mut restarted = Port::start(&fixture);
+    review(&mut restarted, [true, false, false, false]);
+
+    let active = json!({"op":"voice_review","seats":[question(&speaker, 3, "listen")]});
+    assert_eq!(restarted.send(active)["allowed"], json!([true]));
+    let general = channel("general", "text", 0, 0);
+    assert_eq!(
+        other.send(replace_channels("va-moderator", 5, json!([general])))["ok"],
+        true
+    );
+    review(&mut restarted, [false; 4]);
 }
