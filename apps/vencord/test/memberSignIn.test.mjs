@@ -80,7 +80,7 @@ async function world(t, options = {}) {
         };
         const proof = options.proof?.(claims) ?? encodeProof("icp2", claims).proof;
         const profile = options.profile?.(claims);
-        return [200, { member_id: member, origin, community_id: id, proof, ...profile && { profile } }];
+        return [200, { member_id: member, origin, community_id: id, proof, ...profile && { profile }, ...options.extra }];
     }, { redirect: options.moveService });
 
     const host = await serve(t, options.hostNames?.(domain, login) ?? [domain], async ({ path, method, body, headers }, res) => {
@@ -207,6 +207,12 @@ test("a statement about another proof or with an unfit value is not sent on, and
         assert.deepEqual(await w.join(), { state: "active", memberId: w.member });
         assert.ok(w.host.requests.every(r => r.headers["intercord-profile"] === undefined));
     }
+});
+
+test("an answer with a field that nobody knows ends the sign-in", async t => {
+    const w = await world(t, { extra: { email: "ann@example.test" } });
+    assert.equal((await w.signIn()).state, "failed");
+    assert.equal(w.host.requests.filter(r => r.path.includes("/membership/")).length, 0);
 });
 
 test("pairing shows the code natively, opens only the pinned page and keeps the code out of the URL", async t => {
