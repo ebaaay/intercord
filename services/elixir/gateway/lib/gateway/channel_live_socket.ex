@@ -2,11 +2,12 @@ defmodule Intercord.Gateway.ChannelLiveSocket do
   @moduledoc """
   Authenticated, content-free notices: the channel catalog changed, or messages
   changed in the one channel that the client watches (`MessageWatch`). A client can
-  also ask to hear which other channel has a new message (`UnreadFeed`).
+  also ask to hear which other channel has a new message (`UnreadFeed`), and who is
+  typing in the watched one (`MemberTyping`).
   """
   @behaviour WebSock
 
-  alias Intercord.Gateway.{LiveFeed, MemberStore, MessageWatch, ReadFeed, UnreadFeed}
+  alias Intercord.Gateway.{LiveFeed, MemberStore, MemberTyping, MessageWatch, NoticeTurns, ReadFeed, UnreadFeed}
   alias Intercord.Gateway.Member.Fields
   alias Intercord.Gateway.LiveFrames
 
@@ -36,7 +37,8 @@ defmodule Intercord.Gateway.ChannelLiveSocket do
         epoch: ready.epoch,
         seq: ready.seq,
         monitor: Process.monitor(feed),
-        watch: MessageWatch.new()
+        watch: MessageWatch.new(),
+        typing: MemberTyping.new()
       }
 
       {:push, Enum.map(frames, &encode/1), state}
@@ -63,7 +65,17 @@ defmodule Intercord.Gateway.ChannelLiveSocket do
 
       {:ok, %{"op" => "watch", "channel" => channel} = watch} when map_size(watch) == 2 ->
         if is_nil(channel) or Fields.valid_id?(channel),
-          do: {:ok, %{state | watch: MessageWatch.watch(state.watch, channel)}},
+          do: {:ok, %{state | watch: MessageWatch.watch(state.watch, channel), typing: MemberTyping.watch(state.typing, nil)}},
+          else: {:stop, :normal, 1008, state}
+
+      {:ok, %{"op" => "watch", "channel" => channel, "typing" => true} = watch} when map_size(watch) == 3 ->
+        if Fields.valid_id?(channel),
+          do: {:ok, %{state | watch: MessageWatch.watch(state.watch, channel), typing: MemberTyping.watch(state.typing, channel)}},
+          else: {:stop, :normal, 1008, state}
+
+      {:ok, %{"op" => "typing", "channel" => channel} = mark} when map_size(mark) == 2 ->
+        if Fields.valid_id?(channel),
+          do: {:ok, typed(MemberTyping.typed(state.typing, channel), state)},
           else: {:stop, :normal, 1008, state}
 
       # Only on request: an older client closes on a frame it does not know.
@@ -89,6 +101,7 @@ defmodule Intercord.Gateway.ChannelLiveSocket do
     # The change may have hidden the watched channel, and nothing may show later
     # that messages arrive there.
     state = Map.replace_lazy(%{state | seq: event.seq}, :watch, &MessageWatch.recheck/1)
+    state = Map.replace_lazy(state, :typing, &MemberTyping.changed/1)
     deliver(event, state)
   end
 
@@ -110,6 +123,49 @@ defmodule Intercord.Gateway.ChannelLiveSocket do
       {:ok, frames, watch} -> {:push, Enum.map(frames, &encode/1), %{state | watch: watch}}
       :revoked -> {:stop, :normal, 1008, state}
     end
+  end
+
+  def handle_info({:post_checked, channel, result, began}, state) do
+    case MemberTyping.checked(state.typing, channel, result, began) do
+      :revoked ->
+        {:stop, :normal, 1008, state}
+
+      # Whoever may post may read, so this member's own check can wait as well.
+      {:tell, _} = answer ->
+        {:ok, typed(answer, %{state | watch: MessageWatch.readable(state.watch, channel, began)})}
+
+      answer ->
+        {:ok, typed(answer, state)}
+    end
+  end
+
+  def handle_info({:typing, _, member}, %{member: member} = state), do: {:ok, state}
+
+  def handle_info({:typing, channel, member}, %{typing: %{channel: channel}} = state) do
+    cond do
+      MessageWatch.readable?(state.watch) -> {:ok, %{state | typing: MemberTyping.heard(state.typing, member)}}
+      # The answer about this member's own typing will say it too.
+      state.typing.asking -> {:ok, state}
+      # Too old, so ask for the next mark. A change has already asked.
+      true -> {:ok, %{state | watch: MessageWatch.refresh(state.watch)}}
+    end
+  end
+
+  # The socket may have waited for the worker. A change that was announced
+  # meanwhile is in the mailbox already and goes first.
+  def handle_info(:typing_due, state) do
+    send(self(), :show_typing)
+    {:ok, state}
+  end
+
+  # The reader's right may have ended since these members typed.
+  def handle_info(:show_typing, state) do
+    {members, typing} = MemberTyping.take(state.typing)
+    state = %{state | typing: typing}
+
+    if members != [] and MessageWatch.readable?(state.watch) and not is_map_key(state, :pending),
+      do: {:push, [encode(%{op: "typing", channel: typing.channel, members: members})], state},
+      else: {:ok, state}
   end
 
   # The client follows the messages of this channel already.
@@ -157,6 +213,18 @@ defmodule Intercord.Gateway.ChannelLiveSocket do
     do: {:stop, {:shutdown, :restart}, state}
 
   def handle_info(_, state), do: {:ok, state}
+
+  defp typed({:ask, typing}, state) do
+    NoticeTurns.ask_post({state.sign_in, state.member}, typing.channel)
+    %{state | typing: typing}
+  end
+
+  defp typed({:tell, typing}, state) do
+    LiveFeed.publish_typing(state.origin, state.community, typing.channel, state.member)
+    %{state | typing: typing}
+  end
+
+  defp typed({:ok, typing}, state), do: %{state | typing: typing}
 
   defp authorize(session) do
     case MemberStore.request(%{op: "auth", session: session}) do

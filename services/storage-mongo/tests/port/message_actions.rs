@@ -1627,3 +1627,90 @@ fn a_clock_that_was_ahead_does_not_keep_the_limit() {
         "{refused}"
     );
 }
+
+/// The gateway asks this before it tells others that a member is typing.
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn channel_read_also_says_who_may_post() {
+    let fixture = Fixture::create();
+    let id = |ch: char| format!("m_{}", ch.to_string().repeat(43));
+    let (mut port, mut other) = (Port::start(&fixture), Port::start(&fixture));
+    for (person, seed) in [('a', "owner"), ('b', "plain"), ('c', "muted")] {
+        assert_eq!(port.send(proof(&id(person), seed, Some(0)))["revision"], 1);
+    }
+    assert_eq!(other.send(proof(&id('a'), "owner-2", None))["active"], true);
+    let (view, post) = (1_u64 << 10, 1_u64 << 11);
+    let channel = |id: &str, kind: &str, position: u16, deny: u64| {
+        json!({"id":id,"name":id,"type":kind,"parentId":null,"position":position,"topic":null,
+            "slowmode":0,"permissionsMode":"custom","overwrites":[{"type":"role","id":"everyone",
+            "generation":null,"allow":"0","deny":deny.to_string()}]})
+    };
+    let catalog = |deny: u64| {
+        json!([
+            channel("general", "text", 0, deny),
+            channel("rules", "text", 1, post),
+            channel("news", "announcement", 2, 0),
+            channel("staff", "text", 3, view),
+            channel("talk", "voice", 4, 0)
+        ])
+    };
+    assert_eq!(
+        port.send(replace_channels("owner", 0, catalog(0)))["ok"],
+        true
+    );
+    let ask = |port: &mut Port, seed: &str, channel: &str, post: bool| {
+        let mut request = json!({"op":"channel_read","session":hash(seed),"channel":channel});
+        if post {
+            request["post"] = json!(true);
+        }
+        port.send(request)["ok"] == true
+    };
+    // Who may read, and who may post.
+    for (seed, channel, read, write) in [
+        ("owner", "general", true, true),
+        ("owner", "news", true, true),
+        ("owner", "staff", true, true),
+        ("plain", "general", true, true),
+        ("plain", "rules", true, false),
+        ("plain", "news", true, false),
+        ("plain", "staff", false, false),
+        ("plain", "talk", false, false),
+        ("plain", "missing", false, false),
+        ("nobody", "general", false, false),
+    ] {
+        assert_eq!(
+            ask(&mut port, seed, channel, false),
+            read,
+            "{seed} {channel}"
+        );
+        assert_eq!(
+            ask(&mut port, seed, channel, true),
+            write,
+            "{seed} {channel}"
+        );
+    }
+
+    // Changes through another worker count at once.
+    let timeout = apply_timeout("owner-2", &id('c'), 1, 600, "t-1");
+    assert!(ask(&mut port, "muted", "general", true));
+    assert_eq!(other.send(timeout)["ok"], true);
+    assert!(ask(&mut port, "muted", "general", false));
+    let request =
+        json!({"op":"channel_read","session":hash("muted"),"channel":"general","post":true});
+    port.reject(request, "denied");
+    assert_eq!(
+        other.send(replace_channels("owner-2", 1, catalog(post)))["ok"],
+        true
+    );
+    assert!(ask(&mut port, "plain", "general", false));
+    assert!(!ask(&mut port, "plain", "general", true));
+    assert_eq!(other.send(kick("owner-2", &id('b'), 1, "k-1"))["ok"], true);
+    let request =
+        json!({"op":"channel_read","session":hash("plain"),"channel":"general","post":true});
+    port.reject(request, "unauthorized: kicked");
+    for post in [json!(null), json!("yes")] {
+        let request =
+            json!({"op":"channel_read","session":hash("owner"),"channel":"general","post":post});
+        port.reject(request, "invalid");
+    }
+}
