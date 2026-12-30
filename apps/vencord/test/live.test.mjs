@@ -218,3 +218,30 @@ test("a host that was not asked for read notices may not send one", t => {
     assert.equal(connections[0].closed, true);
     assert.ok(!notifications.includes("reads"));
 });
+
+test("unread notices are asked for on every connection, and only exact ones count", t => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const news = [], sockets = [];
+    const live = createLive((_query, handlers) => {
+        const socket = { ...handlers, sent: [], closed: false, send(text) { this.sent.push(text); }, close() { this.closed = true; } };
+        sockets.push(socket);
+        return socket;
+    }, { invalidate() {}, unread: (...args) => news.push(args) });
+    t.after(live.stop);
+    const ready = '{"op":"ready","epoch":"boot-1","seq":0}', notice = '{"op":"unread","channel":"news","message":"msg-9"}';
+    sockets[0].message(ready);
+    assert.deepEqual(sockets[0].sent, ['{"op":"unread"}']);
+    sockets[0].message(notice);
+    assert.deepEqual(news, [["news", "msg-9"]]);
+    for (const wrong of [
+        { op: "unread", channel: "news" }, { op: "unread", channel: "a/b", message: "msg-9" }, { op: "unread", channel: "news", message: "msg-0" },
+        { op: "unread", channel: "news", message: 9 }, { op: "unread", channel: "news", message: "msg-9", content: "text" }
+    ]) {
+        sockets.at(-1).message(JSON.stringify(wrong));
+        assert.ok(sockets.at(-1).closed, JSON.stringify(wrong));
+        t.mock.timers.tick(30_000);
+        sockets.at(-1).message(ready);
+        assert.deepEqual(sockets.at(-1).sent, ['{"op":"unread"}']);
+    }
+    assert.equal(news.length, 1);
+});

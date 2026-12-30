@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { setImmediate } from "node:timers/promises";
 import test from "node:test";
-import { createDirectoryRefresh, reconcileDirectory } from "../plugin/directoryRefresh.ts";
+import { createDirectoryRefresh, reconcileDirectory, withNewest } from "../plugin/directoryRefresh.ts";
 
 const original = {
     id: "retro", origin: "https://games.example", guildSnapshot: { id: "1" },
@@ -171,4 +171,16 @@ test("removing the historyPagination capability stops the directory", async () =
     response.resolve({ ...paginated, historyPagination: undefined });
     await setImmediate();
     assert.deepEqual(applied, [undefined]);
+});
+
+test("announced messages only move a channel forward, and a slower read does not take them back", () => {
+    const channel = (id, number) => ({ id, name: id, ...number && { latestMessageId: "msg-" + number } });
+    const latest = directory => directory.channels.map(({ latestMessageId }) => latestMessageId);
+    const started = { ...original, channels: [channel("general", 9), channel("news"), channel("staff", 3)] };
+    assert.equal(withNewest(started, [["general", "msg-9"], ["general", "msg-8"], ["unknown", "msg-1"]]), started);
+    const current = withNewest(started, [["general", "msg-10"], ["news", "msg-1"]]);
+    assert.deepEqual(latest(current), ["msg-10", "msg-1", "msg-3"]);
+    assert.deepEqual(latest(reconcileDirectory(started, current, started)), ["msg-10", "msg-1", "msg-3"], "read before the messages");
+    const newer = { ...original, channels: [channel("general", 12), channel("news", 1), channel("staff", 2)] };
+    assert.deepEqual(latest(reconcileDirectory(started, current, newer)), ["msg-12", "msg-1", "msg-2"], "a deletion elsewhere counts");
 });
