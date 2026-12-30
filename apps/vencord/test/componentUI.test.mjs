@@ -406,7 +406,7 @@ test("a missing thread goes back to the list without it and keeps the session", 
     await ui.settle();
     assert.doesNotMatch(ui.text(), /Cached reply|Thread 1/);
     assert.equal(forum.threads().length, 1);
-    assert.equal(lists, listed, "a refused list would end the visit");
+    assert.equal(lists, listed);
     assert.equal(directoryReads.length, 1, "it shows whether the channel is gone too");
     assert.deepEqual(forum.ended, []);
 });
