@@ -164,7 +164,7 @@ pub(super) fn timestamp(value: DateTime) -> MongoResult<String> {
     ))
 }
 
-fn bucket(value: DateTime) -> i64 {
+pub(super) fn bucket(value: DateTime) -> i64 {
     value.timestamp_millis().div_euclid(86_400_000)
 }
 
@@ -207,7 +207,11 @@ fn message_attachments(row: &Document) -> MongoResult<Vec<attachment::Reference>
     Ok(references)
 }
 
-fn post_hash(content: &str, ids: &[&str], reply_to: Option<MessageId>) -> MongoResult<String> {
+pub(super) fn post_hash(
+    content: &str,
+    ids: &[&str],
+    reply_to: Option<MessageId>,
+) -> MongoResult<String> {
     match reply_to {
         // Preserve receipt hashes for existing text-only messages.
         None if ids.is_empty() => Ok(hex::encode(Sha256::digest(content.as_bytes()))),
@@ -224,6 +228,32 @@ pub(super) fn tagged_hash(tag: u8, request: &impl Serialize) -> MongoResult<Stri
     hasher.update([tag]);
     hasher.update(body);
     Ok(hex::encode(hasher.finalize()))
+}
+
+/// Whether the message was deleted. Its row then has nothing but its times.
+pub(super) fn deleted(row: &Document) -> MongoResult<bool> {
+    if !row.contains_key("deletedAt") {
+        return Ok(false);
+    }
+    message_time(row).map(|_| true)
+}
+
+/// The two counters in a `chat_counters` row. See `counters`.
+pub(super) fn counter_values(row: &Document) -> MongoResult<(i64, i64)> {
+    let next = row.get_i64("next").map_err(|_| corrupt())?;
+    let departures = match row.len() {
+        2 => 0,
+        3 => row
+            .get_i64("departures")
+            .ok()
+            .filter(|n| (1..i64::MAX).contains(n))
+            .ok_or_else(corrupt)?,
+        _ => return Err(corrupt()),
+    };
+    if next < 0 {
+        return Err(corrupt());
+    }
+    Ok((next, departures))
 }
 
 pub(super) fn exact_key(row: &Document, key: Document) -> MongoResult<()> {
@@ -324,20 +354,7 @@ impl Store<'_> {
         let counter = self
             .read(session, "chat_counters", rows::key(self.scope))?
             .ok_or_else(corrupt)?;
-        let next = counter.get_i64("next").map_err(|_| corrupt())?;
-        let departures = match counter.len() {
-            2 => 0,
-            3 => counter
-                .get_i64("departures")
-                .ok()
-                .filter(|n| (1..i64::MAX).contains(n))
-                .ok_or_else(corrupt)?,
-            _ => return Err(corrupt()),
-        };
-        if next < 0 {
-            return Err(corrupt());
-        }
-        Ok((next, departures))
+        counter_values(&counter)
     }
 
     pub(super) fn advance(
@@ -816,6 +833,22 @@ impl Store<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_deleted_message_may_keep_when_it_was_written() {
+        let now = DateTime::from_millis(5);
+        assert!(!deleted(&doc! {"_id":1, "author":"a", "createdAt":now}).unwrap());
+        assert!(deleted(&doc! {"_id":1, "deletedAt":now}).unwrap());
+        assert!(deleted(&doc! {"_id":1, "deletedAt":now, "createdAt":now}).unwrap());
+        for bad in [
+            doc! {"_id":1, "deletedAt":1},
+            doc! {"_id":1, "deletedAt":now, "createdAt":1},
+            doc! {"_id":1, "deletedAt":now, "content":"text"},
+            doc! {"_id":1, "deletedAt":now, "createdAt":now, "content":"text"},
+        ] {
+            assert!(deleted(&bad).is_err(), "{bad}");
+        }
+    }
 
     #[test]
     fn the_wait_runs_from_the_counted_write_and_never_exceeds_its_limit() {

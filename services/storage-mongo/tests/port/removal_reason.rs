@@ -40,7 +40,7 @@ fn a_kicked_member_learns_it_on_every_worker() {
     for (port, seed) in [(&mut left, "target"), (&mut right, "phone")] {
         for command in commands() {
             let expected = match command.access {
-                Access::Public | Access::Proof | Access::SignOut => continue,
+                Access::Public | Access::Gateway | Access::Proof | Access::SignOut => continue,
                 Access::Member | Access::Permission => "unauthorized: kicked",
                 // These have always answered an ended session like this.
                 Access::Owner => "denied",
@@ -68,6 +68,7 @@ fn a_kicked_member_learns_it_on_every_worker() {
 #[ignore = "supply a pinned local mongod for the private temporary server"]
 fn a_ban_is_told_only_while_it_holds_and_a_departure_never() {
     let fixture = Fixture::create();
+    fixture.skip_final_check("it changes a Discord ID by hand");
     let (mut left, mut right) = start(&fixture);
     assert_eq!(left.send(ban("ban-1"))["ok"], true);
     left.reject(auth("target"), "unauthorized: banned");

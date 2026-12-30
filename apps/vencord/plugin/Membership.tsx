@@ -10,6 +10,8 @@ import {
 import { captureAdmissionFocus, type AdmissionFocus } from "./admissionFocus";
 import { cancel, discordText, leaveServer } from "./discordText";
 import { dropDrafts } from "./draftStore";
+import type { ReadLifetime, ReadsHost } from "./hostReads";
+import { setUnreadBadge } from "./unreadBadge";
 import { type InviteActions, inviteActions } from "./inviteActions";
 import { activePinSelector } from "./messageKeys";
 import { pressGuard } from "./pressGuard";
@@ -83,6 +85,8 @@ function timeoutStateResponse(doc: unknown): TimeoutState {
 }
 
 export interface MemberVisit {
+    reads: ReadsHost;
+    onEnding: (lifetime: ReadLifetime) => void;
     visit: string;
     domain: string;
     origin: string;
@@ -140,6 +144,10 @@ interface Props {
     children: (session?: MemberVisit) => ReactNode;
 }
 
+// Marks of closed views that are still on their way to their host.
+const closingReads = new Map<string, Promise<void>>();
+const readKey = (accountId: string, origin: string, id: string) => JSON.stringify([accountId, origin, id]);
+
 // The native bridge owns verification, proof, admission and host credentials.
 // Each prompt, click and asynchronous result also belongs to one visible visit.
 function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLeft }: Omit<Props, "children">,
@@ -151,6 +159,14 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
     let current: View | undefined;
     let timer: ReturnType<typeof setTimeout>;
     let admissionFocus: ReturnType<typeof captureAdmissionFocus>;
+    let readLifetime: ReadLifetime | undefined;
+    let flushing: { screen: View; hidden: Promise<void>; } | undefined;
+
+    function stopReads() {
+        flushing = undefined;
+        readLifetime?.stop();
+        readLifetime = undefined;
+    }
 
     function show(next: View) {
         clearTimeout(timer);
@@ -161,13 +177,28 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
     // Leaving the view keeps a working session for the next visit. Anything
     // else ends it.
     function close(leaving = false) {
-        const keep = leaving && current?.state === "active";
+        const screen = current;
+        const keep = leaving && screen?.state === "active";
+        const flush = keep ? readLifetime : undefined;
         admissionFocus?.cancel();
         current = undefined;
         clearTimeout(timer);
         if (retired) return;
         retired = true;
-        (keep ? bridge.hide(visit) : bridge.close(visit)).catch(() => {});
+        if (flush && screen?.state === "active") {
+            const hidden = bridge.hide(visit, true);
+            flushing = { screen, hidden };
+            void hidden.catch(() => {});
+            const key = readKey(accountId, screen.session.origin, screen.session.id);
+            const done = flush.finish().finally(stopReads).catch(() => {});
+            const queued = Promise.all([closingReads.get(key), done]).then(() => {
+                if (closingReads.get(key) === queued) closingReads.delete(key);
+            });
+            closingReads.set(key, queued);
+        } else {
+            stopReads();
+            (keep ? bridge.hide(visit) : bridge.close(visit)).catch(() => {});
+        }
     }
 
     function prompt(title: string, detail: string, action?: Prompt["action"], cancel: boolean | "restart" = false, bare = false): View {
@@ -192,6 +223,7 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
 
     // `bare` leaves out the addresses. They help with a fault, and this is none.
     function ended([title, detail]: readonly [title: string, detail: string], bare = false) {
+        setUnreadBadge(accountId, address, false);
         close();
         prompt(title, detail, { label: "Check again", run() {
             close();
@@ -307,11 +339,28 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
             }
         }
         const screen: Extract<View, { state: "active"; }> = { state: "active", session: {
+            reads: {
+                async load() {
+                    // A returning visit starts with the previous visit's final position.
+                    const earlier = closingReads.get(readKey(accountId, host.origin, host.id));
+                    if (earlier) await earlier;
+                    if (current !== screen) throw new Error("No member session");
+                    return bridge.readState(visit).catch(reconcileSession);
+                },
+                async save(revision, marks) {
+                    if (flushing?.screen === screen) await flushing.hidden;
+                    if (current !== screen && flushing?.screen !== screen) throw new Error("No member session");
+                    return bridge.markRead(visit, revision, marks).catch(reconcileSession);
+                }
+            },
+            onEnding(lifetime) { if (current === screen) readLifetime = lifetime; },
             visit, memberId, memberLabel, domain: host.domain, origin: host.origin, id: host.id, admissionFocus,
             check: () => check(),
             disconnect: () => { if (current === screen) disconnected(); },
             async signOut() {
                 if (current !== screen) return;
+                stopReads();
+                setUnreadBadge(accountId, address, false);
                 const waiting = prompt("Signing out", "Disconnecting this device.");
                 const confirmed = await bridge.signOut(visit).catch(() => false);
                 dropHere();
@@ -332,6 +381,8 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
                     },
                     async run() {
                         if (current !== screen || confirmation !== dialog) return;
+                        stopReads();
+                        setUnreadBadge(accountId, address, false);
                         const waiting = prompt("Leaving community", "Closing now won't undo a completed departure.");
                         const left = await bridge.leave(visit).catch(() => false);
                         if (left === true) {

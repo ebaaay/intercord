@@ -238,7 +238,7 @@ defmodule Intercord.Gateway.Member.ChangesTest do
   # answer, or `nil` when it never comes.
   defp outcome(method, route, body, replies) do
     scope = {"https://intercord.test", id()}
-    :ok = VoiceLeases.revoke_scope(scope)
+    :ok = VoiceLeases.cancel_authority(scope)
     {:ok, reservation} = VoiceLeases.reserve(scope, "another session")
 
     {:ok, _} =
@@ -278,6 +278,7 @@ defmodule Intercord.Gateway.Member.ChangesTest do
 
   test "every route that ends voice seats does so when it changed something or may have" do
     ends = for {method, route, effect} <- listed(), effect != :keeps_voice, do: {method, route}
+
     assert Enum.sort(ends) == Enum.sort(for {method, route, _, _} <- samples(), do: {method, route})
     {:ok, _, _} = LiveFeed.subscribe_catalog("https://intercord.test", id(), nil)
 
@@ -285,7 +286,7 @@ defmodule Intercord.Gateway.Member.ChangesTest do
       label = "#{method} #{inspect(route)}"
       # Saved: seats end and connected clients are told.
       status = if method == "DELETE", do: 204, else: 200
-      assert outcome(method, route, body, reply) == {status, 0, :told}, label
+      assert outcome(method, route, body, [reply, %{allowed: [false]}]) == {status, 0, :told}, label
 
       # Unclear: no answer, an unknown error, or a success that makes no sense.
       # Live connections check their rights again, as the change may be saved.
@@ -295,7 +296,7 @@ defmodule Intercord.Gateway.Member.ChangesTest do
     end
   end
 
-  test "a changed channel ends only the calls that the answer names, and a repeat ends none" do
+  test "a changed channel reviews seats, and a repeat ends none" do
     {:ok, _, _} = LiveFeed.subscribe_catalog("https://intercord.test", id(), nil)
     named = for {method, route, :channels} <- listed(), do: {method, route}
     assert named != []
@@ -320,40 +321,41 @@ defmodule Intercord.Gateway.Member.ChangesTest do
     {:ok, _, _} = LiveFeed.subscribe_catalog("https://intercord.test", id(), nil)
     target = "m_" <> random()
 
-    transfer = fn revision, reply ->
+    transfer = fn revision, reply, reviewed ->
       body = %{target: target, target_generation: 3, revision: revision - 1, request_id: "t-#{revision}"}
-      outcome("POST", {:community, "/ownership/transfer"}, body, [reply])
+      replies = if reviewed, do: [reply, %{allowed: [false]}], else: [reply]
+      outcome("POST", {:community, "/ownership/transfer"}, body, replies)
     end
 
-    first = &transfer.(&1, %{member: target, revision: &1, retry: false})
-    repeat = &transfer.(&1, %{member: target, revision: &1, retry: true})
+    first = &transfer.(&1, %{member: target, revision: &1, retry: false}, true)
+    repeat = &transfer.(&1, %{member: target, revision: &1, retry: true}, &2)
 
     # The first answer arrived. The former owner can repeat the request forever.
     assert first.(5) == {200, 0, :told}
-    for _ <- 1..3, do: assert(repeat.(5) == {200, 1, :not_told})
-    assert repeat.(4) == {200, 1, :not_told}
+    for _ <- 1..3, do: assert(repeat.(5, false) == {200, 1, :not_told})
+    assert repeat.(4, false) == {200, 1, :not_told}
 
     # It was lost. Seats end at once, and again when the repeat is answered: the
     # commit may have come after the loss, and a seat in between.
-    assert transfer.(6, nil) == {503, 0, :told}
-    assert repeat.(6) == {200, 0, :told}
-    for revision <- [6, 5, 6], do: assert(repeat.(revision) == {200, 1, :not_told})
+    assert transfer.(6, nil, false) == {503, 0, :told}
+    assert repeat.(6, true) == {200, 0, :told}
+    for revision <- [6, 5, 6], do: assert(repeat.(revision, false) == {200, 1, :not_told})
 
     # After a restart this gateway has seen no answer.
     restart.()
-    assert repeat.(6) == {200, 0, :told}
-    assert repeat.(6) == {200, 1, :not_told}
+    assert repeat.(6, true) == {200, 0, :told}
+    assert repeat.(6, false) == {200, 1, :not_told}
 
     # A real transfer always counts, even if a restored backup counts lower.
     assert first.(2) == {200, 0, :told}
-    assert repeat.(2) == {200, 1, :not_told}
-    assert repeat.(3) == {200, 0, :told}
+    assert repeat.(2, false) == {200, 1, :not_told}
+    assert repeat.(3, true) == {200, 0, :told}
   end
 
   # Runs `request` while another member is in a call, and counts the seats left.
   defp seats_after(request, replies \\ []) do
     scope = {"https://intercord.test", id()}
-    :ok = VoiceLeases.revoke_scope(scope)
+    :ok = VoiceLeases.cancel_authority(scope)
     {:ok, reservation} = VoiceLeases.reserve(scope, "another session")
     expires = System.system_time(:millisecond) + 60_000
     seat = %{member: "m_" <> random(), generation: 1, channel: "voice", seat: "listen", session_expires: expires}
@@ -375,14 +377,13 @@ defmodule Intercord.Gateway.Member.ChangesTest do
     {:ok, _, _} = LiveFeed.subscribe_catalog("https://intercord.test", id(), nil)
 
     for {method, route, body, reply} <- samples() do
-      :sys.suspend(VoiceLeases)
-
       task =
         Task.async(fn ->
           dispatch(auth(random()), @endpoint, method, url(route), body && Jason.encode!(body))
         end)
 
       {from, _} = command()
+      :sys.suspend(VoiceLeases)
       respond(from, reply)
       # The seats may still be live, so a client that reloads now is too early.
       refute_receive {:live, _}, 100
@@ -493,7 +494,9 @@ defmodule Intercord.Gateway.Member.ChangesTest do
 
     for {method, route, body, reply} <- samples() do
       status = if method == "DELETE", do: 204, else: 200
-      assert outcome(method, route, body, reply) == {status, 0, :not_told}, "#{method} #{inspect(route)}"
+
+      assert outcome(method, route, body, [reply, %{allowed: [false]}]) == {status, 0, :not_told},
+             "#{method} #{inspect(route)}"
     end
   end
 end

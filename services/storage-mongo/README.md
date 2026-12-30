@@ -195,6 +195,80 @@ intercord.updateUser("intercord_app", { roles: ["intercord_worker"] })
 db.getSiblingDB("intercord").updateUser("intercord_app", { roles: ["readWrite"] })
 ```
 
+## Check a community's data
+
+`intercord-mongo --check` shows that the worker can start. It does not notice most lost rows. `intercord-mongo --verify` reads everything one community stores and checks that it fits together. Use the same settings as for the worker, as the same system user:
+
+```sh
+intercord-mongo --verify
+```
+
+It reads all rows as they were at one moment, so the community can stay in use, and it never writes. It needs the `find`, `listCollections` and `listIndexes` rights. It looks for:
+
+- a missing collection or index, a row that the worker cannot read, and a collection that this version does not know, unless its rows name another community,
+- the owner, roles, timeouts, bans, consents, invites, names and removed channels, compared with the members and the audit history, for example an invite that was revoked but exists, or a member who is banned,
+- joins, departures, kicks, timeouts and ownership transfers that the audit history should have but does not, or the other way round,
+- messages, uploads and forum writes without their request receipt, audit row or outbox row, and the reverse,
+- edits and deletions without their receipt or their row in `message_changes`, a deleted message that exists again, and a receipt that still describes one,
+- reactions whose counts differ from who reacted, or whose message never existed,
+- a gap in the numbers of a channel's messages or changes, and read marks beyond the last message,
+- messages, uploads, forum text and threads that differ from their receipt or last edit, for example a private thread that became public, and a thread that is not in the state its last update left,
+- a message counter that is lower than the rows it counted,
+- every attachment: its row, its receipt, its file, the SHA-256 of its content, and that nobody but the uploader can open one that is in no message.
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | No problems found |
+| 1 | Damage found. Stdout starts with `Checked` and names each problem and how often it occurs |
+| 2 | The check could not be completed, or the command is not known. Stderr says why |
+
+```text
+Checked 75 rows and 1 attachment files.
+PROBLEM attachments: files that are missing: 1
+```
+
+The output holds no names, IDs or content. One lost row can cause several problems. A damaged row or file does not stop the check. Without `INTERCORD_ATTACHMENT_OBJECT_DIR` the files are not read: a line that starts with `NOT CHECKED` says how many, and the exit code is 2 unless there is other damage. Versions from before `--verify` answer it with exit code 1 and no output, so a script should also look for `Checked`.
+
+The exit code is also 2 for a community that still needs [`--upgrade`](#upgrading-an-existing-community), and other damage is reported all the same. A community that a newer version has upgraded is not read at all.
+
+`invites of someone who has left` are real, also when nothing was lost. A worker from before [#261](https://github.com/ebaaay/intercord/pull/261) does not end a member's invites when they leave, and these can still let people in. The owner, or a member with `MANAGE_GUILD`, can revoke them.
+
+A line that starts with `Note` is not damage:
+
+- `files without an upload` are left by an upload that failed. One that was still going on when the check began can count too. They are also what remains if the rows of an upload that nobody posted are lost.
+- `older data` was written by a version that stored less, and the worker still accepts it: uploads without a receipt (before [#173](https://github.com/ebaaay/intercord/pull/173)), removed channels without a record of it (before [#161](https://github.com/ebaaay/intercord/pull/161)), and timeouts that were numbered from zero after someone joined again (before [#207](https://github.com/ebaaay/intercord/pull/207)). An upload counts as damage instead if it is newer than the first one that is stored as a file or has an ID of its own, because those always had a receipt. So does a removed channel with a message that is newer than the first upload or thread. If this community never ran such a version, treat the note as a loss.
+- `files that only their uploader can open` were posted by an older worker after the upgrade. Run `--upgrade` again.
+- `reactions that an older worker left` belong to a message that a worker from before [#333](https://github.com/ebaaay/intercord/pull/333) deleted. Nobody can see them.
+- `names of an earlier membership` were left by a worker from before [#408](https://github.com/ebaaay/intercord/pull/408). Nobody can see them.
+- `values that differ from the last save` and `values that clients cannot show` are community settings that were changed in the database. If nobody did that, treat the note as damage.
+
+It cannot notice a loss that nothing else records:
+
+- an invite that is gone, or one that has its uses back, and the audit row of one that was revoked,
+- a pending ownership consent, a spent sign-in proof, the receipt of an ownership transfer, the audit row of a role, channel or settings change, or a removed channel that had no messages and was not deleted through `delete_channel`,
+- what is inside `role_config`, if the worker still accepts it: a role, its permissions, its place or its members, or a channel that only `replace_channels` made. If every change so far was made with the commands for one role or one channel, a role that is missing, came back or has permissions it never had is noticed. One that is back to earlier permissions is not,
+- an older ban in place of the last one, if the person did not join again in between,
+- who gave the ownership away in the first transfer, if that one has no receipt,
+- the name and picture that a sign-in told,
+- older community settings, or a Discord ID that is missing or belongs to another member,
+- the time of a chat message, as long as the day is right, the time of an edit, and an edit that a later one replaced,
+- which message an edited message answers, and whether it shows another file of the same author in the same channel,
+- the newest message of a channel that is lost together with its receipt, if nobody has read, changed or answered it,
+- the record of a moderator who took reactions away,
+- a whole forum thread that is lost from all its collections,
+- all reactions of a message lost at once, its counts and the rows of its members. A part of them is noticed, because the counts no longer fit,
+- the newest row of a channel in `message_changes`, if it was for a reaction,
+- what a member has read, and their recent times in `message_limits` and `reaction_limits`,
+- several collections that are all from the same older moment, for example `messages`, `nonces` and `chat_counters`, or `attachments` and `attachment_nonces`. Always restore a whole backup.
+
+Sessions are never stored, so there are none to check.
+
+On a small virtual machine with three cores that was also busy with other work, 400,000 messages, a tenth of them edited, took 10 seconds and 120 MB of memory. Each further message needs about 190 bytes. MongoDB lets one consistent read take 300 seconds by default. A community that needs longer ends with exit code 2, and the answer names the setting to change, `minSnapshotHistoryWindowInSeconds`, and a value for it. Attachment files are read afterwards and do not count. The answer suggests at most four hours, because a few large uploads that are stored in MongoDB can make the estimate far too high.
+
+Every attachment file is read in full, one after the other: about 85 MB a second on the same machine, which is 20 minutes for 100 GB, with one processor core in use. Nothing is printed until the end.
+
+Every collection that a feature lists must name its check in [read.rs](src/worker/verify/survey/read.rs), or the worker does not compile. Links to other rows belong in [compare.rs](src/worker/verify/survey/compare.rs). Every storage test ends with `--verify`, so a new field, event or row that its check does not know fails the tests of the feature that writes it. A test that damages rows itself calls `skip_final_check` and says why.
+
 ## Running the private port
 
 Build from the root with `cargo build --locked --release --manifest-path services/storage-mongo/Cargo.toml --bin intercord-mongo`. Set `INTERCORD_ORIGIN`, `INTERCORD_COMMUNITY_ID` and `INTERCORD_MONGO_URI_FILE`. The gateway reads the same community ID and starts only when it is a lower-case UUID with hyphens. It serves that one community and answers 404 for every other. `INTERCORD_MONGO_URI_FILE` is an absolute path to a private read-only file (0400 or 0440) with no trailing newline. The [parser](src/worker/config.rs) accepts only a direct, authenticated Unix socket for the `intercord` replica set and database, using `intercord_app` and a random 64-character lowercase hex password. Keep the socket owner-only. No TCP fallback. Run `intercord-mongo --check` with the same configuration: exit zero means a writable primary, scoped policy, counter, collections, the proof-expiry index, the scoped canonical-member unique partial index, the forum write-limit index on `audit` and a finished [upgrade](#upgrading-an-existing-community) were found. Index keys must be in the documented order. The worker makes the same checks when it starts and on every ping. The features [list every collection and index](src/worker/schema.rs) and say which of them these checks require. Neither the worker nor `--check` creates or repairs anything. To set up a new community, use [`--init`](#create-a-community).
@@ -559,6 +633,12 @@ The worker takes a missing row for no ban, so a restore that loses `bans` would 
 
 A mark writes only this row and never `chat_counters`, so it cannot conflict with a post. Leaving, kicks and bans replace the row with an empty one for the next generation. A mark that races them conflicts with that write and then finds an ended membership. An older worker does not empty the row when a member leaves, but its generation keeps a later membership from seeing it. Positions of a deleted channel are dropped with the member's next changing mark, and are never returned before that.
 
+## Names and pictures
+
+`member_profiles` holds the user name, display name and picture ID that a member's own sign-in told the community. `resume` and `join` take them as `profile`, in the same transaction as the membership check. An author in `discord_messages` has them: without a stored user name `username` is the member key, and without the others `global_name` and `avatar` are null. Whoever has left shows none of them. All three fields are optional text from outside. The Discord ID stays the only identity. No gateway sends a profile yet.
+
+Without `profile` the row stays as it was, and an empty one removes it. Leaving, kicks and bans delete it. A changed row also writes the `departures` fence, so that a departure cannot miss it. The worker runs without this collection, and MongoDB creates it with the first row. Operators have nothing to do. An older worker ignores the collection and does not delete a row when a member leaves. Its generation keeps a later membership from showing it. Backups hold the rows as they were when they were made.
+
 ## Public and private forum projection
 
 The forum slice projects configured forum channels, public and private threads, starter posts, replies, pagination and moderator lifecycle controls; it does not implement direct messages, message editing, deletion or automatic pruning. A forum channel must have validated guidelines and one to twenty uniquely named tags; pinned, locked and archived are moderator-controlled booleans. The directory reports `canPost` and `canModerate` explicitly, with moderation matching owner, `ADMINISTRATOR` and `MODERATE_MEMBERS` authority.
@@ -566,6 +646,8 @@ The forum slice projects configured forum channels, public and private threads, 
 Threads carry a required `visibility` of `public` or `private`, and posting or listing without one defaults to public. Public lists exclude private threads. Private lists return only the caller's own private threads to non-moderators and every private thread to moderators; for a private thread, detail, reply and update routes allow only its author or a moderator, subject to the existing channel checks. Missing threads and inaccessible private threads return `not_found` without revealing whether the thread exists. Lists exclude archived threads by default. An explicit `archived=true` list filter is moderator-only, and pagination cursors bind the channel, tag, sort, archived and visibility filters so a cursor cannot cross into another view. Posting, replying and updates validate nonce, title, tags, content, thread state and moderator authority. Each mutation writes its forum row, nonce receipt, audit event and outbox event in one transaction; exact retries return the original receipt without advancing the scope counter, while changed reuse of a nonce conflicts. Stored threads, messages and receipts are parsed strictly, including starter linkage, message ordering and millisecond timestamps, and malformed state fails closed. Legacy `forum_threads` rows without `visibility` remain readable as public, receipts written before visibility replay exact public retries with `visibility: public`, and `vfc1` cursors issued before the flags byte remain accepted for open public lists.
 
 `forum_thread_page` returns the starter and up to 50 replies strictly older than the optional positive `before`, or the newest ones without it, in ascending order. `nextBefore` is the first of them if older replies exist, otherwise null. It checks the thread, its visibility and the channel for every page, so a position alone gives no access. The gateway signs it into a cursor for one member and thread. Ping reports `forumPagination: 1`. `forum_thread` still returns the first 200 messages for older clients. Both read a range of whole `_id` values in `forum_messages`, which the automatic `_id` index serves, so neither needs another index. Filters on `_id.thread` or `_id.seq` would scan the collection.
+
+The numbers in `thread-` and `fmsg-` IDs have the layout of Discord's IDs: the milliseconds since 2015, shifted left by 22 bits, and random low bits. The first message of a thread has the number after its thread. The worker reads and moves `chat_counters.next` in the same transaction, so each number is higher than every earlier one in the community, also with several workers. If the clock is behind the last number, the next one takes the millisecond after it until the clock has caught up. Threads and replies from before keep their small numbers and sort before all new ones, and an older worker beside a new one continues from the last number. New numbers do not fit exactly in a JavaScript number, so clients get them only as text or inside a cursor.
 
 New posts and replies are limited per member and forum channel, with one shared allowance for both: ten writes in ten seconds, then the channel's slowmode since that member's last post or reply. The owner, administrators and members with `BYPASS_SLOWMODE` (bit 52) in that channel skip slowmode, as in text channels, but not the burst limit. As in Discord since 23 February 2026, `MANAGE_MESSAGES`, `MANAGE_CHANNELS` and `MANAGE_THREADS` do not skip it. The worker answers `rate_limited` and stores nothing. The reply also has `retryAfterMs`, the wait until the same write would pass, and `slowmode`, true if slowmode ends last. Text channels answer the same way. A row stamped ahead of the clock never makes the wait longer than its limit, so the wait can then be too short, and the next refusal names the rest. Exact retries return their receipt first, so they are never limited or counted, and pin, lock and archive updates do not count either. The check reads the member's `forum_post_created` and `forum_reply_created` audit rows inside the write transaction, so a restart, a new session or a rejoin does not reset it, and concurrent writes conflict on the scope counter and check again. Audit rows hold the real time of the write. A message, its thread and its outbox event may be stamped later, because they never go before the thread's last activity. Keep forum audit rows for at least the longest slowmode (six hours).
 
@@ -627,6 +709,8 @@ A command from a sign-in whose membership a moderator ended answers `unauthorize
 
 ## Deadlines and lost answers
 
+The private `voice_review` command accepts up to 64 live seats from one community and returns one Boolean per seat in request order. Each batch checks current membership generations, timeouts and permissions in a snapshot. Like `voice_admit`, it is refused while this worker has an unresolved authority commit.
+
 The gateway gives a command five seconds, including its time in the queue. It allows two more for the worker's answer before it gives up the worker, which ends every session. One command is with the worker at a time and at most 32 wait; more are refused at once. A worker that reports `deadlines: 1` in its ping receives the time that is left, as `{"within_ms":4200,"command":{...}}`.
 
 The worker answers by that deadline, even if MongoDB does not. It keeps running, so nobody is signed out. Retries of a transaction stop at the same deadline. There are three outcomes without a result, which clients all see as 503:
@@ -669,13 +753,14 @@ Use a complete, validated database on a replica set. `--init` creates one. The a
 | community_settings | origin, community | Name, nullable validated description and HTTPS icon, nonnegative revision, which also counts changes of `direct` in policies |
 | role_config | origin, community | Nonnegative int64 revision; roles, assignments and channels arrays. A role has id, name, int32 position, nullable color, hoist and permissions as a decimal string. An assignment has member, int64 generation and roleIds. A channel has id, name, type, nullable parentId, int32 position, nullable topic, int64 slowmode, permissionsMode, overwrites and, for a forum, forum. An overwrite has type, id, nullable int64 generation, and allow and deny as decimal strings |
 | members | origin, community, member | Boolean active; nonnegative int64 generation; receipt only while active; optional canonical positive uint64 decimal string `discord_id` |
+| member_profiles | origin, community, member | Positive int64 generation; optional `username`, `global_name` and `avatar`, as a sign-in told them; deleted when the membership ends |
 | member_timeouts | origin, community, member | Pairwise member; positive int64 generation and until (Unix ms), nonnegative int64 revision, validated requestId; retained after expiry and generation replacement |
 | channel_tombstones | origin, community, channel | Nonnegative removal revision; retained to fence identifier reuse |
 | invites | origin, community, digest | Boolean revoked; int32 remaining (0 to 1000); int64 expires (Unix milliseconds). Rows from the invite commands also have id, inviter, maxUses (int32) and BSON datetime createdAt |
 | bans | origin, community, member | Pairwise actor, int64 createdAt (Unix ms), optional discord_id and reason; unique per Discord ID in a community; deleted when the ban is lifted |
 | audit | member (full member key), generation (int64), scoped transfer revision, scoped transfer, timeout, timeout removal, kick, ban, unban, invite, settings, channel or role request, or scoped forum event key | event: joined, left, kicked, banned, invite_created, invite_revoked, ownership_transferred, ownership_transfer_receipt, timeout_applied, timeout_removed, member_kicked, member_banned, member_unbanned, settings_changed, channel_changed, role_changed, forum_post_created, forum_reply_created, forum_thread_updated or message_deleted (with actor, actorGeneration, channel, seq, the author as target and createdAt), or reactions_removed (with actor, actorGeneration, channel, seq, createdAt and, unless it removed all, emoji and target; the key also has the actor and the request nonce); forum events include actor, actorGeneration, channel, thread and event-specific starterId, visibility, messageId or lifecycle booleans |
 | proofs | origin, community, proof (lowercase SHA-256 hex) | BSON datetime expires, TTL index with expireAfterSeconds 0 |
-| chat_counters | origin, community | int64 next, initially 0; optional int64 departures fence |
+| chat_counters | origin, community | int64 next, initially 0, the highest number given out: a forum write moves it to its time-based number, everything else by one; optional int64 departures fence |
 | messages | origin, community, channel, seq (int64) | author, content, BSON datetime createdAt, logical `messageId` decimal string and UTC `bucket` (legacy rows derive these from seq); optional attachments, replyTo (an earlier seq, int64) and BSON datetime editedAt, not before createdAt. A deleted message retains BSON datetime deletedAt and, on new tombstones, its original createdAt |
 | nonces | origin, community, channel, author, nonce | For a post: seq (int64), hash (SHA-256 hex of the content, or of content, files and parent), logical `messageId` and `bucket` for adapter parity. For an edit, a deletion or a removal of reactions: seq, `kind` (`edit`, `delete` or `reactions`) and, except for a deletion, hash. The hash goes when the message is deleted |
 | message_changes | origin, community, channel, change (int64 from 1, without gaps) | seq (int64) of the message, kind (`update`, also for reactions, or `delete`), ObjectId mark, BSON datetime createdAt; never pruned |

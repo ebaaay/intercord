@@ -56,6 +56,7 @@ defmodule Intercord.Gateway.MemberCommunityTest do
   # The test process stands in for the storage worker.
   setup %{community: community} do
     config = %{
+      voice_enabled: true,
       origin: @origin,
       community: community,
       slug: "retro",

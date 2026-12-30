@@ -139,7 +139,7 @@ fn every_command_during_a_timeout() {
     for command in commands() {
         if matches!(
             command.access,
-            Access::Public | Access::Proof | Access::SignOut
+            Access::Public | Access::Gateway | Access::Proof | Access::SignOut
         ) || ["renew", "leave"].contains(&command.op)
         {
             continue;
@@ -268,6 +268,7 @@ fn a_timeout_that_ends_during_a_request() {
 #[ignore = "supply a pinned local mongod for the private temporary server"]
 fn a_timeout_from_an_older_version_keeps_running() {
     let fixture = Fixture::create();
+    fixture.skip_final_check("it adds a timeout by hand");
     let (left, right) = start(&fixture);
     drop((left, right));
     let until = DateTime::now().timestamp_millis() + 600_000;

@@ -10,6 +10,7 @@ const MEMBER: &str = "m_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 #[ignore = "supply a pinned local mongod for the private temporary server"]
 fn finding_a_member_reads_one_row_in_a_large_community() {
     let fixture = Fixture::create();
+    fixture.skip_final_check("it adds members by hand");
     let mut port = Port::start(&fixture);
     let owner = format!("m_{}", "a".repeat(43));
     for (member, seed) in [(owner.as_str(), "owner"), (MEMBER, "member")] {
