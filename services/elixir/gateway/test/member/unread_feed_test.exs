@@ -76,6 +76,8 @@ defmodule Intercord.Gateway.Member.UnreadFeedTest do
 
     for {reply, number} <- Enum.with_index([
           %{ok: false, error: "unavailable"},
+          # A worker from before this command.
+          %{ok: false, error: "invalid"},
           %{allowed: [true]},
           %{allowed: [true, 1]},
           %{allowed: [true, true], extra: 1},
