@@ -664,6 +664,7 @@ defmodule Intercord.Gateway.Member.DirectoryTest do
         origin: @origin,
         community: id(),
         sign_in: session,
+        member: member,
         epoch: "e",
         seq: 0,
         monitor: make_ref()

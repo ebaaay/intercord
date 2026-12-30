@@ -146,6 +146,25 @@ session and the channel before each one, and again after every change of roles,
 channels or members. Notices that arrive close together are combined, up to two
 times a second.
 
+A host with `"memberTyping": {"version": 1}` in its metadata also says who is
+typing. A client that wants this watches with
+`{"op":"watch","channel":"general","typing":true}`. It sends
+`{"op":"typing","channel":"general"}` while its member types, and receives
+`{"op":"typing","channel":"general","members":["m_…"]}` with at most ten members.
+A mark lasts ten seconds in the client, or until a message of that member arrives.
+Nothing announces its end. The writer needs the right to post, which the worker
+checks at most once a minute and again after every change of roles, channels or
+members. A reader gets marks only if a check in the last minute has allowed the
+channel, and none while a change is being checked. A mark that waits when a change
+is announced is dropped. Marks can still pass for up to a minute after a right has
+ended without an announcement: through another gateway, directly in the database,
+because a sign-in expired, or because a change whose result was unclear was saved
+after it had been announced. On a host with voice chat a change is announced only
+after the voice seats have been checked, which a slow worker can delay by about
+five seconds. A socket passes on one mark in five seconds and receives one frame
+a second. Nothing is stored. Members on other gateways don't see the mark, and
+forum threads have none.
+
 All sockets of a gateway share one queue for these checks, about 30 a second, so
 that they never crowd out reads and posts. The price is delay on a busy host.
 Measured with everyone in one channel on a 4-core machine: with 240 sockets the
@@ -173,6 +192,14 @@ storage worker show the same.
 A member can have 20 live sockets, all sign-ins together. One more is closed with
 1013. The client then reads by polling and tries again, each time later, up to
 every 30 seconds.
+
+A member can send 600 frames in 60 seconds, all live sockets together, and a
+guest as many on each socket. Every frame counts, also a ping or one that the
+host does not know, and so does opening a socket. The next one ends its
+connection with 4008, the code Discord uses for its own limit of 120 on each
+connection. The client connects again as after a lost connection. It sends a
+ping every 15 seconds and two frames when it changes the channel, so this leaves
+room for about five changes a second for a whole minute.
 
 A client also reads its
 channel once a minute, in case a notice was lost or came to another gateway.
