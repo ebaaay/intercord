@@ -33,12 +33,19 @@ test("the display name is shown, else the user name, else the neutral label", ()
 test("a name that somebody else goes by gets the user name beside it", () => {
     assert.deepEqual(labels([{ global_name: "Ann", username: "ann1" }, { global_name: "A n-n", username: "ann2" }]),
         ["Ann (ann1)", "A n-n (ann2)"]);
-    // Somebody else's user name, whose owner keeps it.
+    // Somebody else's user name. Nobody keeps the plain name, or the copy could be the one that does.
     for (const copy of ["Alice", "ＡＬＩＣＥ", "a.l.i.c.e", "Al\u200dice ✨"]) {
         assert.deepEqual(labels([{ username: "alice" }, { global_name: copy, username: "mallory" }]),
-            ["alice", `${copy} (mallory)`], copy);
-        assert.deepEqual(labels([{ global_name: "Alice", username: "alice" }, { global_name: copy, username: "mallory" }]),
-            ["Alice", `${copy} (mallory)`], copy);
+            ["alice (alice)", `${copy} (mallory)`], copy);
+    }
+    for (const username of ["ann__", "ann"]) {
+        assert.deepEqual(labels([{ global_name: "Ann", username: "ann.smith" }, { global_name: "Ann", username }]),
+            ["Ann (ann.smith)", `Ann (${username})`], username);
+    }
+    // Nothing but symbols, and one that shows nothing.
+    for (const unseen of ["\u200b", "\u2800", " ", "\u{e0061}"]) {
+        assert.deepEqual(labels([{ global_name: "🌸", username: "ann1" }, { global_name: "🌸" + unseen, username: "ann2" }]),
+            ["🌸 (ann1)", `🌸${unseen} (ann2)`]);
     }
     // Only a community that invents people gives two the same user name.
     assert.deepEqual(labels([{ username: "alice" }, { username: "alice" }]), ["alice (aaaaaaaa)", "alice (bbbbbbbb)"]);
@@ -46,7 +53,7 @@ test("a name that somebody else goes by gets the user name beside it", () => {
 
 test("a name that copies another member's whole label stays apart", () => {
     const anns = [{ global_name: "Ann", username: "ann1" }, { global_name: "Ann", username: "ann2" }];
-    for (const copy of ["Ann (ann1)", "Ann （ann1）", "Ann [ann1]", "Ann (ann1)\u200b"]) {
+    for (const copy of ["Ann (ann1)", "Ann （ann1）", "Ann [ann1]", "Ann (ann1)\u200b", "Ann (ann1)\u2800", "Ann (ann1).", "Ann (ann1)☆"]) {
         assert.deepEqual(labels([...anns, { global_name: copy, username: "mallory" }]),
             ["Ann (ann1)", "Ann (ann2)", `${copy} (mallory)`], copy);
         assert.equal(labels([...anns, { global_name: copy }])[2], `${copy} (cccccccc)`, copy);
@@ -56,7 +63,7 @@ test("a name that copies another member's whole label stays apart", () => {
 
 test("a name that sounds like a rank, a mention or the neutral label is not used", () => {
     for (const name of ["Admin", "A D M I N", "⭐Moderator⭐", "owner", "everyone", "@here", "System", "Retro Judge",
-        "retro-judge!", "Member aaaaaaaa", "Mem\u200bber 12345678", "Аdmin", "Juliа", "Unknown member"]) {
+        "retro-judge!", "Member aaaaaaaa", "Mem\u200bber 12345678", "Member aaaaaaaa\u2800", "Member\u2800aaaaaaaa.", "օwner", "Ꭺnn", "Аdmin", "Juliа", "Unknown member"]) {
         assert.deepEqual(labels([{ global_name: name, username: "mallory" }], ["@everyone", "Retro Judge"]), ["mallory"], name);
         assert.deepEqual(labels([{ global_name: name }], ["Retro Judge"]), [neutral("a")], name);
     }
@@ -65,6 +72,16 @@ test("a name that sounds like a rank, a mention or the neutral label is not used
     }
     // Other alphabets are fine, also beside Latin words.
     for (const name of ["Анна", "Ελένη", "Ann Анна", "Member of the band"]) assert.deepEqual(labels([{ global_name: name }]), [name]);
+});
+
+test("a directory's role names are not used for a member either", async () => {
+    const host = directoryHost();
+    host.members = [{ id: id("a"), roleIds: [], global_name: "Retro Judge", username: "mallory" }];
+    host.head.owner = id("a");
+    host.head.roles = [{ ...everyone, id: "judge", name: "Retro Judge", position: 1 }, everyone];
+    const { directory } = await readMemberDirectory(undefined,
+        query => host.answer(query ? query.slice("?known=".length) : undefined));
+    assert.equal(directory.members[0].name, "mallory");
 });
 
 test("a directory's names reach the member, and a field that does not fit is dropped alone", async () => {

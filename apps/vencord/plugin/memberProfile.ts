@@ -47,15 +47,19 @@ export function pictureAddress(discordId: string, avatar: string) {
 // Words that sound like a rank or like Discord's mentions.
 const reserved = ["everyone", "here", "system", "owner", "admin", "administrator", "moderator", "mod", "unknownmember"];
 
-// What a reader takes a name for: without case, spacing, punctuation, symbols,
-// invisible characters or a font's variants of letters.
-function sound(text: string) {
-    const bare = text.normalize("NFKC").replace(/[\p{Default_Ignorable_Code_Point}\p{White_Space}\p{P}\p{S}]/gu, "").toLowerCase();
-    return bare || text;
-}
+// Characters that show nothing or only a gap.
+const unseen = /[\p{Default_Ignorable_Code_Point}\p{Cf}\p{White_Space}\u2800]/gu;
+const look = (text: string) => text.normalize("NFKC").replace(unseen, "").toLowerCase();
+
+// What a reader takes a name for: also without punctuation and symbols, unless
+// there is nothing else.
+const sound = (text: string) => look(text).replace(/[\p{P}\p{S}]/gu, "") || look(text);
 
 // Latin letters with look-alikes from another alphabet in one word.
-const mixed = /^(?=.*\p{Script=Latin})(?=.*[\p{Script=Cyrillic}\p{Script=Greek}])/u;
+const mixed = /^(?=.*\p{Script=Latin})(?=.*[\p{Script=Cyrillic}\p{Script=Greek}\p{Script=Armenian}\p{Script=Cherokee}])/u;
+
+// The neutral label, also between other signs.
+const neutral = /^[^\p{L}\p{N}]*member[^\p{L}\p{N}]+[\w-]{8}[^\p{L}\p{N}]*$/u;
 
 type Person = { id: string; profile?: Profile; };
 
@@ -70,36 +74,31 @@ export function forumMemberName(members: { id: string; name: string; }[], id: st
 }
 
 // What each member is called on screen. Anybody can copy a name, so one that
-// sounds like a rank or like the neutral label is not used, and one that another
-// member also goes by gets the user name beside it. So does one that ends in
-// brackets, or it could copy "Ann (ann1)" as a whole.
+// sounds like a rank or like the neutral label is not used. Where several go by
+// the same name, all of them get the user name beside it, and nobody keeps the
+// plain one. So does a name with brackets, or it could copy "Ann (ann1)" as a
+// whole.
 export function memberLabels(people: Person[], roles: string[]) {
     const ranks = new Set([...reserved, ...roles.map(sound)]);
     const taken = (text: string) => ranks.has(sound(text)) || text.split(/\s+/).some(word => mixed.test(word)) ||
-        /^\s*member\s+[\w-]{8}\s*$/iu.test(text.normalize("NFKC").replace(/\p{Default_Ignorable_Code_Point}/gu, ""));
-    const bracketed = (text: string) =>
-        /\p{Ps}.*\p{Pe}$/u.test(text.normalize("NFKC").replace(/[\p{Default_Ignorable_Code_Point}\p{White_Space}]/gu, ""));
-    const count = (of: (profile: Profile) => (string | undefined)[]) => {
-        const found = new Map<string, number>();
-        for (const { profile = {} } of people) {
-            for (const key of new Set(of(profile).flatMap(text => text ? [sound(text)] : []))) {
-                found.set(key, (found.get(key) ?? 0) + 1);
-            }
+        neutral.test(text.normalize("NFKC").replace(/[\p{Default_Ignorable_Code_Point}\p{Cf}]/gu, "").toLowerCase());
+    const names = new Map<string, number>();
+    for (const { profile: { global_name, username } = {} } of people) {
+        for (const key of new Set([global_name, username].flatMap(text => text ? [sound(text)] : []))) {
+            names.set(key, (names.get(key) ?? 0) + 1);
         }
-        return found;
-    };
-    const names = count(({ global_name, username }) => [global_name, username]);
-    const usernames = count(({ username }) => [username]);
+    }
 
-    return new Map(people.map(({ id, profile: { global_name: name, username } = {} }) => {
+    const chosen = people.map(({ id, profile: { global_name: name, username } = {} }) => {
         const short = id.slice(2, 10);
         const handle = username && !taken(username) ? username : undefined;
         const shown = name && !taken(name) ? name : handle;
-        if (!shown) return [id, neutralName(id)];
-        const key = sound(shown);
-        // Discord gives a user name to one account only, so its owner keeps it.
-        const own = username !== undefined && sound(username) === key;
-        const others = own ? usernames.get(key)! - 1 : names.get(key)! - (name && sound(name) === key ? 1 : 0);
-        return [id, others > 0 || bracketed(shown) ? `${shown} (${own && others > 0 ? short : handle ?? short})` : shown];
-    }));
+        if (!shown) return { id, label: neutralName(id) };
+        const beside = names.get(sound(shown))! > 1 || /\p{Ps}.*\p{Pe}/u.test(look(shown));
+        return { id, label: beside ? `${shown} (${handle ?? short})` : shown, exact: `${shown} (${short})` };
+    });
+    // Only a community that invents people has two with one user name.
+    const finished = new Map<string, number>();
+    for (const { label } of chosen) finished.set(look(label), (finished.get(look(label)) ?? 0) + 1);
+    return new Map(chosen.map(({ id, label, exact }) => [id, finished.get(look(label))! > 1 && exact ? exact : label]));
 }

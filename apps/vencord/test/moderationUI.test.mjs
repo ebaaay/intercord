@@ -336,6 +336,14 @@ test("a host that asks to wait did nothing, but does not settle an unclear attem
     assert.deepEqual([unclear.calls.length, unclear.closed.length], [3, 1]);
 });
 
+test("the ban window still names the account after the person has left", async () => {
+    const named = { ...person(bob), discordId: "175928847299117063", profile: { global_name: "Bo" } };
+    const open = await dialog("ban", {}, { ...directory, members: [person(me, [staff]), named] });
+    open.place.update({ ...directory, members: [person(me, [staff])] });
+    await open.ui.settle();
+    assert.match(open.ui.text(), /Discord account 175928847299117063/);
+});
+
 test("the title is text, and an ID tells two members with the same short name apart", async () => {
     const titles = [], twin = id("F");
     const { session } = visit();
