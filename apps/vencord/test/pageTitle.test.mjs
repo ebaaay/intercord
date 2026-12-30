@@ -15,3 +15,12 @@ test("the page title names the open community through Discord's own hook", () =>
     assert.deepEqual(given.at(0), { location: "Retro Games", subsection: undefined });
     assert.deepEqual(given.at(-1), { location: undefined, subsection: "#general" });
 });
+
+test("renaming the shortcut leaves the opening title alone, so the community's name stays in front", () => {
+    const given = [];
+    const runtime = createRuntime();
+    const { OpeningTitle } = runtime.load("PageTitle.tsx", "OpeningTitle", { findByCodeLazy: () => ({ location }) => given.push(location) });
+    runtime.render(OpeningTitle, { name: "My shortcut" });
+    runtime.render(OpeningTitle, { name: "Renamed" });
+    assert.deepEqual([...new Set(given)], ["My shortcut"]);
+});
