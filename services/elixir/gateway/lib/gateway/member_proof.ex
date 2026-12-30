@@ -18,8 +18,11 @@ defmodule Intercord.Gateway.MemberProof do
   contract. A verifier must not coerce one layout into another.
   """
 
+  alias Intercord.Gateway.Member.Profile
+
   @legacy_keys ~w(iss aud community_id sub jti iat exp intent)
   @bound_keys ~w(iss aud community_id discord_id sub jti iat exp intent)
+  @profile_keys ~w(iss aud community_id discord_id sub jti username global_name avatar)
   @max_ms 120_000
   @max_discord_id 18_446_744_073_709_551_615
   @unauthorized {:error, 401}
@@ -36,6 +39,38 @@ defmodule Intercord.Gateway.MemberProof do
   end
 
   def verify(_, _), do: @unauthorized
+
+  @doc """
+  The profile statement of the sign-in service, as the fields that it names. It
+  counts only for the account, member and proof ID that it names, so it needs no
+  times of its own: the proof or offer has them.
+  """
+  def profile(config, "ipr1." <> body, %{discord_id: discord_id, member: member, jti: jti})
+      when byte_size(body) in 1..2043 do
+    %{issuer: issuer, origin: origin, community: community} = config
+
+    with {:ok, pairs, claims} <- signed_claims(config, "ipr1.", body),
+         true <- Enum.map(pairs, &elem(&1, 0)) == @profile_keys,
+         %{
+           "iss" => ^issuer,
+           "aud" => ^origin,
+           "community_id" => ^community,
+           "discord_id" => ^discord_id,
+           "sub" => ^member,
+           "jti" => ^jti
+         } <- claims,
+         fields = claims |> Map.take(Profile.fields()) |> Map.reject(&is_nil(elem(&1, 1))),
+         true <- Profile.fit?(fields) do
+      {:ok, fields}
+    else
+      _ -> :error
+    end
+  rescue
+    ArgumentError -> :error
+    ErlangError -> :error
+  end
+
+  def profile(_, _, _), do: :error
 
   # `icp1` has two exact ordered layouts. The eight-claim form is the
   # pre-#165 unbound proof; the nine-claim form is the #165-era bound proof.
