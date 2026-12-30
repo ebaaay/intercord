@@ -146,6 +146,20 @@ defmodule Intercord.Gateway.MemberCommunityTest do
     refute_received {:"$gen_call", _, _}
   end
 
+  test "only the v10 history GET is routed and it requires the configured origin" do
+    path = "/api/v10/channels/123/messages"
+    missing = %{"message" => "404: Not Found", "code" => 0}
+
+    for {method, url} <- [{:post, path}, {:delete, path <> "?limit=1"}, {:get, "/api/v10"},
+          {:get, "/api/v10/guilds/123?limit=1"}, {:get, "/api/v10/channels/0123/messages"}] do
+      assert send_to(request(), method, url) |> json_response(404) == missing
+    end
+
+    conn = %{request() | host: "elsewhere.test"}
+    assert get(conn, path) |> json_response(404) == missing
+    refute_received {:"$gen_call", _, _}
+  end
+
   test "discovery and metadata name the configured community", %{community: community} do
     assert get(request(), "/.well-known/communities") |> json_response(200) == %{
              "version" => 1,
