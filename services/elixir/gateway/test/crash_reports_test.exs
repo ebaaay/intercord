@@ -3,7 +3,7 @@ defmodule Intercord.Gateway.CrashReportsTest do
   # marker stands for a message text, bearer, proof or answer.
   use ExUnit.Case, async: false
 
-  alias Intercord.Gateway.{LabStore, MemberStore, NoticeTurns, UploadSlots, VoiceLeases}
+  alias Intercord.Gateway.{LabStore, MemberStore, NoticeTurns, UploadSlots, VoiceLeases, WorkerLine}
 
   @moduletag :capture_log
 
@@ -129,7 +129,7 @@ defmodule Intercord.Gateway.CrashReportsTest do
 
   test "an answer of the worker that cannot be handled is not logged" do
     pid = store()
-    current = %{from: :nobody, id: make_ref(), timer: make_ref(), max_reply: 1_000, authority: nil}
+    current = %{from: :nobody, id: make_ref(), timer: make_ref(), max_reply: 1_000, names: [], began: 0, authority: nil}
     :sys.replace_state(pid, &%{&1 | port: :worker, current: current})
     send(pid, {:worker, {:data, Jason.encode!(%{ok: true, content: "MARKER-answer"})}})
     quiet_exit(pid)
@@ -143,8 +143,8 @@ defmodule Intercord.Gateway.CrashReportsTest do
     command = %{op: "post", session: "MARKER-session", content: "MARKER-text"}
     caller = Task.async(fn -> MemberStore.request(command) end)
 
-    Stream.repeatedly(fn -> :sys.get_state(pid).waiting end)
-    |> Enum.find(&(:queue.len(&1) == 1))
+    Stream.repeatedly(fn -> :sys.get_state(pid).line end)
+    |> Enum.find(&(WorkerLine.waiting(&1) == 1))
 
     spawn(fn -> catch_exit(GenServer.call(pid, :fail)) end)
     assert {_, _} = quiet_exit(pid)

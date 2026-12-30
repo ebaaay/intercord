@@ -261,14 +261,14 @@ defmodule Intercord.Gateway.Member.ProfileTest do
   end
 
   test "only a worker that says so keeps profiles", %{config: config} do
-    alias Intercord.Gateway.MemberStore
+    alias Intercord.Gateway.{MemberStore, WorkerLine}
 
     state = %{
       port: :worker,
-      current: %{from: :connect, timer: make_ref(), max_reply: 1024},
+      current: %{from: :connect, timer: make_ref(), max_reply: 1024, names: [], began: 0},
       origin: config.origin,
       community: config.community,
-      waiting: :queue.new(),
+      line: WorkerLine.new(),
       deadlines: false,
       told: nil
     }

@@ -4,6 +4,7 @@ import { existsSync } from "node:fs";
 // The first argument says how it answers a ping.
 const mode = process.argv[2];
 let input = Buffer.alloc(0);
+let turns = 0;
 
 function reply(value) {
     const body = Buffer.from(JSON.stringify(value));
@@ -24,7 +25,12 @@ function answer(text) {
             ...(mode === "deadlines" && { deadlines: 1 })
         });
     if (op === "exit") process.exit();
-    if (op === "echo" || op === "voice_admit") reply({ ok: true, received: text });
+    if (["echo", "voice_admit", "post", "history", "directory", "roles", "read_state", "ownership"].includes(op)) reply({ ok: true, received: text, turn: ++turns });
+    // Names the member that the test gave, as the worker does for a sign-in.
+    if (["auth", "join", "renew"].includes(op)) {
+        const { member, sign_in, active = true } = frame.command ?? frame;
+        reply({ ok: true, active, member, ...(sign_in && { sign_in }) });
+    }
     if (op === "size") {
         const empty = JSON.stringify({ ok: true, fill: "" }).length;
         reply({ ok: true, fill: "x".repeat((frame.command ?? frame).bytes - empty) });

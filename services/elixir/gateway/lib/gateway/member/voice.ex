@@ -154,6 +154,7 @@ defmodule Intercord.Gateway.Member.Voice do
     case authorize_voice(session, lease.channel, lease.seat) do
       {:ok, _} = allowed -> allowed
       {:error, code} = refused when code in [:not_sent, :not_committed] -> refused
+      {:error, {:rate_limited, _, _}} = refused -> refused
       {:error, code} -> deny_voice_lease(scope, token, session, code)
     end
   end
