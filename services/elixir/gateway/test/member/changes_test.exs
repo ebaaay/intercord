@@ -28,6 +28,7 @@ defmodule Intercord.Gateway.Member.ChangesTest do
     {"POST", {:community, "/bans/removals"}, :keeps_voice},
     {"POST", {:community, "/ownership/transfer"}, :transfers},
     {"POST", {:community, "/ownership/consent"}, :keeps_voice},
+    {"POST", {:community, "/read-state"}, :keeps_voice},
     {"POST", {:community, "/invites"}, :keeps_voice},
     {"POST", {:community, "/invites/revoke"}, :keeps_voice},
     {"POST", {:community, "/attachments"}, :keeps_voice},
@@ -38,6 +39,11 @@ defmodule Intercord.Gateway.Member.ChangesTest do
     {"POST", {:community, "/channels/:id/messages"}, :keeps_voice},
     {"PATCH", {:community, "/channels/:id/messages/:id"}, :keeps_voice},
     {"DELETE", {:community, "/channels/:id/messages/:id"}, :keeps_voice},
+    {"PUT", {:community, "/channels/:id/messages/:id/reactions/:id/@me"}, :keeps_voice},
+    {"DELETE", {:community, "/channels/:id/messages/:id/reactions/:id/@me"}, :keeps_voice},
+    {"DELETE", {:community, "/channels/:id/messages/:id/reactions/:id/:id"}, :keeps_voice},
+    {"DELETE", {:community, "/channels/:id/messages/:id/reactions/:id"}, :keeps_voice},
+    {"DELETE", {:community, "/channels/:id/messages/:id/reactions"}, :keeps_voice},
     {"POST", {:community, "/voice/admit"}, :keeps_voice},
     {"POST", {:community, "/voice/grant"}, :keeps_voice},
     {"POST", {:community, "/voice/renew"}, :keeps_voice},
@@ -57,7 +63,17 @@ defmodule Intercord.Gateway.Member.ChangesTest do
   end
 
   defp url({:community, path}), do: community() <> url(path)
-  defp url(path), do: path |> String.replace("/messages/:id", "/messages/msg-1") |> String.replace(":id", "thread-1")
+
+  defp url(path) do
+    for {part, id} <- [
+          {"/messages/:id", "/messages/msg-1"},
+          {"/reactions/:id/:id", "/reactions/:id/m_" <> String.duplicate("A", 43)},
+          {"/reactions/:id", "/reactions/%F0%9F%91%8D"},
+          {":id", "thread-1"}
+        ],
+        reduce: path,
+        do: (path -> String.replace(path, part, id))
+  end
 
   defp send_empty(conn, method, route),
     do: dispatch(conn, @endpoint, method, url(route), if(method == "DELETE", do: nil, else: "{}"))
@@ -162,6 +178,8 @@ defmodule Intercord.Gateway.Member.ChangesTest do
     {:ok, proof} = MemberProof.verify(config, issue(key, me).token)
     offer = MemberProof.offer(config, proof, 0)
     asked = [active(me)]
+    reacted = %{changed: true, reactions: [%{emoji: "👍", count: 1, me: true}]}
+    reactions = "/channels/:id/messages/:id/reactions"
 
     [
       {"POST", {:community, "/membership/resume"}, %{proof: issue(key, me).token}, asked, :not_told},
@@ -170,6 +188,10 @@ defmodule Intercord.Gateway.Member.ChangesTest do
       {"POST", {:community, "/membership/session/renew"}, %{next: sha("next")}, asked, :not_told},
       {"POST", {:community, "/ownership/consent"}, %{revision: 1}, [%{member: me, generation: 1, revision: 1}],
        :not_told},
+      {"POST", {:community, "/read-state"},
+       %{revision: 0, marks: [%{channel: "general", message: "msg-1", unread: false}]},
+       [%{member: me, sign_in: "s", changed: true, revision: 1,
+         positions: [%{channel: "general", message: "msg-1"}]}], :not_told},
       {"PUT", {:community, "/settings"},
        %{
          revision: 1,
@@ -198,6 +220,11 @@ defmodule Intercord.Gateway.Member.ChangesTest do
        asked ++ [%{message: Map.put(text, :editedAt, time), replay: false}], :not_told},
       {"DELETE", {:community, "/channels/:id/messages/:id"}, %{nonce: "n"}, asked ++ [%{id: "msg-1", replay: false}],
        :not_told},
+      {"PUT", {:community, reactions <> "/:id/@me"}, nil, [reacted], :not_told},
+      {"DELETE", {:community, reactions <> "/:id/@me"}, nil, [reacted], :not_told},
+      {"DELETE", {:community, reactions <> "/:id/:id"}, %{nonce: "n"}, [reacted], :not_told},
+      {"DELETE", {:community, reactions <> "/:id"}, %{nonce: "n"}, [reacted], :not_told},
+      {"DELETE", {:community, reactions}, %{nonce: "n"}, [reacted], :not_told},
       {"POST", {:community, "/forums/:id/threads"}, %{nonce: "n", title: "A bug", tags: [], content: "Hi"},
        asked ++ [%{thread: thread, starter: starter, replay: false}], :not_told},
       {"POST", {:community, "/threads/:id/messages"}, %{nonce: "n", content: "Hi"},
@@ -454,7 +481,8 @@ defmodule Intercord.Gateway.Member.ChangesTest do
     assert Enum.sort(keeps -- voice) == Enum.sort(for {method, route, _, _, _} <- samples, do: {method, route})
 
     for {method, route, body, replies, told} <- samples do
-      status = if method == "DELETE", do: 204, else: 200
+      # Without a reaction, the answer still names the others.
+      status = if method == "DELETE" and not (inspect(route) =~ "/reactions"), do: 204, else: 200
       assert outcome(method, route, body, replies) == {status, 1, told}, "#{method} #{inspect(route)}"
     end
   end

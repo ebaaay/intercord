@@ -21,8 +21,9 @@ defmodule Intercord.Gateway.VoiceSignalTest do
     }
 
     for %{"name" => name, "changes" => changes, "outcome" => expected} <- @vectors["resume"] do
+      {exists, changes} = Map.pop(changes, "exists", true)
       changes = Map.new(changes, fn {key, value} -> {String.to_existing_atom(key), value} end)
-      {deadlines, request} = Map.split(changes, [:hold_until, :lease_until])
+      {deadlines, request} = Map.split(changes, [:hold_until, :lease_until, :answered])
 
       wire =
         join
@@ -35,7 +36,8 @@ defmodule Intercord.Gateway.VoiceSignalTest do
 
       assert decoded["channel_id"] == wire.channel_id
       assert decoded["seat"] == wire.seat
-      held = Map.merge(seat, Map.merge(%{hold_until: 1_200, lease_until: 2_000}, deadlines))
+      state = Map.merge(%{hold_until: 1_200, lease_until: 2_000, answered: true}, deadlines)
+      held = if exists, do: Map.merge(seat, state)
       request = seat |> Map.put(:bearer_until, 2_000) |> Map.merge(request)
       assert to_string(VoiceResume.decision(held, request, 1_000)) == expected, name
     end

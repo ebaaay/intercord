@@ -335,7 +335,7 @@ export default definePlugin({
         group: true,
         replacement: [
             {
-                match: /(\i)(?=\(\i\.memo\(function\(\i\)\{let \i,\{channel:\i,connectChannelDragSource:\i,connectChannelDropTarget:\i,disableManageChannels:\i,position:\i,sortingPosition:\i,hideIcon:)/,
+                match: /(\i\.memo)(?=\(function\(\i\)\{let \i,\{channel:\i,connectChannelDragSource:\i,connectChannelDropTarget:\i,disableManageChannels:\i,position:\i,sortingPosition:\i,hideIcon:)/,
                 replace: "$self.captureCategory($1)"
             },
             {
@@ -344,9 +344,10 @@ export default definePlugin({
             }
         ]
     }, {
-        find: "GuildContextMenu: user cannot be undefined",
+        // Only the server menu takes hideSettings this way. Its assertion text is gone in newer builds.
+        find: /function \i\(\i\)\{var \i;let [^{}]{0,60}\{[^{}]{0,80}hideSettings:\i[,}]/,
         replacement: {
-            match: /function (\i)\(\i\)\{(?=var \i;let .{0,100}hideSettings:.{0,250}GuildContextMenu: user cannot be undefined)/,
+            match: /function (\i)\(\i\)\{(?=var \i;let [^{}]{0,60}\{[^{}]{0,80}hideSettings:\i[,}])/,
             replace: "$self.bindGuildMenu($1);$&"
         }
     }],

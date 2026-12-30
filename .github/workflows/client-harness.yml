@@ -21,6 +21,11 @@ concurrency:
 jobs:
   discord-web:
     if: ${{ !inputs.nvda }}
+    # Canary gets Discord's changes first, so a patch that no longer fits shows up there days earlier.
+    strategy:
+      fail-fast: false
+      matrix:
+        channel: [stable, canary]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     defaults:
@@ -43,7 +48,7 @@ jobs:
       - run: npm run setup
       # Chromium's sandbox needs user namespaces, which Ubuntu 24.04 restricts. This machine is thrown away.
       - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-      - run: npm run check
+      - run: npm run check -- --channel ${{ matrix.channel }}
   # The same scenarios in Vesktop's own release, with the plugin's native code.
   vesktop:
     if: ${{ !inputs.nvda }}

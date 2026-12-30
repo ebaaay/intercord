@@ -162,6 +162,13 @@ test("a page with impossible changes is refused whole", () => {
     ]) assert.throws(() => parseMessagePage(bad, undefined, since), JSON.stringify(bad));
 });
 
+test("a short message page can continue from its oldest message", () => {
+    const cursor = historyCursor(7);
+    assert.equal(parseMessagePage(page([row(7), row(8)], { nextCursor: cursor })).nextCursor, cursor);
+    assert.throws(() => parseMessagePage(page([row(7), row(8)], { nextCursor: historyCursor(8) })));
+    assert.throws(() => parseMessagePage(page([], { nextCursor: cursor })));
+});
+
 test("a full page and a hundred changed messages may all have different authors", () => {
     const author = number => "m_" + String(number).padStart(43, "A");
     const updated = Array.from({ length: 100 }, (_, i) => row(i + 1, { authorId: author(i + 1), editedAt: later }));

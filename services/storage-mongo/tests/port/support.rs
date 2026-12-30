@@ -70,7 +70,8 @@ impl Port {
                 == json!({
                     "ok":true,"origin":ORIGIN,"communityId":COMMUNITY,"direct":true,
                     "historyPagination":1, "deadlines":1, "invites":1, "messageAttachments":1,
-                    "forumPagination":1, "memberDirectory":1, "messageActions":1,
+                    "forumPagination":1, "memberDirectory":1, "messageActions":1, "messageReactions":1,
+                    "readState":1,
                     "attachmentLimits":{"version":1,"maxFileBytes":max_file_bytes,"maxFilesPerMessage":max_files}
                 })
         );
@@ -89,6 +90,10 @@ impl Port {
     }
 
     pub fn send_bytes(&mut self, body: &[u8]) -> Value {
+        serde_json::from_slice(&self.send_raw(body)).unwrap()
+    }
+
+    pub fn send_raw(&mut self, body: &[u8]) -> Vec<u8> {
         let input = self.0.stdin.as_mut().unwrap();
         input.write_all(&(body.len() as u32).to_be_bytes()).unwrap();
         input.write_all(body).unwrap();
@@ -100,7 +105,7 @@ impl Port {
         assert!((1..=12 * 1024 * 1024).contains(&n));
         let mut bytes = vec![0; n as usize];
         output.read_exact(&mut bytes).unwrap();
-        serde_json::from_slice(&bytes).unwrap()
+        bytes
     }
 
     pub fn send(&mut self, message: Value) -> Value {
@@ -117,7 +122,7 @@ impl Port {
             Some(why) => json!({"ok":false,"error":"unauthorized","because":why}),
             None => json!({"ok":false,"error":expected}),
         };
-        assert!(self.send(request) == expected);
+        assert_eq!(self.send(request.clone()), expected, "request: {request}");
     }
 
     /// The wait in milliseconds of a refused write, and whether slowmode is

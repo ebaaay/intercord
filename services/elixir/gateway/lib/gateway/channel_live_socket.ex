@@ -5,13 +5,14 @@ defmodule Intercord.Gateway.ChannelLiveSocket do
   """
   @behaviour WebSock
 
-  alias Intercord.Gateway.{LiveFeed, MemberStore, MessageWatch}
+  alias Intercord.Gateway.{LiveFeed, MemberStore, MessageWatch, ReadFeed}
   alias Intercord.Gateway.Member.Fields
 
   @max_frame 256
   @max_retries 5
   @retry_ms 250
   @max_pending 32
+  @reads_ms 1_000
 
   @impl true
   def init({origin, community, session, cursor}) do
@@ -55,6 +56,10 @@ defmodule Intercord.Gateway.ChannelLiveSocket do
           do: {:ok, %{state | watch: MessageWatch.watch(state.watch, channel)}},
           else: {:stop, :normal, 1008, state}
 
+      # Only on request: an older client closes on a frame it does not know.
+      {:ok, %{"op" => "reads"} = ask} when map_size(ask) == 1 ->
+        handle_info(:follow_reads, state)
+
       _ ->
         {:stop, :normal, 1008, state}
     end
@@ -89,6 +94,37 @@ defmodule Intercord.Gateway.ChannelLiveSocket do
       :revoked -> {:stop, :normal, 1008, state}
     end
   end
+
+  # The first frame says that later changes will be announced, so a client that
+  # reads its state now misses none.
+  def handle_info(:follow_reads, state) do
+    case ReadFeed.subscribe({state.origin, state.community}, state.sign_in) do
+      :ok ->
+        {:push, [encode(%{op: "reads"})], state}
+
+      {:error, :revoked} ->
+        {:stop, :normal, 1008, state}
+
+      {:error, :temporary} ->
+        Process.send_after(self(), :follow_reads, :rand.uniform(@retry_ms * @max_retries))
+        {:ok, state}
+    end
+  end
+
+  def handle_info({:reads, sign_in}, %{sign_in: sign_in} = state), do: {:ok, state}
+
+  # Every frame needs a check by the one storage worker, and the client then reads
+  # its state again. So changes within a second or two share one frame, and the
+  # sockets of one member do not all ask at the same moment.
+  def handle_info({:reads, _}, %{reads_due: true} = state), do: {:ok, state}
+
+  def handle_info({:reads, _}, state) do
+    Process.send_after(self(), :reads_due, @reads_ms + :rand.uniform(@reads_ms))
+    {:ok, Map.put(state, :reads_due, true)}
+  end
+
+  def handle_info(:reads_due, state),
+    do: deliver(%{op: "reads"}, Map.delete(state, :reads_due))
 
   def handle_info({:reauthorize, attempt}, %{pending: frames} = state),
     do: flush(frames, attempt, Map.delete(state, :pending))

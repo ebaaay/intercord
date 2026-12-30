@@ -1,7 +1,7 @@
 defmodule Intercord.Gateway.Application do
   use Application
 
-  alias Intercord.Gateway.{Endpoint, LabStore, LiveFeed, MemberConfig, MemberStore, NoticeTurns, Retro, WebSocketFile}
+  alias Intercord.Gateway.{Endpoint, LabStore, LiveFeed, MemberConfig, MemberStore, NoticeTurns, ReadFeed, Retro, WebSocketFile}
 
   @impl true
   def start(_type, _args) do
@@ -20,6 +20,7 @@ defmodule Intercord.Gateway.Application do
           [
             {MemberStore, Map.take(config, [:origin, :community, :executable])},
             {Intercord.Gateway.VoiceLeases, []},
+            ReadFeed,
             {Intercord.Gateway.UploadSlots, []},
             NoticeTurns,
             LiveFeed,
@@ -49,7 +50,7 @@ defmodule Intercord.Gateway.Application do
 
   defp demo_children do
     directory = Retro.load!(Application.get_env(:gateway, :retro_roles_path))
-    Application.put_env(:gateway, :retro_directory, directory)
+    Retro.put_directory(directory)
 
     stores =
       case Application.get_env(:gateway, :lab) do
@@ -57,6 +58,6 @@ defmodule Intercord.Gateway.Application do
         lab -> [{LabStore, lab}]
       end
 
-    stores ++ [NoticeTurns, LiveFeed, Endpoint]
+    stores ++ [NoticeTurns, Intercord.Gateway.PublicLiveSlots, LiveFeed, Endpoint]
   end
 end

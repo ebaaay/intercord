@@ -63,7 +63,8 @@ these places:
   [Discord saw with Cassandra](https://discord.com/blog/how-discord-stores-billions-of-messages).
   Edits and deletions must be conditional on the stored author, and a row
   without an author must read as deleted.
-- Keep the deleted row as a marker with its deletion time. Do not delete it, or
+- Keep the deleted row as a marker with its deletion time and its original
+  creation time, from which its Discord-shaped ID derives. Do not delete it, or
   its number could be given out again. With Snowflake IDs that risk is gone, but
   replies still need to know that their parent was deleted.
 - Take the next number of the change log with a conditional update on one row per
@@ -90,6 +91,49 @@ these places:
   [advises against mixing](https://docs.scylladb.com/manual/stable/features/lwt.html)
   conditional and plain writes to the same rows.
 
+## Reactions
+
+```sql
+CREATE TABLE message_reactions (
+    origin text,
+    community text,
+    channel text,
+    message_id text,
+    counts frozen<list<tuple<text, bigint>>> static,
+    member text,
+    emojis map<text, timestamp>,
+    PRIMARY KEY ((origin, community, channel, message_id), member)
+);
+```
+
+One partition holds all reactions of a message, at most one row per member. The
+static column is the counts row of the MongoDB adapter. A page reads the static
+column and the reader's own row.
+
+- MongoDB changes the member's row, the counts, the change log and the limit in
+  one transaction. In ScyllaDB, a
+  [conditional batch](https://docs.scylladb.com/manual/stable/features/lwt.html)
+  within the partition covers the member's row and the counts, on the condition
+  that the counts are still what was read. That also keeps the limit of 20
+  emoji when two members add different ones at once.
+- A moderator who removes one emoji from everybody, or all emoji, changes one row
+  per member who reacted, also of former members. That is too much for one batch
+  in a large community. So the conditional write changes only the static column:
+  it takes the emoji out of the counts and notes the removal under a new number.
+  Each entry of a member needs the number that was current when it was added, so
+  that readers ignore older entries at once and a later reaction counts again.
+  A repair worker deletes the ignored entries afterwards. This needs a static
+  `removals frozen<map<text, bigint>>`, and `emojis` must hold the number beside
+  the time. A repeated request finds its receipt and removes nothing newer.
+- The log row comes after that batch, as for edits. A repeated request finds the
+  reaction in place, so the adapter must write a log row that a crash left out.
+- The batch cannot check that the message still exists, because that is another
+  partition. A deletion marks the message first and then deletes the partition.
+  A reaction that slipped in between must be removed by the same repair worker,
+  and readers ignore reactions of a deleted message.
+- "Who reacted" reads the partition in member order and filters by emoji.
+- The limit per member needs a conditional update on one row.
+
 ## Forum write limits
 
 The limit on forum posts and replies needs its own table, partitioned by
@@ -103,9 +147,40 @@ transaction. The adapter needs a replacement, such as a conditional update on
 one row per partition, so that two concurrent writes cannot both pass. An exact
 retry must still return its receipt without counting.
 
-## Settings and channel changes
+## Read state
 
-Each change of the community's settings or of one channel writes one audit row,
+MongoDB keeps one row per member with a map of channels. That row is one
+partition here:
+
+```sql
+CREATE TABLE read_states (
+    origin text,
+    community text,
+    member text,
+    channel text,
+    generation bigint STATIC,
+    revision bigint STATIC,
+    window_at timestamp STATIC,
+    writes int STATIC,
+    last_read bigint,
+    changed_revision bigint,
+    marked_unread boolean,
+    unread_revision bigint,
+    PRIMARY KEY ((origin, community, member), channel)
+);
+```
+
+Keep `unread_revision` when the member reads forward, and use zero if it is
+absent. Read the partition, then write all changed channels in one batch that is
+conditional on `revision`. The batch stays in one partition, so it needs one
+lightweight transaction. A departure deletes the channels and raises
+`generation` in the same kind of batch. Without a transaction over the
+membership row, a mark can still land just after a departure, so readers must
+compare `generation` with the membership.
+
+## Settings, channel and role changes
+
+Each change of the community's settings, one channel or one role writes one audit row,
 keyed by scope, event and request ID. It is also the receipt: an exact retry by
 the same membership returns it, and anything else under that ID conflicts. Look
 it up by its full key. The limit of ten changes in ten seconds counts the rows of

@@ -33,7 +33,7 @@ pub const WORKER_RIGHTS: &[&str] = &[
 
 /// Everything a community stores. The second community must have a row in each,
 /// or an unchanged snapshot would say nothing about that collection.
-const COLLECTIONS: [&str; 24] = [
+const COLLECTIONS: [&str; 27] = [
     "attachment_nonces",
     "attachments",
     "audit",
@@ -49,6 +49,7 @@ const COLLECTIONS: [&str; 24] = [
     "members",
     "message_changes",
     "message_limits",
+    "message_reactions",
     "messages",
     "nonces",
     "outbox",
@@ -56,6 +57,8 @@ const COLLECTIONS: [&str; 24] = [
     "ownership_consents",
     "policies",
     "proofs",
+    "reaction_limits",
+    "read_states",
     "role_config",
     "upgrades",
 ];
@@ -224,10 +227,19 @@ fn change(op: &str, seed: &str, channel: &str, message: &str, nonce: &str) -> Va
     body
 }
 
+fn react(seed: &str, channel: &str, message: &str, reacted: bool) -> Value {
+    json!({"op":"react","session":hash(seed),"channel":channel,"message":message,
+        "emoji":"👍","reacted":reacted})
+}
+
 fn read(seed: &str, channel: &str) -> Value {
     json!({"op":"history","session":hash(seed),"channel":channel})
 }
 
+fn mark(seed: &str, revision: i64, message: &str) -> Value {
+    json!({"op":"mark_read","session":hash(seed),"revision":revision,
+        "marks":[{"channel":"news","message":message,"unread":false}]})
+}
 fn ban(seed: &str, target: &str) -> Value {
     json!({"op":"ban","session":hash(seed),"target":target,"request_id":"request"})
 }
@@ -338,8 +350,11 @@ fn foreign_session(port: &mut Port, seed: &str) {
     for request in [
         read(seed, "general"),
         say(seed, "general", &test_nonce(), "foreign"),
+        mark(seed, 0, "msg-1"),
+        owned("read_state", seed),
         change("message_edit", seed, "general", "msg-1", &test_nonce()),
         change("message_delete", seed, "general", "msg-1", &test_nonce()),
+        react(seed, "general", "msg-1", true),
         owned("auth", seed),
         owned("channels", seed),
         owned("ownership", seed),
@@ -590,10 +605,19 @@ fn communities_sharing_a_database_stay_separate() {
         assert_eq!(two.send(consent(seed, 0))["ok"], true);
     }
 
+    // Bob reads the same channel in both.
+    assert_eq!(two.send(mark("bob-2", 0, "msg-2"))["revision"], 1);
     // Bob changes messages of the same channel, number and nonce in both.
     let [edit, delete, last]: [String; 3] = std::array::from_fn(|_| test_nonce());
     let edited = change("message_edit", "bob-2", "news", "msg-2", &edit);
     assert_eq!(two.send(edited)["ok"], true);
+    for reply in [
+        two.send(react("ann-2", "news", "msg-1", true)),
+        one.send(react("ann-1", "news", "msg-1", true)),
+        one.send(react("ann-1", "general", "msg-1", true)),
+    ] {
+        assert_eq!(reply["reactions"][0]["count"], 1, "{reply}");
+    }
 
     keep_proofs(&db);
     let second = snapshot(&fixture, &db, SECOND);
@@ -632,6 +656,33 @@ fn communities_sharing_a_database_stay_separate() {
         [everyone.to_vec(), vec![dan.clone()]]
     );
 
+    let gone = one.send(react("ann-1", "news", "msg-1", false));
+    assert_eq!(
+        (&gone["changed"], &gone["reactions"]),
+        (&json!(true), &json!([]))
+    );
+    let mut seen = json!({"op":"message_page","session":hash("ann-2"),"channel":"news"});
+    seen["with"] = json!(["reactions"]);
+    let seen = two.send(seen);
+    let first = &seen["messages"][0];
+    assert_eq!(
+        first["reactions"],
+        json!([{"emoji":"👍","count":1,"me":true}])
+    );
+
+    // His marks in the first do not count in the second, nor the other way.
+    assert_eq!(
+        one.send(owned("read_state", "bob-1"))["positions"],
+        json!([])
+    );
+    for (revision, message) in [(0, "msg-1"), (1, "msg-10")] {
+        let reply = one.send(mark("bob-1", revision, message));
+        assert_eq!(reply["revision"], revision + 1, "{reply}");
+    }
+    assert_eq!(
+        two.send(owned("read_state", "bob-2")),
+        json!({"ok":true,"revision":1,"positions":[{"channel":"news","message":"msg-2"}]})
+    );
     for (op, message, nonce) in [
         ("message_edit", "msg-2", &edit),
         ("message_delete", "msg-2", &delete),
