@@ -1,6 +1,6 @@
 defmodule Intercord.Gateway.UploadSlots do
   @moduledoc """
-  How many uploads may be in progress at once.
+  Admission limits for expensive member requests.
 
   One upload has up to 12 MiB of JSON, and the gateway and the worker hold
   several copies of it. Without a limit, one member who sends many at once uses
@@ -37,6 +37,13 @@ defmodule Intercord.Gateway.UploadSlots do
   @doc "Count the slot of this process for its member as well."
   def admit(member), do: call({:admit, self(), member})
 
+  @doc "Give an authenticated member at most one guild snapshot every two seconds."
+  def snapshot(member) do
+    GenServer.call(__MODULE__, {:snapshot, member})
+  catch
+    :exit, _ -> {:error, :not_sent}
+  end
+
   @doc "Give the slot of this process back. Harmless without one."
   def release do
     if Process.delete(__MODULE__), do: GenServer.cast(__MODULE__, {:release, self()})
@@ -53,7 +60,17 @@ defmodule Intercord.Gateway.UploadSlots do
 
   @impl true
   def init(opts) do
-    {:ok, %{slots: %{}, max_ms: Keyword.get(opts, :max_ms, @max_ms)}}
+    {:ok, %{slots: %{}, snapshots: %{}, max_ms: Keyword.get(opts, :max_ms, @max_ms)}}
+  end
+
+  def handle_call({:snapshot, member}, _from, %{snapshots: snapshots} = state) do
+    now = System.monotonic_time(:millisecond)
+    case Map.get(snapshots, member, now) - now do
+      wait when wait > 0 -> {:reply, {:error, {:rate_limited, wait, false}}, state}
+      _ ->
+        snapshots = Map.reject(snapshots, fn {_, next} -> next <= now end)
+        {:reply, :ok, %{state | snapshots: Map.put(snapshots, member, now + @wait_ms)}}
+    end
   end
 
   @impl true
