@@ -7,6 +7,7 @@ mod access;
 mod attachment;
 mod attachment_commands;
 mod attachment_objects;
+mod audit_log;
 mod bans;
 mod catalog;
 mod change_request;
@@ -165,6 +166,7 @@ fn corrupt() -> Error {
 /// here; the compiler reports the module as unused without this line.
 const FEATURES: &[Feature] = &[
     attachment_commands::FEATURE,
+    audit_log::FEATURE,
     bans::FEATURE,
     catalog::FEATURE,
     channel_commands::FEATURE,

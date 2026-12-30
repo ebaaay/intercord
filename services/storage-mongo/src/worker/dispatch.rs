@@ -870,6 +870,7 @@ mod tests {
                 "apply_timeout",
                 "attachment_get",
                 "attachment_upload",
+                "audit_log",
                 "ban",
                 "bans",
                 "channel_permissions",
