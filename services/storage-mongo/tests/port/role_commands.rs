@@ -1,0 +1,273 @@
+//! The scoped role commands with a real worker and replica set.
+use super::{invites::during, *};
+use intercord_storage::roles::{ADMINISTRATOR, KICK_MEMBERS, MANAGE_ROLES};
+
+const UNKNOWN: u64 = 1 << 63;
+
+fn member(seed: &str) -> String {
+    format!("m_{seed:_<43}")
+}
+fn command(seed: &str, op: &str) -> Value {
+    json!({"session":hash(seed),"op":op})
+}
+fn create(seed: &str, bits: u64) -> Value {
+    json!({"op":"role_create","session":hash(seed),"request_id":test_nonce(),"name":"New",
+        "color":null,"hoist":false,"permissions":bits.to_string()})
+}
+fn update(seed: &str, role: &str, from: Value, to: Value) -> Value {
+    json!({"op":"role_update","session":hash(seed),"request_id":test_nonce(),"role":role,
+        "from":from,"to":to})
+}
+fn delete(seed: &str, role: &str) -> Value {
+    json!({"op":"role_delete","session":hash(seed),"request_id":test_nonce(),"role":role})
+}
+
+#[track_caller]
+fn ok(port: &mut Port, request: Value) -> Value {
+    let reply = port.send(request.clone());
+    assert_eq!(reply["ok"], true, "{request}: {reply}");
+    reply
+}
+
+fn configure(port: &mut Port, owner: &str, everyone: u64, middle: u64) {
+    let old = ok(port, command(owner, "roles"));
+    let role = |id: &str, position, bits: u64| {
+        json!({"id":id,"position":position,"name":id,
+        "hoist":false,"color":null,"permissions":bits.to_string()})
+    };
+    let assign = |seed, id| json!({"member":member(seed),"generation":1,"roleIds":[id]});
+    ok(
+        port,
+        json!({"op":"replace_roles","session":hash(owner),"revision":old["revision"],
+        "roles":[role("everyone",0,everyone | 66560),role("low",1,MANAGE_ROLES | UNKNOWN),
+            role("middle",2,middle), role("high",3,MANAGE_ROLES),role("admin",4,ADMINISTRATOR),
+            role("protected",249,KICK_MEMBERS)],
+        "assignments":[assign("low","low"),assign("middle","middle"),assign("high","high"),
+            assign("admin","admin"),assign("muted","middle")],
+        "channels":[{"id":"general","overwrites":[{"type":"role","id":"low","allow":"2048","deny":"0"},
+            {"type":"member","id":member("none"),"generation":1,"allow":"268435456","deny":"0"}]}]}),
+    );
+}
+
+fn start() -> (Fixture, Port) {
+    let fixture = Fixture::create();
+    let mut port = Port::start(&fixture);
+    for seed in ["owner", "none", "low", "middle", "high", "admin", "muted"] {
+        assert_eq!(
+            ok(&mut port, proof(&member(seed), seed, Some(0)))["revision"],
+            1
+        );
+    }
+    configure(&mut port, "owner", 0, MANAGE_ROLES);
+    (fixture, port)
+}
+
+#[test]
+#[ignore = "requires pinned MongoDB"]
+fn rank_and_permissions_are_checked_for_every_role_command() {
+    let (_fixture, mut port) = start();
+    ok(
+        &mut port,
+        apply_timeout("owner", &member("muted"), 1, 600, "mute"),
+    );
+    for (seed, top) in [
+        ("owner", 250),
+        ("admin", 4),
+        ("high", 3),
+        ("middle", 2),
+        ("low", 1),
+        ("none", -1),
+        ("muted", -1),
+        ("everyone-only", 0),
+    ] {
+        let seed = if top == 0 {
+            configure(&mut port, "owner", MANAGE_ROLES, MANAGE_ROLES);
+            "none"
+        } else {
+            seed
+        };
+        let settings = command(seed, "role_settings");
+        if top >= 0 {
+            let reply = ok(&mut port, settings);
+            for (role, position) in reply["roles"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .zip([249, 4, 3, 2, 1, 0])
+            {
+                assert_eq!(
+                    (role["position"].as_i64(), &role["editable"]),
+                    (Some(position), &json!(position < top))
+                );
+            }
+            assert_eq!(ok(&mut port, create(seed, 0))["role"]["position"], 1);
+            configure(
+                &mut port,
+                "owner",
+                if top == 0 { MANAGE_ROLES } else { 0 },
+                MANAGE_ROLES,
+            );
+        } else {
+            port.reject(settings, "denied");
+            port.reject(create(seed, 0), "denied");
+        }
+        for (role, position) in [
+            ("everyone", 0),
+            ("low", 1),
+            ("middle", 2),
+            ("high", 3),
+            ("admin", 4),
+            ("protected", 249),
+        ] {
+            let patch = update(seed, role, json!({"hoist":false}), json!({"hoist":true}));
+            if position < top {
+                assert_eq!(ok(&mut port, patch)["role"]["hoist"], true);
+            } else {
+                port.reject(patch, "denied");
+            }
+            let remove = delete(seed, role);
+            if position != 0 && position < top {
+                ok(&mut port, remove);
+                configure(&mut port, "owner", 0, MANAGE_ROLES);
+            } else {
+                port.reject(remove, "denied");
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires pinned MongoDB"]
+fn role_edits_keep_unknown_bits_and_bind_receipts_across_restart() {
+    let (fixture, mut port) = start();
+    let bits = |bits: u64| json!({"permissions":bits.to_string()});
+    port.reject(create("middle", KICK_MEMBERS), "denied");
+    port.reject(create("owner", UNKNOWN), "denied");
+    port.reject(
+        update(
+            "middle",
+            "low",
+            bits(MANAGE_ROLES | UNKNOWN),
+            bits(MANAGE_ROLES | UNKNOWN | KICK_MEMBERS),
+        ),
+        "denied",
+    );
+    ok(
+        &mut port,
+        update(
+            "owner",
+            "low",
+            bits(MANAGE_ROLES | UNKNOWN),
+            bits(MANAGE_ROLES | UNKNOWN | KICK_MEMBERS),
+        ),
+    );
+    port.reject(
+        update(
+            "middle",
+            "low",
+            bits(MANAGE_ROLES | UNKNOWN | KICK_MEMBERS),
+            bits(MANAGE_ROLES | UNKNOWN),
+        ),
+        "denied",
+    );
+    port.reject(
+        update(
+            "owner",
+            "low",
+            bits(MANAGE_ROLES | UNKNOWN | KICK_MEMBERS),
+            bits(MANAGE_ROLES),
+        ),
+        "denied",
+    );
+    port.reject(
+        update(
+            "owner",
+            "everyone",
+            json!({"name":"everyone"}),
+            json!({"name":"else"}),
+        ),
+        "denied",
+    );
+    port.reject(
+        update(
+            "middle",
+            "low",
+            json!({"name":"older"}),
+            json!({"name":"newer"}),
+        ),
+        "conflict",
+    );
+
+    let make = create("middle", 0);
+    let made = ok(&mut port, make.clone())["role"].clone();
+    let rename = update(
+        "middle",
+        "low",
+        json!({"name":"low"}),
+        json!({"name":"Guide"}),
+    );
+    let guide = ok(&mut port, rename.clone())["role"].clone();
+    assert_eq!(
+        guide["permissions"],
+        (MANAGE_ROLES | UNKNOWN | KICK_MEMBERS).to_string()
+    );
+    ok(&mut port, post("low", "before"));
+    let remove = delete("middle", "low");
+    ok(&mut port, remove.clone());
+    port.reject(post("low", "after"), "denied");
+
+    drop(port);
+    let mut port = Port::start(&fixture);
+    for seed in ["owner", "middle"] {
+        ok(&mut port, proof(&member(seed), &format!("{seed}-2"), None));
+    }
+    for (mut request, result) in [(make, made), (rename, guide), (remove, Value::Null)] {
+        request["session"] = json!(hash("middle-2"));
+        let reply = ok(&mut port, request.clone());
+        assert_eq!(
+            [&reply["changed"], &reply["retry"], &reply["role"]],
+            [&json!(false), &json!(true), &result]
+        );
+        request["op"] = json!("role_delete");
+        request
+            .as_object_mut()
+            .unwrap()
+            .retain(|key, _| ["session", "op", "request_id"].contains(&key.as_str()));
+        request["role"] = json!("high");
+        port.reject(request, "conflict");
+    }
+    let stored = ok(&mut port, command("owner-2", "roles"));
+    assert!(stored["roles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|role| role["id"] != "low"));
+    assert!(stored["assignments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|row| row["member"] != member("low")));
+    assert_eq!(
+        stored["channels"][0]["overwrites"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
+#[ignore = "requires pinned MongoDB"]
+fn demotion_during_a_role_edit_prevents_it_from_committing() {
+    let (fixture, mut owner) = start();
+    let mut editor = Port::start(&fixture);
+    ok(&mut editor, proof(&member("middle"), "m2", None));
+    let edit = update("m2", "low", json!({"name":"low"}), json!({"name":"late"}));
+    let reply = during(&fixture, "find", "audit", &mut editor, edit, || {
+        configure(&mut owner, "owner", 0, 0);
+    });
+    assert_eq!(reply, json!({"ok":false,"error":"denied"}));
+    let stored = ok(&mut owner, command("owner", "roles"));
+    assert_eq!(stored["revision"], 2);
+    assert_eq!(stored["roles"][1]["name"], "low");
+}

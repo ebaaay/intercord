@@ -32,6 +32,7 @@ mod moderation_commands;
 mod owner_invite;
 mod ownership;
 mod read_state;
+mod role_commands;
 mod roles_ops;
 pub mod schema;
 mod session;
@@ -174,6 +175,7 @@ const FEATURES: &[Feature] = &[
     moderation_commands::FEATURE,
     ownership::FEATURE,
     read_state::FEATURE,
+    role_commands::FEATURE,
     roles_ops::FEATURE,
     session::FEATURE,
     upgrade::FEATURE,
