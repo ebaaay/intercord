@@ -81,6 +81,22 @@ test("a page that could hide, repeat or reorder replies is refused", () => {
     ]) assert.throws(() => parseForumThreadPage(page, before));
 });
 
+test("numbers above the exact range of a JavaScript number follow small ones", () => {
+    const large = 1585446912000000001n;
+    const page = {
+        thread, starter: message(2), messages: [...range(4, 51), message(large), message(large + 1n)], nextCursor: cursor(4)
+    };
+    assert.deepEqual(parseForumThreadPage(page), page);
+    assert.throws(() => parseForumThreadPage({ ...page, messages: page.messages.with(48, message(large + 1n)) }));
+    assert.throws(() => parseForumThreadPage({ ...page, nextCursor: cursor(large) }));
+    assert.throws(() => parseForumThreadPage({ ...page, messages: [message(large)], nextCursor: null }, large));
+    // One more reply, one number above the last.
+    const newest = { ...page, messages: [...range(5, 51), ...[0n, 1n, 2n].map(step => message(large + step))], nextCursor: cursor(5) };
+    const state = refreshThread(refreshThread(undefined, page), newest);
+    assert.deepEqual(state.replies, [message(4), ...newest.messages]);
+    assert.equal(state.nextCursor, cursor(4));
+});
+
 test("only exact page requests may carry the bearer", () => {
     const allowed = query => parseMemberForumRequest(id, "GET", path + query) === "forum-thread";
     for (const query of ["", "?limit=50", "?limit=50&cursor=" + cursor(51)]) assert.ok(allowed(query), query);
