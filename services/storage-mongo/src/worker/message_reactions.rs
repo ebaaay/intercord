@@ -21,7 +21,7 @@ use super::{
     valid_id,
     verify::survey::read,
     wire::{optional_non_null, request, Digest},
-    ClientSession, DateTime, Document, Failure, MongoResult, Reply, Store,
+    ClientSession, DateTime, Document, Failure, Layout, MongoResult, Reply, Store,
 };
 use intercord_storage::roles::{self, Action, Config};
 use mongodb::bson::{doc, Bson};
@@ -355,7 +355,7 @@ fn subtract(counts: &mut Vec<(String, i64)>, emoji: &str, gone: i64) -> MongoRes
     Ok(())
 }
 
-impl Store<'_> {
+impl Layout<'_> {
     /// The row with the counts has an empty member, which sorts before all
     /// others.
     pub(super) fn reaction_key(
@@ -368,7 +368,9 @@ impl Store<'_> {
         key.insert("member", member);
         key
     }
+}
 
+impl Store<'_> {
     /// The members' rows of one message, after this member.
     fn reaction_rows(&self, channel: &str, seq: i64, after: &str) -> Document {
         doc! {"_id":{

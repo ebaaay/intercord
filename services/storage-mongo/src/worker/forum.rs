@@ -4,7 +4,7 @@
 use super::chat::{self, valid_content};
 use super::{
     audit_log, changed, corrupt, forum_numbers, pairwise, rows, Channel, ClientSession, Config,
-    DateTime, Document, Failure, MongoResult, Reply, Store,
+    DateTime, Document, Failure, Layout, MongoResult, Reply, Store,
 };
 use intercord_storage::roles::{self, Action};
 use mongodb::bson::{doc, Bson};
@@ -619,7 +619,7 @@ fn keyset(cursor: &Cursor, sort: Sort) -> Document {
         result
     }
 }
-impl Store<'_> {
+impl Layout<'_> {
     fn forum_key(&self) -> Document {
         rows::key(self.scope)
     }
@@ -770,7 +770,9 @@ impl Store<'_> {
             "activityAt": timestamp(thread.activity_at)?
         }))
     }
+}
 
+impl Store<'_> {
     fn load_thread(
         &self,
         session: &mut ClientSession,
