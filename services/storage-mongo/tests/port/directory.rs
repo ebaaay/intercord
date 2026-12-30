@@ -16,6 +16,8 @@ struct View {
     head: Value,
     latest: Value,
     buckets: BTreeMap<usize, Vec<Value>>,
+    /// Whether to ask for names and pictures.
+    profiles: bool,
     /// Bytes of JSON in the last `sync`, and the number of calls it took.
     bytes: usize,
     calls: usize,
@@ -36,6 +38,7 @@ impl View {
             head: Value::Null,
             latest: Value::Null,
             buckets: BTreeMap::new(),
+            profiles: false,
             bytes: 0,
             calls: 0,
         }
@@ -45,6 +48,9 @@ impl View {
         let mut request = json!({"op":"directory","session":hash(self.seed)});
         if self.held.iter().any(|digest| digest != NOTHING) {
             request["known"] = json!(self.held.concat());
+        }
+        if self.profiles {
+            request["profiles"] = json!(true);
         }
         request
     }
@@ -142,17 +148,17 @@ fn join(port: &mut Port, member: &str, seed: &str) {
     assert_eq!(port.send(proof(member, seed, Some(0)))["active"], true);
 }
 
-fn role(id: &str, position: u16, color: Value, hoist: bool, permissions: &str) -> Value {
+pub(super) fn role(id: &str, position: u16, color: Value, hoist: bool, permissions: &str) -> Value {
     json!({"id":id,"name":format!("Role {id}"),"position":position,"color":color,"hoist":hoist,
         "permissions":permissions})
 }
 
-fn everyone() -> Value {
+pub(super) fn everyone() -> Value {
     json!({"id":"everyone","name":"@everyone","position":0,"color":null,"hoist":false,
         "permissions":"68608"})
 }
 
-fn set_roles(
+pub(super) fn set_roles(
     port: &mut Port,
     revision: i64,
     roles: Value,
@@ -171,7 +177,7 @@ fn set_roles(
     );
 }
 
-fn channel(id: &str, kind: &str, parent: Option<&str>, position: u16) -> Value {
+pub(super) fn channel(id: &str, kind: &str, parent: Option<&str>, position: u16) -> Value {
     json!({"id":id,"name":id,"type":kind,"parentId":parent,"position":position,"topic":null,
         "slowmode":0,"permissionsMode":"custom","overwrites":[]})
 }
@@ -863,9 +869,49 @@ fn a_large_list_arrives_in_pages_and_one_member_too_many_is_refused() {
     port.reject(view.request(), "unavailable");
 }
 
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn the_widest_names_of_the_largest_list_fit_what_the_gateway_and_client_accept() {
+    let fixture = Fixture::create();
+    fixture.skip_final_check("it adds members and their names by hand");
+    let db = fixture.database();
+    let mut port = Port::start(&fixture);
+    join(&mut port, &id("a"), "dir-owner");
+    fill(&db, 4_999);
+    let members: Vec<Document> = db
+        .collection::<Document>("members")
+        .find(doc! {})
+        .run()
+        .checked()
+        .map(Checked::checked)
+        .collect();
+    let profiles = members.iter().map(|member| {
+        doc! {"_id":member.get_document("_id").unwrap().clone(),
+        "generation":member.get_i64("generation").unwrap(), "username":"a".repeat(32),
+        "global_name":"\u{1f7e9}".repeat(32), "avatar":format!("a_{}", "0".repeat(32))}
+    });
+    db.collection::<Document>("member_profiles")
+        .insert_many(profiles)
+        .run()
+        .checked();
+
+    let mut view = View::new("dir-owner");
+    view.profiles = true;
+    view.sync(&mut port);
+    assert_eq!(view.members().len(), 5_000);
+    assert!(view
+        .members()
+        .iter()
+        .all(|row| row["global_name"].is_string()));
+    // The gateway takes 5 MiB in one answer, so even all pages in one would fit.
+    // The client asks at most 16 times.
+    assert!(view.bytes < 5 * 1024 * 1024, "{} bytes", view.bytes);
+    assert!(view.calls <= 16, "{} calls", view.calls);
+}
+
 /// Active members written straight to the database, because joining 2,000
 /// times is slow and the admission limit is lower.
-fn fill(db: &Database, count: usize) {
+pub(super) fn fill(db: &Database, count: usize) {
     let rows = (0..count).map(|n| {
         let digest = Sha256::digest(format!("filler {n}").as_bytes());
         let letter = LETTERS.as_bytes()[usize::from(digest[0]) % 64] as char;

@@ -1,4 +1,4 @@
-import { type Connection, BadRequestResponse, createChat, ForbiddenResponse, NonceConflict, type Removal, UnauthorizedResponse, UnavailableResponse } from "./chat";
+import { type Connection, BadRequestResponse, createChat, ForbiddenResponse, NonceConflict, NotFoundResponse, type Removal, UnauthorizedResponse, UnavailableResponse } from "./chat";
 import { createHostSessionCoordinator } from "./hostSessionCoordinator";
 import { parseOffer, type WireFormat } from "./identityWire";
 import type { MemberRoute } from "./memberRoute";
@@ -200,6 +200,8 @@ function session(route: Driver, owner: Owner, target: Destination) {
                         }
                         if (error instanceof NonceConflict || error instanceof BadRequestResponse ||
                             error instanceof RateLimitedResponse) throw error;
+                        // The open thread closes, and nothing else does.
+                        if (error instanceof NotFoundResponse && !write && parseMemberForumRequest(id, "GET", path) === "forum-thread") throw error;
                     }
                     throw new Error("Member request failed");
                 }

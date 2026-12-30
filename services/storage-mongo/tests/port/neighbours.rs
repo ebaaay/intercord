@@ -9,6 +9,15 @@ const NEIGHBOURS: usize = 150;
 const MOST: i64 = 50;
 const DESCRIPTION: &str = "A community for classic games, hardware and high scores.";
 
+/// What members do for themselves, and until slice 2 of the audit log also
+/// actions of moderators.
+const NOT_LOGGED: &str = "\
+    attachment_upload consent_ownership create_channel delete_channel forum_post forum_reply \
+    forum_update invite_create invite_revoke join leave mark_read member_role message_delete \
+    message_edit move_channel post react reactions_remove replace_channels replace_roles \
+    resume role_create role_delete role_move role_update sync_channel_permissions \
+    transfer_ownership update_channel update_channel_permissions update_settings";
+
 fn id(ch: char) -> String {
     format!("m_{}", ch.to_string().repeat(43))
 }
@@ -181,6 +190,7 @@ fn no_command_reads_the_rows_of_other_communities() {
         by("auth", "b"),
         by("channels", "b"),
         by("directory", "b"),
+        discord_guild::request("b", COMMUNITY),
         by("ownership", "a"),
         by("roles", "a"),
         json!({"op":"read_state","session":hash("b")}),
@@ -195,6 +205,7 @@ fn no_command_reads_the_rows_of_other_communities() {
         reactors,
         reaction_remove,
         json!({"op":"channel_read","session":hash("b"),"channel":"general"}),
+        json!({"op":"channel_readers","channel":"general","sessions":[hash("a"),hash("b"),hash("c")]}),
         edit("b", "general", hello, "e-2", "Hello everyone"),
         delete("b", "general", hello, "d-2"),
         upload(&test_nonce(), "Yg=="),
@@ -246,6 +257,7 @@ fn no_command_reads_the_rows_of_other_communities() {
         kick("a", &id('e'), 1, "kick-1"),
         by_owner("ban", 'h', "ban-2"),
         by("bans", "a"),
+        json!({"op":"audit_log","session":hash("a"),"limit":50}),
         by_owner("unban", 'g', "unban-1"),
         consent,
         transfer,
@@ -280,12 +292,38 @@ fn no_command_reads_the_rows_of_other_communities() {
         .into_iter()
         .all(read));
     look("--upgrade", &entries);
+    let (mut logged, mut not_logged) = (vec![], vec![]);
     for request in requests {
         let op = request["op"].as_str().unwrap().to_owned();
         let entries = fixture.profiled(|| {
             ok(request);
         });
         look(&op, &entries);
+        let writes = |entry: &&Document| {
+            ["insert", "update", "remove"].contains(&entry.get_str("op").unwrap())
+        };
+        let mut written = entries.iter().filter(writes).peekable();
+        if written.peek().is_some() {
+            let log = |entry: &Document| entry.get_str("ns") == Ok("intercord.audit_log");
+            let list = if written.any(log) {
+                &mut logged
+            } else {
+                &mut not_logged
+            };
+            list.push(op);
+        }
     }
+    // Each command that writes has an entry in the audit log or a place here.
+    logged.sort_unstable();
+    not_logged.sort_unstable();
+    assert_eq!(
+        logged,
+        ["apply_timeout", "ban", "kick", "remove_timeout", "unban"]
+    );
+    assert_eq!(
+        not_logged.join(" "),
+        NOT_LOGGED,
+        "log the action or name it here"
+    );
     assert!(wide.is_empty(), "{wide:#?}");
 }

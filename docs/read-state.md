@@ -46,6 +46,18 @@ A notice reaches only devices on the same gateway. Clients therefore also read t
 
 An unclear commit can trigger a notice before the new state is visible, so clients also reread it periodically. Repeated notices do not count as writes. If the worker disconnects before the gateway can confirm the member's identity, the gateway cannot send that notice.
 
+## New messages
+
+A host with `"unreadNotices": {"version": 1}` in its community metadata tells members which channels have new messages. A client asks for this once on each connection with `{"op":"unread"}` on `/channels/live`. There is no answer to that frame. After a new message the host sends
+
+```json
+{ "op": "unread", "channel": "news", "message": "msg-46" }
+```
+
+with the ID of the newest message, never its text or author. Before that, it checks in the database that each member may read the channel now. A member who may not hears nothing. The devices of the message's author and sockets that [follow the channel](server-design.md) hear nothing either.
+
+A channel is checked at most once a second, and messages in that time are one notice. A notice can get lost, for example when the database is busy or the message came through another gateway. Clients therefore also read the directory again every 8 to 12 minutes.
+
 ## Leaving
 
 Leaving, being kicked or being banned removes the positions in the same transaction. Someone who rejoins starts without any. A timeout keeps them and still allows reading and marking channels.

@@ -1,11 +1,12 @@
 defmodule Intercord.Gateway.ChannelLiveSocket do
   @moduledoc """
   Authenticated, content-free notices: the channel catalog changed, or messages
-  changed in the one channel that the client watches (`MessageWatch`).
+  changed in the one channel that the client watches (`MessageWatch`). A client can
+  also ask to hear which other channel has a new message (`UnreadFeed`).
   """
   @behaviour WebSock
 
-  alias Intercord.Gateway.{LiveFeed, MemberStore, MessageWatch, ReadFeed}
+  alias Intercord.Gateway.{LiveFeed, MemberStore, MessageWatch, ReadFeed, UnreadFeed}
   alias Intercord.Gateway.Member.Fields
 
   @max_frame 256
@@ -60,6 +61,10 @@ defmodule Intercord.Gateway.ChannelLiveSocket do
       {:ok, %{"op" => "reads"} = ask} when map_size(ask) == 1 ->
         handle_info(:follow_reads, state)
 
+      {:ok, %{"op" => "unread"} = ask} when map_size(ask) == 1 ->
+        UnreadFeed.follow({state.origin, state.community}, state.sign_in, state.member)
+        {:ok, state}
+
       _ ->
         {:stop, :normal, 1008, state}
     end
@@ -94,6 +99,13 @@ defmodule Intercord.Gateway.ChannelLiveSocket do
       :revoked -> {:stop, :normal, 1008, state}
     end
   end
+
+  # The client follows the messages of this channel already.
+  def handle_info({:unread, channel, _}, %{watch: %{channel: channel, answer: false}} = state), do: {:ok, state}
+
+  # `UnreadFeed` has just asked the worker about this sign-in and the channel.
+  def handle_info({:unread, channel, message}, state),
+    do: {:push, [encode(%{op: "unread", channel: channel, message: message})], state}
 
   # The first frame says that later changes will be announced, so a client that
   # reads its state now misses none.

@@ -321,7 +321,7 @@ export function unwatch({ sender }: { sender: Sender; }, key: string) {
 }
 
 export function watchDirectory({ sender }: { sender: Sender; }, key: string, visit: string,
-    origin: string, id: string, follow: { reads?: boolean; } = {}) {
+    origin: string, id: string, follow: { reads?: boolean; unread?: boolean; } = {}) {
     if (typeof key !== "string" || !/^[a-f0-9-]{36}$/.test(key) || typeof visit !== "string" ||
         !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(visit) ||
         typeof origin !== "string" || typeof id !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(id) || !record(follow)) {
@@ -329,7 +329,7 @@ export function watchDirectory({ sender }: { sender: Sender; }, key: string, vis
     }
     if (new URL(origin).protocol !== "https:") throw new Error("Invalid directory origin");
     const bridge = liveBridge((query, handlers) => membership.watch(sender, visit,
-        `/v1/communities/${id}/channels/live${query}`, handlers), { reads: follow.reads === true });
+        `/v1/communities/${id}/channels/live${query}`, handlers), { reads: follow.reads === true, unread: follow.unread === true });
     let lease: ReturnType<typeof setTimeout>;
     function stop() {
         clearTimeout(lease);

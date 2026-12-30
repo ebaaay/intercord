@@ -82,7 +82,7 @@ defmodule Intercord.Gateway.ChatTest do
     end
 
     assert json_response(get(build_conn(), "/v1/communities/retro/channels"), 404)
-    assert json_response(get(build_conn(), "/v1/channels/unknown/messages"), 404)
+    assert json_response(get(build_conn(), "/v1/channels/unknown/messages"), 403)
   end
 
   test "sends are disabled by default even with a well-formed bearer token" do
@@ -242,7 +242,7 @@ defmodule Intercord.Gateway.ChatTest do
     end
 
     for id <- ~w(general 0 18446744073709551616) do
-      assert json_response(get(build_conn(), "/api/v10/channels/#{id}/messages"), 404)
+      assert json_response(get(build_conn(), "/api/v10/channels/#{id}/messages"), 403)
     end
   end
 
@@ -364,7 +364,7 @@ defmodule Intercord.Gateway.ChatTest do
       assert json_response(patch(client(), target, edit), 403)
       assert json_response(delete(client(), target), 403)
       assert json_response(send_message(body, discord_path("announcements")), 403)
-      assert json_response(send_message(body, "/api/v10/channels/general/messages"), 404)
+      assert json_response(send_message(body, "/api/v10/channels/general/messages"), 403)
       assert json_response(post(client(), path, String.duplicate("x", 16_385)), 413)
 
       for bad <- [
@@ -459,7 +459,7 @@ defmodule Intercord.Gateway.ChatTest do
       assert json_response(post(build_conn(), @path), 401)
       assert json_response(post(client("wrong"), @path, Jason.encode!(@body)), 401)
       assert json_response(send_message(@body, "/v1/channels/announcements/messages"), 403)
-      assert json_response(send_message(@body, "/v1/channels/unknown/messages"), 404)
+      assert json_response(send_message(@body, "/v1/channels/unknown/messages"), 403)
       refute Enum.any?(history(), &(&1["authorId"] == "guest"))
     end
 

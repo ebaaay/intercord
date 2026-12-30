@@ -11,9 +11,11 @@ use super::{
     corrupt,
     dispatch::{member, After, Context, Feature, MemberCommand},
     grants::Grant,
-    pairwise, rows,
+    pairwise,
+    profiles::Profile,
+    rows,
     wire::{request, Digest},
-    Failure, Reply,
+    DateTime, Failure, Reply,
 };
 use crate::Store;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
@@ -60,13 +62,17 @@ pub(super) struct Directory {
     pub session: Digest,
     #[serde(default, deserialize_with = "known")]
     pub known: Option<String>,
+    /// A gateway that can pass names and pictures on asks for them. An older
+    /// one refuses a member with fields that it doesn't know.
+    #[serde(default)]
+    pub profiles: bool,
 }
 
 request!(
     Directory,
     "directory",
-    optional: ["known"],
-    example: { "session": "b".repeat(64), "known": NOTHING.repeat(SECTIONS) }
+    optional: ["known", "profiles"],
+    example: { "session": "b".repeat(64), "known": NOTHING.repeat(SECTIONS), "profiles": true }
 );
 
 fn known<'de, D: Deserializer<'de>>(input: D) -> Result<Option<String>, D::Error> {
@@ -78,10 +84,11 @@ fn known<'de, D: Deserializer<'de>>(input: D) -> Result<Option<String>, D::Error
     }
 }
 
-struct Person {
-    id: String,
-    discord_id: Option<String>,
-    generation: i64,
+pub(super) struct Person {
+    pub(super) id: String,
+    pub(super) discord_id: Option<String>,
+    pub(super) generation: i64,
+    pub(super) profile: Option<Profile>,
 }
 
 /// The member sections for one role revision. They do not depend on the viewer
@@ -108,16 +115,40 @@ struct Roster {
 #[derive(Clone, Default)]
 pub(super) struct Cache {
     roster: Option<Arc<Roster>>,
-    /// Without and with generations.
-    buckets: [Option<Arc<Buckets>>; 2],
+    /// Without and with generations, then the same with profiles.
+    buckets: [Option<Arc<Buckets>>; 4],
     /// Every accepted message moves this counter.
     messages: i64,
-    latest: HashMap<String, i64>,
+    latest: HashMap<String, Option<(i64, DateTime)>>,
     /// Sign-ins so far. A read that began before one is not kept.
     sign_ins: u64,
 }
 
 impl Cache {
+    pub(super) fn refresh_messages(&mut self, messages: i64) {
+        if self.messages != messages {
+            self.latest.clear();
+            self.messages = messages;
+        }
+    }
+
+    pub(super) fn last_message(
+        &mut self,
+        store: &Store<'_>,
+        session: &mut ClientSession,
+        channel: &str,
+    ) -> MongoResult<Option<(i64, DateTime)>> {
+        if let Some(latest) = self.latest.get(channel) {
+            return Ok(*latest);
+        }
+        let latest = store
+            .newest_live_row(session, channel)?
+            .map(|(seq, row)| super::chat::message_time(&row).map(|at| (seq, at)))
+            .transpose()?;
+        self.latest.insert(channel.to_owned(), latest);
+        Ok(latest)
+    }
+
     /// Sign-in can add a Discord ID to an older member row. No counter moves
     /// then, so this clears the cache of the worker that handled the sign-in.
     pub(super) fn bound(&mut self, grant: &Grant) {
@@ -157,7 +188,11 @@ fn bucket(member: &str) -> MongoResult<usize> {
 impl Store<'_> {
     /// The digest and size of one section. The scope is part of it, so that two
     /// communities with the same rows never have the same digests.
-    fn section(&self, name: &str, content: &impl Serialize) -> MongoResult<(String, usize)> {
+    pub(super) fn section(
+        &self,
+        name: &str,
+        content: &impl Serialize,
+    ) -> MongoResult<(String, usize)> {
         let scope = (self.scope.origin, self.scope.community_id, name);
         let mut hash = Sha256::new();
         hash.update(serde_json::to_vec(&scope).map_err(|_| corrupt())?);
@@ -171,7 +206,7 @@ impl Store<'_> {
         Ok((digest, body.len()))
     }
 
-    fn active_people(&self, session: &mut ClientSession) -> MongoResult<Vec<Person>> {
+    pub(super) fn active_people(&self, session: &mut ClientSession) -> MongoResult<Vec<Person>> {
         // A range over the whole key uses the `_id` index. A filter on its
         // inner fields would read every row of every community.
         let bound = |member: &str| {
@@ -211,6 +246,7 @@ impl Store<'_> {
                 id: id.to_owned(),
                 discord_id: rows::discord_id(&row).map_err(Error::custom)?,
                 generation,
+                profile: None,
             });
         }
         Ok(people)
@@ -235,18 +271,39 @@ impl Store<'_> {
             }
         }
         let read = Instant::now();
+        let mut people = self.active_people(session)?;
+        let keys = people.iter().map(|person| {
+            let id = &person.id;
+            rows::member_key(Member {
+                scope: self.scope,
+                id,
+            })
+        });
+        let mut profiles = self.profiles(session, keys.collect())?;
+        for person in &mut people {
+            // A row of an earlier membership says nothing about this one.
+            let found = profiles.remove(&person.id);
+            person.profile =
+                found.and_then(|(of, profile)| (of == person.generation).then_some(profile));
+        }
         let roster = Arc::new(Roster {
             joins,
             departures,
             read,
-            people: self.active_people(session)?,
+            people,
         });
         cache.roster = Some(roster.clone());
-        cache.buckets = [None, None];
+        cache.buckets = [None, None, None, None];
         Ok(roster)
     }
 
-    fn buckets(&self, roster: &Roster, config: &Config, generations: bool) -> MongoResult<Buckets> {
+    fn buckets(
+        &self,
+        roster: &Roster,
+        config: &Config,
+        generations: bool,
+        profiles: bool,
+    ) -> MongoResult<Buckets> {
         let positions: HashMap<&str, u16> = config
             .roles
             .iter()
@@ -274,6 +331,9 @@ impl Store<'_> {
             }
             if generations {
                 row["generation"] = json!(person.generation);
+            }
+            if let Some(profile) = person.profile.as_ref().filter(|_| profiles) {
+                profile.show(&mut row);
             }
             members[bucket(&person.id)?].push(row);
         }
@@ -307,29 +367,32 @@ impl Store<'_> {
         messages: i64,
         channels: &[&Channel],
     ) -> MongoResult<Value> {
-        if cache.messages != messages {
-            cache.latest.clear();
-            cache.messages = messages;
-        }
+        cache.refresh_messages(messages);
         let mut latest = json!({});
         for channel in channels {
             if !matches!(channel.kind.as_str(), "text" | "announcement") {
                 continue;
             }
-            let seq = match cache.latest.get(&channel.id) {
-                Some(seq) => *seq,
-                None => {
-                    let seq = self.newest_existing(session, &channel.id)?;
-                    cache.latest.insert(channel.id.clone(), seq);
-                    seq
-                }
-            };
-            if seq > 0 {
+            if let Some((seq, _)) = cache.last_message(self, session, &channel.id)? {
                 latest[&channel.id] = json!(format!("msg-{seq}"));
             }
         }
         Ok(latest)
     }
+}
+
+pub(super) fn visible_channels<'a>(
+    config: &'a Config,
+    grant: &Grant,
+    owner: (&str, i64),
+) -> Vec<&'a Channel> {
+    let mut channels: Vec<_> = config
+        .channels
+        .iter()
+        .filter(|channel| shown(config, grant, owner, channel))
+        .collect();
+    channels.sort_by_key(|channel| channel.position);
+    channels
 }
 
 /// Whether the directory gives a channel or category to this viewer.
@@ -388,13 +451,18 @@ impl MemberCommand for Directory {
         let mut cache = ctx.directory_cache.lock().unwrap().clone();
         let nothing = NOTHING.repeat(SECTIONS);
         let known = input.known.as_deref().unwrap_or(&nothing);
-        let reply = directory_response(ctx, known, &mut cache)?;
+        let reply = directory_response(ctx, known, input.profiles, &mut cache)?;
         ctx.after = After::KeepDirectory(cache);
         Ok(Ok(reply))
     }
 }
 
-fn directory_response(ctx: &mut Context<'_>, known: &str, cache: &mut Cache) -> MongoResult<Value> {
+fn directory_response(
+    ctx: &mut Context<'_>,
+    known: &str,
+    profiles: bool,
+    cache: &mut Cache,
+) -> MongoResult<Value> {
     let config = ctx.roles()?;
     let (store, grant) = (ctx.store, ctx.actor);
     let session = &mut *ctx.session;
@@ -414,14 +482,7 @@ fn directory_response(ctx: &mut Context<'_>, known: &str, cache: &mut Cache) -> 
     let owns = viewer == Some(bound);
     let edit_roles = ctx.timed_out_until.is_none() && holds(roles::MANAGE_ROLES);
 
-    let mut channels = config
-        .channels
-        .iter()
-        .filter(|channel| shown(&config, grant, bound, channel))
-        .collect::<Vec<_>>();
-    // The order is all a viewer needs. Positions would show the gaps that
-    // hidden channels leave.
-    channels.sort_by_key(|channel| channel.position);
+    let channels = visible_channels(&config, grant, bound);
     let mut head = json!({
         "owner": owner,
         "can": {"manageCommunity": holds(roles::MANAGE_GUILD), "manageRoles": owns,
@@ -460,11 +521,11 @@ fn directory_response(ctx: &mut Context<'_>, known: &str, cache: &mut Cache) -> 
 
     let roster = store.roster_now(session, cache, departures)?;
     let generations = owns || moderate || kick || edit_roles;
-    let slot = &mut cache.buckets[usize::from(generations)];
+    let slot = &mut cache.buckets[usize::from(generations) + 2 * usize::from(profiles)];
     let buckets = match slot {
         Some(buckets) if buckets.revision == config.revision => buckets.clone(),
         _ => {
-            let fresh = Arc::new(store.buckets(&roster, &config, generations)?);
+            let fresh = Arc::new(store.buckets(&roster, &config, generations, profiles)?);
             *slot = Some(fresh.clone());
             fresh
         }
@@ -581,6 +642,7 @@ mod tests {
                     id: "a".into(),
                     discord_id: discord_id.map(Into::into),
                     generation: 1,
+                    profile: None,
                 }],
             }));
             read
