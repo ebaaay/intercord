@@ -392,6 +392,31 @@ the owner. A hidden channel answers 404 here too.
   the meantime gives 409, and then nothing of the request is saved.
 - **Calls.** A call ends only in the voice channels whose rules changed.
 
+### Changing roles
+
+The worker has four commands for the owner and for members who hold
+`MANAGE_ROLES` or `ADMINISTRATOR` in the whole community. The gateway has no
+routes for them yet.
+
+| Command | What it does |
+| --- | --- |
+| `role_settings` | All roles, highest first, which of them the reader may change (`editable`) and which permissions (`own`) |
+| `role_create` | Creates a role just above `everyone`. The host chooses the ID |
+| `role_update` with `from` and `to` | Changes any of `name`, `color`, `hoist` and `permissions` |
+| `role_delete` | Deletes a role with all its assignments and channel rules |
+
+- **Rank.** Only the owner can change a role at or above their own highest one.
+  `everyone` cannot be renamed or deleted.
+- **Only what you have.** A member can set or clear a permission only if they have
+  it in the whole community and this version enforces it. Other stored bits stay.
+- **Deleting a role lifts its denials too,** in every channel, for the members who
+  had it. As in Discord, this needs no permission in those channels.
+- **Retries and limit.** The audit row `role_changed` answers the same request
+  again, with the role as it was then. Unlike for channels, a request that
+  changes nothing also writes one and counts towards the ten changes in ten seconds.
+- **Calls.** `voice` names every voice channel if a role was deleted or its
+  permissions changed. It can name hidden ones, so it is not for the client.
+
 Message parity fields (`messageId`, `bucket`) and nonce parity fields are an
 explicit operator backfill for existing databases. Derive `messageId` from the
 canonical message sequence and `bucket` from `createdAt` in UTC. Verify every
@@ -403,7 +428,11 @@ This increment stores a bounded ordered channel set in the durable role aggregat
 
 A post can name an earlier message of the same channel in `replyTo`. The author can change the text with `message_edit` and remove the message with `message_delete`, as long as they can read the channel, even if they may no longer post there. `MANAGE_MESSAGES`, `ADMINISTRATOR` and the owner can delete the messages of others, whatever their rank, and nobody can edit them. These are Discord's rules. Each edit and deletion carries a nonce, and an exact retry returns the current state without writing.
 
-A deleted message keeps only its `_id` and `deletedAt`, so its sequence is never used again. Text, author, reply and file references leave the row in the same transaction, the content hashes leave the author's nonce receipts, and its files are withdrawn unless another message of the author still shows them. Nobody can read a withdrawn file, and its bytes in MongoDB, name, type and upload receipt are erased.
+A deleted message keeps its `_id`, `deletedAt` and original `createdAt`, so its sequence and Discord-shaped ID stay the same. Text, author, reply and file references leave the row in the same transaction, the content hashes leave the author's nonce receipts, and its files are withdrawn unless another message of the author still shows them. Nobody can read a withdrawn file, and its bytes in MongoDB, name, type and upload receipt are erased.
+
+`discord_messages` reads up to 50 rows, newest first, using a channel Snowflake and an optional `before` Snowflake. It checks the same text and announcement history permissions as `message_page`. Message Snowflakes derive from the stored creation time, sequence and a channel-specific 22-bit offset. A collision across channels remains possible when both the millisecond and the low bits match. Pages resolve cursors within their channel and use sequence order across clock jumps and low-bit wraparound. All 50 rows fit within the gateway's 1 MiB reply limit.
+
+An older tombstone supplies `deletedAt` in place of `createdAt`. During a rolling upgrade, a delete by an older worker can therefore change a reply's parent Snowflake. Its original `before` cursor still works when the sequence is unambiguous. An older worker can report `unavailable` when directly addressing a tombstone written by the new worker.
 
 What stays after a deletion:
 
@@ -469,7 +498,7 @@ As in Discord, a timed-out member keeps only [`VIEW_CHANNEL` and `READ_MESSAGE_H
 | --- | --- |
 | `join`, `resume`, `revoke`, `auth`, `renew`, `leave` | |
 | `channels`, `directory`, `ownership`, `channel_read` | every settings, channel, role, permission, invite, ban and moderation command, also those that only read |
-| `history`, `history_page`, `message_page`, `attachment_get` | `post`, `message_edit`, `attachment_upload`, `voice_admit` |
+| `history`, `history_page`, `message_page`, `discord_messages`, `attachment_get` | `post`, `message_edit`, `attachment_upload`, `voice_admit` |
 | `message_delete` for one's own message | `message_delete` for the message of somebody else |
 | `reactors` and `react` to remove one's own | `react` to add one and `reactions_remove` |
 | `forum_list`, `forum_thread`, `forum_thread_page` | `forum_post`, `forum_reply`, `forum_update`, and `forum_list` for the archive |
@@ -644,10 +673,10 @@ Use a complete, validated database on a replica set. `--init` creates one. The a
 | channel_tombstones | origin, community, channel | Nonnegative removal revision; retained to fence identifier reuse |
 | invites | origin, community, digest | Boolean revoked; int32 remaining (0 to 1000); int64 expires (Unix milliseconds). Rows from the invite commands also have id, inviter, maxUses (int32) and BSON datetime createdAt |
 | bans | origin, community, member | Pairwise actor, int64 createdAt (Unix ms), optional discord_id and reason; unique per Discord ID in a community; deleted when the ban is lifted |
-| audit | member (full member key), generation (int64), scoped transfer revision, scoped transfer, timeout, timeout removal, kick, ban, unban, invite, settings or channel request, or scoped forum event key | event: joined, left, kicked, banned, invite_created, invite_revoked, ownership_transferred, ownership_transfer_receipt, timeout_applied, timeout_removed, member_kicked, member_banned, member_unbanned, settings_changed, channel_changed, forum_post_created, forum_reply_created, forum_thread_updated or message_deleted (with actor, actorGeneration, channel, seq, the author as target and createdAt), or reactions_removed (with actor, actorGeneration, channel, seq, createdAt and, unless it removed all, emoji and target; the key also has the actor and the request nonce); forum events include actor, actorGeneration, channel, thread and event-specific starterId, visibility, messageId or lifecycle booleans |
+| audit | member (full member key), generation (int64), scoped transfer revision, scoped transfer, timeout, timeout removal, kick, ban, unban, invite, settings, channel or role request, or scoped forum event key | event: joined, left, kicked, banned, invite_created, invite_revoked, ownership_transferred, ownership_transfer_receipt, timeout_applied, timeout_removed, member_kicked, member_banned, member_unbanned, settings_changed, channel_changed, role_changed, forum_post_created, forum_reply_created, forum_thread_updated or message_deleted (with actor, actorGeneration, channel, seq, the author as target and createdAt), or reactions_removed (with actor, actorGeneration, channel, seq, createdAt and, unless it removed all, emoji and target; the key also has the actor and the request nonce); forum events include actor, actorGeneration, channel, thread and event-specific starterId, visibility, messageId or lifecycle booleans |
 | proofs | origin, community, proof (lowercase SHA-256 hex) | BSON datetime expires, TTL index with expireAfterSeconds 0 |
 | chat_counters | origin, community | int64 next, initially 0; optional int64 departures fence |
-| messages | origin, community, channel, seq (int64) | author, content, BSON datetime createdAt, logical `messageId` decimal string and UTC `bucket` (legacy rows derive these from seq); optional attachments, replyTo (an earlier seq, int64) and BSON datetime editedAt, not before createdAt. A deleted message has only BSON datetime deletedAt |
+| messages | origin, community, channel, seq (int64) | author, content, BSON datetime createdAt, logical `messageId` decimal string and UTC `bucket` (legacy rows derive these from seq); optional attachments, replyTo (an earlier seq, int64) and BSON datetime editedAt, not before createdAt. A deleted message retains BSON datetime deletedAt and, on new tombstones, its original createdAt |
 | nonces | origin, community, channel, author, nonce | For a post: seq (int64), hash (SHA-256 hex of the content, or of content, files and parent), logical `messageId` and `bucket` for adapter parity. For an edit, a deletion or a removal of reactions: seq, `kind` (`edit`, `delete` or `reactions`) and, except for a deletion, hash. The hash goes when the message is deleted |
 | message_changes | origin, community, channel, change (int64 from 1, without gaps) | seq (int64) of the message, kind (`update`, also for reactions, or `delete`), ObjectId mark, BSON datetime createdAt; never pruned |
 | message_limits | origin, community, channel, member | changes and posts, each at most ten BSON datetimes |

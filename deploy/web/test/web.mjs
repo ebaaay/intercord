@@ -384,9 +384,10 @@ const steps = {
         for (let i = 0; i < 6; i++) total += await passed(30, () => call(community, "/.well-known/communities", { from: "203.0.113.30" }));
         assert.ok(total >= 60 && total <= 110, "one client: " + total);
         assert.equal((await call(community, "/.well-known/communities")).status, 200);
-        // Requests at once from one client.
-        for (const [host, path, most] of [[community, "/v1/channels/general/messages", 40], [signIn, "/v1/native/redeem", 20]]) {
-            const open = Array.from({ length: most + 5 }, () => endless(host, path, "203.0.113.31"));
+        // Requests at once from one client, another one for each host: both hosts count in the same zone,
+        // and the web server may still count the first requests for a moment after they are gone.
+        for (const [host, path, most, from] of [[community, "/v1/channels/general/messages", 40, "203.0.113.31"], [signIn, "/v1/native/redeem", 20, "203.0.113.33"]]) {
+            const open = Array.from({ length: most + 5 }, () => endless(host, path, from));
             await delay(1000);
             const refused = refusedWith(open, 429);
             for (const socket of open) socket.destroy();

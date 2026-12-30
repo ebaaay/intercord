@@ -90,6 +90,10 @@ impl Port {
     }
 
     pub fn send_bytes(&mut self, body: &[u8]) -> Value {
+        serde_json::from_slice(&self.send_raw(body)).unwrap()
+    }
+
+    pub fn send_raw(&mut self, body: &[u8]) -> Vec<u8> {
         let input = self.0.stdin.as_mut().unwrap();
         input.write_all(&(body.len() as u32).to_be_bytes()).unwrap();
         input.write_all(body).unwrap();
@@ -101,7 +105,7 @@ impl Port {
         assert!((1..=12 * 1024 * 1024).contains(&n));
         let mut bytes = vec![0; n as usize];
         output.read_exact(&mut bytes).unwrap();
-        serde_json::from_slice(&bytes).unwrap()
+        bytes
     }
 
     pub fn send(&mut self, message: Value) -> Value {
