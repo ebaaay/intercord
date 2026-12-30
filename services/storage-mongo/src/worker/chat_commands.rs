@@ -182,6 +182,14 @@ impl TextChannel {
             files: false,
         }
     }
+
+    pub(super) fn post(channel: &str) -> Self {
+        Self {
+            write: true,
+            ..Self::read(channel)
+        }
+    }
+
     pub(super) fn check_channel(
         &self,
         ctx: &mut Context<'_>,

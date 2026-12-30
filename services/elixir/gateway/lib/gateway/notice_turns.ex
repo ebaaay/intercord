@@ -32,7 +32,7 @@ defmodule Intercord.Gateway.NoticeTurns do
   # as much. With this pause both together leave it more than half of its time.
   @pause_ms 25
 
-  def start_link(_opts), do: GenServer.start_link(__MODULE__, nil, name: __MODULE__)
+  def start_link(_opts), do: GenServer.start_link(__MODULE__, :shared, name: __MODULE__)
 
   @doc """
   Have the calling socket's channel checked once for `who`, the sign-in and its
@@ -44,15 +44,33 @@ defmodule Intercord.Gateway.NoticeTurns do
     do: GenServer.cast(__MODULE__, {:ask, self(), kind, who, channel})
 
   @doc """
+  Have the worker say once whether `who` may post in this channel. This question
+  waits beside the socket's other one. The answer is `{:post_checked, channel,
+  result, began}`.
+  """
+  def ask_post(who, channel), do: GenServer.cast(__MODULE__, {:ask, {self(), :post}, :notice, who, channel})
+
+  @doc """
   Check this channel instead, if the check has not begun. With `nil` the turn is
   not used, and the answer is `{:notice_checked, nil, :unused, began}`.
-  """
-  def change(channel), do: GenServer.cast(__MODULE__, {:change, self(), channel})
 
-  # `asked` has the sockets that wait. `rounds` has, for each kind, the number of
+  A socket has one open change at a time. Until that is read, a later one only
+  replaces the channel in it.
+  """
+  def change(channel) do
+    cond do
+      :ets.insert_new(__MODULE__, {self(), channel}) -> GenServer.cast(__MODULE__, {:change, self()})
+      :ets.update_element(__MODULE__, self(), {2, channel}) -> :ok
+      # It was read just now.
+      true -> change(channel)
+    end
+  end
+
+  # `asked` has the sockets that wait, as `pid` or `{pid, :post}`. `rounds` has, for each kind, the number of
   # the present round and the channels and members that had their turn in it.
   @impl true
-  def init(_) do
+  def init(shared) do
+    if shared, do: :ets.new(__MODULE__, [:named_table, :public, write_concurrency: true])
     rounds = %{answer: {0, MapSet.new()}, notice: {0, MapSet.new()}}
     {:ok, %{asked: %{}, rounds: rounds, number: 0, last: :notice, check: nil, resting: false}}
   end
@@ -60,6 +78,13 @@ defmodule Intercord.Gateway.NoticeTurns do
   @impl true
   def handle_cast({:ask, pid, kind, who, channel}, state),
     do: {:noreply, state |> join(pid, kind, who, channel) |> next()}
+
+  def handle_cast({:change, pid}, state) do
+    case :ets.take(__MODULE__, pid) do
+      [{_, channel}] -> handle_cast({:change, pid, channel}, state)
+      [] -> {:noreply, state}
+    end
+  end
 
   def handle_cast({:change, pid, channel}, state) do
     case Map.pop(state.asked, pid) do
@@ -69,9 +94,14 @@ defmodule Intercord.Gateway.NoticeTurns do
   end
 
   @impl true
-  def handle_info({ref, result}, %{check: {%{ref: ref}, pid, channel, began}} = state) do
+  def handle_info({ref, result}, %{check: {%{ref: ref}, asker, channel, began}} = state) do
     Process.demonitor(ref, [:flush])
-    send(pid, {:notice_checked, channel, result, began})
+
+    case asker do
+      {pid, :post} -> send(pid, {:post_checked, channel, result, began})
+      pid -> send(pid, {:notice_checked, channel, result, began})
+    end
+
     Process.send_after(self(), :rested, @pause_ms)
     {:noreply, %{state | check: nil, resting: true}}
   end
@@ -106,9 +136,9 @@ defmodule Intercord.Gateway.NoticeTurns do
       free ->
         {pid, turn} = Enum.min_by(free, fn {_, turn} -> {turn.round, turn.number} end)
 
-        if Process.alive?(pid),
+        if waits?(pid),
           do: check(state, pid, turn),
-          else: next(%{state | asked: Map.filter(asked, fn {pid, _} -> Process.alive?(pid) end)})
+          else: next(%{state | asked: Map.filter(asked, fn {pid, _} -> waits?(pid) end)})
     end
   end
 
@@ -116,11 +146,15 @@ defmodule Intercord.Gateway.NoticeTurns do
 
   defp check(state, pid, %{kind: kind, channel: channel, who: {sign_in, _}} = turn) do
     command = %{op: "channel_read", session: sign_in, channel: channel}
+    command = if match?({_, :post}, pid), do: Map.put(command, :post, true), else: command
     {round, served} = state.rounds[kind]
     check = {Task.async(fn -> MemberStore.request(command) end), pid, channel, now()}
     rounds = %{state.rounds | kind => {round, MapSet.union(served, MapSet.new(keys(turn)))}}
     %{state | asked: Map.delete(state.asked, pid), rounds: rounds, last: kind, check: check}
   end
+
+  defp waits?({pid, :post}), do: Process.alive?(pid)
+  defp waits?(pid), do: Process.alive?(pid)
 
   defp keys(%{channel: channel, who: {_, member}}), do: [{:channel, channel}, {:member, member}]
 

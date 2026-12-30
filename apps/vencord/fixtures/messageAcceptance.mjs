@@ -28,7 +28,8 @@ export function memberMessages({ native, event, visit }, channelId = channel) {
         history: () => native.history(event, address, origin, id, channelId, visit),
         post: content => native.send(event, address, origin, id, channelId, content, randomUUID(), undefined, undefined, visit),
         edit: (message, content) => native.edit(event, address, origin, id, channelId, message, content, undefined, visit, randomUUID()),
-        remove: message => native.remove(event, address, origin, id, channelId, message, undefined, visit, randomUUID())
+        remove: message => native.remove(event, address, origin, id, channelId, message, undefined, visit, randomUUID()),
+        react: (message, emoji, reacted) => native.react(event, address, origin, id, channelId, message, emoji, reacted, visit)
     };
 }
 

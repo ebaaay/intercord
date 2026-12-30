@@ -9,7 +9,7 @@ defmodule Intercord.Gateway.Member.DiscordApi do
   import Intercord.Gateway.Member.Messages, only: [valid_time?: 1]
 
   alias Intercord.Gateway.MemberStore
-  alias Intercord.Gateway.Member.{Fields, Messages}
+  alias Intercord.Gateway.Member.{DiscordGuild, Fields, Messages}
 
   @max_sequence Fields.max_sequence()
   @max_attachment_bytes Fields.max_attachment_bytes()
@@ -25,6 +25,7 @@ defmodule Intercord.Gateway.Member.DiscordApi do
     end
   end
 
+  def dispatch(conn, config, "GET", {:discord, "guilds/" <> guild}), do: DiscordGuild.read(conn, config, guild)
   def dispatch(_, _, _, _), do: {:error, 404}
 
   # This namespace handles its own query checks so undefined routes return 404.
@@ -124,7 +125,8 @@ defmodule Intercord.Gateway.Member.DiscordApi do
 
   defp sequence(_), do: nil
 
-  defp person?(
+  @doc "The shared worker shape for a member or message author."
+  def person?(
          %{
            "id" => id,
            "username" => username,
@@ -140,7 +142,7 @@ defmodule Intercord.Gateway.Member.DiscordApi do
       (is_nil(avatar) or matches?(avatar, ~r/\A(?:a_)?[0-9a-f]{32}\z/))
   end
 
-  defp person?(_), do: false
+  def person?(_), do: false
 
   defp matches?(text, pattern), do: is_binary(text) and Regex.match?(pattern, text)
 
@@ -207,6 +209,7 @@ defmodule Intercord.Gateway.Member.DiscordApi do
   def error(conn, 401), do: error(conn, 401, "401: Unauthorized", 0, MemberStore.removal())
   def error(conn, :banned), do: error(conn, 403, "Missing Access", 50001, "banned")
   def error(conn, 403), do: error(conn, 403, "Missing Access", 50001)
+  def error(conn, :unknown_guild), do: error(conn, 404, "Unknown Guild", 10004)
   def error(conn, 404), do: error(conn, 404, "404: Not Found", 0)
   def error(conn, 400), do: error(conn, 400, "Invalid Form Body", 50035)
   def error(conn, _), do: error(conn, 503, "Service Unavailable", 0)

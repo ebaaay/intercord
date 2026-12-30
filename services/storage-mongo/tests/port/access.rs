@@ -210,6 +210,11 @@ fn readers_and_moderators_get_no_more_than_their_rights() {
             }
         }
         request["session"] = json!(hash("reader"));
+        // The example asks for the right to post as well.
+        if command.op == "channel_read" {
+            port.reject(request.clone(), "denied");
+            request.as_object_mut().unwrap().remove("post");
+        }
         let answer = port.send(request.clone())["error"].clone();
         if (answer == "denied") == reads.contains(&command.op) {
             wrong.push(format!("reader {} {answer}", command.op));

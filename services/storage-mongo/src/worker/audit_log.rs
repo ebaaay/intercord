@@ -51,21 +51,97 @@ pub(super) const FEATURE: Feature = Feature {
 /// What was done, with Discord's number for it.
 #[derive(Clone, Copy)]
 pub(super) enum Action {
+    /// The community's settings, or its owner.
+    Community = 1,
+    ChannelCreate = 10,
+    ChannelUpdate = 11,
+    ChannelDelete = 12,
+    RuleCreate = 13,
+    RuleUpdate = 14,
+    RuleDelete = 15,
+    ChannelOrder = 16,
     Kick = 20,
     Ban = 22,
     Unban = 23,
     /// A timeout set, changed or removed. Discord calls it a change of the member.
     Member = 24,
+    MemberRoles = 25,
+    RoleCreate = 30,
+    RoleUpdate = 31,
+    RoleDelete = 32,
+    RoleOrder = 33,
+    InviteCreate = 40,
+    InviteDelete = 42,
+    MessageDelete = 72,
+    ThreadUpdate = 111,
+}
+
+fn known_action(number: i64) -> bool {
+    matches!(number, 1 | 10..=16 | 20 | 22..=25 | 30..=33 | 40 | 42 | 72 | 111)
+}
+
+/// A value in the type that Discord uses for its key.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub(super) enum Scalar {
+    Flag(bool),
+    Number(i64),
+    Text(String),
+}
+
+impl From<bool> for Scalar {
+    fn from(value: bool) -> Self {
+        Self::Flag(value)
+    }
+}
+impl From<i64> for Scalar {
+    fn from(value: i64) -> Self {
+        Self::Number(value)
+    }
+}
+impl From<String> for Scalar {
+    fn from(value: String) -> Self {
+        Self::Text(value)
+    }
 }
 
 /// One value before and after. A missing side means that there was none.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(super) struct Change {
     pub(super) key: String,
+    /// The role, channel or member that has the value, if the entry has no target.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(super) old: Option<String>,
+    pub(super) id: Option<String>,
+    /// The role or member that a channel's rule is for, or the role that a member
+    /// got or lost.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(super) new: Option<String>,
+    pub(super) about: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) old: Option<Scalar>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) new: Option<Scalar>,
+}
+
+impl Change {
+    pub(super) fn new<T: Into<Scalar>>(key: &str, old: Option<T>, new: Option<T>) -> Self {
+        Self {
+            key: key.to_owned(),
+            id: None,
+            about: None,
+            old: old.map(Into::into),
+            new: new.map(Into::into),
+        }
+    }
+
+    pub(super) fn of(mut self, id: &str) -> Self {
+        self.id = Some(id.to_owned());
+        self
+    }
+
+    pub(super) fn about(mut self, id: &str) -> Self {
+        self.about = Some(id.to_owned());
+        self
+    }
 }
 
 /// What an action hands to `Store::log`. One that changed nothing has no entry.
@@ -136,9 +212,11 @@ impl Entry<'_> {
         self.changes.truncate(MAX_CHANGES);
         for change in &mut self.changes {
             for value in [&mut change.old, &mut change.new].into_iter().flatten() {
-                if let Some((end, _)) = value.char_indices().nth(MAX_VALUE_CHARS) {
-                    value.truncate(end);
-                    cut = true;
+                if let Scalar::Text(text) = value {
+                    if let Some((end, _)) = text.char_indices().nth(MAX_VALUE_CHARS) {
+                        text.truncate(end);
+                        cut = true;
+                    }
                 }
             }
         }
@@ -169,8 +247,7 @@ impl Entry<'_> {
 /// is no damage.
 pub(super) fn known(scope: Scope, stored: &Document) -> MongoResult<bool> {
     let (_, entry) = shown(scope, stored)?;
-    let known = [Action::Kick, Action::Ban, Action::Unban, Action::Member];
-    Ok(known.iter().any(|action| entry["action"] == *action as i32))
+    Ok(entry["action"].as_i64().is_some_and(known_action))
 }
 
 /// The number of a stored entry and what a reader gets. Any action has a place
@@ -180,10 +257,9 @@ fn shown(scope: Scope, stored: &Document) -> MongoResult<(i64, Value)> {
     // Written again, it must be the same. That refuses other fields and types.
     let same = to_document(&row).map_err(|_| corrupt())?.iter().eq(stored);
     let entry = row.id.get_i64("entry").map_err(|_| corrupt())?;
-    let fits = |value: &Option<String>| {
-        value
-            .as_ref()
-            .is_none_or(|value| value.chars().count() <= MAX_VALUE_CHARS)
+    let fits = |value: &Option<Scalar>| match value {
+        Some(Scalar::Text(text)) => text.chars().count() <= MAX_VALUE_CHARS,
+        _ => true,
     };
     let sound = same
         && row.id.iter().eq(&key(scope, entry))
@@ -198,6 +274,8 @@ fn shown(scope: Scope, stored: &Document) -> MongoResult<(i64, Value)> {
             (1..=MAX_CHANGES).contains(&changes.len())
                 && changes.iter().all(|change| {
                     (1..=64).contains(&change.key.len())
+                        && change.id.as_deref().is_none_or(valid_id)
+                        && change.about.as_deref().is_none_or(valid_id)
                         && (change.old.is_some() || change.new.is_some())
                         && fits(&change.old)
                         && fits(&change.new)
@@ -225,6 +303,28 @@ fn shown(scope: Scope, stored: &Document) -> MongoResult<(i64, Value)> {
 }
 
 impl Store<'_> {
+    /// Log what a member changed, unless that is nothing.
+    pub(super) fn log_changes(
+        &self,
+        session: &mut ClientSession,
+        actor: &str,
+        (action, target, changes): (Action, Option<String>, Vec<Change>),
+    ) -> MongoResult<()> {
+        if changes.is_empty() {
+            return Ok(());
+        }
+        let entry = Entry {
+            action,
+            actor: Some(actor),
+            target: target.as_deref(),
+            channel: None,
+            reason: None,
+            count: None,
+            changes,
+        };
+        self.log(session, entry)
+    }
+
     /// Write the entry of an action that this transaction has carried out, and
     /// remove some that are too old. Never call it for a repeated request.
     pub(super) fn log(&self, session: &mut ClientSession, entry: Entry<'_>) -> MongoResult<()> {
@@ -413,8 +513,7 @@ mod tests {
     }
 
     fn change(key: &str, old: Option<String>, new: Option<String>) -> Change {
-        let key = key.to_owned();
-        Change { key, old, new }
+        Change::new(key, old, new)
     }
 
     #[test]
@@ -446,6 +545,15 @@ mod tests {
         );
         assert!(small.get("cut").is_none());
         assert!(read(vec![]).get("changes").is_none());
+        let typed = read(vec![
+            Change::new("hoist", Some(false), Some(true)).of("role"),
+            Change::new("position", None, Some(3_i64)).about("role"),
+        ]);
+        assert_eq!(
+            typed["changes"],
+            json!([{"key":"hoist","id":"role","old":false,"new":true},
+                {"key":"position","about":"role","new":3}])
+        );
 
         let long = read(vec![change("topic", None, Some("é".repeat(257)))]);
         assert_eq!(long["changes"][0]["new"], "é".repeat(256));
@@ -489,6 +597,17 @@ mod tests {
             ("changes", Bson::Array(vec![])),
             ("changes", vec![doc! {"key":"nick"}].into()),
             ("changes", vec![doc! {"key":"nick","old":1}].into()),
+            ("changes", vec![doc! {"key":"nick","old":1.5}].into()),
+            ("changes", vec![doc! {"key":"nick","old":["a"]}].into()),
+            ("changes", vec![doc! {"key":"nick","old":Bson::Null}].into()),
+            (
+                "changes",
+                vec![doc! {"key":"nick","id":"a b","old":"a"}].into(),
+            ),
+            (
+                "changes",
+                vec![doc! {"key":"nick","about":"","old":"a"}].into(),
+            ),
             ("changes", vec![doc! {"key":"nick","old":"a","x":1}].into()),
             ("cut", Bson::Boolean(false)),
             ("_id", key(SCOPE, 7_i64).into()),
