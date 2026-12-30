@@ -177,9 +177,9 @@ lightweight transaction. A departure deletes the channels and raises
 membership row, a mark can still land just after a departure, so readers must
 compare `generation` with the membership.
 
-## Settings and channel changes
+## Settings, channel and role changes
 
-Each change of the community's settings or of one channel writes one audit row,
+Each change of the community's settings, one channel or one role writes one audit row,
 keyed by scope, event and request ID. It is also the receipt: an exact retry by
 the same membership returns it, and anything else under that ID conflicts. Look
 it up by its full key. The limit of ten changes in ten seconds counts the rows of
