@@ -56,6 +56,8 @@ The client sends the 66 digests that it holds, without separators, as `?known=`.
 - `buckets` has the groups that differ, up to 512 KiB. If some are still missing, the client asks again with the digests it now holds. A group that became empty is not sent.
 - The client shows the directory only when all 66 digests match one answer, so it never mixes two versions. It gives up after 16 requests and keeps the last complete directory.
 
+A member may also have `username`, `global_name` and `avatar`, as their own sign-in [told them](../services/identity/discord-identity.md#profile-statement). They are text from outside, and `discordId` alone says who somebody is.
+
 The head also has `"timedOutUntil": 1800000000000`, in Unix milliseconds, while this member is timed out. Everything in `can` and every right in `channels` is `false` then. Nobody else sees it here. A gateway from before this field refuses the directory of a timed-out member, so update the gateway together with the worker.
 
 `canReact` of a text or announcement channel says whether this member may add an emoji that nobody has used on the message yet (`ADD_REACTIONS`). Joining an existing one needs only access to the history. A worker from before this field leaves it out. A gateway from before it refuses the directory, so update the gateway before or together with the worker.

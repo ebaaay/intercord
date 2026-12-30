@@ -2,6 +2,12 @@ defmodule Intercord.Gateway.Member.LiveSocketSizeTest do
   use ExUnit.Case, async: false, parameterize: Intercord.Gateway.MemberCase.communities()
   use Intercord.Gateway.MemberCase
 
+  # The shared 60 seconds must not end in the middle of a test.
+  setup do
+    :sys.suspend(Intercord.Gateway.LiveFrames)
+    on_exit(fn -> :sys.resume(Intercord.Gateway.LiveFrames) end)
+  end
+
   # The real web server, because it joins the parts of a message.
   setup do
     server = start_supervised!({Bandit, plug: Intercord.Gateway.Endpoint, ip: {127, 0, 0, 1}, port: 0, startup_log: false})
@@ -53,6 +59,16 @@ defmodule Intercord.Gateway.Member.LiveSocketSizeTest do
     # The third part makes it too large, although the message has not ended.
     :ok = :gen_tcp.send(client, [frame(0, 1, first), frame(0, 0, second), frame(0, 0, second)])
     until(client, <<0x88, 2, 1009::16>>)
+    refute_received {:"$gen_call", _, _}
+  end
+
+  test "over the limit the client gets the code, and the connection ends at once", %{client: client} do
+    frames = for _ <- 1..599, do: frame(1, 1, ~s({"op":"watch","channel":null}))
+    :ok = :gen_tcp.send(client, frames)
+    assert {:error, :timeout} = :gen_tcp.recv(client, 0, 200)
+    :ok = :gen_tcp.send(client, frame(1, 9, ""))
+    assert {:ok, <<0x8A, 0, 0x88, 2, 4008::16>>} = :gen_tcp.recv(client, 6, 5_000)
+    assert {:error, :closed} = :gen_tcp.recv(client, 0, 5_000)
     refute_received {:"$gen_call", _, _}
   end
 end

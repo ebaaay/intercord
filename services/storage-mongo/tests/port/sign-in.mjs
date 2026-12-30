@@ -20,11 +20,14 @@ const { origin, community_id: id } = scope;
 const domain = origin.slice(8), address = domain + "/retro", channel = "general";
 // The app and the browser use the same Discord account.
 const accounts = { alice: "810000000000000001", bob: "810000000000000002" };
+// What Discord says about Bob beside the ID.
+const bob = { id: accounts.bob, username: "bob", global_name: "Bob Ross", avatar: "0123456789abcdef".repeat(2) };
 const cleanup = [];
 
 async function start() {
     const { config, keys, ca, publicKey } = materials();
-    const peer = await provider({ mock, after: run => cleanup.push(run) }, config.clientId);
+    const peer = await provider({ mock, after: run => cleanup.push(run) }, config.clientId, config.issuer,
+        { extraPeople: [["bob", bob]] });
     const { communityId, name: _name, domain: _domain, origin: _origin, ...service } = config;
     const retro = { origin, domain, communityId, name: "Retro Games" };
     const chess = { origin: "https://chess.unregisteredzone", domain: "chess.unregisteredzone", communityId, name: "Chess Club" };
@@ -106,6 +109,74 @@ async function ask({ ca, port }, path, authorization, fields) {
     return response.statusCode;
 }
 
+// One request to the sign-in service or the host, with its JSON answer.
+async function call({ ca, port }, servername, path, headers, fields, method = fields ? "POST" : "GET") {
+    const body = fields && JSON.stringify(fields);
+    const req = request({
+        method, host: "127.0.0.1", port, servername, ca, agent: false, path, signal: AbortSignal.timeout(6000),
+        headers: {
+            host: servername, ...headers,
+            ...body && { "content-type": "application/json", "content-length": Buffer.byteLength(body) }
+        }
+    });
+    req.end(body);
+    const [response] = await once(req, "response");
+    const text = (await response.toArray()).join("");
+    return { status: response.statusCode, body: text && JSON.parse(text) };
+}
+
+// An app that asks for the profile, without the plugin, which doesn't yet: the
+// name reaches the directory with a resume and with a join.
+async function profiles({ peer, ca, one }, host) {
+    async function signIn() {
+        const verifier = randomBytes(32).toString("base64url");
+        const challenge = createHash("sha256").update(verifier).digest("base64url");
+        const service = async (route, fields) => (await call({ ca, port: one.port }, login, "/v1/native/" + route,
+            { "intercord-profile": "1" }, fields)).body;
+        const started = await service("attempts", { origin, community_id: id, challenge, intent: "join" });
+        await approve({ peer, ca, port: one.port }, "bob", started.pairing_handle, issuer + "/pair");
+        const redeemed = await service("redeem", { request_id: started.request_id, verifier });
+        assert.ok(redeemed.profile.startsWith("ipr1."));
+        return redeemed;
+    }
+    const ask = (path, headers, fields, method) =>
+        call(host, domain, "/v1/communities/" + id + path, headers, fields, method);
+    const resume = ({ proof }, profile) => ask("/membership/resume", { "intercord-profile": profile }, { proof });
+    async function listed({ credential }, memberId) {
+        const { status, body } = await ask("/directory", { authorization: "Bearer " + credential });
+        assert.equal(status, 200);
+        const { username, global_name, avatar } = body.buckets.flatMap(bucket => bucket.members)
+            .find(member => member.id === memberId);
+        return { id: accounts.bob, username, global_name, avatar };
+    }
+
+    const first = await signIn();
+    const session = await resume(first, first.profile);
+    assert.equal(session.status, 200);
+    assert.deepEqual(await listed(session.body, first.member_id), bob);
+
+    // A statement from an earlier sign-in says nothing about this one.
+    bob.global_name = "Bob B";
+    const renamed = await signIn();
+    assert.deepEqual(await listed((await resume(renamed, renamed.profile)).body, first.member_id), bob);
+    const replay = await signIn();
+    const replayed = await resume(replay, first.profile);
+    assert.deepEqual(await listed(replayed.body, first.member_id), bob);
+
+    // Leaving, which Alice as the owner could not, then joining again with the
+    // offer of an inactive member.
+    const authorization = "Bearer " + replayed.body.credential;
+    assert.equal((await ask("/membership", { authorization }, undefined, "DELETE")).status, 204);
+    bob.global_name = "Bob C";
+    const back = await signIn();
+    const { body: offer } = await resume(back, back.profile);
+    assert.equal(offer.state, "inactive");
+    const joined = await ask("/membership/join", { "intercord-profile": back.profile },
+        { admission: offer.admission, revision: offer.revision });
+    assert.equal(joined.status, 200);
+    assert.deepEqual(await listed(joined.body, first.member_id), bob);
+}
+
 // The gateway answers 503 until its worker has connected.
 async function ready(host) {
     const signal = AbortSignal.timeout(20_000);
@@ -176,6 +247,7 @@ async function members({ network, traffic, services }) {
     assert.deepEqual(await again.history(), sent);
 
     await renewal(app, traffic, network.hosts[domain]);
+    await profiles(services, network.hosts[domain]);
 
     // The host never sees a Discord code, token, verifier or browser cookie.
     assert.ok(peer.secrets.size > 0 && !leaks(traffic.received, peer.secrets));

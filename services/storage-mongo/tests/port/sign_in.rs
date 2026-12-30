@@ -68,5 +68,7 @@ fn ordinary_build() {
 
     phase_at(&host, &mut desktop, "members", HOST, ISSUER);
     assert_eq!((count(&db, "members"), count(&db, "messages")), (2, 3));
+    // Only Bob's later sign-ins asked for a profile.
+    assert_eq!(count(&db, "member_profiles"), 1);
     desktop.finish();
 }
