@@ -4,6 +4,7 @@ import type { HTMLAttributes, MouseEvent, ReactNode } from "react";
 import { Community } from "./Community";
 import { Membership, type MemberVisit } from "./Membership";
 import { activePinSelector, workspaceEscape } from "./messageKeys";
+import { PageTitle } from "./PageTitle";
 import { SidebarLoader } from "./SidebarLoader";
 import type { useReadState } from "./readState";
 import type { Pin } from "./rail";
@@ -129,6 +130,7 @@ export function Workspace({ reads, pin, accountId, onClose, onMenu, onInvite, on
 
     if (!slots) return null;
     return <>
+        <PageTitle location={pin.name} />
         {ReactDOM.createPortal(<SidebarLoader page={slots.page}><Membership key={accountId + ":" + pin.address} accountId={accountId} address={pin.address} onClose={onClose} onJoined={onJoined} onLeft={onLeft}>
             {session => <OpenVisit address={pin.address} session={session}><Community reads={reads} address={pin.address} accountId={accountId} sidebar={slots.sidebar}
                 session={session} onMenu={onMenu} onInvite={onInvite} /></OpenVisit>}
