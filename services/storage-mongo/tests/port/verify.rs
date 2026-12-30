@@ -2,6 +2,7 @@
 //! every collection is sound, also while it is in use, and each kind of damage
 //! to it is found.
 use super::{
+    channel_commands::forget_the_limit,
     message_actions::{delete, edit, reply, say},
     two_communities::keep_proofs,
     *,
@@ -2067,6 +2068,126 @@ fn single_role_changes_are_compared() {
     send(json!({"op":"replace_roles","session":hash("ann"),
         "revision":kept.get_i64("revision").unwrap() + 1,"roles":[everyone, again, back],
         "assignments":[{"member":ann,"generation":1,"roleIds":[helper["id"]]}],"channels":news.collect::<Vec<_>>()}));
+    sound(&fixture);
+}
+
+/// Each channel is as its last change left it, also after a change of something
+/// else that left no row for the channel.
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn single_channel_changes_are_compared() {
+    let fixture = Fixture::create();
+    let db = fixture.database();
+    let mut port = Port::start(&fixture);
+    let bob = member('b');
+    let mut send = |mut request: Value| {
+        if request["op"] != "join" && request.get("session").is_none() {
+            request["session"] = json!(hash("ann"));
+        }
+        if request.get("request_id") == Some(&Value::Null) {
+            request["request_id"] = json!(test_nonce());
+        }
+        forget_the_limit(&db);
+        let reply = port.send(request.clone());
+        assert_eq!(reply["ok"], true, "{request}: {reply}");
+        reply
+    };
+    send(proof(&member('a'), "ann", Some(0)));
+    send(proof(&bob, "bob", Some(0)));
+    let helper = send(role_create("ann", "Helper", "role"))["role"].clone();
+    let make = |name: &str, kind: &str, parent: &Value| {
+        let mut request = json!({"op":"create_channel","name":name,"type":kind,"parent":parent,
+            "request_id":null});
+        if kind == "forum" {
+            request["forum"] = json!({"guidelines":"Read.",
+                "tags":[{"id":"bug","name":"Bug","required":false,"restricted":false}]});
+        }
+        request
+    };
+    // Hides a channel from this role or member, or shows it again.
+    let hide = |channel: &Value, kind: &str, id: &Value, hidden: bool| {
+        let deny = |hidden: bool| json!({"allow":"0","deny":if hidden { "1024" } else { "0" }});
+        json!({"op":"update_channel_permissions","channel":channel,"request_id":null,
+            "changes":[{"type":kind,"id":id,"from":deny(!hidden),"to":deny(hidden)}]})
+    };
+    let change = |channel: &Value, field: &str, from: Value, to: Value| {
+        json!({"op":"update_channel","channel":channel,"request_id":null,
+            "changes":{field:{"from":from,"to":to}}})
+    };
+    let (none, everyone) = (Value::Null, json!("everyone"));
+    let general = json!("general");
+    // The start of `general` is not known, and here it is also the end.
+    send(change(&general, "name", json!("general"), json!("lobby")));
+    send(change(&general, "name", json!("lobby"), json!("general")));
+    // Public at first, in between and never again.
+    let secret = send(make("secret", "text", &none))["channel"].clone();
+    for hidden in [true, false, true] {
+        send(hide(&secret, "role", &everyone, hidden));
+    }
+    send(change(&secret, "topic", none.clone(), json!("Plans")));
+    let old = send(make("old", "category", &none))["channel"].clone();
+    let kept = send(make("kept", "category", &none))["channel"].clone();
+    let [left, moved] =
+        ["left", "moved"].map(|name| send(make(name, "text", &old))["channel"].clone());
+    let help = send(make("help", "forum", &kept))["channel"].clone();
+    for category in [&old, &kept] {
+        send(hide(category, "role", &everyone, true));
+    }
+    for channel in [&old, &secret] {
+        send(hide(channel, "member", &json!(bob), true));
+        send(hide(channel, "role", &helper["id"], true));
+    }
+    send(
+        json!({"op":"move_channel","channel":moved,"request_id":null,
+        "from":{"parent":old,"after":left},"to":{"parent":kept,"after":null}}),
+    );
+    sound(&fixture);
+    // Nothing of this has a row that names the channels it changes.
+    send(json!({"op":"leave","session":hash("bob")}));
+    sound(&fixture);
+    send(json!({"op":"delete_channel","channel":old,"name":"old","request_id":null}));
+    sound(&fixture);
+    send(role_delete("ann", &helper, "gone"));
+    send(proof(&bob, "bob-2", Some(2)));
+    sound(&fixture);
+
+    let text = |value: &str| Bson::from(value);
+    let nothing = Bson::Array(vec![]);
+    let forum = |guidelines: &str, tag: &str| {
+        Bson::from(doc! {"guidelines":guidelines, "tags":[
+        {"id":"bug","name":tag,"required":false,"restricted":false}]})
+    };
+    for (channel, field, value) in [
+        (&secret, "overwrites", nothing.clone()),
+        (&secret, "name", text("open")),
+        (&secret, "topic", Bson::Null),
+        (&secret, "slowmode", 5_i64.into()),
+        (&secret, "type", text("voice")),
+        (&secret, "parentId", kept.as_str().unwrap().into()),
+        (&left, "overwrites", nothing.clone()),
+        (&moved, "overwrites", nothing.clone()),
+        (&kept, "overwrites", nothing),
+        (&help, "permissionsMode", text("custom")),
+        (&help, "forum", forum("Read.", "Bugs")),
+        (&help, "forum", forum("Write.", "Bug")),
+        (&general, "name", text("open")),
+    ] {
+        let problem = "role_config: channels that differ from the audit history: 1";
+        spoil(&fixture, &db, "role_config", problem, |rows| {
+            let channels = rows[0].get_array_mut("channels").unwrap().iter_mut();
+            let mut channels = channels.map(|row| row.as_document_mut().unwrap());
+            let row = channels.find(|row| row.get_str("id").ok() == channel.as_str());
+            row.unwrap().insert(field, value.clone());
+        });
+    }
+
+    // Whoever replaces all channels leaves no word about what changed.
+    let revision = send(json!({"op":"roles"}))["revision"].as_i64().unwrap();
+    send(replace_channels(
+        "ann",
+        revision,
+        json!([{"id":"general","overwrites":[]}]),
+    ));
     sound(&fixture);
 }
 

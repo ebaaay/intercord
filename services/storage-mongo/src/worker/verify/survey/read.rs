@@ -536,10 +536,15 @@ fn optional_text(row: &Document, field: &str) -> MongoResult<Option<String>> {
 fn channel_event(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
     requested(survey, row, channel_commands::EVENT)?;
     let channel = text(row, "target")?;
-    // Whether the channel existed then.
     let version = |field: &str| match row.get(field) {
-        Some(Bson::Null) => Ok(false),
-        Some(Bson::Document(version)) if text(version, "id")? == channel => Ok(true),
+        Some(Bson::Null) => Ok(None),
+        Some(Bson::Document(version)) if text(version, "id")? == channel => {
+            // Read like the channels that are stored now.
+            let config = doc! {"_id": survey.key(&[]), "revision": 0_i64, "roles": [],
+            "assignments": [], "channels": [version]};
+            let config = rows::role_config(survey.store.scope, &config).map_err(Error::custom)?;
+            Ok(config.channels.into_iter().next())
+        }
         _ => Err(corrupt()),
     };
     let (before, after) = (version("before")?, version("after")?);
@@ -549,17 +554,18 @@ fn channel_event(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
             && valid_id(channel)
             && !text(row, "action")?.is_empty()
             && attachment::digest_text(text(row, "intent")?)
-            && (before || after)
+            && (before.is_some() || after.is_some())
             && released
                 .iter()
                 .all(|channel| channel.as_str().is_some_and(valid_id)),
     )?;
     let channel = survey.name(channel);
-    if after {
+    if after.is_some() {
         survey.kept_channels.push(channel);
     } else {
         survey.deleted_channels.push(channel);
     }
+    survey.channel_edits.push((before, after));
     Ok(())
 }
 
