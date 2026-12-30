@@ -465,11 +465,27 @@ fn a_whole_list_has_one_entry_with_every_difference_that_fits() {
         {"key":"available_tags","id":"help","new":"Bug (moderated)"}]});
     let request = replace_channels("owner", 2, channels.clone());
     logs(&mut port, &db, request, expected);
-    let same = logs(&mut port, &db, replace_channels("owner", 3, channels), NONE);
+    let same = logs(
+        &mut port,
+        &db,
+        replace_channels("owner", 3, channels.clone()),
+        NONE,
+    );
     assert_eq!(same["ok"], true);
+    // Another tag with the same name is a change, although it looks the same.
+    let mut retagged = channels;
+    retagged[1]["forum"]["tags"][0]["id"] = json!("bug-2");
+    let expected = json!({"action":11,"changes":[{"key":"available_tags","id":"help",
+        "old":"Bug (moderated)","new":"Bug (moderated)"}]});
+    logs(
+        &mut port,
+        &db,
+        replace_channels("owner", 4, retagged),
+        expected,
+    );
 
     // Too much for one entry, which says so.
-    lists["revision"] = json!(4);
+    lists["revision"] = json!(5);
     lists["roles"]
         .as_array_mut()
         .unwrap()
@@ -758,6 +774,18 @@ fn every_other_action_has_one_entry_that_says_what_changed() {
         "target":thread,"channel":"help","changes":[{"key":"pinned","old":false,"new":true}]}),
     );
     logs(&mut port, &db, update("owner", Some(true), None), NONE);
+    let mut archive = update("owner", None, None);
+    for (archived, was) in [(true, false), (false, true)] {
+        archive["archived"] = json!(archived);
+        archive["nonce"] = json!(test_nonce());
+        logs(
+            &mut port,
+            &db,
+            archive.clone(),
+            json!({"action":111,"target":thread,"channel":"help",
+            "changes":[{"key":"archived","old":was,"new":archived}]}),
+        );
+    }
 
     // The new owner reads that they are.
     let consent = json!({"op":"consent_ownership","session":hash("two"),"revision":0});
