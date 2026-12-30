@@ -275,7 +275,7 @@ Every collection that a feature lists must name its check in [read.rs](src/worke
 
 ## Back up a community
 
-**There is no command yet that checks or restores a backup, so do not rely on one alone.** `intercord-mongo --backup` saves one community while it is in use, with the same settings and system user as the worker. It needs the same rights as [`--verify`](#check-a-communitys-data) and never writes to the database. Make a directory that only this user can open, here the user `intercord-host`:
+**There is no command yet that restores a backup, so do not rely on one alone.** `intercord-mongo --backup` saves one community while it is in use, with the same settings and system user as the worker. It needs the same rights as [`--verify`](#check-a-communitys-data) and never writes to the database. Make a directory that only this user can open, here the user `intercord-host`:
 
 ```sh
 sudo install -d -m 0700 -o intercord-host /var/backups/intercord
@@ -296,6 +296,23 @@ A backup gets its name only once everything that could be read is on disk. A run
 It also makes the checks of `--verify`. Exit code 0 means saved, no problems found. With 1 it is saved, but with the problems that stdout names, so keep the older backups. It can then lack attachment files that are lost, damaged or closed to this user, even all of them if their volume is not mounted. Correct the cause and run it again. With 2 no backup was made, and stderr says why.
 
 A community that still needs `--upgrade` can be saved. The backup keeps it as it is, without the missing steps. One that a newer version has upgraded is refused, and so is a database with a collection that this version does not know, if a row in it can be of this community.
+
+**A backup on the same disk does not survive that disk.** Copy it to another machine, and check the copy there:
+
+```sh
+intercord-mongo --check-backup <backup>
+```
+
+This needs no settings and no database. It compares every file with the manifest, and says which kind of files are missing, changed, extra or replaced by links. Only if all are as they were saved does it read the rows, and make the checks of `--verify`. Run it as the user that owns the backup.
+
+| Exit code and message | What to do |
+| --- | --- |
+| 0 | No problems were found. Keep it |
+| 1, `This backup is damaged` | Its files changed, or some cannot be read. Copy it again or use another copy. If there is none, use an earlier backup |
+| 1, `the community had problems then` | The backup is as it was made, with the problems that `--backup` named, such as missing attachment files. Keep it and the earlier ones, correct the cause and make a new one |
+| 1 or 2, `A newer version` | Check it with that version. The backup can be good |
+| 2, `could not be read` | The path is wrong or this user may not open it. This says nothing about the backup |
+| 2, `not a complete backup` | It lacks its manifest or a directory, or the manifest was changed. Use another copy |
 
 **It is not encrypted.** Whoever can read a backup can read all messages, Discord IDs and files of the community, including private threads. Directories have mode 0700 and files 0600. Encrypt every copy that leaves the machine. The checksums find damage, not a deliberate change.
 
