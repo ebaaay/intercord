@@ -4,6 +4,7 @@ import {
 } from "./attachment";
 import { resolveCommunity } from "./discover";
 import { type Category, DIRECTORY_LIMIT, type DirectoryRights, type DirectoryState, readMemberDirectory } from "./memberDirectory";
+import { parseReactions, reactionPath, type Reaction } from "./membershipReactions";
 import { parseAddress } from "./protocol";
 import { RateLimitedResponse, UntimedLimitResponse } from "./rateLimit";
 import { maxSequence, parseSequenceCursor } from "./sequenceCursor";
@@ -46,6 +47,8 @@ export interface Channel {
     canSend?: boolean;
     canPost?: boolean;
     canAttach?: boolean;
+    // Only from newer hosts: whether this member may add an emoji of their own choice.
+    canReact?: boolean;
     canModerate?: boolean;
     canConnect?: boolean;
     canSpeak?: boolean;
@@ -92,6 +95,7 @@ export interface Message {
     replyTo?: string;
     parentDeleted?: true;
     attachments?: AttachmentReference[];
+    reactions?: Reaction[];
 }
 
 export type AttachmentReference = ReturnType<typeof parseAttachmentReference>;
@@ -440,11 +444,21 @@ export function parseMemberMessage(doc: unknown): Message {
     return message;
 }
 
+// Hosts add reactions only for a client that asks, and only to messages that have some.
+function parseReactedMessage(doc: unknown): Message {
+    if (!record(doc) || !("reactions" in doc)) return parseMemberMessage(doc);
+    const { reactions: list, ...plain } = doc;
+    const reactions = parseReactions(list);
+    if (!reactions.length) throw new Error("Invalid reactions");
+    return { ...parseMemberMessage(plain), reactions };
+}
+
 function ascending(ids: string[]) {
     return ids.every((id, i) => i === 0 || memberMessageSequence(ids[i - 1]) < memberMessageSequence(id));
 }
 
-export function parseMessagePage(doc: unknown, before?: bigint, since?: string): HistoryPage {
+export function parseMessagePage(doc: unknown, before?: bigint, since?: string, reactions = false): HistoryPage {
+    const parse = reactions ? parseReactedMessage : parseMemberMessage;
     if (!record(doc) || Object.keys(doc).length !== 8) throw new Error("Invalid member history page");
     const { messages, authors, nextCursor, canManage, change, updated: changed, deleted: gone, reset } = doc;
     if (typeof canManage !== "boolean" || typeof reset !== "boolean" || !changeMarker(change) ||
@@ -452,12 +466,12 @@ export function parseMessagePage(doc: unknown, before?: bigint, since?: string):
         (reset || since === undefined) && (changed.length || gone.length) || reset && since === undefined) {
         throw new Error("Invalid message changes");
     }
-    const updated = changed.map(parseMemberMessage);
+    const updated = changed.map(parse);
     const deleted = gone.map(item => {
         memberMessageSequence(item);
         return item as string;
     });
-    const page = historyRows({ messages, authors, nextCursor }, before, parseMemberMessage, updated, true);
+    const page = historyRows({ messages, authors, nextCursor }, before, parse, updated, true);
     const existing = new Set([...page.messages, ...updated].map(message => message.id));
     if (!ascending(updated.map(message => message.id)) || !ascending(deleted) || deleted.some(item => existing.has(item))) {
         throw new Error("Invalid message changes");
@@ -575,6 +589,8 @@ export type Write =
     }; }
     | { method: "PATCH"; messageId?: string; body: { content: string; nonce?: string; } | { nonce: string; pinned?: boolean; locked?: boolean; archived?: boolean; }; }
     | { method: "DELETE"; messageId: string; body?: { nonce: string; }; }
+    // One's own reaction. Its path says everything.
+    | { method: "PUT" | "DELETE"; messageId?: undefined; body?: undefined; }
     | { method: "POST"; body: { nonce: string; title: string; tags: string[]; content: string; visibility?: ForumVisibility; } |
         { nonce: string; content: string; attachments: string[]; replyTo?: string; } | { nonce: string; content: string; } |
         { channel: string; nonce: string; filename: string; contentType: string; data: string; scoped?: true; } };
@@ -817,6 +833,7 @@ export function createChat(connect: (address: string) => Connection) {
         const memberPagination = !!connection.member && !!data.historyPagination;
         const memberAttachments = memberPagination && !!data.messageAttachments;
         const memberActions = memberPagination && !!data.memberMessageActions;
+        const memberReactions = memberActions && !!data.memberMessageReactions;
         const scoped = `/v1/communities/${data.id}/channels/${channel.id}/messages`;
         return {
             wire, memberAttachments, memberActions,
@@ -826,7 +843,8 @@ export function createChat(connect: (address: string) => Connection) {
                     const before = cursor === undefined ? undefined : parseMemberHistoryCursor(cursor);
                     const query = "?limit=50" + (cursor === undefined ? "" : `&cursor=${cursor}`) +
                         (memberAttachments ? "&attachments=1" : "");
-                    const changes = [cursor !== undefined && "cursor=" + cursor, since !== undefined && "since=" + since]
+                    const changes = [cursor !== undefined && "cursor=" + cursor, since !== undefined && "since=" + since,
+                        memberReactions && "with=reactions"]
                         .filter(Boolean).join("&");
                     const path = memberActions ? scoped + (changes && "?" + changes) : legacy + query;
                     let doc: unknown;
@@ -843,7 +861,7 @@ export function createChat(connect: (address: string) => Connection) {
                     }
                     // The page authors are authoritative for this page, including
                     // departed authors who are not in the active directory.
-                    if (memberActions) return parseMessagePage(doc, before, since);
+                    if (memberActions) return parseMessagePage(doc, before, since, memberReactions);
                     return parseHistoryPage(doc, before, memberAttachments);
                 }
                 if (cursor !== undefined && !channel.discordId) throw new Error("Pagination requires Discord history");
@@ -877,6 +895,15 @@ export function createChat(connect: (address: string) => Connection) {
             target(local: string, remote?: string) {
                 if (memberActions) memberMessageSequence(local);
                 return wire ? targets.verify(channel, identifier(local), remote) : identifier(local);
+            },
+            // Reading rights are enough to join a reaction or take back one's own.
+            async react(messageId: string, emoji: unknown, reacted: boolean) {
+                if (!memberReactions) throw new Error("Unsupported member action");
+                memberMessageSequence(messageId);
+                if (connection.canSend !== true || !canRead(channel)) throw new Error("Read-only channel");
+                const doc = await connection.request(host, reactionPath(scoped, messageId, emoji), 16 * 1024, { method: reacted ? "PUT" : "DELETE" });
+                if (!record(doc) || Object.keys(doc).length !== 1) throw new Error("Invalid reactions");
+                return parseReactions(doc.reactions);
             },
             write(write: Write) {
                 if (connection.member && !memberActions && (write.method !== "POST" || "replyTo" in write.body)) {
@@ -1142,6 +1169,9 @@ export function createChat(connect: (address: string) => Connection) {
                 throw new Error("Unexpected edit acknowledgement");
             }
             return message;
+        },
+        async react(address: string, origin: string, id: string, channelId: string, messageId: string, emoji: unknown, reacted: boolean) {
+            return (await messages(address, origin, id, channelId)).react(messageId, emoji, reacted);
         },
         async remove(address: string, origin: string, id: string, channelId: string, messageId: string, messageDiscordId?: string, nonce?: string) {
             const room = await messages(address, origin, id, channelId);

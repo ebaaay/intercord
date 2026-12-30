@@ -147,12 +147,13 @@ defmodule Intercord.Gateway.MemberCommunityTest do
     refute_received {:"$gen_call", _, _}
   end
 
-  test "only the v10 history GET is routed and it requires the configured origin" do
+  test "only the supported v10 GETs are routed and they require the configured origin" do
     path = "/api/v10/channels/123/messages"
     missing = %{"message" => "404: Not Found", "code" => 0}
 
     for {method, url} <- [{:post, path}, {:delete, path <> "?limit=1"}, {:get, "/api/v10"},
-          {:get, "/api/v10/guilds/123?limit=1"}, {:get, "/api/v10/channels/0123/messages"}] do
+          {:get, "/api/v10/guilds/123/channels"}, {:put, "/api/v10/guilds/123"},
+          {:get, "/api/v10/channels/0123/messages"}] do
       assert send_to(request(), method, url) |> json_response(404) == missing
     end
 
@@ -169,10 +170,18 @@ defmodule Intercord.Gateway.MemberCommunityTest do
              "communities" => %{"retro" => community}
            }
 
-    metadata = Task.async(fn -> get(request(), "/v1/communities/" <> community) end)
-    answer("ping", %{origin: @origin, communityId: community, direct: true})
-    answer("settings", %{name: "Arcade", branding: %{version: 1}})
-    assert %{"id" => ^community, "name" => "Arcade"} = Task.await(metadata) |> json_response(200)
+    read = fn flags ->
+      metadata = Task.async(fn -> get(request(), "/v1/communities/" <> community) end)
+      answer("ping", Map.merge(%{origin: @origin, communityId: community, direct: true}, flags))
+      answer("settings", %{name: "Arcade", branding: %{version: 1}})
+      Task.await(metadata) |> json_response(200)
+    end
+
+    legacy = read.(%{})
+    assert %{"id" => ^community, "name" => "Arcade"} = legacy
+    refute Map.has_key?(legacy, "memberDiscordApi")
+    capability = %{"version" => 1, "guildId" => "123"}
+    assert read.(%{discordApi: capability}) == Map.put(legacy, "memberDiscordApi", capability)
   end
 
   test "a renamed address keeps the old retro name as an alias", %{community: community} do

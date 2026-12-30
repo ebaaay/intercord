@@ -98,14 +98,17 @@ test("pages never show a mix of two versions, and a host that never finishes is 
     assert.equal(calls, 16);
 });
 
-test("keeps the right to attach files, also when an older host does not name it", async () => {
+test("keeps the rights to attach files and to add reactions, also when an older host does not name them", async () => {
     const { host, read } = sample();
     for (const canAttach of [true, false, undefined]) {
-        host.head = { ...host.head, channels: [{ ...text("general"), ...canAttach !== undefined && { canAttach } }] };
+        const canReact = canAttach === undefined ? undefined : !canAttach;
+        host.head = { ...host.head, channels: [{ ...text("general"), ...canAttach !== undefined && { canAttach, canReact } }] };
         const { directory } = await read();
         const [channel] = directory.channels;
         assert.equal(channel.canAttach, canAttach);
         assert.equal("canAttach" in channel, canAttach !== undefined);
+        assert.equal(channel.canReact, canReact);
+        assert.equal("canReact" in channel, canReact !== undefined);
     }
 });
 
@@ -152,6 +155,7 @@ test("rejects every malformed or repeated part", async () => {
         "a manager without a revision": head({ can: { ...rights, manageRoles: true }, roles: [{ ...everyone, permissions: "0" }] }),
         "a missing right": head({ can: { manageRoles: false } }), "a missing category": channel({ categoryId: "hidden" }),
         "a missing right to send": head({ channels: [silent] }), "a right to attach that is not a boolean": channel({ canAttach: "yes" }),
+        "a right to react that is not a boolean": channel({ canReact: 1 }),
         "a right that is not a boolean": head({ can: { ...rights, kick: "yes" } }), "a repeated channel": head({ channels: [text("general"), text("general")] }),
         "a forum without settings": head({ channels: [{ ...forum, forum: undefined }] }),
         "a bad latest message": { ...good, latest: { general: "7" } }

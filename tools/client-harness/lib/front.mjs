@@ -64,8 +64,8 @@ export async function openFront({path, tls, assets, operators, faults, via, sess
     });
     const answer = Buffer.from(await response.arrayBuffer());
     if (incoming.method === "POST" && incoming.url.endsWith("/attachments")) await faults.attachmentReceipt;
-    // The operator has stored the message. Only its answer is lost.
-    if (incoming.method === "POST" && faults.dropAcknowledgements > 0) {
+    // The operator has stored the message or the reaction. Only its answer is lost.
+    if ((incoming.method === "POST" || incoming.url.endsWith("/@me")) && faults.dropAcknowledgements > 0) {
       faults.dropAcknowledgements--;
       return incoming.socket.destroy();
     }
