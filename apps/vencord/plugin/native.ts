@@ -10,6 +10,7 @@ import { publicLookup, requestJson, TIMEOUT_MS } from "./hostTransport";
 import { identityLab } from "./identityLab";
 import { lab } from "./lab";
 import { liveBridge } from "./liveBridge";
+import type { ReadMark } from "./membershipReadState";
 import { createMemberRoute, noMemberRoute } from "./memberRoute";
 import type { ChannelAction } from "./membershipChannelEditor";
 import type { ModerationAction } from "./membershipModeration";
@@ -95,8 +96,8 @@ export async function close({ sender }: Event, visit: string) {
     membership.close(sender, visit);
 }
 
-export async function hide({ sender }: Event, visit: string) {
-    membership.hide(sender, visit);
+export async function hide({ sender }: Event, visit: string, flushReads?: boolean) {
+    membership.hide(sender, visit, flushReads === true);
 }
 
 export async function account({ sender }: Event, accountId?: string) {
@@ -115,6 +116,15 @@ export async function signedIn({ sender }: Event) {
 
 export async function ownership({ sender }: Event, visit: string) {
     return membership.ownership(sender, visit);
+}
+
+export async function readState({ sender }: Event, visit: string) {
+    return membership.readState(sender, visit);
+}
+
+// The core checks the revision and every mark before it sends them.
+export async function markRead({ sender }: Event, visit: string, revision: number, marks: unknown) {
+    return membership.markRead(sender, visit, revision, marks as ReadMark[]);
 }
 
 export async function ownerChannels({ sender }: Event, visit: string) {
@@ -311,15 +321,15 @@ export function unwatch({ sender }: { sender: Sender; }, key: string) {
 }
 
 export function watchDirectory({ sender }: { sender: Sender; }, key: string, visit: string,
-    origin: string, id: string) {
+    origin: string, id: string, follow: { reads?: boolean; } = {}) {
     if (typeof key !== "string" || !/^[a-f0-9-]{36}$/.test(key) || typeof visit !== "string" ||
         !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(visit) ||
-        typeof origin !== "string" || typeof id !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(id)) {
+        typeof origin !== "string" || typeof id !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(id) || !record(follow)) {
         throw new Error("Invalid directory subscription");
     }
     if (new URL(origin).protocol !== "https:") throw new Error("Invalid directory origin");
     const bridge = liveBridge((query, handlers) => membership.watch(sender, visit,
-        `/v1/communities/${id}/channels/live${query}`, handlers));
+        `/v1/communities/${id}/channels/live${query}`, handlers), { reads: follow.reads === true });
     let lease: ReturnType<typeof setTimeout>;
     function stop() {
         clearTimeout(lease);

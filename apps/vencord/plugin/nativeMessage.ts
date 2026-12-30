@@ -30,8 +30,8 @@ export const nativeMessagePatches: Omit<Patch, "plugin">[] = [{
     group: true,
     replacement: [
         {
-            match: /let (\i)=\i\.memo\(function\(\i\)\{let .{0,360}?"Message must not be a thread starter message".{0,6000}?`bg-flash-\$\{\i\}`\):\i\}\);/,
-            replace: "$&$self.bindNativeMessage($1);"
+            match: /let (\i)=\i\.memo\(function\(\i\)\{let .{0,360}?"Message must not be a thread starter message".{0,6000}?`bg-flash-\$\{\i\}`\):\i\}\)(?=[;}])/,
+            replace: "$&;$self.bindNativeMessage($1)"
         },
         {
             match: /"Message must not be a thread starter message"\);/,
@@ -43,7 +43,7 @@ export const nativeMessagePatches: Omit<Patch, "plugin">[] = [{
         },
         {
             // Discord reads the author's name color from its guild stores. Only the chat row has this ternary.
-            match: /(childrenHeader:\i\?void 0:\i\(\{messageProps:\i,setPopout:\i,messagePopouts:\i,replyReference:\i,author:)(?=\i,repliedMessage:)/,
+            match: /(childrenHeader:(?:\i\|\|)?\i\?void 0:\i\(\{messageProps:\i,setPopout:\i,messagePopouts:\i,replyReference:\i,author:)(?=\i,repliedMessage:)/,
             replace: "$1icLocal?icLocal.author:"
         },
         {
@@ -57,7 +57,7 @@ export const nativeMessagePatches: Omit<Patch, "plugin">[] = [{
             replace: "$&icLocal?icLocal.reply:"
         },
         {
-            match: /childrenAccessories:(?=\(0,\i\.\i\)\(\{channelMessageProps:\i,hasSpoilerEmbeds:.{0,270}?hideActivityInvite:\i\}\),childrenButtons:)/,
+            match: /childrenAccessories:(?=(?:\i\?void 0:)?\(0,\i\.\i\)\(\{channelMessageProps:\i,hasSpoilerEmbeds:.{0,270}?hideActivityInvite:\i\}\),childrenButtons:)/,
             replace: "$&icLocal?null:"
         },
         {

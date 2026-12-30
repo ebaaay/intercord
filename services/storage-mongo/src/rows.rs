@@ -163,7 +163,7 @@ fn decimal(value: &Bson) -> Result<u64, StoreError> {
     raw.parse().map_err(|_| Corrupt)
 }
 
-fn role_doc(role: &Role) -> Document {
+pub(super) fn role_doc(role: &Role) -> Document {
     doc! { "id": &role.id, "name": &role.name, "position": i32::from(role.position),
     "color": role.color.clone().map_or(Bson::Null, Bson::String), "hoist": role.hoist,
     "permissions": role.permissions.to_string() }
@@ -247,6 +247,26 @@ pub(super) fn channel_doc(channel: &Channel) -> Document {
     row
 }
 
+/// One role as `role_doc` writes it.
+pub(super) fn role(row: &Document) -> Result<Role, StoreError> {
+    if row.len() != 6 {
+        return Err(Corrupt);
+    }
+    Ok(Role {
+        id: row.get_str("id").map_err(|_| Corrupt)?.to_owned(),
+        name: row.get_str("name").map_err(|_| Corrupt)?.to_owned(),
+        position: u16::try_from(row.get_i32("position").map_err(|_| Corrupt)?)
+            .map_err(|_| Corrupt)?,
+        color: match row.get("color") {
+            Some(Bson::Null) => None,
+            Some(Bson::String(value)) => Some(value.clone()),
+            _ => return Err(Corrupt),
+        },
+        hoist: row.get_bool("hoist").map_err(|_| Corrupt)?,
+        permissions: decimal(row.get("permissions").ok_or(Corrupt)?)?,
+    })
+}
+
 pub(super) fn role_config(scope: Scope, row: &Document) -> Result<Config, StoreError> {
     let scoped = key(scope);
     if row.len() != 5 || !row.get_document("_id").is_ok_and(|id| id == &scoped) {
@@ -257,25 +277,7 @@ pub(super) fn role_config(scope: Scope, row: &Document) -> Result<Config, StoreE
         .get_array("roles")
         .map_err(|_| Corrupt)?
         .iter()
-        .map(|value| {
-            let role = value.as_document().ok_or(Corrupt)?;
-            if role.len() != 6 {
-                return Err(Corrupt);
-            }
-            Ok(Role {
-                id: role.get_str("id").map_err(|_| Corrupt)?.to_owned(),
-                name: role.get_str("name").map_err(|_| Corrupt)?.to_owned(),
-                position: u16::try_from(role.get_i32("position").map_err(|_| Corrupt)?)
-                    .map_err(|_| Corrupt)?,
-                color: match role.get("color") {
-                    Some(Bson::Null) => None,
-                    Some(Bson::String(value)) => Some(value.clone()),
-                    _ => return Err(Corrupt),
-                },
-                hoist: role.get_bool("hoist").map_err(|_| Corrupt)?,
-                permissions: decimal(role.get("permissions").ok_or(Corrupt)?)?,
-            })
-        })
+        .map(|value| role(value.as_document().ok_or(Corrupt)?))
         .collect::<Result<Vec<_>, StoreError>>()?;
     let assignments = row
         .get_array("assignments")

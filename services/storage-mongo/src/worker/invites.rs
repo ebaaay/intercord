@@ -11,12 +11,13 @@ use super::{
     rows,
     schema::collection,
     valid_id,
+    verify::survey::read,
     wire::{request, Digest},
     Failure, Reply, MAX_GENERATION,
 };
 use crate::{Store, StoreError};
 use intercord_storage::{
-    admission::{InviteDigest, MAX_INVITE_MS},
+    admission::{InviteDigest, Scope, MAX_INVITE_MS},
     roles,
 };
 use mongodb::{
@@ -28,9 +29,9 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest as _, Sha256};
 
-const CREATED: &str = "invite_created";
-const REVOKED: &str = "invite_revoked";
-const MIN_AGE_SECONDS: i64 = 60;
+pub(super) const CREATED: &str = "invite_created";
+pub(super) const REVOKED: &str = "invite_revoked";
+pub(super) const MIN_AGE_SECONDS: i64 = 60;
 /// Invites that still work, in the community and from one member.
 const MAX_LIVE: usize = 100;
 const MAX_LIVE_PER_MEMBER: usize = 20;
@@ -93,7 +94,7 @@ pub(super) const FEATURE: Feature = Feature {
         member::<InviteRevoke>(),
         member::<Invites>(),
     ],
-    collections: &[collection("invites")],
+    collections: &[collection("invites", read::invites)],
 };
 
 /// `CREATE_INSTANT_INVITE` lets a member make invites, and see and revoke
@@ -166,6 +167,20 @@ fn public_id(parts: &[&[u8]]) -> String {
     format!("inv-{}", &hex::encode(hash.finalize())[..32])
 }
 
+/// The ID of an invite that a member made with this request.
+pub(super) fn requested_id(scope: Scope, request: &str) -> String {
+    public_id(&[
+        scope.origin.as_bytes(),
+        scope.community_id.as_bytes(),
+        request.as_bytes(),
+    ])
+}
+
+/// The ID of an invite that an operator inserted by hand.
+pub(super) fn operator_id(digest: InviteDigest) -> String {
+    public_id(&[b"operator", &digest.0])
+}
+
 fn at(now: i64) -> DateTime {
     DateTime::from_millis(now)
 }
@@ -184,7 +199,7 @@ impl Store<'_> {
         let remaining = row.get_i32("remaining").map_err(|_| corrupt())?;
         Ok(match rows::invite_origin(row).map_err(Error::custom)? {
             None => Stored {
-                id: public_id(&[b"operator", &digest.0]),
+                id: operator_id(digest),
                 digest,
                 inviter: None,
                 created: None,
@@ -306,11 +321,7 @@ impl MemberCommand for InviteCreate {
         let now = DateTime::now().timestamp_millis();
         let digest = InviteDigest(input.digest.0);
         let key = store.invite_receipt_key(CREATED, &input.request_id);
-        let id = public_id(&[
-            store.scope.origin.as_bytes(),
-            store.scope.community_id.as_bytes(),
-            input.request_id.as_bytes(),
-        ]);
+        let id = requested_id(store.scope, &input.request_id);
         let live = store.live_invites(ctx.session, now)?;
 
         if let Some(receipt) = store.read(ctx.session, "audit", key.clone())? {

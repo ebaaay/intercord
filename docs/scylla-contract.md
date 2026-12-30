@@ -63,7 +63,8 @@ these places:
   [Discord saw with Cassandra](https://discord.com/blog/how-discord-stores-billions-of-messages).
   Edits and deletions must be conditional on the stored author, and a row
   without an author must read as deleted.
-- Keep the deleted row as a marker with its deletion time. Do not delete it, or
+- Keep the deleted row as a marker with its deletion time and its original
+  creation time, from which its Discord-shaped ID derives. Do not delete it, or
   its number could be given out again. With Snowflake IDs that risk is gone, but
   replies still need to know that their parent was deleted.
 - Take the next number of the change log with a conditional update on one row per
@@ -177,9 +178,9 @@ lightweight transaction. A departure deletes the channels and raises
 membership row, a mark can still land just after a departure, so readers must
 compare `generation` with the membership.
 
-## Settings and channel changes
+## Settings, channel and role changes
 
-Each change of the community's settings or of one channel writes one audit row,
+Each change of the community's settings, one channel or one role writes one audit row,
 keyed by scope, event and request ID. It is also the receipt: an exact retry by
 the same membership returns it, and anything else under that ID conflicts. Look
 it up by its full key. The limit of ten changes in ten seconds counts the rows of
@@ -202,6 +203,12 @@ to the active membership generation. Store permission masks as decimal strings
 or unsigned-compatible text and overrides as separate allow and deny values.
 Channel hierarchy uses a parent ID plus an explicit ordered channel list. A
 category name never acts as an identity.
+
+## Member profiles
+
+One optional row per scope and member holds the display name, user name and
+picture ID from their own sign-in, for one membership generation. Ending the
+membership deletes it, and no write may leave a row behind for an ended one.
 
 ## Bans
 

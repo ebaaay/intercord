@@ -9,6 +9,7 @@ mod attachment_commands;
 mod attachment_objects;
 mod bans;
 mod catalog;
+mod change_request;
 mod channel_commands;
 mod channel_permissions;
 mod chat;
@@ -17,9 +18,11 @@ mod community_settings;
 mod config;
 mod departure;
 mod directory;
+mod discord_history;
 mod dispatch;
 mod forum;
 mod forum_commands;
+mod forum_numbers;
 mod grants;
 mod host;
 mod init;
@@ -31,20 +34,25 @@ mod moderation;
 mod moderation_commands;
 mod owner_invite;
 mod ownership;
+mod profiles;
 mod read_state;
+mod role_commands;
 mod roles_ops;
 pub mod schema;
 mod session;
 mod upgrade;
+mod verify;
 mod voice;
 mod wire;
+mod wire_ids;
 
 pub use access::Access;
 pub use dispatch::{commands, Command};
 use dispatch::{Feature, Runner, Worker};
-pub use init::run_init;
+pub use init::{explain_usage, run_init};
 pub use owner_invite::run_owner_invite;
 pub use upgrade::{run_upgrade, Mismatch};
+pub use verify::{run_verify, Verdict};
 
 use super::{changed, rows, Store, StoreError};
 use intercord_storage::admission::{valid_member, Member, Membership, Scope};
@@ -171,10 +179,13 @@ const FEATURES: &[Feature] = &[
     host::FEATURE,
     invites::FEATURE,
     message_actions::FEATURE,
+    discord_history::FEATURE,
     message_reactions::FEATURE,
     moderation_commands::FEATURE,
     ownership::FEATURE,
+    profiles::FEATURE,
     read_state::FEATURE,
+    role_commands::FEATURE,
     roles_ops::FEATURE,
     session::FEATURE,
     upgrade::FEATURE,

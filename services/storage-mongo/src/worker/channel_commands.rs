@@ -7,17 +7,15 @@
 use super::{
     access::{Access, Policy},
     catalog::{forum_from_wire, forum_value, ForumInput, ForumTagInput},
-    chat::RateLimit,
-    corrupt,
+    change_request, corrupt,
     directory::shown,
     dispatch::{member, Context, Feature, MemberCommand},
     grants::Grant,
-    moderation::duplicate_key,
     rows, valid_id,
     wire::{optional_non_null, request, Digest},
     Failure, Reply,
 };
-use crate::{attempt::Attempt, display::displayable, CompareMiss, Store, StoreError};
+use crate::display::displayable;
 use intercord_storage::{
     channels::{
         MAX_CHANNELS, MAX_FORUM_GUIDELINES_CHARS, MAX_FORUM_TAGS, MAX_FORUM_TAG_NAME_CHARS,
@@ -26,14 +24,14 @@ use intercord_storage::{
     roles::{self, Channel, Config, ForumConfig, Overwrite},
 };
 use mongodb::{
-    bson::{doc, Bson, DateTime, Document},
-    error::{Error, Result as MongoResult},
+    bson::{doc, Bson},
+    error::Result as MongoResult,
 };
 use serde::{Deserialize, Deserializer};
 use serde_json::{json, Value};
 use sha2::{Digest as _, Sha256};
 
-const EVENT: &str = "channel_changed";
+pub(super) const EVENT: &str = "channel_changed";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -382,64 +380,23 @@ fn released(before: &[Channel], after: &[Channel], id: &str) -> Vec<String> {
 
 /// One change, for its receipt. The audit row holds who made it and the channel
 /// before and after. A repeated request is recognized by `intent`.
-pub(super) struct Request<'a> {
-    id: &'a str,
-    action: &'static str,
-    intent: String,
-}
+pub(super) struct Request<'a>(change_request::Request<'a>);
 
 impl<'a> Request<'a> {
     pub(super) fn new(id: &'a str, action: &'static str, content: &Value) -> Self {
-        let intent = hex::encode(Sha256::digest(json!([action, content]).to_string()));
-        Self { id, action, intent }
-    }
-
-    fn key(&self, store: &Store<'_>) -> Document {
-        let mut key = rows::key(store.scope);
-        key.insert("event", EVENT);
-        key.insert("request", self.id);
-        key
+        Self(change_request::Request::new(id, EVENT, action, content))
     }
 
     /// The answer to a request that was saved before, or a conflict if its ID
     /// was used for something else.
     pub(super) fn completed(&self, ctx: &mut Context<'_>) -> MongoResult<Option<Reply>> {
-        let key = self.key(ctx.store);
-        let Some(row) = ctx.store.read(ctx.session, "audit", key)? else {
-            return Ok(None);
-        };
-        let channel = row.get_str("target").map_err(|_| corrupt())?;
-        if row.len() != 11 || row.get_str("event") != Ok(EVENT) || !valid_id(channel) {
-            return Err(corrupt());
-        }
-        let same = row.get_str("actor") == Ok(&ctx.actor.member)
-            && row.get_i64("actorGeneration") == Ok(ctx.actor.revision)
-            && row.get_str("intent") == Ok(&self.intent);
-        if !same {
-            return Ok(Some(Err(Failure::Conflict)));
-        }
-        // This very command may have saved it a moment ago, and only the answer
-        // was lost. "Nothing changed" would then be the only answer that the
-        // gateway gets, and it would end no call and tell nobody.
-        let attempt = ctx.store.attempt.as_ref();
-        if attempt.is_some_and(Attempt::may_have_committed) {
-            return Err(Error::custom(StoreError::CommitUnknown));
-        }
-        Ok(Some(Ok(unchanged(channel, true))))
-    }
-
-    /// Every change makes each connected client read again.
-    fn limited(&self, ctx: &mut Context<'_>) -> MongoResult<Option<RateLimit>> {
-        let written = doc! {
-            "_id.origin": ctx.store.scope.origin,
-            "_id.community": ctx.store.scope.community_id,
-            // The index on the audit log starts with this field.
-            "channel": Bson::Null,
-            "actor": &ctx.actor.member,
-            "event": EVENT,
-        };
-        ctx.store
-            .write_limited(ctx.session, "audit", &written, 0, DateTime::now())
+        self.0.completed(ctx, |row| {
+            let channel = row.get_str("target").map_err(|_| corrupt())?;
+            if row.len() != 11 || !valid_id(channel) {
+                return Err(corrupt());
+            }
+            Ok(unchanged(channel, true))
+        })
     }
 
     /// Save the new list of channels, in order, with this request's receipt.
@@ -453,8 +410,8 @@ impl<'a> Request<'a> {
         if channels.len() > MAX_CHANNELS {
             return Ok(Err(Failure::TooMany));
         }
-        if let Some(limit) = self.limited(ctx)? {
-            return Ok(Err(Failure::RateLimited(limit)));
+        if let Err(failure) = self.0.check_limit(ctx)? {
+            return Ok(Err(failure));
         }
         for (position, channel) in channels.iter_mut().enumerate() {
             let Ok(position) = u16::try_from(position) else {
@@ -480,33 +437,12 @@ impl<'a> Request<'a> {
         }
         ctx.store
             .replace_channels(ctx.session, &manager.config, &next)?;
-        ctx.store
-            .db
-            .collection::<Document>("audit")
-            .insert_one(doc! {
-                "_id": self.key(ctx.store),
-                "event": EVENT,
-                "action": self.action,
-                "intent": &self.intent,
-                "target": id,
-                "actor": &ctx.actor.member,
-                "actorGeneration": ctx.actor.revision,
-                "createdAt": DateTime::now(),
-                "before": before,
-                "after": after,
-                "released": released,
-            })
-            .session(&mut *ctx.session)
-            .run()
-            .map_err(|error| {
-                // The same request was saved elsewhere first. Look again and
-                // find its receipt.
-                if duplicate_key(&error) {
-                    Error::custom(CompareMiss)
-                } else {
-                    error
-                }
-            })?;
+        self.0.record(
+            ctx,
+            doc! {
+                "target": id, "before": before, "after": after, "released": released,
+            },
+        )?;
         Ok(Ok(
             json!({"ok": true, "channel": id, "retry": false, "changed": true,
             "voice": voice}),

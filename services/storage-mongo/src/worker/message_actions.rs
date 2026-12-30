@@ -4,7 +4,7 @@
 //! longer post. `MANAGE_MESSAGES` deletes the messages of others and never
 //! edits them. Rank does not matter. All of this is as in Discord.
 //!
-//! A deleted message leaves only its sequence number and the time of deletion.
+//! A deleted message keeps its sequence number and creation and deletion times.
 use super::{
     changed,
     chat::{field, tagged_hash, valid_content, valid_post_content, Message, MessageId, PAGE},
@@ -15,6 +15,7 @@ use super::{
     rows,
     schema::optional,
     valid_id,
+    verify::survey::read,
     wire::{optional_non_null, request, Digest},
     ClientSession, DateTime, Document, Failure, MongoResult, Reply, Store,
 };
@@ -36,7 +37,10 @@ pub(super) const FEATURE: Feature = Feature {
         member::<ChannelRead>(),
     ],
     // Both start empty, and MongoDB creates them with the first edit or deletion.
-    collections: &[optional("message_changes"), optional("message_limits")],
+    collections: &[
+        optional("message_changes", read::later),
+        optional("message_limits", read::later),
+    ],
 };
 
 /// `history_page` with replies, edits and what changed since the last read.
@@ -466,7 +470,10 @@ impl Store<'_> {
         changed(
             self.db
                 .collection::<Document>("messages")
-                .replace_one(doc! {"_id":&message_key}, doc! {"deletedAt":now})
+                .replace_one(
+                    doc! {"_id":&message_key},
+                    doc! {"deletedAt":now, "createdAt":message.created},
+                )
                 .session(&mut *session)
                 .run()?,
         )?;
@@ -490,8 +497,7 @@ impl Store<'_> {
         self.drop_reactions(session, channel, *seq)?;
         self.record_change(session, channel, *seq, Change::Delete, now)?;
         self.count_change(session, channel, actor, now)?;
-        let posted = *row.get_datetime("createdAt").map_err(|_| corrupt())?;
-        self.count_deleted_post(session, channel, author, posted, now)?;
+        self.count_deleted_post(session, channel, author, message.created, now)?;
         if author != actor {
             // Keyed by the message, which can be deleted only once.
             let mut audit = rows::key(self.scope);
@@ -593,6 +599,7 @@ mod tests {
                 author_id: format!("m_{n:a>43}"),
                 content: "🟩".repeat(6_000),
                 created_at: "2026-12-29T00:00:00.000Z".into(),
+                created: DateTime::from_millis(1_798_502_400_000),
                 edited_at: Some("2026-12-29T00:00:00.000Z".into()),
                 reply_to: None,
                 parent_deleted: true,

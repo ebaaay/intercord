@@ -37,6 +37,7 @@ use std::{
 const USAGE: &str = "Usage: intercord-mongo --init --name <text> --join open|invite \
 [--description <text>]
        intercord-mongo --owner-invite
+       intercord-mongo --verify
 
 --join applies once the owner has joined with the invite that --init shows:
   --join open    anyone can join
@@ -85,6 +86,12 @@ pub(super) enum Refusal {
     /// Someone has joined, so the community has an owner.
     Joined,
     InviteUnknown,
+    /// MongoDB must keep the past for this many seconds to read everything.
+    TooSlow(u64),
+    /// The result could not be printed.
+    NoOutput,
+    /// This version cannot read the community.
+    Mismatch(upgrade::Mismatch),
 }
 
 impl fmt::Display for Refusal {
@@ -172,6 +179,17 @@ impl fmt::Display for Refusal {
                 "The connection was lost while saving. Older invites may no longer work. Run \
                  --owner-invite again."
             ),
+            Self::TooSlow(seconds) => write!(
+                out,
+                "This community is too large to read before MongoDB forgets the moment that the \
+                 read began, 300 seconds by default. It needs about {seconds} seconds. Let a \
+                 database administrator run this in mongosh, then try again:\n\n    \
+                 db.adminCommand({{ setParameter: 1, minSnapshotHistoryWindowInSeconds: {seconds} \
+                 }})\n\nMongoDB then uses more disk space while the community is busy. The change \
+                 lasts until it restarts. To keep it, add it to setParameter in mongod.conf."
+            ),
+            Self::NoOutput => write!(out, "The result could not be printed."),
+            Self::Mismatch(mismatch) => mismatch.fmt(out),
         }
     }
 }
@@ -319,7 +337,7 @@ fn served(community: &str) -> bool {
 
 /// Rows of one community. A key holds its scope directly, or one level down in
 /// the audit log.
-fn owned_by(scope: Scope) -> Document {
+pub(super) fn owned_by(scope: Scope) -> Document {
     let [first, last] = rows::key_bounds(scope);
     let nested = |field: &str| {
         doc! { "_id": {
@@ -487,13 +505,18 @@ impl Store<'_> {
     }
 }
 
-fn code(error: &Error) -> Option<i32> {
+pub(super) fn code(error: &Error) -> Option<i32> {
     use mongodb::error::WriteFailure;
     match error.kind.as_ref() {
         ErrorKind::Command(command) => Some(command.code),
         ErrorKind::Write(WriteFailure::WriteError(write)) => Some(write.code),
         _ => None,
     }
+}
+
+/// Explain which commands there are, after one that does not exist.
+pub fn explain_usage(mut errors: impl Write) {
+    let _ = writeln!(errors, "{}", Refusal::Usage("Unknown command."));
 }
 
 /// Entry point for the operator, never for the gateway. Uses the worker's own

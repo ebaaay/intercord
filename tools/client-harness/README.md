@@ -52,6 +52,8 @@ Install the root and identity dependencies with `npm ci --ignore-scripts` and `n
 
 `member-admin` creates, renames, moves, reorders, hides, restores and deletes a text channel using Server Settings while a signed-in fixture member observes the host. In a fresh Vesktop profile the ordinary member sees the changes made by the fixture owner. The scenario checks the host's refusal of member management requests, the slowmode countdown and preserved draft, the owner's bypass, and the directory across socket reconnects and reopening the community. The fixture prepares the two categories and their anchor channel.
 
+`member-reads` signs the same member in on two Vesktop profiles. It reads a text channel on one and checks that the mark leaves the other, together with the icon's, after a notice on the socket. It then marks the channel as unread, leaves both devices on it, takes away and restores the right to see an announcement channel, and marks the whole server as read. Muted channels, closing with a mark still waiting and failures of the host are covered by the client's unit tests.
+
 `member-admin-catalog` uses two signed-in Vesktop profiles to check category and announcement management, announcement posting rights, category permission inheritance, and permissions when moving a channel. The owner makes changes through Server Settings and the member sees their effects live and after reconnecting.
 
 `member-roles` opens two signed-in Vesktop profiles. The owner uses Server Settings for category, channel and member overwrites and the signed-in fixture for role changes. It compares both screens with direct history and post requests, checks the owner-only role command, and exercises live revocation, missed revocation on reconnect, and member-list order and colors.
@@ -80,7 +82,7 @@ The page runs Discord's live code, so Chromium must start with its own sandbox. 
 
 ## Results
 
-The run exits with 0 only if every required scenario in [scenarios/index.mjs](scenarios/index.mjs) and the applicable patch and network checks ran and passed. A scenario or check also fails after three minutes, not counting the gateway's start, or if the plugin leaves an error uncaught. `results.json` names the plugin's hash, the repository commit, the Discord build and the pinned versions. `--only NAME,NAME` runs part of the list for development and always exits with 1. `--jobs N` sets how many run at once, 3 by default.
+The run exits with 0 only if every required scenario in [scenarios/index.mjs](scenarios/index.mjs) and the applicable patch and network checks ran and passed. A scenario or check also fails after three minutes, not counting the gateway's start, or if the plugin leaves an error uncaught. `results.json` names the plugin's hash, the repository commit, the Discord build and the pinned versions. `--only NAME,NAME` runs part of the list for development and always exits with 1. `--jobs N` sets how many run at once, 3 by default. `--channel canary` or `--channel ptb` takes the start page, and with it the whole build, from that release channel of Discord.
 
 The web and both Vesktop suites require `discord-return`. It checks the Discord draft, conversation, focus and menu against the original view and scroll against Discord's own Friends round trip. The web suite also requires direct Vencord Web hover, menus, keyboard, axe and return checks. The signed-in Vesktop suite requires the member axe check.
 

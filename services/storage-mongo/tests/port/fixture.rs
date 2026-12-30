@@ -16,6 +16,7 @@ use std::{
     },
     path::{Path, PathBuf},
     process::{Child, Command, Output, Stdio},
+    sync::atomic::{AtomicBool, Ordering},
     thread,
     time::{Duration, Instant},
 };
@@ -72,7 +73,8 @@ impl<T> Checked<T> for mongodb::error::Result<T> {
 
 fn client(uri: &str) -> Client {
     let mut options = ClientOptions::parse(uri).run().checked();
-    options.server_selection_timeout = Some(Duration::from_secs(2));
+    // A machine that starts several servers at once needs a while.
+    options.server_selection_timeout = Some(Duration::from_secs(10));
     options.connect_timeout = Some(Duration::from_secs(2));
     Client::with_options(options).checked()
 }
@@ -144,6 +146,7 @@ pub struct Fixture {
     /// Manages users and roles. The worker never receives it.
     setup: String,
     faults: String,
+    final_check: AtomicBool,
 }
 
 impl Fixture {
@@ -192,6 +195,7 @@ impl Fixture {
             server: None,
             setup: String::new(),
             faults: String::new(),
+            final_check: AtomicBool::new(true),
         };
         fs::create_dir(fixture.dir.join("data")).unwrap();
         DirBuilder::new()
@@ -487,6 +491,38 @@ impl Fixture {
             .env("INTERCORD_ATTACHMENT_OBJECT_DIR", self.dir.join("objects"));
     }
 
+    /// Every test ends with `--verify`, so a feature that stores something
+    /// `--verify` does not know fails its own tests. A test that damages rows
+    /// itself opts out and says why.
+    pub fn skip_final_check(&self, _why: &str) {
+        self.final_check.store(false, Ordering::Relaxed);
+    }
+
+    /// What `--verify` finds wrong with the community that the test leaves.
+    fn final_check(&self) -> Result<(), String> {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_intercord-mongo"));
+        cmd.env_clear();
+        self.configure(&mut cmd);
+        let output = cmd.arg("--verify").output().unwrap();
+        let errors = String::from_utf8_lossy(&output.stderr);
+        // Some tests never make a community.
+        if output.status.success() || errors.contains("This community does not exist.") {
+            return Ok(());
+        }
+        // A part is not checked yet, so there is no better answer than this. No
+        // upgrade is missing either.
+        if output.status.code() == Some(2)
+            && output.stdout.starts_with(b"Checked ")
+            && !String::from_utf8_lossy(&output.stdout).contains("NOT CHECKED upgrades")
+        {
+            return Ok(());
+        }
+        let report = String::from_utf8_lossy(&output.stdout);
+        Err(format!(
+            "--verify at the end of this test:\n{report}{errors}"
+        ))
+    }
+
     pub fn stop(&mut self) {
         if let Some(mut proc) = self.server.take() {
             // Deliberate crash, not a graceful flush. A restart must recover
@@ -511,7 +547,13 @@ fn wait_primary(db: &Database) {
 
 impl Drop for Fixture {
     fn drop(&mut self) {
+        // Not after a failure, or when the test stopped the server.
+        let wanted = *self.final_check.get_mut() && self.server.is_some() && !thread::panicking();
+        let found = if wanted { self.final_check() } else { Ok(()) };
         self.stop();
         fs::remove_dir_all(&self.dir).unwrap();
+        if let Err(report) = found {
+            panic!("{report}");
+        }
     }
 }

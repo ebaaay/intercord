@@ -1,18 +1,19 @@
 import { createLive, type LiveConnect } from "./live";
 
-type Notice = "refresh" | "resync" | "offline" | "idle" | "closed" | "revoked";
+type Notice = "refresh" | "resync" | "offline" | "reads" | "idle" | "closed" | "revoked";
 // "refresh": read the messages now, and the next change will be announced.
 // "offline": no change will be announced, so keep polling.
 type MessageNotice = "refresh" | "offline" | "idle" | "closed";
 
 // Vencord native helpers use request/response IPC. Hold one request until
 // something changes and coalesce bursts while the renderer fetches history.
-export function liveBridge(connect: LiveConnect) {
+export function liveBridge(connect: LiveConnect, follow: { reads?: boolean; } = {}) {
     let pending: Notice | undefined;
     let waiting: ((value: Notice) => void) | undefined;
     let timer: ReturnType<typeof setTimeout>;
     let ready = false;
     let reconnecting = false;
+    let readsPending = false;
     function notify(value: Notice) {
         if (pending === "closed" || pending === "revoked") return;
         if (pending === "resync" && value === "refresh") return;
@@ -69,6 +70,11 @@ export function liveBridge(connect: LiveConnect) {
             queueMicrotask(() => { if (!ready) notify("offline"); });
         },
         revoked: () => notify("revoked"),
+        reads: follow.reads ? () => {
+            // Keep this alongside the directory notice when both arrive together.
+            if (waiting) notify("reads");
+            else readsPending = true;
+        } : undefined,
         messages(notice) {
             if (channel === undefined) return;
             tell(notice === "watching" || notice === "changed" ? "refresh" : "offline");
@@ -92,6 +98,10 @@ export function liveBridge(connect: LiveConnect) {
                 const value = pending;
                 if (value !== "closed" && value !== "revoked") pending = undefined;
                 return Promise.resolve(value);
+            }
+            if (readsPending) {
+                readsPending = false;
+                return Promise.resolve("reads");
             }
             return new Promise(resolve => {
                 waiting = resolve;

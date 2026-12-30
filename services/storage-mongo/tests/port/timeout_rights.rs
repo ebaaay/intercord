@@ -139,7 +139,7 @@ fn every_command_during_a_timeout() {
     for command in commands() {
         if matches!(
             command.access,
-            Access::Public | Access::Proof | Access::SignOut
+            Access::Public | Access::Gateway | Access::Proof | Access::SignOut
         ) || ["renew", "leave"].contains(&command.op)
         {
             continue;
@@ -154,6 +154,9 @@ fn every_command_during_a_timeout() {
         if command.op == "forum_list" {
             request = forum_list("muted", "help");
         }
+        if command.op == "discord_messages" {
+            request = discord_history::page("muted", COMMUNITY, "general", 4);
+        }
         // The command can remove an own reaction, and msg-1 was deleted above.
         if command.op == "react" {
             request["reacted"] = json!(false);
@@ -163,6 +166,17 @@ fn every_command_during_a_timeout() {
         }
         request["session"] = json!(hash("muted"));
         let reply = port.send(request);
+        if command.op == "discord_messages" {
+            let file_row = &reply["messages"][0]["attachments"][0];
+            assert_eq!(file_row["intercord_id"], file);
+            assert_eq!(
+                file_row["url"],
+                format!(
+                    "{ORIGIN}/v1/communities/{COMMUNITY}/attachments/{}",
+                    file.as_str().unwrap()
+                )
+            );
+        }
         let expected = if command.during_timeout {
             works.push(command.op);
             reply["ok"] == true
@@ -174,7 +188,7 @@ fn every_command_during_a_timeout() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:?}");
-    assert_eq!(works.len(), 17, "{works:?}");
+    assert_eq!(works.len(), 18, "{works:?}");
 
     // The session renews, and they may leave. Coming back does not help.
     let mut renew = session("renew", "muted");
@@ -254,6 +268,7 @@ fn a_timeout_that_ends_during_a_request() {
 #[ignore = "supply a pinned local mongod for the private temporary server"]
 fn a_timeout_from_an_older_version_keeps_running() {
     let fixture = Fixture::create();
+    fixture.skip_final_check("it adds a timeout by hand");
     let (left, right) = start(&fixture);
     drop((left, right));
     let until = DateTime::now().timestamp_millis() + 600_000;

@@ -4,7 +4,7 @@ import { findExportedComponentLazy } from "@webpack";
 import { useLayoutEffect, useMemo, useRef, useState } from "@webpack/common";
 
 import { ChannelView, useChannelRecord } from "./ChannelView";
-import type { useReadState } from "./readState";
+import type { Reads } from "./memberReads";
 import { MemberList } from "./MemberList";
 import type { MessageQuery } from "./MemberRoles";
 import { attachmentApi } from "./api";
@@ -24,8 +24,8 @@ import { Composer } from "./Composer";
 const AnnouncementsIcon = findExportedComponentLazy("AnnouncementsIcon");
 const SearchIcon = findExportedComponentLazy("MagnifyingGlassIcon");
 
-export function Conversation({ markRead, room, draft, update, expanded, toggle, restoreAdmissionFocus }: {
-    markRead: ReturnType<typeof useReadState>["markRead"];
+export function Conversation({ markRead, arrived, newAfter, room, draft, update, expanded, toggle, restoreAdmissionFocus }: {
+    markRead: Reads["markRead"]; arrived?: Reads["arrived"]; newAfter?: Reads["newAfter"];
     room: Room; draft: Draft; update: (change: DraftChange) => void; expanded: boolean; toggle: () => void;
     restoreAdmissionFocus?: (title: HTMLElement | null) => void;
 }) {
@@ -104,7 +104,8 @@ export function Conversation({ markRead, room, draft, update, expanded, toggle, 
                 {offline && <div ref={bindHistoryAlert} className="ic-status" role="alert">
                     Can’t refresh messages. <Button size="small" onClick={refresh}>Retry</Button>
                 </div>}
-                {messages ? <Transcript ids={ids} markRead={markRead} record={record} find={setFilter} actions={actions} messages={messages} channel={channel}
+                {messages ? <Transcript ids={ids} markRead={markRead} arrived={arrived}
+                    newAfter={newAfter?.channel === channel.id ? newAfter.number : undefined} record={record} find={setFilter} actions={actions} messages={messages} channel={channel}
                     people={people} filter={filter} authorId={typeof query === "string" ? undefined : query.authorId}
                     older={older} loadOlder={loadOlder} loadAttachment={loadAttachment} />
                     : <div className="ic-loading" role="status">{!offline && "Loading messages…"}</div>}

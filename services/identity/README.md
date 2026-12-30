@@ -96,6 +96,9 @@ remove the worker and gateway readers atomically. Never drop persisted
 mappings. See the full [wire and rollout contract](discord-identity.md) and
 [maintenance policy](../../docs/maintaining.md).
 
+An app that asks also receives a [profile statement](discord-identity.md#profile-statement)
+with the display name, user name and picture ID. The proof stays as above.
+
 ## Gates before public sign-in
 
 - **Browser and proxy.** Register the exact HTTPS callback before a live test. Never derive it from request headers. Trust forwarding metadata only from the configured proxy. Verify the expected host, origin and full redirect flow over TLS. Confirm a real browser enforces `__Host-`, `Secure`, `HttpOnly`, `Path=/` and `SameSite=Lax`.
