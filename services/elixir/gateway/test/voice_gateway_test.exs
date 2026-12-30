@@ -264,6 +264,14 @@ defmodule Intercord.Gateway.VoiceGatewayTest do
     assert Task.await(task).status == 503
     assert grant(context, lease)["seat_id"] == claims["seat_id"]
     refute_received {:voice_cancel, _}
+
+    # Neither does one that found no place in the line.
+    task = voice(:post, context.token, "/renew", %{lease: lease})
+    {from, _} = command()
+    GenServer.reply(from, {:full, 700})
+    assert json_response(Task.await(task), 429)["retryAfterMs"] == 700
+    assert grant(context, lease)["seat_id"] == claims["seat_id"]
+    refute_received {:voice_cancel, _}
   end
 
   test "a denied renewal cancels the seat", context do
@@ -444,6 +452,19 @@ defmodule Intercord.Gateway.VoiceGatewayTest do
     assert subscribe().seats == []
   end
 
+  test "a leave that finds no place in the line says when to try again and ends nobody's seat", context do
+    {_, _} = join(context)
+    subscribe()
+    leave = call(:delete, context.token, "/membership", nil)
+    {from, %{"op" => "leave"}} = command()
+    GenServer.reply(from, {:full, 1_200})
+    conn = Task.await(leave)
+    assert json_response(conn, 429) == %{"error" => "Too Many Requests", "retryAfterMs" => 1_200, "reason" => "burst"}
+    assert get_resp_header(conn, "retry-after") == ["2"]
+    refute_receive {:voice_cancel, _}, 100
+    assert [_] = subscribe().seats
+  end
+
   test "a command that was never sent ends nobody's seat", context do
     {_, _} = join(context)
     subscribe()
@@ -469,9 +490,9 @@ defmodule Intercord.Gateway.VoiceGatewayTest do
     end
 
     # The store's queue is full.
-    for _ <- 1..32, do: send(self(), :noise)
+    for _ <- 1..1_024, do: send(self(), :noise)
     all_unavailable.()
-    for _ <- 1..32, do: assert_received(:noise)
+    for _ <- 1..1_024, do: assert_received(:noise)
 
     # The store is stopped, then running without a worker.
     Process.unregister(MemberStore)

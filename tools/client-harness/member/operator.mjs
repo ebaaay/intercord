@@ -28,7 +28,9 @@ function oauthTraffic([method, path, headers, tails, body]) {
   const [route, query] = path.split("?", 2);
   const redirect = "redirect_uri=" + encodeURIComponent("https://" + issuerHost + callback);
   const removeRedirect = fields => fields?.split("&").filter(field => field !== redirect).join("&");
-  return [method, route === "/api/oauth2/authorize" ? route + "?" + removeRedirect(query) : path, headers, tails,
+  // The simulated browser says with headers of its own who approves. Discord never gets those.
+  const sent = headers.filter((_, index) => !headers[index - index % 2].startsWith("x-fixture-"));
+  return [method, route === "/api/oauth2/authorize" ? route + "?" + removeRedirect(query) : path, sent, tails,
     route === "/api/oauth2/token" ? removeRedirect(body) : body];
 }
 

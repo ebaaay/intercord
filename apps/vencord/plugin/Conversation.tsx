@@ -6,6 +6,7 @@ import { useLayoutEffect, useMemo, useRef, useState } from "@webpack/common";
 import { ChannelView, useChannelRecord } from "./ChannelView";
 import type { Reads } from "./memberReads";
 import { MemberList } from "./MemberList";
+import { forumMemberName, neutralName } from "./memberProfile";
 import type { MessageQuery } from "./MemberRoles";
 import { attachmentApi } from "./api";
 import { canPost, type Message } from "./chat";
@@ -58,7 +59,7 @@ export function Conversation({ markRead, arrived, newAfter, room, draft, update,
     const people = useMemo(() => {
         const known = new Set(server.members.map(member => member.id));
         const departed = authors.filter(id => !known.has(id)).map(id => ({
-            id, name: "Member " + id.slice(2, 10), role: "Members", color: ""
+            id, name: neutralName(id), role: "Members", color: ""
         }));
         return departed.length ? [...server.members, ...departed] : server.members;
     }, [server.members, authors]);
@@ -84,7 +85,7 @@ export function Conversation({ markRead, arrived, newAfter, room, draft, update,
     } : reply && { edit, remove, reply };
     const [query, setFilter] = useState<MessageQuery>("");
     // A member action selects an identity. Only typing starts a free-text search.
-    const filter = typeof query === "string" ? query : people.find(m => m.id === query.authorId)?.name ?? "Unknown member";
+    const filter = typeof query === "string" ? query : forumMemberName(people, query.authorId);
     const searchName = discordText("LDZtFO", `Search #${channel.name}`, { name: "#" + channel.name });
     const Icon = channel.type === "announcement" ? AnnouncementsIcon : TextIcon;
     const header = <Header className={chat.title} aria-label={channel.name} toolbar={<>

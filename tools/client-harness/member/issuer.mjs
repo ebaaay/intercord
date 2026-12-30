@@ -4,7 +4,10 @@ import {startDiscordIssuer} from "../../../services/identity/fixtures/issuer/dis
 import {account} from "../lib/discord.mjs";
 
 const received = [], discordRequests = [];
-const issuer = await startDiscordIssuer({received, discordRequests, bobId: account.id, extraPeople: workerData?.extraPeople,
+// The owner has a display name and a picture. The member has neither, and a user name that Discord would not allow.
+const alice = ["alice", {id: "810000000000000001", username: "starlight-fixture-owner", global_name: "Starlight",
+  avatar: "0123456789abcdef0123456789abcdef"}];
+const issuer = await startDiscordIssuer({received, discordRequests, bobId: account.id, extraPeople: [alice, ...workerData?.extraPeople ?? []],
   neighbours: workerData?.neighbour ? [workerData.neighbour] : [],
   usernames: {alice: "starlight-fixture-owner", bob: "cinder-fixture-member"}});
 parentPort.postMessage({ca: issuer.ca, port: issuer.port, publicKey: issuer.publicKey});

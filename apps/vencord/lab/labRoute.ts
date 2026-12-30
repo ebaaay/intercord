@@ -49,6 +49,7 @@ function privateRequest(route: TestRoute, host: string, request: MemberRequest) 
         headers: {
             Host: host, Accept: "application/json",
             ...credential && { Authorization: `Bearer ${credential}` },
+            ...request.profile !== undefined && { "Intercord-Profile": request.profile },
             ...body && { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(body) }
         }
     }, signal, limit, body, credential, true, request.upload?.moved);
@@ -72,8 +73,8 @@ function createRoute(lab: TestPins): MemberRoute {
         async identify(target, signal) {
             if (target.origin !== origin) throw new Error("No issuer");
             const { issuer, pair } = lab;
-            return identify(target, (path, body, signal) =>
-                privateRequest(issuer, LAB_LOGIN, { path, body, method: "POST", signal }), pair, signal);
+            return identify(target, (path, body, signal, profile) =>
+                privateRequest(issuer, LAB_LOGIN, { path, body, method: "POST", signal, profile }), pair, signal);
         },
         async request(target, options) {
             if (target !== origin) throw new Error("No member route");

@@ -54,7 +54,7 @@ function fixture(messages, requestAnimationFrame = assert.fail, attachmentLimits
         rows = [];
         const room = { server: { members, canSend: !!update }, channel: { id: "general", name: "general", canSend: true } };
         if (attachmentLimits) {
-            room.session = { memberLabel: "Member" };
+            room.session = { memberId: "user0" };
             Object.assign(room.server, { messageAttachments: { version: 1 }, attachmentLimits });
         }
         const view = Conversation({ room, expanded: true, draft, update });
@@ -169,7 +169,7 @@ test("Messages by selects one member, not namesakes, partial names or mentions",
 
     // A roster refresh must not silently switch a missing member to free text.
     const missing = render(members.filter(m => m.id !== "user1"));
-    assert.equal(missing.input.value, "Unknown member");
+    assert.equal(missing.input.value, "Member er1");
     assert.deepEqual(missing.rows, ["m1"]);
     missing.clear(); // A reply can clear search to reveal its parent.
     assert.deepEqual(view().rows, messages.map(m => m.id));

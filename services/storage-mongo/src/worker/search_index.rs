@@ -14,7 +14,7 @@ use super::{
     rows,
     schema::{Collection, Index, IndexState, Kind},
     verify::survey::read,
-    ClientSession, Document, MongoResult, Store,
+    ClientSession, Document, Layout, MongoResult, Store,
 };
 use mongodb::bson::{self, doc, Bson};
 use sha2::{Digest, Sha256};
@@ -142,7 +142,7 @@ pub(super) fn fingerprint(row: &Document) -> MongoResult<[u8; 32]> {
     Ok(Sha256::digest(bson::to_vec(row).map_err(|_| corrupt())?).into())
 }
 
-impl Store<'_> {
+impl Layout<'_> {
     /// The row that a live message must have. No word starts with `@`, so
     /// nobody can write the author of a message into its text.
     pub(super) fn search_row(&self, channel: &str, seq: i64, message: &Message) -> Document {
@@ -150,7 +150,9 @@ impl Store<'_> {
         words.extend(tokens(&message.content));
         doc! {"_id":self.message_key(channel, seq), "at":message.created, "tokens":words}
     }
+}
 
+impl Store<'_> {
     /// In the transaction that writes the message.
     pub(super) fn index_words(
         &self,

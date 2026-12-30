@@ -2,7 +2,7 @@ defmodule Intercord.Gateway.MemberStoreTest do
   use ExUnit.Case, async: false
   import ExUnit.CaptureLog
 
-  alias Intercord.Gateway.{MemberStore, VoiceLeases}
+  alias Intercord.Gateway.{MemberStore, VoiceLeases, WorkerLine}
 
   defp store do
     config = %{origin: "https://intercord.test", community: "c", executable: "/no/such/worker"}
@@ -11,6 +11,8 @@ defmodule Intercord.Gateway.MemberStoreTest do
     assert %{port: nil} = :sys.get_state(pid)
     pid
   end
+
+  defp from(deadline), do: {:from, {:short, :anyone}, [], deadline}
 
   # An attempt is over when its port is closed again.
   defp wait_for(pid, told, tries \\ 250) do
@@ -34,13 +36,13 @@ defmodule Intercord.Gateway.MemberStoreTest do
     assert MemberStore.request(%{op: "kick"}) == {:error, :not_sent}
 
     :sys.suspend(pid)
-    for _ <- 1..32, do: send(pid, :noise)
+    for _ <- 1..1_024, do: send(pid, :noise)
     assert MemberStore.request(%{op: "kick"}) == {:error, :not_sent}
     :sys.resume(pid)
 
     # A command that waited past its deadline is dropped, not sent late.
     past = System.monotonic_time(:millisecond) - 1
-    assert GenServer.call(pid, {past, "{}", 1_024}) == :not_sent
+    assert GenServer.call(pid, {from(past), "{}", 1_024}) == :not_sent
   end
 
   @tag :tmp_dir
@@ -209,22 +211,194 @@ defmodule Intercord.Gateway.MemberStoreTest do
 
     for caller <- callers, do: send(caller, :go)
 
-    # One command is with the worker and 32 wait. The other 31 hear at once.
-    for _ <- 1..31, do: assert_receive({:answer, {:error, :not_sent}}, 1_000)
+    # One command is with the worker and 31 wait. The other 32 hear at once.
+    for _ <- 1..32, do: assert_receive({:answer, {:error, :not_sent}}, 1_000)
     refute_receive {:answer, _}, 200
-    assert :queue.len(:sys.get_state(pid).waiting) == 32
+    assert WorkerLine.waiting(:sys.get_state(pid).line) == 31
 
     # When the connection ends, only the sent command has an unknown outcome.
     Port.close(:sys.get_state(pid).port)
     send(pid, {:sys.get_state(pid).port, :closed})
 
     answers =
-      for _ <- 1..33 do
+      for _ <- 1..32 do
         assert_receive {:answer, answer}, 1_000
         answer
       end
 
-    assert Enum.frequencies(answers) == %{{:error, 503} => 1, {:error, :not_sent} => 32}
+    assert Enum.frequencies(answers) == %{{:error, 503} => 1, {:error, :not_sent} => 31}
+  end
+
+  # Ask in processes of their own, so that all commands wait in the line together.
+  defp ask(commands) do
+    test = self()
+
+    for {name, command} <- commands do
+      spawn_link(fn -> send(test, {:served, name, MemberStore.request(command)}) end)
+      # In this order.
+      assert eventually(fn -> waits?(name, command) end)
+    end
+  end
+
+  defp waits?(_, command) do
+    bytes = Jason.encode!(command)
+    state = :sys.get_state(MemberStore)
+    Enum.any?(WorkerLine.commands(state.line), &(elem(&1, 3) == bytes))
+  end
+
+  # In the order in which the worker got them. Answers can overtake each other.
+  defp served(count) do
+    answers =
+      for _ <- 1..count do
+        assert_receive {:served, name, {:ok, %{"turn" => turn}}}, 5_000
+        {turn, name}
+      end
+
+    answers |> Enum.sort() |> Enum.map(&elem(&1, 1))
+  end
+
+  defp held(fun) do
+    go = Path.join(System.tmp_dir!(), "fake-worker-go-#{System.unique_integer([:positive])}")
+    on_exit(fn -> File.rm(go) end)
+    first = Task.async(fn -> MemberStore.request(%{op: "hold", until: go}) end)
+    assert eventually(fn -> :sys.get_state(MemberStore).current end)
+    result = fun.()
+    File.write!(go, "")
+    assert {:ok, _} = Task.await(first)
+    result
+  end
+
+  test "all sign-ins of one member share a turn, also after a renewal" do
+    fake(store(), true)
+
+    for {op, fields} <- [
+          {"auth", %{session: "phone", member: "ann", sign_in: "ann-1"}},
+          {"join", %{session: "desk", member: "ann"}},
+          {"renew", %{session: "desk", next: "desk-2", member: "ann"}},
+          {"auth", %{session: "bob", member: "bob", sign_in: "bob-1"}}
+        ],
+        do: assert({:ok, _} = MemberStore.request(Map.put(fields, :op, op)))
+
+    held(fn ->
+      ask(for {name, n} <- Enum.with_index(["phone", "ann-1", "desk", "desk-2"]), do: {:ann, %{op: "echo", session: name, n: n}})
+      ask(bob: %{op: "echo", session: "bob"})
+    end)
+
+    # Bob came last and has his turn after the first of the four.
+    assert :bob in Enum.take(served(5), 2)
+  end
+
+  test "bearers that nobody knows share one place in the line and are forgotten with the worker" do
+    pid = store()
+    fake(pid, true)
+    assert {:ok, _} = MemberStore.request(%{op: "auth", session: "ann", member: "ann"})
+    # Somebody who has not joined gets no session.
+    assert {:ok, _} = MemberStore.request(%{op: "auth", session: "eve", member: "eve", active: false})
+    assert Map.keys(:sys.get_state(pid).members) == ["ann"]
+
+    held(fn ->
+      ask(for n <- 1..6, do: {:unknown, %{op: "echo", session: "x#{n}"}})
+      ask(ann: %{op: "echo", session: "ann"})
+      %{lanes: lanes} = :sys.get_state(pid).line
+      assert %{unknown: %{queue: queue}} = lanes.unknown.asking
+      assert :queue.len(queue) == 6
+      assert is_map_key(lanes.short.asking, {:member, "ann"})
+    end)
+
+    assert length(served(7)) == 7
+
+    assert {:error, 503} = MemberStore.request(%{op: "exit"})
+    assert :sys.get_state(pid).members == %{}
+  end
+
+  # The process's own state and answers, without a worker, a caller or a clock.
+  defp ask_state(state, session, op) do
+    place = WorkerLine.place(%{op: op, session: session})
+    far = System.monotonic_time(:millisecond) + 3_600_000
+    MemberStore.handle_call({{:from, place, [], far}, "{}", 1_024}, {self(), make_ref()}, state)
+  end
+
+  defp fill(state, session, op, count \\ 0) do
+    case ask_state(state, session, op) do
+      {:noreply, state} -> fill(state, session, op, count + 1)
+      {:reply, answer, _} -> {answer, count, state}
+    end
+  end
+
+  defp busy_state(members) do
+    now = System.monotonic_time(:millisecond)
+    %{port: :worker, current: %{from: :nobody}, line: WorkerLine.new(), members: Map.new(members, &{&1, {&1, now}})}
+  end
+
+  test "a member with too many commands hears when to come back, and others get in" do
+    assert {{:full, wait}, 31, state} = fill(busy_state(["ann", "bob"]), "ann", "history")
+    assert wait in 100..5_000
+    assert {:noreply, state} = ask_state(state, "bob", "history")
+    # Without a member there is no time to promise.
+    assert {:not_sent, _, _} = fill(state, "x", "history")
+  end
+
+  test "a member whose reads are refused can still post and stay in a call" do
+    assert {{:full, _}, _, state} = fill(busy_state(["ann"]), "ann", "history")
+    assert {{:full, _}, _, state} = fill(state, "ann", "directory")
+    assert {:noreply, state} = ask_state(state, "ann", "auth")
+    assert {:noreply, state} = ask_state(state, "ann", "post")
+    assert {:noreply, _} = ask_state(state, "ann", "voice_admit")
+  end
+
+  test "ten devices of one member open together, and the post goes through" do
+    fake(store(), true)
+    for n <- 1..10, do: assert({:ok, _} = MemberStore.request(%{op: "auth", session: "ann-#{n}", member: "ann"}))
+    test = self()
+
+    held(fn ->
+      for n <- 1..10, op <- ~w(history directory roles read_state ownership history) do
+        spawn_link(fn -> send(test, {:read, MemberStore.request(%{op: op, session: "ann-#{n}"})}) end)
+      end
+
+      # Those beyond the limit have their answer, and all others wait.
+      assert eventually(fn ->
+               {:message_queue_len, refused} = Process.info(self(), :message_queue_len)
+               refused > 0 and refused + WorkerLine.waiting(:sys.get_state(MemberStore).line) == 60
+             end)
+
+      assert_received {:read, {:error, {:rate_limited, _, false}}}
+      ask(post: %{op: "post", session: "ann-3"})
+    end)
+
+    assert_receive {:served, :post, {:ok, _}}, 5_000
+  end
+
+  test "a command that is late or whose caller is gone never reaches the worker" do
+    pid = store()
+    fake(pid, true)
+    assert {:ok, %{"turn" => turn}} = MemberStore.request(%{op: "echo"})
+
+    late =
+      held(fn ->
+        soon = System.monotonic_time(:millisecond) + 50
+        late = Task.async(fn -> GenServer.call(pid, {from(soon), ~s({"op":"echo","late":1}), 1_024}) end)
+        gone = spawn(fn -> MemberStore.request(%{op: "echo", gone: 1}) end)
+        assert eventually(fn -> waits?(:gone, %{op: "echo", gone: 1}) end)
+        Process.exit(gone, :kill)
+        Process.sleep(60)
+        late
+      end)
+
+    assert Task.await(late) == :not_sent
+    # The worker counts what it gets.
+    assert {:ok, %{"turn" => next}} = MemberStore.request(%{op: "echo"})
+    assert next == turn + 1
+  end
+
+  test "a sign-in that nobody has used for long is forgotten" do
+    pid = store()
+    fake(pid, true)
+    assert {:ok, _} = MemberStore.request(%{op: "auth", session: "old", member: "ann"})
+    long_ago = System.monotonic_time(:millisecond) - 21 * 60_000
+    :sys.replace_state(pid, &%{&1 | swept: long_ago, members: %{"old" => {"ann", long_ago}}})
+    assert {:ok, _} = MemberStore.request(%{op: "auth", session: "new", member: "ann"})
+    assert Map.keys(:sys.get_state(pid).members) == ["new"]
   end
 
   test "the worker learns how much time is left, queue included" do
@@ -239,7 +413,7 @@ defmodule Intercord.Gateway.MemberStoreTest do
     assert eventually(fn -> :sys.get_state(pid).current end)
     asked = now.()
     second = Task.async(fn -> MemberStore.request(%{op: "echo", word: "ä"}) end)
-    assert eventually(fn -> :queue.len(:sys.get_state(pid).waiting) == 1 end)
+    assert eventually(fn -> WorkerLine.waiting(:sys.get_state(pid).line) == 1 end)
     Process.sleep(300)
     File.write!(go, "")
     assert {:ok, _} = Task.await(first)
@@ -259,7 +433,7 @@ defmodule Intercord.Gateway.MemberStoreTest do
     port = :sys.get_state(pid).port
     started = System.monotonic_time(:millisecond)
     frame = Jason.encode!(%{op: "never"})
-    waiting = Task.async(fn -> GenServer.call(pid, {started + 60_000, frame, 1_024}) end)
+    waiting = Task.async(fn -> GenServer.call(pid, {from(started + 60_000), frame, 1_024}) end)
     # Shorten the running timer instead of waiting for the real five seconds.
     assert %{id: id} = eventually(fn -> :sys.get_state(pid).current end)
     send(pid, {:expired, make_ref()})
@@ -273,7 +447,7 @@ defmodule Intercord.Gateway.MemberStoreTest do
     # The timer itself: 300 ms plus the time allowed for a busy machine.
     fake(pid, true)
     started = System.monotonic_time(:millisecond)
-    assert GenServer.call(pid, {started + 300, frame, 1_024}) == nil
+    assert GenServer.call(pid, {from(started + 300), frame, 1_024}) == nil
     assert (System.monotonic_time(:millisecond) - started) in 2_000..3_500
     assert MemberStore.request(%{op: "echo"}) == {:error, :not_sent}
   end

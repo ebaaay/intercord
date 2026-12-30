@@ -68,7 +68,7 @@ Install the root and identity dependencies with `npm ci --ignore-scripts` and `n
 
 ## Network rules
 
-Node downloads the app page and files under `https://discord.com/assets/` for Chromium, without cookies, headers or a token. REST and Gateway calls are answered locally, as are the few background requests listed in [network.mjs](lib/network.mjs). Any other request is blocked and fails the scenario.
+Node downloads the app page and files under `https://discord.com/assets/` for Chromium, without cookies, headers or a token. REST and Gateway calls are answered locally, as are the few background requests listed in [network.mjs](lib/network.mjs). In the member suite, so is a member's picture at Discord's picture server, in the one address form that the plugin uses. Any other request is blocked and fails the scenario.
 
 Chromium's own connections, such as a WebSocket in a worker, a request in a shared worker or WebTransport, end at a listener on this machine that records them with their address. One picture of Discord's loading screen may ask there while a scenario's page is being left, see `expectedWhileLeaving` in [session.mjs](lib/session.mjs). WebRTC is refused in the page. Chromium's mDNS responder, which would listen on UDP 5353 on every address and make Windows Firewall ask, is switched off, and every start checks that. `network-guard` tries each of these on every run and fails if one leaves no trace.
 

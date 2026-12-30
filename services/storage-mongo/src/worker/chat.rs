@@ -3,7 +3,8 @@
 //! deletes messages, and a deleted one keeps its sequence number for good.
 use super::{
     attachment, changed, corrupt, message_reactions::Reaction, pairwise, rows, ClientSession,
-    DateTime, Document, Failure, Member, Membership, MongoResult, Reply, Store, MAX_MEMBERS,
+    DateTime, Document, Failure, Layout, Member, Membership, MongoResult, Reply, Store,
+    MAX_MEMBERS,
 };
 use mongodb::bson::{doc, Bson};
 use serde::{de::Error as _, Deserialize, Deserializer, Serialize, Serializer};
@@ -387,7 +388,9 @@ impl Store<'_> {
         let current = self.counter(session)?;
         self.advance(session, current, doc! {"departures":1_i64})
     }
+}
 
+impl Layout<'_> {
     pub(super) fn channel_key(&self, channel: &str) -> Document {
         let mut key = rows::key(self.scope);
         key.insert("channel", channel);
@@ -403,7 +406,9 @@ impl Store<'_> {
     fn message_bounds(&self, channel: &str) -> Document {
         doc! {"_id":{"$gte":self.message_key(channel, 1),"$lte":self.message_key(channel, i64::MAX)}}
     }
+}
 
+impl Store<'_> {
     /// The highest persisted sequence in this channel, also when that message
     /// was deleted: a sequence is never used twice. `chat_counters.next`
     /// is a scope-wide write fence, not a per-channel message count.
@@ -497,7 +502,9 @@ impl Store<'_> {
         message_time(&row)?;
         Ok(None)
     }
+}
 
+impl Layout<'_> {
     pub(super) fn message(&self, row: &Document, channel: &str, seq: i64) -> MongoResult<Message> {
         exact_key(row, self.message_key(channel, seq))?;
         let message_id = seq.to_string();
@@ -553,7 +560,9 @@ impl Store<'_> {
             reactions: Vec::new(),
         })
     }
+}
 
+impl Store<'_> {
     /// The newest messages that still exist, newest first.
     pub(super) fn newest_messages(
         &self,

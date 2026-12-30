@@ -125,8 +125,8 @@ async function call({ ca, port }, servername, path, headers, fields, method = fi
     return { status: response.statusCode, body: text && JSON.parse(text) };
 }
 
-// An app that asks for the profile, without the plugin, which doesn't yet: the
-// name reaches the directory with a resume and with a join.
+// What the desktop build cannot show: a changed name, a statement of an earlier
+// sign-in, and the name in the directory after a resume and after a join.
 async function profiles({ peer, ca, one }, host) {
     async function signIn() {
         const verifier = randomBytes(32).toString("base64url");

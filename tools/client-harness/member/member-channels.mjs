@@ -24,6 +24,10 @@ export async function run({client, session, operators: [operator]}) {
   const names = directory.members.map(({name}) => name).sort(new Intl.Collator(undefined, {sensitivity: "base", numeric: true}).compare);
   await client.eventually(() => page.locator(".ic-members [data-ic-member] bdi").allTextContents(), names,
     "The page must show both members from the host in display order");
+  assert.ok(names.includes("Starlight"), "The owner's display name must come through the sign-in service and the host");
+  const picture = "https://cdn.discordapp.com/avatars/810000000000000001/0123456789abcdef0123456789abcdef.png?size=80";
+  await client.eventually(() => page.locator(`.ic-members img[src="${picture}"]`).count(), 1,
+    "The member list must show the owner's picture from Discord's picture server");
 
   const select = async name => {
     await client.room(name).click();
@@ -92,6 +96,7 @@ export async function run({client, session, operators: [operator]}) {
   }
   assert.equal(await client.row(own).count(), 1, "The member's own post must appear exactly once");
   assert.equal(await client.row(live).count(), 1, "The other member's post must appear exactly once");
+  assert.ok((await client.row(live).getAttribute("style")).includes(picture), "The owner's post must show the owner's picture");
   await checkHidden();
 
   await click(button("User Settings"), "Discord must open User Settings");

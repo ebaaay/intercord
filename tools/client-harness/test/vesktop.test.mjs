@@ -124,6 +124,18 @@ async function throughFront(use, faults = {dropAcknowledgements: 0}) {
 const badHandshake = send => send("intercord.test", "/v1/channels/sega/live",
   {connection: "Upgrade", upgrade: "websocket", "sec-websocket-key": "bad", "sec-websocket-version": "13"});
 
+test("only a message or a reaction loses its answer, not a read mark in between", async () => {
+  const faults = {dropAcknowledgements: 1};
+  await throughFront(async ({send}) => {
+    const channel = "/v1/communities/c/channels/general/messages";
+    assert.equal(await send("intercord.test", "/v1/communities/c/read-state", {}, "POST"), 200);
+    await assert.rejects(send("intercord.test", channel, {}, "POST"));
+    assert.equal(await send("intercord.test", channel, {}, "POST"), 200);
+    faults.dropAcknowledgements = 1;
+    await assert.rejects(send("intercord.test", channel + "/msg-1/reactions/x/@me", {}, "PUT"));
+  }, faults);
+});
+
 test("a client that does not get through leaves no connection to the gateway open", async () => {
   await throughFront(async ({send, gatewaySockets}) => {
     assert.equal(await badHandshake(send), 400);

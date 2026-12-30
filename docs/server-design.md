@@ -248,6 +248,22 @@ names what is left. `reason` is `slowmode` or `burst`, whichever ends later.
 and the same nonce may be sent again after the wait. Hosts from before this send
 only `error`.
 
+The members of a community share the time of its one storage worker. The gateway
+measures how long each command takes, and next comes the waiting command of the
+member who had the least time while the line was there. All sign-ins of a member
+count together. The gateway's own checks, posts and sign-in, page reads, and long
+commands such as the member directory share the time first. Long ones get a
+smaller part while others wait, and bearers that the worker has not named the
+smallest.
+
+In each of these groups one member can have 31 commands waiting, and fewer while
+many wait. One command of each group always finds a place, so what a member reads
+does not refuse their post or their call. A command beyond the limit is not sent
+to the worker and answers 429 with `burst` and an estimate of when there is a
+place again, on `/api/v10` with Discord's body. One device rarely gets there.
+Several devices of a member, or many members who open the community at the same
+moment, can.
+
 An upload answers the same 429, with `burst` and two seconds, while its member
 already has two uploads in progress or the community has four. The gateway
 decides this before it reads the file, because each upload takes several times

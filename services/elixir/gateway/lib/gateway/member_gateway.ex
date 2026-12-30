@@ -458,6 +458,7 @@ defmodule Intercord.Gateway.MemberGateway do
         case {voice_enabled?(config), op, result} do
           {disabled, _, _} when disabled != true -> :ok
           {true, "leave", {:error, reason}} when reason in [:not_sent, :not_committed] -> :ok
+          {true, "leave", {:error, {:rate_limited, _, _}}} -> :ok
           {true, _, {:error, 403}} -> :ok
           {true, _, {:error, 401}} -> VoiceLeases.revoke_unknown(scope, session)
           {true, "revoke", {:ok, reply}} when reply == %{} -> VoiceLeases.revoke_unknown(scope, session)

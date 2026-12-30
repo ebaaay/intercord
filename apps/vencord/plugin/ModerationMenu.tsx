@@ -3,6 +3,7 @@ import { Menu, useEffect, useState } from "@webpack/common";
 import { discordText } from "./discordText";
 import { openModeration } from "./ModerationDialog";
 import { type ModerationKind, moderationKinds, moderationRefusal } from "./moderationRules";
+import { useRoleItems } from "./RoleMembers";
 import type { SettingsSource } from "./SettingsScreen";
 import type { ViewIds } from "./viewIds";
 
@@ -76,4 +77,8 @@ export function useModerationItems(ids: ViewIds, target: Target | undefined, fro
             }} />;
     });
     return items.length ? <Menu.MenuGroup key="moderation">{items}</Menu.MenuGroup> : null;
+}
+
+export function useMemberRoleItems(ids: ViewIds, member: string) {
+    return useRoleItems(sources.get(ids), member);
 }
