@@ -167,6 +167,14 @@ export function ForumConversation({ room, expanded, toggle, restoreAdmissionFocu
             draft={replies[openThread.id] ?? emptyReply}
             update={change => setReplies(old => ({ ...old, [openThread.id]: change(old[openThread.id] ?? emptyReply) }))}
             onBack={() => { closedThread.current = openThread.id; setOpenThread(undefined); reloadRef.current.current(); }}
+            onMissing={focused => {
+                if (focused) closedThread.current = openThread.id;
+                setOpenThread(undefined);
+                // The channel may be gone too. Read the directory, because a
+                // refused list would end the visit.
+                forum.remove(openThread.id);
+                room.refreshDirectory.current();
+            }}
             onUpdated={updated => setOpenThread(current => current?.id === updated.id ? updated : current)} />} />;
     return <ChannelView record={record} header={header}
         members={expanded && <MemberList channel={record} ids={ids} find={() => {}} people={people} />}

@@ -308,10 +308,18 @@ impl Store<'_> {
         session: &mut ClientSession,
         channel: &str,
     ) -> MongoResult<i64> {
-        let (existing, newest_first) = self.live_messages(channel, None);
         Ok(self
-            .highest_message(session, channel, existing, newest_first)?
+            .newest_live_row(session, channel)?
             .map_or(0, |(seq, _)| seq))
+    }
+
+    pub(super) fn newest_live_row(
+        &self,
+        session: &mut ClientSession,
+        channel: &str,
+    ) -> MongoResult<Option<(i64, Document)>> {
+        let (existing, newest_first) = self.live_messages(channel, None);
+        self.highest_message(session, channel, existing, newest_first)
     }
 
     fn roster(&self, session: &mut ClientSession) -> MongoResult<BTreeMap<String, bool>> {
