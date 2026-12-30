@@ -41,6 +41,8 @@ ready = fn ready, retries ->
 end
 
 ready.(ready, 100)
+# This fresh fixture has no previous worker or in-flight authority writes.
+:sys.replace_state(store, &%{&1 | voice_ready_at: System.monotonic_time(:millisecond)})
 for join <- joins, do: assert({:ok, %{"active" => true}} = MemberStore.request(join))
 
 channels =
