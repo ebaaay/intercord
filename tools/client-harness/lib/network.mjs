@@ -24,7 +24,7 @@ export function isDiscord(url) {
 // Requests the client makes on every start. They are answered locally with 404 and never sent.
 const background = [
   /^https:\/\/discord\.com\/cdn-cgi\/challenge-platform\//,
-  /^https:\/\/discord\.com\/assets\/version\.stable\.json\?_=\d+$/,
+  /^https:\/\/discord\.com\/assets\/version\.(?:stable|ptb|canary)\.json\?_=\d+$/,
   /^https:\/\/cdn\.discordapp\.com\/(?:assets\/content|changelogs|detectables|bad-domains)\/[\w./-]+(?:\?x=\d+)?$/,
   /^https:\/\/badges\.vencord\.dev\/badges\.json$/
 ];
@@ -56,8 +56,10 @@ export class Assets {
   #entries = new Map();
   requests = [];
 
-  constructor(directory) {
+  // Discord's release channels differ only in the start page. It names the scripts, which every host serves.
+  constructor(directory, channel = "stable") {
     this.directory = directory;
+    this.channelHost = channel === "stable" ? "discord.com" : channel + ".discord.com";
   }
 
   get(address) {
@@ -82,8 +84,11 @@ export class Assets {
     let failure;
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
-        const response = await fetch(address, {redirect: "error", credentials: "omit", signal: AbortSignal.timeout(20_000)});
-        const body = Buffer.from(await response.arrayBuffer());
+        const source = address === appDocument ? address.replace("discord.com", this.channelHost) : address;
+        const response = await fetch(source, {redirect: "error", credentials: "omit", signal: AbortSignal.timeout(20_000)});
+        let body = Buffer.from(await response.arrayBuffer());
+        // The page itself always runs as discord.com here.
+        if (source !== address) body = Buffer.from(body.toString().replaceAll(this.channelHost, "discord.com"));
         if (response.status === 200) {
           if (file) await store(file, body);
           return {status: 200, body, contentType: response.headers.get("content-type") ?? "application/octet-stream"};

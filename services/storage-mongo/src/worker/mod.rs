@@ -18,6 +18,7 @@ mod community_settings;
 mod config;
 mod departure;
 mod directory;
+mod discord_history;
 mod dispatch;
 mod forum;
 mod forum_commands;
@@ -40,6 +41,7 @@ mod session;
 mod upgrade;
 mod voice;
 mod wire;
+mod wire_ids;
 
 pub use access::Access;
 pub use dispatch::{commands, Command};
@@ -173,6 +175,7 @@ const FEATURES: &[Feature] = &[
     host::FEATURE,
     invites::FEATURE,
     message_actions::FEATURE,
+    discord_history::FEATURE,
     message_reactions::FEATURE,
     moderation_commands::FEATURE,
     ownership::FEATURE,

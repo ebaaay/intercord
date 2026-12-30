@@ -20,12 +20,10 @@ type Renderer = ComponentType<{
 
 let NativeCategory: Renderer;
 
-// Capture the original guild category before Discord adds guild drag-and-drop.
-export function captureCategory(wrap: (component: Renderer) => Renderer) {
-    return (component: Renderer) => {
-        NativeCategory = component;
-        return wrap(component);
-    };
+// Stands in for the React.memo around the original guild category, which comes
+// before Discord adds guild drag-and-drop.
+export function captureCategory(memo: (component: Renderer) => Renderer) {
+    return (component: Renderer) => NativeCategory = memo(component);
 }
 
 export function Category(props: Props) {

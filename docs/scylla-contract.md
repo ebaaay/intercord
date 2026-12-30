@@ -63,7 +63,8 @@ these places:
   [Discord saw with Cassandra](https://discord.com/blog/how-discord-stores-billions-of-messages).
   Edits and deletions must be conditional on the stored author, and a row
   without an author must read as deleted.
-- Keep the deleted row as a marker with its deletion time. Do not delete it, or
+- Keep the deleted row as a marker with its deletion time and its original
+  creation time, from which its Discord-shaped ID derives. Do not delete it, or
   its number could be given out again. With Snowflake IDs that risk is gone, but
   replies still need to know that their parent was deleted.
 - Take the next number of the change log with a conditional update on one row per

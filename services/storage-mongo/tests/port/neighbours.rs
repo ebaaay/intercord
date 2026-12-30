@@ -187,6 +187,7 @@ fn no_command_reads_the_rows_of_other_communities() {
         history_page("b", None),
         again,
         page("b", "general"),
+        discord_history::page("b", COMMUNITY, "general", 4),
         reaction,
         reactors,
         reaction_remove,
