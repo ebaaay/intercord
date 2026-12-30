@@ -2,6 +2,7 @@
 use super::{
     dispatch::{public, Feature, Host, PublicCommand},
     schema::collection,
+    verify::survey::read,
     wire::request,
     Failure, Reply,
 };
@@ -10,7 +11,7 @@ use serde_json::json;
 
 pub(super) const FEATURE: Feature = Feature {
     commands: &[public::<Ping>(), public::<Settings>()],
-    collections: &[collection("community_settings")],
+    collections: &[collection("community_settings", read::community_settings)],
 };
 
 #[derive(Deserialize)]

@@ -7,6 +7,7 @@ use super::{
     dispatch::{member, Context, Feature, MemberCommand},
     rows,
     schema::collection,
+    verify::survey::read,
     wire::{request, Digest},
     Failure, Reply,
 };
@@ -214,7 +215,7 @@ impl Store<'_> {
 
 pub(super) const FEATURE: Feature = Feature {
     commands: &[member::<ReplaceRoles>(), member::<Roles>()],
-    collections: &[collection("role_config")],
+    collections: &[collection("role_config", read::role_config)],
 };
 
 impl MemberCommand for Roles {

@@ -226,6 +226,24 @@ pub(super) fn tagged_hash(tag: u8, request: &impl Serialize) -> MongoResult<Stri
     Ok(hex::encode(hasher.finalize()))
 }
 
+/// The two counters in a `chat_counters` row. See `counters`.
+pub(super) fn counter_values(row: &Document) -> MongoResult<(i64, i64)> {
+    let next = row.get_i64("next").map_err(|_| corrupt())?;
+    let departures = match row.len() {
+        2 => 0,
+        3 => row
+            .get_i64("departures")
+            .ok()
+            .filter(|n| (1..i64::MAX).contains(n))
+            .ok_or_else(corrupt)?,
+        _ => return Err(corrupt()),
+    };
+    if next < 0 {
+        return Err(corrupt());
+    }
+    Ok((next, departures))
+}
+
 pub(super) fn exact_key(row: &Document, key: Document) -> MongoResult<()> {
     if row
         .get_document("_id")
@@ -332,20 +350,7 @@ impl Store<'_> {
         let counter = self
             .read(session, "chat_counters", rows::key(self.scope))?
             .ok_or_else(corrupt)?;
-        let next = counter.get_i64("next").map_err(|_| corrupt())?;
-        let departures = match counter.len() {
-            2 => 0,
-            3 => counter
-                .get_i64("departures")
-                .ok()
-                .filter(|n| (1..i64::MAX).contains(n))
-                .ok_or_else(corrupt)?,
-            _ => return Err(corrupt()),
-        };
-        if next < 0 {
-            return Err(corrupt());
-        }
-        Ok((next, departures))
+        counter_values(&counter)
     }
 
     pub(super) fn advance(

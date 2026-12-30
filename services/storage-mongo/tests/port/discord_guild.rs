@@ -239,6 +239,7 @@ fn a_timeout_takes_what_only_a_channel_manager_sees() {
 #[ignore = "supply a pinned local mongod for the private temporary server"]
 fn wide_snapshot_preserves_the_callers_permissions() {
     let fixture = Fixture::create();
+    fixture.skip_final_check("it adds members by hand");
     let mut port = Port::start(&fixture);
     for (member, seed) in [(chat::OWNER, "dir-owner"), (chat::BOB, "bob")] {
         assert_eq!(port.send(proof(member, seed, Some(0)))["revision"], 1);

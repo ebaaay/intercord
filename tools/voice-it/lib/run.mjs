@@ -579,11 +579,14 @@ const proofs = () => [
     [TONE_A, "another tone replaces b's for 0.2 s in every 0.9 s", async () => {
         await mic("b", [{ hz: TONE.b, gain: 0.3 }]);
         await joinBoth();
+        // The first one at once. Otherwise the check can begin with 0.9 s of clean tone and the delay of the path.
         await browsers.b.run(`const [{ hz }] = window.voiceProbe.tones;
-            window.interruption = setInterval(() => {
+            const interrupt = () => {
                 hz.value = 660;
                 setTimeout(() => { hz.value = ${TONE.b}; }, 200);
-            }, 900);`);
+            };
+            interrupt();
+            window.interruption = setInterval(interrupt, 900);`);
         return async () => { await browsers.b.run("clearInterval(window.interruption)"); await mic("b", null); };
     }, /heard for at most [4-9]\d\d ms/],
     [TONE_A, "a's own tone is mixed quietly into b's", async () => {

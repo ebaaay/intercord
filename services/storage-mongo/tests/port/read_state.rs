@@ -180,6 +180,7 @@ fn a_second_device_and_a_restart_show_the_same() {
 fn the_first_marks_create_the_collection() {
     const ROUNDS: usize = 30;
     let fixture = Fixture::create();
+    fixture.skip_final_check("it keeps older copies of the collection");
     let db = fixture.database();
     let exists = || {
         let names = db.list_collection_names().run().checked();

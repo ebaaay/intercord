@@ -31,7 +31,7 @@ use serde::{Deserialize, Deserializer};
 use serde_json::{json, Value};
 use sha2::{Digest as _, Sha256};
 
-const EVENT: &str = "channel_changed";
+pub(super) const EVENT: &str = "channel_changed";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

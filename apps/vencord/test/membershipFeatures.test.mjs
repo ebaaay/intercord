@@ -8,6 +8,8 @@ import { setImmediate } from "node:timers/promises";
 import { address, aliceVisit, fixture, native } from "./desktopFixture.mjs";
 import { refusedLivePaths } from "./membershipRequestCases.mjs";
 
+const { createRuntime } = await import("./componentRuntime.mjs");
+
 const hooks = registerHooks({
     resolve(specifier, context, next) {
         // This copy of the core hands the voice feature's session to the test.
@@ -19,7 +21,7 @@ const hooks = registerHooks({
 });
 const { createDesktopMembership } = await import("../plugin/desktopMembership.ts");
 const { createDesktopMembership: createCaptured } = await import("../plugin/desktopMembership.ts?capture");
-const { ForbiddenResponse, FullResponse, InvalidResponse, NonceConflict, NotFoundResponse, TooLargeResponse, UnauthorizedResponse } = await import("../plugin/chat.ts");
+const { ForbiddenResponse, FullResponse, InvalidResponse, NonceConflict, NotFoundResponse, TooLargeResponse, UnauthorizedResponse, UnavailableResponse } = await import("../plugin/chat.ts");
 const { RateLimitedResponse, UntimedLimitResponse } = await import("../plugin/rateLimit.ts");
 hooks.deregister();
 
@@ -29,14 +31,20 @@ const visit = "00000000-0000-4000-8000-000000000001";
 
 // A signed-in session on an injected transport. reply answers each request made
 // after sign-in, and can throw what the transport throws.
-async function signedIn(reply, watch = () => assert.fail("Unexpected live socket"), create = createDesktopMembership) {
+const destination = async () => ({ domain: "intercord.test", origin, id, name: "Retro", membership: { version: 1, direct: true } });
+
+async function signedIn(reply, watch = () => assert.fail("Unexpected live socket"), create = createDesktopMembership, discover = destination) {
     const requests = [], sender = new EventEmitter();
+    let signIns = 0;
     const membership = create({
-        anonymous: { discover: async () => ({ domain: "intercord.test", origin, id, name: "Retro", membership: { version: 1, direct: true } }) },
+        anonymous: { discover },
         connect: () => assert.fail("Unexpected anonymous request"),
         configured: () => true,
         trusts: () => true,
-        identify: async () => ({ memberId: alice, proof: "proof", format: "icp2" }),
+        identify: async () => {
+            signIns++;
+            return { memberId: alice, proof: "proof", format: "icp2" };
+        },
         async request(target, { signal, ...request }) {
             assert.equal(target, origin);
             assert.ok(signal instanceof AbortSignal);
@@ -54,7 +62,8 @@ async function signedIn(reply, watch = () => assert.fail("Unexpected live socket
     while (membership.status(sender, visit).state === "pending") await setImmediate();
     assert.deepEqual(membership.status(sender, visit), { state: "active", memberId: alice });
     const call = (name, ...values) => membership[name](sender, visit, ...values);
-    return { requests, call, state: () => membership.status(sender, visit).state };
+    return { requests, call, membership, sender, signIns: () => signIns,
+        state: () => membership.status(sender, visit).state, changeAccount: accountId => membership.account(sender, accountId) };
 }
 
 const fail = error => () => { throw error; };
@@ -266,6 +275,219 @@ test("channel failures map to one result and only a revoked session signs out", 
     }
     const denied = await signedIn(fail(new ForbiddenResponse()));
     assert.equal(await denied.call("ownerChannels"), undefined);
+});
+
+const mark = { channel: "general", message: "msg-5", unread: false };
+const readState = { revision: 1, positions: [{ channel: "general", message: "msg-5" }, { channel: "news", message: null }] };
+
+test("read state is read and marked for the signed-in member only", async () => {
+    const { requests, call, state } = await signedIn(() => readState);
+    assert.deepEqual(await call("readState"), readState);
+    assert.deepEqual(await call("markRead", 0, [{ ...mark }]), readState);
+    assert.deepEqual(requests.map(([method, path, body]) => [method, path, body]), [
+        ["GET", base + "/read-state", undefined],
+        ["POST", base + "/read-state", { revision: 0, marks: [mark] }]
+    ]);
+    const sent = requests.length;
+    for (const [revision, marks] of [
+        [-1, [mark]], [0.5, [mark]], [0, []], [0, undefined], [0, [null]], [0, [mark, { ...mark, message: "msg-6" }]],
+        [0, [{ ...mark, extra: 1 }]], [0, [{ ...mark, unread: "no" }]], [0, [{ ...mark, channel: "a/b" }]],
+        [0, [{ ...mark, message: "msg-0" }]], [0, [{ ...mark, message: "msg-9223372036854775808" }]],
+        [0, Array.from({ length: 201 }, (_, n) => ({ ...mark, channel: "c" + n }))]
+    ]) assert.equal(await call("markRead", revision, marks), "refused");
+    assert.equal(requests.length, sent);
+    assert.equal(state(), "active");
+});
+
+test("a read state that breaks the format is refused", async () => {
+    const [position] = readState.positions;
+    for (const doc of [
+        null, {}, { ...readState, extra: 1 }, { ...readState, revision: -1 }, { ...readState, positions: {} },
+        { ...readState, positions: [position, position] }, { ...readState, positions: [{ ...position, member: bob }] },
+        { ...readState, positions: [{ ...position, message: "msg-01" }] }, { ...readState, positions: [{ channel: "general" }] },
+        { ...readState, positions: Array.from({ length: 201 }, (_, n) => ({ ...position, channel: "c" + n })) }
+    ]) {
+        const { call, state } = await signedIn(() => doc);
+        await assert.rejects(call("readState"), /Invalid read state/);
+        await assert.rejects(call("markRead", 0, [mark]), /Invalid read state/);
+        assert.equal(state(), "active");
+    }
+});
+
+test("only an ended session signs out over a read-state request failure", async () => {
+    for (const [error, result, after] of [
+        [new InvalidResponse(), "refused", "active"], [new ForbiddenResponse(), "refused", "active"],
+        [new RateLimitedResponse({ retryAfterMs: 30_000, slowmode: false }), { retryAfterMs: 30_000 }, "active"],
+        [new FullResponse("Unexpected HTTP status 429"), { retryAfterMs: 0 }, "active"],
+        [new UntimedLimitResponse("Unexpected HTTP status 429"), { retryAfterMs: 0 }, "active"],
+        [new UnavailableResponse("Unexpected HTTP status 503"), { retryAfterMs: 0 }, "active"],
+        [new Error("offline"), undefined, "active"], [new UnauthorizedResponse(), undefined, "disconnected"]
+    ]) {
+        const { call, state } = await signedIn(fail(error));
+        const marked = call("markRead", 0, [mark]);
+        if (result) assert.deepEqual(await marked, result);
+        else await assert.rejects(marked);
+        assert.equal(state(), after);
+    }
+});
+
+test("sign-out or an account change aborts an in-flight read request and refuses later marks", async () => {
+    for (const end of [({ call }) => call("signOut"), ({ changeAccount }) => changeAccount("102")]) {
+        const signals = [], pending = Promise.withResolvers();
+        const client = await signedIn((request, signal) => {
+            signals.push([request.method, signal]);
+            return request.method === "DELETE" ? undefined : pending.promise;
+        });
+        const get = client.call("readState"), post = client.call("markRead", 0, [mark]);
+        await end(client);
+        assert.deepEqual(signals.map(([method, signal]) => [method, signal.aborted]), [["GET", true], ["POST", true], ["DELETE", false]]);
+        pending.resolve(readState);
+        await Promise.all([assert.rejects(get, /No member session/), assert.rejects(post, /No member session/)]);
+        await assert.rejects(client.call("markRead", 1, [mark]), /No member session/);
+        assert.equal(signals.length, 3);
+    }
+});
+
+const otherAddress = "intercord.test/other";
+
+// Wire the real renderer visit and read queue straight to the desktop owner
+// and kept-session store. Only the operator transport and the DOM are simulated.
+async function closeWhileSaving(t) {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    t.mock.method(Math, "random", () => 0);
+    const held = Promise.withResolvers(), marks = [], reads = [];
+    const before = { revision: 0, positions: [{ channel: "general", message: "msg-4" }] };
+    const after = { revision: 1, positions: [{ channel: "general", message: "msg-5" }] };
+    const client = await signedIn(({ method, path, body }, signal) => {
+        if (method === "DELETE") return;
+        assert.equal(path, base + "/read-state");
+        if (method === "GET") {
+            const state = marks.length === 2 ? { ...before, revision: 2 } : before;
+            reads.push(state.revision);
+            return state;
+        }
+        marks.push({ body: structuredClone(body), signal });
+        if (marks.length === 1) return held.promise;
+        return { ...before, revision: 2 };
+    }, undefined, undefined, async address => ({
+        ...await destination(), ...address === otherAddress && { id: "other", name: "Other" }
+    }));
+    const { membership, sender } = client;
+    const runtime = createRuntime({ globals: { setTimeout, clearTimeout, Math } });
+    const { openVisit } = runtime.load("Membership.tsx", "openVisit");
+    const { createHostReads } = runtime.load("hostReads.ts");
+    const bridge = {
+        observe: (...args) => membership.observe({ sender }, ...args),
+        ...Object.fromEntries(["status", "close", "hide", "readState", "markRead"].map(method => [
+            method, async (...args) => membership[method](sender, ...args)
+        ]))
+    };
+    async function open(address, accountId = "101") {
+        let view;
+        const hide = openVisit(bridge, { address, accountId }, next => { view = next; }, assert.fail, { current: false });
+        await setImmediate();
+        return { view, hide };
+    }
+    const normal = await open(address);
+    assert.equal(normal.view.state, "active");
+    const { session } = normal.view;
+    const tracker = createHostReads(session.reads, () => {});
+    session.onEnding(tracker);
+    tracker.updateChannels([{ id: "general", latestMessageId: "msg-5" }]);
+    await tracker.start();
+    tracker.snapshot().markRead("general", "msg-5", [{ id: "msg-5" }]);
+    t.mock.timers.tick(1000);
+    assert.equal(marks.length, 1);
+    tracker.snapshot().markUnread("general");
+    normal.hide();
+    t.after(() => sender.emit("destroyed"));
+    return { ...client, open, oldVisit: session.visit, marks, reads, reply: () => held.resolve(after) };
+}
+
+test("reopening during a hanging save reuses the sign-in and sends the last queued mark once", async t => {
+    const { open, membership, sender, oldVisit, marks, reads, reply, signIns } = await closeWhileSaving(t);
+    const statusWhenHidden = membership.status(sender, oldVisit).state;
+    const reopened = await open(address);
+    assert.equal(reopened.view.state, "active");
+    assert.equal(signIns(), 1);
+    assert.deepEqual(membership.signedIn(sender).map(row => row.memberId), [alice]);
+    assert.notEqual(reopened.view.session.visit, oldVisit);
+    const resumed = reopened.view.session.reads.load();
+    await setImmediate();
+    const early = reads.slice();
+    reply();
+    assert.equal((await resumed).revision, 2);
+    assert.deepEqual(early, [0], "the returning visit waits for the previous mark before reading");
+    assert.equal(membership.status(sender, reopened.view.session.visit).state, "active");
+    assert.deepEqual(marks.map(({ body }) => body), [
+        { revision: 0, marks: [mark] },
+        { revision: 1, marks: [{ ...mark, unread: true }] }
+    ]);
+    assert.equal(statusWhenHidden, "disconnected", "the old visit was released as soon as it closed");
+});
+
+test("opening a different community leaves time for the original kept session to save", async t => {
+    const { open, membership, sender, oldVisit, marks, reply } = await closeWhileSaving(t);
+    const other = await open(otherAddress);
+    assert.equal(other.view.destination.id, "other");
+    await assert.rejects(membership.readState(sender, oldVisit), /No member session/);
+    await assert.rejects(membership.markRead(new EventEmitter(), oldVisit, 1, [mark]), /No member session/);
+    reply();
+    await setImmediate();
+    assert.deepEqual(marks.map(({ body }) => body), [
+        { revision: 0, marks: [mark] },
+        { revision: 1, marks: [{ ...mark, unread: true }] }
+    ]);
+    assert.equal(membership.signedIn(sender)[0].address, address);
+});
+
+for (const [name, end] of [
+    ["switching accounts", ({ membership, sender }) => membership.account(sender, "102")],
+    ["closing the page", ({ sender }) => sender.emit("destroyed")],
+    ["removing the community", ({ membership, sender }) => membership.forget(sender, address)]
+]) {
+    test(`${name} cancels the kept session's hanging read save and blocks further marks`, async t => {
+        const client = await closeWhileSaving(t);
+        const { membership, sender, oldVisit, marks, reply } = client;
+        end(client);
+        assert.equal(marks[0].signal.aborted, true);
+        reply();
+        await setImmediate();
+        await assert.rejects(membership.markRead(sender, oldVisit, 1, [mark]), /No member session/);
+        assert.equal(marks.length, 1);
+        assert.deepEqual(membership.signedIn(sender), []);
+    });
+}
+
+test("the native read-only flush window ends in five seconds on a kept sign-in", async t => {
+    const pending = Promise.withResolvers();
+    const client = await signedIn(() => pending.promise);
+    const deadline = new AbortController();
+    const clock = t.mock.method(AbortSignal, "timeout", () => deadline.signal);
+    client.call("hide", true);
+    assert.equal(clock.mock.calls[0]?.arguments[0], 5000);
+    const save = client.call("markRead", 0, [mark]);
+    const aborted = assert.rejects(save, { name: "AbortError" });
+    deadline.abort();
+    pending.resolve(readState);
+    await aborted;
+    await assert.rejects(client.call("markRead", 0, [mark]), /No member session/);
+    assert.equal(client.membership.signedIn(client.sender).length, 1);
+});
+
+test("an already dispatched kept mark can finish when the sign-in is reopened", async () => {
+    const pending = Promise.withResolvers();
+    const client = await signedIn(() => pending.promise);
+    client.call("hide", true);
+    const save = client.call("markRead", 0, [mark]);
+    void save.catch(() => {});
+    assert.equal(client.requests.filter(([method]) => method === "POST").length, 1);
+    const next = crypto.randomUUID();
+    assert.equal((await client.membership.observe({ sender: client.sender }, next, "101", address)).state, "active");
+    pending.resolve(readState);
+    assert.deepEqual(await save, readState);
+    assert.equal(client.membership.status(client.sender, next).state, "active");
+    assert.equal(client.signIns(), 1);
 });
 
 const voice = { channelId: "voice", seat: "publish" };
