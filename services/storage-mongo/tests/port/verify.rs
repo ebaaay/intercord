@@ -2198,6 +2198,37 @@ fn single_channel_changes_are_compared() {
         });
     }
 
+    // Without a word about each change, nothing can be compared. The report must
+    // say so, also about a private channel that became public.
+    let note = "Note role_config: changes that the audit history does not describe, so roles and \
+                channels were not compared with it: ";
+    assert!(!sound(&fixture).contains(note));
+    let config = db.collection::<Document>("role_config");
+    let open = |fixture: &Fixture, count: u8| {
+        let kept = config.find_one(doc! {}).run().checked().unwrap();
+        let public = doc! {"$set":{"channels.$[secret].overwrites":[]}};
+        let changed = config.update_one(doc! {}, public);
+        let changed = changed.array_filters([doc! {"secret.id":secret.as_str().unwrap()}]);
+        assert_eq!(changed.run().checked().modified_count, 1);
+        assert!(sound(fixture).contains(&format!("{note}{count}\n")));
+        config.replace_one(doc! {}, kept).run().checked();
+    };
+    let audit = db.collection::<Document>("audit");
+    let lost = audit.find_one_and_delete(doc! {"event":"channel_changed","action":"updated"});
+    let lost = lost.run().checked().unwrap();
+    open(&fixture, 1);
+    audit.insert_one(lost).run().checked();
+    assert!(!sound(&fixture).contains(note));
+    // As before the upgrade that grants ATTACH_FILES.
+    let old = doc! {"$set":{"roles.$[].permissions":"68608"}};
+    config.update_one(doc! {}, old).run().checked();
+    db.collection::<Document>("upgrades")
+        .delete_many(doc! {})
+        .run()
+        .checked();
+    super::upgrade::upgrade(&fixture);
+    open(&fixture, 1);
+
     // Whoever replaces all channels leaves no word about what changed.
     let revision = send(json!({"op":"roles"}))["revision"].as_i64().unwrap();
     send(replace_channels(
@@ -2205,7 +2236,7 @@ fn single_channel_changes_are_compared() {
         revision,
         json!([{"id":"general","overwrites":[]}]),
     ));
-    sound(&fixture);
+    assert!(sound(&fixture).contains(&format!("{note}2\n")));
 }
 
 /// Rows that parse, one by one, and that no command could have left together.
