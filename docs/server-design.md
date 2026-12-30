@@ -193,6 +193,14 @@ A member can have 20 live sockets, all sign-ins together. One more is closed wit
 1013. The client then reads by polling and tries again, each time later, up to
 every 30 seconds.
 
+A member can send 600 frames in 60 seconds, all live sockets together, and a
+guest as many on each socket. Every frame counts, also a ping or one that the
+host does not know, and so does opening a socket. The next one ends its
+connection with 4008, the code Discord uses for its own limit of 120 on each
+connection. The client connects again as after a lost connection. It sends a
+ping every 15 seconds and two frames when it changes the channel, so this leaves
+room for about five changes a second for a whole minute.
+
 A client also reads its
 channel once a minute, in case a notice was lost or came to another gateway.
 After a notice or a reconnect the client asks with `since`, so nothing is lost,

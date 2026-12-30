@@ -9,6 +9,7 @@ defmodule Intercord.Gateway.ChannelLiveSocket do
 
   alias Intercord.Gateway.{LiveFeed, MemberStore, MemberTyping, MessageWatch, NoticeTurns, ReadFeed, UnreadFeed}
   alias Intercord.Gateway.Member.Fields
+  alias Intercord.Gateway.LiveFrames
 
   @max_frame 256
   @max_retries 5
@@ -21,6 +22,7 @@ defmodule Intercord.Gateway.ChannelLiveSocket do
     # Keep the sign-in's ID instead of the bearer's digest. The bearer is
     # replaced during the socket's life, and using an old one ends the sign-in.
     with {:ok, sign_in, member} <- authorize(session),
+         true <- LiveFrames.allow?(member),
          {:ok, frames, feed} <- LiveFeed.subscribe_catalog(origin, community, cursor, member),
          {:ok, _, _} <- authorize(sign_in) do
       ready = List.last(frames)
@@ -41,6 +43,7 @@ defmodule Intercord.Gateway.ChannelLiveSocket do
 
       {:push, Enum.map(frames, &encode/1), state}
     else
+      false -> LiveFrames.close(nil)
       # Also for a member with too many sockets. A client tries again after this
       # code, each time later, and reads by polling meanwhile. 1008 would sign it out.
       {:error, reason} when reason in [:temporary, :full] -> {:stop, :normal, 1013, nil}
@@ -49,7 +52,13 @@ defmodule Intercord.Gateway.ChannelLiveSocket do
   end
 
   @impl true
-  def handle_in({data, opcode: :text}, state) when byte_size(data) <= @max_frame do
+  def handle_in(frame, state), do: LiveFrames.count(state.member, state, fn -> read(frame, state) end)
+
+  # A ping of the protocol itself, which the web server has answered already.
+  @impl true
+  def handle_control(_, state), do: LiveFrames.count(state.member, state, fn -> {:ok, state} end)
+
+  defp read({data, opcode: :text}, state) when byte_size(data) <= @max_frame do
     case Jason.decode(data) do
       {:ok, %{"op" => "ping"} = ping} when map_size(ping) == 1 ->
         deliver(%{op: "pong", epoch: state.epoch, seq: state.seq}, state)
@@ -71,7 +80,10 @@ defmodule Intercord.Gateway.ChannelLiveSocket do
 
       # Only on request: an older client closes on a frame it does not know.
       {:ok, %{"op" => "reads"} = ask} when map_size(ask) == 1 ->
-        handle_info(:follow_reads, state)
+        # One retry at a time.
+        if is_map_key(state, :asking_reads),
+          do: {:ok, state},
+          else: handle_info(:follow_reads, Map.put(state, :asking_reads, true))
 
       {:ok, %{"op" => "unread"} = ask} when map_size(ask) == 1 ->
         UnreadFeed.follow({state.origin, state.community}, state.sign_in, state.member)
@@ -82,7 +94,7 @@ defmodule Intercord.Gateway.ChannelLiveSocket do
     end
   end
 
-  def handle_in(_, state), do: {:stop, :normal, 1008, state}
+  defp read(_, state), do: {:stop, :normal, 1008, state}
 
   @impl true
   def handle_info({:live, event}, state) do
@@ -168,7 +180,7 @@ defmodule Intercord.Gateway.ChannelLiveSocket do
   def handle_info(:follow_reads, state) do
     case ReadFeed.subscribe({state.origin, state.community}, state.sign_in) do
       :ok ->
-        {:push, [encode(%{op: "reads"})], state}
+        {:push, [encode(%{op: "reads"})], Map.delete(state, :asking_reads)}
 
       {:error, :revoked} ->
         {:stop, :normal, 1008, state}
