@@ -20,14 +20,14 @@ const { origin, community_id: id } = scope;
 const domain = origin.slice(8), address = domain + "/retro", channel = "general";
 // The app and the browser use the same Discord account.
 const accounts = { alice: "810000000000000001", bob: "810000000000000002" };
-// What Discord says about Alice beside the ID.
-const alice = { id: accounts.alice, username: "alice", global_name: "Alice Cooper", avatar: "0123456789abcdef".repeat(2) };
+// What Discord says about Bob beside the ID.
+const bob = { id: accounts.bob, username: "bob", global_name: "Bob Ross", avatar: "0123456789abcdef".repeat(2) };
 const cleanup = [];
 
 async function start() {
     const { config, keys, ca, publicKey } = materials();
     const peer = await provider({ mock, after: run => cleanup.push(run) }, config.clientId, config.issuer,
-        { extraPeople: [["alice", alice]] });
+        { extraPeople: [["bob", bob]] });
     const { communityId, name: _name, domain: _domain, origin: _origin, ...service } = config;
     const retro = { origin, domain, communityId, name: "Retro Games" };
     const chess = { origin: "https://chess.unregisteredzone", domain: "chess.unregisteredzone", communityId, name: "Chess Club" };
@@ -134,7 +134,7 @@ async function profiles({ peer, ca, one }, host) {
         const service = async (route, fields) => (await call({ ca, port: one.port }, login, "/v1/native/" + route,
             { "intercord-profile": "1" }, fields)).body;
         const started = await service("attempts", { origin, community_id: id, challenge, intent: "join" });
-        await approve({ peer, ca, port: one.port }, "alice", started.pairing_handle, issuer + "/pair");
+        await approve({ peer, ca, port: one.port }, "bob", started.pairing_handle, issuer + "/pair");
         const redeemed = await service("redeem", { request_id: started.request_id, verifier });
         assert.ok(redeemed.profile.startsWith("ipr1."));
         return redeemed;
@@ -147,33 +147,34 @@ async function profiles({ peer, ca, one }, host) {
         assert.equal(status, 200);
         const { username, global_name, avatar } = body.buckets.flatMap(bucket => bucket.members)
             .find(member => member.id === memberId);
-        return { id: accounts.alice, username, global_name, avatar };
+        return { id: accounts.bob, username, global_name, avatar };
     }
 
     const first = await signIn();
     const session = await resume(first, first.profile);
     assert.equal(session.status, 200);
-    assert.deepEqual(await listed(session.body, first.member_id), alice);
+    assert.deepEqual(await listed(session.body, first.member_id), bob);
 
     // A statement from an earlier sign-in says nothing about this one.
-    alice.global_name = "Alice B";
+    bob.global_name = "Bob B";
     const renamed = await signIn();
-    assert.deepEqual(await listed((await resume(renamed, renamed.profile)).body, first.member_id), alice);
+    assert.deepEqual(await listed((await resume(renamed, renamed.profile)).body, first.member_id), bob);
     const replay = await signIn();
     const replayed = await resume(replay, first.profile);
-    assert.deepEqual(await listed(replayed.body, first.member_id), alice);
+    assert.deepEqual(await listed(replayed.body, first.member_id), bob);
 
-    // Leaving, then joining again with the offer of an inactive member.
+    // Leaving, which Alice as the owner could not, then joining again with the
+    // offer of an inactive member.
     const authorization = "Bearer " + replayed.body.credential;
     assert.equal((await ask("/membership", { authorization }, undefined, "DELETE")).status, 204);
-    alice.global_name = "Alice C";
+    bob.global_name = "Bob C";
     const back = await signIn();
     const { body: offer } = await resume(back, back.profile);
     assert.equal(offer.state, "inactive");
     const joined = await ask("/membership/join", { "intercord-profile": back.profile },
         { admission: offer.admission, revision: offer.revision });
     assert.equal(joined.status, 200);
-    assert.deepEqual(await listed(joined.body, first.member_id), alice);
+    assert.deepEqual(await listed(joined.body, first.member_id), bob);
 }
 
 // The gateway answers 503 until its worker has connected.
