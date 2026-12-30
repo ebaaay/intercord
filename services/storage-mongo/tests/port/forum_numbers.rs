@@ -100,6 +100,7 @@ fn replies(port: &mut Port, seed: &str, thread: &str) -> Vec<(i64, String)> {
 #[ignore = "supply a pinned local mongod for the private temporary server"]
 fn new_numbers_follow_older_ones_and_the_clock() {
     let fixture = Fixture::create();
+    fixture.skip_final_check("it adds replies by hand");
     let db = fixture.database();
     let mut port = Port::start(&fixture);
     let people = [('a', "owner"), ('b', "writer")];

@@ -1,0 +1,221 @@
+defmodule Intercord.Gateway.Member.DiscordApi do
+  @moduledoc "Discord v10 member reads from the configured community's worker."
+  @behaviour Intercord.Gateway.MemberGateway
+
+  import Phoenix.Controller, only: [json: 2]
+  import Plug.Conn, only: [put_status: 2, put_resp_header: 3]
+  import Intercord.Gateway.MemberGateway, only: [bearer: 1]
+  import Intercord.Gateway.MemberProof, only: [snowflake?: 1]
+  import Intercord.Gateway.Member.Messages, only: [valid_time?: 1]
+
+  alias Intercord.Gateway.MemberStore
+  alias Intercord.Gateway.Member.{Fields, Messages}
+
+  @max_sequence Fields.max_sequence()
+  @max_attachment_bytes Fields.max_attachment_bytes()
+  @max_files Fields.max_message_attachments()
+
+  @impl true
+  def dispatch(conn, config, "GET", {:discord, "channels/" <> path}) do
+    with [channel, "messages"] <- String.split(path, "/", parts: 3),
+         true <- snowflake?(channel) do
+      page(conn, config, channel)
+    else
+      _ -> {:error, 404}
+    end
+  end
+
+  def dispatch(_, _, _, _), do: {:error, 404}
+
+  # This namespace handles its own query checks so undefined routes return 404.
+  @impl true
+  def query?(_, _), do: false
+
+  @impl true
+  def changes, do: []
+
+  defp page(conn, config, channel) do
+    with {:ok, session} <- bearer(conn),
+         {:ok, limit, before} <- query(conn.query_string),
+         command = %{op: "discord_messages", session: session, channel: channel, limit: limit},
+         command = if(before, do: Map.put(command, :before, before), else: command),
+         {:ok, %{"messages" => messages} = reply} <- MemberStore.request(command),
+         true <- map_size(reply) == 1 and is_list(messages) and length(messages) <= limit,
+         true <- rows?(messages, @max_sequence + 1, channel, config) do
+      {:ok, messages}
+    else
+      # The old worker has no such command. The gateway already checked the input.
+      {:error, 422} -> {:error, 404}
+      {:error, 404} -> {:error, 400}
+      {:error, _} = error -> error
+      _ -> {:error, 503}
+    end
+  end
+
+  defp query(""), do: {:ok, 50, nil}
+
+  defp query(query) when byte_size(query) <= 36 do
+    case String.split(query, "&", parts: 3) do
+      ["limit=" <> limit] -> options(limit, nil)
+      ["before=" <> before] -> options("50", before)
+      ["limit=" <> limit, "before=" <> before] -> options(limit, before)
+      ["before=" <> before, "limit=" <> limit] -> options(limit, before)
+      _ -> {:error, 400}
+    end
+  end
+
+  defp query(_), do: {:error, 400}
+
+  defp options(limit, before) do
+    if limit =~ ~r/\A(?:[1-9]|[1-4][0-9]|50)\z/ and (is_nil(before) or snowflake?(before)),
+      do: {:ok, String.to_integer(limit), before},
+      else: {:error, 400}
+  end
+
+  defp rows?([], _, _, _), do: true
+
+  defp rows?([%{"intercord_id" => id} = row | rest], before, channel, config) do
+    seq = sequence(id)
+
+    is_integer(seq) and seq < before and row?(row, seq, channel, config) and
+      rows?(rest, seq, channel, config)
+  end
+
+  defp rows?(_, _, _, _), do: false
+
+  defp row?(
+         %{
+           "id" => id,
+           "channel_id" => channel,
+           "author" => author,
+           "content" => content,
+           "timestamp" => time,
+           "edited_timestamp" => edited,
+           "tts" => false,
+           "type" => type,
+           "flags" => 0,
+           "pinned" => false,
+           "mentions" => [],
+           "mention_roles" => [],
+           "mention_everyone" => false,
+           "embeds" => [],
+           "attachments" => files,
+           "intercord_id" => _
+         } = row,
+         seq,
+         channel,
+         config
+       ) do
+    snowflake?(id) and person?(author) and valid_time?(time) and
+      (is_nil(edited) or (valid_time?(edited) and edited >= time)) and
+      attachments?(files, config) and
+      (Fields.valid_content?(content) or (content == "" and files != [])) and
+      reference?(type, row, seq, channel)
+  end
+
+  defp row?(_, _, _, _), do: false
+
+  defp sequence("msg-" <> digits) when byte_size(digits) in 1..19 do
+    case Integer.parse(digits) do
+      {seq, ""} when seq in 1..@max_sequence -> if Integer.to_string(seq) == digits, do: seq
+      _ -> nil
+    end
+  end
+
+  defp sequence(_), do: nil
+
+  defp person?(
+         %{
+           "id" => id,
+           "username" => username,
+           "intercord_id" => member,
+           "global_name" => name,
+           "avatar" => avatar,
+           "discriminator" => "0"
+         } = person
+       ) do
+    map_size(person) == 6 and snowflake?(id) and matches?(member, ~r/\Am_[A-Za-z0-9_-]{43}\z/) and
+      (username == member or matches?(username, ~r/\A[a-z0-9_.]{2,32}\z/)) and
+      (is_nil(name) or (Fields.valid_reason?(name) and length(String.to_charlist(name)) <= 32)) and
+      (is_nil(avatar) or matches?(avatar, ~r/\A(?:a_)?[0-9a-f]{32}\z/))
+  end
+
+  defp person?(_), do: false
+
+  defp matches?(text, pattern), do: is_binary(text) and Regex.match?(pattern, text)
+
+  defp attachments?(files, config) when is_list(files) and length(files) <= @max_files do
+    Enum.all?(files, &attachment?(&1, config)) and
+      length(Enum.uniq_by(files, & &1["intercord_id"])) == length(files)
+  end
+
+  defp attachments?(_, _), do: false
+
+  defp attachment?(
+         %{
+           "id" => id,
+           "filename" => name,
+           "size" => size,
+           "content_type" => mime,
+           "url" => url,
+           "intercord_id" => local
+         } = file,
+         config
+       )
+       when map_size(file) == 6 and is_integer(size) and size in 1..@max_attachment_bytes do
+    snowflake?(id) and Messages.valid_attachment_text?(name, 255) and
+      Messages.valid_attachment_text?(mime, 128) and
+      matches?(local, ~r/\Aatt-[a-f0-9]{64}\z/) and
+      url == "#{config.origin}/v1/communities/#{config.community}/attachments/#{local}"
+  end
+
+  defp attachment?(_, _), do: false
+
+  defp reference?(0, row, _, _), do: map_size(row) == 16
+
+  defp reference?(
+         19,
+         %{
+           "message_reference" =>
+             %{
+               "type" => 0,
+               "guild_id" => guild,
+               "channel_id" => channel,
+               "message_id" => parent,
+               "intercord_id" => local
+             } = reference
+         } = row,
+         seq,
+         channel
+       ) do
+    map_size(reference) == 5 and snowflake?(guild) and snowflake?(parent) and
+      (map_size(row) == 17 or
+         (map_size(row) == 18 and Map.fetch(row, "referenced_message") == {:ok, nil})) and
+      match?(n when is_integer(n) and n < seq, sequence(local))
+  end
+
+  defp reference?(_, _, _, _), do: false
+
+  def error(conn, {:rate_limited, wait, _}) do
+    conn
+    |> put_resp_header("retry-after", Integer.to_string(div(wait + 999, 1000)))
+    |> put_status(429)
+    |> json(%{message: "You are being rate limited.", retry_after: wait / 1000, global: false})
+  end
+
+  def error(conn, 429), do: error(conn, {:rate_limited, 1000, false})
+  def error(conn, 401), do: error(conn, 401, "401: Unauthorized", 0, MemberStore.removal())
+  def error(conn, :banned), do: error(conn, 403, "Missing Access", 50001, "banned")
+  def error(conn, 403), do: error(conn, 403, "Missing Access", 50001)
+  def error(conn, 404), do: error(conn, 404, "404: Not Found", 0)
+  def error(conn, 400), do: error(conn, 400, "Invalid Form Body", 50035)
+  def error(conn, _), do: error(conn, 503, "Service Unavailable", 0)
+
+  defp error(conn, status, message, code, reason \\ nil) do
+    body = %{message: message, code: code}
+
+    conn
+    |> put_status(status)
+    |> json(if(reason, do: Map.put(body, :intercord_code, reason), else: body))
+  end
+end

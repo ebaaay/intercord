@@ -1,16 +1,20 @@
 //! One function for each collection, in alphabetical order. Each is named in
 //! the table in schema.rs.
 use super::{
-    Asked, Change, Consent, Details, Hash, Invited, Logged, Message, MessageReceipt, Moderated,
-    Owner, Person, Reads, Settings, Shown, Survey, TimeoutStep, Transfer, Upload, UploadReceipt,
+    Answer, Asked, Change, Consent, Details, ForumMessage, ForumWrite, Hash, Invited, Logged,
+    Message, MessageReceipt, Moderated, Origin, Owner, Person, Reads, Settings, Shown, State,
+    Survey, Thread, TimeoutStep, Transfer, Upload, UploadReceipt,
 };
 use crate::{
     rows::{self, ActionEvent, ActionReceipt},
     worker::{
-        attachment, channel_commands, chat, community_settings, corrupt, invites, message_actions,
-        message_changes, message_reactions as reactions, pairwise, profiles::Profile, read_state,
-        role_commands, search_index, upgrade, valid_id, MAX_GENERATION,
+        attachment, channel_commands, chat, community_settings, corrupt,
+        forum::{self, Visibility, POST_CREATED, REPLY_CREATED, THREAD_UPDATED},
+        invites, message_actions, message_changes, message_reactions as reactions, pairwise,
+        profiles::Profile,
+        read_state, role_commands, search_index, upgrade, valid_id, MAX_GENERATION,
     },
+    Store,
 };
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use intercord_storage::admission::{InviteDigest, Member, Membership, MAX_INVITE_MS};
@@ -18,7 +22,9 @@ use mongodb::{
     bson::{doc, Bson, DateTime, Document},
     error::{Error, Result as MongoResult},
 };
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 
 use std::collections::HashSet;
 
@@ -46,6 +52,45 @@ fn flag(row: &Document, field: &str) -> MongoResult<bool> {
     row.get_bool(field).map_err(|_| corrupt())
 }
 
+fn state(row: &Document) -> MongoResult<State> {
+    Ok(State {
+        pinned: flag(row, "pinned")?,
+        locked: flag(row, "locked")?,
+        archived: flag(row, "archived")?,
+    })
+}
+
+/// A hash of a part of a forum receipt. Its fields can be in any order.
+fn facts(value: Value) -> MongoResult<Hash> {
+    let Value::Object(fields) = value else {
+        return Err(corrupt());
+    };
+    let sorted: BTreeMap<_, _> = fields.into_iter().collect();
+    let bytes = serde_json::to_vec(&sorted).map_err(|_| corrupt())?;
+    Ok(Sha256::digest(bytes).into())
+}
+
+/// A thread as a forum receipt describes it: what never changes about it, and
+/// its state after the write.
+fn thread_facts(thread: &Value) -> MongoResult<(Hash, State)> {
+    let mut thread = thread.as_object().ok_or_else(corrupt)?.clone();
+    let mut flag = |name| {
+        let value = thread.remove(name).and_then(|value| value.as_bool());
+        value.ok_or_else(corrupt)
+    };
+    let state = State {
+        pinned: flag("pinned")?,
+        locked: flag("locked")?,
+        archived: flag("archived")?,
+    };
+    thread.remove("activityAt").ok_or_else(corrupt)?;
+    // Receipts from before private threads do not name a visibility.
+    thread
+        .entry("visibility")
+        .or_insert_with(|| json!(Visibility::Public.as_str()));
+    Ok((facts(Value::Object(thread))?, state))
+}
+
 fn require(valid: bool) -> MongoResult<()> {
     if valid {
         Ok(())
@@ -64,6 +109,16 @@ fn hash(value: &str) -> MongoResult<Hash> {
     let mut hash = Hash::default();
     hex::decode_to_slice(value, &mut hash).map_err(|_| corrupt())?;
     Ok(hash)
+}
+
+/// The number in a forum ID such as `thread-12`.
+fn local(value: &str, prefix: &str) -> MongoResult<i64> {
+    let number = value
+        .strip_prefix(prefix)
+        .and_then(|digits| digits.parse::<i64>().ok())
+        .ok_or_else(corrupt)?;
+    require(number > 0 && value == format!("{prefix}{number}"))?;
+    Ok(number)
 }
 
 pub(in crate::worker) fn attachment_nonces(
@@ -123,7 +178,7 @@ pub(in crate::worker) fn attachments(survey: &mut Survey<'_>, row: &Document) ->
         revoked: flag(row, "revoked")?,
         open: attachment::attached(row)?,
         created_at,
-        requests: None,
+        request: None,
     };
     // Also if nobody has posted there yet.
     survey.name(channel);
@@ -137,7 +192,7 @@ pub(in crate::worker) fn attachments(survey: &mut Survey<'_>, row: &Document) ->
         if bytes.len() as i64 == upload.details.size
             && hex::encode(Sha256::digest(&bytes)) == upload.details.sha256
         {
-            upload.requests = Some(upload.requests(data)?);
+            upload.request = Some(upload.request(survey.store.scope, file, author, data)?);
         } else {
             survey.problem("attachments", "files whose content changed");
         }
@@ -278,8 +333,9 @@ pub(in crate::worker) fn audit(survey: &mut Survey<'_>, row: &Document) -> Mongo
         role_commands::MEMBER_EVENT => member_role_event(survey, row)?,
         message_actions::DELETE_EVENT => deletion_event(survey, row)?,
         reactions::REMOVE_EVENT => removal_event(survey, row)?,
-        "forum_post_created" | "forum_reply_created" | "forum_thread_updated" => {
-            survey.skip("audit")
+        event @ (POST_CREATED | REPLY_CREATED | THREAD_UPDATED) => {
+            let (write, origin) = forum_write(survey, row, event, None)?;
+            survey.audited.insert(write, origin);
         }
         _ => survey.problem("audit", UNKNOWN_EVENT),
     }
@@ -565,6 +621,69 @@ fn removal_event(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
     Ok(())
 }
 
+/// What an audit row, or an outbox row with an order, says about a forum write.
+fn forum_write(
+    survey: &mut Survey<'_>,
+    row: &Document,
+    event: &str,
+    order: Option<i64>,
+) -> MongoResult<(ForumWrite, Origin)> {
+    let key = id(row)?;
+    let name = text(key, "thread")?;
+    let thread = local(name, "thread-")?;
+    let mut fields = vec![("event", event.into()), ("thread", name.into())];
+    let mut after = None;
+    // The write, its fields and the order it must have.
+    let (write, details, place) = match event {
+        POST_CREATED => {
+            // One write takes a number for the thread and the next for its text.
+            require(text(row, "starterId")? == format!("fmsg-{}", thread.saturating_add(1)))?;
+            (ForumWrite::Post { thread }, 1, Some(thread))
+        }
+        REPLY_CREATED => {
+            let name = text(key, "message")?;
+            let message = local(name, "fmsg-")?;
+            require(text(row, "messageId")? == name)?;
+            fields.push(("message", name.into()));
+            (ForumWrite::Reply { thread, message }, 1, Some(message))
+        }
+        _ => {
+            let revision = number(key, "revision")?;
+            fields.push(("revision", revision.into()));
+            after = Some(state(row)?);
+            (ForumWrite::Update { thread, revision }, 3, None)
+        }
+    };
+    exact(row, &survey.key(&fields))?;
+    time(row, "createdAt")?;
+    let (actor, channel) = (text(row, "actor")?, text(row, "channel")?);
+    let actor_generation = number(row, "actorGeneration")?;
+    // Rows from before private threads do not name a visibility.
+    let visibility = row.contains_key("visibility");
+    let private = visibility
+        && match Visibility::parse_exact(text(row, "visibility")?) {
+            Some(visibility) => visibility == Visibility::Private,
+            None => return Err(corrupt()),
+        };
+    require(
+        row.len() == 7 + details + usize::from(visibility) + usize::from(order.is_some())
+            && (order.is_none() || place.is_none() || order == place)
+            && text(row, "thread")? == name
+            && pairwise(actor)
+            && valid_id(channel)
+            && actor_generation > 0,
+    )?;
+    survey.involve(actor, actor_generation, true);
+    let origin = Origin {
+        actor: survey.name(actor),
+        actor_generation,
+        channel: survey.name(channel),
+        private,
+        state: after,
+    };
+    Ok((write, origin))
+}
+
 pub(in crate::worker) fn bans(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
     let ban = rows::ban(survey.store.scope, row).map_err(Error::custom)?;
     survey.bans.push(ban);
@@ -602,6 +721,127 @@ pub(in crate::worker) fn community_settings(
     Ok(())
 }
 
+pub(in crate::worker) fn forum_messages(
+    survey: &mut Survey<'_>,
+    row: &Document,
+) -> MongoResult<()> {
+    let (thread, seq) = (text(id(row)?, "thread")?, number(id(row)?, "seq")?);
+    let starter = row.get_bool("starter").map_err(|_| corrupt())?;
+    let message = survey.store.parse_message(row, thread, seq, starter)?;
+    let facts = facts(survey.store.message_value(&message)?)?;
+    let author = survey.name(&message.author);
+    survey.forum_messages.push(ForumMessage {
+        thread: local(thread, "thread-")?,
+        seq,
+        author,
+        created_at: message.created_at,
+        starter,
+        facts,
+    });
+    Ok(())
+}
+
+pub(in crate::worker) fn forum_nonces(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
+    let key = id(row)?;
+    let (operation, target) = (text(key, "operation")?, text(key, "target")?);
+    let (author, nonce) = (text(key, "author")?, text(key, "nonce")?);
+    let expected = survey.key(&[
+        ("operation", operation.into()),
+        ("target", target.into()),
+        ("author", author.into()),
+        ("nonce", nonce.into()),
+    ]);
+    exact(row, &expected)?;
+    require(pairwise(author) && valid_id(nonce))?;
+    let (hash, _, response) = forum::parse_receipt(row)?;
+    let answer = |part: &str, field: &str| response[part][field].as_str().ok_or_else(corrupt);
+    let name = answer("thread", "id")?;
+    let thread = local(name, "thread-")?;
+    let (described, state) = thread_facts(&response["thread"])?;
+    // The hashes of the requests that have this answer.
+    let requests = match operation {
+        "post" => {
+            Store::verify_receipt_shape(&response, &["thread", "starter"])?;
+            require(
+                answer("thread", "channelId")? == target
+                    && answer("starter", "authorId")? == author,
+            )?;
+            let tags = &response["thread"]["tags"];
+            let tags: Vec<String> = serde_json::from_value(tags.clone()).map_err(|_| corrupt())?;
+            let (content, title) = (answer("starter", "content")?, answer("thread", "title")?);
+            let hashed = |visibility| forum::post_hash(target, content, &tags, title, visibility);
+            answered(survey, ForumWrite::Post { thread }, &response["starter"])?;
+            match response["thread"]["visibility"].as_str() {
+                Some("private") => vec![hashed(Some(Visibility::Private))?],
+                _ => vec![hashed(Some(Visibility::Public))?, hashed(None)?],
+            }
+        }
+        "reply" => {
+            Store::verify_receipt_shape(&response, &["thread", "message"])?;
+            require(name == target && answer("message", "authorId")? == author)?;
+            let message = local(answer("message", "id")?, "fmsg-")?;
+            let write = ForumWrite::Reply { thread, message };
+            answered(survey, write, &response["message"])?;
+            vec![forum::reply_hash(target, answer("message", "content")?)?]
+        }
+        "update" => {
+            Store::verify_receipt_shape(&response, &["thread"])?;
+            require(name == target)?;
+            let author = survey.name(author);
+            let update = (thread, author, state);
+            *survey.updates_answered.entry(update).or_default() += 1;
+            // The answer has all three values, and the request at least one.
+            let hashed = |sent: u8| {
+                let value = |bit, value| (sent & bit != 0).then_some(value);
+                forum::update_hash(
+                    name,
+                    value(1, state.pinned),
+                    value(2, state.locked),
+                    value(4, state.archived),
+                )
+            };
+            (1..8).map(hashed).collect::<MongoResult<_>>()?
+        }
+        _ => return Err(corrupt()),
+    };
+    survey.described.insert((thread, described));
+    if !requests.contains(&hash) {
+        survey.problem("forum_nonces", "receipts that differ from their request");
+    }
+    Ok(())
+}
+
+fn answered(survey: &mut Survey<'_>, write: ForumWrite, message: &Value) -> MongoResult<()> {
+    let message = facts(message.clone())?;
+    let answer = survey.answered.entry(write);
+    answer.or_insert(Answer { count: 0, message }).count += 1;
+    Ok(())
+}
+
+pub(in crate::worker) fn forum_threads(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
+    let name = text(id(row)?, "thread")?;
+    let row = survey.store.parse_thread(row, name)?;
+    let number = local(name, "thread-")?;
+    require(row.created_order == number)?;
+    let (facts, state) = thread_facts(&survey.store.thread_value(&row)?)?;
+    survey.upload_or_thread(row.created_at);
+    let thread = Thread {
+        channel: survey.name(&row.channel),
+        author: survey.name(&row.author),
+        starter: row.starter_seq,
+        created_order: row.created_order,
+        activity_order: row.activity_order,
+        created_at: row.created_at,
+        activity_at: row.activity_at,
+        revision: row.revision,
+        private: row.visibility == Visibility::Private,
+        state,
+        facts,
+    };
+    survey.threads.insert(number, thread);
+    Ok(())
+}
+
 pub(in crate::worker) fn invites(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
     let digest = id(row)?
         .get_binary_generic("digest")
@@ -624,11 +864,6 @@ pub(in crate::worker) fn invites(survey: &mut Survey<'_>, row: &Document) -> Mon
     };
     survey.invites.push(invite);
     Ok(())
-}
-
-/// For a collection that `NOT_YET` names. Any other one would look damaged.
-pub(in crate::worker) fn later(_: &mut Survey<'_>, _: &Document) -> MongoResult<()> {
-    Err(corrupt())
 }
 
 pub(in crate::worker) fn member_profiles(
@@ -871,6 +1106,20 @@ pub(in crate::worker) fn nonces(survey: &mut Survey<'_>, row: &Document) -> Mong
         day: row.get_i64("bucket").ok(),
     };
     survey.message_receipts.push(receipt);
+    Ok(())
+}
+
+pub(in crate::worker) fn outbox(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
+    match text(row, "type")? {
+        event @ (POST_CREATED | REPLY_CREATED | THREAD_UPDATED) => {
+            let order = number(row, "order")?;
+            require(order > 0)?;
+            let (write, origin) = forum_write(survey, row, event, Some(order))?;
+            survey.queued.insert(write, origin);
+            survey.queued_order = survey.queued_order.max(order);
+        }
+        _ => survey.problem("outbox", UNKNOWN_EVENT),
+    }
     Ok(())
 }
 
