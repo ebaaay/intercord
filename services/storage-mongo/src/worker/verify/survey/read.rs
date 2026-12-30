@@ -344,7 +344,7 @@ pub(in crate::worker) fn audit(survey: &mut Survey<'_>, row: &Document) -> Mongo
 
 /// Entries go after 45 days, so nothing says that one is missing.
 pub(in crate::worker) fn audit_log(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
-    if !log::known(survey.store.scope, row)? {
+    if !log::known(survey.layout.scope, row)? {
         survey.problem("audit_log", "actions that this version does not know");
     }
     Ok(())
@@ -992,7 +992,7 @@ pub(in crate::worker) fn message_search(
     row: &Document,
 ) -> MongoResult<()> {
     let (channel, seq) = (text(id(row)?, "channel")?, number(id(row)?, "seq")?);
-    exact(row, &survey.store.message_key(channel, seq))?;
+    exact(row, &survey.layout.message_key(channel, seq))?;
     time(row, "at")?;
     let tokens = row.get_array("tokens").map_err(|_| corrupt())?;
     require(
@@ -1034,7 +1034,7 @@ pub(in crate::worker) fn messages(survey: &mut Survey<'_>, row: &Document) -> Mo
             message.reply_to,
         )?)?
     };
-    let words = survey.store.search_row(channel, seq, &message);
+    let words = survey.layout.search_row(channel, seq, &message);
     let words = search_index::fingerprint(&words)?;
     let (author, channel) = (survey.name(&message.author_id), survey.name(channel));
     for file in message.attachments {
