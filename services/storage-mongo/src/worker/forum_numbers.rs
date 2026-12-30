@@ -7,7 +7,7 @@ use crate::StoreError;
 use mongodb::error::Error;
 
 /// Every number from here is at least 2^53. Smaller ones were counted one by
-/// one, and `--verify` checks those for gaps.
+/// one.
 const EARLIEST: i64 = 1 << (53 - SHIFT);
 
 /// The next number after `last`, the counter that this transaction has read
