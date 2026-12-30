@@ -43,12 +43,12 @@ A desktop build trusts one sign-in service, run by the Intercord project. Its ad
 1. The client looks up the domain you entered. The community's metadata must name the pinned service as `signIn.issuer`. If it names another or none, the client stops before contacting any sign-in service.
 2. After you agree, a native dialog shows the community's operator and a one-time code. **Copy code and open browser** opens only the pinned service's `/pair` page. The page may ask for the code before or after you sign in with Discord.
 3. If the browser signed in with a different Discord account than the app, a second native dialog shows both user IDs and asks before the community learns anything.
-4. The client passes the signed proof to the community. Joining needs a separate confirmation.
+4. The client passes the signed proof to the community, with the signed name and picture ID if the service gives them. The community has them from then on, even if you don't join. Joining needs a separate confirmation.
 
 | Who | What they learn |
 | --- | --- |
 | Sign-in service, run by the Intercord project | Your Discord sign-in and basic profile, your IP address, and which community you are signing in to |
-| Community operator | Your Discord user ID, a member ID for that community, your IP address and what you post. Never a Discord password or token |
+| Community operator | Your Discord user ID, display name, user name and picture ID, a member ID for that community, your IP address and what you post. Never a Discord password or token |
 
 Connections go to port 443 with ordinary public certificate checks. If any address for a name is private or reserved, the client refuses the name. It connects only to the addresses it checked, follows no redirects, sends no cookies and ignores proxy settings. Replies have a size limit and five seconds.
 
