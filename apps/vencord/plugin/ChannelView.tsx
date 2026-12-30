@@ -8,9 +8,11 @@ import { categoryKey, type ViewIds } from "./viewIds";
 const makeChannel = findByCodeLazy(".GUILD_TEXT]", "fromServer)");
 
 // Channel.render consults a tracked thread layout experiment even without a
-// thread. Skip the lookup only for the local view.
+// thread. Skip the lookup only for the local view. Between the two, some builds
+// also ask whether an app channel shows its search. The bind above is in the same
+// group, so without this match no community opens.
 export const channelExperimentPatch = {
-    match: /(?<=\.SIDEBAR_CHAT,\i=)\(0,\i\.\i\)\("Channel"\)/,
+    match: /(?<=\.SIDEBAR_CHAT(?:\|\|[^;,]{1,120})?,\i=)\(0,\i\.\i\)\("Channel"\)/,
     replace: "!this.props.intercord&&$&"
 };
 
@@ -45,6 +47,7 @@ export function ChannelView({ record, header, chat, members }: Props) {
         props: { channel: record, hasModalOpen: true, intercord: true },
         state: {},
         shouldRenderCall: () => false,
+        isAppChannelSearchInSidebar: () => false,
         renderCall: () => null,
         renderEmbeddedActivityPanel: () => null,
         renderThreadSidebar: () => null,
