@@ -137,6 +137,7 @@ async function ready(route, name) {
         memberMessageReactions: { version: 1 },
         forumPagination: { version: 1 },
         memberDirectory: { version: 1 },
+        memberRoles: { version: 1 },
         readState: { version: 1 },
         unreadNotices: { version: 1 },
         memberTyping: { version: 1 },

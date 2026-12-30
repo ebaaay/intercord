@@ -176,7 +176,7 @@ fn upgrade_grants_attach_files_once() {
     assert_eq!(config(&db, COMMUNITY).get_i64("revision"), Ok(3));
     let upgrades = db.collection::<Document>("upgrades");
     assert_eq!(upgrades.find_one(doc! {}).run().checked(), done);
-    assert_counts(&db, &[("upgrades", 1)]);
+    assert_counts(&db, &[("upgrades", 2)]);
 
     // Later versions can add fields and steps that this one does not know.
     let mut later = key();

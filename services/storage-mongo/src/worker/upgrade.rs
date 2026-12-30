@@ -10,7 +10,8 @@ use super::{
     dispatch::Feature,
     init::{report, Refusal},
     rows,
-    schema::{collection, collections},
+    schema::{collection, collections, IndexState},
+    search_index::{SEARCH, STEP as MESSAGE_SEARCH},
     verify::survey::read,
 };
 use crate::{Store, StoreError};
@@ -42,6 +43,9 @@ pub(super) const FEATURE: Feature = Feature {
 struct Step {
     /// Stored in the step's row. Never change it or use it again.
     name: &'static str,
+    /// Whether the worker refuses a community without it. Otherwise `--check` and
+    /// `--verify` pass and recommend `--upgrade`.
+    required: bool,
     /// The oldest worker, by its `WORKER`, that may still run after this step.
     oldest_worker: i32,
     /// Collections from the features' lists that this step introduces. They are
@@ -61,10 +65,20 @@ const STEPS: &[Step] = &[
     // file gets a state. Older workers ignore both.
     Step {
         name: "attach-files",
+        required: true,
         oldest_worker: 1,
         collections: &[],
         repeat: |store| store.backfill_attachment_states(),
         once: |store, session| store.grant_attach_files(session),
+    },
+    // Workers keep the rows of new messages from the start, with or without it.
+    Step {
+        name: MESSAGE_SEARCH,
+        required: false,
+        oldest_worker: 1,
+        collections: &[SEARCH],
+        repeat: |store| store.fill_search(),
+        once: |_, _| Ok(()),
     },
 ];
 
@@ -76,7 +90,7 @@ pub(super) fn finished(scope: Scope) -> Vec<Document> {
 /// Later versions may add fields. `oldestWorker` keeps its name and meaning in
 /// all of them, because earlier workers read it.
 fn row(scope: Scope, step: &Step) -> Document {
-    doc! {"_id": key(scope, step), "oldestWorker": step.oldest_worker,
+    doc! {"_id": key(scope, step.name), "oldestWorker": step.oldest_worker,
     "appliedAt": DateTime::now()}
 }
 
@@ -88,16 +102,17 @@ pub(super) fn finished_step(row: &Document) -> MongoResult<(String, i32)> {
     Ok((name.to_owned(), oldest))
 }
 
-/// Whether these are all the steps that this worker needs.
+/// Whether these are all the steps that this worker cannot do without.
 pub(super) fn complete(finished: &[String]) -> bool {
     STEPS
         .iter()
+        .filter(|step| step.required)
         .all(|step| finished.iter().any(|name| name == step.name))
 }
 
-fn key(scope: Scope, step: &Step) -> Document {
+fn key(scope: Scope, step: &str) -> Document {
     let mut key = rows::key(scope);
-    key.insert("upgrade", step.name);
+    key.insert("upgrade", step);
     key
 }
 
@@ -269,9 +284,20 @@ impl Store<'_> {
         Ok(row.is_some())
     }
 
-    fn is_finished(&self, session: &mut ClientSession, step: &Step) -> MongoResult<bool> {
+    pub(super) fn has_step(&self, session: &mut ClientSession, step: &str) -> MongoResult<bool> {
         let row = self.read(session, UPGRADES, key(self.scope, step))?;
         Ok(row.is_some())
+    }
+
+    /// For a step whose repeated part found something to do. It counts as open
+    /// until the run has finished.
+    pub(super) fn forget_step(&self, session: &mut ClientSession, step: &str) -> MongoResult<()> {
+        self.db
+            .collection::<Document>(UPGRADES)
+            .delete_one(doc! {"_id": key(self.scope, step)})
+            .session(session)
+            .run()?;
+        Ok(())
     }
 
     fn upgrade(&self, output: &mut impl Write) -> Result<(), Stop> {
@@ -290,7 +316,7 @@ impl Store<'_> {
         }
         self.create_missing(UPGRADES)?;
         for step in STEPS {
-            if !self.is_finished(&mut session, step)? {
+            if !self.has_step(&mut session, step.name)? {
                 for name in step.collections {
                     self.create_missing(name)?;
                 }
@@ -301,50 +327,61 @@ impl Store<'_> {
         }
         let _ = writeln!(
             output,
-            "Upgrading. This can take minutes when many files are stored."
+            "Upgrading. This can take minutes when many messages or files are stored."
         );
         for step in STEPS {
             // Before the row that says it is done.
             (step.repeat)(self)?;
-            session
-                .start_transaction()
-                .selection_criteria(SelectionCriteria::ReadPreference(ReadPreference::Primary))
-                .read_concern(ReadConcern::snapshot())
-                .write_concern(WriteConcern::majority())
-                .and_run(|session| {
-                    if self.is_finished(session, step)? {
-                        return Ok(());
-                    }
-                    (step.once)(self, session)?;
-                    self.db
-                        .collection::<Document>(UPGRADES)
-                        .insert_one(row(self.scope, step))
-                        .session(session)
-                        .run()?;
-                    Ok(())
-                })?;
+            self.in_transaction(&mut session, |session| {
+                if self.has_step(session, step.name)? {
+                    return Ok(());
+                }
+                (step.once)(self, session)?;
+                self.db
+                    .collection::<Document>(UPGRADES)
+                    .insert_one(row(self.scope, step))
+                    .session(session)
+                    .run()?;
+                Ok(())
+            })?;
         }
         self.ready().map(|_| ()).map_err(|_| Stop::Unchecked)
     }
 
-    /// Create a listed collection with its indexes. One that exists stays as it
-    /// is, and the check at the end judges it.
-    fn create_missing(&self, name: &str) -> MongoResult<()> {
+    pub(super) fn in_transaction<T>(
+        &self,
+        session: &mut ClientSession,
+        run: impl FnMut(&mut ClientSession) -> MongoResult<T>,
+    ) -> MongoResult<T> {
+        session
+            .start_transaction()
+            .selection_criteria(SelectionCriteria::ReadPreference(ReadPreference::Primary))
+            .read_concern(ReadConcern::snapshot())
+            .write_concern(WriteConcern::majority())
+            .and_run(run)
+    }
+
+    /// Create a listed collection, or the indexes that it lacks. A wrong index
+    /// stays as it is, and the check at the end judges it.
+    pub(super) fn create_missing(&self, name: &str) -> MongoResult<()> {
         let entry = collections()
             .into_iter()
             .find(|entry| entry.name == name)
             .ok_or_else(corrupt)?;
         if let Err(error) = self.db.create_collection(name).run() {
-            return match error.kind.as_ref() {
-                ErrorKind::Command(command) if command.code == NAMESPACE_EXISTS => Ok(()),
-                _ => Err(error),
-            };
+            match error.kind.as_ref() {
+                ErrorKind::Command(command) if command.code == NAMESPACE_EXISTS => {}
+                _ => return Err(error),
+            }
         }
         for index in entry.indexes {
-            self.db
-                .collection::<Document>(name)
-                .create_index(index.model())
-                .run()?;
+            // Asking for one that exists would need a right all the same.
+            if self.index_state(name, index)? == IndexState::Missing {
+                self.db
+                    .collection::<Document>(name)
+                    .create_index(index.model())
+                    .run()?;
+            }
         }
         Ok(())
     }

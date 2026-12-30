@@ -434,6 +434,7 @@ impl Store<'_> {
                 .session(&mut *session)
                 .run()?,
         )?;
+        self.index_words(session, channel, *seq, &message)?;
         self.record_change(session, channel, *seq, Change::Update, now)?;
         self.count_change(session, channel, actor, now)?;
         self.db
@@ -506,6 +507,7 @@ impl Store<'_> {
             .run()?;
         self.withdraw_files(session, channel, &message)?;
         self.drop_reactions(session, channel, *seq)?;
+        self.drop_words(session, channel, *seq)?;
         self.record_change(session, channel, *seq, Change::Delete, now)?;
         self.count_change(session, channel, actor, now)?;
         self.count_deleted_post(session, channel, author, message.created, now)?;
