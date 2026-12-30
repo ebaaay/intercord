@@ -267,11 +267,11 @@ export async function run({operators: [host], openSecond, ...first}) {
   const rolesDialog = member.page.getByRole("dialog").filter({hasText: "Server settings"});
   await member.eventually(async () => {
     await member.pin().click({button: "right"});
-    await member.menu.waitFor();
-    const entry = member.menu.getByRole("menuitem", {name: "Server Settings", exact: true});
-    if (await entry.count()) { await entry.click(); return true; }
-    await member.closeMenu();
-    return false;
+    // Reads the menu only once it is open.
+    const offered = (await member.menuItems()).includes("Server Settings");
+    if (offered) await member.choose("Server Settings");
+    else await member.closeMenu();
+    return offered;
   }, true, "An open member gains Manage Roles after the owner assigns it");
   await button(rolesDialog, "Create role").waitFor();
   await removeGrant.click();

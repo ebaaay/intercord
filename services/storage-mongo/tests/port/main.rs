@@ -45,6 +45,7 @@ mod renewal;
 mod role_commands;
 mod roles;
 mod schema;
+mod search;
 mod search_index;
 mod sessions;
 mod slowmode;
