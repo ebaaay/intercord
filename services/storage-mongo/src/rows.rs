@@ -163,7 +163,7 @@ fn decimal(value: &Bson) -> Result<u64, StoreError> {
     raw.parse().map_err(|_| Corrupt)
 }
 
-fn role_doc(role: &Role) -> Document {
+pub(super) fn role_doc(role: &Role) -> Document {
     doc! { "id": &role.id, "name": &role.name, "position": i32::from(role.position),
     "color": role.color.clone().map_or(Bson::Null, Bson::String), "hoist": role.hoist,
     "permissions": role.permissions.to_string() }
