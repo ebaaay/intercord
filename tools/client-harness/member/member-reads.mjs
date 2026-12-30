@@ -53,9 +53,13 @@ export async function run({operators: [host], openSecond, ...first}) {
 
   await host.post(host.second, "A new score");
   await host.post(announcements, "The arcade is open");
-  // A change of the channel list makes the open client read it again.
+  await host.post(host.hidden, "Only the crew hears of this");
+  // Nothing else has changed, so the client would read its directory again in eight minutes at the earliest.
+  await phone.shows([text, news], "New messages in channels that were never opened must be unread", 10_000);
+  const announced = () => new Set(host.events.filter(({op}) => op === "unread").map(({channel}) => channel));
+  await phone.client.eventually(() => [...announced()].sort(), [host.second, announcements].sort(), "The host must announce both channels");
+  assert.ok(!announced().has(host.hidden), "The host must not announce a channel that the member cannot see");
   await host.deny(announcements, "0", "2048");
-  await phone.shows([text, news], "The new messages must be unread");
 
   const second = await openSecond(), laptop = device(second);
   await signIn({...second, operator: host, actor: "bob"});

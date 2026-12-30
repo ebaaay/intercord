@@ -9,7 +9,7 @@ defmodule Intercord.Gateway.Member.ChannelMessages do
 
   @behaviour Intercord.Gateway.MemberGateway
 
-  alias Intercord.Gateway.{LiveFeed, MemberGateway, MemberHistory, MemberStore}
+  alias Intercord.Gateway.{LiveFeed, MemberGateway, MemberHistory, MemberStore, UnreadFeed}
   alias Intercord.Gateway.Member.{Fields, Messages, Reactions}
   import Intercord.Gateway.Member.Fields, only: [valid_id?: 1, valid_content?: 1, strictly_increasing?: 1]
   import MemberGateway, only: [bearer: 1, body: 1]
@@ -58,6 +58,10 @@ defmodule Intercord.Gateway.Member.ChannelMessages do
       end
 
     if changed, do: LiveFeed.publish_message(config.origin, config.community, channel, kind)
+
+    with :create <- kind, {:ok, %{"id" => id, "authorId" => author}} <- result,
+         do: UnreadFeed.publish({config.origin, config.community}, channel, id, author)
+
     result
   end
 

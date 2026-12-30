@@ -72,7 +72,7 @@ defmodule Intercord.Gateway.Member.Directory do
 
       metadata =
         if policy.read_state,
-          do: Map.put(metadata, :readState, %{version: 1}),
+          do: Map.merge(metadata, %{readState: %{version: 1}, unreadNotices: %{version: 1}}),
           else: metadata
 
       metadata =
