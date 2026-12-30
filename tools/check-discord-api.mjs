@@ -128,7 +128,8 @@ async function request({url}, path, status = 200, method = "GET", body) {
   if (status === 204) return undefined;
   const answer = await response.json();
   // A refusal says nothing else, such as the name of what it hides.
-  if (status >= 400) assert.deepEqual(answer, {error: STATUS_CODES[status]});
+  const unavailable = status === 403 && method === "GET" && path.startsWith("/api/v10/");
+  if (status >= 400) assert.deepEqual(answer, unavailable ? {message: "Missing Access", code: 50001} : {error: STATUS_CODES[status]});
   return answer;
 }
 
@@ -333,8 +334,8 @@ async function populate(target, {directory, history}) {
 }
 
 async function checkRefusals(target, {directory}) {
-  await request(target, v1("unknown"), 404);
-  for (const id of ["unknown", "general", "1", directory.ownerId]) await request(target, v10(id), 404);
+  await request(target, v1("unknown"), 403);
+  for (const id of ["unknown", "general", "1", directory.ownerId]) await request(target, v10(id), 403);
   await request(target, "/api/v10/guilds/1", 404);
   for (const query of ["limit=0", "limit=51", "limit=5&limit=5", "before=0", "before=x", "after=1", "around=1", "limit="]) {
     await request(target, `${v10(directory.channels[0].discordId)}?${query}`, 400);
@@ -354,7 +355,7 @@ async function checkIsolation(first, target) {
   // Message IDs only count within a host, and the sample's are the same on both.
   // apps/vencord/test/hostRows.test.mjs proves that the client keeps them apart.
   await request(target, "/api/v10/guilds/" + first.guild.id, 404);
-  for (const channel of first.directory.channels) await request(target, v10(channel.discordId), 404);
+  for (const channel of first.directory.channels) await request(target, v10(channel.discordId), 403);
   // Nothing written on the first host shows up here.
   const written = first.history.general.slice(0, 4).map(row => row.content);
   assert.ok(!second.history.general.some(row => written.includes(row.content)));
