@@ -36,6 +36,7 @@ defmodule Intercord.Gateway.MemberCommunityTest do
     {:post, "/moderation/timeouts"},
     {:post, "/moderation/kicks"},
     {:get, "/moderation/timeouts"},
+    {:get, "/audit-log"},
     {:get, "/roles"},
     {:put, "/roles"},
     {:get, "/channels"},

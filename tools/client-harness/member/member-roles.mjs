@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
 import {acceptanceTarget} from "../../../apps/vencord/fixtures/desktopAcceptance.mjs";
+import {discordScreen} from "./discord-screen.mjs";
 import {startMemberOperator} from "./operator.mjs";
 import {memberPageState} from "./screen-cleanup.mjs";
 import {signIn} from "./sign-in.mjs";
@@ -266,10 +267,11 @@ export async function run({operators: [host], openSecond, ...first}) {
   const rolesDialog = member.page.getByRole("dialog").filter({hasText: "Server settings"});
   await member.eventually(async () => {
     await member.pin().click({button: "right"});
-    const entry = member.menu.getByRole("menuitem", {name: "Server Settings", exact: true});
-    if (await entry.count()) { await entry.click(); return true; }
-    await member.closeMenu();
-    return false;
+    // Reads the menu only once it is open.
+    const offered = (await member.menuItems()).includes("Server Settings");
+    if (offered) await member.choose("Server Settings");
+    else await member.closeMenu();
+    return offered;
   }, true, "An open member gains Manage Roles after the owner assigns it");
   await button(rolesDialog, "Create role").waitFor();
   await removeGrant.click();
@@ -348,18 +350,20 @@ export async function run({operators: [host], openSecond, ...first}) {
     403, "Role replacement result disagreed with the fixture");
   assert.ok(JSON.stringify(await readRoles()) === JSON.stringify(stored), "Role replacement storage disagreed with the fixture");
 
+  function rosterRows(page) {
+    const names = page.locator('.ic-members :is([class*="membersGroup_"], bdi[class*="username_"])');
+    return () => names.evaluateAll(items => items.map(item => [
+      item.innerText.trim().replace(/^.+?, \d+ members?\s+/, "").replace(/\s*[—–]\s*/g, " — ").replace(/\s+/g, " "),
+      item.querySelector("[style]")?.style.color ?? ""
+    ]));
+  }
   async function roster(order, color) {
     for (const screen of screens) {
       const {client, client: {page}} = screen;
       const show = button(page, "Show Member List");
       if (await show.isVisible()) await show.click();
-      const names = page.locator('.ic-members :is([class*="membersGroup_"], bdi[class*="username_"])');
-      const rows = () => names.evaluateAll(items => items.map(item => [
-        item.innerText.trim().replace(/^.+?, \d+ members?\s+/, "").replace(/\s*[—–]\s*/g, " — ").replace(/\s+/g, " "),
-        item.querySelector("[style]")?.style.color ?? ""
-      ]));
       const groups = [[ownerRole.name, alice.name, "rgb(171, 98, 9)"], [memberRole.name, bob.name, color]];
-      await client.eventually(rows, order.flatMap(index => [[groups[index][0] + " — 1", ""], groups[index].slice(1)]),
+      await client.eventually(rosterRows(page), order.flatMap(index => [[groups[index][0] + " — 1", ""], groups[index].slice(1)]),
         "Both member lists must show the complete role order and name colors");
     }
   }
@@ -429,5 +433,16 @@ export async function run({operators: [host], openSecond, ...first}) {
     if (!readable) await hiddenControls(absent);
     await screenPair(readable, false, label, absent);
     await restore();
+  }
+
+  const secondCategory = await create("Fixture second category", "category");
+  await create("fixture-second-room", "text", secondCategory);
+  for (const [i, screen] of screens.entries()) {
+    await openRoom(screen.client);
+    const show = button(screen.client.page, "Show Member List");
+    if (await show.isVisible()) await show.click();
+    const discordApi = await discordScreen(host, screen.client, via(screen));
+    await discordApi.sidebar(i === 1);
+    await discordApi.roster(rosterRows(screen.client.page), i === 1);
   }
 }

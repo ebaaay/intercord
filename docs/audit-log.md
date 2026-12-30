@@ -87,5 +87,6 @@ These keys and values are not as in Discord. A route that promises Discord's for
 | `synced` | Whether a channel follows its category's rules | None |
 | `direct` | Whether anyone can join without an invite | None |
 | `uses_left` | Of an invite when it was revoked | `uses` and `max_uses` |
+| `pinned` on a thread | A boolean | The pinned bit of `flags` |
 
 All other keys have Discord's name and type. A client shows a key that it does not know by its name, and does not refuse the entry.

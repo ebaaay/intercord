@@ -17,6 +17,7 @@ mod consent_race;
 mod deadlines;
 mod desktop;
 mod directory;
+mod discord_api;
 mod discord_guild;
 mod discord_history;
 mod faults;

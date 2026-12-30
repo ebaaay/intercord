@@ -58,6 +58,7 @@ export const requests = [
         { target: member, target_generation: 1, duration_seconds: 60, request_id: "r" }],
     ["moderation", "POST", base + "/moderation/timeout-removals", { target: member, target_generation: 1, reason: "x", request_id: "r" }],
     ["moderation", "POST", base + "/moderation/kicks", { target: member, target_generation: 1, request_id: "r" }],
+    ["audit", "GET", base + "/audit-log?before=92&actor=" + member + "&action=65535&limit=50"],
     ["moderation", "GET", base + "/bans"],
     ["moderation", "GET", base + "/bans?after=" + member],
     ["moderation", "POST", base + "/bans", { target: member, reason: "x", request_id: "r" }],

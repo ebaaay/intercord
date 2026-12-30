@@ -242,7 +242,7 @@ test("spaces around a name do not count towards its limit", async () => {
 
 test("only an exact true offers a right, and an older host offers none", async () => {
     const { host, read } = sample();
-    for (const [right, name = right] of [["manageCommunity"], ["managePermissions"], ["editChannels", "manageChannels"]]) {
+    for (const [right, name = right] of [["manageCommunity"], ["managePermissions"], ["editChannels", "manageChannels"], ["viewAuditLog"]]) {
         for (const [sent, expected] of [[true, true], [false, false], [undefined, false]]) {
             host.head.can = { ...rights, [right]: sent };
             if (sent === undefined) delete host.head.can[right];

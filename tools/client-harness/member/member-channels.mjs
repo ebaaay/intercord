@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import {discordScreen} from "./discord-screen.mjs";
 import {signIn} from "./sign-in.mjs";
 export {startMemberOperator as operator} from "./operator.mjs";
 
@@ -34,6 +35,12 @@ export async function run({client, session, operators: [operator]}) {
     await page.getByRole("log", {name: "Messages in " + name}).waitFor();
   };
   const own = "Vesktop member fixture post", live = "Vesktop member fixture live reply";
+  const general = operator.messages("general");
+  const seeded = await general.post("Vesktop fixture first general row");
+  await general.edit(seeded.id, "Vesktop fixture edited general row");
+  await operator.post("general", "Vesktop fixture second general row");
+  const discordApi = await discordScreen(operator, client);
+  await discordApi.sidebar();
   const notices = operator.events;
   const channelNotice = (from, kind) => notices.slice(from).find(({op, channel}) => op === kind && channel === operator.second);
   const watched = from => client.eventually(() => !!channelNotice(from, "watching"), true,
@@ -46,6 +53,7 @@ export async function run({client, session, operators: [operator]}) {
   await client.row(own).waitFor();
   await client.eventually(() => !!channelNotice(firstPost, "message"), true, "The gateway must store and announce the member's own post");
   await select("general");
+  await discordApi.history("general");
   assert.equal(await client.row(own).count(), 0, "The post must belong to the second channel");
   const switched = notices.length;
   const switchRequests = operator.received.length;
@@ -55,6 +63,7 @@ export async function run({client, session, operators: [operator]}) {
   await select("arcade-fixture");
   await client.row(own).waitFor();
   await watched(switched);
+  await discordApi.history(operator.second);
   const acceptedWatch = channelNotice(switched, "watching").requests;
   await client.eventually(() => {
     const reads = history(switchRequests);
@@ -98,6 +107,7 @@ export async function run({client, session, operators: [operator]}) {
   assert.equal(await client.row(live).count(), 1, "The other member's post must appear exactly once");
   assert.ok((await client.row(live).getAttribute("style")).includes(picture), "The owner's post must show the owner's picture");
   await checkHidden();
+  await discordApi.history(operator.second, true);
 
   await click(button("User Settings"), "Discord must open User Settings");
   await click(page.getByText("Intercord", {exact: true}), "User Settings must offer the Intercord panel");
