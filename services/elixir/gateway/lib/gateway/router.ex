@@ -9,6 +9,7 @@ defmodule Intercord.Gateway.Router do
   get("/v1/communities/:id/channels", ChatController, :channels)
   get("/v1/channels/:channel_id/messages", ChatController, :messages)
   get("/v1/channels/:channel_id/live", ChatController, :live)
+  get("/v1/public/live/:scope", Intercord.Gateway.PublicLive, :stream, log: false)
   get("/api/v10/channels/:channel_id/messages", ChatController, :discord_messages)
   post("/api/v10/channels/:channel_id/messages", ChatController, :discord_write)
   patch("/api/v10/channels/:channel_id/messages/:message_id", ChatController, :discord_write)

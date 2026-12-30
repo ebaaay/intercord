@@ -321,6 +321,13 @@ for (const { name, outcome } of vectors.resume) {
             assert.equal(original.connectionState, "connected");
             await world.wait(9500);
             world.silent();
+        } else if (outcome === "replaced") {
+            world.wire().give("closed", { reason: "replaced" });
+            world.silent();
+            assert.equal(world.state().phase, "idle");
+            const sockets = world.wires.length;
+            await world.wait(120_000);
+            assert.equal(world.wires.length, sockets, "Taking the seat back is up to the member");
         } else {
             world.wire().ready({ resumed: outcome === "resume" });
             await settle();
@@ -329,6 +336,21 @@ for (const { name, outcome } of vectors.resume) {
         }
     });
 }
+
+test("closing the old socket as replaced does not touch the resumed call", async t => {
+    const world = setup(t);
+    await world.connect();
+    const [old] = world.wires;
+    old.drop();
+    await world.wait(500);
+    world.wire().ready({ resumed: true });
+    old.give("closed", { reason: "replaced" });
+    old.drop();
+    await world.wait(20_000);
+    assert.equal(world.state().phase, "connected");
+    assert.equal(world.state().microphone, true);
+    assert.equal(world.wires.length, 2);
+});
 
 for (const udpArrives of [true, false]) {
     test(`mixed TURN waits briefly for UDP and ${udpArrives ? "offers as soon as it gathers" : "falls back to TCP"}`, async t => {

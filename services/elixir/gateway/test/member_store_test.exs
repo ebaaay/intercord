@@ -141,6 +141,36 @@ defmodule Intercord.Gateway.MemberStoreTest do
     assert {:ok, _} = MemberStore.request(%{op: "echo"})
   end
 
+  test "an oversized answer refuses only its own caller" do
+    pid = store()
+    fake(pid, true)
+    port = :sys.get_state(pid).port
+    limit = 1_048_576
+    assert {:ok, %{"fill" => _}} = MemberStore.request(%{op: "size", bytes: limit})
+
+    log =
+      capture_log(fn ->
+        # Commands of others already wait when the large answer arrives.
+        test = self()
+
+        for n <- 1..9 do
+          command = if n == 1, do: %{op: "size", bytes: limit + 1}, else: %{op: "echo", n: n}
+          spawn_link(fn -> send(test, {n, MemberStore.request(command)}) end)
+        end
+
+        assert_receive {1, {:error, 503}}, 5_000
+
+        for n <- 2..9 do
+          assert_receive {^n, {:ok, %{"received" => received}}}, 5_000
+          assert %{"command" => %{"n" => ^n}} = Jason.decode!(received)
+        end
+      end)
+
+    assert log =~ "Refused an answer of 1048577 bytes. The limit is 1048576."
+    # The same worker goes on, with all its sessions.
+    assert %{port: ^port, current: nil} = :sys.get_state(pid)
+  end
+
   test "64 callers at once cannot get past the queue limit" do
     pid = store()
     fake(pid, true)

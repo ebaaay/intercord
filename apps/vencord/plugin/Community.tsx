@@ -13,7 +13,7 @@ import { offerModeration } from "./ModerationMenu";
 import { offerOwnership } from "./Ownership";
 import { createSettingsSource, offerSettings, openSettings } from "./SettingsScreen";
 import { leaveServer } from "./discordText";
-import { api as Native, directoryLive, type OwnershipState } from "./api";
+import { api as Native, directoryLive, type OwnershipState, webLive } from "./api";
 import type { MemberVisit } from "./Membership";
 import type { Channel } from "./chat";
 import { channelDraftKey, syncChannelDrafts, updateChannelDraft, type ChannelDrafts, type DraftAttachment } from "./draft";
@@ -96,6 +96,8 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
     const source = view?.source;
     const server = view?.server;
     const channel = view?.channel;
+    const publicWeb = !session && server?.liveDelivery?.publicStream === 1 ? webLive : undefined;
+    const publicHistory = publicWeb && channel && channel.type !== "forum" && channel.type !== "voice";
     const visible = useRef(server);
     const ids = useMemo(createViewIds, [server?.origin, server?.id, server?.guildSnapshot?.id]);
     const read = useReadState(session ? null : accountId, address, server);
@@ -107,7 +109,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
     }, [reads, address, read, server]);
     const [expanded, setExpanded] = useState(() => window.innerWidth >= 1000);
     const refreshDirectory = useRef<() => void>(() => {});
-    const directoryTimer = useMemo(() => createDirectoryTimer(() => refreshDirectory.current()), []);
+    const directoryTimer = useMemo(() => createDirectoryTimer(() => refreshDirectory.current(), !!webLive), []);
     const spread = useMemo(createSpread, []);
     useEffect(() => spread.stop, []);
     const forumRefresh = useRef<(idle?: boolean) => void>(() => {});
@@ -118,7 +120,9 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
 
     useTimeoutEnd(server?.timedOutUntil, () => refreshDirectory.current());
     // Outlives each directory, so that a new one neither restarts the wait nor drops a check.
-    useEffect(() => refreshWhenShown(() => refreshDirectory.current()), []);
+    useEffect(() => {
+        if (!publicWeb) return refreshWhenShown(() => refreshDirectory.current());
+    }, [publicWeb]);
 
     // Permissions may change while the community is open. Refresh the directory
     // independently of history so a newly inaccessible channel can be removed.
@@ -153,6 +157,20 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
         directoryTimer.pace(false);
         return directoryTimer.stop;
     }, [address, origin, communityId, session, directoryTimer]);
+
+    // Empty communities still need notices about their public channel list.
+    useEffect(() => {
+        if (!origin || !publicWeb || publicHistory) return;
+        const stop = publicWeb(origin, "catalog", notice => {
+            directoryTimer.pace(notice !== "offline");
+            if (notice === "catalog" || notice === "activity") directoryTimer.notice(notice);
+            else if (!document.hidden) refreshDirectory.current();
+        });
+        return () => {
+            stop?.();
+            directoryTimer.pace(false);
+        };
+    }, [origin, publicWeb, publicHistory, directoryTimer]);
 
     // One socket for the whole visit. Opening it again after each new directory
     // would read the directory a second time.
@@ -384,6 +402,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
                     }, channel, title))} />
                 : <Conversation markRead={read.markRead} key={draftKey} room={{ ids, server, address, channel, session, refreshDirectory,
                 attachmentReceipts, liveKey, messageRefresh,
+                publicDirectory: publicHistory ? directoryTimer : undefined,
                 beginDelete: read.beginDelete,
                 revoked: session && !server.memberMessageActions ? session.disconnect : () => {
                     // Losing one channel does not end a visit. If the session is
