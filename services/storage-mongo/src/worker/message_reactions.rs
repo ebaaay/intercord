@@ -19,6 +19,7 @@ use super::{
     pairwise, rows,
     schema::optional,
     valid_id,
+    verify::survey::read,
     wire::{optional_non_null, request, Digest},
     ClientSession, DateTime, Document, Failure, MongoResult, Reply, Store,
 };
@@ -47,7 +48,10 @@ pub(super) const FEATURE: Feature = Feature {
         member::<Reactors>(),
     ],
     // Both start empty, and MongoDB creates them with the first reaction.
-    collections: &[optional(REACTIONS), optional(LIMITS)],
+    collections: &[
+        optional(REACTIONS, read::later),
+        optional(LIMITS, read::later),
+    ],
 };
 
 /// One emoji in the one spelling that is stored. Others for the same emoji,
