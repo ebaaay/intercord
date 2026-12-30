@@ -114,7 +114,11 @@ function fixture(preferences = {}, i18n) {
         visit(await menu);
         return found;
     }
-    return { createReadTracker, observeReadTail, open, saves, toggles, entries, managed, menuName: async () => (await menu)["aria-label"], channels: props => list.GuildChannels({ ...props, ids }).children[0] };
+    function includeServerMark() {
+        const items = [{ props: { id: "mark-guild-read", label: "Mark As Read" } }];
+        guild.bindGuildMenu(() => ({ props: { children: [{ props: { children: items } }] } }));
+    }
+    return { createReadTracker, observeReadTail, open, saves, toggles, entries, managed, includeServerMark, menuName: async () => (await menu)["aria-label"], channels: props => list.GuildChannels({ ...props, ids }).children[0] };
 }
 
 test("the category menu is named in Discord's words, or in English without them", async () => {
@@ -223,4 +227,27 @@ test("the menus of channels and categories offer changes only to who may make th
     const member = await managed({ channels, categories, manage: undefined });
     assert.deepEqual(await member.row(1, 0), [[], []]);
     assert.equal(member.section({ section: 1 }).onContextMenuCapture, undefined);
+});
+
+test("mark unread is offered only when the host keeps read state", async () => {
+    const { open, entries, includeServerMark } = fixture();
+    const group = async (read, channel) => [(await open(read, [channel], 0)).item].flat();
+    includeServerMark();
+    const serverItems = async read => [...(await entries({ read })).values()].filter(item => /^mark-/.test(item.id));
+    const calls = [];
+    const guest = { unread: new Set(["news"]), muted: new Set(), pinned: new Set(), markRead: (...args) => calls.push(["read", ...args]), markAll: () => calls.push(["all"]) };
+    const member = { ...guest, markUnread: id => calls.push(["unread", id]) };
+    const news = { id: "news", latestMessageId: "msg-3" }, general = { id: "general", latestMessageId: "msg-5" };
+    assert.deepEqual((await group(guest, news)).map(item => item.id), ["mark-channel-read"]);
+    assert.deepEqual((await serverItems(guest)).map(item => item.id), ["mark-guild-read"]);
+
+    const [read, unread] = await group(member, general);
+    assert.deepEqual([read.disabled, unread.id, unread.disabled], [true, "mark-channel-unread", false]);
+    unread.action();
+    const [again, disabled] = await group(member, news);
+    assert.deepEqual([again.disabled, disabled.disabled], [false, true]);
+    again.action();
+    assert.equal((await group(member, { id: "empty" }))[1].disabled, true);
+    for (const item of await serverItems(member)) item.action();
+    assert.deepEqual(calls, [["unread", "general"], ["read", "news", "msg-3"], ["all"]]);
 });

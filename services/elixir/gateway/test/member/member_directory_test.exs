@@ -130,6 +130,15 @@ defmodule Intercord.Gateway.Member.MemberDirectoryTest do
     assert read(token, reply["digests"], empty) |> json_response(200) == empty
   end
 
+  test "a delegated role editor keeps the old directory shape with one optional boolean" do
+    reply = full(member())
+    head = reply["head"]
+    for {edit, status} <- [{true, 200}, {false, 200}, {nil, 503}, {1, 503}] do
+      can = Map.put(head["can"], "editRoles", edit)
+      assert read(random(), nil, %{reply | "head" => %{head | "can" => can}}).status == status
+    end
+  end
+
   defp replace(digests, section, letter) do
     rest = (section + 1) * 16
 

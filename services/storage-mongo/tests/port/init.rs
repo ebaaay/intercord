@@ -31,7 +31,7 @@ const SEEDED: [&str; 5] = [
 /// Every collection and index that a community needs, by the server's names.
 /// Written out by hand on purpose. The table in schema.rs drives `--init`, the
 /// checks and the other tests, so an entry lost there would go unnoticed.
-const EXPECTED: [(&str, &[&str]); 27] = [
+const EXPECTED: [(&str, &[&str]); 28] = [
     ("attachment_nonces", &[]),
     ("attachments", &[]),
     (
@@ -49,6 +49,7 @@ const EXPECTED: [(&str, &[&str]); 27] = [
     ("forum_nonces", &[]),
     ("forum_threads", &[]),
     ("invites", &[]),
+    ("member_profiles", &[]),
     ("member_timeouts", &[]),
     (
         "members",
@@ -374,9 +375,11 @@ fn the_worker_requires_all_but_five_entries() {
     for (name, indexes) in EXPECTED {
         // The first join creates the ownership collection, the first ban its own,
         // the first edit or deletion the two about messages, the first reaction
-        // its two, and the first mark or departure the one for read state.
+        // its two, the first mark or departure the one for read state, and the
+        // first name the one for profiles.
         let later = [
             "bans",
+            "member_profiles",
             "message_changes",
             "message_limits",
             "message_reactions",

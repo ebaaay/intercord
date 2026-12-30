@@ -204,6 +204,12 @@ or unsigned-compatible text and overrides as separate allow and deny values.
 Channel hierarchy uses a parent ID plus an explicit ordered channel list. A
 category name never acts as an identity.
 
+## Member profiles
+
+One optional row per scope and member holds the display name, user name and
+picture ID from their own sign-in, for one membership generation. Ending the
+membership deletes it, and no write may leave a row behind for an ended one.
+
 ## Bans
 
 A ban is one row per scope and member, with the Discord ID that their sign-in

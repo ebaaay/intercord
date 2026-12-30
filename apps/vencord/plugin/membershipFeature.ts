@@ -25,7 +25,10 @@ export type MemberRequest = {
     upload?: Transfer;
 };
 
-export type FeatureRequest = Omit<MemberRequest, "credential" | "signal" | "upload">;
+export type FeatureRequest = Omit<MemberRequest, "credential" | "signal" | "upload"> & {
+    // A feature can shorten the native request lifetime.
+    signal?: AbortSignal;
+};
 
 export type RequestRule = {
     method: MemberRequest["method"];

@@ -61,10 +61,6 @@ fn forum_listing_filters_sorts_and_binds_cursors() {
     let t1 = ids.remove(0);
     let t2 = ids.remove(0);
     let t3 = ids.remove(0);
-    assert_eq!(
-        (t1.as_str(), t2.as_str(), t3.as_str()),
-        ("thread-1", "thread-3", "thread-5")
-    );
 
     // Pinning t2 moves it to the front of every list regardless of sort.
     assert_eq!(
@@ -97,19 +93,17 @@ fn forum_listing_filters_sorts_and_binds_cursors() {
     );
     let tail = thread_ids_for(&mut port, &[("p6", "Foxtrot", &["bug"])]);
     let t6 = tail[0].clone();
-    assert_eq!(
-        (t4.as_str(), t5.as_str(), t6.as_str()),
-        ("thread-8", "thread-10", "thread-13")
-    );
-    assert_eq!(
-        port.send(forum_reply(
-            "forum-member",
-            &t1,
-            &test_nonce(),
-            "Latest activity."
-        ))["message"]["id"],
-        "fmsg-15"
-    );
+    let numbers = [&t1, &t2, &t3, &t4, &t5, &t6].map(|id| number(&json!(id)));
+    assert!(numbers.is_sorted_by(|left, right| *left + 1 < *right));
+    let latest = port.send(forum_reply(
+        "forum-member",
+        &t1,
+        &test_nonce(),
+        "Latest activity.",
+    ));
+    let last = number(&latest["message"]["id"]);
+    assert!(last > numbers[5] + 1);
+    let second_starter = format!("fmsg-{}", numbers[1] + 1);
 
     // Default latest order is pinned-first, then activity descending, with
     // archived posts omitted and each summary carrying its starter.
@@ -119,7 +113,7 @@ fn forum_listing_filters_sorts_and_binds_cursors() {
         vec![t2.clone(), t1.clone(), t6.clone(), t5.clone(), t4.clone()]
     );
     assert_eq!(default["nextCursor"], Value::Null);
-    assert_eq!(default["threads"][0]["starter"]["id"], "fmsg-4");
+    assert_eq!(default["threads"][0]["starter"]["id"], second_starter);
     assert_eq!(
         default["threads"][1]["starter"]["content"],
         "body for Alpha"
@@ -138,7 +132,7 @@ fn forum_listing_filters_sorts_and_binds_cursors() {
         None,
     ));
     assert_eq!(thread_ids(&explicit_open), thread_ids(&default));
-    assert_eq!(explicit_open["threads"][0]["starter"]["id"], "fmsg-4");
+    assert_eq!(explicit_open["threads"][0]["starter"]["id"], second_starter);
 
     // Explicit created order keeps pinned first and sorts the rest by created.
     let created = port.send(forum_list_page(
@@ -369,5 +363,5 @@ fn forum_listing_filters_sorts_and_binds_cursors() {
     port.reject(forum_list("forum-member", "general"), "denied");
     port.reject(forum_thread("forum-member", "thread-0"), "invalid");
     port.reject(forum_thread("forum-member", "thread-999"), "not_found");
-    assert_eq!(counter_next(&fixture.database()), 15);
+    assert_eq!(counter_next(&fixture.database()), last);
 }

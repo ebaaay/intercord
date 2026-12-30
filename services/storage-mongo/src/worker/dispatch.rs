@@ -20,12 +20,20 @@ use super::{
     wire::{Digest, Request},
     Failure, Reply, FEATURES,
 };
-use crate::{active_timeout, attempt::Attempt, rows::CommunitySettings, Store, StoreError};
+use crate::{
+    active_timeout,
+    attempt::Attempt,
+    rows::{self, CommunitySettings},
+    Store, StoreError,
+};
 use intercord_storage::{
     admission::{Member, Membership, Scope},
     roles::Config,
 };
-use mongodb::{error::Result as MongoResult, sync::ClientSession};
+use mongodb::{
+    error::{Error, Result as MongoResult},
+    sync::ClientSession,
+};
 use serde_json::{json, Value};
 use std::{
     cell::Cell,
@@ -321,6 +329,22 @@ pub(super) struct Context<'a> {
 }
 
 impl Context<'_> {
+    pub(super) fn active_generation(&mut self, id: &str) -> MongoResult<Option<i64>> {
+        let member = Member {
+            scope: self.store.scope,
+            id,
+        };
+        let row = self
+            .store
+            .read(self.session, "members", rows::member_key(member))?;
+        Ok(
+            match rows::membership(member, row.as_ref()).map_err(Error::custom)? {
+                Membership::Active { generation, .. } => Some(generation),
+                Membership::Inactive { .. } => None,
+            },
+        )
+    }
+
     /// The roles, for deciding what the actor may do. While they are timed out,
     /// no role gives them more than reading. Never store this.
     pub(super) fn roles(&mut self) -> MongoResult<Config> {
@@ -763,10 +787,12 @@ mod tests {
                 "delete_channel",
                 "kick",
                 "leave",
+                "member_role",
                 "move_channel",
                 "replace_channels",
                 "replace_roles",
                 "role_delete",
+                "role_move",
                 "role_update",
                 "sync_channel_permissions",
                 "transfer_ownership",
@@ -880,6 +906,7 @@ mod tests {
                 "invite_revoke",
                 "invites",
                 "kick",
+                "member_role",
                 "message_delete",
                 "message_edit",
                 "message_page",
@@ -891,6 +918,7 @@ mod tests {
                 "remove_timeout",
                 "role_create",
                 "role_delete",
+                "role_move",
                 "role_settings",
                 "role_update",
                 "sync_channel_permissions",

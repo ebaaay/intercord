@@ -3,8 +3,8 @@
 use super::{
     apply_timeout, attachment_get, attachment_upload, canonical, check, command, forum_channels,
     forum_list, forum_post, forum_reply, forum_tags, forum_thread, forum_thread_page, forum_update,
-    hash, init, kick, post, proof, proof_with_discord, replace_channels, role_replace, test_nonce,
-    Checked, Fixture, Port, COMMUNITY, ORIGIN,
+    hash, init, kick, number, post, proof, proof_with_discord, renumber, replace_channels,
+    role_replace, set_counter, test_nonce, Checked, Fixture, Port, COMMUNITY, ORIGIN,
 };
 use mongodb::{
     bson::{doc, spec::BinarySubtype, Binary, DateTime, Document, RawDocumentBuf},
@@ -461,36 +461,44 @@ fn communities_sharing_a_database_stay_separate() {
         );
     }
 
-    // Thread IDs come from the message counter, so both first threads get the
-    // same ID. Each community also writes while the counters are equal and while
-    // the thread revisions are equal, as with the joins above.
+    // Both first threads get the ID that an older worker gave them. Each
+    // community also writes while the counters are equal and while the thread
+    // revisions are equal, as with the joins above.
     let written = || counts(&db, "chat_counters", "next");
     assert_eq!(written(), (0, 0));
-    let open = |port: &mut Port, seed: &str, title: &str| {
+    let open = |port: &mut Port, community: &str, seed: &str, title: &str| {
         let reply = port.send(forum_post(seed, "help", &t1, title, &["bug"], title));
         assert_eq!(reply["ok"], true, "{reply}");
-        reply["thread"]["id"].as_str().unwrap().to_owned()
+        let created = number(&reply["thread"]["id"]);
+        renumber(&db, community, created, 1);
+        renumber(&db, community, created + 1, 2);
+        set_counter(&db, community, 2);
     };
-    let thread = open(&mut two, "ann-2", "Two");
+    let thread = "thread-1";
+    open(&mut two, SECOND, "ann-2", "Two");
     assert_eq!(written(), (0, 2));
-    assert_eq!(open(&mut one, "ann-1", "One"), thread);
+    open(&mut one, COMMUNITY, "ann-1", "One");
     assert_eq!(written(), (2, 2));
     let answer = |port: &mut Port, seed: &str, nonce: &str, content: &str| {
-        let reply = port.send(forum_reply(seed, &thread, nonce, content));
+        let reply = port.send(forum_reply(seed, thread, nonce, content));
         assert_eq!(reply["replay"], false, "{reply}");
     };
     answer(&mut two, "bob-2", &r1, "two reply");
-    assert_eq!(written(), (2, 3));
+    let (one_next, two_next) = written();
+    assert!(one_next == 2 && two_next > 2);
+    set_counter(&db, COMMUNITY, two_next);
     answer(&mut one, "bob-1", &r1, "one reply");
-    assert_eq!(written(), (3, 3));
+    let one_next = written().0;
+    assert!(one_next > two_next && written().1 == two_next);
+    set_counter(&db, SECOND, one_next);
     answer(&mut one, "bob-1", &r2, "one again");
-    assert_eq!(written(), (4, 3));
+    assert!(written().0 > one_next && written().1 == one_next);
     let read_threads = |one: &mut Port, two: &mut Port, seeds: [&str; 2], one_thread: &[&str]| {
         for (port, seed, expected) in [
             (one, seeds[0], one_thread),
             (two, seeds[1], &["Two", "two reply"][..]),
         ] {
-            let reply = port.send(forum_thread(seed, &thread));
+            let reply = port.send(forum_thread(seed, thread));
             assert_eq!(reply["thread"]["title"], expected[0], "{reply}");
             let found: Vec<_> = reply["messages"]
                 .as_array()
@@ -499,7 +507,7 @@ fn communities_sharing_a_database_stay_separate() {
                 .map(|message| message["content"].as_str().unwrap())
                 .collect();
             assert_eq!(found, expected);
-            let page = port.send(forum_thread_page(seed, &thread, None));
+            let page = port.send(forum_thread_page(seed, thread, None));
             assert_eq!(page["starter"], reply["messages"][0]);
             assert_eq!(
                 page["messages"].as_array().unwrap()[..],
@@ -632,7 +640,7 @@ fn communities_sharing_a_database_stay_separate() {
             port.send(read(seed, "general")),
             port.send(read(seed, "news")),
             port.send(forum_list(seed, "help")),
-            port.send(forum_thread(seed, &thread)),
+            port.send(forum_thread(seed, thread)),
             port.send(owned("timeouts", seed)),
         ]
     };
@@ -742,8 +750,8 @@ fn communities_sharing_a_database_stay_separate() {
     posted(&mut one, with_file, "msg-5");
     assert_eq!(one.send(attachment_get("bob-1", &only_one))["ok"], true);
     for request in [
-        forum_reply("ann-1", &thread, &r3, "one last"),
-        forum_update("bob-1", &thread, &u1, Some(true), Some(true), None),
+        forum_reply("ann-1", thread, &r3, "one last"),
+        forum_update("bob-1", thread, &u1, Some(true), Some(true), None),
         apply_timeout("bob-1", &dan, 1, 60, "request"),
         kick("bob-1", &dan, 1, "request"),
         settings("bob-1", "Retro Games", "First", "request"),
