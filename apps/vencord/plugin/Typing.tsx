@@ -11,7 +11,7 @@ import { createTyping } from "./typingMarks";
 // the others.
 export function useTyping({ session, server, channel, liveKey }: Room, canPost: boolean, messages?: Message[]) {
     const self = session?.memberId;
-    const api = messages && server.memberTyping && messageLive?.nextTyping && messageLive.sendTyping ? messageLive : undefined;
+    const api = messages && server.memberTyping ? messageLive : undefined;
     const [, render] = useState(0);
     const typing = useMemo(() => api && self && liveKey ? createTyping(self, () => render(count => count + 1)) : undefined,
         [api, self, liveKey, channel.id]);
