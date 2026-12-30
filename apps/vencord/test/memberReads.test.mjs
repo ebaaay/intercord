@@ -17,8 +17,8 @@ function createHost(positions) {
     return host;
 }
 
-function openDevice(host, { readState = { version: 1 }, unreadNotices, latest = { general: 5, news: 3 }, globals, refreshWhenShown = () => () => {} } = {}) {
-    const metadata = { readState, unreadNotices };
+function openDevice(host, { readState = { version: 1 }, unreadNotices, memberTyping, latest = { general: 5, news: 3 }, globals, refreshWhenShown = () => () => {} } = {}) {
+    const metadata = { readState, unreadNotices, memberTyping };
     const ui = createRuntime({ globals: { setTimeout: (run, ms) => ms <= 1000 && setImmediate(run), clearTimeout() {}, Math: Object.assign(Object.create(Math), { random: () => 0 }), ...globals } });
     const shown = {}, badges = [], notices = [], followed = [];
     let ending;
@@ -45,7 +45,8 @@ function openDevice(host, { readState = { version: 1 }, unreadNotices, latest = 
         api: { community: async () => (host.directories = (host.directories ?? 0) + 1, {
             id: "retro", origin: session.origin, domain: session.domain, name: "Retro", canSend: true, memberId: alice,
             members: [{ id: alice, name: "Alice" }], channels: Object.entries(latest).map(([id, number]) => text(id, number)),
-            ...metadata.readState && { readState: metadata.readState }, ...metadata.unreadNotices && { unreadNotices: metadata.unreadNotices }
+            ...metadata.readState && { readState: metadata.readState }, ...metadata.unreadNotices && { unreadNotices: metadata.unreadNotices },
+            ...metadata.memberTyping && { memberTyping: metadata.memberTyping }
         }) },
         refreshWhenShown,
         directoryLive: { watchDirectory: (...args) => { followed.push(args[4]); return wait(); }, nextDirectoryUpdate: wait, unwatchDirectory() {} },
@@ -162,6 +163,16 @@ test("a new message in a channel that was never opened shows at once, without an
     shown.channels.read.markRead("fresh", latestMessageId);
     await ui.settle();
     assert.deepEqual(unread(), []);
+});
+
+test("the socket is opened for typing marks where the host has them, also without read state", async () => {
+    for (const [options, follow] of [
+        [{ memberTyping: { version: 1 } }, { reads: true, typing: true }], [{ memberTyping: { version: 1 }, readState: null }, { typing: true }]
+    ]) {
+        const { ui, followed } = openDevice(createHost({}), options);
+        await ui.settle();
+        assert.deepEqual({ ...followed[0] }, follow);
+    }
 });
 
 test("a host without read state keeps the old behaviour and gets no request", async () => {

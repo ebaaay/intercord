@@ -988,3 +988,39 @@
     inline-size: 1px;
     margin-inline: auto 48px;
 }
+
+.ic-typing {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    height: 24px;
+    padding-inline: var(--space-16, 16px);
+    color: var(--text-subtle);
+    font-size: 12px;
+    font-weight: 500;
+}
+
+.ic-typing-dots {
+    display: inline-flex;
+    flex: none;
+    gap: 2px;
+}
+
+.ic-typing-dots > span {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: currentcolor;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+    .ic-typing-dots > span { animation: ic-typing-dot 1.2s infinite alternate; }
+    .ic-typing-dots > :nth-child(2) { animation-delay: 0.15s; }
+    .ic-typing-dots > :nth-child(3) { animation-delay: 0.3s; }
+    .reduce-motion .ic-typing-dots > span { animation: none; }
+}
+
+@keyframes ic-typing-dot {
+    from { opacity: 0.32; }
+    to { opacity: 1; }
+}
