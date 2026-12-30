@@ -42,6 +42,8 @@ export async function run({operators: [host], openSecond, ...first}) {
   await host.post("general", "The fixture owner opens the arcade");
   const {state, channel: announcements} = await host.owner.change({action: "create", channel: {name: news, type: "announcement", parent: null}});
   assert.equal(state, "saved", "The fixture owner must create an announcement channel");
+  // The owner's native client may post only in channels that it knows.
+  await host.owner.directory();
 
   const phone = device(first);
   let from = host.received.length;
