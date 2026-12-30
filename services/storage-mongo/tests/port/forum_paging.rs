@@ -59,7 +59,7 @@ fn read_back(
 
 /// Stores replies the way the worker does, without waiting for the write limit
 /// twenty times. The first and last ones go through the worker itself.
-fn seed_replies(db: &Database, thread: &str, author: &str, count: i64) {
+pub fn seed_replies(db: &Database, thread: &str, author: &str, count: i64) {
     let first = counter_next(db) + 1;
     let now = DateTime::now();
     let rows = (0..count).map(|index| {

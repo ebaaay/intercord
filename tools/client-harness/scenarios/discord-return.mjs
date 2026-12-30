@@ -44,13 +44,21 @@ export async function run({client}) {
   await client.composer.click();
   assert.ok(await client.composer.evaluate(node => node === document.activeElement), "The Discord composer must start focused");
   await setPosition();
+  const title = await client.page.title();
   await client.open();
+  // Discord's own form, "#channel | Server". Without one, its desktop app has an empty page title.
+  const sidebar = client.page.locator('[data-ic-slot="sidebar"]');
+  const label = async (locator, end) => (await locator.first().getAttribute("aria-label")).replace(/^unread, /, "").replace(end, "");
+  const own = `#${await label(sidebar.locator('[aria-current="page"]'), / \([^)]*channel\)$/)} | ${await label(sidebar.locator("nav"), / \(server\)$/)}`;
+  await client.eventually(async () => (await client.page.title()).replace(/^Discord \| /, ""), own,
+    "The page title must name the open channel and community");
   await client.page.keyboard.press("Escape");
   const checks = await Promise.allSettled([
     client.closed(before, "Returning must restore the original Discord conversation"),
     client.eventually(async () => await message.count() === 1 &&
       [position, baseline].includes((await scroll(null)).top), true,
       `Returning must preserve scroll ${position} or match Discord's own result ${baseline}`),
+    client.eventually(() => client.page.title(), title, "Returning must restore Discord's page title"),
     client.eventually(async () => await client.composer.count() === 1 && await text(), draft, "Returning must restore the Discord draft"),
     client.eventually(() => client.page.locator('[data-ic-slot="page"] [role="textbox"]:focus').count(), 1,
       "Returning must focus the Discord composer")

@@ -40,7 +40,7 @@ fn a_kicked_member_learns_it_on_every_worker() {
     for (port, seed) in [(&mut left, "target"), (&mut right, "phone")] {
         for command in commands() {
             let expected = match command.access {
-                Access::Public | Access::Proof | Access::SignOut => continue,
+                Access::Public | Access::Gateway | Access::Proof | Access::SignOut => continue,
                 Access::Member | Access::Permission => "unauthorized: kicked",
                 // These have always answered an ended session like this.
                 Access::Owner => "denied",

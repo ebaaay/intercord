@@ -87,7 +87,7 @@ fn every_command_refuses_a_member_without_access() {
     for command in commands() {
         // The owner's commands have always reported an ended session as denied.
         let ended = match command.access {
-            Access::Public | Access::Proof | Access::SignOut => continue,
+            Access::Public | Access::Gateway | Access::Proof | Access::SignOut => continue,
             Access::Member | Access::Permission => "unauthorized",
             Access::Owner => "denied",
         };
