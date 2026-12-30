@@ -118,40 +118,47 @@ request!(
 );
 
 /// Whether the member may read the channel now. The gateway asks before each
-/// live notice about its messages.
+/// live notice about its messages. With `post` it asks whether they may also post
+/// there, before it tells others that the member is typing.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ChannelRead {
     pub session: Digest,
     pub channel: String,
+    #[serde(default, deserialize_with = "optional_non_null")]
+    pub post: Option<bool>,
 }
 
 request!(
     ChannelRead,
     "channel_read",
-    optional: [],
-    example: { "session": "b".repeat(64), "channel": "general" }
+    optional: ["post"],
+    example: { "session": "b".repeat(64), "channel": "general", "post": true }
 );
 
 impl MemberCommand for ChannelRead {
-    type Input = String;
+    type Input = (String, bool);
     type Policy = TextChannel;
     const NEEDS_SETTLED: bool = false;
     const MAY_TAKE_RIGHTS: bool = false;
     const DURING_TIMEOUT: bool = true;
 
-    fn prepare(self) -> Result<(Digest, String), Failure> {
+    fn prepare(self) -> Result<(Digest, (String, bool)), Failure> {
         if !valid_id(&self.channel) {
             return Err(Failure::Invalid);
         }
-        Ok((self.session, self.channel))
+        Ok((self.session, (self.channel, self.post == Some(true))))
     }
 
-    fn policy(channel: &String) -> TextChannel {
-        TextChannel::read(channel)
+    fn policy((channel, post): &(String, bool)) -> TextChannel {
+        if *post {
+            TextChannel::post(channel)
+        } else {
+            TextChannel::read(channel)
+        }
     }
 
-    fn run(_: &String, _: &mut Context<'_>, _: TextGrant) -> MongoResult<Reply> {
+    fn run(_: &(String, bool), _: &mut Context<'_>, _: TextGrant) -> MongoResult<Reply> {
         Ok(Ok(json!({"ok":true})))
     }
 }

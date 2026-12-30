@@ -146,6 +146,21 @@ session and the channel before each one, and again after every change of roles,
 channels or members. Notices that arrive close together are combined, up to two
 times a second.
 
+A host with `"memberTyping": {"version": 1}` in its metadata also says who is
+typing. A client that wants this watches with
+`{"op":"watch","channel":"general","typing":true}`. It sends
+`{"op":"typing","channel":"general"}` while its member types, and receives
+`{"op":"typing","channel":"general","members":["m_…"]}` with at most ten members.
+A mark lasts ten seconds in the client, or until a message of that member arrives.
+Nothing announces its end. The writer needs the right to post, which the worker
+checks at most once a minute and again after every change of roles, channels or
+members. A reader gets marks only if a check in the last minute has allowed the
+channel, and none while a change is being checked. So a right that is taken away
+through another gateway or directly in the database can show marks for up to a
+minute longer. A socket passes on one mark in five seconds and receives one frame
+a second. Nothing is stored. Members on other gateways don't see the mark, and
+forum threads have none.
+
 All sockets of a gateway share one queue for these checks, about 30 a second, so
 that they never crowd out reads and posts. The price is delay on a busy host.
 Measured with everyone in one channel on a 4-core machine: with 240 sockets the
