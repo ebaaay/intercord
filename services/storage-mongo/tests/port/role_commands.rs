@@ -1,6 +1,6 @@
 //! The scoped role commands with a real worker and replica set.
 use super::{invites::during, *};
-use intercord_storage::roles::{ADMINISTRATOR, KICK_MEMBERS, MANAGE_ROLES};
+use intercord_storage::roles::{ADMINISTRATOR, KICK_MEMBERS, MANAGE_ROLES, VIEW_CHANNEL};
 
 const UNKNOWN: u64 = 1 << 63;
 
@@ -295,4 +295,76 @@ fn demotion_during_a_role_edit_prevents_it_from_committing() {
     });
     assert_eq!(reply, json!({"ok":false,"error":"denied"}));
     assert_eq!(ok(&mut owner, command("owner", "roles"))["revision"], 3);
+}
+
+#[test]
+#[ignore = "requires pinned MongoDB"]
+fn a_role_name_cannot_fill_the_directory_with_spaces() {
+    let (_fixture, mut port) = start();
+    let padded = format!("New{}", " ".repeat(1 << 20));
+    let mut role = create("middle", 0);
+    role["name"] = json!(padded);
+    port.reject(role, "invalid");
+    let from = json!({"name":"low"});
+    let rename = update("middle", "low", from, json!({"name":padded}));
+    port.reject(rename, "invalid");
+    ok(&mut port, command("none", "directory"));
+}
+
+#[test]
+#[ignore = "requires pinned MongoDB"]
+fn a_role_change_names_the_calls_to_end_and_opens_no_private_channel() {
+    let (_fixture, mut port) = start();
+    let revision = ok(&mut port, command("owner", "roles"))["revision"].clone();
+    let rule = |id: &str, allow: u64, deny: u64| json!({"type":"role","id":id,"allow":allow.to_string(),"deny":deny.to_string()});
+    let private = json!([
+        rule("everyone", 0, VIEW_CHANNEL),
+        rule("low", VIEW_CHANNEL, 0)
+    ]);
+    ok(
+        &mut port,
+        json!({"op":"replace_channels","session":hash("owner"),"revision":revision,"channels":[
+            {"id":"general","name":"general","type":"text","position":0},
+            {"id":"staff","name":"Staff","type":"category","position":1,"overwrites":private},
+            {"id":"synced","name":"synced","type":"text","position":2,"parentId":"staff",
+                "permissionsMode":"category"},
+            {"id":"own","name":"own","type":"text","position":3,"overwrites":private},
+            {"id":"call","name":"Call","type":"voice","position":4,"parentId":"staff",
+                "permissionsMode":"category"}]}),
+    );
+    let sees = |port: &mut Port, seed| {
+        let list = ok(port, command(seed, "directory"))["head"].clone();
+        let channels = list["channels"].as_array().unwrap();
+        channels
+            .iter()
+            .map(|channel| channel["id"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let every = ["general", "staff", "synced", "own", "call"];
+    assert_eq!(sees(&mut port, "low"), every);
+    assert_eq!(sees(&mut port, "none"), ["general"]);
+
+    // Only a change of rights can end a call.
+    assert_eq!(ok(&mut port, create("owner", 0))["voice"], json!([]));
+    let rename = update(
+        "owner",
+        "low",
+        json!({"name":"low"}),
+        json!({"name":"Guide"}),
+    );
+    assert_eq!(ok(&mut port, rename)["voice"], json!([]));
+    let bits = |bits: u64| json!({"permissions":bits.to_string()});
+    let (old, new) = (bits(MANAGE_ROLES | UNKNOWN), bits(UNKNOWN));
+    let demote = update("owner", "low", old, new);
+    assert_eq!(ok(&mut port, demote)["voice"], json!(["call"]));
+
+    // Another member cannot use the receipt, not even for the same content.
+    let remove = delete("middle", "low");
+    assert_eq!(ok(&mut port, remove.clone())["voice"], json!(["call"]));
+    let mut other = remove;
+    other["session"] = json!(hash("admin"));
+    port.reject(other, "conflict");
+    for seed in ["low", "none", "middle"] {
+        assert_eq!(sees(&mut port, seed), ["general"], "{seed}");
+    }
 }

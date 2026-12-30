@@ -9,7 +9,10 @@ use super::{
     wire::{optional_non_null, request, Digest},
     Failure, Reply,
 };
-use crate::StoreError;
+use crate::{
+    display::{displayable, MAX_NAME},
+    StoreError,
+};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use intercord_storage::roles::{Config, Role, RoleEditor, MAX_ROLES};
 use mongodb::{
@@ -203,6 +206,9 @@ impl Create {
         let Ok(permissions) = decimal(&self.permissions) else {
             return Ok(Err(Failure::Invalid));
         };
+        if !displayable(&self.name, MAX_NAME) {
+            return Ok(Err(Failure::Invalid));
+        }
         if !editor.can_change_bits(0, permissions) {
             return Ok(Err(Failure::Denied));
         }
@@ -272,6 +278,10 @@ impl Update {
                 || !editor.can_change_bits(before.permissions, role.permissions)
             {
                 return Err(Failure::Denied);
+            }
+            // A padded name would count towards the size of every directory.
+            if role.name != before.name && !displayable(&role.name, MAX_NAME) {
+                return Err(Failure::Invalid);
             }
             Ok((Some(before), Some(role.clone())))
         })())
