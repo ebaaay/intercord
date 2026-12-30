@@ -186,18 +186,56 @@ defmodule Intercord.Gateway.Member.TypingTest do
     type(writer)
     check("alice", %{}, true)
     heard(reader, ["m_alice"])
+  end
 
-    # The reader's own check is running when the change comes.
-    send(reader, {:age, 61_000})
-    send(writer, :rested)
-    type(writer)
-    {from, %{"session" => "bob"}} = command()
+  # The sockets have answered for their sessions, and the channel is not checked yet.
+  defp change(names) do
     LiveFeed.publish_catalog(@origin, id())
-    Process.sleep(100)
+    for _ <- names, do: session_checked()
+    for _ <- names, do: assert_receive({:frames, _, [%{"op" => "event"}]}, 5_000)
+  end
+
+  defp session_checked do
+    {from, %{"op" => "auth", "session" => name}} = command()
+    respond(from, Map.put(active("m_" <> name), :sign_in, name))
+  end
+
+  defp carol_types, do: LiveFeed.publish_typing(@origin, id(), "general", "m_carol")
+
+  test "a reader hears nothing between a change and the check that follows it" do
+    reader = watching("bob")
+    carol_types()
+    heard(reader, ["m_carol"])
+    change(["bob"])
+    carol_types()
+    {from, %{"op" => "channel_read"}} = command()
+    carol_types()
+    silent()
     respond(from, %{})
-    send(writer, :rested)
-    LiveFeed.publish_typing(@origin, id(), "general", "m_carol")
-    refute_receive {:frames, ^reader, [%{"op" => "typing"}]}, 1_200
+    Process.sleep(50)
+    carol_types()
+    heard(reader, ["m_carol"])
+
+    change(["bob"])
+    check("bob", @denied)
+    assert_receive {:frames, ^reader, [%{"op" => "unwatched"}]}, 5_000
+    carol_types()
+    silent()
+  end
+
+  test "a reader's check that began before a change does not count after it" do
+    reader = watching("bob")
+    send(reader, {:age, 61_000})
+    carol_types()
+    {before, %{"op" => "channel_read"}} = command()
+    change(["bob"])
+    respond(before, %{})
+    Process.sleep(50)
+    carol_types()
+    # The next check is asked for and has no answer yet.
+    {_, %{"op" => "channel_read"}} = command()
+    carol_types()
+    refute_receive {:frames, ^reader, [%{"op" => "typing"}]}, 1_500
   end
 
   test "a reader's check counts for a minute, then the next mark passes after a new one" do
