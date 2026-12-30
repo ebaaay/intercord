@@ -465,11 +465,27 @@ fn a_whole_list_has_one_entry_with_every_difference_that_fits() {
         {"key":"available_tags","id":"help","new":"Bug (moderated)"}]});
     let request = replace_channels("owner", 2, channels.clone());
     logs(&mut port, &db, request, expected);
-    let same = logs(&mut port, &db, replace_channels("owner", 3, channels), NONE);
+    let same = logs(
+        &mut port,
+        &db,
+        replace_channels("owner", 3, channels.clone()),
+        NONE,
+    );
     assert_eq!(same["ok"], true);
+    // Another tag with the same name is a change, although it looks the same.
+    let mut retagged = channels;
+    retagged[1]["forum"]["tags"][0]["id"] = json!("bug-2");
+    let expected = json!({"action":11,"changes":[{"key":"available_tags","id":"help",
+        "old":"Bug (moderated)","new":"Bug (moderated)"}]});
+    logs(
+        &mut port,
+        &db,
+        replace_channels("owner", 4, retagged),
+        expected,
+    );
 
     // Too much for one entry, which says so.
-    lists["revision"] = json!(4);
+    lists["revision"] = json!(5);
     lists["roles"]
         .as_array_mut()
         .unwrap()
@@ -758,6 +774,18 @@ fn every_other_action_has_one_entry_that_says_what_changed() {
         "target":thread,"channel":"help","changes":[{"key":"pinned","old":false,"new":true}]}),
     );
     logs(&mut port, &db, update("owner", Some(true), None), NONE);
+    let mut archive = update("owner", None, None);
+    for (archived, was) in [(true, false), (false, true)] {
+        archive["archived"] = json!(archived);
+        archive["nonce"] = json!(test_nonce());
+        logs(
+            &mut port,
+            &db,
+            archive.clone(),
+            json!({"action":111,"target":thread,"channel":"help",
+            "changes":[{"key":"archived","old":was,"new":archived}]}),
+        );
+    }
 
     // The new owner reads that they are.
     let consent = json!({"op":"consent_ownership","session":hash("two"),"revision":0});
@@ -784,4 +812,48 @@ fn every_other_action_has_one_entry_that_says_what_changed() {
     let all = log(&db).find(doc! {}).run().checked();
     let all = all.map(|row| row.checked().to_string()).collect::<String>();
     assert!(!all.contains("Secret") && !all.contains(&code));
+}
+
+#[test]
+#[ignore = "requires pinned MongoDB"]
+fn the_gateway_shows_the_log_with_the_real_worker() {
+    let fixture = Fixture::create();
+    let mut port = Port::start(&fixture);
+    // The gateway takes only IDs of 32 bytes.
+    let [owner, plain, target] = ["c", "g", "k"].map(|one| format!("m_{}", one.repeat(43)));
+    for (id, seed) in [(&owner, "owner"), (&plain, "plain"), (&target, "target")] {
+        assert_eq!(port.send(proof(id, seed, Some(0)))["revision"], 1);
+    }
+    let assigned = json!([{"member":&target,"generation":1,"roleIds":["writer"]}]);
+    let kicked = with(kick("owner", &target, 1, "k"), "reason", json!("Spam"));
+    for request in [
+        role_replace("owner", 0, assigned, json!([])),
+        apply_timeout("owner", &target, 1, 60, "t"),
+        kicked,
+    ] {
+        let reply = port.send(request);
+        assert_eq!(reply["ok"], true, "{reply}");
+    }
+    drop(port);
+    let tokens = ["owner", "plain"].map(|name| format!("{}A", &hash(name)[..42]));
+    let resume = [0, 1].map(|n| proof([&owner, &plain][n], &tokens[n], None));
+    let file = fixture.dir.join("audit-log.json");
+    let body = json!({"tokens":tokens,"resume":resume,"target":&target});
+    fs::write(&file, body.to_string()).unwrap();
+    let mut mix = std::process::Command::new("mix");
+    fixture.configure(&mut mix);
+    let output = mix
+        .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../elixir/gateway"))
+        .env("MIX_ENV", "test")
+        .args(["run", "--no-start"])
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/port/audit_log.exs"
+        ))
+        .arg(env!("CARGO_BIN_EXE_intercord-mongo"))
+        .arg(&file)
+        .output()
+        .unwrap();
+    let said = [output.stdout, output.stderr].map(|text| String::from_utf8(text).unwrap());
+    assert!(output.status.success(), "{}\n{}", said[0], said[1]);
 }
