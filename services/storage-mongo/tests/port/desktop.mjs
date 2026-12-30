@@ -139,6 +139,7 @@ async function ready(route, name) {
         memberDirectory: { version: 1 },
         readState: { version: 1 },
         unreadNotices: { version: 1 },
+        memberTyping: { version: 1 },
         attachmentLimits: { version: 1, maxFileBytes: 1048576, maxFilesPerMessage: 2 }
     });
 }
