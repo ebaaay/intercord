@@ -13,6 +13,7 @@ import type { Channel, Member, Message } from "./chat";
 import { DiscordMessage } from "./DiscordMessage";
 import { RowNavigatorProvider, useRowNavigator } from "./listNavigator";
 import { createRowMemory, focusComposer, limitTabStops } from "./rowFocus";
+import { Reactions } from "./Reactions";
 import { MessageAttachments } from "./MessageAttachments";
 import type { LoadAttachment } from "./picture";
 import type { Reads } from "./memberReads";
@@ -185,6 +186,8 @@ export function Transcript({ ids, record, messages, channel, people, filter, aut
                         parentMember={parent && authors.get(parent.authorId)} />
                     {loadAttachment && message.attachments && <MessageAttachments id={attachmentsId} files={message.attachments} load={loadAttachment}
                         limitTabs={limitTabsSoon} />}
+                    {message.reactions && <Reactions message={message} reacting={actions?.react} limitTabs={limitTabsSoon}
+                        restoreFocus={() => memory.afterDialog(rows.current)} />}
                 </li>;
             })}
             </ol>
