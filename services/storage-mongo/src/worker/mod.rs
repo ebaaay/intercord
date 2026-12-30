@@ -18,6 +18,7 @@ mod community_settings;
 mod config;
 mod departure;
 mod directory;
+mod discord_guild;
 mod discord_history;
 mod dispatch;
 mod forum;
@@ -41,6 +42,7 @@ mod roles_ops;
 pub mod schema;
 mod session;
 mod upgrade;
+mod verify;
 mod voice;
 mod wire;
 mod wire_ids;
@@ -48,9 +50,10 @@ mod wire_ids;
 pub use access::Access;
 pub use dispatch::{commands, Command};
 use dispatch::{Feature, Runner, Worker};
-pub use init::run_init;
+pub use init::{explain_usage, run_init};
 pub use owner_invite::run_owner_invite;
 pub use upgrade::{run_upgrade, Mismatch};
+pub use verify::{run_verify, Verdict};
 
 use super::{changed, rows, Store, StoreError};
 use intercord_storage::admission::{valid_member, Member, Membership, Scope};
@@ -178,6 +181,7 @@ const FEATURES: &[Feature] = &[
     invites::FEATURE,
     message_actions::FEATURE,
     discord_history::FEATURE,
+    discord_guild::FEATURE,
     message_reactions::FEATURE,
     moderation_commands::FEATURE,
     ownership::FEATURE,

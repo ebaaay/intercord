@@ -13,6 +13,7 @@ use super::{
     pairwise, rows,
     schema::{Collection, Index, Kind},
     valid_id,
+    verify::survey::read,
     wire::{request, Digest},
     Failure, Removal, Reply,
 };
@@ -96,6 +97,7 @@ pub(super) const FEATURE: Feature = Feature {
     collections: &[Collection {
         name: "bans",
         required: false,
+        check: read::bans,
         indexes: &[Index {
             keys: &[("_id.origin", 1), ("_id.community", 1), ("discord_id", 1)],
             kind: Kind::UniqueString("discord_id"),

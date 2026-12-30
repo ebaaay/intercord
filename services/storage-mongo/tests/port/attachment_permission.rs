@@ -437,6 +437,7 @@ fn a_closed_channel_closes_its_files() {
 #[ignore = "supply a pinned local mongod for the private temporary server"]
 fn revoked_files_cannot_be_read_or_posted() {
     let fixture = Fixture::create();
+    fixture.skip_final_check("it revokes files by hand");
     let db = fixture.database();
     let mut port = Port::start(&fixture);
     for (letter, seed) in [('a', "owner"), ('b', "author"), ('c', "reader")] {
@@ -525,6 +526,7 @@ fn an_upload_does_not_tell_whether_others_have_the_file() {
 #[ignore = "supply a pinned local mongod for the private temporary server"]
 fn uploads_cannot_outlive_a_kick_or_role_change() {
     let fixture = Fixture::create();
+    fixture.skip_final_check("it removes upload receipts by hand");
     let db = fixture.database();
     let mut one = Port::start(&fixture);
     let mut two = Port::start(&fixture);

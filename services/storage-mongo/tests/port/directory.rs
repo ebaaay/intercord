@@ -142,17 +142,17 @@ fn join(port: &mut Port, member: &str, seed: &str) {
     assert_eq!(port.send(proof(member, seed, Some(0)))["active"], true);
 }
 
-fn role(id: &str, position: u16, color: Value, hoist: bool, permissions: &str) -> Value {
+pub(super) fn role(id: &str, position: u16, color: Value, hoist: bool, permissions: &str) -> Value {
     json!({"id":id,"name":format!("Role {id}"),"position":position,"color":color,"hoist":hoist,
         "permissions":permissions})
 }
 
-fn everyone() -> Value {
+pub(super) fn everyone() -> Value {
     json!({"id":"everyone","name":"@everyone","position":0,"color":null,"hoist":false,
         "permissions":"68608"})
 }
 
-fn set_roles(
+pub(super) fn set_roles(
     port: &mut Port,
     revision: i64,
     roles: Value,
@@ -171,7 +171,7 @@ fn set_roles(
     );
 }
 
-fn channel(id: &str, kind: &str, parent: Option<&str>, position: u16) -> Value {
+pub(super) fn channel(id: &str, kind: &str, parent: Option<&str>, position: u16) -> Value {
     json!({"id":id,"name":id,"type":kind,"parentId":parent,"position":position,"topic":null,
         "slowmode":0,"permissionsMode":"custom","overwrites":[]})
 }
@@ -844,6 +844,7 @@ fn members_who_may_act_on_others_receive_generations() {
 #[ignore = "supply a pinned local mongod for the private temporary server"]
 fn a_large_list_arrives_in_pages_and_one_member_too_many_is_refused() {
     let fixture = Fixture::create();
+    fixture.skip_final_check("it adds members by hand");
     let db = fixture.database();
     let mut port = Port::start(&fixture);
     join(&mut port, &id("a"), "dir-owner");
@@ -864,7 +865,7 @@ fn a_large_list_arrives_in_pages_and_one_member_too_many_is_refused() {
 
 /// Active members written straight to the database, because joining 2,000
 /// times is slow and the admission limit is lower.
-fn fill(db: &Database, count: usize) {
+pub(super) fn fill(db: &Database, count: usize) {
     let rows = (0..count).map(|n| {
         let digest = Sha256::digest(format!("filler {n}").as_bytes());
         let letter = LETTERS.as_bytes()[usize::from(digest[0]) % 64] as char;
@@ -890,6 +891,7 @@ fn median(mut times: Vec<Duration>) -> Duration {
 fn cost_with_many_members_and_channels() {
     for count in [256, 2_000] {
         let fixture = Fixture::create();
+        fixture.skip_final_check("it adds members and messages by hand");
         let db = fixture.database();
         let (owner, member) = (id("a"), id("b"));
         let mut port = Port::start(&fixture);

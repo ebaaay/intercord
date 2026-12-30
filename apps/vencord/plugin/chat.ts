@@ -970,15 +970,16 @@ export function createChat(connect: (address: string) => Connection) {
                 const before = cursor === undefined ? undefined : parseForumThreadCursor(cursor);
                 if (before !== undefined && !directory.forumPagination) throw new Error("Forum pages unavailable");
                 const path = `${base}/threads/${threadId}`;
-                if (!directory.forumPagination) return bound(await read(path, parseForumThreadDetail, "Forum request failed"), threadId);
                 try {
+                    if (!directory.forumPagination) return bound(await read(path, parseForumThreadDetail, "Forum request failed"), threadId);
                     return bound(await read(path + "?limit=50" + (before === undefined ? "" : `&cursor=${cursor}`),
                         doc => parseForumThreadPage(doc, before), "Forum request failed"), threadId);
                 } catch (error) {
+                    const cause = error instanceof Error ? error.cause : undefined;
+                    // The thread is gone, or this member may no longer read it.
+                    if (cause instanceof NotFoundResponse) return "missing" as const;
                     // The host signs its cursors, and stops accepting them once its key changes.
-                    if (before !== undefined && error instanceof Error && error.cause instanceof BadRequestResponse) {
-                        return "expired" as const;
-                    }
+                    if (before !== undefined && cause instanceof BadRequestResponse) return "expired" as const;
                     throw error;
                 }
             },

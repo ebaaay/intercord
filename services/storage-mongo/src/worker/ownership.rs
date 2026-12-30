@@ -6,6 +6,7 @@ use super::{
     pairwise, rows,
     schema::{collection, Collection},
     valid_id,
+    verify::survey::read,
     wire::{optional_non_null, request, Digest},
     Failure, Reply, MAX_GENERATION,
 };
@@ -85,8 +86,9 @@ pub(super) const FEATURE: Feature = Feature {
             name: "ownership",
             required: false,
             indexes: &[],
+            check: read::ownership,
         },
-        collection("ownership_consents"),
+        collection("ownership_consents", read::ownership_consents),
     ],
 };
 

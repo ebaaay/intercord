@@ -14,6 +14,7 @@ mod consent_race;
 mod deadlines;
 mod desktop;
 mod directory;
+mod discord_guild;
 mod discord_history;
 mod faults;
 mod fixture;
@@ -49,6 +50,7 @@ mod transfers;
 mod two_communities;
 mod upgrade;
 mod upload_flood;
+mod verify;
 mod voice;
 
 use fixture::{key, Checked, Fixture, COMMUNITY, ORIGIN};
