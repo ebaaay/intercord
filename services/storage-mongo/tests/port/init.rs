@@ -31,7 +31,7 @@ const SEEDED: [&str; 5] = [
 /// Every collection and index that a community needs, by the server's names.
 /// Written out by hand on purpose. The table in schema.rs drives `--init`, the
 /// checks and the other tests, so an entry lost there would go unnoticed.
-const EXPECTED: [(&str, &[&str]); 29] = [
+const EXPECTED: [(&str, &[&str]); 30] = [
     ("attachment_nonces", &[]),
     ("attachments", &[]),
     (
@@ -59,6 +59,10 @@ const EXPECTED: [(&str, &[&str]); 29] = [
     ("message_changes", &[]),
     ("message_limits", &[]),
     ("message_reactions", &[]),
+    (
+        "message_search",
+        &["_id.origin_1__id.community_1_tokens_1__id.channel_1_at_-1__id.seq_-1"],
+    ),
     (
         "messages",
         &[
@@ -325,7 +329,9 @@ fn creates_what_the_worker_needs() {
         assert_eq!(index_names(&db, name), indexes, "{name}");
         // The first entry describes the collection, then its index on _id.
         let rows = found[name].len() - 2 - indexes.len();
-        assert_eq!(rows, usize::from(SEEDED.contains(&name)), "{name}");
+        // One for each step of `--upgrade`.
+        let steps = usize::from(name == "upgrades");
+        assert_eq!(rows, usize::from(SEEDED.contains(&name)) + steps, "{name}");
     }
 
     let member = format!("m_{}", "a".repeat(43));
@@ -386,12 +392,17 @@ fn the_worker_requires_all_but_five_entries() {
             "message_changes",
             "message_limits",
             "message_reactions",
+            "message_search",
             "ownership",
             "reaction_limits",
             "read_states",
         ];
         fixture.rename(name, "elsewhere");
-        check(&fixture, later.contains(&name));
+        if name == "message_search" {
+            assert!(advice(&fixture).contains("Run `intercord-mongo --upgrade`"));
+        } else {
+            check(&fixture, later.contains(&name));
+        }
         fixture.rename("elsewhere", name);
         // Without those on messages, their receipts and bans, queries are only slower.
         for index in indexes {
@@ -428,6 +439,10 @@ fn the_worker_requires_all_but_five_entries() {
                     other => panic!("{other:?}"),
                 };
                 assert_eq!(options, options_wanted, "{advice}");
+            } else if name == "message_search" {
+                let advice = advice(&fixture);
+                assert!(advice.contains("Run `intercord-mongo --upgrade`"));
+                assert_eq!(advice.lines().count(), 1, "{advice}");
             } else {
                 check(&fixture, false);
             }
@@ -672,7 +687,9 @@ fn two_runs_at_once() {
         check(&fixture, true);
         for name in SEEDED {
             let rows = db.collection::<Document>(name);
-            assert_eq!(rows.count_documents(doc! {}).run().checked(), 2);
+            // One for each step of `--upgrade`.
+            let steps = u64::from(name == "upgrades") + 1;
+            assert_eq!(rows.count_documents(doc! {}).run().checked(), 2 * steps);
         }
         release(&admin);
         clear(&db);

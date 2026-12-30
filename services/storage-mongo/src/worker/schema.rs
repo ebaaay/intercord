@@ -3,7 +3,10 @@
 //! Each feature lists its own. Startup, `--check` and each ping refuse a
 //! database that lacks a required entry, `--init` creates every entry, and
 //! `--verify` checks the rows of every entry with the function it names.
-use super::{chat_commands::LIVE_MESSAGES, corrupt, rows, verify::survey::Check, FEATURES};
+use super::{
+    chat_commands::LIVE_MESSAGES, corrupt, rows, search_index::SEARCH, verify::survey::Check,
+    FEATURES,
+};
 use crate::Store;
 use mongodb::{
     bson::{doc, from_document, Bson, Document},
@@ -319,7 +322,8 @@ impl Store<'_> {
     }
 
     /// What to do about the missing or wrong indexes without which the worker
-    /// runs, but reads far more rows than it needs. For `--check`.
+    /// runs, but reads far more rows than it needs, and about an optional upgrade.
+    /// For `--check`.
     pub(super) fn slow_without(&self) -> MongoResult<Vec<String>> {
         let names = self.db.list_collection_names().run()?;
         let mut advice = Vec::new();
@@ -328,8 +332,23 @@ impl Store<'_> {
                 continue;
             }
             for index in collection.indexes.iter().filter(|index| !index.required) {
-                advice.extend(index.advice(collection.name, &self.indexes(collection.name)?));
+                let found = self.indexes(collection.name)?;
+                // `--upgrade` also creates this one, see below.
+                if collection.name != SEARCH || index.state(&found) == IndexState::Wrong {
+                    advice.extend(index.advice(collection.name, &found));
+                }
             }
+        }
+        // Only `--check` can say it, because the worker runs without.
+        let mut session = self.client.start_session().run()?;
+        if !advice.iter().any(|line| line.contains(SEARCH))
+            && !self.search_complete(&mut session)?
+        {
+            advice.push(
+                "The word index for message search is not complete. Run `intercord-mongo \
+                 --upgrade` to add the messages that it lacks. Everything else works without it."
+                    .to_owned(),
+            );
         }
         Ok(advice)
     }

@@ -12,7 +12,7 @@ use crate::{
         forum::{self, Visibility, POST_CREATED, REPLY_CREATED, THREAD_UPDATED},
         invites, message_actions, message_changes, message_reactions as reactions, pairwise,
         profiles::Profile,
-        read_state, role_commands, upgrade, valid_id, MAX_GENERATION,
+        read_state, role_commands, search_index, upgrade, valid_id, MAX_GENERATION,
     },
     Store,
 };
@@ -986,6 +986,26 @@ pub(in crate::worker) fn message_reactions(
     Ok(())
 }
 
+/// Read before `messages`, which looks for the row of each message.
+pub(in crate::worker) fn message_search(
+    survey: &mut Survey<'_>,
+    row: &Document,
+) -> MongoResult<()> {
+    let (channel, seq) = (text(id(row)?, "channel")?, number(id(row)?, "seq")?);
+    exact(row, &survey.store.message_key(channel, seq))?;
+    time(row, "at")?;
+    let tokens = row.get_array("tokens").map_err(|_| corrupt())?;
+    require(
+        row.len() == 3
+            && valid_id(channel)
+            && seq > 0
+            && tokens.iter().all(|token| token.as_str().is_some()),
+    )?;
+    let place = (survey.name(channel), seq);
+    survey.words.insert(place, search_index::fingerprint(row)?);
+    Ok(())
+}
+
 pub(in crate::worker) fn messages(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
     let (channel, seq) = (text(id(row)?, "channel")?, number(id(row)?, "seq")?);
     if chat::deleted(row)? {
@@ -1014,6 +1034,8 @@ pub(in crate::worker) fn messages(survey: &mut Survey<'_>, row: &Document) -> Mo
             message.reply_to,
         )?)?
     };
+    let words = survey.store.search_row(channel, seq, &message);
+    let words = search_index::fingerprint(&words)?;
     let (author, channel) = (survey.name(&message.author_id), survey.name(channel));
     for file in message.attachments {
         survey.shown.push(Shown {
@@ -1027,6 +1049,12 @@ pub(in crate::worker) fn messages(survey: &mut Survey<'_>, row: &Document) -> Mo
                 sha256: file.sha256,
             },
         });
+    }
+    if survey.words.remove(&(channel, seq)) != Some(words) {
+        survey.note(
+            search_index::SEARCH,
+            "messages without their words, which --upgrade adds",
+        );
     }
     let last = survey.last_message.entry(channel).or_insert(created_at);
     *last = created_at.max(*last);

@@ -306,6 +306,8 @@ pub(in crate::worker) struct Survey<'a> {
     ban_receipts: Vec<rows::ActionReceipt>,
     unban_receipts: Vec<rows::ActionReceipt>,
     messages: HashMap<(Name, i64), Message>,
+    /// The rows of the word index whose message was not read yet.
+    words: HashMap<(Name, i64), Hash>,
     /// The time of the latest message in each channel.
     last_message: HashMap<Name, DateTime>,
     /// The time of the first upload or thread.
@@ -389,6 +391,7 @@ impl<'a> Survey<'a> {
             ban_receipts: Vec::new(),
             unban_receipts: Vec::new(),
             messages: HashMap::new(),
+            words: HashMap::new(),
             last_message: HashMap::new(),
             first_upload_or_thread: None,
             message_receipts: Vec::new(),

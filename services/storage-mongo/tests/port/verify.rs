@@ -459,7 +459,7 @@ fn a_community_in_use_is_sound() {
     unchecked(verify(&fixture), "This community does not exist.");
     assert!(fixture.open(COMMUNITY, "Retro Games"));
     // Nobody has joined yet.
-    assert!(sound(&fixture).starts_with("Checked 5 rows and 0 attachment files."));
+    assert!(sound(&fixture).starts_with("Checked 6 rows and 0 attachment files."));
     let mut port = populate(&fixture);
     let db = fixture.database();
     for collection in collections() {
@@ -639,13 +639,16 @@ fn each_kind_of_damage_is_found() {
             "invites",
             "member_profiles",
             "message_limits",
+            "message_search",
             "ownership_consents",
             "proofs",
             "reaction_limits",
             "read_states",
         ];
         // Reactions come and go, so nothing says that all of them are lost.
-        if !unrecorded.contains(&collection) && collection != "message_reactions" {
+        // The word index is made anew from the messages.
+        let derived = ["message_reactions", "message_search"];
+        if !unrecorded.contains(&collection) && !derived.contains(&collection) {
             spoil(&fixture, &db, collection, "", |rows| rows.clear());
         }
         // The same for one row, whichever it is.
@@ -1164,6 +1167,7 @@ fn changed_details_are_found() {
         "message_changes",
         "message_limits",
         "message_reactions",
+        "message_search",
         "messages",
         "nonces",
         "outbox",
