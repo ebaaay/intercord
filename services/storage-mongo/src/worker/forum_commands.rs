@@ -151,10 +151,10 @@ pub(super) const FEATURE: Feature = Feature {
     ],
     collections: &[
         // Threads are read as a range of whole keys, which the `_id` index serves.
-        collection("forum_messages", read::later),
-        collection("forum_nonces", read::later),
-        collection("forum_threads", read::later),
-        collection("outbox", read::later),
+        collection("forum_messages", read::forum_messages),
+        collection("forum_nonces", read::forum_nonces),
+        collection("forum_threads", read::forum_threads),
+        collection("outbox", read::outbox),
     ],
 };
 
