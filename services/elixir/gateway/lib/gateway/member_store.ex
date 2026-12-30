@@ -376,7 +376,7 @@ defmodule Intercord.Gateway.MemberStore do
   defp reply_limit(%{op: op}) when op in ["attachment_upload", "attachment_get"],
     do: @max_attachment_reply
 
-  defp reply_limit(%{op: "directory"}), do: @max_directory_reply
+  defp reply_limit(%{op: op}) when op in ["directory", "discord_guild"], do: @max_directory_reply
   defp reply_limit(_), do: @max_reply
 
   # The current command may have been carried out. The waiting ones were not.
