@@ -247,10 +247,12 @@ It cannot notice a loss that nothing else records:
 
 - an invite that is gone, or one that has its uses back, and the audit row of one that was revoked,
 - a pending ownership consent, a spent sign-in proof, the receipt of an ownership transfer, the audit row of a role, channel or settings change, or a removed channel that had no messages and was not deleted through `delete_channel`,
-- what is inside `role_config`, if the worker still accepts it: a role, its permissions, its place or its members, or a channel that only `replace_channels` made. If every change so far was made with the commands for one role or one channel, a role that is missing, came back or has permissions it never had is noticed. One that is back to earlier permissions is not,
+- what is inside `role_config`, if the worker still accepts it: a role, its permissions, its place or its members, or the settings, permissions and place of a channel. If every change so far was made with the commands for one role or one channel, a role that is missing, came back or has permissions it never had is noticed. One that is back to earlier permissions is not. Then a channel must also be as its last change left it, apart from its place in the list. The check knows nothing about a channel that was never changed on its own, such as `general` in a new community. If the last change of `general` brought back what it was at first, any earlier version of it passes,
 - an older ban in place of the last one, if the person did not join again in between,
 - who gave the ownership away in the first transfer, if that one has no receipt,
 - the name and picture that a sign-in told,
+- the icon, and the name and `direct` of a community whose settings nobody has saved yet,
+- how someone joined, and the duration and the reason of a timeout,
 - older community settings, or a Discord ID that is missing or belongs to another member,
 - the time of a chat message, as long as the day is right, the time of an edit, and an edit that a later one replaced,
 - which message an edited message answers, and whether it shows another file of the same author in the same channel,
@@ -647,9 +649,9 @@ A mark writes only this row and never `chat_counters`, so it cannot conflict wit
 
 ## Names and pictures
 
-`member_profiles` holds the user name, display name and picture ID that a member's own sign-in told the community. `resume` and `join` take them as `profile`, in the same transaction as the membership check. An author in `discord_messages` has them: without a stored user name `username` is the member key, and without the others `global_name` and `avatar` are null. Whoever has left shows none of them. All three fields are optional text from outside. The Discord ID stays the only identity. No gateway sends a profile yet.
+`member_profiles` holds the user name, display name and picture ID that a member's own sign-in told the community. `resume` and `join` take them as `profile`, in the same transaction as the membership check, and `directory` returns them when the gateway asks with `profiles`. The gateway sends either field only if ping reports `profiles: 1`. An author in `discord_messages` has them too: without a stored user name `username` is the member key, and without the others `global_name` and `avatar` are null. Whoever has left shows none of them. All three fields are optional text from outside. The Discord ID stays the only identity. No gateway sends a profile yet.
 
-Without `profile` the row stays as it was, and an empty one removes it. Leaving, kicks and bans delete it. A changed row also writes the `departures` fence, so that a departure cannot miss it. The worker runs without this collection, and MongoDB creates it with the first row. Operators have nothing to do. An older worker ignores the collection and does not delete a row when a member leaves. Its generation keeps a later membership from showing it. Backups hold the rows as they were when they were made.
+Without `profile` the row stays as it was, and an empty one removes it. Leaving, kicks and bans delete it. A changed row also writes the `departures` fence, so that a departure cannot miss it. The worker runs without this collection, and MongoDB creates it with the first row. Operators have nothing to do. An older worker ignores the collection and does not delete a row when a member leaves. Its generation keeps a later membership from showing it, and the next start of this worker deletes it, without holding up the start. Backups hold the rows as they were when they were made.
 
 ## Public and private forum projection
 

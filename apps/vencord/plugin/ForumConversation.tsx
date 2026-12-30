@@ -1,6 +1,6 @@
 import { Button } from "@components/Button";
 import { classes } from "@utils/misc";
-import { ScrollerAuto, useEffect, useLayoutEffect, useRef, useState } from "@webpack/common";
+import { ScrollerAuto, useCallback, useEffect, useLayoutEffect, useRef, useState } from "@webpack/common";
 import type { ReactNode } from "react";
 
 import { ChannelView, useChannelRecord } from "./ChannelView";
@@ -24,9 +24,14 @@ function ThreadRow({ id, open, children }: { id: string; open: () => void; child
     return <li><button {...useListItem(id)} role={undefined} className="ic-forum-thread" onClick={open}>{children}</button></li>;
 }
 
-export function ForumConversation({ room, expanded, toggle, restoreAdmissionFocus }: {
+export function ForumConversation({ room: given, expanded, toggle, restoreAdmissionFocus }: {
     room: Room; expanded: boolean; toggle: () => void; restoreAdmissionFocus?: (title: HTMLElement | null) => void;
 }) {
+    // The same function on every render, because the readers start again with a new one.
+    const onRevoked = useRef(given.revoked);
+    onRevoked.current = given.revoked;
+    const revoked = useCallback(() => onRevoked.current(), []);
+    const room = { ...given, revoked };
     const { channel, server, ids, session } = room;
     const record = useChannelRecord(channel, ids);
     const [tag, setTag] = useState("");
@@ -170,8 +175,7 @@ export function ForumConversation({ room, expanded, toggle, restoreAdmissionFocu
             onMissing={focused => {
                 if (focused) closedThread.current = openThread.id;
                 setOpenThread(undefined);
-                // The channel may be gone too. Read the directory, because a
-                // refused list would end the visit.
+                // The channel may be gone too, and the directory says so.
                 forum.remove(openThread.id);
                 room.refreshDirectory.current();
             }}

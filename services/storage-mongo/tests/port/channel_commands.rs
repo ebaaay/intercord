@@ -152,7 +152,7 @@ fn hide() -> Value {
 }
 
 /// The save limit counts ten seconds. Later changes in a test are not about it.
-fn forget_the_limit(db: &Database) {
+pub fn forget_the_limit(db: &Database) {
     db.collection::<Document>("audit")
         .update_many(
             doc! {"event":"channel_changed"},
