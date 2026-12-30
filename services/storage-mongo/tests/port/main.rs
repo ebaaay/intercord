@@ -20,6 +20,7 @@ mod fixture;
 mod forum;
 mod forum_limits;
 mod forum_listing;
+mod forum_numbers;
 mod forum_paging;
 mod hierarchy;
 mod init;

@@ -154,21 +154,23 @@ fn durable_forum_posts_replies_and_lifecycle() {
     ));
     assert_eq!(first["ok"], true);
     assert_eq!(first["replay"], false);
-    assert_eq!(first["thread"]["id"], "thread-1");
+    let t1 = first["thread"]["id"].as_str().unwrap().to_owned();
+    let created = number(&first["thread"]["id"]);
+    let starter = format!("fmsg-{}", created + 1);
     assert_eq!(first["thread"]["channelId"], "help");
     assert_eq!(first["thread"]["title"], "How do I fix this?");
     assert_eq!(first["thread"]["authorId"], member);
     assert_eq!(first["thread"]["tags"], json!(["bug"]));
-    assert_eq!(first["thread"]["starterId"], "fmsg-2");
+    assert_eq!(first["thread"]["starterId"], starter);
     assert_eq!(first["thread"]["pinned"], false);
     assert_eq!(first["thread"]["locked"], false);
     assert_eq!(first["thread"]["archived"], false);
     assert_eq!(first["thread"]["visibility"], "public");
-    assert_eq!(first["starter"]["id"], "fmsg-2");
+    assert_eq!(first["starter"]["id"], starter);
     assert_eq!(first["starter"]["authorId"], member);
     assert_eq!(first["starter"]["content"], "The bug details.");
     assert_eq!(first["thread"]["createdAt"], first["starter"]["createdAt"]);
-    assert_eq!(counter_next(&fixture.database()), 2);
+    assert_eq!(counter_next(&fixture.database()), created + 1);
     let db = fixture.database();
     assert_counts(
         &db,
@@ -185,8 +187,8 @@ fn durable_forum_posts_replies_and_lifecycle() {
         .run()
         .checked()
         .unwrap();
-    assert_eq!(outbox.get_i64("order"), Ok(1));
-    assert_eq!(outbox.get_str("thread"), Ok("thread-1"));
+    assert_eq!(outbox.get_i64("order"), Ok(created));
+    assert_eq!(outbox.get_str("thread"), Ok(t1.as_str()));
     assert_eq!(outbox.get_str("channel"), Ok("help"));
     assert_eq!(outbox.get_str("actor"), Ok(member.as_str()));
     let audit = db
@@ -195,7 +197,7 @@ fn durable_forum_posts_replies_and_lifecycle() {
         .run()
         .checked()
         .unwrap();
-    assert_eq!(audit.get_str("starterId"), Ok("fmsg-2"));
+    assert_eq!(audit.get_str("starterId"), Ok(starter.as_str()));
     assert_eq!(audit.get_str("visibility"), Ok("public"));
 
     // Exact retry returns the same receipt without new writes or fence moves.
@@ -210,7 +212,7 @@ fn durable_forum_posts_replies_and_lifecycle() {
     assert_eq!(retry["replay"], true);
     assert_eq!(retry["thread"], first["thread"]);
     assert_eq!(retry["starter"], first["starter"]);
-    assert_eq!(counter_next(&fixture.database()), 2);
+    assert_eq!(counter_next(&fixture.database()), created + 1);
     assert_counts(
         &db,
         &[
@@ -235,36 +237,37 @@ fn durable_forum_posts_replies_and_lifecycle() {
     // A reply bumps activity and its exact retry survives locking/archiving.
     let reply = port.send(forum_reply(
         "forum-member",
-        "thread-1",
+        &t1,
         &reply_nonce,
         "First reply.",
     ));
     assert_eq!(reply["replay"], false);
-    assert_eq!(reply["message"]["id"], "fmsg-3");
+    let replied = number(&reply["message"]["id"]);
+    assert!(replied > created + 1);
     assert_eq!(reply["message"]["authorId"], member);
     assert_eq!(reply["message"]["content"], "First reply.");
-    assert_eq!(reply["thread"]["id"], "thread-1");
+    assert_eq!(reply["thread"]["id"], t1);
     assert!(
         reply["thread"]["activityAt"].as_str().unwrap()
             >= first["thread"]["activityAt"].as_str().unwrap()
     );
-    assert_eq!(counter_next(&fixture.database()), 3);
+    assert_eq!(counter_next(&fixture.database()), replied);
     let reply_retry = port.send(forum_reply(
         "forum-member",
-        "thread-1",
+        &t1,
         &reply_nonce,
         "First reply.",
     ));
     assert_eq!(reply_retry["replay"], true);
     assert_eq!(reply_retry["message"], reply["message"]);
-    assert_eq!(counter_next(&fixture.database()), 3);
+    assert_eq!(counter_next(&fixture.database()), replied);
     port.reject(
-        forum_reply("forum-member", "thread-1", &reply_nonce, "Changed reply."),
+        forum_reply("forum-member", &t1, &reply_nonce, "Changed reply."),
         "conflict",
     );
 
-    let detail = port.send(forum_thread("forum-member", "thread-1"));
-    assert_eq!(detail["thread"]["id"], "thread-1");
+    let detail = port.send(forum_thread("forum-member", &t1));
+    assert_eq!(detail["thread"]["id"], t1);
     assert_eq!(
         detail["messages"],
         json!([first["starter"], reply["message"]])
@@ -273,19 +276,12 @@ fn durable_forum_posts_replies_and_lifecycle() {
     // Ordinary members cannot change lifecycle; the owner and an
     // administrator can. Locked and archived threads reject fresh replies.
     port.reject(
-        forum_update(
-            "forum-member",
-            "thread-1",
-            &test_nonce(),
-            Some(true),
-            None,
-            None,
-        ),
+        forum_update("forum-member", &t1, &test_nonce(), Some(true), None, None),
         "denied",
     );
     let pinned = port.send(forum_update(
         "forum-owner",
-        "thread-1",
+        &t1,
         &owner_pin_nonce,
         Some(true),
         None,
@@ -293,11 +289,11 @@ fn durable_forum_posts_replies_and_lifecycle() {
     ));
     assert_eq!(pinned["replay"], false);
     assert_eq!(pinned["thread"]["pinned"], true);
-    assert_eq!(counter_next(&fixture.database()), 4);
+    assert_eq!(counter_next(&fixture.database()), replied + 1);
 
     let archived = port.send(forum_update(
         "forum-admin",
-        "thread-1",
+        &t1,
         &test_nonce(),
         None,
         None,
@@ -305,12 +301,12 @@ fn durable_forum_posts_replies_and_lifecycle() {
     ));
     assert_eq!(archived["thread"]["archived"], true);
     port.reject(
-        forum_reply("forum-member", "thread-1", &test_nonce(), "Denied."),
+        forum_reply("forum-member", &t1, &test_nonce(), "Denied."),
         "denied",
     );
     let archived_replay = port.send(forum_reply(
         "forum-member",
-        "thread-1",
+        &t1,
         &reply_nonce,
         "First reply.",
     ));
@@ -318,13 +314,13 @@ fn durable_forum_posts_replies_and_lifecycle() {
     let archived_list = port.send(forum_list("forum-member", "help"));
     assert!(archived_list["threads"].as_array().unwrap().is_empty());
     assert_eq!(
-        port.send(forum_thread("forum-member", "thread-1"))["messages"],
+        port.send(forum_thread("forum-member", &t1))["messages"],
         json!([first["starter"], reply["message"]])
     );
 
     let locked = port.send(forum_update(
         "forum-owner",
-        "thread-1",
+        &t1,
         &test_nonce(),
         None,
         Some(true),
@@ -333,27 +329,28 @@ fn durable_forum_posts_replies_and_lifecycle() {
     assert_eq!(locked["thread"]["archived"], false);
     assert_eq!(locked["thread"]["locked"], true);
     port.reject(
-        forum_reply("forum-member", "thread-1", &test_nonce(), "Denied."),
+        forum_reply("forum-member", &t1, &test_nonce(), "Denied."),
         "denied",
     );
     let unlocked = port.send(forum_update(
         "forum-owner",
-        "thread-1",
+        &t1,
         &test_nonce(),
         None,
         Some(false),
         None,
     ));
     assert_eq!(unlocked["thread"]["locked"], false);
-    assert_eq!(counter_next(&fixture.database()), 7);
+    assert_eq!(counter_next(&fixture.database()), replied + 4);
     let second_reply = port.send(forum_reply(
         "forum-member",
-        "thread-1",
+        &t1,
         &test_nonce(),
         "Second reply.",
     ));
-    assert_eq!(second_reply["message"]["id"], "fmsg-8");
-    assert_eq!(counter_next(&fixture.database()), 8);
+    let again = number(&second_reply["message"]["id"]);
+    assert!(again > replied + 4);
+    assert_eq!(counter_next(&fixture.database()), again);
 
     // Owner-configured required and restricted tags are enforced, while an
     // administrator may use restricted tags.
@@ -411,8 +408,10 @@ fn durable_forum_posts_replies_and_lifecycle() {
         &["bug"],
         "Second body.",
     ));
-    assert_eq!(second["thread"]["id"], "thread-9");
-    assert_eq!(second["starter"]["id"], "fmsg-10");
+    let t2 = second["thread"]["id"].as_str().unwrap();
+    let second_created = number(&second["thread"]["id"]);
+    assert!(second_created > again);
+    assert_eq!(number(&second["starter"]["id"]), second_created + 1);
     let admin_post = port.send(forum_post(
         "forum-admin",
         "help",
@@ -421,8 +420,9 @@ fn durable_forum_posts_replies_and_lifecycle() {
         &["bug", "verified"],
         "Admin body.",
     ));
-    assert_eq!(admin_post["thread"]["id"], "thread-11");
-    assert_eq!(admin_post["starter"]["id"], "fmsg-12");
+    let last = number(&admin_post["starter"]["id"]);
+    assert!(last > second_created + 2);
+    assert_eq!(number(&admin_post["thread"]["id"]), last - 1);
     assert_eq!(admin_post["thread"]["tags"], json!(["bug", "verified"]));
 
     // Channel metadata survives a role replacement that only edits overwrites.
@@ -445,7 +445,7 @@ fn durable_forum_posts_replies_and_lifecycle() {
 
     // Exactly one audit and outbox row per successful forum operation, and
     // the counter fence reflects every accepted mutation.
-    assert_eq!(counter_next(&fixture.database()), 12);
+    assert_eq!(counter_next(&fixture.database()), last);
     assert_counts(
         &db,
         &[
@@ -484,10 +484,7 @@ fn durable_forum_posts_replies_and_lifecycle() {
     // Threads persisted before visibility was introduced remain public in
     // public listings and exact reads.
     db.collection::<Document>("forum_threads")
-        .update_one(
-            doc! {"_id.thread": "thread-9"},
-            doc! {"$unset": {"visibility": ""}},
-        )
+        .update_one(doc! {"_id.thread": t2}, doc! {"$unset": {"visibility": ""}})
         .run()
         .checked();
     let legacy_list = port.send(forum_list("forum-member", "help"));
@@ -495,7 +492,7 @@ fn durable_forum_posts_replies_and_lifecycle() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|item| item["thread"]["id"] == "thread-9")
+        .find(|item| item["thread"]["id"] == t2)
         .expect("legacy public thread must remain listed");
     assert_eq!(legacy_item["thread"]["visibility"], "public");
 
@@ -503,7 +500,7 @@ fn durable_forum_posts_replies_and_lifecycle() {
     // for exact public retries and expose the new public visibility field.
     db.collection::<Document>("forum_threads")
         .update_one(
-            doc! {"_id.thread": "thread-1"},
+            doc! {"_id.thread": &t1},
             doc! {"$unset": {"visibility": ""}},
         )
         .run()
@@ -545,7 +542,7 @@ fn durable_forum_posts_replies_and_lifecycle() {
     );
     let legacy_reply = port.send(forum_reply(
         "forum-member",
-        "thread-1",
+        &t1,
         &reply_nonce,
         "First reply.",
     ));
@@ -554,7 +551,7 @@ fn durable_forum_posts_replies_and_lifecycle() {
     assert_eq!(legacy_reply["message"], reply["message"]);
     let legacy_update = port.send(forum_update(
         "forum-owner",
-        "thread-1",
+        &t1,
         &owner_pin_nonce,
         Some(true),
         None,
@@ -562,7 +559,7 @@ fn durable_forum_posts_replies_and_lifecycle() {
     ));
     assert_eq!(legacy_update["replay"], true);
     assert_eq!(legacy_update["thread"], pinned["thread"]);
-    assert_eq!(counter_next(&fixture.database()), 12);
+    assert_eq!(counter_next(&fixture.database()), last);
 }
 
 #[test]
@@ -753,10 +750,10 @@ fn forum_private_threads_are_author_and_moderator_only() {
         "Only the author and moderators can read this.",
         "private",
     ));
-    assert_eq!(created["thread"]["id"], "thread-1");
-    assert_eq!(created["thread"]["starterId"], "fmsg-2");
+    let t1 = created["thread"]["id"].as_str().unwrap().to_owned();
+    let first = number(&created["thread"]["starterId"]);
+    assert_eq!(first, number(&created["thread"]["id"]) + 1);
     assert_eq!(created["thread"]["visibility"], "private");
-    let t1 = "thread-1".to_owned();
     let stored = fixture
         .database()
         .collection::<Document>("forum_threads")
@@ -765,7 +762,7 @@ fn forum_private_threads_are_author_and_moderator_only() {
         .checked()
         .unwrap();
     assert_eq!(stored.get_str("visibility"), Ok("private"));
-    assert_eq!(counter_next(&fixture.database()), 2);
+    assert_eq!(counter_next(&fixture.database()), first);
 
     // Exact retry returns the private receipt; changing visibility under the
     // same nonce conflicts and increments nothing.
@@ -793,7 +790,7 @@ fn forum_private_threads_are_author_and_moderator_only() {
         ),
         "conflict",
     );
-    assert_eq!(counter_next(&fixture.database()), 2);
+    assert_eq!(counter_next(&fixture.database()), first);
 
     // A second member owns a separate private thread. Public lists never
     // expose either one, and non-moderators only list their own private rows.
@@ -806,10 +803,11 @@ fn forum_private_threads_are_author_and_moderator_only() {
         "A separate private thread.",
         "private",
     ));
-    assert_eq!(other_created["thread"]["id"], "thread-3");
+    let t2 = other_created["thread"]["id"].as_str().unwrap().to_owned();
+    let second = number(&other_created["starter"]["id"]);
+    assert!(second > first + 1);
     assert_eq!(other_created["thread"]["visibility"], "private");
-    let t2 = "thread-3".to_owned();
-    assert_eq!(counter_next(&fixture.database()), 4);
+    assert_eq!(counter_next(&fixture.database()), second);
 
     assert!(port.send(forum_list("private-author", "help"))["threads"]
         .as_array()
@@ -902,7 +900,8 @@ fn forum_private_threads_are_author_and_moderator_only() {
         "Author follow-up.",
     ));
     assert_eq!(reply["thread"]["visibility"], "private");
-    assert_eq!(reply["message"]["id"], "fmsg-5");
+    let replied = number(&reply["message"]["id"]);
+    assert!(replied > second);
     let reply_audit = fixture
         .database()
         .collection::<Document>("audit")
@@ -923,7 +922,7 @@ fn forum_private_threads_are_author_and_moderator_only() {
     let mut invalid_post = forum_post("private-other", "help", &test_nonce(), "Bad", &[], "Body");
     invalid_post["visibility"] = json!(null);
     port.reject(invalid_post, "invalid");
-    assert_eq!(counter_next(&fixture.database()), 5);
+    assert_eq!(counter_next(&fixture.database()), replied);
 
     // Archived private threads are discoverable only by moderators, remain
     // readable by their author by exact ID, and cannot cross list cursors.
@@ -986,7 +985,7 @@ fn forum_private_threads_are_author_and_moderator_only() {
         true
     );
     port.reject(forum_thread("private-other", &t1), "not_found");
-    assert_eq!(counter_next(&fixture.database()), 6);
+    assert_eq!(counter_next(&fixture.database()), replied + 1);
 
     // Worker restart preserves visibility and the author/moderator boundary.
     drop(port);
@@ -1022,7 +1021,7 @@ fn forum_private_threads_are_author_and_moderator_only() {
         thread_ids(&port.send(archived_after_restart)),
         vec![t1.clone()]
     );
-    assert_eq!(counter_next(&fixture.database()), 6);
+    assert_eq!(counter_next(&fixture.database()), replied + 1);
     assert_counts(
         &fixture.database(),
         &[
@@ -1125,26 +1124,30 @@ fn forum_restart_generation_and_binding_enforcement() {
         &["bug"],
         "Persisted starter body.",
     ));
-    assert_eq!(created["thread"]["id"], "thread-1");
-    assert_eq!(created["starter"]["id"], "fmsg-2");
+    let t1 = created["thread"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        number(&created["starter"]["id"]),
+        number(&created["thread"]["id"]) + 1
+    );
     let reply = port.send(forum_reply(
         "forum-member",
-        "thread-1",
+        &t1,
         &restart_reply,
         "Persisted reply body.",
     ));
-    assert_eq!(reply["message"]["id"], "fmsg-3");
+    let replied = number(&reply["message"]["id"]);
+    assert!(replied > number(&created["starter"]["id"]));
     let pinned = port.send(forum_update(
         "forum-member",
-        "thread-1",
+        &t1,
         &restart_pin,
         Some(true),
         None,
         None,
     ));
     assert_eq!(pinned["thread"]["pinned"], true);
-    assert_eq!(counter_next(&fixture.database()), 4);
-    let detail = port.send(forum_thread("forum-member", "thread-1"));
+    assert_eq!(counter_next(&fixture.database()), replied + 1);
+    let detail = port.send(forum_thread("forum-member", &t1));
     assert_eq!(
         detail["messages"],
         json!([created["starter"], reply["message"]])
@@ -1154,14 +1157,11 @@ fn forum_restart_generation_and_binding_enforcement() {
     // durable forum state, nonces, audit/outbox rows, or the counter fence.
     drop(port);
     let mut port = Port::start(&fixture);
-    port.reject(forum_thread("forum-member", "thread-1"), "unauthorized");
+    port.reject(forum_thread("forum-member", &t1), "unauthorized");
     port.reject(forum_list("forum-member", "help"), "unauthorized");
     assert!(port.send(proof(&owner, "forum-owner-restart", None))["active"] == true);
     assert!(port.send(proof(&member, "forum-member-restart", None))["active"] == true);
-    assert_eq!(
-        port.send(forum_thread("forum-member-restart", "thread-1")),
-        detail
-    );
+    assert_eq!(port.send(forum_thread("forum-member-restart", &t1)), detail);
     let post_replay = port.send(forum_post(
         "forum-member-restart",
         "help",
@@ -1175,7 +1175,7 @@ fn forum_restart_generation_and_binding_enforcement() {
     assert_eq!(post_replay["starter"], created["starter"]);
     let reply_replay = port.send(forum_reply(
         "forum-member-restart",
-        "thread-1",
+        &t1,
         &restart_reply,
         "Persisted reply body.",
     ));
@@ -1183,7 +1183,7 @@ fn forum_restart_generation_and_binding_enforcement() {
     assert_eq!(reply_replay["message"], reply["message"]);
     let pin_replay = port.send(forum_update(
         "forum-member-restart",
-        "thread-1",
+        &t1,
         &restart_pin,
         Some(true),
         None,
@@ -1191,15 +1191,16 @@ fn forum_restart_generation_and_binding_enforcement() {
     ));
     assert_eq!(pin_replay["replay"], true);
     assert_eq!(pin_replay["thread"], pinned["thread"]);
-    assert_eq!(counter_next(&fixture.database()), 4);
+    assert_eq!(counter_next(&fixture.database()), replied + 1);
     let fresh_reply = port.send(forum_reply(
         "forum-member-restart",
-        "thread-1",
+        &t1,
         &test_nonce(),
         "After worker restart.",
     ));
-    assert_eq!(fresh_reply["message"]["id"], "fmsg-5");
-    assert_eq!(counter_next(&fixture.database()), 5);
+    let last = number(&fresh_reply["message"]["id"]);
+    assert!(last > replied + 1);
+    assert_eq!(counter_next(&fixture.database()), last);
 
     // A deliberate mongod crash and restart recovers the committed state.
     drop(port);
@@ -1218,7 +1219,7 @@ fn forum_restart_generation_and_binding_enforcement() {
     let mut port = Port::start(&fixture);
     assert!(port.send(proof(&owner, "forum-owner-crash", None))["active"] == true);
     assert!(port.send(proof(&member, "forum-member-crash", None))["active"] == true);
-    let recovered = port.send(forum_thread("forum-member-crash", "thread-1"));
+    let recovered = port.send(forum_thread("forum-member-crash", &t1));
     assert_eq!(recovered["thread"]["pinned"], true);
     assert_eq!(recovered["messages"].as_array().unwrap().len(), 3);
     assert_eq!(recovered["messages"][0], created["starter"]);
@@ -1245,7 +1246,7 @@ fn forum_restart_generation_and_binding_enforcement() {
     assert_eq!(help["canSend"], false);
     assert_eq!(help["canPost"], true);
     assert!(help.get("latestMessageId").is_none());
-    assert_eq!(counter_next(&fixture.database()), 5);
+    assert_eq!(counter_next(&fixture.database()), last);
 
     // Departure advances the generation and revokes the old session. The
     // administrator role was bound to generation 1, so the rejoined member
@@ -1255,18 +1256,15 @@ fn forum_restart_generation_and_binding_enforcement() {
         true
     );
     port.reject(forum_list("forum-member-crash", "help"), "unauthorized");
+    port.reject(forum_thread("forum-member-crash", &t1), "unauthorized");
     port.reject(
-        forum_thread("forum-member-crash", "thread-1"),
-        "unauthorized",
-    );
-    port.reject(
-        forum_reply("forum-member-crash", "thread-1", &test_nonce(), "Denied."),
+        forum_reply("forum-member-crash", &t1, &test_nonce(), "Denied."),
         "unauthorized",
     );
     port.reject(
         forum_update(
             "forum-member-crash",
-            "thread-1",
+            &t1,
             &test_nonce(),
             Some(false),
             None,
@@ -1282,7 +1280,7 @@ fn forum_restart_generation_and_binding_enforcement() {
     port.reject(
         forum_update(
             "forum-member-rejoin",
-            "thread-1",
+            &t1,
             &test_nonce(),
             Some(false),
             None,
@@ -1291,7 +1289,7 @@ fn forum_restart_generation_and_binding_enforcement() {
         "denied",
     );
     assert_eq!(
-        port.send(forum_thread("forum-member-rejoin", "thread-1"))["messages"],
+        port.send(forum_thread("forum-member-rejoin", &t1))["messages"],
         recovered["messages"]
     );
     let rejoin_replay = port.send(forum_post(
@@ -1304,7 +1302,7 @@ fn forum_restart_generation_and_binding_enforcement() {
     ));
     assert_eq!(rejoin_replay["replay"], true);
     assert_eq!(rejoin_replay["thread"], created["thread"]);
-    assert_eq!(counter_next(&fixture.database()), 5);
+    assert_eq!(counter_next(&fixture.database()), last);
 
     // A grant is not authority by itself: removing the persisted canonical
     // Discord binding invalidates reads, writes, lifecycle, and replay.
@@ -1316,18 +1314,15 @@ fn forum_restart_generation_and_binding_enforcement() {
         .run()
         .checked();
     port.reject(forum_list("forum-member-rejoin", "help"), "unauthorized");
+    port.reject(forum_thread("forum-member-rejoin", &t1), "unauthorized");
     port.reject(
-        forum_thread("forum-member-rejoin", "thread-1"),
-        "unauthorized",
-    );
-    port.reject(
-        forum_reply("forum-member-rejoin", "thread-1", &test_nonce(), "Denied."),
+        forum_reply("forum-member-rejoin", &t1, &test_nonce(), "Denied."),
         "unauthorized",
     );
     port.reject(
         forum_update(
             "forum-member-rejoin",
-            "thread-1",
+            &t1,
             &test_nonce(),
             Some(false),
             None,
@@ -1348,7 +1343,7 @@ fn forum_restart_generation_and_binding_enforcement() {
     );
     assert!(port.send(proof(&member, "forum-member-restore", None))["active"] == true);
     assert_eq!(
-        port.send(forum_thread("forum-member-rejoin", "thread-1"))["thread"]["id"],
-        "thread-1"
+        port.send(forum_thread("forum-member-rejoin", &t1))["thread"]["id"],
+        t1
     );
 }

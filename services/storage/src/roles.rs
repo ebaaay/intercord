@@ -669,6 +669,10 @@ impl RoleEditor {
         role.position < self.top
     }
 
+    pub fn can_move(&self, role: &Role, position: u16) -> bool {
+        role.position == position || self.can_edit(role)
+    }
+
     pub fn can_change_bits(&self, before: u64, after: u64) -> bool {
         (before ^ after) & !self.own == 0
     }

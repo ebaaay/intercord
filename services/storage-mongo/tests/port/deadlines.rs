@@ -543,6 +543,13 @@ fn no_voice_seat_while_a_kick_is_undecided() {
         within(&mut port, 1_000, seat("member")).0,
         refused("unavailable")
     );
+    let review = json!({"op":"voice_review","seats":[{
+        "member":format!("m_{}", "b".repeat(43)),"generation":1,"channel":"voice","seat":"listen"
+    }]});
+    assert_eq!(
+        within(&mut port, 1_000, review.clone()).0,
+        refused("unavailable")
+    );
     // Commands whose answer does not outlive the check go on.
     let auth = json!({"op":"auth","session":hash("owner")});
     assert_eq!(within(&mut port, 1_000, auth).0["ok"], true);
@@ -551,4 +558,5 @@ fn no_voice_seat_while_a_kick_is_undecided() {
     assert!(kicked(&fixture));
     port.reject(seat("member"), "unauthorized: kicked");
     assert_eq!(port.send(seat("owner"))["ok"], true);
+    assert_eq!(port.send(review), json!({"ok":true,"allowed":[false]}));
 }
