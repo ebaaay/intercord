@@ -6,6 +6,7 @@
 // See docs/member-directory.md. The guest lab uses parseChannels in chat.ts.
 import type { Channel, Directory, Member, Role } from "./chat";
 import { parseForumConfig } from "./forum";
+import { memberLabels, type Profile, profileOf } from "./memberProfile";
 import { color, identifier, nameColor, record, snowflake } from "./validation";
 
 const SECTIONS = 66;
@@ -51,6 +52,8 @@ interface Row {
     discordId?: string;
     generation?: number;
     roleIds: string[];
+    // What the community says their sign-in told it.
+    profile?: Profile;
 }
 
 // Never changed in place. A failed or overtaken read leaves the last one usable.
@@ -214,7 +217,9 @@ function parseRow(value: unknown, letter: string): Row {
     const doc = object(value);
     const id = memberId(doc.id);
     if (id[2] !== letter) invalid("member group");
+    const profile = profileOf(doc);
     return {
+        ...Object.keys(profile).length > 0 && { profile },
         id, roleIds: unique(rows(doc.roleIds, 249).map(identifier), role => role),
         ..."discordId" in doc && { discordId: snowflake(doc.discordId) },
         ..."generation" in doc && { generation: whole(doc.generation, 1, Number.MAX_SAFE_INTEGER) }
@@ -269,15 +274,18 @@ export function applyDirectory(state: DirectoryState, value: unknown): { state: 
 export function projectDirectory({ head, latest, members }: DirectoryState): Directory {
     if (!head) return invalid("missing head");
     const index = new Map(head.roles.map(role => [role.id, role]));
-    const people = Array.from(members.values()).flat().map((row): Member => {
+    const rows = Array.from(members.values()).flat();
+    const labels = memberLabels(rows, head.roles.map(role => role.name));
+    const people = rows.map((row): Member => {
         const roles = row.roleIds.map(id => {
             const role = index.get(id);
             return !role || id === "everyone" ? invalid("role assignment") : role;
         }).sort((a, b) => b.position - a.position);
         const group = roles.find(role => role.hoist);
         return {
-            id: row.id, name: "Member " + row.id.slice(2, 10), roles, roleIds: roles.map(role => role.id),
+            id: row.id, name: labels.get(row.id)!, roles, roleIds: roles.map(role => role.id),
             ...row.discordId && { discordId: row.discordId }, ...row.generation && { generation: row.generation },
+            ...row.profile && { profile: row.profile },
             roleId: group?.id ?? "everyone", role: group?.name ?? "Members",
             // Empty means the text color of the theme, which any theme can show.
             color: nameColor(roles) ?? ""

@@ -18,7 +18,7 @@ A host offers it with `"memberDirectory": {"version": 1}` in the community metad
 | Categories | Members who see a channel in it. Also empty ones for the owner, `ADMINISTRATOR` and `MANAGE_CHANNELS`, if they may see the category |
 | `revision` of roles and channels | Only the owner, because it also counts hidden changes |
 
-The Discord user ID is the one in the signed proof at sign-in. A member who joined before proofs carried it has none until they sign in again. The proof has no user name or avatar, so the host knows neither. The Discord ID is never used to decide what someone may do.
+The Discord user ID is the one in the signed proof at sign-in. A member who joined before proofs carried it has none until they sign in again. The proof has no user name or avatar. A desktop app can ask the sign-in service for them as a [second signed statement](../services/identity/discord-identity.md#profile-statement), and the directory passes them to clients that the host's worker knows to ask for. They are what the community claims: the member's details say so, and only the Discord ID tells people apart. A picture is only Discord's ID of it, and the client loads it from Discord's own picture server. The Discord ID is never used to decide what someone may do.
 
 Channels are sent in order without their positions, because gaps would show where hidden channels are.
 

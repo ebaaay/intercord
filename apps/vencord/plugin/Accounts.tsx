@@ -4,6 +4,8 @@ import { useEffect, useRef, useState } from "@webpack/common";
 
 import { membership } from "./api";
 import { forgetCommunity } from "./memberLifetime";
+import { forumMemberName } from "./memberProfile";
+import { membersAt } from "./SettingsScreen";
 import { memberVisits } from "./Workspace";
 
 type SignedIn = Awaited<ReturnType<NonNullable<typeof membership>["signedIn"]>>[number];
@@ -33,7 +35,7 @@ export function Accounts() {
         {!!rows?.length && <ul>{rows.map(row => <li key={row.address}>
             <div>
                 <strong><bdi>{row.name}</bdi></strong>
-                <span>Member {row.memberId.slice(2, 10)} · <bdi>{row.origin}</bdi></span>
+                <span><bdi>{forumMemberName(membersAt(row.address), row.memberId)}</bdi> · <bdi>{row.origin}</bdi></span>
             </div>
             <Button size="small" variant="secondary" aria-label={`Sign out of ${row.name}`} onClick={() => signOut(row)}>Sign out</Button>
         </li>)}</ul>}

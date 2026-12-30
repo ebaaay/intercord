@@ -37,3 +37,71 @@ export function joinDisclosure({ username, global_name, avatar }: Profile) {
     const list = parts.length ? parts.join(", ") + " and " + last : last;
     return "This community keeps your Discord " + list + ", and shows it to its members.";
 }
+
+// Discord's own server, so that no community learns who looks at a picture. Both
+// parts have been checked to be digits and hex.
+export function pictureAddress(discordId: string, avatar: string) {
+    return `https://cdn.discordapp.com/avatars/${discordId}/${avatar}.png?size=80`;
+}
+
+// Words that sound like a rank or like Discord's mentions.
+const reserved = ["everyone", "here", "system", "owner", "admin", "administrator", "moderator", "mod", "unknownmember"];
+
+// Characters that show nothing or only a gap.
+const unseen = /[\p{Default_Ignorable_Code_Point}\p{Cf}\p{White_Space}\u2800]/gu;
+const look = (text: string) => text.normalize("NFKC").replace(unseen, "").toLowerCase();
+
+// What a reader takes a name for: also without punctuation and symbols, unless
+// there is nothing else.
+const sound = (text: string) => look(text).replace(/[\p{P}\p{S}]/gu, "") || look(text);
+
+// Latin letters beside those of another alphabet in one word, which can look the
+// same. The scripts of East Asia have none, and names there mix them.
+const mixed = /^(?=.*\p{Script=Latin})(?=.*(?![\p{Script=Latin}\p{Script=Common}\p{Script=Inherited}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}])\p{L})/u;
+
+// The neutral label, also between other signs.
+const neutral = /^[^\p{L}\p{N}]*member[^\p{L}\p{N}]+[\w-]{8}[^\p{L}\p{N}]*$/u;
+
+type Person = { id: string; profile?: Profile; };
+
+// Somebody without a name here, such as an author who has left.
+export function neutralName(id: string) {
+    return "Member " + id.slice(2, 10);
+}
+
+// What every screen calls a member. `memberLabels` has chosen the name.
+export function forumMemberName(members: { id: string; name: string; }[], id: string) {
+    return members.find(member => member.id === id)?.name ?? neutralName(id);
+}
+
+// What each member is called on screen. Anybody can copy a name, so one that
+// sounds like a rank or like the neutral label is not used. Where several go by
+// the same name, all of them get the user name beside it, and nobody keeps the
+// plain one. So does a name with brackets, or it could copy "Ann (ann1)" as a
+// whole.
+export function memberLabels(people: Person[], roles: string[]) {
+    const ranks = new Set([...reserved, ...roles.map(sound)]);
+    // Only an ordinary space ends a word. A thin one looks like none.
+    const taken = (text: string) => !look(text) || ranks.has(sound(text)) || text.split(" ").some(word => mixed.test(word)) ||
+        neutral.test(text.normalize("NFKC").replace(/[\p{Default_Ignorable_Code_Point}\p{Cf}]/gu, "").toLowerCase());
+    const names = new Map<string, number>();
+    for (const { profile: { global_name, username } = {} } of people) {
+        for (const key of new Set([global_name, username].flatMap(text => text ? [sound(text)] : []))) {
+            names.set(key, (names.get(key) ?? 0) + 1);
+        }
+    }
+
+    const chosen = people.map(({ id, profile: { global_name: name, username } = {} }) => {
+        const short = id.slice(2, 10);
+        const handle = username && !taken(username) ? username : undefined;
+        // Wide gaps could push what follows out of sight.
+        const shown = name && !taken(name) ? name.replace(/[\p{White_Space}\u2800]+/gu, " ").trim() : handle;
+        if (!shown) return { id, label: neutralName(id) };
+        const beside = names.get(sound(shown))! > 1 || /\p{Ps}.*\p{Pe}/u.test(look(shown));
+        return { id, label: beside ? `${shown} (${handle ?? short})` : shown, exact: `${shown} (${short})` };
+    });
+    // Only a community that invents people has two with one user name.
+    const finished = new Map<string, number>();
+    for (const { label } of chosen) finished.set(look(label), (finished.get(look(label)) ?? 0) + 1);
+    return new Map(chosen.map(({ id, label, exact }) => [id, finished.get(look(label))! > 1 && exact ? exact : label]));
+}

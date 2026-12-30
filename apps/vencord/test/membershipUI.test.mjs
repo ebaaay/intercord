@@ -753,16 +753,19 @@ test("closed admission, failed discovery and expired sessions do not enter publi
 
 test("joining says which name and picture the community keeps", async () => {
     const shares = { username: "ann.smith", global_name: "Ann", avatar: "0123456789abcdef0123456789abcdef" };
-    for (const [given, kept] of [
-        [shares, 'display name "Ann", user name @ann.smith and picture'],
-        [{ username: "ann.smith" }, "user name @ann.smith"],
-        [undefined]
+    for (const [given, poster, kept] of [
+        [shares, "Ann", 'display name "Ann", user name @ann.smith and picture'],
+        [{ username: "ann.smith" }, "ann.smith", "user name @ann.smith"],
+        // Sounds like a rank, so the member list will not call them that either.
+        [{ global_name: "Admin" }, "Member " + alice.slice(2, 10), 'display name "Admin"'],
+        [undefined, "Member " + alice.slice(2, 10)]
     ]) {
         const ui = fixture({ signIn: () => ({ ...inactive, ...given && { shares: given } }) });
         await setImmediate();
         ui.action("Sign in to join")();
         await setImmediate();
         assert.equal(ui.screen.title, "You're not a member yet");
+        assert.ok(ui.screen.detail.includes("post messages as " + poster + "."), ui.screen.detail);
         if (kept) assert.ok(ui.screen.detail.includes("This community keeps your Discord " + kept + ", and shows it to its members."));
         else assert.doesNotMatch(ui.screen.detail, /keeps your/);
         ui.close();

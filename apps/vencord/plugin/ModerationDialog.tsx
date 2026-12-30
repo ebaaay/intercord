@@ -88,12 +88,16 @@ function generationOf(server: Directory, target: Target) {
     return server.members.find(member => member.id === target.id)?.generation;
 }
 
-// Two members can have the same short name. Then the ID says which one this is.
-// Only the community vouches for it, as in the details of a member.
-function whoIsMeant(server: Directory, target: Target) {
-    if (!target.alike && !server.members.some(member => member.name === target.name && member.id !== target.id)) return undefined;
-    const discordId = target.discordId ?? server.members.find(member => member.id === target.id)?.discordId;
-    return "Someone else here has the same short name. " + (discordId
+// A name is only what the community claims, and two members can have the same
+// short one. Then the ID says which one this is. Only the community vouches for
+// it, as in the details of a member.
+function whoIsMeant(server: Directory, target: Target, before?: Directory["members"][number]) {
+    // Somebody who leaves meanwhile can still be banned, so keep saying who it is.
+    const person = server.members.find(member => member.id === target.id) ?? before;
+    const alike = target.alike || server.members.some(member => member.name === target.name && member.id !== target.id);
+    if (!alike && !person?.profile) return undefined;
+    const discordId = target.discordId ?? person?.discordId;
+    return (alike ? "Someone else here has the same short name. " : "") + (discordId
         ? `This community says this is the Discord account ${discordId}. Nobody has checked that.`
         : `This one has the Intercord ID ${target.id}.`);
 }
@@ -109,6 +113,7 @@ interface Props {
 export function ModerationDialog({ modal, source, target, kind, onDone }: Props) {
     const [server, setServer] = useState(source.current);
     const [ended, setEnded] = useState(source.ended);
+    const [listed] = useState(() => source.current().members.find(member => member.id === target.id));
     // The membership that this window is about. Never act on a later one.
     const [generation] = useState(() => generationOf(source.current(), target));
     const [seconds, setSeconds] = useState(durations[0][0]);
@@ -204,7 +209,7 @@ export function ModerationDialog({ modal, source, target, kind, onDone }: Props)
     }
 
     const notice = refusal ? refusals[refusal] : changed ? rejoined : failure;
-    const meant = whoIsMeant(server, target);
+    const meant = whoIsMeant(server, target, listed);
     const locked = busy || !!unclear;
     const fieldId = "ic-moderation-reason";
     // Discord also uses the title as the name for screen readers, so it is text.

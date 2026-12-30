@@ -49,6 +49,8 @@ A desktop build trusts one sign-in service, run by the Intercord project. Its ad
 | --- | --- |
 | Sign-in service, run by the Intercord project | Your Discord sign-in and basic profile, your IP address, and which community you are signing in to |
 | Community operator | Your Discord user ID, display name, user name and picture ID, a member ID for that community, your IP address and what you post. Never a Discord password or token |
+| Other members of the community | Your Discord user ID, display name, user name and picture, and what you post where they can read |
+| Discord | Its picture server sees your IP address and which members' pictures you load, as in Discord's own servers. The community does not learn who looks at a picture |
 
 Connections go to port 443 with ordinary public certificate checks. If any address for a name is private or reserved, the client refuses the name. It connects only to the addresses it checked, follows no redirects, sends no cookies and ignores proxy settings. Replies have a size limit and five seconds.
 

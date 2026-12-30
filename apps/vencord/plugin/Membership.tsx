@@ -17,7 +17,7 @@ import { activePinSelector } from "./messageKeys";
 import { pressGuard } from "./pressGuard";
 import { forgetInvite, waitingInvite } from "./inviteCodes";
 import { pastedInvite } from "./inviteTarget";
-import { joinDisclosure } from "./memberProfile";
+import { joinDisclosure, memberLabels } from "./memberProfile";
 import { failureText } from "./signInFailure";
 import { record } from "./validation";
 import type { EditableChannel, OwnerChannelSnapshot } from "./channelCatalog";
@@ -94,7 +94,6 @@ export interface MemberVisit {
     origin: string;
     id: string;
     memberId: string;
-    memberLabel: string;
     admissionFocus?: AdmissionFocus;
     // Settles once a session that is over shows so.
     check: () => void | Promise<void>;
@@ -266,7 +265,6 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
 
     function ready(host: Destination, status: Extract<MembershipStatus, { memberId: string; }>) {
         const { memberId } = status;
-        const memberLabel = "Member " + memberId.slice(2, 10);
         function verify(next: MembershipStatus) {
             if (next.state === "expired") return expired();
             if (next.state !== status.state || !("memberId" in next) || next.memberId !== memberId) disconnected(next);
@@ -274,12 +272,13 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
         if (status.state === "inactive") {
             admissionFocus?.cancel();
             const code = waitingInvite(address);
-            // What the community keeps about this person besides their ID.
+            // What others will call this person, and what the community keeps.
+            const poster = memberLabels([{ id: memberId, profile: status.shares }], []).get(memberId)!;
             const kept = joinDisclosure(status.shares ?? {});
             const screen = prompt("You're not a member yet",
                 (host.direct
-                    ? "Join to appear in the member list and read and post messages as " + memberLabel + "."
-                    : (code ? "The invite you pasted is filled in. Join" : "Enter an invite code to join") + " and post as " + memberLabel + ".") +
+                    ? "Join to appear in the member list and read and post messages as " + poster + "."
+                    : (code ? "The invite you pasted is filled in. Join" : "Enter an invite code to join") + " and post as " + poster + ".") +
                     (kept && " " + kept),
                 host.direct ? { label: "Join community", run: () => exchange(host, memberId) }
                     : { label: "Join with invite", invite: true, code, run: input => {
@@ -360,7 +359,7 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
                 }
             },
             onEnding(lifetime) { if (current === screen) readLifetime = lifetime; },
-            visit, memberId, memberLabel, domain: host.domain, origin: host.origin, id: host.id, admissionFocus,
+            visit, memberId, domain: host.domain, origin: host.origin, id: host.id, admissionFocus,
             check: () => check(),
             disconnect: () => { if (current === screen) disconnected(); },
             async signOut() {

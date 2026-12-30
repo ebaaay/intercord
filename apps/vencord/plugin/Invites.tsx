@@ -8,8 +8,10 @@ import { Modal, openModal, React, Select, TextInput, useEffect, useRef, useState
 import type { Invite, InviteCreated } from "./api";
 import { inviteText } from "./inviteCodes";
 import type { InviteActions } from "./inviteActions";
+import { forumMemberName } from "./memberProfile";
 import type { Pin } from "./rail";
 import { formatWait } from "./rateLimit";
+import { membersAt } from "./SettingsScreen";
 
 const choiceIdPrefix = "ic-invite-choice-";
 
@@ -187,7 +189,7 @@ export function InviteManager({ modal, pin, actions }: { modal: RenderModalProps
         {list && (list.invites.length ? <ul className="ic-invites" aria-label="Invites">
             {list.invites.map(invite => {
                 const who = invite.inviter === null ? "Added by the operator"
-                    : invite.inviter === actions.memberId ? "Made by you" : "Made by Member " + invite.inviter.slice(2, 10);
+                    : invite.inviter === actions.memberId ? "Made by you" : "Made by " + forumMemberName(membersAt(pin.address), invite.inviter);
                 const left = invite.maxUses === null ? `${invite.remaining} left`
                     : `${invite.maxUses - invite.remaining} of ${invite.maxUses} used`;
                 const asked = confirming === invite.id;

@@ -83,6 +83,9 @@ const supplemental = {
 };
 
 // Unknown endpoints get Discord's own 404 shape. The client treats that as missing data.
+// One transparent pixel stands for every member picture.
+const pixel = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGBgAAAABQABpfZFQAAAAABJRU5ErkJggg==", "base64");
+
 export function answerApi(method, path) {
   const json = (status, value) => ({status, contentType: "application/json", body: JSON.stringify(value)});
   // Without this record the client treats the open channel as deleted and leaves it.
@@ -90,6 +93,7 @@ export function answerApi(method, path) {
   if (method === "GET" && path.endsWith("/channels/" + thread.id)) return json(200, thread);
   if (method === "GET" && path.endsWith("/channels/" + channel.id + "/messages")) return json(200, messages);
   if (method === "GET" && /\/channels\/\d+\/messages$/.test(path)) return json(200, []);
+  if (method === "GET" && /^\/avatars\/\d+\/\w+\.png$/.test(path)) return {status: 200, contentType: "image/png", body: pixel};
   if (method === "POST" && /\/(?:science|metrics(?:\/v2)?)$/.test(path)) return {status: 204};
   return json(404, {message: "404: Not Found", code: 0});
 }
