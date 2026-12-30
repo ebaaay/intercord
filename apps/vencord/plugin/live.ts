@@ -23,6 +23,8 @@ export interface LiveEvents {
     reads?(): void;
     // Another channel than the watched one has a new message. Also opt-in.
     unread?(channel: string, message: string): void;
+    // These members are typing in the watched channel. Also opt-in.
+    typing?(members: string[]): void;
 }
 
 export type LiveConnect = (query: string, handlers: LiveHandlers) => LiveSocket;
@@ -61,6 +63,20 @@ function parseUnread(text: string): { channel: string; message: string; } | unde
     }
 }
 
+function parseTyping(text: string): { channel: string; members: string[]; } | undefined {
+    if (typeof text !== "string" || text.length > 1024) return;
+    try {
+        const { op, channel, members, ...rest } = JSON.parse(text);
+        if (op !== "typing" || Object.keys(rest).length || typeof channel !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(channel) ||
+            !Array.isArray(members) ||
+            members.length < 1 || members.length > 10 ||
+            members.some(id => typeof id !== "string" || !/^m_[A-Za-z0-9_-]{43}$/.test(id))) return;
+        return { channel, members };
+    } catch {
+        return;
+    }
+}
+
 export function parseLiveFrame(text: string): (Cursor & { op: "ready" | "reset" | "event" | "pong" | "catalog" | "activity"; kind?: "create" | "update" | "delete"; }) | undefined {
     if (typeof text !== "string" || text.length > 1024) return;
     try {
@@ -79,7 +95,7 @@ export function parseLiveFrame(text: string): (Cursor & { op: "ready" | "reset" 
 
 // One subscription per channel. The socket only signals that the authoritative
 // history may have changed. No message content or credentials pass through it.
-export function createLive(connect: LiveConnect, { invalidate, status, revoked, messages, reads, unread }: LiveEvents) {
+export function createLive(connect: LiveConnect, { invalidate, status, revoked, messages, reads, unread, typing }: LiveEvents) {
     let cursor: Cursor | undefined;
     let retry = 1000;
     let timer: ReturnType<typeof setTimeout>;
@@ -87,14 +103,28 @@ export function createLive(connect: LiveConnect, { invalidate, status, revoked, 
     let socket: LiveSocket | undefined;
     let connected = false;
     let watched: string | undefined;
+    let lastTyping = -Infinity;
     let refused = false;
     let again: ReturnType<typeof setTimeout>;
 
     function ask(channel: string | null) {
         try {
-            socket?.send(JSON.stringify({ op: "watch", channel }));
+            socket?.send(JSON.stringify({ op: "watch", channel, ...typing && channel !== null && { typing: true } }));
         } catch {
             // The heartbeat finds a broken socket, and the next one asks again.
+        }
+    }
+
+    // This member is typing in the watched channel. The host takes one mark in five
+    // seconds and counts from its own check, so leave it some room.
+    function typed() {
+        const now = performance.now();
+        if (!typing || !connected || refused || watched === undefined || now - lastTyping < 5500) return;
+        lastTyping = now;
+        try {
+            socket?.send(JSON.stringify({ op: "typing", channel: watched }));
+        } catch {
+            // As above. A lost mark needs no repeat.
         }
     }
 
@@ -161,6 +191,11 @@ export function createLive(connect: LiveConnect, { invalidate, status, revoked, 
             if (reads && ready && text === '{"op":"reads"}') return reads();
             const news = unread && ready ? parseUnread(text) : undefined;
             if (news) return unread?.(news.channel, news.message);
+            const mark = typing && ready ? parseTyping(text) : undefined;
+            if (mark) {
+                if (!refused && mark.channel === watched) typing?.(mark.members);
+                return;
+            }
             const notice = messages && ready ? parseNotice(text) : undefined;
             if (notice) {
                 // An answer about a channel that was left meanwhile means nothing.
@@ -244,5 +279,5 @@ export function createLive(connect: LiveConnect, { invalidate, status, revoked, 
     }
 
     start();
-    return { stop, watch };
+    return { stop, watch, typed };
 }
