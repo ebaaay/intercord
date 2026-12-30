@@ -65,7 +65,8 @@ fn start() -> (Fixture, Port) {
 #[test]
 #[ignore = "requires pinned MongoDB"]
 fn rank_and_permissions_are_checked_for_every_role_command() {
-    let (_fixture, mut port) = start();
+    let (fixture, mut port) = start();
+    let audit = fixture.database().collection::<Document>("audit");
     ok(
         &mut port,
         apply_timeout("owner", &member("muted"), 1, 600, "mute"),
@@ -129,6 +130,14 @@ fn rank_and_permissions_are_checked_for_every_role_command() {
             if position != 0 && position < top {
                 ok(&mut port, remove);
                 configure(&mut port, "owner", 0, MANAGE_ROLES);
+                // This matrix isolates hierarchy. The receipt test checks the burst limit.
+                audit
+                    .update_many(
+                        doc! {"event":"role_changed"},
+                        doc! {"$set":{"createdAt":DateTime::from_millis(0)}},
+                    )
+                    .run()
+                    .checked();
             } else {
                 port.reject(remove, "denied");
             }
