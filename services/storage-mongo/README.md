@@ -237,7 +237,9 @@ A line that starts with `Note` is not damage:
 It cannot notice a loss that nothing else records:
 
 - an invite that is gone, or one that has its uses back, and the audit row of one that was revoked,
-- a pending ownership consent, a spent sign-in proof, the receipt of an ownership transfer, the audit row of a role, channel or settings change, or a removed channel that had no messages and was not deleted through `delete_channel`,
+- a pending ownership consent, a spent sign-in proof, the receipt of an ownership transfer, the audit row of a role, channel or settings change, or a removed channel that was not deleted through `delete_channel`,
+- what is inside `role_config`, if the worker still accepts it: a role, its permissions or its members, or a channel that only `replace_channels` made,
+- who gave the ownership away, in a transfer without a receipt,
 - older community settings, or a Discord ID that is missing or belongs to another member,
 - several collections that are all from the same older moment, for example `members` and `audit`. Always restore a whole backup.
 
