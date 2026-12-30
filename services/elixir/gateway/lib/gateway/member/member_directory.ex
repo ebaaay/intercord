@@ -16,7 +16,7 @@ defmodule Intercord.Gateway.Member.MemberDirectory do
 
   alias Intercord.Gateway.{MemberProof, MemberStore}
   alias Intercord.Gateway.Member.{Directory, Fields}
-  import Intercord.Gateway.Member.Fields, only: [valid_id?: 1, strictly_increasing?: 1]
+  import Intercord.Gateway.Member.Fields, only: [valid_id?: 1, strictly_increasing?: 1, valid_stored_text?: 2]
   import Intercord.Gateway.MemberGateway, only: [bearer: 1]
 
   @max_revision Fields.max_revision()
@@ -27,7 +27,6 @@ defmodule Intercord.Gateway.Member.MemberDirectory do
   @alphabet ~c"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
   @max_permissions 18_446_744_073_709_551_615
   @max_members 5_000
-  @hidden_text ~r/[\p{Cc}\p{Cs}\p{Zl}\p{Zp}\x{061C}\x{200E}\x{200F}\x{202A}-\x{202E}\x{2066}-\x{2069}]/u
   @kinds ["category", "text", "announcement", "forum", "voice"]
 
   # One change makes every client ask at once, which can fill the queue of the
@@ -200,7 +199,7 @@ defmodule Intercord.Gateway.Member.MemberDirectory do
        ) do
     acts = can["moderate"] or can["kick"] or can["ban"]
 
-    valid_id?(id) and valid_text?(name, 100) and is_integer(position) and position in 0..249 and
+    valid_id?(id) and valid_stored_text?(name, 100) and is_integer(position) and position in 0..249 and
       (id == "everyone") == (position == 0) and is_boolean(hoist) and
       (is_nil(color) or (is_binary(color) and Regex.match?(~r/\A#[0-9A-Fa-f]{6}\z/, color))) and
       map_size(role) == 5 + Enum.count([can["manageRoles"], acts], & &1) and
@@ -218,7 +217,7 @@ defmodule Intercord.Gateway.Member.MemberDirectory do
   defp valid_permissions?(_), do: false
 
   defp valid_channel?(%{"id" => id, "name" => name, "type" => type} = channel) when type in @kinds,
-    do: valid_id?(id) and valid_text?(name, 100) and valid_kind?(channel, type)
+    do: valid_id?(id) and valid_stored_text?(name, 100) and valid_kind?(channel, type)
 
   defp valid_channel?(_), do: false
 
@@ -229,7 +228,7 @@ defmodule Intercord.Gateway.Member.MemberDirectory do
          type
        )
        when is_integer(slowmode) and slowmode in 0..21_600 do
-    (is_nil(category) or valid_id?(category)) and (is_nil(topic) or valid_text?(topic, 1024)) and
+    (is_nil(category) or valid_id?(category)) and (is_nil(topic) or valid_stored_text?(topic, 1024)) and
       valid_rights?(channel, type)
   end
 
@@ -253,17 +252,6 @@ defmodule Intercord.Gateway.Member.MemberDirectory do
     categories = for %{"type" => "category", "id" => id} <- channels, into: MapSet.new(), do: id
     Enum.all?(channels, &(is_nil(&1["categoryId"]) or &1["categoryId"] in categories))
   end
-
-  # The worker counts characters without the spaces around them and stores the
-  # text as it came. A limit on the raw bytes would refuse the whole directory
-  # because of one padded name.
-  defp valid_text?(value, max) when is_binary(value) do
-    trimmed = String.trim(value)
-
-    length(String.to_charlist(trimmed)) in 1..max and not Regex.match?(@hidden_text, value)
-  end
-
-  defp valid_text?(_, _), do: false
 
   defp unique?(items, key), do: length(Enum.uniq_by(items, key)) == length(items)
 end

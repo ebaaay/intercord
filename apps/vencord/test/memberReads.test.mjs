@@ -17,8 +17,8 @@ function createHost(positions) {
     return host;
 }
 
-function openDevice(host, { readState = { version: 1 }, latest = { general: 5, news: 3 }, globals, refreshWhenShown = () => () => {} } = {}) {
-    const metadata = { readState };
+function openDevice(host, { readState = { version: 1 }, unreadNotices, latest = { general: 5, news: 3 }, globals, refreshWhenShown = () => () => {} } = {}) {
+    const metadata = { readState, unreadNotices };
     const ui = createRuntime({ globals: { setTimeout: (run, ms) => ms <= 1000 && setImmediate(run), clearTimeout() {}, Math: Object.assign(Object.create(Math), { random: () => 0 }), ...globals } });
     const shown = {}, badges = [], notices = [], followed = [];
     let ending;
@@ -45,7 +45,7 @@ function openDevice(host, { readState = { version: 1 }, latest = { general: 5, n
         api: { community: async () => (host.directories = (host.directories ?? 0) + 1, {
             id: "retro", origin: session.origin, domain: session.domain, name: "Retro", canSend: true, memberId: alice,
             members: [{ id: alice, name: "Alice" }], channels: Object.entries(latest).map(([id, number]) => text(id, number)),
-            ...metadata.readState && { readState: metadata.readState }
+            ...metadata.readState && { readState: metadata.readState }, ...metadata.unreadNotices && { unreadNotices: metadata.unreadNotices }
         }) },
         refreshWhenShown,
         directoryLive: { watchDirectory: (...args) => { followed.push(args[4]); return wait(); }, nextDirectoryUpdate: wait, unwatchDirectory() {} },
@@ -143,6 +143,25 @@ test("a visitor in Vencord Web keeps local marks, also on a host with read state
     assert.equal(shown.conversation.arrived, undefined);
     assert.ok(shown.conversation.room.publicDirectory, "the open channel follows the public stream");
     assert.ok(badges.every(([, , unread]) => !unread));
+});
+
+test("a new message in a channel that was never opened shows at once, without another request", async () => {
+    const host = createHost({ general: 5, news: 3 });
+    const { ui, unread, badges, followed, shown, tell } = openDevice(host, { unreadNotices: { version: 1 }, latest: { general: 5, news: 3, fresh: undefined } });
+    await ui.settle();
+    assert.deepEqual({ ...followed[0] }, { reads: true, unread: true });
+    assert.deepEqual(unread(), []);
+    const { directories } = host;
+    tell({ unread: [["fresh", "msg-1"], ["news", "msg-2"], ["gone", "msg-9"]] });
+    await ui.settle();
+    assert.deepEqual(unread(), ["fresh"], "an older message changes nothing");
+    assert.deepEqual(badges.at(-1), ["1", "host.test", true]);
+    assert.equal(host.directories, directories);
+    // "Mark As Read" uses the directory's newest message.
+    const { latestMessageId } = shown.channels.channels.find(({ id }) => id === "fresh");
+    shown.channels.read.markRead("fresh", latestMessageId);
+    await ui.settle();
+    assert.deepEqual(unread(), []);
 });
 
 test("a host without read state keeps the old behaviour and gets no request", async () => {

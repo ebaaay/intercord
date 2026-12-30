@@ -35,10 +35,10 @@ export interface ReplyDraft {
     attempt?: { key: string; nonce: string; };
 }
 
-export function ForumThreadView({ room, thread, tags, onBack, onUpdated, threadReload, limited, waitSeconds, setLimited, draft, update }: {
+export function ForumThreadView({ room, thread, tags, onBack, onMissing, onUpdated, threadReload, limited, waitSeconds, setLimited, draft, update }: {
     limited: ActiveLimit | undefined; waitSeconds: number; setLimited: (limit: ActiveLimit | undefined) => void;
     draft: ReplyDraft; update: (change: (draft: ReplyDraft) => ReplyDraft) => void;
-    room: Room; thread: ForumThread; tags: ForumTag[]; onBack: () => void; onUpdated: (thread: ForumThread) => void;
+    room: Room; thread: ForumThread; tags: ForumTag[]; onBack: () => void; onMissing: (focused: boolean) => void; onUpdated: (thread: ForumThread) => void;
     threadReload: React.MutableRefObject<(idle?: boolean) => void>;
 }) {
     const { address, server: { origin, id, members, canSend }, channel, session, revoked } = room;
@@ -59,6 +59,8 @@ export function ForumThreadView({ room, thread, tags, onBack, onUpdated, threadR
     const restart = useRef<() => Promise<void>>(async () => {});
     const page = useRef<HTMLDivElement>(null);
     const heading = useRef<HTMLHeadingElement>(null);
+    // Replies that the member may no longer read must not stay on the screen.
+    const leave = () => onMissing(!!page.current?.contains(document.activeElement));
     const focusReply = () => page.current?.querySelector<HTMLElement>(".ic-forum-composer textarea")?.focus();
     useLayoutEffect(() => focusHeading(heading.current), []);
     // Sending disables the form, which drops focus.
@@ -89,6 +91,7 @@ export function ForumThreadView({ room, thread, tags, onBack, onUpdated, threadR
                 const result = unlessLimited(await ForumApi.forumThread(address, origin, id, channel.id, thread.id, session.visit));
                 if (stopped || generation !== latest) return;
                 if (result === "revoked") return revoked();
+                if (result === "missing") return leave();
                 if (result === "expired") throw new Error("Unexpected forum thread response");
                 restUntil.current = 0;
                 setLoaded(old => ({
@@ -158,6 +161,7 @@ export function ForumThreadView({ room, thread, tags, onBack, onUpdated, threadR
             const result = unlessLimited(await ForumApi.forumThread(address, origin, id, channel.id, thread.id, session.visit, cursor));
             if (!current.open) return;
             if (result === "revoked") return revoked();
+            if (result === "missing") return leave();
             // This place in the thread is lost, so go on from the newest page.
             if (result === "expired") {
                 await restart.current();

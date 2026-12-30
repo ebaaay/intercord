@@ -5,7 +5,7 @@ import test from "node:test";
 import example from "../../../packages/protocol/examples/discovery.json" with { type: "json" };
 import { createRuntime, modules } from "./componentRuntime.mjs";
 
-const { BadRequestResponse, createChat, UnauthorizedResponse } = modules["./chat"];
+const { BadRequestResponse, createChat, NotFoundResponse, UnauthorizedResponse } = modules["./chat"];
 const { parseForumThreadPage, parseMemberForumRequest } = modules["./forum"];
 const { prependReplies, refreshThread } = modules["./forumThreadPages"];
 
@@ -160,6 +160,17 @@ test("only a cursor that the host refuses is expired", async () => {
     await assert.rejects(pages.read(cursor(51)), /Forum request failed/);
 });
 
+test("a thread that the host no longer shows is missing, on every kind of read", async () => {
+    const gone = () => new NotFoundResponse("404");
+    const pages = await client({ forumPagination: { version: 1 } }, gone(), gone(), new Error("500"));
+    assert.equal(await pages.read(), "missing");
+    assert.equal(await pages.read(cursor(51)), "missing");
+    await assert.rejects(pages.read(), /Forum request failed/);
+    const old = await client({}, gone(), new Error("500"));
+    assert.equal(await old.read(), "missing");
+    await assert.rejects(old.read(), /Forum request failed/);
+});
+
 // Rows are 100 high. The scroller holds them after a 40 high header and button.
 function layout() {
     const scroller = { scrollTop: 0, height: 600 };
@@ -196,18 +207,18 @@ async function open(read, reply) {
     const { scroller, place, top, distance, ScrollerAuto } = layout();
     const ui = createRuntime({ commit: place });
     const { ForumThreadView } = ui.load("ForumThreadView.tsx", "ForumThreadView", { ScrollerAuto, forum: { forumThread: read, forumReply: reply } });
-    const ended = [], reload = { current() {} };
+    const ended = [], missing = [], reload = { current() {} };
     const session = { visit: "visit", memberId: alice, check() {}, disconnect() {} };
     const channel = { id: "help", canPost: true, canModerate: false };
     const show = () => ui.render(ForumThreadView, {
         room: { address, server: { origin: example.origin, id, members: [], canSend: true }, channel, session, revoked: () => ended.push(true) },
-        thread, tags: [], onBack() {}, onUpdated() {}, threadReload: reload,
+        thread, tags: [], onBack() {}, onMissing: () => missing.push(true), onUpdated() {}, threadReload: reload,
         limited: undefined, waitSeconds: 0, setLimited() {}, draft: { text: reply ? "Hello" : "" }, update() {}
     });
     show();
     await ui.settle();
     return {
-        ui, scroller, top, ended, distance, scrolled: () => scroller.scrolled(),
+        ui, scroller, top, ended, missing, distance, scrolled: () => scroller.scrolled(),
         shown: () => ui.all(({ props }) => props.className === "ic-forum-message").map(node => Number(node.key.slice(5))),
         async press(label) { ui.button(label).props.onClick(); await ui.settle(); },
         async close() { ui.render(() => null, {}); await ui.settle(); },
@@ -268,6 +279,17 @@ test("a failed older page can be retried and a revoked one ends the view", async
     const revoked = await open((...args) => args[6] ? answers[0]() : Promise.resolve(serve(100)));
     await revoked.press("Load older replies");
     assert.deepEqual(revoked.ended, [true]);
+});
+
+test("a missing thread closes on a refresh and on older replies, and only then", async () => {
+    for (const act of [view => view.refresh(), view => view.press("Load older replies")]) {
+        for (const [failure, closes] of [[new NotFoundResponse("404"), true], [new Error("500"), false], [new BadRequestResponse("400"), false]]) {
+            const pages = await client({ forumPagination: { version: 1 } }, serve(100), failure, serve(100));
+            const view = await open((...args) => pages.read(args[6]));
+            await act(view);
+            assert.deepEqual([view.missing, view.ended], [closes ? [true] : [], []], failure.message);
+        }
+    }
 });
 
 test("a cursor from an old host key starts the thread again from its newest replies", async () => {

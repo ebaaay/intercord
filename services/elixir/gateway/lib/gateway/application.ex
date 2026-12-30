@@ -1,10 +1,12 @@
 defmodule Intercord.Gateway.Application do
   use Application
 
-  alias Intercord.Gateway.{Endpoint, LabStore, LiveFeed, MemberConfig, MemberStore, NoticeTurns, ReadFeed, Retro, WebSocketFile}
+  alias Intercord.Gateway.{Endpoint, LabStore, LiveFeed, MemberConfig, MemberStore, NoticeTurns, ReadFeed, Retro, UnreadFeed, WebSocketFile}
 
   @impl true
   def start(_type, _args) do
+    Intercord.Gateway.CrashLog.install()
+
     # As with the guest lab, a test runner with the HTTP server disabled
     # must not read an operator's real keys or launch its persistence worker.
     profile = if Application.fetch_env!(:gateway, Endpoint)[:server], do: MemberConfig.load!()
@@ -23,6 +25,7 @@ defmodule Intercord.Gateway.Application do
             ReadFeed,
             {Intercord.Gateway.UploadSlots, []},
             NoticeTurns,
+            UnreadFeed,
             LiveFeed,
             Endpoint,
             # Last, so that its end takes nothing else down.

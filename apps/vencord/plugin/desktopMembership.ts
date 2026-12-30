@@ -1,4 +1,4 @@
-import { type Connection, BadRequestResponse, createChat, ForbiddenResponse, NonceConflict, type Removal, UnauthorizedResponse, UnavailableResponse } from "./chat";
+import { type Connection, BadRequestResponse, createChat, ForbiddenResponse, NonceConflict, NotFoundResponse, type Removal, UnauthorizedResponse, UnavailableResponse } from "./chat";
 import { createHostSessionCoordinator } from "./hostSessionCoordinator";
 import { parseOffer, type WireFormat } from "./identityWire";
 import type { MemberRoute } from "./memberRoute";
@@ -188,18 +188,20 @@ function session(route: Driver, owner: Owner, target: Destination) {
                         if (error instanceof Error && error.message === "Upload stopped") throw error;
                         // Attachment denial can mean a missing file or a channel
                         // permission change. A message or forum write can race
-                        // with a lock or a role change, and one channel can be
-                        // hidden. Session failures use HTTP 401.
+                        // with a lock or a role change, and one channel or forum
+                        // can be hidden. Session failures use HTTP 401.
                         if (error instanceof ForbiddenResponse &&
                             (path.startsWith(base + "/channels/") || path === base + "/attachments" || path.startsWith(base + "/attachments/") ||
-                                write && (/^\/v1\/channels\/[^/]+\/messages$/.test(path) ||
-                                    parseMemberForumRequest(id, write.method, path, write.body)))) throw error;
+                                write && /^\/v1\/channels\/[^/]+\/messages$/.test(path) ||
+                                parseMemberForumRequest(id, request.method, path, write?.body))) throw error;
                         if (error instanceof ForbiddenResponse || error instanceof UnauthorizedResponse) {
                             stop("disconnected");
                             throw new ForbiddenResponse("Member access revoked");
                         }
                         if (error instanceof NonceConflict || error instanceof BadRequestResponse ||
                             error instanceof RateLimitedResponse) throw error;
+                        // The open thread closes, and nothing else does.
+                        if (error instanceof NotFoundResponse && !write && parseMemberForumRequest(id, "GET", path) === "forum-thread") throw error;
                     }
                     throw new Error("Member request failed");
                 }

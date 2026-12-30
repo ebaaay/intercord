@@ -134,6 +134,24 @@ column and the reader's own row.
 - "Who reacted" reads the partition in member order and filters by emoji.
 - The limit per member needs a conditional update on one row.
 
+## Message search
+
+MongoDB keeps one `message_search` row per live message, with its author and
+different words, and changes it in the transaction of the message. ScyllaDB has
+no index over several channels at once and no such transaction. There a separate
+search service is fed from the change log.
+
+- It lags behind and can miss an entry, so every hit must be read again: the
+  message must exist, contain the words and be in a channel that the member may
+  read now. A hit that fails tells the member nothing.
+- A deletion must reach the service, and be repeated until it has, because the
+  words of a deleted message may not stay there.
+- Posts are not in the change log today. They need an entry too, or a second feed.
+- Words come from the same function `search_index::tokens`, for storing and for
+  asking. After a change of that function, every message must be fed again.
+- The service can be made anew from the messages, so it needs no backup. Until
+  that has finished, the host offers no search.
+
 ## Forum write limits
 
 The limit on forum posts and replies needs its own table, partitioned by
@@ -187,6 +205,15 @@ it up by its full key. The limit of ten changes in ten seconds counts the rows o
 one actor and event, so it needs a table like the one for forum writes. MongoDB
 saves the change, the receipt and the shared write fence in one transaction. An
 adapter must not confirm a change whose receipt may be missing.
+
+## Audit log
+
+An entry for people to read, beside the receipt of the action. Partition by scope
+and month and cluster by `entry` descending, a time-based number that no other
+row counts. A page then reads at most three partitions, from the newest. Give the
+rows a time to live of 45 days. MongoDB saves the entry with its action in one
+transaction. An adapter must write both in one logged batch or repeat the entry,
+under the same number, until it is stored.
 
 ## Durable events
 

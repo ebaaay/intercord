@@ -308,8 +308,7 @@ test("private forum threads stay hidden from another member without revoking its
     const privatePosted = await native.forumPost(event, address, origin, id, "help", validPrivatePost, aliceVisit);
     await joinVisitor(event, bobVisit, "102", bob);
     const before = state.requests.length;
-    await assert.rejects(native.forumThread(event, address, origin, id, "help", privatePosted.thread.id, bobVisit),
-        /Forum request failed/);
+    assert.equal(await native.forumThread(event, address, origin, id, "help", privatePosted.thread.id, bobVisit), "missing");
     assert.equal(state.requests.length, before + 1);
     assert.deepEqual(await native.status(event, bobVisit), { state: "active", memberId: bob });
     assert.deepEqual(await native.forumList(event, address, origin, id, "help", bobVisit, { visibility: "private" }),
@@ -442,6 +441,25 @@ test("forum revocation disconnects the visit and sends no anonymous fallback", a
     assert.ok(state.requests.slice(before).every(request => request.auth));
 });
 
+test("a refused forum or thread keeps the session; only a 401 ends it", async t => {
+    let status = 403;
+    const { state, event } = await signedIn(t, { forum: true, refuse: () => [status, { error: "Refused" }] });
+    const read = [
+        () => native.forumList(event, address, origin, id, "help", aliceVisit),
+        // As older hosts answer for a thread in a hidden forum.
+        () => native.forumThread(event, address, origin, id, "help", "thread-1", aliceVisit)
+    ];
+    const before = state.requests.length;
+    for (const call of read) {
+        assert.equal(await call(), "revoked");
+        assert.deepEqual(await native.status(event, aliceVisit), { state: "active", memberId: alice });
+    }
+    assert.equal(state.requests.length, before + read.length);
+    status = 401;
+    assert.equal(await read[0](), "revoked");
+    assert.deepEqual(await native.status(event, aliceVisit), { state: "disconnected" });
+});
+
 test("forum write revocation and expiry fail closed without retrying or falling back", async t => {
     const { state, event } = await signedIn(t, { forum: true });
     state.sessions.clear();
@@ -535,5 +553,7 @@ test("a cursor the host no longer accepts comes back as expired and keeps the se
     await assert.rejects(read(), /Forum request failed/);
     status = 503;
     await assert.rejects(read(cursor), /Forum request failed/);
+    status = 404;
+    assert.deepEqual([await read(), await read(cursor)], ["missing", "missing"]);
     assert.deepEqual(await native.status(event, aliceVisit), { state: "active", memberId: alice });
 });

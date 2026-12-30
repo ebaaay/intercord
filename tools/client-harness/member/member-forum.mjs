@@ -452,13 +452,13 @@ async function verifyForum({operators: [host], openSecond, ...primary}) {
     const elapsed = Date.now() - started;
     assert.ok(elapsed < 5000, "The forum must disappear within five seconds of saving");
     console.log(`member-forum: the live notice cleared the forum in ${elapsed} ms with renderer timers paused`);
-    for (const path of [listPath, pathOf(thread)]) {
-      await read(member, path, 403);
-    }
+    await member.client.room("general").waitFor();
+    await read(member, listPath, 403);
+    await read(member, pathOf(thread), 404);
     await member.wait(() => host.received.filter(forumRead).every(row => row.answered !== undefined), true,
       "The member's later forum reads must finish");
     assert.ok(host.received.filter(forumRead).filter(row => row.answered > applied().answered)
-      .every(row => row.status === 403), "Every forum read answered after the permission change must be refused");
+      .every(row => row.status === (row.path.startsWith(base + listPath) ? 403 : 404)), "Every forum read answered after the permission change must be refused");
   } finally {
     await member.page.clock.resume();
   }

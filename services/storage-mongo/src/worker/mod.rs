@@ -7,11 +7,13 @@ mod access;
 mod attachment;
 mod attachment_commands;
 mod attachment_objects;
+mod audit_log;
 mod bans;
 mod catalog;
 mod change_request;
 mod channel_commands;
 mod channel_permissions;
+mod channel_readers;
 mod chat;
 mod chat_commands;
 mod community_settings;
@@ -40,6 +42,7 @@ mod read_state;
 mod role_commands;
 mod roles_ops;
 pub mod schema;
+mod search_index;
 mod session;
 mod upgrade;
 mod verify;
@@ -55,7 +58,7 @@ pub use owner_invite::run_owner_invite;
 pub use upgrade::{run_upgrade, Mismatch};
 pub use verify::{run_verify, Verdict};
 
-use super::{changed, rows, Store, StoreError};
+use super::{attempt::Attempt, changed, rows, Store, StoreError};
 use intercord_storage::admission::{valid_member, Member, Membership, Scope};
 use intercord_storage::roles::{Channel, Config};
 use mongodb::{
@@ -65,7 +68,7 @@ use mongodb::{
 };
 use serde::Serialize;
 use serde_json::{json, Value};
-use std::{env, io};
+use std::{env, io, thread, time::Duration};
 
 const MAX_GENERATION: i64 = (1_i64 << 53) - 1;
 const MAX_MEMBERS: u64 = 256;
@@ -168,10 +171,12 @@ fn corrupt() -> Error {
 /// here; the compiler reports the module as unused without this line.
 const FEATURES: &[Feature] = &[
     attachment_commands::FEATURE,
+    audit_log::FEATURE,
     bans::FEATURE,
     catalog::FEATURE,
     channel_commands::FEATURE,
     channel_permissions::FEATURE,
+    channel_readers::FEATURE,
     chat_commands::FEATURE,
     community_settings::FEATURE,
     departure::FEATURE,
@@ -189,6 +194,7 @@ const FEATURES: &[Feature] = &[
     read_state::FEATURE,
     role_commands::FEATURE,
     roles_ops::FEATURE,
+    search_index::FEATURE,
     session::FEATURE,
     upgrade::FEATURE,
     voice::FEATURE,
@@ -214,6 +220,8 @@ pub fn run_port(
     mut errors: impl io::Write,
 ) -> Ended {
     configured(|host| {
+        let deadline = Attempt::within(Duration::from_secs(60));
+        let cleanup = host.store.during(&deadline);
         let worker = Worker::new(host.store, host.attachment_limits, host.attachment_objects);
         if !worker.ready() {
             return match worker.upgrade_mismatch() {
@@ -243,6 +251,9 @@ pub fn run_port(
             }
             return Ended::Done;
         }
+        // Rows that an older worker left behind go now. Nothing waits for this,
+        // and a failure leaves them for the next start.
+        thread::spawn(move || cleanup.forget_ended_profiles(&deadline));
         let runner = Runner::new(worker);
         let served = wire::serve(input, output, |within, op, body| {
             runner.run(within, op, body)
