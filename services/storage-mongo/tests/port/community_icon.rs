@@ -359,6 +359,7 @@ fn a_damaged_picture_is_found_and_can_be_replaced() {
         port.reject(json!({"op":"icon_get"}), "unavailable");
     }
     // A picture that no receipt names, and a replaced one without its receipt.
+    // The second one is gone, so it is only a note.
     let mut unknown = row.clone();
     unknown.insert("sha256", sha256("three"));
     unknown.insert("data", data(bytes("three")));
@@ -369,7 +370,8 @@ fn a_damaged_picture_is_found_and_can_be_replaced() {
     let audit = db.collection::<Document>("audit");
     let first = doc! {"event":"icon_changed","before":null};
     let receipt = audit.find_one_and_delete(first).run().checked().unwrap();
-    verified(&fixture, 1, missing);
+    let unset = "Note audit: a replaced picture that no change set: 1";
+    verified(&fixture, 0, unset);
     audit.insert_one(receipt).run().checked();
     verified(&fixture, 0, "No problems found.");
     // An operator may delete the row.
@@ -387,7 +389,9 @@ fn a_damaged_picture_is_found_and_can_be_replaced() {
     put(&odd);
     let unreadable = "PROBLEM community_icons: rows that the worker cannot read: 1";
     verified(&fixture, 1, unreadable);
-    assert_eq!(port.send(json!({"op":"settings"}))["icon"], json!(null));
+    let settings = port.send(json!({"op":"settings"}));
+    assert_eq!(settings["ok"], true, "{settings}");
+    assert_eq!(settings["icon"], json!(null));
     let remove = set("ann", None, None, "clean");
     assert_eq!(port.send(remove), done(None, true, false));
     assert_eq!(count(&db, "community_icons", doc! {}), 0);
@@ -396,4 +400,24 @@ fn a_damaged_picture_is_found_and_can_be_replaced() {
     assert_eq!(port.send(repair), done(Some("three"), true, false));
     seen(&mut port, Some("three"));
     verified(&fixture, 0, "No problems found.");
+
+    // The next changes replace a damaged hash. They name it as the picture
+    // before, which must not count as damage for ever.
+    let changed = doc! {"$set":{"sha256":sha256("four")}};
+    icons.update_one(doc! {}, changed).run().checked();
+    verified(&fixture, 1, missing);
+    let remove = set("ann", Some("four"), None, "remove-four");
+    assert_eq!(port.send(remove), done(None, true, false));
+    verified(&fixture, 0, unset);
+    let again = set("ann", None, Some("one"), "again");
+    assert_eq!(port.send(again), done(Some("one"), true, false));
+    seen(&mut port, Some("one"));
+    verified(&fixture, 0, unset);
+    // That note does not hide a later loss.
+    icons.delete_many(doc! {}).run().checked();
+    verified(
+        &fixture,
+        0,
+        "Note community_icons: not the picture of the last",
+    );
 }

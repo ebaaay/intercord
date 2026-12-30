@@ -214,7 +214,7 @@ It reads all rows as they were at one moment, so the community can stay in use, 
 - a gap in the numbers of a channel's messages or changes, and read marks beyond the last message,
 - messages, uploads, forum text and threads that differ from their receipt or last edit, for example a private thread that became public, and a thread that is not in the state its last update left,
 - a message counter that is lower than the rows it counted,
-- the community's picture: its SHA-256, type and sides, and the audit row of every change that set one,
+- the community's picture: its SHA-256, type and sides, and the audit row of the change that set it,
 - every attachment: its row, its receipt, its file, the SHA-256 of its content, and that nobody but the uploader can open one that is in no message.
 
 | Exit code | Meaning |
@@ -244,7 +244,8 @@ A line that starts with `Note` is not damage:
 - `messages without their words`, `words without their message` and `the word index is not complete` are about [message search](#the-word-index). `--upgrade` corrects all three.
 - `changes that the audit history does not describe` are made by `replace_roles`, by `replace_channels` and by an `--upgrade` that grants `ATTACH_FILES`. From then on, roles and channels are never compared with their history, and damage in them that the worker accepts goes unnoticed. The audit row of a role or channel change that is lost has the same effect. If the community never had one of the three, treat the note as a loss.
 - `values that differ from the last save` and `values that clients cannot show` are community settings that were changed in the database. If nobody did that, treat the note as damage.
-- `not the picture of the last change` means that the picture was removed or replaced in the database. If nobody did that, treat the note as damage. It can also appear if two machines changed the picture at almost the same time and their clocks differ.
+- `not the picture of the last change` means that the picture was removed or replaced in the database. If nobody did that, treat the note as damage. It can also appear if two machines changed the picture at almost the same time and their clocks differ. A picture that no change ever set is not a note but a problem, `changes of the picture that are missing`, until the next change replaces it.
+- `a replaced picture that no change set` is what remains after that: an earlier picture was put there or damaged in the database, or the audit row of its change is lost. This note never goes away.
 
 It cannot notice a loss that nothing else records:
 
@@ -441,7 +442,7 @@ someone joins. No gateway route uses either yet.
 
 | Command | Fields | Answer |
 | --- | --- | --- |
-| `icon_set` | `session`, `request_id`, `from` (the hash that the member saw, or null), `source` (the SHA-256 of the upload) and `image` (`type`, `width`, `height` and `data` in base64), both null to remove it | `icon` (the hash now, or null), `changed`, `retry` |
+| `icon_set` | `session`, `request_id`, `from` (the hash that the member saw, or null), `source` (the SHA-256 of the upload) and `image` (`type`, `width`, `height` and `data` in base64), both null to remove it | `icon` (the hash that this request set, or null), `changed`, `retry` |
 | `icon_get` | none | `icon`: null, or `hash`, `type`, `width`, `height` and `data` |
 
 - **Content.** At most 1,100,000 bytes and 512 by 512 pixels, as the

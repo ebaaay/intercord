@@ -190,25 +190,37 @@ impl Survey<'_> {
         found.then_some(problem).into_iter().collect()
     }
 
-    /// Each picture that was ever there has the record of the change that set it.
+    /// The picture that is there has the record of the change that set it.
     fn icon(&self) -> Vec<Problem> {
-        let set: HashSet<_> = self.icon_changes.iter().map(|(_, [_, to])| to).collect();
-        let replaced = self.icon_changes.iter().map(|(_, [from, _])| from);
-        let unknown = replaced
-            .chain([&self.icon])
-            .any(|icon| icon.is_some() && !set.contains(icon));
         let problem = ("audit", "changes of the picture that are missing");
+        let unknown = self.never_set(&self.icon);
         unknown.then_some(problem).into_iter().collect()
     }
 
-    /// An operator may delete the row.
-    fn other_icon(&self) -> Option<Problem> {
-        let (_, [_, last]) = self.icon_changes.iter().max_by_key(|(at, _)| at)?;
-        let differs = *last != self.icon && !self.unread("community_icons");
-        differs.then_some((
-            "community_icons",
-            "not the picture of the last change, so changed by hand or lost",
-        ))
+    fn never_set(&self, icon: &Option<String>) -> bool {
+        icon.is_some() && !self.icon_changes.iter().any(|(_, [_, to])| to == icon)
+    }
+
+    /// An operator may delete the row or put a picture there. A change after
+    /// that names it as the one before, and receipts stay for ever.
+    fn other_icon(&self) -> Vec<Problem> {
+        let mut found = Vec::new();
+        if self
+            .icon_changes
+            .iter()
+            .any(|(_, [from, _])| self.never_set(from))
+        {
+            found.push(("audit", "a replaced picture that no change set"));
+        }
+        let last = self.icon_changes.iter().max_by_key(|(at, _)| at);
+        let differs = last.is_some_and(|(_, [_, to])| *to != self.icon);
+        if differs && !self.unread("community_icons") {
+            found.push((
+                "community_icons",
+                "not the picture of the last change, so changed by hand or lost",
+            ));
+        }
+        found
     }
 
     fn roles(&self) -> Vec<Problem> {
