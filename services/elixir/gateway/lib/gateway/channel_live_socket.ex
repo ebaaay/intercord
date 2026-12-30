@@ -139,13 +139,20 @@ defmodule Intercord.Gateway.ChannelLiveSocket do
     end
   end
 
-  # Rights may have changed since these members typed.
-  def handle_info({:typing_due, channel}, state) do
-    {members, typing} = MemberTyping.take(state.typing, channel)
+  # The socket may have waited for the worker. A change that was announced
+  # meanwhile is in the mailbox already and goes first.
+  def handle_info(:typing_due, state) do
+    send(self(), :show_typing)
+    {:ok, state}
+  end
+
+  # The reader's right may have ended since these members typed.
+  def handle_info(:show_typing, state) do
+    {members, typing} = MemberTyping.take(state.typing)
     state = %{state | typing: typing}
 
     if members != [] and MessageWatch.readable?(state.watch) and not is_map_key(state, :pending),
-      do: {:push, [encode(%{op: "typing", channel: channel, members: members})], state},
+      do: {:push, [encode(%{op: "typing", channel: typing.channel, members: members})], state},
       else: {:ok, state}
   end
 

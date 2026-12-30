@@ -43,7 +43,9 @@ defmodule Intercord.Gateway.MessageWatch do
   def message(watch, _, _), do: watch
 
   @doc "Rights may have changed, so check the channel before anything happens in it."
-  def recheck(%{channel: nil} = watch), do: watch
+  # Also without a channel: the check of an earlier watch may still be under way,
+  # and must not count when the client watches that channel again.
+  def recheck(%{channel: nil} = watch), do: %{watch | changed: System.monotonic_time()}
   # A check that has already begun may have read the old rights. `checked` then
   # makes another one.
   def recheck(watch), do: wait(%{watch | changed: System.monotonic_time(), read: nil}, @interval_ms)

@@ -155,9 +155,13 @@ A mark lasts ten seconds in the client, or until a message of that member arrive
 Nothing announces its end. The writer needs the right to post, which the worker
 checks at most once a minute and again after every change of roles, channels or
 members. A reader gets marks only if a check in the last minute has allowed the
-channel, and none while a change is being checked. So a right that is taken away
-through another gateway or directly in the database can show marks for up to a
-minute longer. A socket passes on one mark in five seconds and receives one frame
+channel, and none while a change is being checked. A mark that waits when a change
+is announced is dropped. Marks can still pass for up to a minute after a right has
+ended without an announcement: through another gateway, directly in the database,
+because a sign-in expired, or because a change whose result was unclear was saved
+after it had been announced. On a host with voice chat a change is announced only
+after the voice seats have been checked, which a slow worker can delay by about
+five seconds. A socket passes on one mark in five seconds and receives one frame
 a second. Nothing is stored. Members on other gateways don't see the mark, and
 forum threads have none.
 

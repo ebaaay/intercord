@@ -30,6 +30,8 @@ defmodule Intercord.Gateway.Member.TypingTest do
         {:client, frame} -> ChannelLiveSocket.handle_in({Jason.encode!(frame), opcode: :text}, state)
         # As if so much time had passed since the last check of the channel.
         {:age, ms} -> {:ok, update_in(state.watch.read, &(&1 - System.convert_time_unit(ms, :millisecond, :native)))}
+        # The same for the worker's answer about posting.
+        {:age_post, ms} -> {:ok, update_in(state.typing.may, fn {may, until} -> {may, until - ms} end)}
         # The client's five seconds have passed.
         :rested -> {:ok, put_in(state.typing.next, nil)}
         {:report, pid} -> loop(pid, state)
@@ -236,6 +238,94 @@ defmodule Intercord.Gateway.Member.TypingTest do
     {_, %{"op" => "channel_read"}} = command()
     carol_types()
     refute_receive {:frames, ^reader, [%{"op" => "typing"}]}, 1_500
+  end
+
+  test "a change while the socket watches nothing counts for its next watch" do
+    reader = socket("bob")
+    watch = %{op: "watch", channel: "general", typing: true}
+    say(reader, watch)
+    {before, %{"op" => "channel_read"}} = command()
+    say(reader, %{op: "watch", channel: nil})
+    change(["bob"])
+    say(reader, watch)
+    respond(before, %{})
+
+    # The old answer is not used, and the next check has no answer yet.
+    {from, %{"op" => "channel_read"}} = command()
+    carol_types()
+    refute_receive {:frames, ^reader, _}, 1_500
+    respond(from, @denied)
+    assert_receive {:frames, ^reader, [%{"op" => "unwatched"}]}, 5_000
+  end
+
+  test "a reader's check does not count for the next channel" do
+    reader = watching("bob")
+    carol_types()
+    heard(reader, ["m_carol"])
+    say(reader, %{op: "watch", channel: "news", typing: true})
+    {from, %{"op" => "channel_read", "channel" => "news"}} = command()
+    LiveFeed.publish_typing(@origin, id(), "news", "m_carol")
+    refute_receive {:frames, ^reader, _}, 1_500
+    respond(from, @denied)
+    assert_receive {:frames, ^reader, [%{"op" => "unwatched", "channel" => "news"}]}, 5_000
+  end
+
+  test "the writer's right to post counts for a minute" do
+    [writer, reader] = for name <- ["alice", "bob"], do: watching(name)
+    type(writer)
+    check("alice", %{}, true)
+    heard(reader, ["m_alice"])
+    send(writer, {:age_post, 45_000})
+    send(writer, :rested)
+    type(writer)
+    heard(reader, ["m_alice"])
+    refute_received {:"$gen_call", _, _}
+    send(writer, {:age_post, 15_000})
+    send(writer, :rested)
+    type(writer)
+    check("alice", @denied, true)
+    silent()
+  end
+
+  test "a mark that waits when rights change is not shown, and the timer stays the only one" do
+    reader = watching("bob")
+    carol_types()
+    Process.sleep(100)
+    # Carol is banned, and Bob may still read.
+    change(["bob"])
+    check("bob", %{})
+    Process.sleep(50)
+    assert [{_, ["m_dave"]}, _ | _] = frames = dave_types(reader, 60)
+    for [{a, _}, {b, _}] <- Enum.chunk_every(frames, 2, 1, :discard), do: assert(b - a > 800)
+  end
+
+  # Without a pause for three seconds. The frames and when they came.
+  defp dave_types(_, 0), do: []
+
+  defp dave_types(reader, times) do
+    LiveFeed.publish_typing(@origin, id(), "general", "m_dave")
+
+    receive do
+      {:frames, ^reader, [%{"op" => "typing", "members" => members}]} ->
+        [{System.monotonic_time(:millisecond), members} | dave_types(reader, times - 1)]
+    after
+      50 -> dave_types(reader, times - 1)
+    end
+  end
+
+  test "a change goes before a mark that fell due while the socket waited for the worker" do
+    reader = watching("bob")
+    carol_types()
+    Process.sleep(50)
+    say(reader, %{op: "ping"})
+    {ping, %{"op" => "auth"}} = command()
+    Process.sleep(1_100)
+    LiveFeed.publish_catalog(@origin, id())
+    :sys.get_state(LiveFeed)
+    respond(ping, Map.put(active("m_bob"), :sign_in, "bob"))
+    session_checked()
+    check("bob", %{})
+    refute_receive {:frames, ^reader, [%{"op" => "typing"}]}, 1_200
   end
 
   test "a reader's check counts for a minute, then the next mark passes after a new one" do
