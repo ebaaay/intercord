@@ -392,6 +392,31 @@ the owner. A hidden channel answers 404 here too.
   the meantime gives 409, and then nothing of the request is saved.
 - **Calls.** A call ends only in the voice channels whose rules changed.
 
+### Changing roles
+
+The worker has four commands for the owner and for members who hold
+`MANAGE_ROLES` or `ADMINISTRATOR` in the whole community. The gateway has no
+routes for them yet.
+
+| Command | What it does |
+| --- | --- |
+| `role_settings` | All roles, highest first, which of them the reader may change (`editable`) and which permissions (`own`) |
+| `role_create` | Creates a role just above `everyone`. The host chooses the ID |
+| `role_update` with `from` and `to` | Changes any of `name`, `color`, `hoist` and `permissions` |
+| `role_delete` | Deletes a role with all its assignments and channel rules |
+
+- **Rank.** Only the owner can change a role at or above their own highest one.
+  `everyone` cannot be renamed or deleted.
+- **Only what you have.** A member can set or clear a permission only if they have
+  it in the whole community and this version enforces it. Other stored bits stay.
+- **Deleting a role lifts its denials too,** in every channel, for the members who
+  had it. As in Discord, this needs no permission in those channels.
+- **Retries and limit.** The audit row `role_changed` answers the same request
+  again, with the role as it was then. Unlike for channels, a request that
+  changes nothing also writes one and counts towards the ten changes in ten seconds.
+- **Calls.** `voice` names every voice channel if a role was deleted or its
+  permissions changed. It can name hidden ones, so it is not for the client.
+
 Message parity fields (`messageId`, `bucket`) and nonce parity fields are an
 explicit operator backfill for existing databases. Derive `messageId` from the
 canonical message sequence and `bucket` from `createdAt` in UTC. Verify every
@@ -648,7 +673,7 @@ Use a complete, validated database on a replica set. `--init` creates one. The a
 | channel_tombstones | origin, community, channel | Nonnegative removal revision; retained to fence identifier reuse |
 | invites | origin, community, digest | Boolean revoked; int32 remaining (0 to 1000); int64 expires (Unix milliseconds). Rows from the invite commands also have id, inviter, maxUses (int32) and BSON datetime createdAt |
 | bans | origin, community, member | Pairwise actor, int64 createdAt (Unix ms), optional discord_id and reason; unique per Discord ID in a community; deleted when the ban is lifted |
-| audit | member (full member key), generation (int64), scoped transfer revision, scoped transfer, timeout, timeout removal, kick, ban, unban, invite, settings or channel request, or scoped forum event key | event: joined, left, kicked, banned, invite_created, invite_revoked, ownership_transferred, ownership_transfer_receipt, timeout_applied, timeout_removed, member_kicked, member_banned, member_unbanned, settings_changed, channel_changed, forum_post_created, forum_reply_created, forum_thread_updated or message_deleted (with actor, actorGeneration, channel, seq, the author as target and createdAt), or reactions_removed (with actor, actorGeneration, channel, seq, createdAt and, unless it removed all, emoji and target; the key also has the actor and the request nonce); forum events include actor, actorGeneration, channel, thread and event-specific starterId, visibility, messageId or lifecycle booleans |
+| audit | member (full member key), generation (int64), scoped transfer revision, scoped transfer, timeout, timeout removal, kick, ban, unban, invite, settings, channel or role request, or scoped forum event key | event: joined, left, kicked, banned, invite_created, invite_revoked, ownership_transferred, ownership_transfer_receipt, timeout_applied, timeout_removed, member_kicked, member_banned, member_unbanned, settings_changed, channel_changed, role_changed, forum_post_created, forum_reply_created, forum_thread_updated or message_deleted (with actor, actorGeneration, channel, seq, the author as target and createdAt), or reactions_removed (with actor, actorGeneration, channel, seq, createdAt and, unless it removed all, emoji and target; the key also has the actor and the request nonce); forum events include actor, actorGeneration, channel, thread and event-specific starterId, visibility, messageId or lifecycle booleans |
 | proofs | origin, community, proof (lowercase SHA-256 hex) | BSON datetime expires, TTL index with expireAfterSeconds 0 |
 | chat_counters | origin, community | int64 next, initially 0; optional int64 departures fence |
 | messages | origin, community, channel, seq (int64) | author, content, BSON datetime createdAt, logical `messageId` decimal string and UTC `bucket` (legacy rows derive these from seq); optional attachments, replyTo (an earlier seq, int64) and BSON datetime editedAt, not before createdAt. A deleted message retains BSON datetime deletedAt and, on new tombstones, its original createdAt |

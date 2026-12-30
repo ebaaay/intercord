@@ -35,6 +35,7 @@ mod rate_limit_wait;
 mod read_state;
 mod removal_reason;
 mod renewal;
+mod role_commands;
 mod roles;
 mod schema;
 mod sessions;

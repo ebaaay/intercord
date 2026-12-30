@@ -9,6 +9,7 @@ mod attachment_commands;
 mod attachment_objects;
 mod bans;
 mod catalog;
+mod change_request;
 mod channel_commands;
 mod channel_permissions;
 mod chat;
@@ -33,6 +34,7 @@ mod moderation_commands;
 mod owner_invite;
 mod ownership;
 mod read_state;
+mod role_commands;
 mod roles_ops;
 pub mod schema;
 mod session;
@@ -178,6 +180,7 @@ const FEATURES: &[Feature] = &[
     moderation_commands::FEATURE,
     ownership::FEATURE,
     read_state::FEATURE,
+    role_commands::FEATURE,
     roles_ops::FEATURE,
     session::FEATURE,
     upgrade::FEATURE,
