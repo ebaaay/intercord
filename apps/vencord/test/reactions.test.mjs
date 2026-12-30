@@ -128,6 +128,7 @@ async function channel(t) {
             return { messages: [row(1, reactions.length ? reactions : undefined), row(2)], authors: [alice], nextCursor: null,
                 changes: { latest: "0", updated: [], deleted: [], reset: false, canManage: false } };
         },
+        edit: async (...args) => ({ ...row(1), content: args[5], editedAt: "2026-12-01T12:05:00.000Z" }),
         async react(...args) {
             calls.push(args.slice(4, 8));
             if (host.held) await new Promise(resolve => gates.push(resolve));
@@ -160,7 +161,7 @@ async function channel(t) {
         host, calls, settle, refresh, revoked: () => revoked, directory: () => directory, view: () => runtime.view, unmount: runtime.unmount,
         list: () => JSON.parse(JSON.stringify(runtime.view.messages[0].reactions ?? [])),
         react: (emoji, reacted) => runtime.view.react(runtime.view.messages[0], emoji, reacted),
-        release: () => gates.shift()(),
+        release: () => gates.shift()(), waits: () => timers.values(),
         async poll() {
             const due = [...timers.keys()];
             timers.clear();
@@ -191,12 +192,20 @@ test("a click shows at once, and a page in between neither loses nor doubles it"
     assert.deepEqual(view.list(), [seen(heart, 5)]);
 });
 
+test("an edit keeps the reactions, although its answer does not name them", async t => {
+    const view = await channel(t);
+    await view.view().edit(view.view().messages[0], "new");
+    await view.settle();
+    assert.equal(view.view().messages[0].content, "new");
+    assert.deepEqual(view.list(), [seen(thumb, 1)]);
+});
+
 test("a lost answer gives an error, and then the screen shows what the host has", async t => {
     const view = await channel(t);
     view.host.lose = true;
     await assert.rejects(view.react(heart, true));
+    // Without waiting for the next poll.
     await view.settle();
-    await view.poll();
     assert.deepEqual(view.list(), [seen(thumb, 1), seen(heart, 1, true)]);
     // It was saved. The same click again changes nothing.
     view.host.lose = false;
@@ -205,7 +214,7 @@ test("a lost answer gives an error, and then the screen shows what the host has"
     assert.deepEqual(view.list(), [seen(thumb, 1), seen(heart, 1, true)]);
 });
 
-test("a read that began before a lost answer cannot bring back the old state", async t => {
+test("a read that began before a lost answer is followed by another at once", async t => {
     const view = await channel(t), old = Promise.withResolvers();
     view.host.slowRead = old.promise;
     await view.poll();
@@ -214,7 +223,7 @@ test("a read that began before a lost answer cannot bring back the old state", a
     view.host.slowRead = undefined;
     old.resolve();
     await view.settle();
-    assert.deepEqual(view.list(), [seen(thumb, 1)]);
+    assert.deepEqual([...view.waits()], [50]);
     await view.poll();
     assert.deepEqual(view.list(), [seen(thumb, 1), seen(heart, 1, true)]);
 });

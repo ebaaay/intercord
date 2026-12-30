@@ -428,8 +428,7 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
                 if (!loaded.current?.find(m => m.id === message.id)?.reactions?.some(entry => sameEmoji(entry.emoji, emoji))) setAddRefused(true);
                 refreshDirectory.current();
             }
-            // The host may have it all the same. Only a read that starts now can tell.
-            sync.invalidate();
+            // The host may have it all the same. A read that is under way is followed by another.
             refresh();
             throw error;
         }
