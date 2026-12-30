@@ -183,6 +183,7 @@ async function checkHost({port, community, tokens, parent, people: actors}, othe
         wrong[1].message_reference.message_id = "1";
         assert.throws(() => check(wrong), /Reply target/);
       }
+      assert.equal(directory.latest[id], full[0].intercord_id, "Directory latest message must match v10");
       latest[id] = full[0].id;
       save({history: full});
       let cursor;
