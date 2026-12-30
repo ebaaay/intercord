@@ -1,5 +1,5 @@
 //! Discord-shaped identifiers shared by the member history and directory.
-use super::{corrupt, DateTime, MongoResult, Scope};
+use super::{corrupt, profiles::Profile, DateTime, MongoResult, Scope};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
@@ -28,10 +28,21 @@ pub(super) fn scoped_id(scope: Scope<'_>, kind: &str, local: &str) -> String {
     ((prefix(scope, kind, local) >> 4) + 1).to_string()
 }
 
-pub(super) fn person(scope: Scope<'_>, member: &str, discord_id: Option<String>) -> Value {
+/// The names and picture are what the member's own sign-in told the community.
+/// Without a user name the member key stands for it.
+pub(super) fn person(
+    scope: Scope<'_>,
+    member: &str,
+    discord_id: Option<String>,
+    profile: Option<&Profile>,
+) -> Value {
     let id = discord_id.unwrap_or_else(|| ((prefix(scope, "user", member) >> 11) + 1).to_string());
-    json!({"id":id, "username":member, "global_name":null, "avatar":null,
-        "discriminator":"0", "intercord_id":member})
+    let mut person = json!({"id":id, "username":member, "global_name":null, "avatar":null,
+        "discriminator":"0", "intercord_id":member});
+    if let Some(profile) = profile {
+        profile.show(&mut person);
+    }
+    person
 }
 
 pub(super) struct MessageIds(i64);
