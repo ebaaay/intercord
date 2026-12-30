@@ -1,6 +1,7 @@
 //! Reading, accepting and transferring ownership.
 use super::{
     access::{Access, AnyMember, Policy},
+    audit_log::{Action, Change},
     denied,
     dispatch::{member, After, Context, Feature, MemberCommand},
     pairwise, rows,
@@ -294,6 +295,13 @@ impl MemberCommand for TransferOwnership {
         )?;
         Ok(match outcome {
             TransferOutcome::Committed { revision, retry } => {
+                if !retry {
+                    let [old, new] = [&ctx.actor.member, &input.target].map(|id| Some(id.clone()));
+                    let changes = vec![Change::new("owner_id", old, new)];
+                    let found = (Action::Community, None, changes);
+                    ctx.store
+                        .log_changes(ctx.session, &ctx.actor.member, found)?;
+                }
                 if !retry && input.request_id.is_none() {
                     ctx.after = After::Transferred(TransferReceipt {
                         target: input.target.clone(),

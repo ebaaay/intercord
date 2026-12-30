@@ -21,7 +21,9 @@ const discovery = { version: 1, default: "retro", communities: { retro: "communi
 test("web clients discover servers without Vencord globals and keep settings separate", async t => {
     const client = createWebClient("chat.example");
     const fetch = t.mock.method(globalThis, "fetch", async url =>
-        Response.json(url.endsWith("/.well-known/communities") ? discovery : { id: "community", name: "Retro" }));
+        Response.json(url.endsWith("/.well-known/communities") ? discovery : {
+            id: "community", name: "Retro", memberDiscordApi: { version: 1, guildId: "123" }
+        }));
     assert.equal((await client.discover("chat.example")).name, "Retro");
     await assert.rejects(createWebClient("other.example").discover("chat.example"));
     assert.equal(fetch.mock.callCount(), 2);

@@ -54,7 +54,8 @@ defmodule Intercord.Gateway.Member.MemberDirectoryTest do
           "topic" => nil,
           "slowmode" => 0,
           "canSend" => true,
-          "canAttach" => true
+          "canAttach" => true,
+          "canReact" => false
         },
         %{
           "id" => "help",
@@ -137,6 +138,14 @@ defmodule Intercord.Gateway.Member.MemberDirectoryTest do
       can = Map.put(head["can"], "editRoles", edit)
       assert read(random(), nil, %{reply | "head" => %{head | "can" => can}}).status == status
     end
+  end
+
+  test "a worker from before canReact is served, and the client learns that nobody said" do
+    reply = full(member())
+    head = reply["head"]
+    [category, text | rest] = head["channels"]
+    older = %{reply | "head" => %{head | "channels" => [category, Map.delete(text, "canReact") | rest]}}
+    assert read(random(), nil, older) |> json_response(200) == older
   end
 
   defp replace(digests, section, letter) do
@@ -258,6 +267,9 @@ defmodule Intercord.Gateway.Member.MemberDirectoryTest do
       with_channel.(Map.delete(text, "canSend")),
       with_channel.(Map.delete(text, "canAttach")),
       with_channel.(%{text | "canAttach" => "yes"}),
+      with_channel.(%{text | "canReact" => 1}),
+      with_channel.(Map.put(forum, "canReact", true)),
+      with_channel.(Map.put(voice, "canReact", true)),
       with_channel.(%{text | "categoryId" => "hidden"}),
       with_channel.(%{text | "type" => "stage"}),
       with_channel.(Map.delete(forum, "canPost")),
