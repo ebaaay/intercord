@@ -66,6 +66,7 @@ defmodule Intercord.Gateway.MemberGateway do
     Ownership,
     Reactions,
     ReadState,
+    RoleChanges,
     Roles,
     Settings,
     Voice
@@ -220,6 +221,7 @@ defmodule Intercord.Gateway.MemberGateway do
       ["", "read-state" | _] -> {:ok, ReadState}
       ["", "bans" | _] -> {:ok, Bans}
       ["", "roles" | _] -> {:ok, Roles}
+      ["", "role-settings" | _] -> {:ok, RoleChanges}
       ["", "settings" | _] -> {:ok, Settings}
       ["", "voice" | _] -> {:ok, Voice}
       ["", "attachments" | _] -> {:ok, Attachments}
