@@ -60,6 +60,7 @@ function fixture(overrides = {}, api = {}, accountId = "123", room = {}) {
         transfer: () => { throw new Error("No ownership transfer"); },
         timeouts: () => ({ members: [], timeouts: [] }),
         moderate: () => ({ state: "done" }),
+        auditLog: () => ({ entries: [], next: null }),
         bans: () => ({ bans: [], more: false }),
         ...overrides
     }).map(([key, implementation]) => [key, async (...args) => {
@@ -228,7 +229,7 @@ function fixture(overrides = {}, api = {}, accountId = "123", room = {}) {
 }
 
 function desktop(account, room, event = { sender: new EventEmitter() }) {
-    const methods = ["observe", "signIn", "join", "cancel", "close", "hide", "signOut", "leave", "status", "community", "history", "send", "ownership", "consentOwnership", "transfer", "timeouts", "moderate", "bans"];
+    const methods = ["observe", "signIn", "join", "cancel", "close", "hide", "signOut", "leave", "status", "community", "history", "send", "ownership", "consentOwnership", "transfer", "timeouts", "moderate", "bans", "auditLog"];
     const bridge = Object.fromEntries(methods.map(key => [key, (...args) => native[key](event, ...args)]));
     return fixture(bridge, bridge, account, room);
 }
@@ -1630,13 +1631,14 @@ test("a failed background ownership read keeps a visit that is still active", as
 test("an action goes to the open visit only, and an ended session shows at once", async t => {
     const action = { kind: "kick", target: bob, generation: 1 };
     const ui = await activeVisit(t, { moderate: () => ({ state: "done" }), bans: () => ({ bans: [], more: false }) });
-    const { moderate, bans } = ui.screen.session;
+    const { moderate, bans, auditLog } = ui.screen.session;
     assert.deepEqual(await moderate(action, "r"), { state: "done" });
     assert.deepEqual(ui.calls.find(([key]) => key === "moderate").slice(2), [action, "r"]);
     assert.deepEqual(await bans("after"), { bans: [], more: false });
     ui.close();
     assert.deepEqual({ ...await moderate(action, "r") }, { state: "unauthorized" });
     await assert.rejects(bans(), /No member session/);
+    await assert.rejects(auditLog({}), /No member session/);
     assert.equal(ui.calls.filter(([key]) => ["moderate", "bans"].includes(key)).length, 2);
 
     for (const [status, title] of [

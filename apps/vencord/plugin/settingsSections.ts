@@ -1,3 +1,4 @@
+import { AuditLogPage } from "./AuditLogPage";
 import { BansPage } from "./BansPage";
 import { ChannelsPage } from "./ChannelsPage";
 import { CommunityOverview } from "./CommunityOverview";
@@ -12,5 +13,6 @@ export const settingsSections: SettingsSection[] = [
     },
     { id: "channels", label: "Channels", page: ChannelsPage, offered: server => !!server.can?.manageChannels },
     { id: "roles", label: "Roles", page: RolesPage, closeOnRevoke: true, offered: server => !!server.memberRoles && !!server.can?.editRoles },
-    { id: "bans", label: "Bans", page: BansPage, offered: server => !!server.can?.ban }
+    { id: "bans", label: "Bans", page: BansPage, offered: server => !!server.can?.ban },
+    { id: "audit-log", label: "Audit Log", page: AuditLogPage, closeOnRevoke: true, offered: server => !!server.auditLog && !!server.can?.viewAuditLog }
 ];
