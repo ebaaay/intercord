@@ -421,7 +421,7 @@ impl<'a> Survey<'a> {
         }
     }
 
-    pub(super) fn problem(&mut self, collection: &'static str, what: &'static str) {
+    pub(in crate::worker) fn problem(&mut self, collection: &'static str, what: &'static str) {
         *self.problems.entry((collection, what)).or_default() += 1;
     }
 
@@ -464,7 +464,7 @@ impl<'a> Survey<'a> {
         }
     }
 
-    pub(super) fn rows(&self) -> u64 {
+    pub(in crate::worker) fn rows(&self) -> u64 {
         self.rows
     }
 

@@ -37,6 +37,12 @@ impl AttachmentObjects {
         Ok(self.root.join(format!("{}-{digest}.blob", self.scope)))
     }
 
+    /// Whether this path leads to the directory or into it.
+    pub(super) fn holds(&self, path: &Path) -> bool {
+        let real = [path, &self.root].map(fs::canonicalize);
+        matches!(&real, [Ok(path), Ok(root)] if path.starts_with(root))
+    }
+
     /// Whether the directory holds any file of this community.
     pub(super) fn any(&self) -> io::Result<bool> {
         for file in fs::read_dir(&self.root)? {
