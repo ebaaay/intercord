@@ -48,6 +48,7 @@ export const requests = [
     ["voice", "DELETE", base + "/voice/lease", lease],
     ["channels", "GET", base + "/roles"],
     ["channels", "PUT", base + "/channels", { revision: 1, channels: [] }],
+    ["search", "POST", base + "/search", { content: "fixture words" }],
     ["readState", "GET", base + "/read-state"],
     ["readState", "POST", base + "/read-state", { revision: 0, marks: [] }],
     ["invites", "GET", base + "/invites"],

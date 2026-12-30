@@ -63,6 +63,11 @@ export function parseRateLimit(doc: unknown, header?: string): RateLimit | undef
         (doc.reason === "slowmode" || doc.reason === "burst")) {
         return { retryAfterMs: doc.retryAfterMs, slowmode: doc.reason === "slowmode" };
     }
+    if (record(doc) && Object.keys(doc).length === 3 && doc.message === "You are being rate limited." &&
+        doc.global === false && typeof doc.retry_after === "number") {
+        const retryAfterMs = Math.ceil(doc.retry_after * 1000);
+        if (validWait(retryAfterMs)) return { retryAfterMs, slowmode: false };
+    }
     const wait = header && /^[1-9][0-9]{0,4}$/.test(header) ? Number(header) * 1000 : undefined;
     return validWait(wait) ? { retryAfterMs: wait, slowmode: false } : undefined;
 }

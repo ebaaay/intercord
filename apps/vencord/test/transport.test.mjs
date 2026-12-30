@@ -30,7 +30,9 @@ const hooks = registerHooks({
     }
 });
 const { discover, community, history, send, edit, remove } = await import("../plugin/native.ts");
-const { parseChannels, parseHistory, parseSend } = await import("../plugin/chat.ts");
+const { parseChannels, parseHistory, parseSend, InvalidResponse } = await import("../plugin/chat.ts");
+const { requestJson } = await import("../plugin/hostTransport.ts");
+const { SearchWordsResponse } = await import("../plugin/membershipSearch.ts");
 const { liveBridge } = await import("../plugin/liveBridge.ts");
 const lab = await import("../plugin/native.ts?lab");
 const readonly = await import("../plugin/native.ts?readonly");
@@ -97,6 +99,22 @@ test("uses anonymous, fixed HTTPS requests and one deadline for both documents",
         assert.deepEqual(options.headers, { Accept: "application/json" });
         assert.equal(options.signal, requests[0].signal);
     }
+});
+
+test("discovery accepts search only from a member host with the exact capability", async t => {
+    const advertised = { memberSearch: { version: 1 } }, member = { membership: { version: 1, direct: true } };
+    simulate(t, [{ ...member, ...advertised }, advertised, { ...member, memberSearch: { version: 2 } }]
+        .flatMap(fields => [{ chunks: [json(example)] }, { chunks: [json({ ...metadata, ...fields })] }]));
+    assert.deepEqual((await discover(null, "games.example")).memberSearch, advertised.memberSearch);
+    assert.equal((await discover(null, "games.example")).memberSearch, undefined);
+    assert.equal((await discover(null, "games.example")).memberSearch, undefined);
+});
+
+test("only the specific search HTTP refusal becomes a word limit", async t => {
+    simulate(t, ["search_too_many_words", "invalid"].map(code => ({ status: 422, chunks: [json({ code })] })));
+    const search = () => requestJson({ path: "/v1/communities/retro/search" }, AbortSignal.timeout(1000), 1024, "{}", token, true);
+    await assert.rejects(search(), SearchWordsResponse);
+    await assert.rejects(search(), InvalidResponse);
 });
 
 test("rejects mixed DNS answers with private, reserved or mapped addresses", async t => {
