@@ -179,7 +179,11 @@ export async function run({operators: [host, garden], openSecond, ...primary}) {
     const {member: gardenMember} = gardenAlice.targets[0];
     assert.deepEqual(await consent(bob.auth(1), 0, 1), {member_id: gardenMember, target_generation: 1, revision: 0});
     const gardenPost = "Fixture second community retained message";
-    await request(alice.auth(1), general, "POST", {content: gardenPost, nonce: randomUUID()}, 200, 1);
+    const {id: gardenMessage} = await request(alice.auth(1), general, "POST", {content: gardenPost, nonce: randomUUID()}, 200, 1);
+    // Both have the channel open. What they have read is stored too, so take the snapshot after that.
+    for (const view of users) await view.wait(async () => (await request(view.auth(1), "/read-state", "GET", undefined, 200, 1))
+      .positions.some(({channel, message}) => channel === "general" && message === gardenMessage),
+    "Both members must have saved that they read the second community's message");
     const gardenAnswers = () => Promise.all(users.flatMap(view => ["/directory", "/ownership", general, ...(view === alice ? ["/roles", "/settings"] : [])]
       .map(path => request(view.auth(1), path, "GET", undefined, 200, 1))));
     const other = await gardenAnswers(), [, otherRows, otherProofs] = await host.ownershipState(true);
