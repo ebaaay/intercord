@@ -441,6 +441,25 @@ test("forum revocation disconnects the visit and sends no anonymous fallback", a
     assert.ok(state.requests.slice(before).every(request => request.auth));
 });
 
+test("a refused forum or thread keeps the session; only a 401 ends it", async t => {
+    let status = 403;
+    const { state, event } = await signedIn(t, { forum: true, refuse: () => [status, { error: "Refused" }] });
+    const read = [
+        () => native.forumList(event, address, origin, id, "help", aliceVisit),
+        // As older hosts answer for a thread in a hidden forum.
+        () => native.forumThread(event, address, origin, id, "help", "thread-1", aliceVisit)
+    ];
+    const before = state.requests.length;
+    for (const call of read) {
+        assert.equal(await call(), "revoked");
+        assert.deepEqual(await native.status(event, aliceVisit), { state: "active", memberId: alice });
+    }
+    assert.equal(state.requests.length, before + read.length);
+    status = 401;
+    assert.equal(await read[0](), "revoked");
+    assert.deepEqual(await native.status(event, aliceVisit), { state: "disconnected" });
+});
+
 test("forum write revocation and expiry fail closed without retrying or falling back", async t => {
     const { state, event } = await signedIn(t, { forum: true });
     state.sessions.clear();

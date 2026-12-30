@@ -12,7 +12,7 @@ use crate::{
         forum::{self, Visibility, POST_CREATED, REPLY_CREATED, THREAD_UPDATED},
         invites, message_actions, message_changes, message_reactions as reactions, pairwise,
         profiles::Profile,
-        read_state, role_commands, upgrade, valid_id, MAX_GENERATION,
+        read_state, role_commands, search_index, upgrade, valid_id, MAX_GENERATION,
     },
     Store,
 };
@@ -544,10 +544,15 @@ fn optional_text(row: &Document, field: &str) -> MongoResult<Option<String>> {
 fn channel_event(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
     requested(survey, row, channel_commands::EVENT)?;
     let channel = text(row, "target")?;
-    // Whether the channel existed then.
     let version = |field: &str| match row.get(field) {
-        Some(Bson::Null) => Ok(false),
-        Some(Bson::Document(version)) if text(version, "id")? == channel => Ok(true),
+        Some(Bson::Null) => Ok(None),
+        Some(Bson::Document(version)) if text(version, "id")? == channel => {
+            // Read like the channels that are stored now.
+            let config = doc! {"_id": survey.key(&[]), "revision": 0_i64, "roles": [],
+            "assignments": [], "channels": [version]};
+            let config = rows::role_config(survey.store.scope, &config).map_err(Error::custom)?;
+            Ok(config.channels.into_iter().next())
+        }
         _ => Err(corrupt()),
     };
     let (before, after) = (version("before")?, version("after")?);
@@ -557,17 +562,18 @@ fn channel_event(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
             && valid_id(channel)
             && !text(row, "action")?.is_empty()
             && attachment::digest_text(text(row, "intent")?)
-            && (before || after)
+            && (before.is_some() || after.is_some())
             && released
                 .iter()
                 .all(|channel| channel.as_str().is_some_and(valid_id)),
     )?;
     let channel = survey.name(channel);
-    if after {
+    if after.is_some() {
         survey.kept_channels.push(channel);
     } else {
         survey.deleted_channels.push(channel);
     }
+    survey.channel_edits.push((before, after));
     Ok(())
 }
 
@@ -980,6 +986,26 @@ pub(in crate::worker) fn message_reactions(
     Ok(())
 }
 
+/// Read before `messages`, which looks for the row of each message.
+pub(in crate::worker) fn message_search(
+    survey: &mut Survey<'_>,
+    row: &Document,
+) -> MongoResult<()> {
+    let (channel, seq) = (text(id(row)?, "channel")?, number(id(row)?, "seq")?);
+    exact(row, &survey.store.message_key(channel, seq))?;
+    time(row, "at")?;
+    let tokens = row.get_array("tokens").map_err(|_| corrupt())?;
+    require(
+        row.len() == 3
+            && valid_id(channel)
+            && seq > 0
+            && tokens.iter().all(|token| token.as_str().is_some()),
+    )?;
+    let place = (survey.name(channel), seq);
+    survey.words.insert(place, search_index::fingerprint(row)?);
+    Ok(())
+}
+
 pub(in crate::worker) fn messages(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
     let (channel, seq) = (text(id(row)?, "channel")?, number(id(row)?, "seq")?);
     if chat::deleted(row)? {
@@ -1008,6 +1034,8 @@ pub(in crate::worker) fn messages(survey: &mut Survey<'_>, row: &Document) -> Mo
             message.reply_to,
         )?)?
     };
+    let words = survey.store.search_row(channel, seq, &message);
+    let words = search_index::fingerprint(&words)?;
     let (author, channel) = (survey.name(&message.author_id), survey.name(channel));
     for file in message.attachments {
         survey.shown.push(Shown {
@@ -1021,6 +1049,12 @@ pub(in crate::worker) fn messages(survey: &mut Survey<'_>, row: &Document) -> Mo
                 sha256: file.sha256,
             },
         });
+    }
+    if survey.words.remove(&(channel, seq)) != Some(words) {
+        survey.note(
+            search_index::SEARCH,
+            "messages without their words, which --upgrade adds",
+        );
     }
     let last = survey.last_message.entry(channel).or_insert(created_at);
     *last = created_at.max(*last);

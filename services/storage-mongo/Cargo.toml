@@ -20,3 +20,4 @@ serde_json = { version = "1", features = ["raw_value"] }
 time = "0.3"
 zeroize = "1"
 sha2 = "0.11"
+unicode-normalization = "0.1"
