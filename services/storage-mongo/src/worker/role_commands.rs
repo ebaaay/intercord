@@ -36,6 +36,9 @@ pub(super) const FEATURE: Feature = Feature {
     collections: &[],
 };
 
+pub(super) const EVENT: &str = "role_changed";
+pub(super) const MEMBER_EVENT: &str = "member_role_changed";
+
 struct ManageRoles;
 
 impl Policy for ManageRoles {
@@ -221,8 +224,7 @@ macro_rules! mutation {
                 ctx: &mut Context<'_>,
                 (current, editor): (Config, RoleEditor),
             ) -> MongoResult<Reply> {
-                let request =
-                    Request::new(&input.request_id, "role_changed", $action, &json!(input));
+                let request = Request::new(&input.request_id, EVENT, $action, &json!(input));
                 save(ctx, &request, &current, true, |next| {
                     input.apply(next, &editor)
                 })
@@ -264,12 +266,7 @@ impl MemberCommand for MemberRole {
             return Ok(Err(Failure::Conflict));
         }
         let action = if input.give { "given" } else { "taken" };
-        let request = Request::new(
-            &input.request_id,
-            "member_role_changed",
-            action,
-            &json!(input),
-        );
+        let request = Request::new(&input.request_id, MEMBER_EVENT, action, &json!(input));
         save(ctx, &request, &current, false, |next| {
             Ok(input.apply(next, &editor))
         })

@@ -8,8 +8,8 @@ mod rows;
 mod worker;
 
 pub use worker::{
-    commands, run_init, run_owner_invite, run_port, run_upgrade, schema, Access, Command, Ended,
-    Mismatch,
+    commands, explain_usage, run_init, run_owner_invite, run_port, run_upgrade, run_verify, schema,
+    Access, Command, Ended, Mismatch, Verdict,
 };
 
 use attempt::Attempt;
@@ -290,7 +290,7 @@ impl<'a> Store<'a> {
     /// scope means a new member only after a successful read. This compatibility
     /// path does not bind or verify a canonical Discord identity.
     pub fn recover(&self, member: Member<'_>) -> Result<State, StoreError> {
-        self.recover_mode(member, None)
+        self.recover_mode(member, None, |_, _| Ok(()))
     }
 
     /// Read without joining while binding a legacy row or verifying that the
@@ -299,13 +299,30 @@ impl<'a> Store<'a> {
         if !valid_discord_id(discord_id) {
             return Err(StoreError::Invalid);
         }
-        self.recover_mode(member, Some(discord_id))
+        self.recover_mode(member, Some(discord_id), |_, _| Ok(()))
     }
 
+    /// `recover` and `recover_bound` as one, with `active` in the same
+    /// transaction.
+    pub(crate) fn recover_then(
+        &self,
+        member: Member<'_>,
+        discord_id: Option<&str>,
+        active: impl Fn(&mut ClientSession, i64) -> MongoResult<()>,
+    ) -> Result<State, StoreError> {
+        if discord_id.is_some_and(|id| !valid_discord_id(id)) {
+            return Err(StoreError::Invalid);
+        }
+        self.recover_mode(member, discord_id, active)
+    }
+
+    // `active` runs in the same transaction, with the generation of a member
+    // who is one.
     fn recover_mode(
         &self,
         member: Member<'_>,
         discord_id: Option<&str>,
+        active: impl Fn(&mut ClientSession, i64) -> MongoResult<()>,
     ) -> Result<State, StoreError> {
         self.transaction(member, |session, mut state| {
             self.refuse_banned(session, member, discord_id)?;
@@ -315,7 +332,10 @@ impl<'a> Store<'a> {
             Ok(match state.membership {
                 Membership::Inactive { generation, .. } => State::Inactive(generation),
                 // Also during a timeout, which only limits what they may do.
-                Membership::Active { generation, .. } => State::Active(generation),
+                Membership::Active { generation, .. } => {
+                    active(session, generation)?;
+                    State::Active(generation)
+                }
             })
         })
     }
@@ -324,7 +344,7 @@ impl<'a> Store<'a> {
     /// never a refreshed generation or a different admission method. This
     /// compatibility path does not bind or verify a canonical Discord identity.
     pub fn admit(&self, request: Request<'_>) -> Result<Admission, StoreError> {
-        self.admit_checked(request, None, |_, _| Ok(()))
+        self.admit_checked(request, None, |_, _| Ok(()), |_, _| Ok(()))
     }
 
     /// Admit a member while transactionally binding or verifying the canonical
@@ -337,7 +357,7 @@ impl<'a> Store<'a> {
         if !valid_discord_id(discord_id) {
             return Err(StoreError::Invalid);
         }
-        self.admit_checked(request, Some(discord_id), |_, _| Ok(()))
+        self.admit_checked(request, Some(discord_id), |_, _| Ok(()), |_, _| Ok(()))
     }
 
     fn discord_owners(
@@ -790,6 +810,7 @@ impl<'a> Store<'a> {
         request: Request<'_>,
         discord_id: Option<&str>,
         before_commit: impl Fn(&mut ClientSession, bool) -> MongoResult<()>,
+        active: impl Fn(&mut ClientSession, i64) -> MongoResult<()>,
     ) -> Result<Admission, StoreError> {
         self.transaction(request.member, |session, mut state| {
             // Before the join policy and any invite, which it does not spend.
@@ -820,7 +841,10 @@ impl<'a> Store<'a> {
             let now = DateTime::now().timestamp_millis();
             match plan(state.policy, request, state.membership, invite, now) {
                 None => Err(Error::custom(StoreError::Denied)),
-                Some(Plan::Retry { generation, .. }) => Ok(Admission::Retry(generation)),
+                Some(Plan::Retry { generation, .. }) => {
+                    active(session, generation)?;
+                    Ok(Admission::Retry(generation))
+                }
                 Some(Plan::Commit {
                     receipt,
                     generation,
@@ -830,6 +854,7 @@ impl<'a> Store<'a> {
                     let first = !state.persisted;
                     self.commit(session, state, receipt, generation, spend)?;
                     before_commit(session, first)?;
+                    active(session, generation)?;
                     Ok(Admission::Committed(generation))
                 }
             }

@@ -8,9 +8,12 @@ use super::{
         SignOutCommand,
     },
     grants::{Deadline, Grants},
-    pairwise, rows,
+    pairwise,
+    profiles::Profile,
+    rows,
     schema::{collection, indexed, Index, Kind, PROOFS},
-    wire::{request, Digest},
+    verify::survey::read,
+    wire::{optional_non_null, request, Digest},
     Failure, Reply, MAX_GENERATION, MAX_MEMBERS,
 };
 use crate::{valid_discord_id, Admission, State, Store};
@@ -18,6 +21,7 @@ use intercord_storage::admission::{InviteDigest, Member, Method, Request};
 use mongodb::{
     bson::{doc, DateTime, Document},
     error::{ErrorKind, Result as MongoResult, WriteFailure},
+    sync::ClientSession,
 };
 use serde::{de::Error as _, Deserialize, Deserializer};
 use serde_json::json;
@@ -34,14 +38,17 @@ pub(super) struct Resume {
     pub proof: Digest,
     pub expires: i64,
     pub session: Digest,
+    #[serde(default, deserialize_with = "optional_non_null")]
+    pub profile: Option<Profile>,
 }
 
 request!(
     Resume,
     "resume",
-    optional: ["discord_id"],
+    optional: ["discord_id", "profile", "profile.username", "profile.global_name", "profile.avatar"],
     example: { "member": "m_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "discord_id": "1", "proof": "a".repeat(64), "expires": 5, "session": "b".repeat(64) }
+        "discord_id": "1", "proof": "a".repeat(64), "expires": 5, "session": "b".repeat(64),
+        "profile": { "username": "ann", "global_name": "Ann", "avatar": "0".repeat(32) } }
 );
 
 #[derive(Deserialize)]
@@ -56,15 +63,18 @@ pub(super) struct Join {
     pub revision: i64,
     #[serde(default = "direct", deserialize_with = "invite")]
     pub invite: Method,
+    #[serde(default, deserialize_with = "optional_non_null")]
+    pub profile: Option<Profile>,
 }
 
 request!(
     Join,
     "join",
-    optional: ["discord_id", "invite"],
+    optional: ["discord_id", "invite", "profile", "profile.username", "profile.global_name", "profile.avatar"],
     example: { "member": "m_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "discord_id": "1", "proof": "a".repeat(64), "expires": 5, "session": "b".repeat(64),
-        "revision": 0, "invite": "c".repeat(64) }
+        "revision": 0, "invite": "c".repeat(64),
+        "profile": { "username": "ann", "global_name": "Ann", "avatar": "0".repeat(32) } }
 );
 
 #[derive(Deserialize)]
@@ -167,6 +177,7 @@ pub(super) const FEATURE: Feature = Feature {
         // The forum write limits read this index on every forum write.
         indexed(
             "audit",
+            read::audit,
             &[Index {
                 keys: &[
                     ("_id.origin", 1),
@@ -183,16 +194,18 @@ pub(super) const FEATURE: Feature = Feature {
         // One Discord account maps to one member in each community.
         indexed(
             "members",
+            read::members,
             &[Index {
                 keys: &[("_id.origin", 1), ("_id.community", 1), ("discord_id", 1)],
                 kind: Kind::UniqueString("discord_id"),
                 required: true,
             }],
         ),
-        collection("policies"),
+        collection("policies", read::policies),
         // Spent sign-in proofs are kept until they expire.
         indexed(
             PROOFS,
+            read::proofs,
             &[Index {
                 keys: &[("expires", 1)],
                 kind: Kind::Expiry,
@@ -211,6 +224,7 @@ pub(super) struct Admit {
     session: Digest,
     /// The previous generation and the way in. Without it, only resume.
     join: Option<(i64, Method)>,
+    profile: Option<Profile>,
 }
 
 impl Admit {
@@ -228,6 +242,7 @@ impl ProofCommand for Resume {
             expires: self.expires,
             session: self.session,
             join: None,
+            profile: self.profile,
         }
     }
 }
@@ -241,6 +256,7 @@ impl ProofCommand for Join {
             expires: self.expires,
             session: self.session,
             join: Some((self.revision, self.invite)),
+            profile: self.profile,
         }
     }
 }
@@ -280,12 +296,14 @@ pub(super) fn establish(store: &Store<'_>, grants: &Mutex<Grants>, request: Admi
         expires,
         session,
         join,
+        profile,
     } = request;
     if !pairwise(&id)
         || discord_id
             .as_deref()
             .is_some_and(|discord_id| !valid_discord_id(discord_id))
         || join.is_some_and(|(revision, _)| !(0..MAX_GENERATION - 1).contains(&revision))
+        || profile.as_ref().is_some_and(|profile| !profile.valid())
     {
         return Err(Failure::Invalid);
     }
@@ -298,13 +316,16 @@ pub(super) fn establish(store: &Store<'_>, grants: &Mutex<Grants>, request: Admi
     if !grants.lock().unwrap().accepts(&session.0, &id) {
         return Err(Failure::Denied);
     }
+    let keep = |s: &mut ClientSession, generation| {
+        store.keep_profile(s, member, generation, profile.as_ref())
+    };
     let status = if let Some((previous_generation, method)) = join {
         let request = Request {
             member,
             previous_generation,
             method,
         };
-        let result = store.admit_checked(request, discord_id.as_deref(), |s, first| {
+        let within_limits = |s: &mut ClientSession, first| {
             if first && store.member_count(s)? > MAX_MEMBERS {
                 return Err(denied());
             }
@@ -312,15 +333,13 @@ pub(super) fn establish(store: &Store<'_>, grants: &Mutex<Grants>, request: Admi
                 return Err(denied());
             }
             Ok(())
-        })?;
+        };
+        let result = store.admit_checked(request, discord_id.as_deref(), within_limits, keep)?;
         match result {
             Admission::Committed(revision) | Admission::Retry(revision) => State::Active(revision),
         }
     } else {
-        match discord_id.as_deref() {
-            Some(discord_id) => store.recover_bound(member, discord_id)?,
-            None => store.recover(member)?,
-        }
+        store.recover_then(member, discord_id.as_deref(), keep)?
     };
     if !deadline.live() {
         return Err(Failure::Denied);

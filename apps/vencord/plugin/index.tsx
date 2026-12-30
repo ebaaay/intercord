@@ -11,7 +11,7 @@ import { CogWheel } from "@components/Icons";
 import SettingsPlugin from "@plugins/_core/settings";
 import definePlugin, { OptionType } from "@utils/types";
 import type { RenderModalProps } from "@vencord/discord-types";
-import { Modal, openModal, SelectedChannelStore, SelectedGuildStore, TextInput, Tooltip, useCallback, useLayoutEffect, UserStore, useState, useStateFromStores } from "@webpack/common";
+import { Modal, openModal, React, SelectedChannelStore, SelectedGuildStore, TextInput, Tooltip, useCallback, useLayoutEffect, UserStore, useState, useStateFromStores } from "@webpack/common";
 import type { ReactNode } from "react";
 
 import { api, configured } from "./api";
@@ -33,7 +33,8 @@ import { bindSidebar, sidebarPatch } from "./GuildSidebar";
 import { bindChannelView, channelExperimentPatch } from "./ChannelView";
 import { bindGuildMenu, openGuildMenu } from "./GuildMenu";
 import { returnToRow } from "./rowFocus";
-import type { useReadState } from "./readState";
+import type { Reads } from "./memberReads";
+import { hasUnreadBadge, subscribeUnreadBadges } from "./unreadBadge";
 import { Accounts } from "./Accounts";
 import { mayLeave, settingsFor } from "./SettingsScreen";
 import { bindList, channelCurrentPatch } from "./GuildChannels";
@@ -203,7 +204,7 @@ function invite(pin: Pin) {
     </Modal>);
 }
 
-const reads = new Map<string, ReturnType<typeof useReadState>>();
+const reads = new Map<string, Reads>();
 
 function serverMenu(event: MouseEvent, pin: Pin) {
     const visit = memberVisits.get(pin.address);
@@ -231,7 +232,8 @@ function serverMenu(event: MouseEvent, pin: Pin) {
     });
 }
 
-function Icon({ pin, active, open }: { pin: Pin; active: boolean; open: () => void; }) {
+function Icon({ accountId, pin, active, open }: { accountId: string; pin: Pin; active: boolean; open: () => void; }) {
+    const unread = React.useSyncExternalStore(subscribeUnreadBadges, () => hasUnreadBadge(accountId, pin.address));
     const initials = pin.name.split(/\s+/).slice(0, 2).map(word => Array.from(word)[0]).join("").toUpperCase();
     const label = pin.name + " · Intercord · " + pin.address;
     // Join Discord's rail list. Its arrow keys would otherwise skip this server.
@@ -240,7 +242,8 @@ function Icon({ pin, active, open }: { pin: Pin; active: boolean; open: () => vo
         <div className="ic-rail-item">
             <Tooltip text={label} position="right">
                 {props => (
-                    <button {...props} {...item} role="treeitem" className="ic-rail-icon" aria-label={label} aria-selected={active} onClick={open}
+                    <button {...props} {...item} role="treeitem" className="ic-rail-icon" aria-label={label} aria-selected={active}
+                        aria-description={unread ? "Unread messages" : undefined} data-unread={unread || undefined} onClick={open}
                         onFocus={() => { props.onFocus?.(); item.onFocus?.(); }}
                         onContextMenu={event => serverMenu(event, pin)}>
                         <span className="ic-rail-initials" aria-hidden="true" data-initials={initials} />
@@ -282,7 +285,7 @@ function Rail({ entries }: { entries: ReactNode[]; }) {
     useLayoutEffect(() => keepOnlyAccount(accountId || undefined), [accountId]);
     useLayoutEffect(() => { if (!active) close(); }, [!!active, close]);
     return <>
-        {interleave(entries, pins, pin => <Icon key={"intercord:" + pin.address} pin={pin}
+        {interleave(entries, pins, pin => <Icon key={"intercord:" + pin.address} accountId={accountId} pin={pin}
             active={address === pin.address} open={() => select(pin.address)} />)}
         {active && accountId && <ErrorBoundary key={address} onError={close}>
             <Workspace reads={reads} pin={active} accountId={accountId} onClose={close} onMenu={event => serverMenu(event, active)} onInvite={() => invite(active)}

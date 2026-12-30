@@ -11,6 +11,7 @@ use super::{
     init::{report, Refusal},
     rows,
     schema::{collection, collections},
+    verify::survey::read,
 };
 use crate::{Store, StoreError};
 use intercord_storage::{admission::Scope, roles};
@@ -33,7 +34,7 @@ const WORKER: i32 = 1;
 
 pub(super) const FEATURE: Feature = Feature {
     commands: &[],
-    collections: &[collection(UPGRADES)],
+    collections: &[collection(UPGRADES, read::upgrades)],
 };
 
 /// One change that existing communities need. New communities start with every
@@ -77,6 +78,21 @@ pub(super) fn finished(scope: Scope) -> Vec<Document> {
 fn row(scope: Scope, step: &Step) -> Document {
     doc! {"_id": key(scope, step), "oldestWorker": step.oldest_worker,
     "appliedAt": DateTime::now()}
+}
+
+/// The name of a step and the oldest worker that may still run after it.
+pub(super) fn finished_step(row: &Document) -> MongoResult<(String, i32)> {
+    let oldest = row.get_i32("oldestWorker").map_err(|_| corrupt())?;
+    let key = row.get_document("_id").map_err(|_| corrupt())?;
+    let name = key.get_str("upgrade").map_err(|_| corrupt())?;
+    Ok((name.to_owned(), oldest))
+}
+
+/// Whether these are all the steps that this worker needs.
+pub(super) fn complete(finished: &[String]) -> bool {
+    STEPS
+        .iter()
+        .all(|step| finished.iter().any(|name| name == step.name))
 }
 
 fn key(scope: Scope, step: &Step) -> Document {
@@ -214,7 +230,7 @@ pub fn run_upgrade(
 
 impl Store<'_> {
     /// Every row counts, also those of steps that only a newer version knows.
-    fn mismatch(&self, session: &mut ClientSession) -> MongoResult<Option<Mismatch>> {
+    pub(super) fn mismatch(&self, session: &mut ClientSession) -> MongoResult<Option<Mismatch>> {
         let mut finished = Vec::new();
         let mut cursor = self
             .db
@@ -224,17 +240,13 @@ impl Store<'_> {
             .run()?;
         for row in cursor.iter(session) {
             let row = row?;
-            let oldest = row.get_i32("oldestWorker").map_err(|_| corrupt())?;
+            let (name, oldest) = finished_step(&row)?;
             if oldest > WORKER {
                 return Ok(Some(Mismatch::Newer));
             }
-            let key = row.get_document("_id").map_err(|_| corrupt())?;
-            finished.push(key.get_str("upgrade").map_err(|_| corrupt())?.to_owned());
+            finished.push(name);
         }
-        let complete = STEPS
-            .iter()
-            .all(|step| finished.iter().any(|name| name == step.name));
-        Ok((!complete).then_some(Mismatch::Older))
+        Ok((!complete(&finished)).then_some(Mismatch::Older))
     }
 
     pub(super) fn check_upgraded(&self, session: &mut ClientSession) -> MongoResult<()> {

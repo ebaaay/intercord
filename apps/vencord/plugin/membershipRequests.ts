@@ -5,6 +5,7 @@ import type { MemberRequest, RequestRule } from "./membershipFeature";
 import { inviteRequests } from "./membershipInvites";
 import { moderationRequests } from "./membershipModeration";
 import { ownershipRequests } from "./membershipOwnership";
+import { readStateRequests } from "./membershipReadState";
 import { settingsRequests } from "./membershipSettings";
 import { voiceRequests } from "./membershipVoice";
 
@@ -19,6 +20,7 @@ export const memberRequests = Object.freeze({
     invites: inviteRequests,
     moderation: moderationRequests,
     ownership: ownershipRequests,
+    readState: readStateRequests,
     settings: settingsRequests,
     voice: voiceRequests
 } satisfies Record<string, readonly RequestRule[]>);

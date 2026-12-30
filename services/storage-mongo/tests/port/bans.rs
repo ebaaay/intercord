@@ -380,6 +380,7 @@ fn a_role_change_that_is_being_saved_stops_a_ban() {
 #[ignore = "requires pinned MongoDB"]
 fn bans_are_listed_in_pages_and_stay_in_their_community() {
     let fixture = Fixture::create();
+    fixture.skip_final_check("it adds bans by hand");
     let mut port = start(&fixture, &["owner"]);
     let db = fixture.database();
     let name = |index: usize| member(&format!("b{index:03}"));
@@ -557,6 +558,7 @@ fn a_timeout_outlasts_a_ban_and_its_removal() {
 #[ignore = "requires pinned MongoDB"]
 fn check_reports_bans_that_were_lost() {
     let fixture = Fixture::create();
+    fixture.skip_final_check("it removes and damages bans by hand");
     let names = ["owner", "one", "two", "free"];
     let mut port = start(&fixture, &names);
     let db = fixture.database();

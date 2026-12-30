@@ -22,6 +22,7 @@ fn message_sequences(page: &Value) -> Vec<i64> {
 #[ignore = "supply a pinned local mongod for the private temporary server"]
 fn paginated_member_history_uses_sequences_and_keeps_departed_authors() {
     let fixture = Fixture::create();
+    fixture.skip_final_check("it adds and removes messages by hand");
     let a = format!("m_{}", "a".repeat(43));
     let b = format!("m_{}", "b".repeat(43));
     let c = format!("m_{}", "c".repeat(43));
@@ -152,6 +153,7 @@ fn paginated_member_history_uses_sequences_and_keeps_departed_authors() {
 #[ignore = "supply a pinned local mongod for the private temporary server"]
 fn history_and_post_use_channel_local_sequences() {
     let fixture = Fixture::create();
+    fixture.skip_final_check("it adds a message by hand");
     let a = format!("m_{}", "a".repeat(43));
     let mut port = Port::start(&fixture);
     assert!(port.send(proof(&a, "channel-a", Some(0)))["revision"] == 1);

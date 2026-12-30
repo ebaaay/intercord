@@ -91,6 +91,35 @@ defmodule Intercord.Gateway.Member.ForumPagingTest do
     assert %{"messages" => [], "nextCursor" => nil} = Task.await(task) |> json_response(200)
   end
 
+  test "pages hold small numbers and numbers in the form of Discord's IDs", context do
+    large = 1_585_446_912_000_000_001
+    config = Application.fetch_env!(:gateway, :membership)
+
+    for {before, numbers, next, status} <- [
+          {nil, Enum.concat(4..51, [large, large + 1]), 4, 200},
+          {nil, large..(large + 49), large, 200},
+          {large, 3..6, nil, 200},
+          {large, [6, large], nil, 503},
+          {nil, Enum.concat(4..51, [large + 1, large]), 4, 503}
+        ] do
+      cursor = before && ForumCursor.encode(before, config, "thread-1", context.author)
+      task = read(context.token, "limit=50" <> if(cursor, do: "&cursor=" <> cursor, else: ""))
+      signed_in(context.token, context.author)
+      command = %{"op" => "forum_thread_page", "session" => sha(context.token), "thread" => "thread-1"}
+      command = if before, do: Map.put(command, "before", before), else: command
+      answer(command, page(context, numbers, next))
+      conn = Task.await(task)
+      assert conn.status == status
+
+      if status == 200 do
+        body = json_response(conn, 200)
+        assert Enum.map(body["messages"], & &1["id"]) == Enum.map(numbers, &"fmsg-#{&1}")
+        expected = next && ForumCursor.encode(next, config, "thread-1", context.author)
+        assert body["nextCursor"] == expected
+      end
+    end
+  end
+
   test "a cursor is useless to another member, thread, community or key", context do
     cursor = newest_cursor(context)
     config = Application.fetch_env!(:gateway, :membership)
