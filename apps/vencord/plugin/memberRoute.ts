@@ -6,10 +6,13 @@ import { identify } from "./desktopIdentity";
 import type { MemberLiveHandlers, MemberLiveSocket, Sender } from "./desktopMembership";
 import { memberSocket, publicLookup, requestJson, TIMEOUT_MS } from "./hostTransport";
 import type { WireFormat } from "./identityWire";
+import type { Profile } from "./memberProfile";
 import type { MemberRequest } from "./membershipFeature";
 import { httpsOrigin } from "./protocol";
 
-type Identity = { memberId: string; proof: string; format: WireFormat; discordId?: string; };
+// A signed profile to hand to the host with the proof, and what it says.
+export type SignedProfile = { statement: string; shares: Profile; };
+type Identity = { memberId: string; proof: string; format: WireFormat; discordId?: string; profile?: SignedProfile; };
 
 export interface MemberRoute {
     // The sign-in service to name before the person starts. Only the public
@@ -56,6 +59,7 @@ function publicRequest(origin: string, request: MemberRequest) {
             // secret are never packed, because their size would tell about it.
             ...method === "GET" && /\/directory(?:\?|$)/.test(path) && { "Accept-Encoding": "gzip" },
             ...credential && { Authorization: `Bearer ${credential}` },
+            ...request.profile !== undefined && { "Intercord-Profile": request.profile },
             ...body && { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(body) }
         }
     };
@@ -84,8 +88,8 @@ export function createMemberRoute(origin: string | undefined, browser: PairingBr
             let copied: string | undefined;
             let person;
             try {
-                person = await identify({ origin: operator, id, issuer }, (path, body, signal) =>
-                    publicRequest(issuer, { path, body, method: "POST", signal }), (code, signal) => {
+                person = await identify({ origin: operator, id, issuer }, (path, body, signal, profile) =>
+                    publicRequest(issuer, { path, body, method: "POST", signal, profile }), (code, signal) => {
                     copied = code;
                     return browser.openPairing({ issuer, operator, code }, signal, sender);
                 }, signal);

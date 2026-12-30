@@ -17,6 +17,7 @@ import { activePinSelector } from "./messageKeys";
 import { pressGuard } from "./pressGuard";
 import { forgetInvite, waitingInvite } from "./inviteCodes";
 import { pastedInvite } from "./inviteTarget";
+import { joinDisclosure } from "./memberProfile";
 import { failureText } from "./signInFailure";
 import { record } from "./validation";
 import type { EditableChannel, OwnerChannelSnapshot } from "./channelCatalog";
@@ -273,10 +274,13 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
         if (status.state === "inactive") {
             admissionFocus?.cancel();
             const code = waitingInvite(address);
+            // What the community keeps about this person besides their ID.
+            const kept = joinDisclosure(status.shares ?? {});
             const screen = prompt("You're not a member yet",
-                host.direct
+                (host.direct
                     ? "Join to appear in the member list and read and post messages as " + memberLabel + "."
-                    : (code ? "The invite you pasted is filled in. Join" : "Enter an invite code to join") + " and post as " + memberLabel + ".",
+                    : (code ? "The invite you pasted is filled in. Join" : "Enter an invite code to join") + " and post as " + memberLabel + ".") +
+                    (kept && " " + kept),
                 host.direct ? { label: "Join community", run: () => exchange(host, memberId) }
                     : { label: "Join with invite", invite: true, code, run: input => {
                         const pasted = pastedInvite(input ?? "", address, host.aliases);
@@ -590,7 +594,8 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
             ? "You sign in with Discord in your browser and enter your password at Discord only. The sign-in service, run by the Intercord " +
                 "project, sees your Discord sign-in and basic profile. The " +
                 "community's operator receives your Discord user ID and a member ID for this community, never a Discord password or " +
-                "token, and can read ordinary messages. " + joining
+                "token, and can read ordinary messages. The community also receives your Discord display name, user name " +
+                "and picture, and shows them to its members. " + joining
             : "This test uses simulated identities, not your Discord account. The operator gets a community-specific " +
                 "member ID and can read ordinary messages. " + joining,
             { label: host.direct ? "Sign in to join" : "Sign in", run: () => exchange(host) }, true);

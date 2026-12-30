@@ -751,6 +751,24 @@ test("closed admission, failed discovery and expired sessions do not enter publi
     for (const ui of [closed, failed, ordinary, existing]) ui.close();
 });
 
+test("joining says which name and picture the community keeps", async () => {
+    const shares = { username: "ann.smith", global_name: "Ann", avatar: "0123456789abcdef0123456789abcdef" };
+    for (const [given, kept] of [
+        [shares, 'display name "Ann", user name @ann.smith and picture'],
+        [{ username: "ann.smith" }, "user name @ann.smith"],
+        [undefined]
+    ]) {
+        const ui = fixture({ signIn: () => ({ ...inactive, ...given && { shares: given } }) });
+        await setImmediate();
+        ui.action("Sign in to join")();
+        await setImmediate();
+        assert.equal(ui.screen.title, "You're not a member yet");
+        if (kept) assert.ok(ui.screen.detail.includes("This community keeps your Discord " + kept + ", and shows it to its members."));
+        else assert.doesNotMatch(ui.screen.detail, /keeps your/);
+        ui.close();
+    }
+});
+
 test("a public sign-in names the service and says who learns what, in either pairing order", async () => {
     const issuer = "https://signin.unregisteredzone";
     for (const direct of [true, false]) {
@@ -759,7 +777,8 @@ test("a public sign-in names the service and says who learns what, in either pai
         assert.equal(ui.screen.title, "Sign in with Discord");
         assert.equal(ui.screen.destination.issuer, issuer);
         for (const text of [/password at Discord only/, /sign-in service, run by the Intercord project, sees your Discord sign-in/, /operator receives your Discord user ID and a member ID/,
-            /never a Discord password or token/, /can read ordinary messages/, direct ? /confirm before joining/ : /invite code/]) {
+            /never a Discord password or token/, /can read ordinary messages/,
+            /community also receives your Discord display name, user name and picture, and shows them to its members/, direct ? /confirm before joining/ : /invite code/]) {
             assert.match(ui.screen.detail, text);
         }
         assert.doesNotMatch(ui.screen.detail, /simulated|test/i);
