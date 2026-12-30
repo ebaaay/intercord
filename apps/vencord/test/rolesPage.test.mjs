@@ -118,3 +118,83 @@ test("a padded or blank-looking legacy name survives edits to another field", as
             { from: { hoist: false }, to: { hoist: true } });
     }
 });
+
+test("a conflicting order already on the host clears the draft and restores move controls", async () => {
+    const page = await open((_, __, set) => {
+        const latest = structuredClone(roles);
+        [latest.roles[1], latest.roles[2]] = [latest.roles[2], latest.roles[1]];
+        set(latest);
+        return { state: "conflict" };
+    });
+    await page.move("Alpha", "ArrowDown");
+    await page.submit();
+    assert.equal(page.ui.find("Unsaved changes"), undefined);
+    assert.equal(page.ui.find("Move Alpha up").props["aria-disabled"], false);
+    assert.match(page.ui.text(), /already has this order/);
+});
+
+test("a refused create keeps the draft and reports the refusal", async () => {
+    const page = await open(() => ({ state: "denied" }));
+    await page.press("Create role");
+    await page.input("Role name", "New draft");
+    await page.submit();
+    assert.equal(page.ui.find("Role name").props.value, "New draft");
+    assert.match(page.ui.text(), /server refused/i);
+});
+
+test("permission conflict preserves concurrent grants and merges the edited bit", async () => {
+    const view = 1n << 10n, send = 1n << 11n, unknown = 1n << 60n;
+    const page = await open((_, count, set) => {
+        const latest = structuredClone(roles);
+        latest.roles[1].permissions = String(send | unknown);
+        set(latest);
+        return { state: count === 1 ? "conflict" : "saved" };
+    });
+    await page.press("Alpha");
+    await page.input("View Channels", true);
+    await page.submit();
+    assert.match(page.ui.text(), /Permissions Send Messages and other stored permissions/);
+    await page.submit();
+    assert.equal(page.calls.length, 2);
+    assert.deepEqual(page.calls[1].action, { action: "update", id: "Alpha",
+        from: { permissions: String(send | unknown) }, to: { permissions: String(send | unknown | view) } });
+});
+
+test("the role editor refuses a forced save on a locked role and @everyone has no delete or display controls", async () => {
+    const page = await open();
+    await page.press("Admin");
+    assert.match(page.ui.text(), /below your highest role/);
+    await page.input("Role name", "Must never save");
+    await page.submit();
+    assert.deepEqual(page.calls, []);
+    await page.press("Reset");
+    await page.press("@everyone");
+    assert.equal(page.ui.button("Delete role"), undefined);
+    assert.equal(page.ui.find("Role color"), undefined);
+    assert.equal(page.ui.find("Display role members separately"), undefined);
+});
+
+test("Reset clears an unclear attempt and a double submit sends only once", async () => {
+    const page = await open(() => ({ state: "indeterminate" }));
+    await page.press("Create role");
+    await Promise.all([page.submit(), page.submit()]);
+    assert.equal(page.calls.length, 1);
+    await page.press("Reset");
+    await page.press("Create role");
+    await page.submit();
+    assert.equal(page.calls.length, 2);
+    assert.notEqual(page.calls[1].id, page.calls[0].id);
+});
+
+test("the conflict review identifies a role deleted by another editor", async () => {
+    const page = await open((_, __, set) => {
+        set({ ...roles, roles: roles.roles.filter(role => role.id !== "Alpha") });
+        return { state: "conflict" };
+    });
+    await page.press("Alpha");
+    await page.input("Role name", "My draft");
+    await page.submit();
+    assert.match(page.ui.text(), /This role was deleted/);
+    assert.equal(page.ui.find("Role name").props.value, "My draft");
+    assert.equal(page.ui.button("Save changes").props.disabled, true);
+});
