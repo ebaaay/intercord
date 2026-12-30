@@ -122,11 +122,13 @@ fn every_command_refuses_a_member_without_access() {
             continue;
         }
         let request = request(command, "owner");
-        let on_thread = request.get("thread").is_some();
+        let mut refusals = vec!["denied", "unauthorized"];
+        if request.get("thread").is_some() {
+            refusals.push("not_found");
+        }
         let reply = port.send(request);
-        let error = reply["error"].as_str().unwrap_or_default();
         assert!(
-            !["denied", "unauthorized"].contains(&error) && !(on_thread && error == "not_found"),
+            !refusals.contains(&reply["error"].as_str().unwrap_or_default()),
             "{} refused the owner",
             command.op
         );
