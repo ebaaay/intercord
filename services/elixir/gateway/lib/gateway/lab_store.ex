@@ -123,25 +123,22 @@ defmodule Intercord.Gateway.LabStore do
   # Resolve IDs and capture the acknowledgement in the same call as the write.
   # A retry can refer to a deleted parent or a row outside the recent page.
   def handle_call({:discord_write, channel, fixtures, target, action}, _from, state) do
-    id = local_id(state, fixtures, target)
+    # `write` answers for an unknown ID as for one from another channel.
+    id = local_id(state, fixtures, target) || (target && {:unknown, target})
 
-    if target && is_nil(id) do
-      {:reply, {:error, :not_found}, state}
-    else
-      request =
-        case action do
-          {:post, nonce, content} -> {:post, channel, nonce, content, id}
-          change -> {:change, channel, id, change}
-        end
-
-      case write(request, state) do
-        {:reply, {:ok, row}, updated} ->
-          ids = Map.take(updated.discord_ids, [row.id, row[:replyTo]])
-          {:reply, {:ok, row, ids}, updated}
-
-        error ->
-          error
+    request =
+      case action do
+        {:post, nonce, content} -> {:post, channel, nonce, content, id}
+        change -> {:change, channel, id, change}
       end
+
+    case write(request, state) do
+      {:reply, {:ok, row}, updated} ->
+        ids = Map.take(updated.discord_ids, [row.id, row[:replyTo]])
+        {:reply, {:ok, row, ids}, updated}
+
+      error ->
+        error
     end
   end
 

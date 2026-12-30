@@ -32,10 +32,10 @@ function setup(globals) {
         id: session.id, origin: session.origin, domain: session.domain, name: "Retro", canSend: true, memberId: alice,
         members: [{ id: alice, name: "Alice" }, { id: bob, name: "Bob" }], channels: [channel]
     });
-    const refresh = { current() {} };
+    const refresh = { current() {} }, directoryReads = [];
     const room = channel => ({ ids: {}, address: "host.test", server: directory(channel), channel, session,
-        revoked: session.disconnect, refreshDirectory: { current() {} }, forumRefresh: refresh });
-    return { ended, session, directory, room, refresh, ui: createRuntime({ globals }) };
+        revoked: session.disconnect, refreshDirectory: { current: () => directoryReads.push(true) }, forumRefresh: refresh });
+    return { ended, session, directory, room, refresh, directoryReads, ui: createRuntime({ globals }) };
 }
 
 async function openForum(forum, globals) {
@@ -389,6 +389,26 @@ test("an open thread is read again when nothing else happens, and after a failur
     offline = false;
     assert.equal(await settle(true), before + 3);
     assert.doesNotMatch(ui.text(), /Can’t refresh this thread/);
+});
+
+test("a missing thread goes back to the list without it and keeps the session", async () => {
+    let missing = false, lists = 0;
+    const forum = await openForum({
+        forumList: async () => { lists++; return page(1, 2); },
+        forumThread: async () => missing ? "missing" : detail(1, {}, message(11, "Cached reply"))
+    });
+    const { ui, refresh, directoryReads } = forum;
+    await forum.press(forum.threads()[0]);
+    assert.match(ui.text(), /Cached reply/);
+    const listed = lists;
+    missing = true;
+    refresh.current(true);
+    await ui.settle();
+    assert.doesNotMatch(ui.text(), /Cached reply|Thread 1/);
+    assert.equal(forum.threads().length, 1);
+    assert.equal(lists, listed, "a refused list would end the visit");
+    assert.equal(directoryReads.length, 1, "it shows whether the channel is gone too");
+    assert.deepEqual(forum.ended, []);
 });
 
 test("a late moderator response does not reopen a thread the user left", async () => {
