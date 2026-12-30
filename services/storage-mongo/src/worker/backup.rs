@@ -15,6 +15,7 @@
 pub(super) mod restore;
 mod saved;
 
+pub use restore::run_restore;
 pub use saved::run_check_backup;
 
 use super::{
@@ -256,7 +257,7 @@ impl Store<'_> {
             files.insert(collection.name, file);
         }
         let mut upgrades = Vec::new();
-        let mut survey = self.survey(|collection, row| {
+        let mut survey = self.survey(None, |collection, row| {
             if collection.name == UPGRADES {
                 let row = row.try_into().ok();
                 upgrades.extend(row.and_then(|row| Some(upgrade::finished_step(&row).ok()?.0)));

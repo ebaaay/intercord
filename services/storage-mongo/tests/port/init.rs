@@ -123,7 +123,8 @@ const REFUSALS: &[(&str, &str)] = &[
          [--description <text>]\n       intercord-mongo --owner-invite\n       \
          intercord-mongo --verify\n       \
          intercord-mongo --backup <directory>\n       \
-         intercord-mongo --check-backup <backup> [<earlier backup>]\n\n\
+         intercord-mongo --check-backup <backup> [<earlier backup>]\n       \
+         intercord-mongo --restore <backup>\n\n\
          --join applies once the owner has joined with the invite that --init shows:\n  \
          --join open    anyone can join\n  \
          --join invite  people need an invite, which the owner can create through the host",
@@ -546,7 +547,7 @@ fn refuses_collections_the_worker_cannot_use() {
 }
 
 /// Hold the matching commands at the server after letting `skip` pass.
-fn hold(admin: &Database, commands: &[&str], skip: i32, milliseconds: i32) -> i64 {
+pub fn hold(admin: &Database, commands: &[&str], skip: i32, milliseconds: i32) -> i64 {
     hold_mode(admin, commands, doc! {"skip":skip}, milliseconds)
 }
 
@@ -564,7 +565,7 @@ pub fn hold_mode(admin: &Database, commands: &[&str], mode: Document, millisecon
     }
 }
 
-fn release(admin: &Database) {
+pub fn release(admin: &Database) {
     admin
         .run_command(doc! {"configureFailPoint":"failCommand","mode":"off"})
         .run()
@@ -572,7 +573,7 @@ fn release(admin: &Database) {
 }
 
 /// Wait until a command is held. False if the process ended first.
-fn held(admin: &Database, child: &mut Child, count: i64) -> bool {
+pub fn held(admin: &Database, child: &mut Child, count: i64) -> bool {
     let deadline = Instant::now() + Duration::from_secs(30);
     while Instant::now() < deadline {
         if child.try_wait().unwrap().is_some() {
