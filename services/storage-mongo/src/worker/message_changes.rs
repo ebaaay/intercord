@@ -35,7 +35,7 @@ const MAX_SLOWMODE_MS: i64 = 21_600_000;
 /// the mark tells them apart. Clients pass it back unread.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Marker {
-    change: i64,
+    pub(super) change: i64,
     mark: Option<ObjectId>,
 }
 
@@ -121,9 +121,20 @@ impl Changes {
 /// deleted posts were written. The posts themselves no longer say so, and
 /// deleting one must not give back its place in the limits.
 #[derive(Default)]
-struct Recent {
+pub(super) struct Recent {
     changes: Vec<DateTime>,
     posts: Vec<DateTime>,
+}
+
+pub(super) fn limits(row: &Document, key: Document) -> MongoResult<Recent> {
+    exact_key(row, key)?;
+    if row.len() != 3 {
+        return Err(corrupt());
+    }
+    Ok(Recent {
+        changes: times(row, "changes")?,
+        posts: times(row, "posts")?,
+    })
 }
 
 fn times(row: &Document, name: &str) -> MongoResult<Vec<DateTime>> {
@@ -192,7 +203,7 @@ impl Store<'_> {
     }
 
     /// The change and its message.
-    fn change(&self, row: &Document, channel: &str) -> MongoResult<(Marker, i64)> {
+    pub(super) fn change(&self, row: &Document, channel: &str) -> MongoResult<(Marker, i64)> {
         let change = row
             .get_document("_id")
             .and_then(|key| key.get_i64("change"))
@@ -371,17 +382,10 @@ impl Store<'_> {
     ) -> MongoResult<Recent> {
         let mut key = self.channel_key(channel);
         key.insert("member", member);
-        let Some(row) = self.read(session, LIMITS, key.clone())? else {
-            return Ok(Recent::default());
-        };
-        exact_key(&row, key)?;
-        if row.len() != 3 {
-            return Err(corrupt());
+        match self.read(session, LIMITS, key.clone())? {
+            Some(row) => limits(&row, key),
+            None => Ok(Recent::default()),
         }
-        Ok(Recent {
-            changes: times(&row, "changes")?,
-            posts: times(&row, "posts")?,
-        })
     }
 
     fn save_recent(
