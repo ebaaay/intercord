@@ -10,7 +10,7 @@ import { ColoredName } from "./ColoredName";
 import type { ViewIds } from "./viewIds";
 import type { Member } from "./chat";
 import { canChangeOwnership, ownershipItem } from "./Ownership";
-import { type MenuOrigin, useCanModerate, useModerationItems } from "./ModerationMenu";
+import { type MenuOrigin, useCanModerate, useMemberRoleItems, useModerationItems } from "./ModerationMenu";
 
 // The invite view renders Discord's read-only role pills from supplied data.
 // The profile variant instead resolves assignments through GuildRoleStore.
@@ -28,6 +28,7 @@ interface Props {
 }
 
 export function MemberRoles({ ids, member, avatar, find, from }: Props) {
+    const roleItems = useMemberRoleItems(ids, member.id);
     const moderates = useCanModerate(ids, member.id);
     const guild = useMemo(() => ({ id: ids.guild, features: new Set<string>() }), [ids]);
     const roles = useMemo(() => {
@@ -51,19 +52,25 @@ export function MemberRoles({ ids, member, avatar, find, from }: Props) {
                 <RoleList guild={guild} roles={roles} />
             </div>
         </ErrorBoundary>}
+        {!!roleItems.length && <Button size="small" variant="secondary" aria-haspopup="menu" onClick={event =>
+            ContextMenuApi.openContextMenu(event, () => <MemberMenu ids={ids} member={member} find={find} from={from} rolesOnly />)
+        }>Roles</Button>}
         {(moderates || canChangeOwnership(ids, member.id)) && <Button size="small" variant="secondary" aria-haspopup="menu"
             onClick={event => openMemberMenu(event, member, find, ids, from)}>{moderates ? "Moderate" : "More"}</Button>}
     </Dialog>;
 }
 
-function MemberMenu({ ids, member, find, from }: Omit<Props, "avatar">) {
+function MemberMenu({ ids, member, find, from, rolesOnly }: Omit<Props, "avatar"> & { rolesOnly?: boolean; }) {
+    const roles = useMemberRoleItems(ids, member.id);
     const moderation = useModerationItems(ids, member, from);
+    if (rolesOnly) return <Menu.Menu navId="intercord-member-roles" onClose={ContextMenuApi.closeContextMenu}>{roles}</Menu.Menu>;
     return <Menu.Menu navId="intercord-member" onClose={ContextMenuApi.closeContextMenu}>
         <Menu.MenuItem id="filter" label={`Messages by ${member.name}`} action={() => find({ authorId: member.id })} />
         <Menu.MenuItem id="copy-name" label="Copy name" action={() => copyWithToast(member.name)} />
         <Menu.MenuItem id="copy-id" label="Copy Intercord ID" action={() => copyWithToast(member.id)} />
         {moderation}
         {ownershipItem(ids, member, from)}
+        {!!roles.length && <Menu.MenuItem id="ic-member-roles" label="Roles">{roles}</Menu.MenuItem>}
     </Menu.Menu>;
 }
 

@@ -1,5 +1,5 @@
 import { ForbiddenResponse, FullResponse, InvalidResponse, NonceConflict, NotFoundResponse, UnauthorizedResponse } from "./chat";
-import { type FeatureRequest, type FeatureSession, fields, noBody, requestTable, type RequestRule, route, validRequestId } from "./membershipFeature";
+import { type FeatureRequest, type FeatureSession, fields, noBody, requestTable, type RequestRule, route, validGeneration, validMember, validRequestId } from "./membershipFeature";
 import { MAX_NAME, textProblem } from "./protocol";
 import { RateLimitedResponse } from "./rateLimit";
 import { record } from "./validation";
@@ -12,7 +12,8 @@ export type RoleAction =
     | { action: "create"; values: RoleValues; }
     | { action: "update"; id: string; from: Patch; to: Patch; }
     | { action: "move"; from: string[]; to: string[]; }
-    | { action: "delete"; id: string; };
+    | { action: "delete"; id: string; }
+    | { action: "member"; member: string; generation: number; role: string; give: boolean; };
 export type RoleResult = RoleSettings | { state: "saved" | "conflict" | "denied" | "invalid" | "full" | "unauthorized" | "indeterminate"; }
     | { state: "limited"; seconds: number; };
 
@@ -40,6 +41,8 @@ function values(value: unknown, fresh = false): value is Patch {
     });
 }
 
+const memberId = (value: unknown): value is string => validMember(value) && value.length === 45;
+
 const order = (value: unknown): value is string[] => Array.isArray(value) && value.length <= 249 &&
     value.every(role => id(role) && role !== "everyone") && new Set(value).size === value.length;
 
@@ -60,7 +63,14 @@ export const roleRequests = requestTable(
         Object.keys(doc.from).length > 0 && Object.keys(doc.from).sort().join() === Object.keys(doc.to).sort().join()),
     route("PUT", prefix + "/order", doc => body("from", "to")(doc) && order(doc.from) && order(doc.to) &&
         doc.from.toSorted().join() === doc.to.toSorted().join()),
-    roleRoute("DELETE", body())
+    roleRoute("DELETE", body()),
+    {
+        method: "PUT", allows(community, path, doc) {
+            const start = "/v1/communities/" + community + prefix + "/members/";
+            return path.startsWith(start) && memberId(path.slice(start.length)) && body("generation", "role", "give")(doc) &&
+                validGeneration(doc.generation) && id(doc.role) && doc.role !== "everyone" && typeof doc.give === "boolean";
+        }
+    }
 );
 
 function parseRole(doc: unknown, listing: boolean): doc is Role {
@@ -94,6 +104,10 @@ function command(path: string, action?: RoleAction, requestId?: string): Feature
         case "create": return { path, method: "POST", body: { ...action.values, requestId } };
         case "move": return { path: path + "/order", method: "PUT", body: { from: action.from, to: action.to, requestId } };
         case "update": return id(action.id) ? { path: path + "/" + action.id, method: "PATCH", body: { from: action.from, to: action.to, requestId } } : undefined;
+        case "member": return memberId(action.member) ? {
+            path: path + "/members/" + action.member, method: "PUT",
+            body: { generation: action.generation, role: action.role, give: action.give, requestId }
+        } : undefined;
         case "delete": return id(action.id) ? { path: path + "/" + action.id, method: "DELETE", body: { requestId } } : undefined;
     }
 }
