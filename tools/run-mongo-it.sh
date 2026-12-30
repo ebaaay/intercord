@@ -6,10 +6,10 @@ if [[ ${RUNNER_ENVIRONMENT:-} != github-hosted || ${RUNNER_OS:-} != Linux || ${R
     exit 1
 fi
 
-# CI splits the port tests over two machines. Without this, run all of them.
-half=${PORT_TESTS_HALF:-all}
-if [[ $half != [12] && $half != all ]]; then
-    echo 'PORT_TESTS_HALF must be 1 or 2.' >&2
+# CI splits the port tests over several machines. Without this, run all of them.
+part=${PORT_TESTS_PART:-1} parts=${PORT_TESTS_PARTS:-1}
+if ! [[ $parts =~ ^[1-9]$ && $part =~ ^[1-9]$ ]] || (( part > parts )); then
+    echo 'PORT_TESTS_PART must be a number from 1 to PORT_TESTS_PARTS.' >&2
     exit 1
 fi
 
@@ -82,16 +82,19 @@ run_phase() {
     pids=()
 }
 
-run_phase source last_invite_transaction
-run_phase target fresh_replica_restore
-run_phase adapter adapter::atomic_admission
-run_phase binding adapter::canonical_discord_binding
+# Once is enough, so only the first machine does this.
+if (( part == 1 )); then
+    run_phase source last_invite_transaction
+    run_phase target fresh_replica_restore
+    run_phase adapter adapter::atomic_admission
+    run_phase binding adapter::canonical_discord_binding
 
-# Require every named pass even if an entire phase is accidentally omitted.
-grep -Fxq 'test last_invite_transaction ... ok' "$work/source.result"
-grep -Fxq 'test fresh_replica_restore ... ok' "$work/target.result"
-grep -Fxq 'test adapter::atomic_admission ... ok' "$work/adapter.result"
-grep -Fxq 'test adapter::canonical_discord_binding ... ok' "$work/binding.result"
+    # Require every named pass even if an entire phase is accidentally omitted.
+    grep -Fxq 'test last_invite_transaction ... ok' "$work/source.result"
+    grep -Fxq 'test fresh_replica_restore ... ok' "$work/target.result"
+    grep -Fxq 'test adapter::atomic_admission ... ok' "$work/adapter.result"
+    grep -Fxq 'test adapter::canonical_discord_binding ... ok' "$work/binding.result"
+fi
 
 # Exercise the gateway's real executable against isolated authenticated
 # single-member replicas. Each test owns its database and verifies the worker
@@ -107,14 +110,13 @@ mkdir "$work/port-tests"
 bash tools/port-tests.sh FETCH_HEAD "$work/port-tests" >"$work/port-tests.names"
 mapfile -t port_test_names <"$work/port-tests.names"
 
-# Every second test, so that slow neighbours are shared out. Each name is in
-# exactly one half.
-if [[ $half != all ]]; then
-    for i in "${!port_test_names[@]}"; do
-        (( i % 2 == half - 1 )) || unset "port_test_names[i]"
-    done
-fi
-echo "Half $half: ${#port_test_names[@]} port tests"
+# Every nth test, so that slow neighbours are shared out. Each name is in
+# exactly one part.
+all=${#port_test_names[@]}
+for i in "${!port_test_names[@]}"; do
+    (( i % parts == part - 1 )) || unset "port_test_names[i]"
+done
+echo "Part $part of $parts: ${#port_test_names[@]} of $all port tests"
 (( ${#port_test_names[@]} > 0 ))
 
 for test_name in "${port_test_names[@]}"; do
