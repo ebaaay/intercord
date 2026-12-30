@@ -9,6 +9,7 @@ mod attachment_commands;
 mod attachment_objects;
 mod bans;
 mod catalog;
+mod change_request;
 mod channel_commands;
 mod channel_permissions;
 mod chat;
