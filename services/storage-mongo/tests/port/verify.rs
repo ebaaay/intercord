@@ -634,6 +634,7 @@ fn each_kind_of_damage_is_found() {
             rows[0].insert("extra", 1);
         });
         let unrecorded = [
+            "audit_log",
             "invites",
             "member_profiles",
             "message_limits",
@@ -703,6 +704,18 @@ fn each_kind_of_damage_is_found() {
     let in_general =
         |row: &Document| row.get_document("_id").unwrap().get_str("channel") == Ok("general");
     for (collection, problem, field, value) in [
+        (
+            "audit_log",
+            "audit_log: actions that this version does not know: 1",
+            "action",
+            99.into(),
+        ),
+        (
+            "audit_log",
+            "audit_log: rows that the worker cannot read: 1",
+            "createdAt",
+            DateTime::from_millis(0).into(),
+        ),
         (
             "policies",
             "audit: joins or bans that are missing",

@@ -912,6 +912,17 @@ test("a channel that comes back shows what another device marked as unread meanw
     assert.deepEqual(laptop.unread(), ["news"]);
 });
 
+test("the first message of an empty channel asks the host nothing", async t => {
+    clock(t);
+    const host = createHost(), laptop = device(t, host, { general: 5, fresh: 0 });
+    await laptop.start();
+    const { loads } = host;
+    laptop.show({ general: 5, fresh: 1 });
+    await settle();
+    assert.deepEqual(laptop.unread(), ["general", "fresh"]);
+    assert.equal(host.loads, loads);
+});
+
 test("one notice for reading and marking as unread still leads to the new message", async t => {
     clock(t);
     const host = createHost(), laptop = device(t, host, { general: 5 });

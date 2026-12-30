@@ -37,6 +37,7 @@ const COLLECTIONS: [&str; 28] = [
     "attachment_nonces",
     "attachments",
     "audit",
+    "audit_log",
     "bans",
     "channel_tombstones",
     "chat_counters",

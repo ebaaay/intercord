@@ -38,6 +38,7 @@ const EXPECTED: [(&str, &[&str]); 29] = [
         "audit",
         &["_id.origin_1__id.community_1_channel_1_actor_1_event_1_createdAt_-1"],
     ),
+    ("audit_log", &[]),
     (
         "bans",
         &["_id.origin_1__id.community_1_discord_id_1 unique partial"],
@@ -383,8 +384,9 @@ fn the_worker_requires_all_but_five_entries() {
         // The first join creates the ownership collection, the first ban its own,
         // the first edit or deletion the two about messages, the first reaction
         // its two, the first mark or departure the one for read state, and the
-        // first name the one for profiles.
+        // first name the one for profiles. The first moderation creates the audit log.
         let later = [
+            "audit_log",
             "bans",
             "member_profiles",
             "message_changes",
