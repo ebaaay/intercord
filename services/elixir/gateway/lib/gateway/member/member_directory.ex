@@ -164,6 +164,9 @@ defmodule Intercord.Gateway.Member.MemberDirectory do
 
   defp valid_head?(_), do: false
 
+  defp valid_can?(%{"editRoles" => edit} = can) when is_boolean(edit),
+    do: valid_can?(Map.delete(can, "editRoles"))
+
   defp valid_can?(
          %{
            "manageCommunity" => community,

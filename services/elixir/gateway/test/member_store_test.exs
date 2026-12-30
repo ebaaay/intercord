@@ -2,7 +2,7 @@ defmodule Intercord.Gateway.MemberStoreTest do
   use ExUnit.Case, async: false
   import ExUnit.CaptureLog
 
-  alias Intercord.Gateway.MemberStore
+  alias Intercord.Gateway.{MemberStore, VoiceLeases}
 
   defp store do
     config = %{origin: "https://intercord.test", community: "c", executable: "/no/such/worker"}
@@ -138,6 +138,29 @@ defmodule Intercord.Gateway.MemberStoreTest do
     end)
 
     # Wait until it runs, so that no test measures its start.
+    assert {:ok, _} = MemberStore.request(%{op: "echo"})
+  end
+
+  test "restarting the port ends seats and fences new voice decisions" do
+    pid = store()
+    fake(pid, true)
+    start_supervised!(VoiceLeases)
+    scope = {"https://intercord.test", "c"}
+    :sys.replace_state(pid, &%{&1 | voice_ready_at: System.monotonic_time(:millisecond)})
+    assert {:ok, _} = MemberStore.request(%{op: "voice_admit"})
+    {:ok, reservation} = VoiceLeases.reserve(scope, "session")
+    {:ok, lease} =
+      VoiceLeases.admit(reservation, %{
+        member: "m_" <> String.duplicate("a", 43), generation: 1, channel: "voice", seat: "listen",
+        session_expires: System.system_time(:millisecond) + 60_000
+      })
+    assert {:ok, %{seats: [_]}, _} = VoiceLeases.subscribe(scope)
+
+    assert {:error, 503} = MemberStore.request(%{op: "exit"})
+    assert_receive {:voice_cancel, %{target: :community, seats: [%{seat_id: seat_id}]}}
+    assert seat_id == lease.seat_id
+    fake(pid, true)
+    assert {:error, :not_sent} = MemberStore.request(%{op: "voice_admit"})
     assert {:ok, _} = MemberStore.request(%{op: "echo"})
   end
 

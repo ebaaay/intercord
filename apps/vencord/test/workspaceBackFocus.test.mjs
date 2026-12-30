@@ -98,6 +98,7 @@ function fixture({ supportsTraversal = true } = {}) {
         },
         "./Community": {},
         "./Membership": {},
+        "./PageTitle": {},
         "./SidebarLoader": {},
         "./messageKeys": { activePinSelector, workspaceEscape: () => () => {} }
     };
