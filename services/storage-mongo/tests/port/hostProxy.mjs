@@ -64,7 +64,7 @@ export function createHostProxy(host) {
         record(incoming);
         if (blocked.get(incoming.headers.authorization) === "all") return outgoing.destroy();
         const headers = hostHeaders(host);
-        for (const name of ["authorization", "content-type", "content-length"]) {
+        for (const name of ["authorization", "content-type", "content-length", "intercord-profile"]) {
             if (incoming.headers[name]) headers[name] = incoming.headers[name];
         }
         const upstream = request({
