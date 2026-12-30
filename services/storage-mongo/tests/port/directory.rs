@@ -148,17 +148,17 @@ fn join(port: &mut Port, member: &str, seed: &str) {
     assert_eq!(port.send(proof(member, seed, Some(0)))["active"], true);
 }
 
-fn role(id: &str, position: u16, color: Value, hoist: bool, permissions: &str) -> Value {
+pub(super) fn role(id: &str, position: u16, color: Value, hoist: bool, permissions: &str) -> Value {
     json!({"id":id,"name":format!("Role {id}"),"position":position,"color":color,"hoist":hoist,
         "permissions":permissions})
 }
 
-fn everyone() -> Value {
+pub(super) fn everyone() -> Value {
     json!({"id":"everyone","name":"@everyone","position":0,"color":null,"hoist":false,
         "permissions":"68608"})
 }
 
-fn set_roles(
+pub(super) fn set_roles(
     port: &mut Port,
     revision: i64,
     roles: Value,
@@ -177,7 +177,7 @@ fn set_roles(
     );
 }
 
-fn channel(id: &str, kind: &str, parent: Option<&str>, position: u16) -> Value {
+pub(super) fn channel(id: &str, kind: &str, parent: Option<&str>, position: u16) -> Value {
     json!({"id":id,"name":id,"type":kind,"parentId":parent,"position":position,"topic":null,
         "slowmode":0,"permissionsMode":"custom","overwrites":[]})
 }
@@ -911,7 +911,7 @@ fn the_widest_names_of_the_largest_list_fit_what_the_gateway_and_client_accept()
 
 /// Active members written straight to the database, because joining 2,000
 /// times is slow and the admission limit is lower.
-fn fill(db: &Database, count: usize) {
+pub(super) fn fill(db: &Database, count: usize) {
     let rows = (0..count).map(|n| {
         let digest = Sha256::digest(format!("filler {n}").as_bytes());
         let letter = LETTERS.as_bytes()[usize::from(digest[0]) % 64] as char;

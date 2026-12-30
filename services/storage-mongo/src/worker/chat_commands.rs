@@ -103,7 +103,7 @@ pub(super) const FEATURE: Feature = Feature {
         // Queries are correct without these indexes, only slower.
         indexed(
             "messages",
-            read::later,
+            read::messages,
             &[
                 Index {
                     keys: &[
@@ -143,7 +143,7 @@ pub(super) const FEATURE: Feature = Feature {
         ),
         indexed(
             "nonces",
-            read::later,
+            read::nonces,
             // The receipts of a message, which a deletion strips.
             &[Index {
                 keys: &[

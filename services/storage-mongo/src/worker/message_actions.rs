@@ -25,7 +25,7 @@ use serde::{de::Error as _, Deserialize, Deserializer, Serialize};
 use serde_json::json;
 use std::collections::BTreeSet;
 
-const DELETE_EVENT: &str = "message_deleted";
+pub(super) const DELETE_EVENT: &str = "message_deleted";
 // Keep 1 KiB below MemberStore's 1 MiB limit for transport and cursor overhead.
 const PAGE_REPLY_BYTES: usize = 1023 * 1024;
 
@@ -38,8 +38,8 @@ pub(super) const FEATURE: Feature = Feature {
     ],
     // Both start empty, and MongoDB creates them with the first edit or deletion.
     collections: &[
-        optional("message_changes", read::later),
-        optional("message_limits", read::later),
+        optional("message_changes", read::message_changes),
+        optional("message_limits", read::message_limits),
     ],
 };
 
@@ -241,6 +241,10 @@ impl MemberCommand for MessageDelete {
     }
 }
 
+pub(super) fn edit_hash(seq: i64, content: &str) -> MongoResult<String> {
+    tagged_hash(2, &(seq, content))
+}
+
 /// Who reads a page.
 struct Viewer<'a> {
     manages: bool,
@@ -382,7 +386,7 @@ impl Store<'_> {
             ..
         } = request;
         let key = self.message_nonce(channel, actor, nonce.as_str());
-        let hash = tagged_hash(2, &(seq, content))?;
+        let hash = edit_hash(*seq, content)?;
         let repeated = match self.receipt(session, &key, "edit", *seq, Some(&hash))? {
             Receipt::New => false,
             Receipt::Repeated => true,
