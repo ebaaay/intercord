@@ -139,6 +139,26 @@ defmodule Intercord.Gateway.Member.UnreadFeedTest do
     end
   end
 
+  test "an edited or deleted message is not announced as a new one" do
+    {token, member} = {random(), "m_" <> random()}
+    follower("reader")
+    path = community() <> "/channels/general/messages/msg-9"
+    at = "2026-01-02T03:04:05.000Z"
+    edited = %{id: "msg-9", authorId: member, content: "Hello", createdAt: at, editedAt: at}
+
+    for {method, fields, op, reply} <- [
+          {:patch, %{content: "Hello", nonce: "n-1"}, "message_edit", %{message: edited, replay: false}},
+          {:delete, %{nonce: "n-2"}, "message_delete", %{id: "msg-9", replay: false}}
+        ] do
+      task = Task.async(fn -> dispatch(auth(token), @endpoint, method, path, Jason.encode!(fields)) end)
+      answer(%{"op" => "auth", "session" => sha(token)}, active(member))
+      {from, %{"op" => ^op}} = command()
+      respond(from, reply)
+      assert Task.await(task).status in [200, 204]
+      refute_receive {:"$gen_call", _, _}, 100
+    end
+  end
+
   test "a socket passes notices on only when asked, without content, and not for the channel it follows" do
     {session, member} = {sha(random()), "m_" <> random()}
     known = Map.put(active(member), :sign_in, "reader")

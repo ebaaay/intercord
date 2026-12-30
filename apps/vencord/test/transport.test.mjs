@@ -721,3 +721,32 @@ test("unread notices wait together, and a host that was not asked cannot send an
     await setImmediate();
     assert.equal(await next, "offline");
 });
+
+test("an open forum is still read again while other channels are busy", async t => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    t.mock.method(Math, "random", () => 0);
+    for (const frame of [number => ({ op: "unread", channel: "news", message: "msg-" + number }), () => ({ op: "reads" })]) {
+        let handlers, idle = 0, number = 0;
+        const bridge = liveBridge((_query, callbacks) => {
+            handlers = callbacks;
+            return { close() {}, send: text => { if (text === '{"op":"ping"}') queueMicrotask(() => handlers.message('{"op":"pong","epoch":"first","seq":0}')); } };
+        }, { reads: true, unread: true });
+        handlers.message('{"op":"ready","epoch":"first","seq":0}');
+        assert.equal(await bridge.wait(), "refresh");
+        void (async () => {
+            for (let notice; notice !== "closed";) {
+                notice = await bridge.wait();
+                if (notice === "idle") idle++;
+            }
+        })();
+        // One notice a second, for four times the shortest quiet wait.
+        for (let second = 0; second < 64; second++) {
+            t.mock.timers.tick(1000);
+            await setImmediate();
+            handlers.message(JSON.stringify(frame(++number)));
+            await setImmediate();
+        }
+        bridge.stop();
+        assert.equal(idle, 4);
+    }
+});

@@ -14,7 +14,7 @@ const MAX_CHANNELS = 200;
 export function liveBridge(connect: LiveConnect, follow: { reads?: boolean; unread?: boolean; } = {}) {
     let pending: Notice | undefined;
     let waiting: ((value: Notice) => void) | undefined;
-    let timer: ReturnType<typeof setTimeout>;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     let ready = false;
     let reconnecting = false;
     let readsPending = false;
@@ -24,12 +24,17 @@ export function liveBridge(connect: LiveConnect, follow: { reads?: boolean; unre
         news.clear();
         return { unread };
     }
+    // An open forum is read again only when idle, because its posts send no notice.
+    // Reads and unread notices say nothing about it, so they leave the wait running.
     function notify(value: Notice) {
         if (pending === "closed" || pending === "revoked") return;
         if (pending === "resync" && value === "refresh") return;
+        if (value !== "reads" && typeof value !== "object") {
+            clearTimeout(timer);
+            timer = undefined;
+        }
         if (!waiting || value === "closed" || value === "revoked") pending = value;
         if (!waiting) return;
-        clearTimeout(timer);
         const resolve = waiting;
         waiting = undefined;
         resolve(value);
@@ -123,7 +128,7 @@ export function liveBridge(connect: LiveConnect, follow: { reads?: boolean; unre
                 waiting = resolve;
                 // Every client gets a live notice at the same moment. With one fixed
                 // wait after it, all would read their forum together from then on.
-                timer = setTimeout(() => notify(ready ? "idle" : "offline"), ready ? 16_000 + Math.random() * 8000 : 4000);
+                timer ??= setTimeout(() => notify(ready ? "idle" : "offline"), ready ? 16_000 + Math.random() * 8000 : 4000);
             });
         },
         stop() {
