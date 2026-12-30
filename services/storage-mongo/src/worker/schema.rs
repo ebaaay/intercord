@@ -93,7 +93,7 @@ pub fn collections() -> Vec<&'static Collection> {
 pub(super) const PROOFS: &str = "proofs";
 
 impl Index {
-    fn key_document(&self) -> Document {
+    pub(super) fn key_document(&self) -> Document {
         self.keys
             .iter()
             .map(|(field, order)| ((*field).to_owned(), Bson::Int32(*order)))
