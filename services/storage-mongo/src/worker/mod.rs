@@ -18,6 +18,7 @@ mod community_settings;
 mod config;
 mod departure;
 mod directory;
+mod discord_guild;
 mod discord_history;
 mod dispatch;
 mod forum;
@@ -176,6 +177,7 @@ const FEATURES: &[Feature] = &[
     invites::FEATURE,
     message_actions::FEATURE,
     discord_history::FEATURE,
+    discord_guild::FEATURE,
     message_reactions::FEATURE,
     moderation_commands::FEATURE,
     ownership::FEATURE,

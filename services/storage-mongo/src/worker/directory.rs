@@ -13,7 +13,7 @@ use super::{
     grants::Grant,
     pairwise, rows,
     wire::{request, Digest},
-    Failure, Reply,
+    DateTime, Failure, Reply,
 };
 use crate::Store;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
@@ -78,10 +78,10 @@ fn known<'de, D: Deserializer<'de>>(input: D) -> Result<Option<String>, D::Error
     }
 }
 
-struct Person {
-    id: String,
-    discord_id: Option<String>,
-    generation: i64,
+pub(super) struct Person {
+    pub(super) id: String,
+    pub(super) discord_id: Option<String>,
+    pub(super) generation: i64,
 }
 
 /// The member sections for one role revision. They do not depend on the viewer
@@ -112,12 +112,36 @@ pub(super) struct Cache {
     buckets: [Option<Arc<Buckets>>; 2],
     /// Every accepted message moves this counter.
     messages: i64,
-    latest: HashMap<String, i64>,
+    latest: HashMap<String, Option<(i64, DateTime)>>,
     /// Sign-ins so far. A read that began before one is not kept.
     sign_ins: u64,
 }
 
 impl Cache {
+    pub(super) fn refresh_messages(&mut self, messages: i64) {
+        if self.messages != messages {
+            self.latest.clear();
+            self.messages = messages;
+        }
+    }
+
+    pub(super) fn last_message(
+        &mut self,
+        store: &Store<'_>,
+        session: &mut ClientSession,
+        channel: &str,
+    ) -> MongoResult<Option<(i64, DateTime)>> {
+        if let Some(latest) = self.latest.get(channel) {
+            return Ok(*latest);
+        }
+        let latest = store
+            .newest_live_row(session, channel)?
+            .map(|(seq, row)| super::chat::message_time(&row).map(|at| (seq, at)))
+            .transpose()?;
+        self.latest.insert(channel.to_owned(), latest);
+        Ok(latest)
+    }
+
     /// Sign-in can add a Discord ID to an older member row. No counter moves
     /// then, so this clears the cache of the worker that handled the sign-in.
     pub(super) fn bound(&mut self, grant: &Grant) {
@@ -157,7 +181,11 @@ fn bucket(member: &str) -> MongoResult<usize> {
 impl Store<'_> {
     /// The digest and size of one section. The scope is part of it, so that two
     /// communities with the same rows never have the same digests.
-    fn section(&self, name: &str, content: &impl Serialize) -> MongoResult<(String, usize)> {
+    pub(super) fn section(
+        &self,
+        name: &str,
+        content: &impl Serialize,
+    ) -> MongoResult<(String, usize)> {
         let scope = (self.scope.origin, self.scope.community_id, name);
         let mut hash = Sha256::new();
         hash.update(serde_json::to_vec(&scope).map_err(|_| corrupt())?);
@@ -171,7 +199,7 @@ impl Store<'_> {
         Ok((digest, body.len()))
     }
 
-    fn active_people(&self, session: &mut ClientSession) -> MongoResult<Vec<Person>> {
+    pub(super) fn active_people(&self, session: &mut ClientSession) -> MongoResult<Vec<Person>> {
         // A range over the whole key uses the `_id` index. A filter on its
         // inner fields would read every row of every community.
         let bound = |member: &str| {
@@ -307,29 +335,32 @@ impl Store<'_> {
         messages: i64,
         channels: &[&Channel],
     ) -> MongoResult<Value> {
-        if cache.messages != messages {
-            cache.latest.clear();
-            cache.messages = messages;
-        }
+        cache.refresh_messages(messages);
         let mut latest = json!({});
         for channel in channels {
             if !matches!(channel.kind.as_str(), "text" | "announcement") {
                 continue;
             }
-            let seq = match cache.latest.get(&channel.id) {
-                Some(seq) => *seq,
-                None => {
-                    let seq = self.newest_existing(session, &channel.id)?;
-                    cache.latest.insert(channel.id.clone(), seq);
-                    seq
-                }
-            };
-            if seq > 0 {
+            if let Some((seq, _)) = cache.last_message(self, session, &channel.id)? {
                 latest[&channel.id] = json!(format!("msg-{seq}"));
             }
         }
         Ok(latest)
     }
+}
+
+pub(super) fn visible_channels<'a>(
+    config: &'a Config,
+    grant: &Grant,
+    owner: (&str, i64),
+) -> Vec<&'a Channel> {
+    let mut channels: Vec<_> = config
+        .channels
+        .iter()
+        .filter(|channel| shown(config, grant, owner, channel))
+        .collect();
+    channels.sort_by_key(|channel| channel.position);
+    channels
 }
 
 /// Whether the directory gives a channel or category to this viewer.
@@ -414,14 +445,7 @@ fn directory_response(ctx: &mut Context<'_>, known: &str, cache: &mut Cache) -> 
     // with that rule, never before it.
     let owns = viewer == Some(bound);
 
-    let mut channels = config
-        .channels
-        .iter()
-        .filter(|channel| shown(&config, grant, bound, channel))
-        .collect::<Vec<_>>();
-    // The order is all a viewer needs. Positions would show the gaps that
-    // hidden channels leave.
-    channels.sort_by_key(|channel| channel.position);
+    let channels = visible_channels(&config, grant, bound);
     let mut head = json!({
         "owner": owner,
         "can": {"manageCommunity": holds(roles::MANAGE_GUILD), "manageRoles": owns,
