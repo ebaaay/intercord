@@ -131,7 +131,7 @@ impl MemberCommand for DiscordGuild {
         }
         let mut guild = json!({"id":input.guild,"name":name,"icon":null,"owner_id":owner_id,
             "intercord_id":scope.community_id,"intercord_version":1,"roles":role_rows(scope, &config)?,
-            "members":members,"channels":channels});
+            "members":members,"channels":channels,"intercord_overwrites":"all"});
         if !fill_overwrites(
             &mut guild,
             scope,
@@ -300,6 +300,10 @@ fn fill_overwrites(
     let own = size(0) > REPLY_BYTES;
     if own && size(1) > REPLY_BYTES {
         return Ok(false);
+    }
+    if own {
+        // As long as the word it replaces, which `base` has counted.
+        guild["intercord_overwrites"] = json!("own");
     }
     for (channel, key) in guild["channels"]
         .as_array_mut()

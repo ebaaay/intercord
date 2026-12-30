@@ -204,6 +204,39 @@ fn snapshot_projects_only_the_viewers_channels() {
 
 #[test]
 #[ignore = "supply a pinned local mongod for the private temporary server"]
+fn a_timeout_takes_what_only_a_channel_manager_sees() {
+    let fixture = Fixture::create();
+    let mut port = Port::start(&fixture);
+    for (member, seed) in [(chat::OWNER, "dir-owner"), (chat::BOB, "bob")] {
+        assert_eq!(port.send(proof(member, seed, Some(0)))["revision"], 1);
+    }
+    set_roles(
+        &mut port,
+        0,
+        json!([everyone(), role("mod", 1, Value::Null, false, "16")]),
+        &[(chat::BOB, &["mod"])],
+        json!([{"id":"general"}]),
+    );
+    let channels = json!([
+        channel("empty", "category", None, 0),
+        channel("general", "text", None, 1)
+    ]);
+    let reply = port.send(replace_channels("dir-owner", 1, channels));
+    assert_eq!(reply["ok"], true, "{reply}");
+    let seen = |port: &mut Port| {
+        let guild = snapshot(port, "bob", COMMUNITY);
+        let rows = guild["channels"].as_array().unwrap().iter();
+        rows.map(|row| row["intercord_id"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(seen(&mut port), ["empty", "general"]);
+    let timeout = port.send(apply_timeout("dir-owner", chat::BOB, 1, 600, "timeout-1"));
+    assert_eq!(timeout["ok"], true, "{timeout}");
+    assert_eq!(seen(&mut port), ["general"]);
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
 fn wide_snapshot_preserves_the_callers_permissions() {
     let fixture = Fixture::create();
     let mut port = Port::start(&fixture);
@@ -255,6 +288,7 @@ fn wide_snapshot_preserves_the_callers_permissions() {
         true
     );
     let full = snapshot(&mut port, "bob", COMMUNITY);
+    assert_eq!(full["intercord_overwrites"], "all");
     for (field, count) in [("members", 256), ("roles", 250), ("channels", 200)] {
         assert_eq!(full[field].as_array().unwrap().len(), count);
     }
@@ -287,6 +321,7 @@ fn wide_snapshot_preserves_the_callers_permissions() {
     );
     let reduced = snapshot(&mut port, "bob", COMMUNITY);
     assert!(reduced.to_string().len() < 5 * 1024 * 1024);
+    assert_eq!(reduced["intercord_overwrites"], "own");
     assert_eq!(reduced["members"], full["members"]);
     assert_eq!(reduced["roles"], full["roles"]);
     let v1 = port.send(json!({"op":"directory","session":hash("bob")}));
