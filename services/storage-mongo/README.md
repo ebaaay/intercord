@@ -623,7 +623,7 @@ As in Discord, a timed-out member keeps only [`VIEW_CHANNEL` and `READ_MESSAGE_H
 | --- | --- |
 | `join`, `resume`, `revoke`, `auth`, `renew`, `leave` | |
 | `channels`, `directory`, `ownership` | every settings, channel, role, permission, invite, ban and moderation command, also those that only read |
-| `history`, `history_page`, `message_page`, `discord_messages`, `attachment_get` | `post`, `message_edit`, `attachment_upload`, `voice_admit` |
+| `history`, `history_page`, `message_page`, `discord_messages`, `search`, `attachment_get` | `post`, `message_edit`, `attachment_upload`, `voice_admit` |
 | `message_delete` for one's own message | `message_delete` for the message of somebody else |
 | `channel_read` | `channel_read` with `post`, which asks for the right to post |
 | `reactors` and `react` to remove one's own | `react` to add one and `reactions_remove` |
@@ -642,11 +642,21 @@ A kick shares the departure transaction with `leave`. It strips role assignments
 
 ### The word index
 
-The host prepares a search for messages. There is no command for it yet. `message_search` has one row per live message in a text or announcement channel, with the author, the time and the different words of the text. The words are sorted, so the row does not hold the text itself, but whoever can read the database can read them. The transaction that posts, edits or deletes a message also writes, replaces or deletes its row.
+`message_search` has one row per live message in a text or announcement channel, with the author, the time and the different words of the text. The words are sorted, so the row does not hold the text itself, but whoever can read the database can read them. The transaction that posts, edits or deletes a message also writes, replaces or deletes its row.
 
-- **Words** are runs of letters and digits. Case, accents and the width of letters make no difference, and only the first 40 characters count. Chinese, Japanese, Thai, Lao, Burmese and Khmer are written without spaces, so there each pair of neighbouring characters counts as a word. A single such character is a word only where it stands alone. Mentions leave no word.
-- **A community from before the index works without it.** The worker keeps the rows of everything written from now on. Older messages and the index over the rows come with `--upgrade`. Until then `--check` and `--verify` recommend it and still pass. `Store::search_complete` says whether that has happened. A search must ask it first.
+- **Words** are runs of letters and digits. Case, accents and the width of letters make no difference, and only the first 40 characters count. Chinese, Japanese, Thai, Lao, Burmese and Khmer are written without spaces, so there each pair of neighbouring characters counts as a word. A single such character is a word only where it stands alone, so **a search for one Chinese or Japanese character finds only messages where it stands alone.** Mentions leave no word.
+- **A community from before the index works without it.** The worker keeps the rows of everything written from now on. Older messages and the index over the rows come with `--upgrade`. Until then `--check` and `--verify` recommend it and still pass. Only after that does `ping` say `messageSearch`. `Store::search_complete` decides it.
 - **An older worker beside a newer one** does not know the rows. What it posts is missing, what it edits keeps the old words, and **what it deletes leaves its words behind until the next `--upgrade`.** So stop it, and then run `--upgrade` again. `--check` does not notice such rows, `--verify` does.
+
+### Searching messages
+
+`search` finds messages by up to ten different words, by author, or by both. All must match. `channel` limits it to one text or announcement channel. The answer has up to 25 messages, newest first, in the form of `message_page` with their channel.
+
+- **Only what the member may read now.** Their readable channels are found in the search's transaction, and only those go into the query. MongoDB then walks one exact range of the index for each channel, so it reads no key of a hidden one. A hidden channel changes no byte of an answer, and asking for one is refused like asking for a channel that does not exist. The next page checks the rights again.
+- **The message itself decides.** The index says only where to look. Each message found is read and its words are worked out again, so words that an older worker left of a changed or deleted text match nothing and count nowhere.
+- **`total` and `atLeast`.** `total` counts from this page on. One request looks at no more than 2,000 rows of its rarest word. If there may be more, `atLeast` is `true`, and `total` is only what it saw.
+- **`next`** goes into `before` for the next page, until it is `null`. A page can be short or empty and still have a next one. It is only a place in time and gives nobody a right.
+- The search asks for its index by name. If the index or the upgrade is missing, it answers `unavailable` and does not read everything.
 
 ### Upgrading an existing community
 
