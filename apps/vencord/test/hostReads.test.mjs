@@ -294,6 +294,25 @@ test("an ignored stale read restores the host position even after another device
     assert.deepEqual(phone.unread(), []);
 });
 
+test("positions compare the channel's own numbers, never Discord-shaped IDs", async t => {
+    const tick = clock(t), host = createHost();
+    host.apply(0, [{ channel: "general", message: "msg-9", unread: false }]);
+    host.requests.length = 0;
+    const phone = device(t, host, { general: 10 });
+    await phone.start();
+    assert.deepEqual(phone.unread(), ["general"], "10 comes after 9, although it sorts before it as text");
+    // The Discord-shaped history names the same message by its time.
+    phone.snapshot().markRead("general", "1456789012345678901");
+    await tick(5000);
+    assert.deepEqual(host.requests, []);
+    assert.deepEqual(phone.unread(), ["general"]);
+    phone.see("general", 10);
+    await tick(5000);
+    assert.deepEqual(host.requests, [[1, [["general", "msg-10", false]]]]);
+    phone.show({ general: 9 });
+    assert.deepEqual(phone.unread(), [], "an older directory brings no mark back");
+});
+
 test("the whole community is marked as read in one request", async t => {
     const tick = clock(t), host = createHost();
     const latest = Object.fromEntries(Array.from({ length: 200 }, (_, n) => ["c" + n, n + 1]));

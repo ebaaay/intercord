@@ -1,4 +1,4 @@
-// node run.mjs [--client web|vesktop|member] [--plugin DIR] [--only NAME[,NAME]] [--jobs N] [--diagnostics]
+// node run.mjs [--client web|vesktop|member] [--plugin DIR] [--only NAME[,NAME]] [--jobs N] [--diagnostics] [--channel stable|ptb|canary]
 import {appendFile, mkdir, rm, writeFile} from "node:fs/promises";
 import {join, resolve} from "node:path";
 import {parseArgs} from "node:util";
@@ -22,13 +22,14 @@ import {leftOut, own, shared as sharedWithVesktop} from "./vesktop/index.mjs";
 const finish = failUnlessFinished(process);
 const {values} = parseArgs({options: {
   client: {type: "string", default: "web"}, plugin: {type: "string", default: pluginDirectory}, only: {type: "string"}, jobs: {type: "string", default: "3"},
-  diagnostics: {type: "boolean"}
+  diagnostics: {type: "boolean"}, channel: {type: "string", default: "stable"}
 }});
 const started = Date.now();
 const plugin = resolve(values.plugin);
 const jobs = Number(values.jobs);
 if (!Number.isInteger(jobs) || jobs < 1) throw new Error("--jobs must be a positive number");
 if (!["web", "vesktop", "member"].includes(values.client)) throw new Error("--client must be web, vesktop or member");
+if (!["stable", "ptb", "canary"].includes(values.channel)) throw new Error("--channel must be stable, ptb or canary");
 const member = values.client === "member";
 const inVesktop = values.client !== "web";
 const memberScenarios = ["member-channels", "member-actions", "member-admin", "member-reads", "keyboard-only", "member-moderation",
@@ -58,7 +59,7 @@ const [build, transport] = await Promise.all([inVesktop ? buildVesktop(plugin, m
   member ? undefined : loadTransport(plugin), compileGateway(member ? "dev" : "prod")]);
 const git = (...args) => capture("git", args, {cwd: repository});
 const [commit, changes] = await Promise.all([git("rev-parse", "HEAD"), git("status", "--porcelain")]);
-const shared = {assets: new Assets(join(cache, "assets")), build, transport, ...inVesktop && {desktop: openVesktop, createBridge: realBridge}};
+const shared = {assets: new Assets(join(cache, "assets"), values.channel), build, transport, ...inVesktop && {desktop: openVesktop, createBridge: realBridge}};
 
 // A check that hangs or throws must not leave its browser or listener open.
 async function limited(check) {
@@ -123,10 +124,10 @@ const failed = outcomes.filter(outcome => !outcome.passed).length;
 const omittedDiagnostics = extra.filter(name => !outcomes.some(outcome => outcome.name === name));
 const seconds = (Date.now() - started) / 1000;
 const tested = {
-  plugin: pluginHash(plugin), commit, uncommittedChanges: changes !== "", discordBuild: shared.assets.discordBuild ?? null, vencord, ...pinned
+  channel: values.channel, plugin: pluginHash(plugin), commit, uncommittedChanges: changes !== "", discordBuild: shared.assets.discordBuild ?? null, vencord, ...pinned
 };
 const summary = `${outcomes.length - failed} passed, ${failed} failed, ${missing.length} not run in ${seconds.toFixed(0)} s. ` +
-  `Discord build ${tested.discordBuild}, plugin ${tested.plugin.slice(0, 12)}, commit ${commit.slice(0, 12)}${changes ? " with changes" : ""}, ` +
+  `Discord ${values.channel} build ${tested.discordBuild}, plugin ${tested.plugin.slice(0, 12)}, commit ${commit.slice(0, 12)}${changes ? " with changes" : ""}, ` +
   `Vencord ${vencord.commit.slice(0, 12)}, ${inVesktop ? "Vesktop " + pinned.vesktop : "Chromium " + pinned.chromium}, ${shared.assets.requests.length} files from Discord.`;
 console.log("\n" + summary);
 if (inVesktop && !member) for (const [name, reason] of Object.entries(leftOut)) console.log(`Left out in Vesktop: ${name}, because ${reason}.`);

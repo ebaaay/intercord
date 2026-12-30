@@ -17,8 +17,9 @@ export function bindChannelMenu(render: Renderer) {
     renderMenu = render;
 }
 
-const loadChannelMenu = menuLoader(() => !!renderMenu, () => extractAndLoadChunks(["testShouldSkipTutorial"],
-    /Promise\.all\(\[([^\]]+)\]\)\.then\(\i\.bind\(\i,(\d+)\)\);return .{0,80}?\}\)\};renderChannelInfo\(/));
+// The text channel row's own loader. Discord moves that row between modules, so it names its module itself.
+const rowLoader = /Promise\.all\(\[([^\]]+)\]\)\.then\(\i\.bind\(\i,(\d+)\)\);return .{0,80}?\}\)\};renderChannelInfo\(/;
+const loadChannelMenu = menuLoader(() => !!renderMenu, () => extractAndLoadChunks(["renderChannelInfo(", rowLoader], rowLoader));
 
 // Capture the channel list menu's JSX separately from its activity, experiment
 // and permission hooks. Keep the original renderer intact for Discord channels.

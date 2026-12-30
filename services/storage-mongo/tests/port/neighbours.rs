@@ -126,7 +126,6 @@ fn no_command_reads_the_rows_of_other_communities() {
         "max_uses":1,"request_id":code})
     };
     let made = ok(invite("i-1"))["invite"]["id"].clone();
-    add_neighbours(&db);
 
     let by = |op: &str, seed: &str| json!({"op":op,"session":hash(seed)});
     let mut again = post("b", "Again");
@@ -163,6 +162,16 @@ fn no_command_reads_the_rows_of_other_communities() {
     shift["to"] = outside;
     let mut remove = by_manager("delete_channel", "notes", "c-6");
     remove["name"] = json!("news");
+    let reaction = json!({"op":"react","session":hash("b"),"channel":"general",
+        "message":hello,"emoji":"👍","reacted":true});
+    let reaction_remove = json!({"op":"reactions_remove","session":hash("a"),
+        "channel":"general","message":hello,"nonce":"r-1"});
+    let reactors = json!({"op":"reactors","session":hash("b"),"channel":"general",
+        "message":hello,"emoji":"👍"});
+    let mut seed_reaction = reaction.clone();
+    seed_reaction["session"] = json!(hash("a"));
+    ok(seed_reaction);
+    add_neighbours(&db);
     let requests = [
         json!({"op":"ping"}),
         json!({"op":"settings"}),
@@ -178,6 +187,10 @@ fn no_command_reads_the_rows_of_other_communities() {
         history_page("b", None),
         again,
         page("b", "general"),
+        discord_history::page("b", COMMUNITY, "general", 4),
+        reaction,
+        reactors,
+        reaction_remove,
         json!({"op":"channel_read","session":hash("b"),"channel":"general"}),
         edit("b", "general", hello, "e-2", "Hello everyone"),
         delete("b", "general", hello, "d-2"),
@@ -196,6 +209,12 @@ fn no_command_reads_the_rows_of_other_communities() {
         revoke,
         role_replace("a", 2, json!([]), json!([])),
         replace_channels("a", 3, channels),
+        by("role_settings", "a"),
+        json!({"op":"role_create","session":hash("a"),"name":"Plans","color":null,
+            "hoist":false,"permissions":"0","request_id":"r-1"}),
+        json!({"op":"role_update","session":hash("a"),"role":"writer","request_id":"r-2",
+            "from":{"name":"Writer"},"to":{"name":"Author"}}),
+        json!({"op":"role_delete","session":hash("a"),"role":"writer","request_id":"r-3"}),
         read("channel_settings"),
         read("channel_permissions"),
         json!({"op":"create_channel","session":hash("a"),"name":"plans","type":"text",
