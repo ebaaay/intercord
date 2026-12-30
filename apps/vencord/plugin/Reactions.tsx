@@ -71,27 +71,34 @@ export function ReactionPicker({ choose, close }: { choose: (emoji: string) => v
     </>;
 }
 
-export function Reactions({ message, reacting, limitTabs, restoreFocus }: {
-    message: Message; reacting?: Reacting; limitTabs?: () => void; restoreFocus?: () => void;
-}) {
+export function Reactions({ message, reacting, limitTabs }: { message: Message; reacting?: Reacting; limitTabs?: () => void; }) {
     const reactions = message.reactions ?? [];
     const [picking, setPicking] = useState(false);
     const button = useRef<HTMLDivElement>(null);
-    // The emoji in use. When its button goes, focus would drop to the page.
+    // The emoji in use. When its button goes, focus would drop to the page, and
+    // Discord would give the same key press to its message box. So move it at once.
     const held = useRef<string | undefined>(undefined);
+    const group = useRef<HTMLDivElement>(null);
+    const item = useRef<Element | null | undefined>(null);
+    function keepFocus() {
+        held.current = undefined;
+        const { activeElement, body } = document;
+        if (activeElement && activeElement !== body && !item.current?.contains(activeElement)) return;
+        item.current?.querySelector<HTMLElement>('[role="article"]')?.focus({ preventScroll: true });
+    }
     const add = reacting?.add && hasRoom(reactions);
     const shown = reactions.map(({ emoji }) => emoji).join(" ");
     useLayoutEffect(() => {
         limitTabs?.();
-        if (held.current && !reactions.some(({ emoji }) => emoji === held.current)) {
-            held.current = undefined;
-            restoreFocus?.();
-        }
+        if (held.current && !reactions.some(({ emoji }) => emoji === held.current)) keepFocus();
     }, [shown, add]);
-    useLayoutEffect(() => () => { if (held.current) restoreFocus?.(); }, []);
+    useLayoutEffect(() => {
+        item.current = group.current?.closest("li");
+        return () => { if (held.current) keepFocus(); };
+    }, []);
     // A right that comes back later must not open the picker again.
     useLayoutEffect(() => { if (!add) setPicking(false); }, [add]);
-    return <div className={classes("ic-reactions", style.reactions)} role="group" aria-label={discordText("gHp0C4", "Reactions")}
+    return <div ref={group} className={classes("ic-reactions", style.reactions)} role="group" aria-label={discordText("gHp0C4", "Reactions")}
         onBlur={e => { if (e.relatedTarget) held.current = undefined; }}>
         {reactions.map(entry => {
             const { emoji, count, me } = entry;

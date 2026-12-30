@@ -286,8 +286,8 @@ test("losing the channel takes the reactions with it, and a late answer says not
 });
 
 // The row on screen, with Discord's parts named by what they look for.
-function shown(reactions, reacting, more = {}) {
-    const ui = createRuntime(), toasts = [], asked = [];
+function shown(reactions, reacting, { runtime, ...more } = {}) {
+    const ui = createRuntime(runtime), toasts = [], asked = [];
     const named = (...parts) => parts.some(part => part.includes("legacyHeader")) ? "picker" : "emoji";
     const { Reactions } = ui.load("Reactions.tsx", "Reactions", {
         Clickable: "button", Tooltip: ({ children: [draw] }) => draw({}), showToast: toast => toasts.push(toast),
@@ -302,7 +302,7 @@ function shown(reactions, reacting, more = {}) {
     };
     ui.render(Reactions, { message, reacting: reacting && { set, ...reacting }, ...more });
     const buttons = () => ui.all(({ type }) => type === "button").map(({ props }) => props);
-    return { ui, toasts, asked, buttons, picker: () => ui.all(({ type }) => type === "picker")[0]?.props };
+    return { ui, toasts, asked, buttons, Reactions, picker: () => ui.all(({ type }) => type === "picker")[0]?.props };
 }
 
 test("each emoji is a named toggle in the host's order, and only what the member may do works", () => {
@@ -340,6 +340,24 @@ test("the picker knows nothing of the community and gives only Unicode", async (
     await view.ui.settle();
     assert.deepEqual(view.asked, [["👋🏽", true]]);
     assert.equal(view.picker(), undefined);
+});
+
+test("the focus goes to the message when the reaction in use goes, unless it is elsewhere by then", async () => {
+    for (const [emptied, elsewhere, expected] of [[false, false, 1], [true, false, 1], [false, true, 0]]) {
+        let focused = 0;
+        const body = {}, document = { body, activeElement: body };
+        const li = { contains: () => false, querySelector: () => ({ focus: () => { focused++; } }) };
+        const runtime = { globals: { document }, commit(_tree, all) {
+            for (const { props } of all(({ props }) => props.role === "group")) props.ref.current = { closest: () => li };
+        } };
+        const { ui, buttons, Reactions } = shown([seen(heart, 1), seen(thumb, 1, true)], { join: true, add: true }, { runtime });
+        buttons()[1].onFocus();
+        if (elsewhere) document.activeElement = {};
+        if (emptied) ui.render(() => null, {});
+        else ui.render(Reactions, { message: row(1, [seen(heart, 1)]) });
+        await ui.settle();
+        assert.equal(focused, expected);
+    }
 });
 
 test("a failed click says so in Discord's words", async () => {

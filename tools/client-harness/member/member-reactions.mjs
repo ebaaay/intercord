@@ -71,7 +71,10 @@ export async function run({client, session, bridge, operators: [operator]}) {
   await toggle(wave).focus();
   await page.keyboard.press("Enter");
   await shows([[thumb, 1, true]], "A reaction without members must go");
-  await client.eventually(() => row(post.id).evaluate(item => item.contains(item.ownerDocument.activeElement)), true, "The focus must stay at the message");
+  await client.eventually(() => row(post.id).evaluate(item => {
+    const {activeElement} = item.ownerDocument;
+    return item.contains(activeElement) ? "message" : `${activeElement?.tagName} ${activeElement?.getAttribute("role")} ${activeElement?.className}`;
+  }), "message", "The focus must stay at the message");
 
   await row(quiet.id).getByRole("article").click({button: "right"});
   await client.choose("Add Reaction");

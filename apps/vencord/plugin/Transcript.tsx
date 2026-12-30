@@ -186,8 +186,7 @@ export function Transcript({ ids, record, messages, channel, people, filter, aut
                         parentMember={parent && authors.get(parent.authorId)} />
                     {loadAttachment && message.attachments && <MessageAttachments id={attachmentsId} files={message.attachments} load={loadAttachment}
                         limitTabs={limitTabsSoon} />}
-                    {message.reactions && <Reactions message={message} reacting={actions?.react} limitTabs={limitTabsSoon}
-                        restoreFocus={() => memory.afterDialog(rows.current)} />}
+                    {message.reactions && <Reactions message={message} reacting={actions?.react} limitTabs={limitTabsSoon} />}
                 </li>;
             })}
             </ol>
