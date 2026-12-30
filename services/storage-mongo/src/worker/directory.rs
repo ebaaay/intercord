@@ -488,6 +488,7 @@ fn directory_response(
         "owner": owner,
         "can": {"manageCommunity": holds(roles::MANAGE_GUILD), "manageRoles": owns,
             "editRoles": edit_roles,
+            "viewAuditLog": holds(roles::VIEW_AUDIT_LOG),
             // Clients from before `editChannels` refuse the whole directory if
             // this is true without a revision. So it stays the owner's.
             "manageChannels": owns,
