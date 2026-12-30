@@ -207,23 +207,27 @@ It reads all rows as they were at one moment, so the community can stay in use, 
 
 - a missing collection or index, a row that the worker cannot read, and a collection that this version does not know, unless its rows name another community,
 - the owner, roles, timeouts, bans, consents, invites, names and removed channels, compared with the members and the audit history, for example an invite that was revoked but exists, or a member who is banned,
-- joins, departures, kicks, timeouts and ownership transfers that the audit history should have but does not, or the other way round.
-
-**This version checks only a part of the community.** Not yet: messages with their edits, deletions, reactions and read marks, uploads and their files, the forum, and whether the message counter fits. Every answer names each of these in a line that starts with `NOT CHECKED`, with the number of rows that were not checked, and the exit code is never 0. So exit code 2 without a `PROBLEM` line says that nothing is wrong in the part that was checked, and nothing about the rest.
+- joins, departures, kicks, timeouts and ownership transfers that the audit history should have but does not, or the other way round,
+- messages, uploads and forum writes without their request receipt, audit row or outbox row, and the reverse,
+- edits and deletions without their receipt or their row in `message_changes`, a deleted message that exists again, and a receipt that still describes one,
+- reactions whose counts differ from who reacted, or whose message never existed,
+- a gap in the numbers of a channel's messages or changes, and read marks beyond the last message,
+- messages, uploads, forum text and threads that differ from their receipt or last edit, for example a private thread that became public, and a thread that is not in the state its last update left,
+- a message counter that is lower than the rows it counted,
+- every attachment: its row, its receipt, its file, the SHA-256 of its content, and that nobody but the uploader can open one that is in no message.
 
 | Exit code | Meaning |
 | --- | --- |
-| 0 | Not used yet |
+| 0 | No problems found |
 | 1 | Damage found. Stdout starts with `Checked` and names each problem and how often it occurs |
-| 2 | No damage in the part that was checked, or the check could not be completed, or the command is not known. Stderr says why |
+| 2 | The check could not be completed, or the command is not known. Stderr says why |
 
 ```text
-Checked 48 rows and 0 attachment files.
-PROBLEM bans: bans that are missing: 1
-NOT CHECKED messages: rows that this version cannot check yet: 12
+Checked 75 rows and 1 attachment files.
+PROBLEM attachments: files that are missing: 1
 ```
 
-The output holds no names, IDs or content. One lost row can cause several problems. A damaged row does not stop the check. Versions from before `--verify` answer it with exit code 1 and no output, so a script should also look for `Checked`.
+The output holds no names, IDs or content. One lost row can cause several problems. A damaged row or file does not stop the check. Without `INTERCORD_ATTACHMENT_OBJECT_DIR` the files are not read: a line that starts with `NOT CHECKED` says how many, and the exit code is 2 unless there is other damage. Versions from before `--verify` answer it with exit code 1 and no output, so a script should also look for `Checked`.
 
 The exit code is also 2 for a community that still needs [`--upgrade`](#upgrading-an-existing-community), and other damage is reported all the same. A community that a newer version has upgraded is not read at all.
 
@@ -231,26 +235,37 @@ The exit code is also 2 for a community that still needs [`--upgrade`](#upgradin
 
 A line that starts with `Note` is not damage:
 
-- `older data` was written by a version that stored less, and the worker still accepts it: timeouts that were numbered from zero after someone joined again (before [#207](https://github.com/ebaaay/intercord/pull/207)).
+- `files without an upload` are left by an upload that failed. One that was still going on when the check began can count too. They are also what remains if the rows of an upload that nobody posted are lost.
+- `older data` was written by a version that stored less, and the worker still accepts it: uploads without a receipt (before [#173](https://github.com/ebaaay/intercord/pull/173)), removed channels without a record of it (before [#161](https://github.com/ebaaay/intercord/pull/161)), and timeouts that were numbered from zero after someone joined again (before [#207](https://github.com/ebaaay/intercord/pull/207)). An upload counts as damage instead if it is newer than the first one that is stored as a file or has an ID of its own, because those always had a receipt. So does a removed channel with a message that is newer than the first upload or thread. If this community never ran such a version, treat the note as a loss.
+- `files that only their uploader can open` were posted by an older worker after the upgrade. Run `--upgrade` again.
+- `reactions that an older worker left` belong to a message that a worker from before [#333](https://github.com/ebaaay/intercord/pull/333) deleted. Nobody can see them.
 - `names of an earlier membership` were left by a worker from before [#408](https://github.com/ebaaay/intercord/pull/408). Nobody can see them.
 - `values that differ from the last save` and `values that clients cannot show` are community settings that were changed in the database. If nobody did that, treat the note as damage.
 
 It cannot notice a loss that nothing else records:
 
 - an invite that is gone, or one that has its uses back, and the audit row of one that was revoked,
-- a pending ownership consent, a spent sign-in proof, the receipt of an ownership transfer, the audit row of a role, channel or settings change, or a removed channel that was not deleted through `delete_channel`,
+- a pending ownership consent, a spent sign-in proof, the receipt of an ownership transfer, the audit row of a role, channel or settings change, or a removed channel that had no messages and was not deleted through `delete_channel`,
 - what is inside `role_config`, if the worker still accepts it: a role, its permissions, its place or its members, or a channel that only `replace_channels` made. If every change so far was made with the commands for one role or one channel, a role that is missing, came back or has permissions it never had is noticed. One that is back to earlier permissions is not,
 - an older ban in place of the last one, if the person did not join again in between,
 - who gave the ownership away in the first transfer, if that one has no receipt,
 - the name and picture that a sign-in told,
 - older community settings, or a Discord ID that is missing or belongs to another member,
-- several collections that are all from the same older moment, for example `members` and `audit`. Always restore a whole backup.
+- the time of a chat message, as long as the day is right, the time of an edit, and an edit that a later one replaced,
+- which message an edited message answers, and whether it shows another file of the same author in the same channel,
+- the newest message of a channel that is lost together with its receipt, if nobody has read, changed or answered it,
+- the record of a moderator who took reactions away,
+- a whole forum thread that is lost from all its collections,
+- all reactions of a message lost at once, its counts and the rows of its members. A part of them is noticed, because the counts no longer fit,
+- the newest row of a channel in `message_changes`, if it was for a reaction,
+- what a member has read, and their recent times in `message_limits` and `reaction_limits`,
+- several collections that are all from the same older moment, for example `messages`, `nonces` and `chat_counters`, or `attachments` and `attachment_nonces`. Always restore a whole backup.
 
 Sessions are never stored, so there are none to check.
 
-MongoDB lets one consistent read take 300 seconds by default. A community that needs longer ends with exit code 2, and the answer names the setting to change, `minSnapshotHistoryWindowInSeconds`, and a value for it.
+On a small virtual machine with three cores that was also busy with other work, 400,000 messages, a tenth of them edited, took 10 seconds and 120 MB of memory. Each further message needs about 190 bytes. MongoDB lets one consistent read take 300 seconds by default. A community that needs longer ends with exit code 2, and the answer names the setting to change, `minSnapshotHistoryWindowInSeconds`, and a value for it. Attachment files are read afterwards and do not count. The answer suggests at most four hours, because a few large uploads that are stored in MongoDB can make the estimate far too high.
 
-The collections in `NOT_YET` in [survey.rs](src/worker/verify/survey.rs) wait for their check and name `read::later` meanwhile. A new collection does not belong there.
+Every attachment file is read in full, one after the other: about 85 MB a second on the same machine, which is 20 minutes for 100 GB, with one processor core in use. Nothing is printed until the end.
 
 Every collection that a feature lists must name its check in [read.rs](src/worker/verify/survey/read.rs), or the worker does not compile. Links to other rows belong in [compare.rs](src/worker/verify/survey/compare.rs). Every storage test ends with `--verify`, so a new field, event or row that its check does not know fails the tests of the feature that writes it. A test that damages rows itself calls `skip_final_check` and says why.
 

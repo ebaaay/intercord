@@ -261,6 +261,7 @@ fn upgrade_grants_attach_files_once() {
 #[ignore = "supply a pinned local mongod for the private temporary server"]
 fn upgrade_gives_old_files_a_state() {
     let fixture = Fixture::create();
+    fixture.skip_final_check("it changes files by hand");
     let db = fixture.database();
     let [owner, author, reader] = ['a', 'b', 'c'].map(member);
     let mut port = Port::start(&fixture);

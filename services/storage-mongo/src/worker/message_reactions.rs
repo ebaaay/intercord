@@ -31,7 +31,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 const REACTIONS: &str = "message_reactions";
 const LIMITS: &str = "reaction_limits";
-const REMOVE_EVENT: &str = "reactions_removed";
+pub(super) const REMOVE_EVENT: &str = "reactions_removed";
 /// Different emoji on one message. Discord has the same limit.
 const MAX_EMOJI: usize = 20;
 /// Members in one answer about who reacted.
@@ -49,8 +49,8 @@ pub(super) const FEATURE: Feature = Feature {
     ],
     // Both start empty, and MongoDB creates them with the first reaction.
     collections: &[
-        optional(REACTIONS, read::later),
-        optional(LIMITS, read::later),
+        optional(REACTIONS, read::message_reactions),
+        optional(LIMITS, read::reaction_limits),
     ],
 };
 
@@ -302,7 +302,7 @@ fn entries(row: &Document) -> MongoResult<Vec<&Document>> {
 }
 
 /// The emoji of a message in the order of their first use.
-fn counts(row: &Document) -> MongoResult<Vec<(String, i64)>> {
+pub(super) fn counts(row: &Document) -> MongoResult<Vec<(String, i64)>> {
     let entries = entries(row)?.into_iter();
     entries
         .map(|entry| {
@@ -313,7 +313,7 @@ fn counts(row: &Document) -> MongoResult<Vec<(String, i64)>> {
 }
 
 /// The emoji that one member used, oldest first.
-fn own(row: &Document) -> MongoResult<Vec<(String, DateTime)>> {
+pub(super) fn own(row: &Document) -> MongoResult<Vec<(String, DateTime)>> {
     let entries = entries(row)?.into_iter();
     entries
         .map(|entry| {
@@ -352,7 +352,12 @@ fn subtract(counts: &mut Vec<(String, i64)>, emoji: &str, gone: i64) -> MongoRes
 impl Store<'_> {
     /// The row with the counts has an empty member, which sorts before all
     /// others.
-    fn reaction_key(&self, channel: &str, seq: i64, member: impl Into<Bson>) -> Document {
+    pub(super) fn reaction_key(
+        &self,
+        channel: &str,
+        seq: i64,
+        member: impl Into<Bson>,
+    ) -> Document {
         let mut key = self.message_key(channel, seq);
         key.insert("member", member);
         key

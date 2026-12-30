@@ -80,7 +80,7 @@ request!(
 pub(super) const FEATURE: Feature = Feature {
     commands: &[member::<MarkRead>(), member::<ReadState>()],
     // Without it, nobody has read anything yet.
-    collections: &[optional(COLLECTION, read::later)],
+    collections: &[optional(COLLECTION, read::read_states)],
 };
 
 struct Mark {
@@ -245,6 +245,27 @@ impl Reads {
         self.writes += 1;
         self.revision += 1;
     }
+}
+
+/// A row as `--verify` compares it with others.
+pub(super) struct StoredReads {
+    pub(super) generation: i64,
+    /// Whether it says that the member has read nothing, as after a departure.
+    pub(super) empty: bool,
+    /// The last read sequence of each channel.
+    pub(super) positions: Vec<(String, i64)>,
+}
+
+pub(super) fn stored(row: &Document) -> Option<StoredReads> {
+    let generation = row.get_i64("generation").ok()?;
+    let reads = Reads::parse(row).filter(|_| (1..=MAX_GENERATION).contains(&generation))?;
+    Some(StoredReads {
+        generation,
+        empty: reads == Reads::default(),
+        positions: (reads.channels.into_iter())
+            .map(|(channel, position)| (channel, position.read))
+            .collect(),
+    })
 }
 
 fn message_key(scope: Scope<'_>, mark: &Mark) -> Document {
