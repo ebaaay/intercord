@@ -5,10 +5,10 @@ use crate::{
     rows::{self, ActionEvent, ActionReceipt},
     worker::{
         attachment, channel_commands, chat, community_settings, corrupt, invites, pairwise,
-        upgrade, valid_id, MAX_GENERATION,
+        role_commands, upgrade, valid_id, MAX_GENERATION,
     },
 };
-use intercord_storage::admission::{InviteDigest, Member, Membership, Scope, MAX_INVITE_MS};
+use intercord_storage::admission::{InviteDigest, Member, Membership, MAX_INVITE_MS};
 use mongodb::{
     bson::{doc, Bson, DateTime, Document},
     error::{Error, Result as MongoResult},
@@ -86,6 +86,8 @@ pub(in crate::worker) fn audit(survey: &mut Survey<'_>, row: &Document) -> Mongo
                     && from_generation > 0
                     && to_generation > 0,
             )?;
+            survey.involve(from, from_generation, true);
+            survey.involve(to, to_generation, true);
             let transfer = Transfer {
                 from: (survey.name(from), from_generation),
                 to: (survey.name(to), to_generation),
@@ -112,6 +114,8 @@ pub(in crate::worker) fn audit(survey: &mut Survey<'_>, row: &Document) -> Mongo
         "timeout_applied" => {
             let request = text(key, "request")?;
             let receipt = rows::timeout_receipt(scope, request, row).map_err(Error::custom)?;
+            survey.involve(&receipt.actor, receipt.actor_generation, true);
+            survey.involve(&receipt.target, receipt.target_generation, true);
             let step = TimeoutStep {
                 generation: receipt.target_generation,
                 revision: receipt.revision,
@@ -122,7 +126,7 @@ pub(in crate::worker) fn audit(survey: &mut Survey<'_>, row: &Document) -> Mongo
             steps.or_default().push(step);
         }
         "timeout_removed" => {
-            let receipt = action(scope, row, ActionEvent::TimeoutRemoved)?;
+            let receipt = action(survey, row, ActionEvent::TimeoutRemoved)?;
             let step = TimeoutStep {
                 generation: receipt.target_generation,
                 revision: receipt.revision,
@@ -132,18 +136,22 @@ pub(in crate::worker) fn audit(survey: &mut Survey<'_>, row: &Document) -> Mongo
             let steps = survey.timeout_steps.entry(receipt.target);
             steps.or_default().push(step);
         }
-        "member_kicked" => survey.kicks.push(action(scope, row, ActionEvent::Kicked)?),
+        "member_kicked" => {
+            let receipt = action(survey, row, ActionEvent::Kicked)?;
+            survey.kicks.push(receipt);
+        }
         "member_banned" => {
-            let receipt = action(scope, row, ActionEvent::Banned)?;
+            let receipt = action(survey, row, ActionEvent::Banned)?;
             survey.ban_receipts.push(receipt);
         }
         "member_unbanned" => {
-            let receipt = action(scope, row, ActionEvent::Unbanned)?;
+            let receipt = action(survey, row, ActionEvent::Unbanned)?;
             survey.unban_receipts.push(receipt);
         }
         event @ (invites::CREATED | invites::REVOKED) => invite_event(survey, row, event)?,
         community_settings::EVENT => settings_event(survey, row)?,
         channel_commands::EVENT => channel_event(survey, row)?,
+        role_commands::EVENT => role_event(survey, row)?,
         "message_deleted"
         | "reactions_removed"
         | "forum_post_created"
@@ -154,9 +162,23 @@ pub(in crate::worker) fn audit(survey: &mut Survey<'_>, row: &Document) -> Mongo
     Ok(())
 }
 
-fn action(scope: Scope, row: &Document, event: ActionEvent) -> MongoResult<ActionReceipt> {
+fn action(
+    survey: &mut Survey<'_>,
+    row: &Document,
+    event: ActionEvent,
+) -> MongoResult<ActionReceipt> {
     let request = text(id(row)?, "request")?;
-    rows::action_receipt(scope, event, request, row).map_err(Error::custom)
+    let receipt = rows::action_receipt(survey.store.scope, event, request, row);
+    let receipt = receipt.map_err(Error::custom)?;
+    survey.involve(&receipt.actor, receipt.actor_generation, true);
+    // A ban can also be lifted from or put on someone who had left before.
+    let active = match event {
+        ActionEvent::Kicked | ActionEvent::TimeoutRemoved => true,
+        ActionEvent::Banned => receipt.revision > receipt.target_generation,
+        ActionEvent::Unbanned => false,
+    };
+    survey.involve(&receipt.target, receipt.target_generation, active);
+    Ok(receipt)
 }
 
 fn invite_event(survey: &mut Survey<'_>, row: &Document, event: &str) -> MongoResult<()> {
@@ -167,6 +189,7 @@ fn invite_event(survey: &mut Survey<'_>, row: &Document, event: &str) -> MongoRe
     let created = time(row, "createdAt")?.timestamp_millis();
     let invite = text(row, "invite")?.to_owned();
     require(valid_id(request) && pairwise(actor) && generation > 0)?;
+    survey.involve(actor, generation, true);
     if event == invites::REVOKED {
         // An invite that an operator made by hand has no inviter.
         let inviter = row.get("inviter").ok_or_else(corrupt)?;
@@ -198,14 +221,48 @@ fn invite_event(survey: &mut Survey<'_>, row: &Document, event: &str) -> MongoRe
 }
 
 /// The request and the acting member, which the rows of these events share.
-fn requested(survey: &Survey<'_>, row: &Document, event: &str) -> MongoResult<()> {
+fn requested(survey: &mut Survey<'_>, row: &Document, event: &str) -> MongoResult<()> {
     let request = text(id(row)?, "request")?;
     let key = survey.key(&[("event", event.into()), ("request", request.into())]);
     exact(row, &key)?;
     time(row, "createdAt")?;
+    let (actor, generation) = (text(row, "actor")?, number(row, "actorGeneration")?);
+    require(valid_id(request) && pairwise(actor) && generation > 0)?;
+    survey.involve(actor, generation, true);
+    Ok(())
+}
+
+/// A request that made, changed or deleted one role. It does not name the
+/// revision that it made, and one that changed nothing has a row too.
+fn role_event(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
+    let action = text(row, "action")?;
+    if !["created", "updated", "deleted"].contains(&action) {
+        survey.problem("audit", UNKNOWN_EVENT);
+        return Ok(());
+    }
+    requested(survey, row, role_commands::EVENT)?;
+    let version = |field: &str| match row.get(field) {
+        Some(Bson::Null) => Ok(None),
+        Some(Bson::Document(role)) => rows::role(role).map(Some).map_err(Error::custom),
+        _ => Err(corrupt()),
+    };
+    let (before, after) = (version("before")?, version("after")?);
+    let fits = match (&before, &after) {
+        (None, Some(_)) => action == "created",
+        (Some(before), Some(after)) => action == "updated" && before.id == after.id,
+        (Some(_), None) => action == "deleted",
+        (None, None) => false,
+    };
     require(
-        valid_id(request) && pairwise(text(row, "actor")?) && number(row, "actorGeneration")? > 0,
-    )
+        fits && row.len() == 9
+            && attachment::digest_text(text(row, "intent")?)
+            && [&before, &after]
+                .into_iter()
+                .flatten()
+                .all(|role| valid_id(&role.id)),
+    )?;
+    survey.role_edits.push((before, after));
+    Ok(())
 }
 
 fn settings_event(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {

@@ -51,6 +51,9 @@ fn every_command_refuses_a_member_without_access() {
         "YWI=",
     ));
     let request = |command: &intercord_storage_mongo::Command, seed: &str| {
+        if command.op == "discord_messages" {
+            return super::discord_history::page(seed, COMMUNITY, "general", 4);
+        }
         let mut request = (command.example)();
         request["session"] = json!(hash(seed));
         if request.get("thread").is_some() {
@@ -173,6 +176,7 @@ fn readers_and_moderators_get_no_more_than_their_rights() {
     let reads = [
         "attachment_get",
         "channel_read",
+        "discord_messages",
         "forum_thread",
         "forum_thread_page",
         "history",
@@ -185,7 +189,11 @@ fn readers_and_moderators_get_no_more_than_their_rights() {
         if !matches!(command.access, Access::Permission | Access::Owner) {
             continue;
         }
-        let mut request = (command.example)();
+        let mut request = if command.op == "discord_messages" {
+            super::discord_history::page("reader", COMMUNITY, "general", 4)
+        } else {
+            (command.example)()
+        };
         for (field, value) in [("thread", &thread), ("attachment", &file)] {
             if request.get(field).is_some() {
                 request[field] = value.clone();

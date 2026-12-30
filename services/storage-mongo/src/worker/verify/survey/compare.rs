@@ -1,7 +1,7 @@
 //! Compare the rows with each other, once all have been read.
 use super::{Change, Name, Survey, TimeoutStep, NO_ROW, UNREADABLE};
 use crate::worker::{upgrade, MAX_MEMBERS};
-use intercord_storage::roles;
+use intercord_storage::roles::{self, Config, Role};
 use std::collections::{HashMap, HashSet};
 
 /// The collection that is damaged, and how.
@@ -140,6 +140,7 @@ impl Survey<'_> {
                 problems.push(("channel_tombstones", "removed channels that still exist"));
             }
         }
+        problems.extend(self.single_roles(config));
         let known = self.known_channels();
         if self
             .kept_channels
@@ -151,6 +152,53 @@ impl Survey<'_> {
         for channel in &self.deleted_channels {
             if !self.removed.contains_key(channel) {
                 problems.push(("channel_tombstones", "removed channels that are missing"));
+            }
+        }
+        problems
+    }
+
+    /// Each change of one role or channel also has a row that every change of
+    /// `role_config` leaves. If there are more of those, something replaced the
+    /// roles or channels as a whole and left no word about what it did. Only
+    /// without that, the changes say what must be there. Making a role moves the
+    /// others up, so the position says nothing.
+    fn single_roles(&self, config: &Config) -> Vec<Problem> {
+        let mut problems = Vec::new();
+        let edits = self.role_edits.iter();
+        let edits = edits.filter(|(before, after)| before != after).count();
+        let single = edits + self.kept_channels.len() + self.deleted_channels.len();
+        if self.role_changes.len() < single {
+            problems.push(("audit", "changes of roles or channels that are missing"));
+        }
+        if self.role_changes.len() != single {
+            return problems;
+        }
+        let mut last: HashMap<&str, Vec<Option<Role>>> = HashMap::new();
+        for (before, after) in &self.role_edits {
+            for role in [before, after].into_iter().flatten() {
+                let versions = last.entry(&role.id).or_default();
+                let after = after.clone().map(|role| Role {
+                    position: 0,
+                    ..role
+                });
+                if versions.last() != Some(&after) {
+                    versions.push(after);
+                }
+            }
+        }
+        for (id, versions) in last {
+            let role = config.roles.iter().find(|role| role.id == id);
+            let role = role.map(|role| Role {
+                position: 0,
+                ..role.clone()
+            });
+            match (role, versions.contains(&None)) {
+                (Some(_), true) => problems.push(("role_config", "deleted roles that exist")),
+                (None, false) => problems.push(("role_config", "roles that are missing")),
+                (Some(role), false) if !versions.contains(&Some(role.clone())) => {
+                    problems.push(("role_config", "roles that differ from the audit history"));
+                }
+                _ => {}
             }
         }
         problems
@@ -181,6 +229,15 @@ impl Survey<'_> {
         for (member, person) in &self.people {
             if recorded.get(member).copied().unwrap_or(0) != person.generation {
                 problems.push(("audit", "members with joins or departures that are missing"));
+            }
+        }
+        for (member, generation, active) in &self.involved {
+            let change = self.changes.get(&(*member, *generation));
+            if change.is_none_or(|change| (*change == Change::Joined) != *active) {
+                problems.push((
+                    "audit",
+                    "actions by or on someone who was not a member, or still was one",
+                ));
             }
         }
         let joined = self.changes.values().filter(|c| **c == Change::Joined);
@@ -222,6 +279,13 @@ impl Survey<'_> {
         } else if last.is_some_and(|(_, transfer)| transfer.to != (owner.member, owner.generation))
         {
             problems.push(("ownership", "an owner who is not the last recorded one"));
+        }
+        // The owner can only give away what the transfer before gave them.
+        for (revision, transfer) in &self.transfers {
+            let before = self.transfers.get(&(revision - 1));
+            if before.is_some_and(|before| before.to != transfer.from) {
+                problems.push(("audit", "ownership transfers that do not follow each other"));
+            }
         }
         // Only transfers with a request ID have a receipt.
         let mut answered = HashSet::new();
@@ -295,7 +359,9 @@ impl Survey<'_> {
             if kick.and_then(|kick| self.changes.get(&kick)) != Some(&Change::Kicked) {
                 problems.push(("audit", "kicks without their departure"));
             }
-            kicks.extend(kick);
+            if kick.is_some_and(|kick| !kicks.insert(kick)) {
+                problems.push(("audit", "kicks with two receipts"));
+            }
         }
         for (departure, change) in &self.changes {
             if *change == Change::Kicked && !kicks.contains(departure) {
@@ -368,7 +434,9 @@ impl Survey<'_> {
             if departure.and_then(|at| self.changes.get(&at)) != Some(&Change::Banned) {
                 problems.push(("audit", "bans without their departure"));
             }
-            departures.extend(departure);
+            if departure.is_some_and(|departure| !departures.insert(departure)) {
+                problems.push(("audit", "bans with two receipts"));
+            }
         }
         for receipt in &self.unban_receipts {
             *open.entry(&receipt.target).or_default() -= 1;
@@ -389,9 +457,14 @@ impl Survey<'_> {
                 }
                 Some(_) => {}
             }
+            // Of several bans, the last one holds.
+            let receipts = self.ban_receipts.iter();
+            let receipts = receipts.filter(|receipt| receipt.target == ban.member);
+            let last = receipts.map(|receipt| receipt.revision).max();
             if !self.ban_receipts.iter().any(|receipt| {
-                (&receipt.target, &receipt.actor, &receipt.reason)
-                    == (&ban.member, &ban.actor, &ban.reason)
+                Some(receipt.revision) == last
+                    && (&receipt.target, &receipt.actor, &receipt.reason)
+                        == (&ban.member, &ban.actor, &ban.reason)
             }) {
                 problems.push(("bans", "bans that differ from their receipt"));
             }

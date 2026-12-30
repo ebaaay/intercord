@@ -7,6 +7,7 @@ import { TLSSocket } from "node:tls";
 import { types } from "node:util";
 
 import { createNativeHandoff } from "./nativeHandoff.mjs";
+import { disclosure, profileOf } from "./profile.mjs";
 
 const lifetime = 120_000;
 // Every destination has its own attempts, so a busy one cannot use up the
@@ -91,7 +92,7 @@ function html(content) {
 
 // Trusted startup only. The session resolver must authenticate a server-owned
 // __Host-IntercordIdentity session on each form, returning {subject,
-// displayName, signal} or nothing. Abort that signal on logout, expiry or an
+// displayName, signal, profile?} or nothing. Abort that signal on logout, expiry or an
 // account change. Use fresh independent secrets and a UTC millisecond clock.
 // Neither the operator, the native request nor a form can choose an identity.
 // With several destinations it must also return the one from `destinations`
@@ -196,12 +197,26 @@ export function createIntercordIssuer(options) {
             iss: issuer, aud: origin, community_id: communityId, discord_id: result.subject,
             sub, jti: token(), iat, exp, intent: a.intent
         };
-        const input = proofFormat + "." + Buffer.from(JSON.stringify(claims)).toString("base64url");
-        const proof = input + "." + sign(null, Buffer.from(input), signingKey).toString("base64url");
-        return { member_id: sub, origin, community_id: communityId, proof };
+        const answer = { member_id: sub, origin, community_id: communityId, proof: signed(proofFormat, claims) };
+        if (!a.profile) return answer;
+        // A second statement, so that the proof stays as every gateway and client
+        // knows it. It counts only together with the proof that has this `jti`.
+        const { username, global_name, avatar } = a.profile;
+        const statement = {
+            iss: issuer, aud: origin, community_id: communityId, discord_id: result.subject,
+            sub, jti: claims.jti, username, global_name, avatar
+        };
+        return { ...answer, profile: signed("ipr1", statement) };
     }
 
-    async function native(path, fields, ms, send, deny) {
+    // The prefix is signed too, so one kind of statement never passes as another.
+    function signed(prefix, claims) {
+        const input = prefix + "." + Buffer.from(JSON.stringify(claims)).toString("base64url");
+        return input + "." + sign(null, Buffer.from(input), signingKey).toString("base64url");
+    }
+
+    // `asked` is whether the app can carry a profile. Apps from before cannot.
+    async function native(path, fields, ms, send, deny, asked) {
         if (path === nativeStart) {
             if (!only(fields, ["origin", "community_id", "intent", "challenge"]) ||
                 !["join", "resume"].includes(fields.intent) || !opaque(fields.challenge)) return deny();
@@ -217,7 +232,7 @@ export function createIntercordIssuer(options) {
                 return deny(503);
             }
             const a = {
-                owner, destination, request, handle, challenge: fields.challenge, intent: fields.intent, exchanges: 0,
+                owner, destination, request, handle, asked, challenge: fields.challenge, intent: fields.intent, exchanges: 0,
                 deadline: ms + lifetime, until: performance.now() + lifetime
             };
             a.cancel = () => retire(a);
@@ -283,6 +298,10 @@ export function createIntercordIssuer(options) {
             a.signal = session.signal;
             a.binding = digest(credential);
             a.subject = session.subject;
+            // What this page shows is what gets signed, also if the session changes.
+            const profile = a.asked && session.profile ? profileOf(session.profile) : undefined;
+            const shared = profile ? disclosure(profile, label) : "";
+            a.profile = shared ? profile : undefined;
             session.signal.addEventListener("abort", a.cancel, { once: true });
             reviews.set(review, a);
             const intent = a.intent === "join"
@@ -293,7 +312,7 @@ export function createIntercordIssuer(options) {
                 "<p>Operator: " + origin + "</p><p>Community: " + communityId + "</p><p>" + intent + "</p>" +
                 "<p>The operator receives a community-specific membership ID and can read ordinary messages. " +
                 "Your Discord user ID is the canonical public identity bound to that membership; " +
-                "your Discord credentials are not shared. Cancel if you did not start this request.</p>" +
+                "your Discord credentials are not shared. Cancel if you did not start this request.</p>" + shared +
                 '<form method="post" action="/consent"><input type="hidden" name="nonce" value="' + nonce + '">' +
                 '<button name="action" value="approve">Approve sign-in</button><button name="action" value="cancel">Cancel</button></form>'),
             reviewCookie + "=" + review + cookieFlags + "120");
@@ -351,7 +370,7 @@ export function createIntercordIssuer(options) {
             if (!fields || res.destroyed) return deny(400);
             const ms = clock();
             if (!Number.isFinite(ms)) return deny(503);
-            if (isNative) return await native(url, fields, ms, send, deny);
+            if (isNative) return await native(url, fields, ms, send, deny, single(headers, "intercord-profile") === "1");
             return browser(url, fields, headers, send, deny);
         } catch {
             return deny(400);
@@ -363,6 +382,11 @@ export function createIntercordIssuer(options) {
         return Number.isFinite(clock()) ? handles.get(handle)?.destination : undefined;
     }
 
+    // Whether the app behind a live, unclaimed pairing code asked for a profile.
+    function asks(handle) {
+        return !!locate(handle) && handles.get(handle).asked;
+    }
+
     // Count one Discord exchange against a live, unclaimed pairing code.
     function spend(handle) {
         if (!locate(handle)) return false;
@@ -372,5 +396,5 @@ export function createIntercordIssuer(options) {
         return true;
     }
 
-    return Object.freeze({ handler, publicKey, dispose, destinations, locate, spend });
+    return Object.freeze({ handler, publicKey, dispose, destinations, locate, asks, spend });
 }

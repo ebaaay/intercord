@@ -16,13 +16,13 @@ use super::{
     Verdict,
 };
 use crate::rows;
-use intercord_storage::roles::Config;
+use intercord_storage::roles::{Config, Role};
 use mongodb::{
     bson::{Bson, Document, RawDocument},
     error::Result as MongoResult,
 };
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     io::{self, Write},
 };
 
@@ -149,6 +149,11 @@ pub(in crate::worker) struct Survey<'a> {
     /// one made.
     transfer_receipts: Vec<(i64, Transfer)>,
     role_changes: BTreeSet<i64>,
+    /// A role before and after each request to change that one role.
+    role_edits: Vec<(Option<Role>, Option<Role>)>,
+    /// Who acted, or whom it concerned, in which generation, and whether they
+    /// must have been a member then or must have left.
+    involved: HashSet<(Name, i64, bool)>,
     /// By public ID. An invite that an operator made by hand has no details.
     invites: Vec<(String, Option<Invited>)>,
     /// Also names the generation of the member who made it.
@@ -202,6 +207,8 @@ impl<'a> Survey<'a> {
             transfers: BTreeMap::new(),
             transfer_receipts: Vec::new(),
             role_changes: BTreeSet::new(),
+            role_edits: Vec::new(),
+            involved: HashSet::new(),
             invites: Vec::new(),
             invites_created: HashMap::new(),
             invites_revoked: HashMap::new(),
@@ -298,6 +305,11 @@ impl<'a> Survey<'a> {
         let name = self.names.len() as Name;
         self.names.insert(text.to_owned(), name);
         name
+    }
+
+    fn involve(&mut self, member: &str, generation: i64, active: bool) {
+        let member = self.name(member);
+        self.involved.insert((member, generation, active));
     }
 
     fn person(&self, member: &str) -> Option<&Person> {

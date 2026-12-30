@@ -281,6 +281,12 @@ pub fn populate(fixture: &Fixture) -> Port {
         );
     }
 
+    // One role is made and renamed, and another one is deleted.
+    let helper = send(role_create("ann", "Helper", "1"))["role"].clone();
+    send(role_update("ann", &helper, json!({"name":"Guide"}), "2"));
+    let other = send(role_create("ann", "Other", "3"))["role"].clone();
+    send(role_delete("ann", &other, "4"));
+
     // One invite that works, and one that was revoked.
     for request in ["keep", "drop"] {
         send(
@@ -324,6 +330,27 @@ pub fn populate(fixture: &Fixture) -> Port {
     );
     keep_proofs(&db);
     port
+}
+
+fn role_create(seed: &str, name: &str, request: &str) -> Value {
+    json!({"op":"role_create","session":hash(seed),"request_id":request,"name":name,"color":null,
+        "hoist":false,"permissions":"1024"})
+}
+
+/// Change these fields of a role as the worker showed it.
+fn role_update(seed: &str, role: &Value, to: Value, request: &str) -> Value {
+    let from: serde_json::Map<_, _> = to
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(|field| (field.clone(), role[field].clone()))
+        .collect();
+    json!({"op":"role_update","session":hash(seed),"request_id":request,"role":role["id"],
+        "from":from,"to":to})
+}
+
+fn role_delete(seed: &str, role: &Value, request: &str) -> Value {
+    json!({"op":"role_delete","session":hash(seed),"request_id":request,"role":role["id"]})
 }
 
 fn verify(fixture: &Fixture) -> Output {
@@ -626,6 +653,7 @@ fn each_kind_of_damage_is_found() {
                 || found.get_str("event") == Ok("invite_revoked")
                 || found.get_str("event") == Ok("settings_changed")
                 || found.get_str("event") == Ok("channel_changed")
+                || found.get_str("event") == Ok("role_changed")
                 // Only the message in it says that this channel existed.
                 || collection == "channel_tombstones"
                     && found.get_document("_id").unwrap().get_str("channel") == Ok("old")
@@ -907,6 +935,24 @@ fn changed_details_are_found() {
 
     // Messages, members and moderation.
     changed_settings(&fixture, &db);
+    let role = event("role_changed");
+    let unreadable = "audit: rows that the worker cannot read: 1";
+    for (field, value) in [
+        ("intent", Bson::from("x")),
+        ("actor", "x".into()),
+        ("before", 1.into()),
+        ("after", doc! {"id":"x"}.into()),
+        ("extra", 1.into()),
+    ] {
+        each("audit", unreadable, &role, &set(field, value));
+    }
+    for action in ["created", "updated", "deleted"] {
+        let others = |row: &Document| role(row) && row.get_str("action") != Ok(action);
+        each("audit", unreadable, &others, &set("action", action.into()));
+    }
+    // A later version may do more with roles.
+    let unknown = "audit: events that this version does not know: 1";
+    each("audit", unknown, &role, &set("action", "moved".into()));
     let missing = "audit: timeouts that are missing";
     each("audit", missing, &|row| row.contains_key("until"), &|row| {
         let revision = row.get_i64("revision").unwrap();
@@ -1113,6 +1159,221 @@ fn changed_settings(fixture: &Fixture, db: &Database) {
         "channel_tombstones: removed channels that are missing: 1",
         Vec::clear,
     );
+}
+
+/// Without a request that replaces all roles or channels, each change of one
+/// says what must be there.
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn single_role_changes_are_compared() {
+    let fixture = Fixture::create();
+    let db = fixture.database();
+    let mut port = Port::start(&fixture);
+    let ann = member('a');
+    let mut send = |request: Value| {
+        let reply = port.send(request);
+        assert_eq!(reply["ok"], true, "{reply}");
+        reply
+    };
+    send(proof(&ann, "ann", Some(0)));
+    let helper = send(role_create("ann", "Helper", "1"))["role"].clone();
+    let other = send(role_create("ann", "Other", "2"))["role"].clone();
+    send(role_update(
+        "ann",
+        &helper,
+        json!({"name":"Guide","permissions":"3072"}),
+        "3",
+    ));
+    // Nothing changes, so only the request is recorded.
+    let everyone = json!({"id":"everyone","hoist":false});
+    send(role_update("ann", &everyone, json!({"hoist":false}), "4"));
+    send(
+        json!({"op":"create_channel","session":hash("ann"),"name":"news","type":"text",
+        "parent":null,"request_id":"5"}),
+    );
+    let stored = db.collection::<Document>("role_config");
+    let kept = stored.find_one(doc! {}).run().checked().unwrap();
+    send(role_delete("ann", &other, "6"));
+    sound(&fixture);
+
+    let roles = |rows: &mut Vec<Document>, change: &dyn Fn(&mut Vec<Bson>)| {
+        change(rows[0].get_array_mut("roles").unwrap());
+    };
+    let is = |role: &Bson, id: &Value| {
+        role.as_document().unwrap().get_str("id") == Ok(id.as_str().unwrap())
+    };
+    let config = |problem: &str, change: &dyn Fn(&mut Vec<Bson>)| {
+        spoil(&fixture, &db, "role_config", problem, |rows| {
+            roles(rows, change)
+        });
+    };
+    config("role_config: roles that are missing: 1", &|roles| {
+        roles.retain(|role| !is(role, &helper["id"]));
+    });
+    let old = kept.get_array("roles").unwrap();
+    let old = old.iter().find(|role| is(role, &other["id"])).unwrap();
+    config("role_config: deleted roles that exist: 1", &|roles| {
+        let mut back = old.clone();
+        back.as_document_mut().unwrap().insert("position", 9);
+        roles.push(back);
+    });
+    for (field, value) in [
+        ("name", Bson::from("Admin")),
+        ("permissions", "8".into()),
+        ("hoist", true.into()),
+        ("color", "#123456".into()),
+    ] {
+        config(
+            "role_config: roles that differ from the audit history: 1",
+            &|roles| {
+                let role = roles
+                    .iter_mut()
+                    .find(|role| is(role, &helper["id"]))
+                    .unwrap();
+                role.as_document_mut().unwrap().insert(field, value.clone());
+            },
+        );
+    }
+    let lost = "audit: changes of roles or channels that are missing: 1";
+    spoil(&fixture, &db, "audit", lost, |rows| {
+        let place = rows
+            .iter()
+            .position(|row| row.get_str("event") == Ok("roles"));
+        rows.remove(place.unwrap());
+    });
+
+    // The owner may still replace all roles, and then nobody can tell. Another
+    // role with the same ID and a deleted one that is back are no damage.
+    let everyone = json!({"id":"everyone","name":"@everyone","position":0,"color":null,"hoist":false,
+        "permissions":"68608"});
+    let mut again = helper.clone();
+    again["name"] = json!("Changed");
+    let mut back = other.clone();
+    back["position"] = json!(5);
+    let news = kept.get_array("channels").unwrap().iter().map(|channel| {
+        json!({"id":channel.as_document().unwrap().get_str("id").unwrap(),"overwrites":[]})
+    });
+    send(json!({"op":"replace_roles","session":hash("ann"),
+        "revision":kept.get_i64("revision").unwrap() + 1,"roles":[everyone, again, back],
+        "assignments":[],"channels":news.collect::<Vec<_>>()}));
+    sound(&fixture);
+}
+
+/// Rows that parse, one by one, and that no command could have left together.
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn impossible_moderation_is_found() {
+    let fixture = Fixture::create();
+    let db = fixture.database();
+    let mut port = Port::start(&fixture);
+    let [ann, bob, gus] = ['a', 'b', 'g'].map(member);
+    let mut send = |request: Value| {
+        let reply = port.send(request);
+        assert_eq!(reply["ok"], true, "{reply}");
+        reply
+    };
+    for (id, seed) in [(&ann, "ann"), (&bob, "bob"), (&gus, "gus")] {
+        send(proof(id, seed, Some(0)));
+    }
+    send(role_create("ann", "Helper", "role"));
+    // Gus is banned, comes back, is kicked, comes back and is banned again.
+    let ban = |op: &str, reason: &str, request: &str| json!({"op":op,"session":hash("ann"),"target":gus,"reason":reason,"request_id":request});
+    send(apply_timeout("ann", &gus, 1, 3600, "quiet"));
+    send(ban("ban", "first", "ban-1"));
+    send(ban("unban", "sorry", "lift"));
+    send(proof(&gus, "gus-2", Some(2)));
+    send(kick("ann", &gus, 3, "kick"));
+    send(proof(&gus, "gus-3", Some(4)));
+    send(ban("ban", "second", "ban-2"));
+    // Bob gets the community and gives it back.
+    for (revision, from, to, target) in [(0, "ann", "bob", &bob), (1, "bob", "ann", &ann)] {
+        send(json!({"op":"consent_ownership","session":hash(to),"revision":revision}));
+        send(
+            json!({"op":"transfer_ownership","session":hash(from),"target":target,
+            "target_generation":1,"revision":revision}),
+        );
+    }
+    // Bob leaves, so his last membership ended.
+    send(json!({"op":"leave","session":hash("bob")}));
+    sound(&fixture);
+
+    let event = |name: &'static str| move |row: &Document| row.get_str("event") == Ok(name);
+    // The ban as it was the first time.
+    spoil(
+        &fixture,
+        &db,
+        "bans",
+        "bans: bans that differ from their receipt: 1",
+        |rows| {
+            rows[0].insert("reason", "first");
+        },
+    );
+    // Nobody acts before they join or after they left, and nobody can be kicked
+    // or timed out then.
+    let gone = "audit: actions by or on someone who was not a member, or still was one: 1";
+    for name in [
+        "timeout_applied",
+        "member_kicked",
+        "member_banned",
+        "member_unbanned",
+        "role_changed",
+    ] {
+        spoil_each(&fixture, &db, "audit", gone, event(name), |row| {
+            row.insert("actorGeneration", 9_i64);
+        });
+        if name != "role_changed" {
+            spoil_each(&fixture, &db, "audit", gone, event(name), |row| {
+                row.insert("actor", bob.clone());
+                row.insert("actorGeneration", 2_i64);
+            });
+        }
+    }
+    spoil_each(
+        &fixture,
+        &db,
+        "audit",
+        gone,
+        event("timeout_applied"),
+        |row| {
+            row.insert("targetGeneration", 2_i64);
+        },
+    );
+    // Lifting the ban of someone who was a member at that time.
+    spoil_each(
+        &fixture,
+        &db,
+        "audit",
+        gone,
+        event("member_unbanned"),
+        |row| {
+            row.insert("targetGeneration", 1_i64);
+            row.insert("revision", 1_i64);
+        },
+    );
+    // One departure has one cause.
+    for (name, problem) in [
+        ("member_kicked", "audit: kicks with two receipts: 1"),
+        ("member_banned", "audit: bans with two receipts: 1"),
+    ] {
+        spoil(&fixture, &db, "audit", problem, |rows| {
+            let mut copy = rows.iter().find(|row| event(name)(row)).unwrap().clone();
+            copy.get_document_mut("_id")
+                .unwrap()
+                .insert("request", "copy");
+            rows.push(copy);
+        });
+    }
+    // The owner gives away what they got.
+    let chain = "audit: ownership transfers that do not follow each other: 1";
+    spoil(&fixture, &db, "audit", chain, |rows| {
+        let second = |row: &&mut Document| {
+            event("ownership_transferred")(row) && row.get_str("from") == Ok(&bob)
+        };
+        rows.iter_mut()
+            .find(second)
+            .unwrap()
+            .insert("from", ann.clone());
+    });
 }
 
 /// Earlier workers stored less. The worker still accepts that, so it is no
