@@ -12,6 +12,7 @@ mod catalog;
 mod change_request;
 mod channel_commands;
 mod channel_permissions;
+mod channel_readers;
 mod chat;
 mod chat_commands;
 mod community_settings;
@@ -172,6 +173,7 @@ const FEATURES: &[Feature] = &[
     catalog::FEATURE,
     channel_commands::FEATURE,
     channel_permissions::FEATURE,
+    channel_readers::FEATURE,
     chat_commands::FEATURE,
     community_settings::FEATURE,
     departure::FEATURE,

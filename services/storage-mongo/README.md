@@ -713,6 +713,8 @@ A command from a sign-in whose membership a moderator ended answers `unauthorize
 
 The private `voice_review` command accepts up to 64 live seats from one community and returns one Boolean per seat in request order. Each batch checks current membership generations, timeouts and permissions in a snapshot. Like `voice_admit`, it is refused while this worker has an unresolved authority commit.
 
+The private `channel_readers` command takes a channel and up to 256 `sessions`, as bearer digests or sign-in IDs, and returns one Boolean per session in request order: whether `channel_read` would accept it. An unknown or ended session, a departed member and a removed channel are `false`. All of them are decided in one snapshot with the same few reads, whatever their number. No route passes its answer to a member.
+
 The gateway gives a command five seconds, including its time in the queue. It allows two more for the worker's answer before it gives up the worker, which ends every session. One command is with the worker at a time and at most 32 wait; more are refused at once. A worker that reports `deadlines: 1` in its ping receives the time that is left, as `{"within_ms":4200,"command":{...}}`.
 
 The worker answers by that deadline, even if MongoDB does not. It keeps running, so nobody is signed out. Retries of a transaction stop at the same deadline. There are three outcomes without a result, which clients all see as 503:

@@ -196,6 +196,7 @@ fn no_command_reads_the_rows_of_other_communities() {
         reactors,
         reaction_remove,
         json!({"op":"channel_read","session":hash("b"),"channel":"general"}),
+        json!({"op":"channel_readers","channel":"general","sessions":[hash("a"),hash("b"),hash("c")]}),
         edit("b", "general", hello, "e-2", "Hello everyone"),
         delete("b", "general", hello, "d-2"),
         upload(&test_nonce(), "Yg=="),
