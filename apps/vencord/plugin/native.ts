@@ -14,6 +14,7 @@ import type { ReadMark } from "./membershipReadState";
 import { createMemberRoute, noMemberRoute } from "./memberRoute";
 import type { ChannelAction } from "./membershipChannelEditor";
 import type { ModerationAction } from "./membershipModeration";
+import type { RoleAction } from "./membershipRoles";
 import type { CommunitySettings, SettingsValues } from "./membershipSettings";
 import type { VoiceGrant, VoiceLease } from "./membershipVoice";
 import * as pairingBrowser from "./pairingBrowser";
@@ -152,6 +153,10 @@ export async function changeChannel({ sender }: Event, visit: string, action: Ch
 
 export async function readSettings({ sender }: Event, visit: string) {
     return membership.readSettings(sender, visit);
+}
+
+export async function roleSettings({ sender }: Event, visit: string, action?: RoleAction, requestId?: string) {
+    return membership.roleSettings(sender, visit, action, requestId);
 }
 
 export async function saveSettings({ sender }: Event, visit: string, before: CommunitySettings, values: SettingsValues, requestId: string) {

@@ -113,6 +113,7 @@ export async function resolveCommunity(address: string, getJson: GetJson) {
         ...invites && { invites },
         ...readState && { readState }, ...unreadNotices && { unreadNotices },
         ...memberDirectory && { memberDirectory }, ...voiceChat && { voiceChat },
+        ...memberDirectory && record(metadata) && record(metadata.memberRoles) && metadata.memberRoles.version === 1 && Object.keys(metadata.memberRoles).length === 1 && { memberRoles: { version: 1 as const } },
         ...attachmentLimits && { attachmentLimits }
     };
 }

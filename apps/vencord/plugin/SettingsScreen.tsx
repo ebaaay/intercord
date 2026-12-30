@@ -100,7 +100,12 @@ export function SettingsScreen({ modal, source, section, target, onLeave }: Scre
     const sections = sectionsFor(server);
     const { dirty, busy, stay } = state.current;
     const kept = dirty || busy || stay || ended;
-    const open = settingsSections.find(entry => entry.id === selected && (sections.includes(entry) || kept)) ?? sections[0];
+    const chosen = settingsSections.find(entry => entry.id === selected);
+    const revoked = chosen?.closeOnRevoke && !sections.includes(chosen);
+    const open = chosen && (sections.includes(chosen) || kept && !revoked) ? chosen : sections[0];
+    useEffect(() => {
+        if (revoked) { select(open?.id); setHeld(0); setGoal(undefined); }
+    }, [revoked, open]);
     const guard = useMemo(() => ({
         report: (dirty: boolean, busy = false, stay = false) => { state.current = { dirty, busy, stay }; },
         release: () => setHeld(0),

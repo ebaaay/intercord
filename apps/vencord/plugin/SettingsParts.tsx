@@ -44,6 +44,7 @@ export interface SettingsSection {
     label: string;
     page: ComponentType<SettingsPageProps>;
     offered: (server: Directory) => boolean;
+    closeOnRevoke?: boolean;
 }
 
 interface Status { text?: string; urgent?: boolean; focus: number; }

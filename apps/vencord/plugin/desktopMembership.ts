@@ -19,6 +19,7 @@ import { createReadState, READ_FLUSH_MS, type ReadMark } from "./membershipReadS
 import { createRenewal } from "./membershipRenewal";
 import { allowedLivePath, allowedMemberRequest, allowedRequest, memberRequests } from "./membershipRequests";
 import { type CommunitySettings, createSettings, type SettingsValues } from "./membershipSettings";
+import { createRoles, type RoleAction } from "./membershipRoles";
 import { type FailureReason, SignInFailure } from "./signInFailure";
 import { createVoice, type VoiceLease } from "./membershipVoice";
 import { createUploads } from "./uploads";
@@ -379,6 +380,7 @@ function session(route: Driver, owner: Owner, target: Destination) {
         ...createModeration(feature("moderation")),
         ...createOwnership(feature("ownership")),
         ...createReadState(feature("readState")),
+        roleSettings: createRoles(feature("roles")),
         ...createSettings(feature("settings")),
         ...createVoice(feature("voice")),
         target, start, status, stop, revoke, watch, uploads, readFlushes, chat: () => {
@@ -719,6 +721,12 @@ export function createDesktopMembership(driver: Driver) {
             const status = session?.status();
             if (!session || status?.state !== "active") return Promise.reject(new Error("No member session"));
             return session.readSettings(status.memberId);
+        },
+        roleSettings(sender: Sender, visit: string, action?: RoleAction, requestId?: string) {
+            const session = find(sender, visit)?.session;
+            const status = session?.status();
+            if (!session || status?.state !== "active") return Promise.resolve({ state: "unauthorized" } as const);
+            return session.roleSettings(status.memberId, action, requestId);
         },
         saveSettings(sender: Sender, visit: string, before: CommunitySettings, values: SettingsValues, requestId: string) {
             const session = find(sender, visit)?.session;
