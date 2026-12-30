@@ -2,7 +2,7 @@ defmodule Intercord.Gateway.LiveSocket do
   @moduledoc "Anonymous, read-only notifications for a single public channel."
   @behaviour WebSock
 
-  alias Intercord.Gateway.{LiveFeed, Retro}
+  alias Intercord.Gateway.{LiveFeed, LiveFrames, Retro}
 
   def cursor(""), do: {:ok, nil}
 
@@ -40,8 +40,14 @@ defmodule Intercord.Gateway.LiveSocket do
     end
   end
 
+  # A guest has no name, so each socket has its own count.
   @impl true
-  def handle_in({data, opcode: :text}, state) when byte_size(data) <= 256 do
+  def handle_in(frame, state), do: LiveFrames.count(self(), state, fn -> read(frame, state) end)
+
+  @impl true
+  def handle_control(_, state), do: LiveFrames.count(self(), state, fn -> {:ok, state} end)
+
+  defp read({data, opcode: :text}, state) when byte_size(data) <= 256 do
     case Jason.decode(data) do
       {:ok, %{"op" => "ping"} = ping} when map_size(ping) == 1 ->
         deliver(%{op: "pong", epoch: state.epoch, seq: state.seq}, state)
@@ -51,7 +57,7 @@ defmodule Intercord.Gateway.LiveSocket do
     end
   end
 
-  def handle_in(_, state), do: {:stop, :normal, 1008, state}
+  defp read(_, state), do: {:stop, :normal, 1008, state}
 
   @impl true
   def handle_info({:live, event}, state) do

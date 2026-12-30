@@ -1233,6 +1233,46 @@ mod tests {
         assert!(rights(&config).iter().all(Result::is_err));
     }
 
+    type Rule = fn(&Config, Option<(&str, i64)>, Option<&str>, &str) -> Result<bool, &'static str>;
+
+    /// The gateway counts a yes to posting as one to reading as well.
+    #[test]
+    fn whoever_may_post_in_a_channel_may_read_it() {
+        let bits = [
+            VIEW_CHANNEL,
+            READ_MESSAGE_HISTORY,
+            SEND_MESSAGES,
+            MANAGE_MESSAGES,
+            ADMINISTRATOR,
+        ];
+        let sets: Vec<u64> = (0..1_u64 << bits.len())
+            .map(|set| {
+                let held = bits.iter().enumerate().filter(|(n, _)| set >> n & 1 == 1);
+                held.fold(0, |all, (_, bit)| all | bit)
+            })
+            .collect();
+        let mut config = config();
+        let mut posts = 0;
+        for kind in ["text", "announcement", "forum", "voice", "category"] {
+            config.channels[0].kind = kind.into();
+            for &role in &sets {
+                config.roles[0].permissions = role;
+                for &denied in &sets {
+                    let deny = denied & !ADMINISTRATOR;
+                    config.channels[0].overwrites = vec![role_overwrite("everyone", 0, deny)];
+                    for (member, owner) in [(MEMBER, None), (MEMBER, Some(MEMBER))] {
+                        let may = |rule: Rule| rule(&config, Some((member, 1)), owner, "general");
+                        if may(can_post) == Ok(true) {
+                            posts += 1;
+                            assert_eq!(may(can_read), Ok(true), "{kind} {role} {deny}");
+                        }
+                    }
+                }
+            }
+        }
+        assert!(posts > 0);
+    }
+
     #[test]
     fn only_text_and_announcement_channels_hold_messages() {
         let mut config = config();

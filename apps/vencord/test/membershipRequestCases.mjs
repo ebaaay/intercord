@@ -72,6 +72,12 @@ export const requests = [
     ["channelEditor", "POST", base + "/channel-permissions/help/sync", { from: [], request_id: "r" }],
     ["settings", "GET", base + "/settings"],
     ["settings", "PUT", base + "/settings", { revision: 1, from: {}, name: "Retro", description: null, direct: true, request_id: "r" }],
+    ["roles", "GET", base + "/role-settings"],
+    ["roles", "POST", base + "/role-settings", { name: "Helper", color: null, hoist: false, permissions: "0", requestId: "r" }],
+    ["roles", "PATCH", base + "/role-settings/helper", { from: { hoist: false }, to: { hoist: true }, requestId: "r" }],
+    ["roles", "PUT", base + "/role-settings/order", { from: ["one", "two"], to: ["two", "one"], requestId: "r" }],
+    ["roles", "PUT", base + "/role-settings/members/m_" + "a".repeat(43), { generation: 1, role: "helper", give: true, requestId: "r" }],
+    ["roles", "DELETE", base + "/role-settings/helper", { requestId: "r" }],
     ["ownership", "GET", base + "/ownership"],
     ["ownership", "POST", base + "/ownership/consent", { revision: 1 }],
     ["ownership", "POST", base + "/ownership/transfer", { target: member, target_generation: 1, revision: 1 }]

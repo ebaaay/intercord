@@ -3,11 +3,12 @@ import { once } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
 
 import { ForbiddenResponse, UnavailableResponse } from "./chat";
-import { opaque, parseProof } from "./identityWire";
+import { opaque, parseProof, parseStatement } from "./identityWire";
 import { SignInFailure } from "./signInFailure";
 import { record } from "./validation";
 
-type Post = (path: string, body: Record<string, string>, signal: AbortSignal) => Promise<unknown>;
+// `profile` is the value of the `Intercord-Profile` header, if one is sent.
+type Post = (path: string, body: Record<string, string>, signal: AbortSignal, profile?: string) => Promise<unknown>;
 type Pair = (handle: string, signal: AbortSignal) => Promise<void>;
 type Destination = { origin: string; id: string; issuer?: string; };
 
@@ -28,7 +29,8 @@ export async function identify({ origin, id, issuer }: Destination, post: Post, 
     // Both admission methods need join intent for an inactive offer. Resume alone never joins.
     const begin = await post("/v1/native/attempts", {
         origin, community_id: id, challenge, intent: "join"
-    }, signal).catch(error => {
+        // Ask for the name and picture. An older service ignores this.
+    }, signal, "1").catch(error => {
         if (error instanceof UnavailableResponse) throw new SignInFailure("unreachable");
         throw error instanceof ForbiddenResponse ? new SignInFailure("unlisted") : error;
     });
@@ -67,14 +69,18 @@ export async function identify({ origin, id, issuer }: Destination, post: Post, 
                 await delay(1000, undefined, { signal });
                 continue;
             }
-            if (!record(result) || Object.keys(result).length !== 4 || result.origin !== origin ||
+            if (!record(result) || Object.keys(result).length !== ("profile" in result ? 5 : 4) || result.origin !== origin ||
                 result.community_id !== id || typeof result.member_id !== "string" ||
                 !result.member_id.startsWith("m_") || typeof result.proof !== "string") {
                 throw new Error("Invalid handoff");
             }
             opaque(result.member_id.slice(2), 32);
             const parsed = parseProof(result.proof, result.member_id, { origin, id, issuer });
-            return { memberId: result.member_id, proof: result.proof, ...parsed };
+            const shares = parseStatement(result.profile, result.proof);
+            return {
+                memberId: result.member_id, proof: result.proof, ...parsed,
+                ...shares && { profile: { statement: result.profile as string, shares } }
+            };
         }
     } catch (error) {
         // Cancellation is best effort; no proof can be installed afterwards.

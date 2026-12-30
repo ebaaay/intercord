@@ -18,7 +18,7 @@ A host offers it with `"memberDirectory": {"version": 1}` in the community metad
 | Categories | Members who see a channel in it. Also empty ones for the owner, `ADMINISTRATOR` and `MANAGE_CHANNELS`, if they may see the category |
 | `revision` of roles and channels | Only the owner, because it also counts hidden changes |
 
-The Discord user ID is the one in the signed proof at sign-in. A member who joined before proofs carried it has none until they sign in again. The proof has no user name or avatar, so the host knows neither. The Discord ID is never used to decide what someone may do.
+The Discord user ID is the one in the signed proof at sign-in. A member who joined before proofs carried it has none until they sign in again. The proof has no user name or avatar. A desktop app can ask the sign-in service for them as a [second signed statement](../services/identity/discord-identity.md#profile-statement), and the directory passes them to clients that the host's worker knows to ask for. They are what the community claims: the member's details say so, and only the Discord ID tells people apart. A picture is only Discord's ID of it, and the client loads it from Discord's own picture server. The Discord ID is never used to decide what someone may do.
 
 Channels are sent in order without their positions, because gaps would show where hidden channels are.
 
@@ -44,7 +44,7 @@ The client sends the 66 digests that it holds, without separators, as `?known=`.
     "roles": [{"id": "mods", "name": "Mods", "position": 1, "color": "#ff0000", "hoist": true}],
     "channels": [
       {"id": "games", "name": "Games", "type": "category"},
-      {"id": "general", "name": "general", "type": "text", "categoryId": "games", "topic": null, "slowmode": 0, "canSend": true, "canAttach": true}
+      {"id": "general", "name": "general", "type": "text", "categoryId": "games", "topic": null, "slowmode": 0, "canSend": true, "canAttach": true, "canReact": true}
     ]
   },
   "latest": {"general": "msg-7"},
@@ -56,7 +56,11 @@ The client sends the 66 digests that it holds, without separators, as `?known=`.
 - `buckets` has the groups that differ, up to 512 KiB. If some are still missing, the client asks again with the digests it now holds. A group that became empty is not sent.
 - The client shows the directory only when all 66 digests match one answer, so it never mixes two versions. It gives up after 16 requests and keeps the last complete directory.
 
+A member may also have `username`, `global_name` and `avatar`, as their own sign-in [told them](../services/identity/discord-identity.md#profile-statement). They are text from outside, and `discordId` alone says who somebody is.
+
 The head also has `"timedOutUntil": 1800000000000`, in Unix milliseconds, while this member is timed out. Everything in `can` and every right in `channels` is `false` then. Nobody else sees it here. A gateway from before this field refuses the directory of a timed-out member, so update the gateway together with the worker.
+
+`canReact` of a text or announcement channel says whether this member may add an emoji that nobody has used on the message yet (`ADD_REACTIONS`). Joining an existing one needs only access to the history. A worker from before this field leaves it out. A gateway from before it refuses the directory, so update the gateway before or together with the worker.
 
 `can` says what the host accepts from this member today. It helps a client decide which controls to show. The host checks every change again.
 

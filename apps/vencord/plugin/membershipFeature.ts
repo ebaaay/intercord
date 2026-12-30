@@ -23,9 +23,11 @@ export type MemberRequest = {
     signal: AbortSignal;
     // Set for an upload, whose own signal replaces the usual time limit.
     upload?: Transfer;
+    // The `Intercord-Profile` header of a sign-in request.
+    profile?: string;
 };
 
-export type FeatureRequest = Omit<MemberRequest, "credential" | "signal" | "upload"> & {
+export type FeatureRequest = Omit<MemberRequest, "credential" | "signal" | "upload" | "profile"> & {
     // A feature can shorten the native request lifetime.
     signal?: AbortSignal;
 };

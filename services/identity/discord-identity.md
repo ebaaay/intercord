@@ -94,6 +94,11 @@ A user name that the pages cannot show ends the sign-in, because the consent
 page must say which Discord account is used. An unusable display name or
 picture ID is only left out.
 
+The app hands it to the host in the `Intercord-Profile` header of resume and
+join, beside the proof or the offer made from it. The gateway takes it only with
+a valid signature and the same origin, community, account, member and `jti`.
+Anything else is ignored, and the sign-in goes on.
+
 `profile` is `ipr1.<payload>.<signature>`, encoded and signed like a proof, with
 the ordered claims `iss, aud, community_id, discord_id, sub, jti, username,
 global_name, avatar`. It counts only together with the proof that has the same

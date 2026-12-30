@@ -154,6 +154,10 @@ fn every_command_during_a_timeout() {
         if command.op == "forum_list" {
             request = forum_list("muted", "help");
         }
+        // The example asks for the right to post.
+        if command.op == "channel_read" {
+            request.as_object_mut().unwrap().remove("post");
+        }
         if command.op == "discord_messages" {
             request = discord_history::page("muted", COMMUNITY, "general", 4);
         }

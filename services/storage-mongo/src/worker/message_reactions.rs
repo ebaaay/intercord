@@ -23,7 +23,7 @@ use super::{
     wire::{optional_non_null, request, Digest},
     ClientSession, DateTime, Document, Failure, Layout, MongoResult, Reply, Store,
 };
-use intercord_storage::roles::{self, Action};
+use intercord_storage::roles::{self, Action, Config};
 use mongodb::bson::{doc, Bson};
 use serde::{de::Error as _, Deserialize, Deserializer, Serialize};
 use serde_json::json;
@@ -173,6 +173,19 @@ request!(
         "emoji": "👍", "after": format!("m_{}", "a".repeat(43)) }
 );
 
+/// Whether a member may use an emoji that a message does not have yet. The
+/// member directory shows this, so it must say what the `react` command does.
+pub(super) fn may_start(
+    config: &Config,
+    member: (&str, i64),
+    owner: &str,
+    channel: &str,
+) -> MongoResult<bool> {
+    let bits = roles::permissions(config, Some(member), Some(owner), channel, Action::React)
+        .map_err(|_| corrupt())?;
+    Ok(bits & roles::ADD_REACTIONS != 0)
+}
+
 impl MemberCommand for React {
     type Input = Self;
     type Policy = TextChannel;
@@ -197,15 +210,8 @@ impl MemberCommand for React {
         if input.reacted && ctx.timed_out_until.is_some() {
             return Ok(Err(Failure::Denied));
         }
-        let bits = roles::permissions(
-            &granted.config,
-            Some((&ctx.actor.member, ctx.actor.revision)),
-            Some(&granted.owner),
-            &input.channel,
-            Action::React,
-        )
-        .map_err(|_| corrupt())?;
-        let may_start = bits & roles::ADD_REACTIONS != 0;
+        let actor = (ctx.actor.member.as_str(), ctx.actor.revision);
+        let may_start = may_start(&granted.config, actor, &granted.owner, &input.channel)?;
         ctx.store
             .react(ctx.session, input, &ctx.actor.member, may_start)
     }

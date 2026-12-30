@@ -34,6 +34,10 @@ defmodule Intercord.Gateway.LiveFeed do
     GenServer.cast(__MODULE__, {:message, {origin, community}, channel, kind})
   end
 
+  @doc "A member is typing. The sockets decide who may know, and nothing is kept."
+  def publish_typing(origin, community, channel, member),
+    do: GenServer.cast(__MODULE__, {:tell, {origin, community}, {:typing, channel, member}})
+
   @doc "Close the sockets of a session that its member ended."
   def end_session(origin, community, session),
     do: GenServer.cast(__MODULE__, {:tell, {origin, community}, {:session_ended, fingerprint(session)}})

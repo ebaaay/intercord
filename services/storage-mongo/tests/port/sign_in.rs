@@ -68,5 +68,7 @@ fn ordinary_build() {
 
     phase_at(&host, &mut desktop, "members", HOST, ISSUER);
     assert_eq!((count(&db, "members"), count(&db, "messages")), (2, 3));
+    // The desktop build handed over the profile of both.
+    assert_eq!(count(&db, "member_profiles"), 2);
     desktop.finish();
 }

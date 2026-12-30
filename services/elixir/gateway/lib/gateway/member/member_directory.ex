@@ -15,7 +15,7 @@ defmodule Intercord.Gateway.Member.MemberDirectory do
   @behaviour Intercord.Gateway.MemberGateway
 
   alias Intercord.Gateway.{MemberProof, MemberStore}
-  alias Intercord.Gateway.Member.{Directory, Fields}
+  alias Intercord.Gateway.Member.{Directory, Fields, Profile}
   import Intercord.Gateway.Member.Fields, only: [valid_id?: 1, strictly_increasing?: 1, valid_stored_text?: 2]
   import Intercord.Gateway.MemberGateway, only: [bearer: 1]
 
@@ -38,8 +38,9 @@ defmodule Intercord.Gateway.Member.MemberDirectory do
   def dispatch(conn, _, "GET", {:community, "/directory"}) do
     with {:ok, session} <- bearer(conn),
          {:ok, known} <- known(conn.query_string),
-         {:ok, reply} <- read(command(session, known), @attempts),
-         true <- valid?(reply, known) do
+         asked = MemberStore.profiles?(),
+         {:ok, reply} <- read(command(session, known, asked), @attempts),
+         true <- valid?(reply, known) and (asked or bare?(reply)) do
       {:ok, reply}
     else
       {:error, _} = error -> error
@@ -64,8 +65,20 @@ defmodule Intercord.Gateway.Member.MemberDirectory do
 
   defp known(_), do: {:error, 400}
 
-  defp command(session, nil), do: %{op: "directory", session: session}
-  defp command(session, known), do: %{op: "directory", session: session, known: known}
+  # A worker from before refuses `profiles`.
+  defp command(session, known, asked) do
+    command = %{op: "directory", session: session}
+    command = if known, do: Map.put(command, :known, known), else: command
+    if asked, do: Map.put(command, :profiles, true), else: command
+  end
+
+  # Nobody asked for names and pictures, so none may arrive.
+  defp bare?(reply) do
+    reply
+    |> Map.get("buckets", [])
+    |> Enum.flat_map(& &1["members"])
+    |> Enum.all?(&(Map.take(&1, Profile.fields()) == %{}))
+  end
 
   defp read(command, attempts) do
     case MemberStore.request(command) do
@@ -128,7 +141,8 @@ defmodule Intercord.Gateway.Member.MemberDirectory do
 
   defp valid_member?(%{"id" => <<"m_", letter, _::binary>> = id, "roleIds" => roles} = member, letter)
        when is_list(roles) and length(roles) < 250 do
-    Map.keys(member) -- ["id", "roleIds", "discordId", "generation"] == [] and
+    Map.keys(member) -- ["id", "roleIds", "discordId", "generation" | Profile.fields()] == [] and
+      Profile.fit?(member) and
       MemberProof.member?(id) and Enum.all?(roles, &(valid_id?(&1) and &1 != "everyone")) and
       unique?(roles, & &1) and
       (not Map.has_key?(member, "discordId") or MemberProof.snowflake?(member["discordId"])) and
@@ -241,6 +255,10 @@ defmodule Intercord.Gateway.Member.MemberDirectory do
 
   defp valid_rights?(%{"canConnect" => connect, "canSpeak" => speak} = channel, "voice"),
     do: map_size(channel) == 8 and is_boolean(connect) and is_boolean(speak)
+
+  # A worker from before `canReact` does not send it.
+  defp valid_rights?(%{"canReact" => react} = channel, type) when type in ["text", "announcement"],
+    do: is_boolean(react) and valid_rights?(Map.delete(channel, "canReact"), type)
 
   defp valid_rights?(%{"canSend" => send, "canAttach" => attach} = channel, type)
        when type in ["text", "announcement"],

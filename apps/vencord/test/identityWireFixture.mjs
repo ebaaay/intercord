@@ -57,3 +57,12 @@ export function makeOffer({ member, format = "icp2", discordId = defaultDiscordI
         : [member, jti, issued, expires, revision];
     return { ...encodeOffer(offerPrefix, fields), fields, format, revision, discordId: bound ? discordId : undefined };
 }
+
+// The sign-in service's profile statement about the person of these proof claims.
+export function makeStatement(claims, fields = {}) {
+    const { iss, aud, community_id, discord_id, sub, jti } = claims;
+    return encodeProof("ipr1", {
+        iss, aud, community_id, discord_id, sub, jti,
+        username: "ann.smith", global_name: "Ann", avatar: "0123456789abcdef0123456789abcdef", ...fields
+    }).proof;
+}

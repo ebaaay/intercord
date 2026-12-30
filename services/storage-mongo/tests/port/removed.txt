@@ -2,3 +2,4 @@
 # such as `voice::old_name`. The integration workflow fails when a test from the
 # base branch is gone and not listed here.
 init::the_worker_requires_all_but_three_entries
+directory::both_directories_agree_with_the_post_command

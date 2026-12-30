@@ -42,6 +42,11 @@
     gap: var(--space-sm);
 }
 
+.ic-member-claim {
+    color: var(--text-muted);
+    font-size: 12px;
+}
+
 .ic-inline-edit {
     padding-block: 4px;
 }

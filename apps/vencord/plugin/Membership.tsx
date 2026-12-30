@@ -17,6 +17,7 @@ import { activePinSelector } from "./messageKeys";
 import { pressGuard } from "./pressGuard";
 import { forgetInvite, waitingInvite } from "./inviteCodes";
 import { pastedInvite } from "./inviteTarget";
+import { joinDisclosure, memberLabels } from "./memberProfile";
 import { failureText } from "./signInFailure";
 import { record } from "./validation";
 import type { EditableChannel, OwnerChannelSnapshot } from "./channelCatalog";
@@ -24,6 +25,7 @@ import type { ChannelPermissions } from "./channelRules";
 import type { ChannelAction, ChannelResult, StoredChannel } from "./membershipChannelEditor";
 import type { BanPage, ModerationAction, ModerationResult } from "./membershipModeration";
 import type { CommunitySettings, SettingsResult, SettingsValues } from "./membershipSettings";
+import type { RoleAction, RoleResult } from "./membershipRoles";
 
 type Destination = Omit<Extract<MembershipObservation, { state: "ready"; }>, "state">;
 type CommunityLocation = Pick<Destination, "name" | "domain" | "origin" | "id"> & { issuer?: string; };
@@ -92,7 +94,6 @@ export interface MemberVisit {
     origin: string;
     id: string;
     memberId: string;
-    memberLabel: string;
     admissionFocus?: AdmissionFocus;
     // Settles once a session that is over shows so.
     check: () => void | Promise<void>;
@@ -112,6 +113,7 @@ export interface MemberVisit {
     readChannelPermissions: (id: string) => Promise<ChannelPermissions | undefined>;
     changeChannel: (action: ChannelAction, requestId: string) => Promise<ChannelResult>;
     readSettings: () => Promise<CommunitySettings | undefined>;
+    roleSettings: (action?: RoleAction, requestId?: string) => Promise<RoleResult>;
     saveSettings: (before: CommunitySettings, values: SettingsValues, requestId: string) => Promise<SettingsResult>;
     // Unset if the host has no invites that members can manage.
     invites?: InviteActions;
@@ -263,7 +265,6 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
 
     function ready(host: Destination, status: Extract<MembershipStatus, { memberId: string; }>) {
         const { memberId } = status;
-        const memberLabel = "Member " + memberId.slice(2, 10);
         function verify(next: MembershipStatus) {
             if (next.state === "expired") return expired();
             if (next.state !== status.state || !("memberId" in next) || next.memberId !== memberId) disconnected(next);
@@ -271,10 +272,14 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
         if (status.state === "inactive") {
             admissionFocus?.cancel();
             const code = waitingInvite(address);
+            // What others will call this person, and what the community keeps.
+            const poster = memberLabels([{ id: memberId, profile: status.shares }], []).get(memberId)!;
+            const kept = joinDisclosure(status.shares ?? {});
             const screen = prompt("You're not a member yet",
-                host.direct
-                    ? "Join to appear in the member list and read and post messages as " + memberLabel + "."
-                    : (code ? "The invite you pasted is filled in. Join" : "Enter an invite code to join") + " and post as " + memberLabel + ".",
+                (host.direct
+                    ? "Join to appear in the member list and read and post messages as " + poster + "."
+                    : (code ? "The invite you pasted is filled in. Join" : "Enter an invite code to join") + " and post as " + poster + ".") +
+                    (kept && " " + kept),
                 host.direct ? { label: "Join community", run: () => exchange(host, memberId) }
                     : { label: "Join with invite", invite: true, code, run: input => {
                         const pasted = pastedInvite(input ?? "", address, host.aliases);
@@ -354,7 +359,7 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
                 }
             },
             onEnding(lifetime) { if (current === screen) readLifetime = lifetime; },
-            visit, memberId, memberLabel, domain: host.domain, origin: host.origin, id: host.id, admissionFocus,
+            visit, memberId, domain: host.domain, origin: host.origin, id: host.id, admissionFocus,
             check: () => check(),
             disconnect: () => { if (current === screen) disconnected(); },
             async signOut() {
@@ -493,6 +498,12 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
                 if (current !== screen) return Promise.reject(new Error("No member session"));
                 return bridge.readSettings(visit).catch(reconcileSession);
             },
+            async roleSettings(action?: RoleAction, requestId?: string) {
+                if (current !== screen) return { state: "unauthorized" };
+                const result = await bridge.roleSettings(visit, action, requestId);
+                if ("state" in result && result.state === "unauthorized") check();
+                return result;
+            },
             async saveSettings(before: CommunitySettings, values: SettingsValues, requestId: string) {
                 if (current !== screen) return { state: "unauthorized" } as const;
                 const result = await bridge.saveSettings(visit, before, values, requestId);
@@ -582,7 +593,8 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
             ? "You sign in with Discord in your browser and enter your password at Discord only. The sign-in service, run by the Intercord " +
                 "project, sees your Discord sign-in and basic profile. The " +
                 "community's operator receives your Discord user ID and a member ID for this community, never a Discord password or " +
-                "token, and can read ordinary messages. " + joining
+                "token, and can read ordinary messages. The community also receives your Discord display name, user name " +
+                "and picture, and shows them to its members. " + joining
             : "This test uses simulated identities, not your Discord account. The operator gets a community-specific " +
                 "member ID and can read ordinary messages. " + joining,
             { label: host.direct ? "Sign in to join" : "Sign in", run: () => exchange(host) }, true);
