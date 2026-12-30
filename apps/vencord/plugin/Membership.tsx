@@ -24,6 +24,7 @@ import type { ChannelPermissions } from "./channelRules";
 import type { ChannelAction, ChannelResult, StoredChannel } from "./membershipChannelEditor";
 import type { BanPage, ModerationAction, ModerationResult } from "./membershipModeration";
 import type { CommunitySettings, SettingsResult, SettingsValues } from "./membershipSettings";
+import type { RoleAction, RoleResult } from "./membershipRoles";
 
 type Destination = Omit<Extract<MembershipObservation, { state: "ready"; }>, "state">;
 type CommunityLocation = Pick<Destination, "name" | "domain" | "origin" | "id"> & { issuer?: string; };
@@ -112,6 +113,7 @@ export interface MemberVisit {
     readChannelPermissions: (id: string) => Promise<ChannelPermissions | undefined>;
     changeChannel: (action: ChannelAction, requestId: string) => Promise<ChannelResult>;
     readSettings: () => Promise<CommunitySettings | undefined>;
+    roleSettings: (action?: RoleAction, requestId?: string) => Promise<RoleResult>;
     saveSettings: (before: CommunitySettings, values: SettingsValues, requestId: string) => Promise<SettingsResult>;
     // Unset if the host has no invites that members can manage.
     invites?: InviteActions;
@@ -492,6 +494,12 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
             readSettings() {
                 if (current !== screen) return Promise.reject(new Error("No member session"));
                 return bridge.readSettings(visit).catch(reconcileSession);
+            },
+            async roleSettings(action?: RoleAction, requestId?: string) {
+                if (current !== screen) return { state: "unauthorized" };
+                const result = await bridge.roleSettings(visit, action, requestId);
+                if ("state" in result && result.state === "unauthorized") check();
+                return result;
             },
             async saveSettings(before: CommunitySettings, values: SettingsValues, requestId: string) {
                 if (current !== screen) return { state: "unauthorized" } as const;

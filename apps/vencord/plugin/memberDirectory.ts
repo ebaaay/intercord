@@ -28,6 +28,7 @@ export interface Category {
 export interface DirectoryRights {
     manageCommunity: boolean;
     manageRoles: boolean;
+    editRoles?: boolean;
     manageChannels: boolean;
     managePermissions: boolean;
     moderate: boolean;
@@ -176,6 +177,7 @@ function parseHead(value: unknown): Head {
         managePermissions: rights.managePermissions === undefined ? false : flag(rights.managePermissions),
         manageChannels: rights.editChannels === undefined ? false : flag(rights.editChannels),
         manageRoles: flag(rights.manageRoles),
+        ...rights.editRoles !== undefined && { editRoles: flag(rights.editRoles) },
         moderate: flag(rights.moderate), kick: flag(rights.kick),
         // Missing from a host that is older than bans.
         ban: rights.ban !== undefined && flag(rights.ban)

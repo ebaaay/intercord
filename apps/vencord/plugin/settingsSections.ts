@@ -1,6 +1,7 @@
 import { BansPage } from "./BansPage";
 import { ChannelsPage } from "./ChannelsPage";
 import { CommunityOverview } from "./CommunityOverview";
+import { RolesPage } from "./RolesPage";
 import type { SettingsSection } from "./SettingsParts";
 
 // In the order in which the window lists them. See SettingsScreen.tsx.
@@ -10,5 +11,6 @@ export const settingsSections: SettingsSection[] = [
         offered: server => !!server.can?.manageCommunity
     },
     { id: "channels", label: "Channels", page: ChannelsPage, offered: server => !!server.can?.manageChannels },
+    { id: "roles", label: "Roles", page: RolesPage, closeOnRevoke: true, offered: server => !!server.memberRoles && !!server.can?.editRoles },
     { id: "bans", label: "Bans", page: BansPage, offered: server => !!server.can?.ban }
 ];

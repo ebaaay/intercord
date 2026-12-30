@@ -12,6 +12,24 @@ export const channelPermissions = [
     { bit: 21n, name: "Speak", detail: "Talk in voice channels." }
 ] as const;
 
+export const rolePermissions = [
+    ...channelPermissions,
+    { bit: 0n, name: "Create Invites", detail: "Invite people to the server." },
+    { bit: 1n, name: "Kick Members", detail: "Remove members below the highest assigned role." },
+    { bit: 2n, name: "Ban Members", detail: "Ban members below the highest assigned role." },
+    { bit: 4n, name: "Manage Channels", detail: "Change channels and categories." },
+    { bit: 5n, name: "Manage Server", detail: "Change the server name, description and entry policy." },
+    { bit: 28n, name: "Manage Roles", detail: "Manage roles below the highest assigned role." },
+    { bit: 40n, name: "Time Out Members", detail: "Time out members below the highest assigned role." },
+    { bit: 3n, name: "Administrator", detail: "Grants all permissions and bypasses channel restrictions. Role rank still applies." }
+] as const;
+
+export const knownRoleBits = rolePermissions.reduce((mask, { bit }) => mask | 1n << bit, 0n);
+
+export function withPermission(permissions: string, bit: bigint, on: boolean) {
+    return String(on ? BigInt(permissions) | 1n << bit : BigInt(permissions) & ~(1n << bit));
+}
+
 export function hasPermission(permissions: string, bit: bigint) {
     return (BigInt(permissions) >> bit & 1n) === 1n;
 }
