@@ -1069,7 +1069,7 @@ fn forum_private_threads_are_author_and_moderator_only() {
             None,
             None,
         ),
-        "denied",
+        "not_found",
     );
 }
 

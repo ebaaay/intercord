@@ -8,8 +8,8 @@ mod rows;
 mod worker;
 
 pub use worker::{
-    commands, run_init, run_owner_invite, run_port, run_upgrade, schema, Access, Command, Ended,
-    Mismatch,
+    commands, explain_usage, run_init, run_owner_invite, run_port, run_upgrade, run_verify, schema,
+    Access, Command, Ended, Mismatch, Verdict,
 };
 
 use attempt::Attempt;

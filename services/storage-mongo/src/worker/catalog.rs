@@ -7,6 +7,7 @@ use super::{
     roles_ops::{decimal, OverwriteInput},
     rows,
     schema::collection,
+    verify::survey::read,
     wire::{request, Digest},
     Failure, Reply,
 };
@@ -263,7 +264,7 @@ impl Store<'_> {
 
 pub(super) const FEATURE: Feature = Feature {
     commands: &[member::<Channels>(), member::<ReplaceChannels>()],
-    collections: &[collection("channel_tombstones")],
+    collections: &[collection("channel_tombstones", read::channel_tombstones)],
 };
 
 impl MemberCommand for Channels {

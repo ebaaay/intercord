@@ -205,8 +205,9 @@ A host whose metadata has `forumPagination.version` 1 also answers
 ascending order, never the starter) and `nextCursor`, which is null once no
 older reply exists. The cursor is opaque and signed for one origin, community,
 thread and member. It marks a position and grants no access. The same route
-without a query keeps returning the first 200 messages for older clients. Missing
-or inaccessible private thread routes return 404 instead of a session-revoking
+without a query keeps returning the first 200 messages for older clients. A
+thread that does not exist, a private one of someone else and one in a channel
+that the member cannot read all return the same 404 instead of a session-revoking
 403. Mutation responses carry the durable thread or message and the replay
 marker is consumed inside the gateway contract. Malformed query, request or
 worker data fails closed before any response is returned.

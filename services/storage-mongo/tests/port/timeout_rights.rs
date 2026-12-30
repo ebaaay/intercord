@@ -157,6 +157,9 @@ fn every_command_during_a_timeout() {
         if command.op == "discord_messages" {
             request = discord_history::page("muted", COMMUNITY, "general", 4);
         }
+        if command.op == "discord_guild" {
+            request = discord_guild::request("muted", COMMUNITY);
+        }
         // The command can remove an own reaction, and msg-1 was deleted above.
         if command.op == "react" {
             request["reacted"] = json!(false);
@@ -188,7 +191,7 @@ fn every_command_during_a_timeout() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:?}");
-    assert_eq!(works.len(), 18, "{works:?}");
+    assert_eq!(works.len(), 19, "{works:?}");
 
     // The session renews, and they may leave. Coming back does not help.
     let mut renew = session("renew", "muted");
@@ -268,6 +271,7 @@ fn a_timeout_that_ends_during_a_request() {
 #[ignore = "supply a pinned local mongod for the private temporary server"]
 fn a_timeout_from_an_older_version_keeps_running() {
     let fixture = Fixture::create();
+    fixture.skip_final_check("it adds a timeout by hand");
     let (left, right) = start(&fixture);
     drop((left, right));
     let until = DateTime::now().timestamp_millis() + 600_000;
