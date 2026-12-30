@@ -9,7 +9,7 @@ use crate::{
     worker::{
         attachment::digest_text,
         init::Refusal,
-        schema::collections,
+        schema::{collections, Collection},
         upgrade::{self, UPGRADES},
         valid_member,
         verify::{survey::Survey, Verdict},
@@ -45,6 +45,37 @@ const UNREADABLE: &str = "files that cannot be opened or read";
 const BACKUP: &str = "backup";
 
 const INVALID: Refusal = Refusal::NotABackup("its manifest is not valid");
+
+/// Collections that never lose a row, and a number in them that never falls.
+/// Not `audit_log`, which expires, nor `message_search` and its row in `upgrades`,
+/// which `--upgrade` makes again.
+const LASTING: &[(&str, &str)] = &[
+    ("attachments", ""),
+    ("audit", ""),
+    ("channel_tombstones", ""),
+    ("chat_counters", "next"),
+    ("community_settings", "revision"),
+    ("forum_messages", ""),
+    ("forum_nonces", ""),
+    ("forum_threads", "revision"),
+    ("member_timeouts", ""),
+    ("members", "generation"),
+    ("message_changes", ""),
+    ("messages", ""),
+    ("nonces", ""),
+    ("outbox", ""),
+    ("ownership", "revision"),
+    ("policies", "joins"),
+    ("role_config", "revision"),
+];
+
+/// A row that must also be in every later backup, by its key.
+fn lasting(collection: &Collection, row: &RawDocument) -> Option<([u8; 32], i64)> {
+    let (_, field) = LASTING.iter().find(|(name, _)| *name == collection.name)?;
+    let mut key = Sha256::new_with_prefix(collection.name);
+    key.update(row.get_document("_id").ok()?.as_bytes());
+    Some((key.finalize().into(), row.get_i64(field).unwrap_or(0)))
+}
 
 struct Saved {
     root: PathBuf,
@@ -141,8 +172,12 @@ impl Saved {
         Ok(())
     }
 
-    /// Prove the files, then read and compare the rows. If a file is not as it was saved, the survey holds nothing but that.
-    fn survey(&self) -> Result<Survey<'_>, Refusal> {
+    /// Prove the files, then read and compare the rows. `keep` gets each row.
+    /// If a file is not as it was saved, the survey holds nothing but that.
+    fn survey(
+        &self,
+        mut keep: impl FnMut(&'static Collection, &RawDocument),
+    ) -> Result<Survey<'_>, Refusal> {
         let mut survey = Survey::new(self.layout());
         let known = |name: &str| collections().into_iter().find(|known| known.name == name);
         let file = |name: &str| self.root.join(format!("rows/{name}.bson"));
@@ -196,6 +231,7 @@ impl Saved {
                     }
                 }
                 survey.read(known, &row);
+                keep(known, &row);
             }
             if !file.fill_buf().map_err(unreadable)?.is_empty() {
                 return Err(INVALID);
@@ -281,13 +317,60 @@ fn shallow(row: &RawDocument, levels: usize) -> bool {
         })
 }
 
-fn check(backup: OsString, out: &mut impl Write) -> Result<Verdict, Refusal> {
+fn check(
+    backup: OsString,
+    earlier: Option<OsString>,
+    out: &mut impl Write,
+) -> Result<Verdict, Refusal> {
     let backup = Saved::open(backup.into())?;
+    let unusable = |refusal| Refusal::Earlier(Box::new(refusal));
+    let earlier = earlier.map(|path| Saved::open(path.into()));
+    let earlier = earlier.transpose().map_err(unusable)?;
     let manifest = &backup.manifest;
-    let mut survey = backup.survey()?;
+    let mut before = HashMap::new();
+    let mut looked_older = None;
+    if let Some(earlier) = &earlier {
+        let then = &earlier.manifest;
+        if (&then.origin, &then.community) != (&manifest.origin, &manifest.community)
+            || then.taken_at >= manifest.taken_at
+        {
+            return Err(Refusal::Usage(
+                "The second backup must be an earlier one of the same community.",
+            ));
+        }
+        let survey = earlier.survey(|collection, row| {
+            let row = lasting(collection, row);
+            before.extend(row.map(|(key, number)| (key, (collection.name, number))));
+        });
+        let survey = survey.map_err(unusable)?;
+        if survey.rows() == 0 {
+            let damaged = Refusal::NotABackup("files in it are missing, changed or extra");
+            return Err(unusable(damaged));
+        }
+        looked_older = Some(survey);
+    }
+    let mut older = Vec::new();
+    let mut survey = backup.survey(|collection, row| {
+        if let Some((key, number)) = lasting(collection, row) {
+            let known = before.remove(&key);
+            older.extend(known.filter(|(_, then)| number < *then));
+        }
+    })?;
     let mut intact = survey.rows() > 0;
+    let (mut fits, mut lost) = (true, false);
     if intact {
         intact = backup.read_files(&mut survey)?;
+        fits = survey.sound();
+        lost = !before.is_empty() || !older.is_empty();
+        for (place, _) in before.into_values() {
+            survey.problem(place, "rows that only the earlier backup has");
+        }
+        for (place, _) in older {
+            survey.problem(place, "rows that are older than in the earlier backup");
+        }
+        if let Some(earlier) = &looked_older {
+            lost |= survey.compare_older(earlier);
+        }
         if !manifest.sound {
             survey.problem(BACKUP, "made with problems, which --backup named");
         }
@@ -300,19 +383,28 @@ fn check(backup: OsString, out: &mut impl Write) -> Result<Verdict, Refusal> {
             manifest.community, manifest.origin, manifest.taken_at
         )?;
         survey.report(out)?;
-        if survey.sound() {
-            return Ok(());
-        }
-        let why = if !intact {
+        let own = if !intact {
             "This backup is damaged or cannot be read. Use another copy or an earlier one."
         } else if !manifest.sound {
             "Every file is as it was saved, but the community had problems then, or not all of \
              its attachment files could be read. Keep the earlier backups."
-        } else {
+        } else if !fits {
             "Every file is as it was saved, and the community had no problems then. So a newer \
              version of Intercord probably made this backup. Check it with that version."
+        } else {
+            ""
         };
-        writeln!(out, "{why}")
+        let since = if lost {
+            "This backup lacks data that the earlier one has and that never goes away in normal \
+             use. So the community itself lost it in between. Keep the earlier backup, delete no \
+             older one, and find the cause before you make more changes."
+        } else {
+            ""
+        };
+        for line in [own, since].into_iter().filter(|line| !line.is_empty()) {
+            writeln!(out, "{line}")?;
+        }
+        Ok(())
     };
     print().map_err(|_: io::Error| Refusal::NoOutput)?;
     Ok(if survey.sound() {
@@ -329,12 +421,24 @@ pub fn run_check_backup(
     mut errors: impl Write,
 ) -> Verdict {
     let mut args = args.into_iter();
-    let done = match (args.next(), args.next()) {
-        (Some(backup), None) => check(backup, &mut output),
-        _ => Err(Refusal::Usage("--check-backup needs one backup.")),
+    let mut two = false;
+    let done = match (args.next(), args.next(), args.next()) {
+        (Some(backup), earlier, None) => {
+            two = earlier.is_some();
+            check(backup, earlier, &mut output)
+        }
+        _ => Err(Refusal::Usage("--check-backup needs one or two backups.")),
     };
     done.unwrap_or_else(|refusal| {
-        let _ = writeln!(errors, "{refusal}\nThe backup was not checked.");
+        let what = match refusal {
+            Refusal::Usage(_) | Refusal::NoOutput => "The backup was not checked.",
+            Refusal::Earlier(_) => {
+                "The newer one was not checked either. That works without an earlier one."
+            }
+            _ if two => "This is about the newer backup, the first of the two. It was not checked.",
+            _ => "The backup was not checked.",
+        };
+        let _ = writeln!(errors, "{refusal}\n{what}");
         Verdict::Unchecked
     })
 }

@@ -39,7 +39,7 @@ const USAGE: &str = "Usage: intercord-mongo --init --name <text> --join open|inv
        intercord-mongo --owner-invite
        intercord-mongo --verify
        intercord-mongo --backup <directory>
-       intercord-mongo --check-backup <backup>
+       intercord-mongo --check-backup <backup> [<earlier backup>]
 
 --join applies once the owner has joined with the invite that --init shows:
   --join open    anyone can join
@@ -105,6 +105,8 @@ pub(super) enum Refusal {
     NotABackup(&'static str),
     NewerBackup,
     Read(io::ErrorKind),
+    /// Why the backup to compare with cannot be used.
+    Earlier(Box<Refusal>),
 }
 
 impl fmt::Display for Refusal {
@@ -229,6 +231,7 @@ impl fmt::Display for Refusal {
                  it."
             ),
             Self::Read(kind) => write!(out, "The backup could not be read: {kind}."),
+            Self::Earlier(refusal) => write!(out, "The earlier backup cannot be used. {refusal}"),
         }
     }
 }
