@@ -6,6 +6,7 @@
 //! admission, before the join policy and any invite.
 use super::{
     access::{Access, ActOnMember, Moderator, Policy},
+    audit_log::Action,
     corrupt,
     dispatch::{member, Context, Feature, MemberCommand},
     moderation::{ActionOutcome, ActionRequest},
@@ -280,7 +281,8 @@ impl Store<'_> {
             .insert_one(rows::ban_row(self.scope, &ban))
             .session(&mut *session)
             .run()?;
-        self.commit_action(session, &request.receipt(event, generation, revision))
+        let receipt = request.receipt(event, generation, revision);
+        self.commit_action(session, &receipt, Action::Ban, vec![])
     }
 
     /// Lift a ban. It gives nothing back: the person has to join again.
@@ -324,7 +326,8 @@ impl Store<'_> {
         if removed.deleted_count != 1 {
             return Err(Error::custom(StoreError::Unavailable));
         }
-        self.commit_action(session, &request.receipt(event, generation, generation))
+        let receipt = request.receipt(event, generation, generation);
+        self.commit_action(session, &receipt, Action::Unban, vec![])
     }
 
     /// Every ban after this member key.

@@ -5,6 +5,7 @@ mod access;
 mod announcements;
 mod attachment_permission;
 mod attachments;
+mod audit_log;
 mod bans;
 mod catalog;
 mod channel_commands;
