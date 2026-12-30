@@ -13,7 +13,7 @@ use crate::StoreError;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use intercord_storage::roles::{Config, Role, RoleEditor, MAX_ROLES};
 use mongodb::{
-    bson::{doc, Bson, Document},
+    bson::{doc, Bson},
     error::{Error, Result as MongoResult},
 };
 use serde::{Deserialize, Serialize};
@@ -231,7 +231,7 @@ impl Create {
     }
 }
 
-fn target(next: &mut Config, editor: &RoleEditor, id: &str) -> Result<usize, Failure> {
+fn target(next: &Config, editor: &RoleEditor, id: &str) -> Result<usize, Failure> {
     if !valid_id(id) {
         return Err(Failure::Invalid);
     }
@@ -286,11 +286,11 @@ impl Delete {
                 return Err(Failure::Denied);
             }
             let role = next.roles.remove(index);
-            for assignment in &mut next.assignments {
+            next.assignments.retain_mut(|assignment| {
+                let was_empty = assignment.role_ids.is_empty();
                 assignment.role_ids.retain(|id| *id != role.id);
-            }
-            next.assignments
-                .retain(|assignment| !assignment.role_ids.is_empty());
+                was_empty || !assignment.role_ids.is_empty()
+            });
             for channel in &mut next.channels {
                 channel
                     .overwrites
@@ -355,7 +355,7 @@ fn save(
         ctx.store.departure_fence(ctx.session)?;
     }
     let role_doc = |role: &Role| Bson::Document(rows::role_doc(role));
-    let (before, after) =
+    let [before, after] =
         [before.as_ref(), after.as_ref()].map(|role| role.map_or(Bson::Null, role_doc));
     request.record(ctx, doc! {"before": before, "after": after.clone()})?;
     Ok(Ok(answer(&after, false, changed, voice)))

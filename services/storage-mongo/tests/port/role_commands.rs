@@ -228,13 +228,9 @@ fn role_edits_keep_unknown_bits_and_bind_receipts_across_restart() {
             [&reply["changed"], &reply["retry"], &reply["role"]],
             [&json!(false), &json!(true), &result]
         );
-        request["op"] = json!("role_delete");
-        request
-            .as_object_mut()
-            .unwrap()
-            .retain(|key, _| ["session", "op", "request_id"].contains(&key.as_str()));
-        request["role"] = json!("high");
-        port.reject(request, "conflict");
+        let mut different = delete("middle-2", "high");
+        different["request_id"] = request["request_id"].clone();
+        port.reject(different, "conflict");
     }
     let stored = ok(&mut port, command("owner-2", "roles"));
     assert!(stored["roles"]
@@ -254,6 +250,14 @@ fn role_edits_keep_unknown_bits_and_bind_receipts_across_restart() {
             .len(),
         1
     );
+    let hoist = json!({"hoist":false});
+    let same = update("middle-2", "everyone", hoist.clone(), hoist);
+    assert_eq!(ok(&mut port, same.clone())["changed"], false);
+    assert_eq!(ok(&mut port, same)["retry"], true);
+    for _ in 0..6 {
+        ok(&mut port, create("middle-2", 0));
+    }
+    port.reject(create("middle-2", 0), "rate_limited");
 }
 
 #[test]
@@ -270,4 +274,16 @@ fn demotion_during_a_role_edit_prevents_it_from_committing() {
     let stored = ok(&mut owner, command("owner", "roles"));
     assert_eq!(stored["revision"], 2);
     assert_eq!(stored["roles"][1]["name"], "low");
+
+    // A timeout writes the fence but does not replace role_config.
+    configure(&mut owner, "owner", 0, MANAGE_ROLES);
+    let edit = update("m2", "low", json!({"name":"low"}), json!({"name":"late"}));
+    let reply = during(&fixture, "find", "audit", &mut editor, edit, || {
+        ok(
+            &mut owner,
+            apply_timeout("owner", &member("middle"), 1, 600, "while-editing"),
+        );
+    });
+    assert_eq!(reply, json!({"ok":false,"error":"denied"}));
+    assert_eq!(ok(&mut owner, command("owner", "roles"))["revision"], 3);
 }
