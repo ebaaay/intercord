@@ -4,23 +4,25 @@ use super::{
     change_request::Request,
     corrupt,
     dispatch::{member, Context, Feature, MemberCommand},
+    pairwise,
     roles_ops::decimal,
     rows, valid_id,
     wire::{optional_non_null, request, Digest},
-    Failure, Reply,
+    Failure, Reply, MAX_GENERATION,
 };
 use crate::{
     display::{displayable, MAX_NAME},
     StoreError,
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
-use intercord_storage::roles::{Config, Role, RoleEditor, MAX_ROLES};
+use intercord_storage::roles::{Assignment, Config, Role, RoleEditor, MAX_ROLES};
 use mongodb::{
     bson::{doc, Bson},
     error::{Error, Result as MongoResult},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 
 pub(super) const FEATURE: Feature = Feature {
     commands: &[
@@ -28,6 +30,8 @@ pub(super) const FEATURE: Feature = Feature {
         member::<Create>(),
         member::<Update>(),
         member::<Delete>(),
+        member::<Move>(),
+        member::<MemberRole>(),
     ],
     collections: &[],
 };
@@ -166,6 +170,35 @@ request!(Delete, "role_delete", optional: [], example: {
     "session":"b".repeat(64), "request_id":"req-1", "role":"helper"
 });
 
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Move {
+    #[serde(skip_serializing)]
+    session: Digest,
+    request_id: String,
+    from: Vec<String>,
+    to: Vec<String>,
+}
+request!(Move, "role_move", optional: [], example: {
+    "session":"b".repeat(64), "request_id":"req-1", "from":["helper","writer"], "to":["writer","helper"]
+});
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct MemberRole {
+    #[serde(skip_serializing)]
+    session: Digest,
+    request_id: String,
+    member: String,
+    generation: i64,
+    role: String,
+    give: bool,
+}
+request!(MemberRole, "member_role", optional: [], example: {
+    "session":"b".repeat(64), "request_id":"req-1", "member":"m_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "generation":1, "role":"helper", "give":true
+});
+
 macro_rules! mutation {
     ($command:ty, $action:literal, $takes_rights:literal) => {
         impl MemberCommand for $command {
@@ -190,7 +223,9 @@ macro_rules! mutation {
             ) -> MongoResult<Reply> {
                 let request =
                     Request::new(&input.request_id, "role_changed", $action, &json!(input));
-                save(ctx, &request, &current, |next| input.apply(next, &editor))
+                save(ctx, &request, &current, true, |next| {
+                    input.apply(next, &editor)
+                })
             }
         }
     };
@@ -198,8 +233,71 @@ macro_rules! mutation {
 mutation!(Create, "created", false);
 mutation!(Update, "updated", true);
 mutation!(Delete, "deleted", true);
+mutation!(Move, "moved", true);
 
-type Edit = Result<(Option<Role>, Option<Role>), Failure>;
+impl MemberCommand for MemberRole {
+    type Input = Self;
+    type Policy = ManageRoles;
+    const NEEDS_SETTLED: bool = false;
+
+    fn prepare(self) -> Result<(Digest, Self), Failure> {
+        if !valid_id(&self.request_id)
+            || !pairwise(&self.member)
+            || !valid_id(&self.role)
+            || !(1..=MAX_GENERATION).contains(&self.generation)
+        {
+            return Err(Failure::Invalid);
+        }
+        Ok((self.session, self))
+    }
+
+    fn policy(_: &Self) -> ManageRoles {
+        ManageRoles
+    }
+
+    fn run(
+        input: &Self,
+        ctx: &mut Context<'_>,
+        (current, editor): (Config, RoleEditor),
+    ) -> MongoResult<Reply> {
+        if ctx.active_generation(&input.member)? != Some(input.generation) {
+            return Ok(Err(Failure::Conflict));
+        }
+        let action = if input.give { "given" } else { "taken" };
+        let request = Request::new(
+            &input.request_id,
+            "member_role_changed",
+            action,
+            &json!(input),
+        );
+        save(ctx, &request, &current, false, |next| {
+            Ok(input.apply(next, &editor))
+        })
+    }
+}
+
+struct Change {
+    before: Bson,
+    after: Bson,
+    voice: bool,
+}
+
+impl Change {
+    fn role(before: Option<&Role>, after: Option<&Role>) -> Self {
+        // A new role has no holders or overwrites. Deletion can also remove inherited overwrites.
+        let voice =
+            before.is_some_and(|old| after.is_none_or(|new| old.permissions != new.permissions));
+        let stored =
+            |role: Option<&Role>| role.map_or(Bson::Null, |role| rows::role_doc(role).into());
+        Self {
+            before: stored(before),
+            after: stored(after),
+            voice,
+        }
+    }
+}
+
+type Edit = Result<Change, Failure>;
 
 impl Create {
     fn apply(&self, next: &mut Config, editor: &RoleEditor) -> MongoResult<Edit> {
@@ -233,7 +331,7 @@ impl Create {
             existing.position += 1;
         }
         next.roles.insert(1, role.clone());
-        Ok(Ok((None, Some(role))))
+        Ok(Ok(Change::role(None, Some(&role))))
     }
 }
 
@@ -283,7 +381,7 @@ impl Update {
             if role.name != before.name && !displayable(&role.name, MAX_NAME) {
                 return Err(Failure::Invalid);
             }
-            Ok((Some(before), Some(role.clone())))
+            Ok(Change::role(Some(&before), Some(role)))
         })())
     }
 }
@@ -306,14 +404,94 @@ impl Delete {
                     .overwrites
                     .retain(|item| item.kind != "role" || item.id != role.id);
             }
-            Ok((Some(role), None))
+            Ok(Change::role(Some(&role), None))
         })())
     }
 }
 
-fn answer(after: &Bson, retry: bool, changed: bool, voice: Vec<&str>) -> Value {
+impl Move {
+    fn apply(&self, next: &mut Config, editor: &RoleEditor) -> MongoResult<Edit> {
+        Ok((|| {
+            if self.from.iter().chain(&self.to).any(|id| id == "everyone") {
+                return Err(Failure::Denied);
+            }
+            if self.to.len() != self.from.len()
+                || self.from.len() >= MAX_ROLES
+                || !self.from.iter().chain(&self.to).all(|id| valid_id(id))
+            {
+                return Err(Failure::Invalid);
+            }
+            let mut roles: Vec<_> = next
+                .roles
+                .iter_mut()
+                .filter(|role| role.position != 0)
+                .collect();
+            roles.sort_unstable_by_key(|role| std::cmp::Reverse(role.position));
+            if !roles.iter().map(|role| &role.id).eq(&self.from) {
+                return Err(Failure::Conflict);
+            }
+            // Reuse the existing positions, including gaps from earlier deletions.
+            let positions: Vec<_> = roles.iter().map(|role| role.position).collect();
+            let mut by_id: HashMap<_, _> = roles
+                .into_iter()
+                .map(|role| (role.id.clone(), role))
+                .collect();
+            for (id, position) in self.to.iter().zip(positions) {
+                let role = by_id.remove(id).ok_or(Failure::Invalid)?;
+                if !editor.can_move(role, position) {
+                    return Err(Failure::Denied);
+                }
+                role.position = position;
+            }
+            Ok(Change {
+                before: self.from.clone().into(),
+                after: self.to.clone().into(),
+                voice: false,
+            })
+        })())
+    }
+}
+
+impl MemberRole {
+    fn apply(&self, next: &mut Config, editor: &RoleEditor) -> Edit {
+        if self.role == "everyone" {
+            return Err(Failure::Denied);
+        }
+        target(next, editor, &self.role)?;
+        let index = next
+            .assignments
+            .iter()
+            .position(|row| row.member == self.member && row.generation == self.generation);
+        let held = index.is_some_and(|i| next.assignments[i].role_ids.contains(&self.role));
+        match (index, held, self.give) {
+            (Some(i), false, true) => next.assignments[i].role_ids.push(self.role.clone()),
+            (Some(i), true, false) => {
+                next.assignments[i].role_ids.retain(|id| id != &self.role);
+                if next.assignments[i].role_ids.is_empty() {
+                    next.assignments.remove(i);
+                }
+            }
+            (None, _, true) => next.assignments.push(Assignment {
+                member: self.member.clone(),
+                generation: self.generation,
+                role_ids: vec![self.role.clone()],
+            }),
+            _ => {}
+        }
+        let state = |held| {
+            doc! {"member": &self.member, "generation": self.generation, "role": &self.role, "held": held}.into()
+        };
+        Ok(Change {
+            before: state(held),
+            after: state(self.give),
+            voice: true,
+        })
+    }
+}
+
+fn answer(after: &Bson, role_reply: bool, retry: bool, changed: bool, voice: Vec<&str>) -> Value {
     let mut reply = json!({"ok":true,"retry":retry,"changed":changed,"voice":voice});
-    if let Bson::Document(role) = after {
+    if let (true, Bson::Document(role)) = (role_reply, after) {
         reply["role"] = json!(role);
     }
     reply
@@ -323,20 +501,25 @@ fn save(
     ctx: &mut Context<'_>,
     request: &Request<'_>,
     current: &Config,
+    role_reply: bool,
     apply: impl FnOnce(&mut Config) -> MongoResult<Edit>,
 ) -> MongoResult<Reply> {
     if let Some(reply) = request.completed(ctx, |row| {
         let after = row
             .get("after")
-            .filter(|value| matches!(value, Bson::Null | Bson::Document(_)))
+            .filter(|value| matches!(value, Bson::Null | Bson::Document(_) | Bson::Array(_)))
             .ok_or_else(corrupt)?;
-        Ok(answer(after, true, false, vec![]))
+        Ok(answer(after, role_reply, true, false, vec![]))
     })? {
         return Ok(reply);
     }
 
     let mut next = current.clone();
-    let (before, after) = match apply(&mut next)? {
+    let Change {
+        before,
+        after,
+        voice,
+    } = match apply(&mut next)? {
         Ok(edit) => edit,
         Err(failure) => return Ok(Err(failure)),
     };
@@ -344,12 +527,7 @@ fn save(
         return Ok(Err(failure));
     }
     let changed = before != after;
-    // A new role has no holders or overwrites. Deletion can also remove inherited overwrites.
-    let voice = if before.as_ref().is_some_and(|role| {
-        after
-            .as_ref()
-            .is_none_or(|next| role.permissions != next.permissions)
-    }) {
+    let voice = if changed && voice {
         current
             .channels
             .iter()
@@ -364,9 +542,6 @@ fn save(
     } else {
         ctx.store.departure_fence(ctx.session)?;
     }
-    let role_doc = |role: &Role| Bson::Document(rows::role_doc(role));
-    let [before, after] =
-        [before.as_ref(), after.as_ref()].map(|role| role.map_or(Bson::Null, role_doc));
     request.record(ctx, doc! {"before": before, "after": after.clone()})?;
-    Ok(Ok(answer(&after, false, changed, voice)))
+    Ok(Ok(answer(&after, role_reply, false, changed, voice)))
 }

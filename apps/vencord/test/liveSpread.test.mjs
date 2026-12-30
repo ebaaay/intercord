@@ -32,8 +32,9 @@ async function openDirectory(t, mode = "live", random = () => 0.5) {
     page.hidden = false;
     page.getElementById = () => null;
     const timers = new Set();
+    let elapsed = 0;
     const ui = createRuntime({ globals: {
-        document: page, Math: Object.assign(Object.create(Math), { random }),
+        performance: { now: () => elapsed }, document: page, Math: Object.assign(Object.create(Math), { random }),
         setTimeout(callback, delay) {
             const timer = setTimeout(() => { timers.delete(timer); callback(); }, delay);
             if (delay >= 60_000) timers.add(timer);
@@ -67,6 +68,7 @@ async function openDirectory(t, mode = "live", random = () => 0.5) {
     ui.render(Session, { reads: new Map(), address: origin, accountId: "101", session, sidebar: {} });
     await ui.settle();
     async function tick(milliseconds) {
+        elapsed += milliseconds;
         t.mock.timers.tick(milliseconds);
         await ui.settle();
     }

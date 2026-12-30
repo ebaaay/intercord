@@ -32,7 +32,7 @@ function mount(t, publicStream = 1) {
     } });
     const { watchWebLive } = ui.load("webLive.ts", "watchWebLive");
     const { createDirectoryTimer } = ui.load("directoryTimer.ts", "createDirectoryTimer");
-    const timer = createDirectoryTimer(() => directory++, true);
+    const timer = createDirectoryTimer(() => directory++);
     t.after(timer.stop);
     const { useHistory } = ui.load("history.ts", "useHistory", {
         api: { async history(...args) { history++; return args[5] ? older : messages; } },
@@ -144,7 +144,7 @@ test("256 readers spread activity refreshes and stay within the old five-minute 
     const { createDirectoryTimer } = ui.load("directoryTimer.ts", "createDirectoryTimer");
     const readers = Array.from({ length: 256 }, () => {
         const reads = [];
-        const timer = createDirectoryTimer(() => reads.push(Date.now()), true);
+        const timer = createDirectoryTimer(() => reads.push(Date.now()));
         timer.pace(true);
         t.after(timer.stop);
         return { timer, reads };
@@ -180,7 +180,7 @@ test("directory pacing ignores five-minute wall clock adjustments", t => {
     } });
     const { createDirectoryTimer } = ui.load("directoryTimer.ts", "createDirectoryTimer");
     const reads = [];
-    const timer = createDirectoryTimer(() => reads.push(Date.now()), true);
+    const timer = createDirectoryTimer(() => reads.push(Date.now()));
     t.after(timer.stop);
     timer.pace(true);
     timer.notice("activity");
@@ -199,6 +199,22 @@ test("directory pacing ignores five-minute wall clock adjustments", t => {
     offset -= 300_000;
     t.mock.timers.tick(357_000);
     assert.deepEqual(reads, [1000, 62_000, 123_000, 480_000], "the safety read still runs");
+});
+
+test("a notice just before the safety read asks once", t => {
+    t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
+    const ui = createRuntime({ globals: {
+        performance: { now: () => Date.now() }, setTimeout, clearTimeout, Math: Object.assign(Object.create(Math), { random: () => 0 })
+    } });
+    const { createDirectoryTimer } = ui.load("directoryTimer.ts", "createDirectoryTimer");
+    const reads = [];
+    const timer = createDirectoryTimer(() => reads.push(Date.now()));
+    t.after(timer.stop);
+    timer.pace(true);
+    t.mock.timers.tick(478_000);
+    timer.notice("activity");
+    for (let second = 0; second < 62; second++) t.mock.timers.tick(1000);
+    assert.deepEqual(reads, [479_000]);
 });
 
 test("a silent or discontinuous stream falls back and unverified origins never connect", async t => {

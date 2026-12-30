@@ -297,6 +297,14 @@ test("historyPagination metadata is additive, strict and requires membership", a
     for (const invalid of [null, true, 1, "1", [], {}, { version: 2 }, { version: 1, extra: true }, { version: "1" }]) {
         await assert.rejects(resolveCommunity(address, lookup({ ...capability, historyPagination: invalid })), /Unsupported history pagination/);
     }
+    assert.deepEqual((await resolveCommunity(address, lookup({ ...capability, readState: { version: 1 } }))).readState, { version: 1 });
+    assert.equal((await resolveCommunity(address, lookup(capability))).readState, undefined);
+    for (const readState of [null, true, {}, { version: 2 }, { version: 1, extra: true }]) {
+        const info = await resolveCommunity(address, lookup({ ...capability, readState }));
+        assert.equal(info.readState, undefined, "a later version must not sign members out");
+        assert.ok(info.membership);
+    }
+    assert.equal((await resolveCommunity(address, lookup({ id: metadata.id, name: metadata.name, readState: { version: 1 } }))).readState, undefined);
     await assert.rejects(resolveCommunity(address, lookup({ id: metadata.id, name: metadata.name, historyPagination: { version: 1 } })),
         /Unsupported history pagination/);
 });

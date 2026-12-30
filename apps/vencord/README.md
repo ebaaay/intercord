@@ -17,7 +17,7 @@ Adding a server to the sidebar saves its address without contacting the host. Jo
 
 ## Browse channels and messages
 
-- Expand or collapse categories and switch channels in the sidebar. Right-click a channel to pin it to the top of its category, mute it, mark it read or copy the community address. The server menu can mark all channels read or hide muted channels. The plugin stores the last channel, read markers and mute preferences locally per account and community.
+- Expand or collapse categories and switch channels in the sidebar. Right-click a channel to pin it to the top of its category, mute it, mark it read or copy the community address. As a signed-in member on a host that supports read state, you can also mark channels as unread, and the host syncs read markers across your devices. The server menu can mark all channels read or hide muted channels. The plugin keeps mute preferences and the last channel on this device, and uses local read markers on older hosts.
 - Toggle the member list from the channel header. Click a member, message author or avatar to see their roles. The highest hoisted role sets the member group. Color comes from the highest colored role. Right-click a member or author to show only their messages or copy their name or Intercord ID.
 - On v10 channels, choose **Load older messages** above a full page to fetch up to 50 earlier messages. Live refreshes update the latest 50. Reopen the channel to fetch older pages again.
 - Typing in search matches text and author names in the loaded messages and replaces any member filter. Use Ctrl+F or Cmd+F from the conversation.

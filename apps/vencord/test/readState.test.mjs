@@ -234,6 +234,33 @@ test("a visible unfiltered tail is required; tab and channel changes invalidate 
     assert.ok(observers.every(observer => observer.stopped));
 });
 
+test("a window without the focus marks nothing, and does once it is focused", t => {
+    const { tail, visibility, observers } = readViewport(t);
+    let focused = false;
+    const window = new EventTarget();
+    globalThis.document.hasFocus = () => focused;
+    for (const name of ["addEventListener", "removeEventListener"]) {
+        globalThis[name] = window[name].bind(window);
+        t.after(() => { delete globalThis[name]; });
+    }
+    const reads = [];
+    visibility(false);
+    observeReadTail(tail, "", () => reads.push("read"), true);
+    assert.equal(observers.length, 0);
+    focused = true;
+    window.dispatchEvent(new Event("focus"));
+    // The focus went elsewhere before the browser reported what is in view.
+    focused = false;
+    observers[0].intersect(1);
+    assert.deepEqual(reads, []);
+    focused = true;
+    window.dispatchEvent(new Event("focus"));
+    observers[1].intersect(1);
+    assert.deepEqual(reads, ["read"]);
+    window.dispatchEvent(new Event("focus"));
+    assert.equal(observers.length, 2, "nothing is watched after that");
+});
+
 test("an old page intersecting after the directory advances cannot clear the unseen tail", async t => {
     const { tail, visibility, observers } = readViewport(t);
     visibility(false);
