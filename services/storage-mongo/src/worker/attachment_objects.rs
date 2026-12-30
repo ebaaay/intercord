@@ -122,13 +122,13 @@ fn invalid_object() -> io::Error {
 }
 
 #[cfg(unix)]
-fn private_directory(meta: &fs::Metadata) -> bool {
+pub(super) fn private_directory(meta: &fs::Metadata) -> bool {
     use std::os::unix::fs::MetadataExt;
     meta.is_dir() && meta.mode() & 0o777 == 0o700
 }
 
 #[cfg(not(unix))]
-fn private_directory(_: &fs::Metadata) -> bool {
+pub(super) fn private_directory(_: &fs::Metadata) -> bool {
     false
 }
 
@@ -143,7 +143,7 @@ fn private_file(_: &fs::Metadata) -> bool {
     false
 }
 
-fn create_staging(path: &Path) -> io::Result<File> {
+pub(super) fn create_staging(path: &Path) -> io::Result<File> {
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
