@@ -14,6 +14,7 @@ mod consent_race;
 mod deadlines;
 mod desktop;
 mod directory;
+mod discord_history;
 mod faults;
 mod fixture;
 mod forum;

@@ -179,14 +179,11 @@ impl TextChannel {
             files: false,
         }
     }
-}
-
-impl Policy for TextChannel {
-    const ACCESS: Access = Access::Permission;
-    type Granted = TextGrant;
-
-    fn check(&self, ctx: &mut Context<'_>) -> MongoResult<Result<TextGrant, Failure>> {
-        let config = ctx.roles()?;
+    pub(super) fn check_channel(
+        &self,
+        ctx: &mut Context<'_>,
+        config: Config,
+    ) -> MongoResult<Result<TextGrant, Failure>> {
         let owner = ctx.store.ownership_state(ctx.session)?.owner;
         let Some(entry) = config
             .channels
@@ -211,6 +208,16 @@ impl Policy for TextChannel {
             owner,
             slowmode_seconds,
         }))
+    }
+}
+
+impl Policy for TextChannel {
+    const ACCESS: Access = Access::Permission;
+    type Granted = TextGrant;
+
+    fn check(&self, ctx: &mut Context<'_>) -> MongoResult<Result<TextGrant, Failure>> {
+        let config = ctx.roles()?;
+        self.check_channel(ctx, config)
     }
 }
 
