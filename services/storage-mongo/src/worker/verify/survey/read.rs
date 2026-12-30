@@ -1,8 +1,8 @@
 //! One function for each collection, in alphabetical order. Each is named in
 //! the table in schema.rs.
 use super::{
-    Asked, Change, Consent, Hash, Invited, Logged, Message, MessageReceipt, Moderated, Owner,
-    Person, Reads, Settings, Survey, TimeoutStep, Transfer,
+    Asked, Change, Consent, Details, Hash, Invited, Logged, Message, MessageReceipt, Moderated,
+    Owner, Person, Reads, Settings, Shown, Survey, TimeoutStep, Transfer, Upload, UploadReceipt,
 };
 use crate::{
     rows::{self, ActionEvent, ActionReceipt},
@@ -12,11 +12,13 @@ use crate::{
         role_commands, upgrade, valid_id, MAX_GENERATION,
     },
 };
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use intercord_storage::admission::{InviteDigest, Member, Membership, MAX_INVITE_MS};
 use mongodb::{
     bson::{doc, Bson, DateTime, Document},
     error::{Error, Result as MongoResult},
 };
+use sha2::{Digest, Sha256};
 
 use std::collections::HashSet;
 
@@ -62,6 +64,114 @@ fn hash(value: &str) -> MongoResult<Hash> {
     let mut hash = Hash::default();
     hex::decode_to_slice(value, &mut hash).map_err(|_| corrupt())?;
     Ok(hash)
+}
+
+pub(in crate::worker) fn attachment_nonces(
+    survey: &mut Survey<'_>,
+    row: &Document,
+) -> MongoResult<()> {
+    let (author, nonce) = (text(id(row)?, "member")?, text(id(row)?, "nonce")?);
+    let key = survey.key(&[("member", author.into()), ("nonce", nonce.into())]);
+    exact(row, &key)?;
+    require(pairwise(author) && valid_id(nonce))?;
+    let (file, hash) = attachment::nonce_receipt(row)?;
+    survey.upload_receipts.push(UploadReceipt {
+        author: author.to_owned(),
+        nonce: nonce.to_owned(),
+        file,
+        hash,
+    });
+    Ok(())
+}
+
+pub(in crate::worker) fn attachments(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
+    let file = text(id(row)?, "attachment")?;
+    exact(row, &survey.key(&[("attachment", file.into())]))?;
+    if flag(row, "revoked")? && !row.contains_key("filename") {
+        return withdrawn(survey, row, file);
+    }
+    let (author, nonce) = (text(row, "author")?, text(row, "nonce")?);
+    let channel = text(row, "channel")?;
+    let details = Details {
+        filename: text(row, "filename")?.to_owned(),
+        content_type: text(row, "contentType")?.to_owned(),
+        size: number(row, "size")?,
+        sha256: text(row, "sha256")?.to_owned(),
+    };
+    let created_at = time(row, "createdAt")?;
+    require(
+        // Rows from before files had a state lack it.
+        row.len() == 11 + usize::from(row.contains_key("state"))
+            && attachment::attachment_id(file)
+            && pairwise(author)
+            && valid_id(nonce)
+            && valid_id(channel)
+            && attachment::valid_text(&details.filename, attachment::MAX_FILENAME)
+            && attachment::valid_text(&details.content_type, attachment::MAX_CONTENT_TYPE)
+            && attachment::digest_text(&details.sha256)
+            && (1..=attachment::MAX_BYTES as i64).contains(&details.size),
+    )?;
+    let in_file = row.contains_key("storage");
+    let named_by_content = file.strip_prefix("att-") == Some(details.sha256.as_str());
+    let mut upload = Upload {
+        author: survey.name(author),
+        nonce: nonce.to_owned(),
+        channel: channel.to_owned(),
+        details,
+        in_file,
+        named_by_content,
+        revoked: flag(row, "revoked")?,
+        open: attachment::attached(row)?,
+        created_at,
+        requests: None,
+    };
+    // Also if nobody has posted there yet.
+    survey.name(channel);
+    survey.upload_or_thread(created_at);
+    if in_file {
+        // The file itself is read later.
+        require(text(row, "storage")? == attachment::OBJECT_STORAGE)?;
+    } else {
+        let data = text(row, "data")?;
+        let bytes = STANDARD.decode(data).map_err(|_| corrupt())?;
+        if bytes.len() as i64 == upload.details.size
+            && hex::encode(Sha256::digest(&bytes)) == upload.details.sha256
+        {
+            upload.requests = Some(upload.requests(data)?);
+        } else {
+            survey.problem("attachments", "files whose content changed");
+        }
+    }
+    survey.uploads.insert(file.to_owned(), upload);
+    Ok(())
+}
+
+/// The deletion of its message erased what the row said about a file. A file in
+/// the directory keeps what a clean-up needs. A worker from before files had a
+/// state left that alone.
+fn withdrawn(survey: &mut Survey<'_>, row: &Document, file: &str) -> MongoResult<()> {
+    attachment::attached(row)?;
+    let state = usize::from(row.contains_key("state"));
+    let content = if row.contains_key("storage") {
+        let (author, channel) = (text(row, "author")?, text(row, "channel")?);
+        let digest = text(row, "sha256")?;
+        time(row, "createdAt")?;
+        require(
+            row.len() == 8 + state
+                && text(row, "storage")? == attachment::OBJECT_STORAGE
+                && pairwise(author)
+                && valid_id(channel)
+                && attachment::digest_text(digest)
+                && (1..=attachment::MAX_BYTES as i64).contains(&number(row, "size")?),
+        )?;
+        Some(digest.to_owned())
+    } else {
+        require(row.len() == 2 + state)?;
+        None
+    };
+    require(attachment::attachment_id(file))?;
+    survey.withdrawn.insert(file.to_owned(), content);
+    Ok(())
 }
 
 pub(in crate::worker) fn audit(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
@@ -656,6 +766,19 @@ pub(in crate::worker) fn messages(survey: &mut Survey<'_>, row: &Document) -> Mo
         )?)?
     };
     let (author, channel) = (survey.name(&message.author_id), survey.name(channel));
+    for file in message.attachments {
+        survey.shown.push(Shown {
+            file: file.id,
+            author,
+            channel,
+            details: Details {
+                filename: file.filename,
+                content_type: file.content_type,
+                size: file.size,
+                sha256: file.sha256,
+            },
+        });
+    }
     let last = survey.last_message.entry(channel).or_insert(created_at);
     *last = created_at.max(*last);
     let message = Message {

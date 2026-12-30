@@ -34,14 +34,7 @@ const UNREADABLE: &str = "rows that the worker cannot read";
 const NO_ROW: &str = "the row is missing";
 
 /// Collections that this version reads but cannot check yet.
-const NOT_YET: &[&str] = &[
-    "attachment_nonces",
-    "attachments",
-    "forum_messages",
-    "forum_nonces",
-    "forum_threads",
-    "outbox",
-];
+const NOT_YET: &[&str] = &["forum_messages", "forum_nonces", "forum_threads", "outbox"];
 const SKIPPED: &str = "rows that this version cannot check yet";
 
 /// A member or a channel.
@@ -162,6 +155,46 @@ struct Settings {
     direct: bool,
 }
 
+/// A file as the message that shows it describes it.
+struct Shown {
+    file: String,
+    author: Name,
+    channel: Name,
+    details: Details,
+}
+
+#[derive(PartialEq, Eq)]
+struct Details {
+    filename: String,
+    content_type: String,
+    size: i64,
+    sha256: String,
+}
+
+struct Upload {
+    author: Name,
+    nonce: String,
+    channel: String,
+    details: Details,
+    in_file: bool,
+    /// Whether its ID is the SHA-256 of its content. The other kind of ID is
+    /// made from the request.
+    named_by_content: bool,
+    revoked: bool,
+    /// Whether everyone who can read the channel may open it.
+    open: bool,
+    created_at: DateTime,
+    /// The hash of the request that made it, without and with the scoped flag.
+    requests: Option<[String; 2]>,
+}
+
+struct UploadReceipt {
+    author: String,
+    nonce: String,
+    file: String,
+    hash: String,
+}
+
 pub(in crate::worker) struct Survey<'a> {
     store: &'a Store<'a>,
     /// Rows that were read and not checked.
@@ -243,6 +276,11 @@ pub(in crate::worker) struct Survey<'a> {
     reads: Vec<Reads>,
     /// Members and channels that a row of limits names.
     limits: Vec<(Name, Name)>,
+    /// Files of deleted messages, with the content of those in a file.
+    withdrawn: HashMap<String, Option<String>>,
+    shown: Vec<Shown>,
+    uploads: HashMap<String, Upload>,
+    upload_receipts: Vec<UploadReceipt>,
 }
 
 impl<'a> Survey<'a> {
@@ -310,6 +348,10 @@ impl<'a> Survey<'a> {
             removed_reactions: HashMap::new(),
             reads: Vec::new(),
             limits: Vec::new(),
+            withdrawn: HashMap::new(),
+            shown: Vec::new(),
+            uploads: HashMap::new(),
+            upload_receipts: Vec::new(),
         }
     }
 
@@ -389,6 +431,11 @@ impl<'a> Survey<'a> {
             writeln!(out, "No problems found.")?;
         }
         out.flush()
+    }
+
+    fn upload_or_thread(&mut self, time: DateTime) {
+        let first = self.first_upload_or_thread.get_or_insert(time);
+        *first = time.min(*first);
     }
 
     fn name(&mut self, text: &str) -> Name {

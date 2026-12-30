@@ -8,7 +8,7 @@ use super::{
 };
 use intercord_storage_mongo::schema::collections;
 use mongodb::bson::{Bson, RawDocumentBuf};
-use std::{path::PathBuf, process::Output, sync::atomic};
+use std::{os::unix::fs::PermissionsExt, path::PathBuf, process::Output, sync::atomic};
 
 const CONTENT: &str = "a private message";
 /// The least that `--verify` needs.
@@ -17,14 +17,7 @@ const RIGHTS: &[&str] = &["find", "listCollections", "listIndexes"];
 const DESCRIPTION: &str = "A community for classic games, hardware and high scores.";
 
 /// Collections and events that this version does not check yet.
-const NOT_YET: &[&str] = &[
-    "attachment_nonces",
-    "attachments",
-    "forum_messages",
-    "forum_nonces",
-    "forum_threads",
-    "outbox",
-];
+const NOT_YET: &[&str] = &["forum_messages", "forum_nonces", "forum_threads", "outbox"];
 const EVENTS_NOT_YET: &[&str] = &[
     "forum_post_created",
     "forum_reply_created",
@@ -510,6 +503,7 @@ fn a_community_in_use_is_sound() {
         .collect();
     fixture.grant(Some(RIGHTS));
     let report = sound(&fixture);
+    assert!(report.contains("and 1 attachment files."), "{report}");
     fixture.grant(None);
     assert!(init::contents(&db) == before);
     assert!(
@@ -713,9 +707,6 @@ fn each_kind_of_damage_is_found() {
                 // followed the clock.
                 || found.get_str("event") == Ok("reactions_removed")
                 || found.get_str("kind") == Ok("reactions")
-                // Only the message in it says that this channel existed.
-                || collection == "channel_tombstones"
-                    && found.get_document("_id").unwrap().get_str("channel") == Ok("old")
                 // A file that was withdrawn is in no message.
                 || found.get_bool("revoked") == Ok(true)
                 || found.get_str("attachment") == Ok(&inline)
@@ -828,6 +819,18 @@ fn each_kind_of_damage_is_found() {
             0_i64.into(),
         ),
         (
+            "attachments",
+            "attachments: files whose content",
+            "data",
+            "Yg==".into(),
+        ),
+        (
+            "attachment_nonces",
+            "attachments: uploads that differ",
+            "hash",
+            hash("x").into(),
+        ),
+        (
             "audit",
             "audit: events that this version",
             "event",
@@ -835,6 +838,14 @@ fn each_kind_of_damage_is_found() {
         ),
     ] {
         match (collection, field) {
+            // The inline upload, whichever place it has.
+            ("attachments", _) => spoil(&fixture, &db, collection, problem, |rows| {
+                let row = rows
+                    .iter_mut()
+                    .find(|row| row.contains_key("data"))
+                    .unwrap();
+                row.insert(field, value.clone());
+            }),
             // Two receipts for one message.
             ("nonces", "seq") => spoil(&fixture, &db, collection, problem, |rows| {
                 let mut copy = rows.iter().find(|row| in_general(row)).unwrap().clone();
@@ -888,6 +899,13 @@ fn each_kind_of_damage_is_found() {
         &fixture,
         &db,
         "channel_tombstones",
+        "messages: messages in an unknown",
+        Vec::clear,
+    );
+    spoil(
+        &fixture,
+        &db,
+        "channel_tombstones",
         "channel_tombstones: removed channels",
         |rows| {
             let mut id = key();
@@ -926,6 +944,54 @@ fn each_kind_of_damage_is_found() {
     change(Some(later));
     sound(&fixture);
     change(Some(finished));
+
+    // Files.
+    let [file] = &files(&fixture)[..] else {
+        panic!("expected one file");
+    };
+    let bytes = fs::read(file).unwrap();
+    let mode = |mode| fs::set_permissions(file, fs::Permissions::from_mode(mode)).unwrap();
+    fs::remove_file(file).unwrap();
+    damaged(&fixture, "attachments: files that are missing: 1");
+    for content in [&b"hellp"[..], b"hell", b""] {
+        fs::write(file, content).unwrap();
+        mode(0o600);
+        damaged(
+            &fixture,
+            "attachments: files that are damaged or not private: 1",
+        );
+    }
+    fs::write(file, &bytes).unwrap();
+    mode(0o644);
+    damaged(
+        &fixture,
+        "attachments: files that are damaged or not private: 1",
+    );
+    mode(0o600);
+    let stray = file.with_file_name(
+        file.file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .replace("-2", "-3"),
+    );
+    fs::write(&stray, "stray").unwrap();
+    assert!(sound(&fixture).contains("Note attachments: files without an upload"));
+    fs::remove_file(stray).unwrap();
+    let mut blind = command(&fixture);
+    blind
+        .env_remove("INTERCORD_ATTACHMENT_OBJECT_DIR")
+        .arg("--verify");
+    let blind = blind.output().unwrap();
+    assert_eq!(blind.status.code(), Some(2));
+    let report = String::from_utf8(blind.stdout).unwrap();
+    assert!(
+        report.contains("NOT CHECKED attachments: files, because") && !report.contains("PROBLEM"),
+        "{report}"
+    );
+    assert!(String::from_utf8(blind.stderr)
+        .unwrap()
+        .contains("not checked completely"));
 
     // Collections and indexes.
     let mut id = key();
@@ -1033,6 +1099,7 @@ fn changed_details_are_found() {
 
     // The fields of a key have one order. The first two name the community.
     for collection in [
+        "attachment_nonces",
         "audit",
         "message_changes",
         "message_limits",
@@ -1049,6 +1116,80 @@ fn changed_details_are_found() {
             row.insert("_id", Document::from_iter(fields));
         });
     }
+
+    // Uploads: two in files, one of them with an ID of its own.
+    let whole = |row: &Document| row.contains_key("filename");
+    let posted = |row: &Document| whole(row) && row.get_str("filename") != Ok("c.txt");
+    let shown = "attachments: uploads that differ from their message";
+    each("attachments", shown, &posted, &set("filename", "x".into()));
+    each(
+        "attachments",
+        shown,
+        &posted,
+        &set("author", member('c').into()),
+    );
+    let author = "attachments: uploads of an unknown member";
+    each(
+        "attachments",
+        author,
+        &whole,
+        &set("author", member('z').into()),
+    );
+    let channel = "attachments: uploads in an unknown channel";
+    each(
+        "attachments",
+        channel,
+        &whole,
+        &set("channel", "gone".into()),
+    );
+    let receipt = "attachments: uploads that differ from their receipt";
+    each(
+        "attachments",
+        receipt,
+        &whole,
+        &set("contentType", "text/html".into()),
+    );
+    each(
+        "attachments",
+        receipt,
+        &whole,
+        &set("nonce", "another".into()),
+    );
+    each(
+        "attachment_nonces",
+        receipt,
+        &all,
+        &set("hash", hash("x").into()),
+    );
+    each(
+        "attachment_nonces",
+        receipt,
+        &all,
+        &set_key("nonce", "another"),
+    );
+    let own = |row: &Document| row.get_str("filename") == Ok("c.txt");
+    let uploads = db.collection::<Document>("attachments");
+    let kept = uploads.find_one(doc! {"filename":"c.txt"}).run().checked();
+    let kept = kept.unwrap();
+    let id = kept.get_document("_id").unwrap().clone();
+    let (old, new) = (
+        id.get_str("attachment").unwrap().to_owned(),
+        format!("att-{}", hash("x")),
+    );
+    assert!(own(&kept));
+    let mut moved = kept.clone();
+    set_key("attachment", &new)(&mut moved);
+    uploads.insert_one(&moved).run().checked();
+    uploads.delete_one(doc! {"_id":&id}).run().checked();
+    each(
+        "attachment_nonces",
+        receipt,
+        &|row| row.get_str("attachment") == Ok(&old),
+        &set("attachment", new.clone().into()),
+    );
+    let moved = moved.get_document("_id").unwrap();
+    uploads.delete_one(doc! {"_id":moved}).run().checked();
+    uploads.insert_one(&kept).run().checked();
 
     // Messages, members and moderation.
     let differs = "messages: messages that differ from their receipt";
@@ -1314,6 +1455,28 @@ fn changed_details_are_found() {
         rows.insert_one(&kept).run().checked();
     }
 
+    // Neither does a file that cannot be opened, or a missing collection.
+    let [file] = &files(&fixture)[..] else {
+        panic!("expected one file");
+    };
+    let mode = |mode| fs::set_permissions(file, fs::Permissions::from_mode(mode)).unwrap();
+    mode(0o000);
+    let closed = "attachments: files that cannot be opened or read: 1";
+    damaged(&fixture, closed);
+    spoil(&fixture, &db, "channel_tombstones", closed, Vec::clear);
+    mode(0o600);
+    let blind = || {
+        let mut blind = command(&fixture);
+        blind.env_remove("INTERCORD_ATTACHMENT_OBJECT_DIR");
+        blind.arg("--verify").output().unwrap()
+    };
+    fixture.rename("invites", "kept");
+    let both = blind();
+    assert_eq!(both.status.code(), Some(1));
+    let report = String::from_utf8(both.stdout).unwrap();
+    assert!(report.contains("PROBLEM invites: the collection is missing"));
+    assert!(report.contains("NOT CHECKED attachments"));
+    fixture.rename("kept", "invites");
     sound(&fixture);
 }
 
@@ -1457,6 +1620,68 @@ fn changed_messages(fixture: &Fixture, db: &Database) {
     spoil_each(fixture, db, "audit", receipt, removed, |row| {
         row.insert("seq", 1_i64);
     });
+
+    // Files that a deletion withdrew, and who may open the others.
+    let withdrawn = |row: &Document| row.get_bool("revoked") == Ok(true);
+    let receipt = "attachment_nonces: receipts of withdrawn files: 1";
+    let uploads = db.collection::<Document>("attachments");
+    let file = uploads.find_one(doc! {"revoked":true}).run().checked();
+    let file = file.unwrap().get_document("_id").unwrap().clone();
+    let file = file.get_str("attachment").unwrap().to_owned();
+    spoil(fixture, db, "attachment_nonces", receipt, |rows| {
+        rows[0].insert("attachment", &file);
+    });
+    let shown = "attachments: withdrawn files that a message shows: 1";
+    spoil(fixture, db, "messages", shown, |rows| {
+        let mut files = rows.iter_mut();
+        let message = files.find(|row| row.contains_key("attachments"));
+        let files = message.unwrap().get_array_mut("attachments").unwrap();
+        files[0].as_document_mut().unwrap().insert("id", &file);
+    });
+    spoil_each(
+        fixture,
+        db,
+        "attachments",
+        "attachments: rows that the worker cannot read: 1",
+        withdrawn,
+        |row| {
+            row.insert("filename", 1);
+        },
+    );
+    let state = |name: &'static str| move |row: &Document| row.get_str("state") == Ok(name);
+    let open = "attachments: open files that no message shows: 1";
+    spoil_each(fixture, db, "attachments", open, state("pending"), |row| {
+        row.insert("state", "attached");
+    });
+    // No hash covers the files of an edited message, but the file itself still
+    // says that a message shows it.
+    let messages = db.collection::<Document>("messages");
+    let edited = doc! {"author":member('b'),"attachments":{"$exists":true}};
+    let edited = messages.find_one(edited).run().checked().unwrap();
+    let place = edited.get_document("_id").unwrap().clone();
+    let message = format!("msg-{}", place.get_i64("seq").unwrap());
+    let mut port = Port::start(fixture);
+    for request in [
+        proof(&member('b'), "bob-files", None),
+        edit("bob-files", "general", &message, "files", "with a file"),
+    ] {
+        let reply = port.send(request);
+        assert_eq!(reply["ok"], true, "{reply}");
+    }
+    drop(port);
+    sound(fixture);
+    let this = |row: &Document| row.get_document("_id") == Ok(&place);
+    spoil_each(fixture, db, "messages", open, this, |row| {
+        row.remove("attachments");
+    });
+    // As an older worker leaves them, until the next --upgrade.
+    let attached = doc! {"state":"attached"};
+    let closed = uploads.update_many(attached, doc! {"$unset":{"state":""}});
+    assert_eq!(closed.run().checked().modified_count, 2);
+    let note = "Note attachments: files that only their uploader can open until --upgrade runs";
+    assert!(sound(fixture).contains(note));
+    super::upgrade::upgrade(fixture);
+    assert!(!sound(fixture).contains(note));
 
     let bob =
         |row: &Document| row.get_document("_id").unwrap().get_str("member") == Ok(&member('b'));
@@ -1785,11 +2010,55 @@ fn older_data_is_not_damage() {
     let catalog = json!([channel("general", 0), channel("old", 1)]);
     send(replace_channels("ann", 0, catalog.clone()));
     send(in_old("first"));
+    // What belongs to its messages is no more damage than they are.
+    send(edit("ann", "old", "msg-1", "old-edit", CONTENT));
+    send(json!({"op":"mark_read","session":hash("ann"),"revision":0,
+        "marks":[{"channel":"old","message":"msg-1","unread":false}]}));
     send(replace_channels("ann", 1, json!([channel("general", 0)])));
     let removed = db.collection::<Document>("channel_tombstones");
     removed.delete_many(doc! {}).run().checked();
     let channel_note = "Note messages: older data, removed channels without a record of it: 1";
     assert!(sound(&fixture).contains(channel_note));
+
+    // Before #173, an upload had no receipt. It was in the database, under the
+    // SHA-256 of its content.
+    let mut upload = |data: &str| {
+        let upload =
+            attachment_upload("ann", "general", &test_nonce(), "a.txt", "text/plain", data);
+        let reply = port.send(upload);
+        assert_eq!(reply["ok"], true, "{reply}");
+        reply["attachment"]["id"].clone()
+    };
+    let receipts = db.collection::<Document>("attachment_nonces");
+    let forget = |file: &Value| {
+        let lost = receipts.delete_one(doc! {"attachment":file.as_str().unwrap()});
+        assert_eq!(lost.run().checked().deleted_count, 1);
+    };
+    let old = ["YQ==", "Yg==", "Yw=="].map(|data| name_by_content(&db, &upload(data)));
+    forget(&old[1]);
+    forget(&old[2]);
+    let upload_note = "Note attachments: older data, uploads without a receipt: ";
+    let report = sound(&fixture);
+    // The first one has a receipt, because a worker from #173 to #265 added it
+    // when it saw the same request again. The later ones are no newer for that.
+    assert!(report.contains(&format!("{upload_note}2")) && report.contains(channel_note));
+    // Every upload with an ID of its own has one, and so has each later upload.
+    let own = upload("ZA==");
+    assert!(sound(&fixture).contains(&format!("{upload_note}2")));
+    let late = name_by_content(&db, &upload("ZQ=="));
+    sound(&fixture);
+    let kept = receipts.find(doc! {}).run().checked();
+    let kept: Vec<_> = kept.map(Checked::checked).collect();
+    for file in [&own, &late] {
+        forget(file);
+        damaged(&fixture, "attachment_nonces: uploads without a receipt: 1");
+        receipts.delete_many(doc! {}).run().checked();
+        receipts.insert_many(&kept).run().checked();
+    }
+    let mut send = |request: Value| {
+        let reply = port.send(request);
+        assert_eq!(reply["ok"], true, "{reply}");
+    };
 
     // Before #207, timeouts started again from zero when a member came back.
     send(apply_timeout("ann", &bob, 1, 3600, "one"));
@@ -1818,4 +2087,14 @@ fn older_data_is_not_damage() {
     restart(2);
     damaged(&fixture, "audit: timeouts that are missing: 1");
     restart(1);
+
+    // Uploads are newer than the record of a removed channel, so a message that
+    // was posted after one cannot be that old.
+    send(replace_channels("ann", 2, catalog));
+    send(in_old("second"));
+    sound(&fixture);
+    send(replace_channels("ann", 3, json!([channel("general", 0)])));
+    sound(&fixture);
+    removed.delete_many(doc! {}).run().checked();
+    damaged(&fixture, "messages: messages in an unknown channel: 2");
 }
