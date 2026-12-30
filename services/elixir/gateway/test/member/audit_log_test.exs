@@ -35,8 +35,8 @@ defmodule Intercord.Gateway.Member.AuditLogTest do
           %{key: "$add", about: "mods", new: "Mods"}
         ]
       }),
-      # A number that only a newer worker knows, and an action of the host.
-      %{id: "901", action: 143, actor: nil}
+      # A number and a key that only a newer worker knows, and an action of the host.
+      %{id: "901", action: 143, actor: nil, changes: [%{key: "newKey2", old: "same", new: "same"}]}
     ]
 
     assert token |> page(%{entries: entries, next: "901"}) |> json_response(200) == %{
@@ -62,7 +62,13 @@ defmodule Intercord.Gateway.Member.AuditLogTest do
                    %{"key" => "$add", "about_id" => "mods", "new_value" => "Mods"}
                  ]
                },
-               %{"id" => "901", "action_type" => 143, "user_id" => nil, "target_id" => nil}
+               %{
+                 "id" => "901",
+                 "action_type" => 143,
+                 "user_id" => nil,
+                 "target_id" => nil,
+                 "changes" => [%{"key" => "newKey2", "old_value" => "same", "new_value" => "same"}]
+               }
              ],
              "next" => "901"
            }

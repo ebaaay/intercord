@@ -120,7 +120,8 @@ defmodule Intercord.Gateway.Member.AuditLog do
   defp valid_field?(_), do: false
 
   defp valid_change?(%{"key" => key} = change) do
-    is_binary(key) and Regex.match?(~r/\A[$a-z_]{1,64}\z/, key) and
+    # Not only today's keys: a newer worker may write others.
+    is_binary(key) and Regex.match?(~r/\A[$A-Za-z0-9_]{1,64}\z/, key) and
       (is_map_key(change, "old") or is_map_key(change, "new")) and
       Enum.all?(change, fn
         {"key", _} -> true

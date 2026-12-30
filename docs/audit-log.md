@@ -82,7 +82,7 @@ These keys and values are not as in Discord. A route that promises Discord's for
 | `type` of a channel | `text`, `announcement`, `forum`, `voice` or `category` | A number |
 | `color` | `#rrggbb`, missing without a color | A number |
 | `position` of a role | Changes of 33, one for each role | No changes |
-| `available_tags` | The names in one string, with `(required)` and `(moderated)` | A list |
+| `available_tags` | The names in one string, with `(required)` and `(moderated)`. Both sides are equal if a tag was replaced by another of the same name | A list |
 | `guidelines` | Text of a forum | `topic` |
 | `synced` | Whether a channel follows its category's rules | None |
 | `direct` | Whether anyone can join without an invite | None |
