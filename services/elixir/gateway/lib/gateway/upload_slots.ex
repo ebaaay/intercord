@@ -63,17 +63,20 @@ defmodule Intercord.Gateway.UploadSlots do
     {:ok, %{slots: %{}, snapshots: %{}, max_ms: Keyword.get(opts, :max_ms, @max_ms)}}
   end
 
+  @impl true
   def handle_call({:snapshot, member}, _from, %{snapshots: snapshots} = state) do
     now = System.monotonic_time(:millisecond)
+
     case Map.get(snapshots, member, now) - now do
-      wait when wait > 0 -> {:reply, {:error, {:rate_limited, wait, false}}, state}
+      wait when wait > 0 ->
+        {:reply, {:error, {:rate_limited, wait, false}}, state}
+
       _ ->
         snapshots = Map.reject(snapshots, fn {_, next} -> next <= now end)
         {:reply, :ok, %{state | snapshots: Map.put(snapshots, member, now + @wait_ms)}}
     end
   end
 
-  @impl true
   def handle_call({:take, pid, session}, _from, %{slots: slots} = state) do
     if is_map_key(slots, pid) or count(slots, :session, session) >= @per_member do
       {:reply, @busy, state}

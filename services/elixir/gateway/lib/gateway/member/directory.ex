@@ -170,8 +170,8 @@ defmodule Intercord.Gateway.Member.Directory do
              true <- Map.get(reply, "readState", 1) === 1,
              # Departed authors are only in the pages, not in this directory.
              true <- not Map.has_key?(reply, "memberDirectory") or (directory === 1 and pagination === 1),
-         {:ok, limits} <- attachment_limits(reply, attachments === 1),
-         {:ok, discord_api} <- Intercord.Gateway.Member.DiscordGuild.capability(reply) do
+             {:ok, limits} <- attachment_limits(reply, attachments === 1),
+             {:ok, discord_api} <- Intercord.Gateway.Member.DiscordGuild.capability(reply) do
           {:ok,
            %{
              direct: direct,
