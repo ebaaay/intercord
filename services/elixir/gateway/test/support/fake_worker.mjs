@@ -25,6 +25,10 @@ function answer(text) {
         });
     if (op === "exit") process.exit();
     if (op === "echo") reply({ ok: true, received: text });
+    if (op === "size") {
+        const empty = JSON.stringify({ ok: true, fill: "" }).length;
+        reply({ ok: true, fill: "x".repeat((frame.command ?? frame).bytes - empty) });
+    }
     if (op === "hold") {
         const { until } = frame.command ?? frame;
         const timer = setInterval(() => {
