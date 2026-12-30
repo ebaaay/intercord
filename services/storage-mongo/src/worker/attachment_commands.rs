@@ -54,8 +54,8 @@ request!(
 pub(super) const FEATURE: Feature = Feature {
     commands: &[member::<AttachmentGet>(), member::<AttachmentUpload>()],
     collections: &[
-        collection("attachment_nonces", read::later),
-        collection("attachments", read::later),
+        collection("attachment_nonces", read::attachment_nonces),
+        collection("attachments", read::attachments),
     ],
 };
 
