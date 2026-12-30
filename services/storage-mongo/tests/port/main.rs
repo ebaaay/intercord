@@ -31,6 +31,7 @@ mod messages;
 mod moderation;
 mod neighbours;
 mod owner_invite;
+mod profiles;
 mod rate_limit_wait;
 mod read_state;
 mod removal_reason;

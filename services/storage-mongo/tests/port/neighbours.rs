@@ -118,6 +118,9 @@ fn no_command_reads_the_rows_of_other_communities() {
     ok(edit("b", "general", hello, "e-1", "Hello all"));
     ok(delete("b", "general", slip.as_str().unwrap(), "d-1"));
     let by_owner = |op: &str, target: char, request: &str| json!({"op":op,"session":hash("a"),"target":id(target),"request_id":request});
+    let mut named = proof(&id('b'), "named", None);
+    named["profile"] = json!({"global_name":"Bea"});
+    ok(named);
     ok(by_owner("ban", 'g', "ban-1"));
     ok(apply_timeout("a", &id('d'), 1, 600, "timeout-1"));
     ok(json!({"op":"consent_ownership","session":hash("c"),"revision":0}));

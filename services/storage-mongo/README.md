@@ -559,6 +559,12 @@ The worker takes a missing row for no ban, so a restore that loses `bans` would 
 
 A mark writes only this row and never `chat_counters`, so it cannot conflict with a post. Leaving, kicks and bans replace the row with an empty one for the next generation. A mark that races them conflicts with that write and then finds an ended membership. An older worker does not empty the row when a member leaves, but its generation keeps a later membership from seeing it. Positions of a deleted channel are dropped with the member's next changing mark, and are never returned before that.
 
+## Names and pictures
+
+`member_profiles` holds the user name, display name and picture ID that a member's own sign-in told the community. `resume` and `join` take them as `profile`, in the same transaction as the membership check. An author in `discord_messages` has them: without a stored user name `username` is the member key, and without the others `global_name` and `avatar` are null. Whoever has left shows none of them. All three fields are optional text from outside. The Discord ID stays the only identity. No gateway sends a profile yet.
+
+Without `profile` the row stays as it was, and an empty one removes it. Leaving, kicks and bans delete it. A changed row also writes the `departures` fence, so that a departure cannot miss it. The worker runs without this collection, and MongoDB creates it with the first row. Operators have nothing to do. An older worker ignores the collection and does not delete a row when a member leaves. Its generation keeps a later membership from showing it. Backups hold the rows as they were when they were made.
+
 ## Public and private forum projection
 
 The forum slice projects configured forum channels, public and private threads, starter posts, replies, pagination and moderator lifecycle controls; it does not implement direct messages, message editing, deletion or automatic pruning. A forum channel must have validated guidelines and one to twenty uniquely named tags; pinned, locked and archived are moderator-controlled booleans. The directory reports `canPost` and `canModerate` explicitly, with moderation matching owner, `ADMINISTRATOR` and `MODERATE_MEMBERS` authority.
@@ -669,6 +675,7 @@ Use a complete, validated database on a replica set. `--init` creates one. The a
 | community_settings | origin, community | Name, nullable validated description and HTTPS icon, nonnegative revision, which also counts changes of `direct` in policies |
 | role_config | origin, community | Nonnegative int64 revision; roles, assignments and channels arrays. A role has id, name, int32 position, nullable color, hoist and permissions as a decimal string. An assignment has member, int64 generation and roleIds. A channel has id, name, type, nullable parentId, int32 position, nullable topic, int64 slowmode, permissionsMode, overwrites and, for a forum, forum. An overwrite has type, id, nullable int64 generation, and allow and deny as decimal strings |
 | members | origin, community, member | Boolean active; nonnegative int64 generation; receipt only while active; optional canonical positive uint64 decimal string `discord_id` |
+| member_profiles | origin, community, member | Positive int64 generation; optional `username`, `global_name` and `avatar`, as a sign-in told them; deleted when the membership ends |
 | member_timeouts | origin, community, member | Pairwise member; positive int64 generation and until (Unix ms), nonnegative int64 revision, validated requestId; retained after expiry and generation replacement |
 | channel_tombstones | origin, community, channel | Nonnegative removal revision; retained to fence identifier reuse |
 | invites | origin, community, digest | Boolean revoked; int32 remaining (0 to 1000); int64 expires (Unix milliseconds). Rows from the invite commands also have id, inviter, maxUses (int32) and BSON datetime createdAt |
