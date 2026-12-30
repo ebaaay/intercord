@@ -46,13 +46,12 @@ impl Policy for DiscordChannel {
             .channels
             .iter()
             .filter(|entry| scoped_id(ctx.store.scope, "channel", &entry.id) == self.0);
-        let Some(entry) = matched.next() else {
-            return Ok(Err(Failure::Denied));
+        // An unknown or ambiguous ID goes through the same reads as a hidden
+        // channel. No channel has an empty ID, so it is denied after them.
+        let channel = match (matched.next(), matched.next()) {
+            (Some(entry), None) => entry.id.clone(),
+            _ => String::new(),
         };
-        if matched.next().is_some() {
-            return Ok(Err(Failure::Denied));
-        }
-        let channel = entry.id.clone();
         Ok(TextChannel::read(&channel)
             .check_channel(ctx, config)?
             .map(|_| channel))

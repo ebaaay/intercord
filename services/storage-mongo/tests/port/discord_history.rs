@@ -158,6 +158,20 @@ fn channel_rights_on_each_page() {
         .filter(|channel| read(channel) != denial)
         .collect();
     assert!(unequal.is_empty(), "channel access {unequal:?}");
+    // The time of an answer must not tell a hidden channel from an absent one.
+    let mut cost = |channel| {
+        let mut reads: Vec<_> = fixture
+            .profiled(|| drop(read(channel)))
+            .into_iter()
+            .filter(|entry| entry.get_str("op") == Ok("query"))
+            .map(|entry| entry.get_str("ns").unwrap().to_owned())
+            .collect();
+        reads.sort();
+        reads
+    };
+    let hidden = cost("hidden");
+    assert!(hidden.contains(&"intercord.ownership".to_owned()));
+    assert_eq!(cost("missing"), hidden, "reads for an absent channel");
     let mut roles = role_replace(
         "owner",
         1,
