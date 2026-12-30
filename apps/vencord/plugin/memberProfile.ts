@@ -55,8 +55,9 @@ const look = (text: string) => text.normalize("NFKC").replace(unseen, "").toLowe
 // there is nothing else.
 const sound = (text: string) => look(text).replace(/[\p{P}\p{S}]/gu, "") || look(text);
 
-// Latin letters with look-alikes from another alphabet in one word.
-const mixed = /^(?=.*\p{Script=Latin})(?=.*[\p{Script=Cyrillic}\p{Script=Greek}\p{Script=Armenian}\p{Script=Cherokee}])/u;
+// Latin letters beside those of another alphabet in one word, which can look the
+// same. The scripts of East Asia have none, and names there mix them.
+const mixed = /^(?=.*\p{Script=Latin})(?=.*(?![\p{Script=Latin}\p{Script=Common}\p{Script=Inherited}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}])\p{L})/u;
 
 // The neutral label, also between other signs.
 const neutral = /^[^\p{L}\p{N}]*member[^\p{L}\p{N}]+[\w-]{8}[^\p{L}\p{N}]*$/u;
@@ -80,7 +81,8 @@ export function forumMemberName(members: { id: string; name: string; }[], id: st
 // whole.
 export function memberLabels(people: Person[], roles: string[]) {
     const ranks = new Set([...reserved, ...roles.map(sound)]);
-    const taken = (text: string) => ranks.has(sound(text)) || text.split(/\s+/).some(word => mixed.test(word)) ||
+    // Only an ordinary space ends a word. A thin one looks like none.
+    const taken = (text: string) => !look(text) || ranks.has(sound(text)) || text.split(" ").some(word => mixed.test(word)) ||
         neutral.test(text.normalize("NFKC").replace(/[\p{Default_Ignorable_Code_Point}\p{Cf}]/gu, "").toLowerCase());
     const names = new Map<string, number>();
     for (const { profile: { global_name, username } = {} } of people) {
@@ -92,7 +94,8 @@ export function memberLabels(people: Person[], roles: string[]) {
     const chosen = people.map(({ id, profile: { global_name: name, username } = {} }) => {
         const short = id.slice(2, 10);
         const handle = username && !taken(username) ? username : undefined;
-        const shown = name && !taken(name) ? name : handle;
+        // Wide gaps could push what follows out of sight.
+        const shown = name && !taken(name) ? name.replace(/[\p{White_Space}\u2800]+/gu, " ").trim() : handle;
         if (!shown) return { id, label: neutralName(id) };
         const beside = names.get(sound(shown))! > 1 || /\p{Ps}.*\p{Pe}/u.test(look(shown));
         return { id, label: beside ? `${shown} (${handle ?? short})` : shown, exact: `${shown} (${short})` };

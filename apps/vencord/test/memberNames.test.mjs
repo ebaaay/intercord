@@ -43,27 +43,31 @@ test("a name that somebody else goes by gets the user name beside it", () => {
             ["Ann (ann.smith)", `Ann (${username})`], username);
     }
     // Nothing but symbols, and one that shows nothing.
-    for (const unseen of ["\u200b", "\u2800", " ", "\u{e0061}"]) {
+    for (const unseen of ["\u200b", "\ufff9", "\u2800", " ", "\u{e0061}"]) {
         assert.deepEqual(labels([{ global_name: "🌸", username: "ann1" }, { global_name: "🌸" + unseen, username: "ann2" }]),
-            ["🌸 (ann1)", `🌸${unseen} (ann2)`]);
+            ["🌸 (ann1)", `🌸${unseen.replace(/[ \u2800]/, "")} (ann2)`]);
     }
     // Only a community that invents people gives two the same user name.
     assert.deepEqual(labels([{ username: "alice" }, { username: "alice" }]), ["alice (aaaaaaaa)", "alice (bbbbbbbb)"]);
+});
+
+test("wide gaps in a name become one space", () => {
+    assert.deepEqual(labels([{ global_name: "Ann" + "\u3000".repeat(20) + "B", username: "ann1" }]), ["Ann B"]);
 });
 
 test("a name that copies another member's whole label stays apart", () => {
     const anns = [{ global_name: "Ann", username: "ann1" }, { global_name: "Ann", username: "ann2" }];
     for (const copy of ["Ann (ann1)", "Ann （ann1）", "Ann [ann1]", "Ann (ann1)\u200b", "Ann (ann1)\u2800", "Ann (ann1).", "Ann (ann1)☆"]) {
         assert.deepEqual(labels([...anns, { global_name: copy, username: "mallory" }]),
-            ["Ann (ann1)", "Ann (ann2)", `${copy} (mallory)`], copy);
-        assert.equal(labels([...anns, { global_name: copy }])[2], `${copy} (cccccccc)`, copy);
+            ["Ann (ann1)", "Ann (ann2)", `${copy.replace("\u2800", "")} (mallory)`], copy);
+        assert.equal(labels([...anns, { global_name: copy }])[2], `${copy.replace("\u2800", "")} (cccccccc)`, copy);
     }
     assert.deepEqual(labels([{ global_name: "Ann :)", username: "ann1" }]), ["Ann :)"]);
 });
 
 test("a name that sounds like a rank, a mention or the neutral label is not used", () => {
     for (const name of ["Admin", "A D M I N", "⭐Moderator⭐", "owner", "everyone", "@here", "System", "Retro Judge",
-        "retro-judge!", "Member aaaaaaaa", "Mem\u200bber 12345678", "Member aaaaaaaa\u2800", "Member\u2800aaaaaaaa.", "օwner", "Ꭺnn", "Аdmin", "Juliа", "Unknown member"]) {
+        "retro-judge!", "Member aaaaaaaa", "Mem\u200bber 12345678", "Member aaaaaaaa\u2800", "Member\u2800aaaaaaaa.", "օwner", "Ꭺnn", "О\u200awner", "О\u2009wner", "ꓳwner", "\ufff9", "\u0600", "Аdmin", "Juliа", "Unknown member"]) {
         assert.deepEqual(labels([{ global_name: name, username: "mallory" }], ["@everyone", "Retro Judge"]), ["mallory"], name);
         assert.deepEqual(labels([{ global_name: name }], ["Retro Judge"]), [neutral("a")], name);
     }
@@ -71,7 +75,7 @@ test("a name that sounds like a rank, a mention or the neutral label is not used
         assert.deepEqual(labels([{ global_name: "Admin", username }], ["Retro Judge"]), [neutral("a")], username);
     }
     // Other alphabets are fine, also beside Latin words.
-    for (const name of ["Анна", "Ελένη", "Ann Анна", "Member of the band"]) assert.deepEqual(labels([{ global_name: name }]), [name]);
+    for (const name of ["Анна", "Ελένη", "Ann Анна", "Member of the band", "DJアン", "Ann愛"]) assert.deepEqual(labels([{ global_name: name }]), [name]);
 });
 
 test("a directory's role names are not used for a member either", async () => {
