@@ -50,6 +50,7 @@ defmodule Intercord.Gateway.MemberGateway do
 
   alias Intercord.Gateway.Member.{
     Attachments,
+    AuditLog,
     Bans,
     ChannelChange,
     ChannelPermissions,
@@ -227,6 +228,7 @@ defmodule Intercord.Gateway.MemberGateway do
       ["", "moderation" | _] -> {:ok, Moderation}
       ["", "read-state" | _] -> {:ok, ReadState}
       ["", "bans" | _] -> {:ok, Bans}
+      ["", "audit-log" | _] -> {:ok, AuditLog}
       ["", "roles" | _] -> {:ok, Roles}
       ["", "role-settings" | _] -> {:ok, RoleChanges}
       ["", "settings" | _] -> {:ok, Settings}

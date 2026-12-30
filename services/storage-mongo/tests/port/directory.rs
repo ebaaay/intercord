@@ -372,13 +372,13 @@ fn each_viewer_receives_only_what_they_may_see() {
     assert_eq!(a.member(&member).unwrap()["generation"], 1);
     assert_eq!(
         a.head["can"],
-        json!({"manageCommunity":true,"manageRoles":true,"editRoles":true,"manageChannels":true,"editChannels":true,"managePermissions":true,"moderate":true,"kick":true,"ban":true})
+        json!({"manageCommunity":true,"manageRoles":true,"editRoles":true,"viewAuditLog":true,"manageChannels":true,"editChannels":true,"managePermissions":true,"moderate":true,"kick":true,"ban":true})
     );
 
     // Managing channels shows an empty category, but not a hidden one.
     assert_eq!(c.channels(), ["general", "empty", "mixed"]);
     assert_eq!(b.channels(), ["general"]);
-    let none = json!({"manageCommunity":false,"manageRoles":false,"editRoles":false,"manageChannels":false,"editChannels":false,"managePermissions":false,"moderate":false,"kick":false,"ban":false});
+    let none = json!({"manageCommunity":false,"manageRoles":false,"editRoles":false,"viewAuditLog":false,"manageChannels":false,"editChannels":false,"managePermissions":false,"moderate":false,"kick":false,"ban":false});
     let mut channels = none.clone();
     channels["editChannels"] = json!(true);
     for (view, can) in [(&b, none), (&c, channels)] {
@@ -808,6 +808,8 @@ fn members_who_may_act_on_others_receive_generations() {
         ("268435456", true, false, false, false),
         ("268435472", true, false, false, false),
         ("8192", false, false, false, false),
+        // View the audit log.
+        ("128", false, false, false, false),
     ];
     for (revision, (bits, generations, moderate, kick, ban)) in (0..).zip(cases) {
         let roles = json!([everyone(), role("helper", 1, Value::Null, false, bits)]);
@@ -824,13 +826,14 @@ fn members_who_may_act_on_others_receive_generations() {
         let community = ["8", "32"].contains(&bits);
         let channels = ["8", "16", "268435472"].contains(&bits);
         let permissions = ["8", "268435472"].contains(&bits);
+        let audit = ["8", "128"].contains(&bits);
         let edit_roles = ["8", "268435456", "268435472"].contains(&bits);
         // An older client refuses the directory if `manageChannels` is true and
         // the revision is missing.
         assert_eq!(view.head.get("revision"), None);
         assert_eq!(
             view.head["can"],
-            json!({"manageCommunity":community,"manageRoles":false,"editRoles":edit_roles,"manageChannels":false,"editChannels":channels,"managePermissions":permissions,"moderate":moderate,"kick":kick,"ban":ban}),
+            json!({"manageCommunity":community,"manageRoles":false,"editRoles":edit_roles,"viewAuditLog":audit,"manageChannels":false,"editChannels":channels,"managePermissions":permissions,"moderate":moderate,"kick":kick,"ban":ban}),
             "{bits}"
         );
         for person in view.members() {

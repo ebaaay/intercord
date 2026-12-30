@@ -785,3 +785,46 @@ fn every_other_action_has_one_entry_that_says_what_changed() {
     let all = all.map(|row| row.checked().to_string()).collect::<String>();
     assert!(!all.contains("Secret") && !all.contains(&code));
 }
+
+#[test]
+#[ignore = "requires pinned MongoDB"]
+fn the_gateway_shows_the_log_with_the_real_worker() {
+    let fixture = Fixture::create();
+    let mut port = start(&fixture, &["owner", "plain", "target"]);
+    let assigned = json!([{"member":member("target"),"generation":1,"roleIds":["writer"]}]);
+    let kicked = with(
+        kick("owner", &member("target"), 1, "k"),
+        "reason",
+        json!("Spam"),
+    );
+    for request in [
+        role_replace("owner", 0, assigned, json!([])),
+        apply_timeout("owner", &member("target"), 1, 60, "t"),
+        kicked,
+    ] {
+        let reply = port.send(request);
+        assert_eq!(reply["ok"], true, "{reply}");
+    }
+    drop(port);
+    let tokens = ["owner", "plain"].map(|name| format!("{}A", &hash(name)[..42]));
+    let resume = [0, 1].map(|n| proof(&member(["owner", "plain"][n]), &tokens[n], None));
+    let file = fixture.dir.join("audit-log.json");
+    let body = json!({"tokens":tokens,"resume":resume,"target":member("target")});
+    fs::write(&file, body.to_string()).unwrap();
+    let mut mix = std::process::Command::new("mix");
+    fixture.configure(&mut mix);
+    let output = mix
+        .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../elixir/gateway"))
+        .env("MIX_ENV", "test")
+        .args(["run", "--no-start"])
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/port/audit_log.exs"
+        ))
+        .arg(env!("CARGO_BIN_EXE_intercord-mongo"))
+        .arg(&file)
+        .output()
+        .unwrap();
+    let said = [output.stdout, output.stderr].map(|text| String::from_utf8(text).unwrap());
+    assert!(output.status.success(), "{}\n{}", said[0], said[1]);
+}

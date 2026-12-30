@@ -40,7 +40,7 @@ The client sends the 66 digests that it holds, without separators, as `?known=`.
   "digests": "…1,056 characters…",
   "head": {
     "owner": "m_…",
-    "can": {"manageCommunity": false, "manageRoles": false, "manageChannels": false, "editChannels": false, "managePermissions": false, "moderate": false, "kick": false, "ban": false},
+    "can": {"manageCommunity": false, "manageRoles": false, "manageChannels": false, "editChannels": false, "managePermissions": false, "moderate": false, "kick": false, "ban": false, "editRoles": false, "viewAuditLog": false},
     "roles": [{"id": "mods", "name": "Mods", "position": 1, "color": "#ff0000", "hoist": true}],
     "channels": [
       {"id": "games", "name": "Games", "type": "category"},
@@ -61,6 +61,8 @@ The head also has `"timedOutUntil": 1800000000000`, in Unix milliseconds, while 
 `can` says what the host accepts from this member today. It helps a client decide which controls to show. The host checks every change again.
 
 `editChannels` allows changing single channels, and `manageChannels` replacing the whole list, which only the owner may do. A client from before `editChannels` expects a `revision` with `manageChannels` and refuses the directory without it, so the two stay apart.
+
+`viewAuditLog` allows reading the [audit log](audit-log.md). A gateway from before it refuses the directory, as with `editRoles`.
 
 `editRoles` allows scoped role changes, and `manageRoles` still identifies the owner. A gateway from before `editRoles` refuses the new directory shape, so update the gateway before or together with the worker.
 
