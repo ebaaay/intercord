@@ -1,6 +1,6 @@
 //! The scoped role commands with a real worker and replica set.
 use super::{invites::during, *};
-use intercord_storage::roles::{ADMINISTRATOR, KICK_MEMBERS, MANAGE_ROLES, VIEW_CHANNEL};
+use intercord_storage::roles::{ADMINISTRATOR, CONNECT, KICK_MEMBERS, MANAGE_ROLES, VIEW_CHANNEL};
 
 const UNKNOWN: u64 = 1 << 63;
 
@@ -295,6 +295,124 @@ fn demotion_during_a_role_edit_prevents_it_from_committing() {
     });
     assert_eq!(reply, json!({"ok":false,"error":"denied"}));
     assert_eq!(ok(&mut owner, command("owner", "roles"))["revision"], 3);
+}
+
+#[test]
+#[ignore = "requires pinned MongoDB"]
+fn role_moves_preserve_protected_positions_and_reject_stale_orders() {
+    let (_fixture, mut port) = start();
+    let from = ["protected", "admin", "high", "middle", "low"];
+    let move_to = |to: &[&str]| {
+        json!({"op":"role_move","session":hash("admin"),
+        "request_id":test_nonce(),"from":from,"to":to})
+    };
+    for to in [
+        ["protected", "high", "admin", "low", "middle"],
+        ["admin", "protected", "high", "low", "middle"],
+        ["protected", "admin", "everyone", "low", "middle"],
+    ] {
+        port.reject(move_to(&to), "denied");
+    }
+    port.reject(
+        move_to(&["protected", "admin", "high", "low", "low"]),
+        "invalid",
+    );
+    let order = ["protected", "admin", "high", "low", "middle"];
+    let update = move_to(&order);
+    let reply = ok(&mut port, update.clone());
+    assert_eq!(
+        reply,
+        json!({"ok":true,"retry":false,"changed":true,"voice":[]})
+    );
+    assert_eq!(ok(&mut port, update)["retry"], true);
+    port.reject(move_to(&order), "conflict");
+    let listed = ok(&mut port, command("admin", "role_settings"));
+    for (role, (id, position)) in listed["roles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(order.into_iter().zip([249, 4, 3, 2, 1]))
+    {
+        assert_eq!(
+            (&role["id"], &role["position"]),
+            (&json!(id), &json!(position))
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires pinned MongoDB"]
+fn role_deltas_bind_the_target_generation_and_take_effect_on_the_next_request() {
+    let (fixture, mut port) = start();
+    let bits = |bits: u64| json!({"permissions":bits.to_string()});
+    ok(
+        &mut port,
+        update(
+            "owner",
+            "low",
+            bits(MANAGE_ROLES | UNKNOWN),
+            bits(MANAGE_ROLES | UNKNOWN | KICK_MEMBERS | CONNECT),
+        ),
+    );
+    ok(
+        &mut port,
+        replace_channels(
+            "owner",
+            2,
+            json!([
+                {"id":"general","name":"general","type":"text","position":0},
+                {"id":"talk","name":"Talk","type":"voice","position":1}
+            ]),
+        ),
+    );
+    assert_eq!(
+        ok(&mut port, command("middle", "directory"))["head"]["can"]["kick"],
+        false
+    );
+    let mut second = Port::start(&fixture);
+    ok(&mut second, proof(&member("high"), "h2", None));
+    for _ in 0..10 {
+        ok(&mut port, create("middle", 0));
+    }
+    port.reject(create("middle", 0), "rate_limited");
+    let assign = |role: &str, generation: i64, give: bool| {
+        json!({"op":"member_role","session":hash("middle"),"request_id":test_nonce(),
+            "member":member("high"),"generation":generation,"role":role,"give":give})
+    };
+    for role in ["everyone", "middle", "high"] {
+        port.reject(assign(role, 1, true), "denied");
+    }
+    let grant = assign("low", 1, true);
+    let given = ok(&mut port, grant.clone());
+    assert_eq!(given["changed"], true);
+    assert_eq!(given["voice"], json!(["talk"]));
+    assert_eq!(ok(&mut port, grant.clone())["retry"], true);
+    assert_eq!(ok(&mut port, assign("low", 1, true))["changed"], false);
+    assert_eq!(
+        ok(&mut second, command("h2", "directory"))["head"]["can"]["kick"],
+        true
+    );
+    ok(&mut second, post("h2", "before"));
+    let taken = ok(&mut port, assign("low", 1, false));
+    assert_eq!(taken["changed"], true);
+    assert_eq!(taken["voice"], json!(["talk"]));
+    let mut post_again = post("h2", "after");
+    post_again["nonce"] = json!(test_nonce());
+    second.reject(post_again, "denied");
+    let stale = assign("low", 1, true);
+    ok(&mut second, command("h2", "leave"));
+    port.reject(stale.clone(), "conflict");
+    assert_eq!(
+        ok(&mut second, proof(&member("high"), "h3", Some(2)))["revision"],
+        3
+    );
+    port.reject(stale, "conflict");
+    port.reject(grant, "conflict");
+    let mut back = post("h3", "back");
+    back["nonce"] = json!(test_nonce());
+    second.reject(back.clone(), "denied");
+    assert_eq!(ok(&mut port, assign("low", 3, true))["changed"], true);
+    ok(&mut second, back);
 }
 
 #[test]
