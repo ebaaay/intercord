@@ -1,8 +1,8 @@
 //! The word index for message search: one row per live message with its words
 //! and its author, written in the transaction that writes the message.
 //!
-//! Nothing here decides who may see a message, and nothing reads the rows for a
-//! member yet. The words of a hidden channel are in it like all others.
+//! The index includes hidden channels. The search command reads only ranges
+//! for the channels that the requesting member may read.
 //!
 //! Messages from before the index, and those that an older worker wrote,
 //! changed or deleted, are wrong here until `--upgrade` corrects them. So a

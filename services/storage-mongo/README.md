@@ -627,7 +627,7 @@ A kick shares the departure transaction with `leave`. It strips role assignments
 
 `message_search` has one row per live message in a text or announcement channel, with the author, the time and the different words of the text. The words are sorted, so the row does not hold the text itself, but whoever can read the database can read them. The transaction that posts, edits or deletes a message also writes, replaces or deletes its row.
 
-- **Words** are runs of letters and digits. Case, accents and the width of letters make no difference, and only the first 40 characters count. Chinese, Japanese, Thai, Lao, Burmese and Khmer are written without spaces, so there each pair of neighbouring characters counts as a word. A single such character is a word only where it stands alone, so **a search for one Chinese or Japanese character finds only messages where it stands alone.** Mentions leave no word.
+- **Words** are runs of letters and digits. Case, accents and the width of letters make no difference, and only the first 40 characters count. Chinese, Japanese, Thai, Lao, Burmese and Khmer are written without spaces, so there each pair of neighbouring characters counts as a word. A single such character is a word only where it stands alone, so **a search for one Chinese or Japanese character finds only messages where it stands alone.** For example, `2026年` does not match `今日は2026年に…` because the query has a lone 年 and the message indexes 年に. Mentions leave no word.
 - **A community from before the index works without it.** The worker keeps the rows of everything written from now on. Older messages and the index over the rows come with `--upgrade`. Until then `--check` and `--verify` recommend it and still pass. Only after that does `ping` say `messageSearch`. `Store::search_complete` decides it.
 - **An older worker beside a newer one** does not know the rows. What it posts is missing, what it edits keeps the old words, and **what it deletes leaves its words behind until the next `--upgrade`.** So stop it, and then run `--upgrade` again. `--check` does not notice such rows, `--verify` does.
 
@@ -637,9 +637,18 @@ A kick shares the departure transaction with `leave`. It strips role assignments
 
 - **Only what the member may read now.** Their readable channels are found in the search's transaction, and only those go into the query. MongoDB then walks one exact range of the index for each channel, so it reads no key of a hidden one. A hidden channel changes no byte of an answer, and asking for one is refused like asking for a channel that does not exist. The next page checks the rights again.
 - **The message itself decides.** The index says only where to look. Each message found is read and its words are worked out again, so words that an older worker left of a changed or deleted text match nothing and count nowhere.
-- **`total` and `atLeast`.** `total` counts from this page on. One request looks at no more than 2,000 rows of its rarest word. If there may be more, `atLeast` is `true`, and `total` is only what it saw.
+- **`total` and `atLeast`.** `total` counts from this page on. One request looks at no more than 2,000 rows of its rarest word and loads at most 400,000 characters of message text, in batches of 100 messages. It stops when the longest possible batch would no longer fit. If there may be more, `atLeast` is `true`, and `total` is only what it saw.
 - **`next`** goes into `before` for the next page, until it is `null`. A page can be short or empty and still have a next one. It is only a place in time and gives nobody a right.
 - The search asks for its index by name. If the index or the upgrade is missing, it answers `unavailable` and does not read everything.
+
+The review measured these page times on MongoDB 8.0.40 with an optimized
+worker before the text budget. Each run had 2,000 messages of 2,000 characters.
+
+| Text and query | Median | Worst |
+| --- | ---: | ---: |
+| Latin, ten words | 776 ms | 813 ms |
+| Chinese, ten words | 2,107 ms | 2,236 ms |
+| Chinese, author only | 2,073 ms | 2,351 ms |
 
 ### Upgrading an existing community
 
