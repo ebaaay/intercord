@@ -259,9 +259,10 @@ defmodule Intercord.Gateway.VoiceLeasesTest do
   end
 
   defp wait_for_calls(server, count) do
-    {:messages, messages} = Process.info(server, :messages)
+    # The process is marked sensitive, so its mailbox can be counted but not read.
+    {:message_queue_len, waiting} = Process.info(server, :message_queue_len)
 
-    if Enum.count(messages, &match?({:"$gen_call", _, _}, &1)) < count do
+    if waiting < count do
       Process.sleep(1)
       wait_for_calls(server, count)
     end

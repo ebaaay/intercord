@@ -20,6 +20,7 @@ defmodule Intercord.Gateway.UploadSlots do
   """
 
   use GenServer
+  use Intercord.Gateway.Redacted
 
   @per_member 2
   @total 4

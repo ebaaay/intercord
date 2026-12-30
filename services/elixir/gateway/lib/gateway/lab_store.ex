@@ -6,6 +6,7 @@ defmodule Intercord.Gateway.LabStore do
   """
 
   use GenServer
+  use Intercord.Gateway.Redacted
 
   alias Intercord.Gateway.{DiscordHistory, LiveFeed, Retro}
 
