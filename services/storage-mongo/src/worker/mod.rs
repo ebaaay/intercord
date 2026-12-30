@@ -230,6 +230,10 @@ pub fn run_port(
         let cleanup = host.store.during(&deadline);
         let worker = Worker::new(host.store, host.attachment_limits, host.attachment_objects);
         if !worker.ready() {
+            // Not for the gateway, which tries again every second.
+            if check && worker.restoring() {
+                let _ = writeln!(errors, "{}", init::Refusal::Restoring);
+            }
             return match worker.upgrade_mismatch() {
                 Some(mismatch) => {
                     let _ = writeln!(errors, "{mismatch}");
