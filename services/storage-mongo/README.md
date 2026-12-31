@@ -189,7 +189,7 @@ intercord.createRole({ role: "intercord_worker", roles: [], privileges: [{
 intercord.updateUser("intercord_app", { roles: ["intercord_worker"] })
 ```
 
-`--owner-invite` and `--upgrade` need no more than the worker. A second community in the same database needs no more either. The user needs `readWrite` again only to create an index: when `--init` says that it lacks a right, or when an upgrade asks for one. Afterwards repeat only the last line above.
+`--owner-invite`, `--upgrade` and `--remove-unfinished-restore` need no more than the worker. A second community in the same database needs no more either. The user needs `readWrite` again only to create an index: when `--init` says that it lacks a right, or when an upgrade asks for one. Afterwards repeat only the last line above.
 
 ```js
 db.getSiblingDB("intercord").updateUser("intercord_app", { roles: ["readWrite"] })
@@ -346,7 +346,18 @@ If attachment files survived, for example because only the database disk was los
 
 Exit code 0 means restored. With 2 the community is not open, and stderr says why and whether anything was written. In one case, if the answer to the last write was lost, it can be open, and stderr says so. `--check` then gives the answer.
 
-**If it is interrupted, the community stays closed.** This also holds after a crash, a full disk or a lost connection. Until the last write, its row in `policies` holds a mark that no worker accepts. `--check` names the unfinished restore, and `--init`, `--upgrade`, `--verify`, `--backup` and another `--restore` refuse. This version can neither continue such a restore nor remove what it wrote. Restore the backup into a new MongoDB with a new attachment directory instead.
+**If it is interrupted, the community stays closed.** This also holds after a crash, a full disk or a lost connection. Until the last write, its row in `policies` holds a mark that no worker accepts. `--check` names the unfinished restore, and `--init`, `--upgrade`, `--verify`, `--backup` and another `--restore` refuse. Correct what stopped it, check that the gateway is stopped, and remove what was written:
+
+```sh
+intercord-mongo --remove-unfinished-restore <backup>
+```
+
+- `<backup>` is the one that you want to restore next, also another one than before. It is only read. Nothing is removed before all of it has passed `--check-backup`, because the unfinished restore could be the only copy.
+- It removes every row of this community, also what a sign-in or an older `--upgrade` left there, and the mark last. Other communities are not touched. Without the mark it refuses, so it never removes a community that is open. The database user needs the [rights](#database-rights) of the worker.
+- **It never deletes attachment files,** because it cannot know who wrote them. If the attachment directory holds files of this community, it prints what their names begin with. Then set `INTERCORD_ATTACHMENT_OBJECT_DIR` to a new, empty directory, for `--restore` and for the worker. An interrupted run can also leave a `.upload-` file, which names no community.
+- If a restore or another removal is still running, it stops by itself and changes nothing more. After a killed one this command can wait for a minute and a half, until MongoDB ends what was left open.
+
+Exit code 0 means removed: run `--restore` again. With 2 stderr says why, and whether it stopped halfway. Then the community is still closed, and it is safe to run the same command again.
 
 **Upgrade steps that the community lacked are still missing.** `--check` then asks for [`--upgrade`](#upgrading-an-existing-community). A backup of a newer version is refused.
 

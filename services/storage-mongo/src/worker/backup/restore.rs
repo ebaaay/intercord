@@ -6,23 +6,25 @@
 //! that. The policy itself takes its place as the very last step, once all that
 //! was written has been read back and compared.
 //!
-//! A run that was killed or fell asleep can have a write on its way that arrives
-//! at any time later. So every write is one transaction with a change of the run's
-//! own mark, and fails once that mark is gone.
+//! `intercord-mongo --remove-unfinished-restore` takes the rows of a restore that
+//! never got there away again, the mark last. The run that wrote them, or another
+//! one that removes them, can still be alive, and its next write can arrive at any
+//! time later. So every write of both commands is one transaction with a change of
+//! the run's own mark, and fails once another run has put its mark there.
 use super::saved::{check, Saved};
 use crate::{
     changed, rows,
     worker::{
         attachment_objects::AttachmentObjects,
-        configured,
-        init::{code, Refusal, DUPLICATE_KEY},
+        configured, corrupt,
+        init::{code, owned_by, Refusal, DUPLICATE_KEY},
         schema::{collections, Collection, Kind},
         verify::Verdict,
     },
     CompareMiss, Store,
 };
 use mongodb::{
-    bson::{doc, oid::ObjectId, Document, RawDocument, RawDocumentBuf},
+    bson::{doc, oid::ObjectId, Bson, Document, RawDocument, RawDocumentBuf},
     error::{Error, ErrorKind, Result as MongoResult},
     sync::ClientSession,
 };
@@ -36,9 +38,12 @@ use std::{
 pub(in crate::worker) const POLICIES: &str = "policies";
 /// The field of the mark. No policy has it.
 pub(in crate::worker) const RESTORING: &str = "restoring";
-/// How much one insert sends. MongoDB accepts 48 MB and 100,000 rows.
+/// How much one transaction inserts or deletes. MongoDB accepts 48 MB and
+/// 100,000 rows, but all that a transaction changes must fit into its cache.
 const BATCH_BYTES: usize = 8 * 1024 * 1024;
 const BATCH_ROWS: usize = 10_000;
+/// How many rows one look finds and one transaction deletes at most.
+const BATCH_KEYS: usize = 1_000;
 /// Counts in the mark what its run has written, because only a real change keeps
 /// other writers away.
 const WRITES: &str = "writes";
@@ -121,11 +126,44 @@ fn stopped(refusal: Refusal) -> Refusal {
     })
 }
 
+/// Why a removal stopped after it had put its mark there.
+fn removing(refusal: Refusal) -> Refusal {
+    Refusal::Removing(match refusal {
+        Refusal::TakenOver => return refusal,
+        Refusal::Exists(name) => format!("something else still writes to {name}"),
+        _ => "MongoDB is not available or refused a request".into(),
+    })
+}
+
+/// What was done, what was not and what comes next.
+fn removed(objects: Option<&AttachmentObjects>) -> String {
+    let left = objects.filter(|objects| !matches!(objects.any(), Ok(false)));
+    let files = match left.map(AttachmentObjects::pattern) {
+        Some(files) => format!(
+            "Attachment files are never deleted, because nobody can know who wrote them. These \
+             are left:\n\n    {files}\n\nSo set INTERCORD_ATTACHMENT_OBJECT_DIR to a new, empty \
+             directory now, for --restore and for the worker. Delete the files above only if no \
+             other database uses them, and not before --verify has passed."
+        ),
+        None => "INTERCORD_ATTACHMENT_OBJECT_DIR holds no file of this community. If the \
+                 unfinished restore used another directory, its files are still there."
+            .into(),
+    };
+    format!(
+        "Removed every row of the unfinished restore from the database. The community does not \
+         exist now, and other communities were not touched.\n\n{files}\n\nNext, run --restore."
+    )
+}
+
 impl Store<'_> {
     /// Whether a restore of this community has begun and not finished.
     pub(in crate::worker) fn restoring(&self, session: &mut ClientSession) -> MongoResult<bool> {
+        Ok(self.marked(session)?.is_some())
+    }
+
+    fn marked(&self, session: &mut ClientSession) -> MongoResult<Option<Document>> {
         let row = self.read(session, POLICIES, rows::key(self.scope))?;
-        Ok(row.is_some_and(|row| row.contains_key(RESTORING)))
+        Ok(row.filter(|row| row.contains_key(RESTORING)))
     }
 
     /// Different in each run, so that a run can only open what it wrote itself.
@@ -223,6 +261,99 @@ impl Store<'_> {
         })
     }
 
+    /// Delete what an unfinished restore wrote into the database. Until the very
+    /// last step there is a mark, so this can stop anywhere and run again.
+    fn remove_unfinished(&self) -> Result<(), Refusal> {
+        let mut session = self.client.start_session().run()?;
+        let old = self.unfinished_mark(&mut session)?;
+        let (policies, mark) = (self.db.collection::<Document>(POLICIES), self.new_mark());
+        // Finds nothing, but fails without the right that all of this needs.
+        policies.delete_one(mark.clone()).run()?;
+        // A write that a killed run left open holds the old mark until MongoDB ends
+        // it, after about a minute and a half. Nothing is deleted unless exactly
+        // that mark was replaced.
+        let old = doc! { "_id": rows::key(self.scope), RESTORING: old };
+        let taken = policies.replace_one(old, &mark).run().and_then(changed);
+        taken.map_err(|error| match error.get_custom::<CompareMiss>() {
+            Some(_) => Refusal::TakenOver,
+            None => removing(error.into()),
+        })?;
+        self.empty(&mark).map_err(|error| removing(error.into()))
+    }
+
+    /// The ID in the mark, if this version wrote it and knows all collections.
+    fn unfinished_mark(&self, session: &mut ClientSession) -> Result<ObjectId, Refusal> {
+        self.check_primary()?;
+        let mark = self.marked(session)?.ok_or(Refusal::NotUnfinished)?;
+        let known = |name: &String| ["_id", RESTORING, WRITES].contains(&name.as_str());
+        let id = mark.get_object_id(RESTORING).ok();
+        let id = id.filter(|_| mark.keys().all(known));
+        if self.unknown_collections(session)? > 0 {
+            return Err(Refusal::UnknownData);
+        }
+        id.ok_or(Refusal::OtherMark)
+    }
+
+    fn empty(&self, mark: &Document) -> MongoResult<()> {
+        for collection in collections() {
+            let rows = self.db.collection::<Document>(collection.name);
+            let mut ours = owned_by(self.scope);
+            if collection.name == POLICIES {
+                ours.insert("_id", doc! { "$ne": rows::key(self.scope) });
+            }
+            loop {
+                // Outside the transaction, which would have to hold all of them.
+                // The keys name rows of this community, and nothing is deleted
+                // without the mark.
+                let found = rows.find(ours.clone());
+                let found = found.projection(doc! { "size": { "$bsonSize": "$$ROOT" } });
+                let found = found.limit(BATCH_KEYS as i64).run()?;
+                let found = found.collect::<MongoResult<Vec<_>>>()?;
+                let (mut keys, mut bytes, mut gone) = (Vec::new(), 0, 0);
+                for mut row in found {
+                    let size = row.get_i32("size").map_err(|_| corrupt())? as usize;
+                    if !keys.is_empty() && bytes + size > BATCH_BYTES {
+                        gone += self.delete_rows(mark, &rows, std::mem::take(&mut keys))?;
+                        bytes = 0;
+                    }
+                    bytes += size;
+                    keys.extend(row.remove("_id"));
+                }
+                if !keys.is_empty() {
+                    gone += self.delete_rows(mark, &rows, keys)?;
+                }
+                // Also if a key matches nothing, because it has a field twice. The
+                // last look below refuses then.
+                if gone == 0 {
+                    break;
+                }
+            }
+        }
+        self.fenced(mark, |session| {
+            // Without a mark, nothing could remove what is left.
+            for collection in collections() {
+                if collection.name != POLICIES {
+                    self.check_vacant(session, collection)?;
+                }
+            }
+            let policies = self.db.collection::<Document>(POLICIES);
+            policies.delete_one(mark.clone()).session(session).run()?;
+            Ok(())
+        })
+    }
+
+    fn delete_rows(
+        &self,
+        mark: &Document,
+        rows: &mongodb::sync::Collection<Document>,
+        keys: Vec<Bson>,
+    ) -> MongoResult<u64> {
+        self.fenced(mark, |session| {
+            let gone = rows.delete_many(doc! { "_id": { "$in": &keys } });
+            gone.session(session).run().map(|gone| gone.deleted_count)
+        })
+    }
+
     /// Write everything except the policy, compare it with the backup and return
     /// the policy.
     fn fill(
@@ -292,13 +423,34 @@ impl Store<'_> {
 /// Entry point for the operator. Uses the worker's own configuration.
 pub fn run_restore(
     args: impl IntoIterator<Item = OsString>,
+    output: impl Write,
+    errors: impl Write,
+) -> Verdict {
+    run(false, args, output, errors)
+}
+
+/// Entry point for the operator. Uses the worker's own configuration.
+pub fn run_remove_unfinished_restore(
+    args: impl IntoIterator<Item = OsString>,
+    output: impl Write,
+    errors: impl Write,
+) -> Verdict {
+    run(true, args, output, errors)
+}
+
+fn run(
+    remove: bool,
+    args: impl IntoIterator<Item = OsString>,
     mut output: impl Write,
     mut errors: impl Write,
 ) -> Verdict {
     let run = || {
         let mut args = args.into_iter();
         let (Some(backup), None) = (args.next(), args.next()) else {
-            return Err(Refusal::Usage("--restore needs one backup."));
+            return Err(Refusal::Usage(match remove {
+                true => "--remove-unfinished-restore needs the backup to restore afterwards.",
+                false => "--restore needs one backup.",
+            }));
         };
         let backup = Saved::open(backup.into())?;
         configured(|worker| {
@@ -315,10 +467,24 @@ pub fn run_restore(
             if objects.is_some_and(|objects| !objects.own()) {
                 return Err(Refusal::OtherOwner);
             }
-            store.check_empty(objects)?;
-            // All of it, before the first write.
+            if remove {
+                store.unfinished_mark(&mut store.client.start_session().run()?)?;
+            } else {
+                store.check_empty(objects)?;
+            }
+            // All of it, before the first write. What is about to be removed could
+            // be the only copy.
             if check(&backup, None, &mut output)? != Verdict::Sound {
                 return Err(Refusal::Problems);
+            }
+            if remove {
+                let _ = writeln!(
+                    output,
+                    "\nRemoving the unfinished restore. This can take minutes."
+                );
+                store.remove_unfinished()?;
+                let _ = writeln!(output, "{}", removed(objects));
+                return Ok(());
             }
             store.restore(&backup, objects, &mut output)?;
             // The community is open, whether or not anyone reads this.
@@ -340,9 +506,10 @@ pub fn run_restore(
     let _ = writeln!(errors, "{refusal}");
     if !matches!(
         refusal,
-        Refusal::Interrupted(_) | Refusal::Opening | Refusal::TakenOver
+        Refusal::Interrupted(_) | Refusal::Opening | Refusal::TakenOver | Refusal::Removing(_)
     ) {
-        let _ = writeln!(errors, "Nothing was restored.");
+        let done = if remove { "removed" } else { "restored" };
+        let _ = writeln!(errors, "Nothing was {done}.");
     }
     Verdict::Unchecked
 }

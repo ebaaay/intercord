@@ -48,6 +48,11 @@ impl AttachmentObjects {
         self.directory.metadata().is_ok_and(|meta| own(&meta))
     }
 
+    /// What the files of this community are called, for the operator.
+    pub(super) fn pattern(&self) -> String {
+        format!("{}/{}-*", self.root.display(), self.scope)
+    }
+
     /// Whether the directory holds any file of this community.
     pub(super) fn any(&self) -> io::Result<bool> {
         for file in fs::read_dir(&self.root)? {
