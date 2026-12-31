@@ -133,7 +133,7 @@ const REFUSALS: &[(&str, &str)] = &[
         "\nUsage: intercord-mongo --init --name <text> --join open|invite \
          [--description <text>]\n       intercord-mongo --owner-invite\n       \
          intercord-mongo --verify\n       \
-         intercord-mongo --backup <directory>\n       \
+         intercord-mongo --backup [--keep <number>] <directory>\n       \
          intercord-mongo --check-backup <backup> [<earlier backup>]\n       \
          intercord-mongo --restore <backup> [--accept-problems <code>]\n       \
          intercord-mongo --remove-unfinished-restore <backup> \
