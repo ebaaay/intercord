@@ -1024,3 +1024,33 @@
     from { opacity: 0.32; }
     to { opacity: 1; }
 }
+
+.ic-search-results {
+    background: var(--background-base-lower);
+    padding: 12px;
+    overflow-wrap: anywhere;
+}
+
+.ic-search-results header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+}
+
+.ic-search-results article {
+    padding: 12px 0;
+    border-top: 1px solid var(--border-subtle);
+    white-space: pre-wrap;
+}
+
+.ic-search-results time {
+    color: var(--text-muted);
+    font-size: 12px;
+}
+
+@container (max-width: 620px) {
+    .ic-search-results {
+        inset-block: 0;
+        max-inline-size: 100%;
+    }
+}

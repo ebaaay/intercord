@@ -9,11 +9,12 @@ import { createLoader } from "./pluginLoader.mjs";
 
 // Render the conversation and transcript with one already loaded page. Stop at
 // the controls supplied to Discord: no host, network, timers or effects.
-function fixture(messages, requestAnimationFrame = assert.fail, attachmentLimits, i18n) {
+function fixture(messages, requestAnimationFrame = assert.fail, attachmentLimits, i18n, hostSearch) {
     const state = [messages];
     let cursor, input, menu, opened, rows, row;
     const stub = () => {};
     const host = {
+        ...hostSearch && { useMemberSearch: () => hostSearch },
         findByCodeLazy: () => stub, findCssClassesLazy: () => ({}), findByPropsLazy: stub,
         findExportedComponentLazy: stub, findComponentByCodeLazy: stub, classes: stub,
         useMemo: make => make(), useRef: current => ({ current }), useStateFromStores: stub,
@@ -98,6 +99,16 @@ test("the search box takes Discord's words as both its visible text and its name
     assert.deepEqual([translated.placeholder, translated["aria-label"]], ["Buscar #general", "Buscar #general"]);
     const unknown = searchBox({ ...spanish, t: {} });
     assert.deepEqual([unknown.placeholder, unknown["aria-label"]], ["Search #general", "Search #general"]);
+});
+
+test("Enter submits the host search and leaves an IME Enter alone", () => {
+    const submit = test.mock.fn();
+    const { input } = fixture([], assert.fail, undefined, undefined, { enabled: true, input: "words", submit })([]);
+    const key = { key: "Enter", nativeEvent: { isComposing: false }, preventDefault() {}, stopPropagation() {} };
+    input.onKeyDown({ ...key, nativeEvent: { isComposing: true } });
+    assert.equal(submit.mock.callCount(), 0);
+    input.onKeyDown(key);
+    assert.equal(submit.mock.callCount(), 1);
 });
 
 test("the desktop file picker honors the host's byte and count limits", async () => {
