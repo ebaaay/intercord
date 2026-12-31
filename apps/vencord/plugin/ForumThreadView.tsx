@@ -191,6 +191,8 @@ export function ForumThreadView({ room, thread, tags, onBack, onMissing, onUpdat
         if (!canReply || busy || waitSeconds) return;
         const text = reply;
         if (!text.trim()) return;
+        // Not the field's maxLength, which counts an emoji as two or more. The host does not.
+        if (Array.from(text).length > 2000) return setError({ threadId: thread.id, message: "Use at most 2,000 characters." });
         const { attempt } = draft;
         const nonce = attempt?.key === text ? attempt.nonce : crypto.randomUUID();
         update(current => ({ ...current, attempt: { key: text, nonce } }));
@@ -297,7 +299,7 @@ export function ForumThreadView({ room, thread, tags, onBack, onMissing, onUpdat
         {offline && <div className="ic-status" role="alert">Can’t refresh this thread. <Button size="small" onClick={() => reload.current()}>Retry</Button></div>}
         {errorMessage && <div className="ic-status" role="alert">{errorMessage}</div>}
         {canReply ? <form className="ic-forum-composer" onSubmit={sendReply}>
-            <textarea aria-label="Reply to thread" value={reply} rows={2} maxLength={2000}
+            <textarea aria-label="Reply to thread" value={reply} rows={2}
                 onChange={event => {
                     const { value } = event.target;
                     update(current => ({ ...current, text: value }));
