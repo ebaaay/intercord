@@ -192,6 +192,7 @@ fn readers_and_moderators_get_no_more_than_their_rights() {
         "history",
         "history_page",
         "message_page",
+        "pins",
         "reactors",
         "search",
     ];

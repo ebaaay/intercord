@@ -335,6 +335,8 @@ pub(in crate::worker) struct Survey<'a> {
     removals: HashMap<Removal, i64>,
     /// Those that found something to take away.
     removed_reactions: HashMap<Removal, i64>,
+    /// Pinned messages of each channel, with who pinned them and when.
+    pins: HashMap<Name, Vec<(i64, Name, DateTime)>>,
     reads: Vec<Reads>,
     /// Members and channels that a row of limits names.
     limits: Vec<(Name, Name)>,
@@ -415,6 +417,7 @@ impl<'a> Survey<'a> {
             reactors: HashSet::new(),
             removals: HashMap::new(),
             removed_reactions: HashMap::new(),
+            pins: HashMap::new(),
             reads: Vec::new(),
             limits: Vec::new(),
             withdrawn: HashMap::new(),

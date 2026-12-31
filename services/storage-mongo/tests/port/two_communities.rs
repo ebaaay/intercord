@@ -34,7 +34,7 @@ pub const WORKER_RIGHTS: &[&str] = &[
 
 /// Everything a community stores. The second community must have a row in each,
 /// or an unchanged snapshot would say nothing about that collection.
-const COLLECTIONS: [&str; 31] = [
+const COLLECTIONS: [&str; 32] = [
     "attachment_nonces",
     "attachments",
     "audit",
@@ -53,6 +53,7 @@ const COLLECTIONS: [&str; 31] = [
     "members",
     "message_changes",
     "message_limits",
+    "message_pins",
     "message_reactions",
     "message_search",
     "messages",
@@ -283,6 +284,10 @@ fn restored(seed: &str, from: &str, name: &str) -> Value {
         "name":name,"description":DESCRIPTION,"direct":true,"request_id":"request-2"})
 }
 
+fn pin(seed: &str, channel: &str, message: &str, pinned: bool) -> Value {
+    json!({"op":"pin","session":hash(seed),"channel":channel,"message":message,"pinned":pinned})
+}
+
 /// The same channel IDs for both communities.
 fn catalog(slowmode: u32, extra: &[&str]) -> Value {
     let mut channels = forum_channels("Read first.", forum_tags(&[("bug", "Bug", false, false)]));
@@ -360,6 +365,8 @@ fn foreign_session(port: &mut Port, seed: &str) {
         change("message_edit", seed, "general", "msg-1", &test_nonce()),
         change("message_delete", seed, "general", "msg-1", &test_nonce()),
         react(seed, "general", "msg-1", true),
+        pin(seed, "general", "msg-1", true),
+        json!({"op":"pins","session":hash(seed),"channel":"general"}),
         owned("auth", seed),
         owned("channels", seed),
         owned("ownership", seed),
@@ -655,6 +662,15 @@ fn communities_sharing_a_database_stay_separate() {
         assert_eq!(reply["ok"], seed == "bob-2", "{reply}");
     }
 
+    // Both pin the message with the same number.
+    for reply in [
+        two.send(pin("ann-2", "news", "msg-1", true)),
+        one.send(pin("ann-1", "general", "msg-1", true)),
+        one.send(pin("ann-1", "news", "msg-1", true)),
+    ] {
+        assert_eq!(reply["changed"], true, "{reply}");
+    }
+
     keep_proofs(&db);
     let second = snapshot(&fixture, &db, SECOND);
     for name in COLLECTIONS {
@@ -697,6 +713,8 @@ fn communities_sharing_a_database_stay_separate() {
         (&gone["changed"], &gone["reactions"]),
         (&json!(true), &json!([]))
     );
+    let gone = one.send(pin("ann-1", "news", "msg-1", false));
+    assert_eq!(gone["changed"], true, "{gone}");
     let mut seen = json!({"op":"message_page","session":hash("ann-2"),"channel":"news"});
     seen["with"] = json!(["reactions"]);
     let seen = two.send(seen);

@@ -27,7 +27,7 @@ use std::collections::BTreeSet;
 
 pub(super) const DELETE_EVENT: &str = "message_deleted";
 // Keep 1 KiB below MemberStore's 1 MiB limit for transport and cursor overhead.
-const PAGE_REPLY_BYTES: usize = 1023 * 1024;
+pub(super) const PAGE_REPLY_BYTES: usize = 1023 * 1024;
 
 pub(super) const FEATURE: Feature = Feature {
     commands: &[
@@ -511,6 +511,7 @@ impl Store<'_> {
             .run()?;
         self.withdraw_files(session, channel, &message)?;
         self.drop_reactions(session, channel, *seq)?;
+        self.drop_pin(session, channel, *seq)?;
         self.drop_words(session, channel, *seq)?;
         self.record_change(session, channel, *seq, Change::Delete, now)?;
         self.count_change(session, channel, actor, now)?;
@@ -549,7 +550,7 @@ impl Store<'_> {
     }
 }
 
-fn json_bytes(value: &impl Serialize) -> MongoResult<usize> {
+pub(super) fn json_bytes(value: &impl Serialize) -> MongoResult<usize> {
     serde_json::to_vec(value)
         .map(|bytes| bytes.len())
         .map_err(|_| corrupt())

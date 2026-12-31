@@ -31,6 +31,8 @@ pub const CONNECT: u64 = 1 << 20;
 pub const SPEAK: u64 = 1 << 21;
 pub const MANAGE_ROLES: u64 = 1 << 28;
 pub const MODERATE_MEMBERS: u64 = 1 << 40;
+/// Needed to pin since 23 February 2026, when Discord took it out of `MANAGE_MESSAGES`.
+pub const PIN_MESSAGES: u64 = 1 << 51;
 // Its own permission since 23 February 2026. On that day `MANAGE_MESSAGES`,
 // `MANAGE_CHANNELS` and `MANAGE_THREADS` stopped skipping slowmode in Discord.
 // They never did here.
@@ -54,6 +56,7 @@ const ROLE_EDITOR_BITS: u64 = CREATE_INSTANT_INVITE
     | SPEAK
     | MANAGE_ROLES
     | MODERATE_MEMBERS
+    | PIN_MESSAGES
     | BYPASS_SLOWMODE;
 
 // Named for later features. Nothing checks these yet.
@@ -160,6 +163,7 @@ pub enum Action {
     Send,
     ManageMessages,
     React,
+    Pin,
     Connect,
     Speak,
 }
@@ -437,6 +441,7 @@ pub fn permissions(
         Action::Speak => VIEW_CHANNEL | CONNECT | SPEAK,
         Action::ManageMessages => VIEW_CHANNEL | READ_MESSAGE_HISTORY | MANAGE_MESSAGES,
         Action::React => VIEW_CHANNEL | READ_MESSAGE_HISTORY | ADD_REACTIONS,
+        Action::Pin => VIEW_CHANNEL | READ_MESSAGE_HISTORY | PIN_MESSAGES,
     };
     Ok(channel_bits(config, member, owner, channel)? & required)
 }
@@ -1340,6 +1345,7 @@ mod tests {
             (SEND_MESSAGES_IN_THREADS, 38),
             (CREATE_GUILD_EXPRESSIONS, 43),
             (CREATE_EVENTS, 44),
+            (PIN_MESSAGES, 51),
         ] {
             assert_eq!(permission, 1 << bit);
         }

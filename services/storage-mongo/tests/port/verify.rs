@@ -240,6 +240,13 @@ pub fn populate(fixture: &Fixture) -> Port {
             "nonce":super::message_actions::named(nonce),"emoji":emoji,"member":cara}),
         );
     }
+    // Two pins stay, one of them after it was taken away. One goes with its message.
+    let pin = |message: &str, pinned: bool| json!({"op":"pin","session":hash("ann"),"channel":news,"message":message,"pinned":pinned});
+    for message in ["msg-1", "msg-2", "msg-4"] {
+        send(pin(message, true));
+    }
+    send(pin("msg-2", false));
+    send(pin("msg-2", true));
     send(delete("ann", &news, "msg-4", "v7"));
     send(
         json!({"op":"mark_read","session":hash("bob"),"revision":0,"marks":[
@@ -651,6 +658,7 @@ fn each_kind_of_damage_is_found() {
             "invites",
             "member_profiles",
             "message_limits",
+            "message_pins",
             "message_search",
             "ownership_consents",
             "proofs",
@@ -1180,6 +1188,7 @@ fn changed_details_are_found() {
         "forum_nonces",
         "message_changes",
         "message_limits",
+        "message_pins",
         "message_reactions",
         "message_search",
         "messages",
@@ -1862,6 +1871,40 @@ fn changed_messages(fixture: &Fixture, db: &Database) {
     spoil_each(fixture, db, "audit", receipt, removed, |row| {
         row.insert("seq", 1_i64);
     });
+
+    // Pins, compared with the messages, the members and each other.
+    let pins = "message_pins";
+    let unreadable = "rows that the worker cannot read";
+    for (problem, field, value) in [
+        ("pins by an unknown member", "by", member('z').into()),
+        (unreadable, "by", Bson::from("x")),
+        (unreadable, "at", 1.into()),
+        (unreadable, "more", 1.into()),
+    ] {
+        let problem = format!("{pins}: {problem}: 1");
+        let change = |row: &mut Document| {
+            row.insert(field, value.clone());
+        };
+        spoil_each(fixture, db, pins, &problem, |_| true, change);
+    }
+    let gone = "message_pins: pins of a message that is gone: 1";
+    let change = |row: &mut Document| {
+        row.get_document_mut("_id").unwrap().insert("seq", 40_i64);
+    };
+    spoil_each(fixture, db, pins, gone, |_| true, change);
+    let same = "message_pins: pins of one channel with the same time: 1";
+    spoil(fixture, db, pins, same, |rows| {
+        let at = *rows[0].get_datetime("at").unwrap();
+        rows[1].insert("at", at);
+    });
+    let rows = db.collection::<Document>(pins);
+    let mut left = rows.find_one(doc! {}).run().checked().unwrap();
+    left.get_document_mut("_id").unwrap().insert("seq", 4_i64);
+    left.insert("at", DateTime::now());
+    rows.insert_one(&left).run().checked();
+    assert!(sound(fixture).contains("Note message_pins: pins that an older worker left"));
+    let left = doc! {"_id":left.get("_id")};
+    assert_eq!(rows.delete_one(left).run().checked().deleted_count, 1);
 
     // Files that a deletion withdrew, and who may open the others.
     let withdrawn = |row: &Document| row.get_bool("revoked") == Ok(true);

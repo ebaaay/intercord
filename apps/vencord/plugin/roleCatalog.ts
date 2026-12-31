@@ -7,6 +7,7 @@ export const channelPermissions = [
     { bit: 16n, name: "Read Message History", detail: "Without this, text channels and forums stay closed." },
     { bit: 6n, name: "Add Reactions", detail: "Add an emoji that nobody has used on the message yet." },
     { bit: 13n, name: "Manage Messages", detail: "Delete messages by other members. Posting in announcement channels needs this too." },
+    { bit: 51n, name: "Pin Messages", detail: "Allows pinning and unpinning messages." },
     { bit: 52n, name: "Bypass Slowmode", detail: "Post without waiting for a channel's slowmode." },
     { bit: 20n, name: "Connect", detail: "Join voice channels." },
     { bit: 21n, name: "Speak", detail: "Talk in voice channels." }

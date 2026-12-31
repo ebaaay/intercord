@@ -61,7 +61,7 @@ fn add_neighbours(db: &Database) {
     }
 }
 
-fn number(entry: &Document, field: &str) -> i64 {
+pub fn number(entry: &Document, field: &str) -> i64 {
     entry.get(field).map_or(0, |value| {
         value
             .as_i64()
@@ -187,6 +187,11 @@ fn no_command_reads_the_rows_of_other_communities() {
     let mut seed_reaction = reaction.clone();
     seed_reaction["session"] = json!(hash("a"));
     ok(seed_reaction);
+    let pin = |seed: &str, pinned: bool| {
+        json!({"op":"pin","session":hash(seed),"channel":"general","message":hello,
+            "pinned":pinned})
+    };
+    ok(pin("a", true));
     let mut two_roles = role_replace("a", 2, json!([]), json!([]));
     two_roles["roles"].as_array_mut().unwrap().push(
         json!({"id":"helper","name":"Helper","position":2,"color":null,"hoist":false,
@@ -215,6 +220,8 @@ fn no_command_reads_the_rows_of_other_communities() {
         reaction,
         reactors,
         reaction_remove,
+        pin("a", false),
+        json!({"op":"pins","session":hash("b"),"channel":"general"}),
         json!({"op":"channel_read","session":hash("b"),"channel":"general"}),
         json!({"op":"channel_readers","channel":"general","sessions":[hash("a"),hash("b"),hash("c")]}),
         edit("b", "general", hello, "e-2", "Hello everyone"),
@@ -334,7 +341,7 @@ fn no_command_reads_the_rows_of_other_communities() {
     assert_eq!(
         logged.join(" "),
         "apply_timeout automod_save ban create_channel delete_channel forum_update icon_set invite_create \
-         invite_revoke kick member_role message_delete move_channel remove_timeout \
+         invite_revoke kick member_role message_delete move_channel pin remove_timeout \
          replace_channels replace_roles role_create role_delete role_move role_update \
          sync_channel_permissions transfer_ownership unban update_channel \
          update_channel_permissions update_settings"

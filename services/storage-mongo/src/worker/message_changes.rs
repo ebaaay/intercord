@@ -1,5 +1,5 @@
 //! What happened to a channel's messages after they were posted: the log of
-//! edits, deletions and changed reactions, and the limits on edits and
+//! edits, deletions and changed reactions and pins, and the limits on edits and
 //! deletions.
 //!
 //! Each of them adds one row to `message_changes` under the channel's next
@@ -328,7 +328,7 @@ impl Store<'_> {
         doc! {"_id":{"$in":keys}, "author":{"$exists":true}}
     }
 
-    fn existing_messages(
+    pub(super) fn existing_messages(
         &self,
         session: &mut ClientSession,
         channel: &str,
