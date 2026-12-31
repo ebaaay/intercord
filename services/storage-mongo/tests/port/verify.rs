@@ -165,6 +165,23 @@ pub fn populate(fixture: &Fixture) -> Port {
         send(with_file);
     }
 
+    send(super::polls::poll(
+        "ann",
+        "general",
+        &test_nonce(),
+        &["a", "b"],
+    ));
+
+    // The last change in this channel is one that left a receipt.
+    let last = send(say("ann", "general", "v9", "A draft"))["message"]["id"].clone();
+    send(edit(
+        "ann",
+        "general",
+        last.as_str().unwrap(),
+        "v10",
+        "A text",
+    ));
+
     let thread = send(forum_post(
         "ann",
         "help",
@@ -670,6 +687,7 @@ fn each_kind_of_damage_is_found() {
             "message_mentions",
             "message_search",
             "ownership_consents",
+            "polls",
             "proofs",
             "reaction_limits",
             "read_states",
@@ -1079,8 +1097,8 @@ fn each_kind_of_damage_is_found() {
     // Collections and indexes.
     let mut id = key();
     id.insert("poll", "p1");
-    let polls = db.collection::<Document>("polls");
-    polls
+    let unknown = db.collection::<Document>("stickers");
+    unknown
         .insert_many([
             doc! {"_id":{"origin":"https://other.test","community":COMMUNITY,"poll":"p1"}},
             doc! {"_id":{"scope":{"origin":ORIGIN,"community":"other"},"poll":"p1"}},
@@ -1095,11 +1113,11 @@ fn each_kind_of_damage_is_found() {
         doc! {"_id":"p1"},
         doc! {"community":COMMUNITY},
     ] {
-        let added = polls.insert_one(row).run().checked().inserted_id;
+        let added = unknown.insert_one(row).run().checked().inserted_id;
         damaged(&fixture, "other collections: collections that this version");
-        polls.delete_one(doc! {"_id":added}).run().checked();
+        unknown.delete_one(doc! {"_id":added}).run().checked();
     }
-    polls.drop().run().checked();
+    unknown.drop().run().checked();
     fixture.rename("invites", "kept");
     damaged(&fixture, "invites: the collection is missing");
     fixture.rename("kept", "invites");
@@ -1204,6 +1222,7 @@ fn changed_details_are_found() {
         "messages",
         "nonces",
         "outbox",
+        "polls",
     ] {
         let problem = format!("{collection}: rows that the worker cannot read: 1");
         let long = |row: &Document| row.get_document("_id").unwrap().len() > 3;
@@ -1991,6 +2010,22 @@ fn changed_messages(fixture: &Fixture, db: &Database) {
         row.get_document_mut("_id").unwrap().insert("seq", 40_i64);
     };
     spoil_each(fixture, db, mentions, gone, |_| true, change);
+
+    // Polls: each is asked by its message.
+    let polls = "polls";
+    let differ = "polls: polls that differ from their message: 1";
+    spoil(fixture, db, polls, differ, |rows| {
+        rows[0].insert("question", "Another one?");
+    });
+    let gone = "polls: polls of a message that is gone: 1";
+    spoil(fixture, db, polls, gone, |rows| {
+        let key = rows[0].get_document_mut("_id").unwrap();
+        key.insert("seq", 40_i64);
+    });
+    let bad = format!("{polls}: {unreadable}: 1");
+    spoil(fixture, db, polls, &bad, |rows| {
+        rows[0].insert("voters", 9_i64);
+    });
 
     // Files that a deletion withdrew, and who may open the others.
     let withdrawn = |row: &Document| row.get_bool("revoked") == Ok(true);

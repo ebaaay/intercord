@@ -13,7 +13,7 @@ use super::{
     dispatch::{member, Context, Feature, MemberCommand},
     mentions::Writer,
     message_changes::{Change, Changes, Marker},
-    pins, rows,
+    pins, polls, rows,
     schema::optional,
     valid_id,
     verify::survey::read,
@@ -67,6 +67,7 @@ pub(super) enum Extra {
     Reactions,
     Pins,
     Mentions,
+    Polls,
 }
 
 fn extras<'de, D: Deserializer<'de>>(input: D) -> Result<BTreeSet<Extra>, D::Error> {
@@ -83,7 +84,7 @@ request!(
     "message_page",
     optional: ["before", "since", "with"],
     example: { "session": "b".repeat(64), "channel": "general", "before": 50, "since": "0",
-        "with": ["reactions", "pins", "mentions"] }
+        "with": ["reactions", "pins", "mentions", "polls"] }
 );
 
 #[derive(Deserialize)]
@@ -192,9 +193,15 @@ impl MemberCommand for MessagePage {
             true => Some(pins::may_pin(ctx, &granted, &input.channel)?),
             false => None,
         };
+        let can_poll = match input.with.contains(&Extra::Polls) {
+            true => Some(polls::may_poll(ctx, &granted, &input.channel)?),
+            false => None,
+        };
         let viewer = Viewer {
             manages,
-            reactions: reactions.then_some(ctx.actor.member.as_str()),
+            member: &ctx.actor.member,
+            can_poll,
+            reactions,
             can_pin,
             mentions: input
                 .with
@@ -269,8 +276,11 @@ pub(super) fn edit_hash(seq: i64, content: &str) -> MongoResult<String> {
 /// Who reads a page.
 struct Viewer<'a> {
     manages: bool,
-    /// The member whose own reactions to mark, if the page shows reactions.
-    reactions: Option<&'a str>,
+    /// The member whose own reactions to mark.
+    member: &'a str,
+    reactions: bool,
+    /// Whether they may start a poll, if the page shows polls.
+    can_poll: Option<bool>,
     /// Whether they may pin, if the page shows what is pinned.
     can_pin: Option<bool>,
     /// The roles that exist, if the page shows who is mentioned.
@@ -369,11 +379,17 @@ impl Store<'_> {
             }
             None => Changes::default(),
         };
-        if let Some(member) = viewer.reactions {
+        if viewer.reactions {
             let shown = messages.iter_mut().chain(&mut changes.updated);
             let numbered = shown.map(|message| Ok((message.number()?, message)));
             let numbered = numbered.collect::<MongoResult<_>>()?;
-            self.add_reactions(session, channel, member, numbered)?;
+            self.add_reactions(session, channel, viewer.member, numbered)?;
+        }
+        if viewer.can_poll.is_some() {
+            let shown = messages.iter_mut().chain(&mut changes.updated);
+            let numbered = shown.map(|message| Ok((message.number()?, message)));
+            let numbered = numbered.collect::<MongoResult<_>>()?;
+            self.add_polls(session, channel, numbered)?;
         }
         if viewer.can_pin.is_some() {
             let shown = messages.iter_mut().chain(&mut changes.updated);
@@ -398,7 +414,7 @@ impl Store<'_> {
         Ok(Ok(page_reply(
             &messages,
             more,
-            (viewer.manages, viewer.can_pin),
+            (viewer.manages, viewer.can_pin, viewer.can_poll),
             latest,
             &changes,
         )?))
@@ -449,6 +465,10 @@ impl Store<'_> {
             return self.current(session, channel, message, true);
         }
         if !valid_post_content(content, !message.attachments.is_empty()) {
+            return Ok(Err(Failure::Invalid));
+        }
+        // As in Discord, nobody edits a poll.
+        if self.poll_of(session, channel, *seq)?.is_some() {
             return Ok(Err(Failure::Invalid));
         }
         let now = DateTime::now();
@@ -551,6 +571,7 @@ impl Store<'_> {
         self.withdraw_files(session, channel, &message)?;
         self.drop_reactions(session, channel, *seq)?;
         self.drop_pin(session, channel, *seq)?;
+        self.drop_poll(session, channel, *seq)?;
         self.drop_mentions(session, channel, *seq)?;
         self.drop_words(session, channel, *seq)?;
         self.record_change(session, channel, *seq, Change::Delete, now)?;
@@ -601,7 +622,7 @@ pub(super) fn json_bytes(value: &impl Serialize) -> MongoResult<usize> {
 fn page_reply(
     messages: &[Message],
     more: bool,
-    (manages, can_pin): (bool, Option<bool>),
+    (manages, can_pin, can_poll): (bool, Option<bool>, Option<bool>),
     latest: Marker,
     changes: &Changes,
 ) -> MongoResult<serde_json::Value> {
@@ -612,6 +633,9 @@ fn page_reply(
     });
     if let Some(can_pin) = can_pin {
         reply["canPin"] = json!(can_pin);
+    }
+    if let Some(can_poll) = can_poll {
+        reply["canPoll"] = json!(can_poll);
     }
     let mut bytes = json_bytes(&reply)?;
     let mut authors: BTreeSet<_> = changes
@@ -656,9 +680,9 @@ fn page_reply(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::worker::{mentions::Mentions, message_reactions::Reaction};
+    use crate::worker::{mentions::Mentions, message_reactions::Reaction, polls::Shown};
 
-    /// Every message has its own author, a pin, mentions, 20 reactions, an edit and a deleted
+    /// Every message has its own author, a pin, a poll, mentions, 20 reactions, an edit and a deleted
     /// parent, so that each part of the answer counts.
     #[test]
     fn the_largest_page_ends_exactly_below_the_limit() {
@@ -670,6 +694,7 @@ mod tests {
                 parent_deleted: true,
                 reactions: Reaction::widest(),
                 pinned: true,
+                poll: Some(Shown::widest()),
                 mentions: Some(Mentions {
                     everyone: true,
                     members: vec![format!("m_{}", "a".repeat(43)); 95],
@@ -680,7 +705,14 @@ mod tests {
             .collect();
         let changes = Changes::default();
         let sent = |messages: &[Message]| {
-            let reply = page_reply(messages, true, (true, Some(false)), latest, &changes).unwrap();
+            let reply = page_reply(
+                messages,
+                true,
+                (true, Some(false), Some(false)),
+                latest,
+                &changes,
+            )
+            .unwrap();
             let count = reply["messages"].as_array().unwrap().len();
             assert_eq!(reply["authors"].as_array().unwrap().len(), count);
             assert_eq!(

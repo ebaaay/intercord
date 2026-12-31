@@ -64,9 +64,13 @@ impl Emoji {
         emojis::get(raw).map(|emoji| Self(emoji.as_str()))
     }
 
+    pub(super) fn as_str(self) -> &'static str {
+        self.0
+    }
+
     /// A stored emoji. A newer worker may know more of them than this one, so
     /// its rows are read as text, and only their shape is checked.
-    fn stored(row: &Document) -> MongoResult<&str> {
+    pub(super) fn stored(row: &Document) -> MongoResult<&str> {
         let emoji = row.get_str("emoji").map_err(|_| corrupt())?;
         if emoji.is_empty() || emoji.len() > 64 || emoji.is_ascii() {
             return Err(corrupt());

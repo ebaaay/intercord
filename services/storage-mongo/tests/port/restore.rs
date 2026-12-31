@@ -395,13 +395,13 @@ fn a_refused_restore_changes_nothing() {
         assert_eq!(gone.run().checked().deleted_count, 1);
     }
     lacks();
-    let polls = db.collection::<Document>("polls");
-    polls
+    let unknown = db.collection::<Document>("stickers");
+    unknown
         .insert_one(doc! {"community":COMMUNITY})
         .run()
         .checked();
     refused(good(), "a collection that this version does not know");
-    polls.drop().run().checked();
+    unknown.drop().run().checked();
     let objects = place.dir.join("objects");
     let name = &names(&source.fixture.dir.join("objects"))[0];
     fs::write(objects.join(name), "x").unwrap();
