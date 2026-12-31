@@ -123,7 +123,7 @@ function image(name, bytes = png(24, 18)) {
 
 // A chat with an element for every picture. scroll() says how far each one is from the reader.
 function chat({ setting = { useSetting: () => true }, play = setting, motion = {}, load, drawable = true } = {}) {
-    const urls = [], revoked = [], opened = [], closed = [], downloads = [], asked = [], timers = [], observers = new Set(), keys = new Set(), elements = new Map();
+    const urls = [], revoked = [], opened = [], closed = [], downloads = [], asked = [], timers = [], observers = new Set(), keys = new Set(), elements = new Map(), watched = new Set();
     let focused = 0, limited = 0;
     class IntersectionObserver {
         constructor(report, { rootMargin }) {
@@ -160,7 +160,11 @@ function chat({ setting = { useSetting: () => true }, play = setting, motion = {
     });
     const { MessageAttachments } = ui.load("MessageAttachments.tsx", "", {
         getUserSettingLazy: (_group, name) => name === "gifAutoPlay" ? play : setting,
-        AccessibilityStore: { get useReducedMotion() { return !!motion.reduced; } }, WindowStore: { isFocused: () => !motion.away }, openImageModal: (...args) => opened.push(args), closeModal: key => closed.push(key),
+        useStateFromStores(stores, read) {
+            for (const { name } of stores) watched.add(name);
+            return read();
+        },
+        AccessibilityStore: { name: "motion", get useReducedMotion() { return !!motion.reduced; } }, WindowStore: { name: "window", isFocused: () => !motion.away }, openImageModal: (...args) => opened.push(args), closeModal: key => closed.push(key),
         returnToRow: () => focused++
     });
     const answer = id => {
@@ -168,7 +172,7 @@ function chat({ setting = { useSetting: () => true }, play = setting, motion = {
         return load(id);
     };
     return {
-        ui, keys, urls, revoked, opened, closed, downloads, asked, focused: () => focused, limited: () => limited,
+        ui, keys, watched, urls, revoked, opened, closed, downloads, asked, focused: () => focused, limited: () => limited,
         show: files => ui.render(({ files }) => files && ui.element(MessageAttachments, { id: "names", files, load: answer, limitTabs: () => limited++ }), { files }),
         async scroll(...places) {
             places.forEach((at, index) => { elements.get(index).at = at; });
@@ -332,6 +336,7 @@ test("an animation plays by itself only if Discord's setting, its motion setting
         await page.scroll(0);
         assert.deepEqual(page.urls.map(blob => blob.type), ["image/gif", "image/png"]);
         assert.deepEqual(page.shown(), [plays ? "blob:0" : "blob:1"], why);
+        assert.deepEqual([...page.watched].sort(), ["motion", "window"], "a change of either must reach the picture at once");
         assert.equal(page.ui.all(({ props }) => props.className === "ic-picture-gif").length, plays ? 0 : 1, why);
         await page.scroll(5000);
         assert.deepEqual(page.revoked, ["blob:0", "blob:1"]);
@@ -369,6 +374,8 @@ test("an animation above the limit stays a download and is not offered again", a
     assert.equal(page.ui.button("Try again"), undefined);
     assert.ok(page.ui.button(`Download party.gif (${file.size} bytes)`));
     assert.equal(page.urls.length, 0);
+    await page.scroll(10);
+    assert.equal(page.asked.length, 1, "it must not load again while it is near");
 });
 
 test("a first frame that is ready after the picture went away is not kept", async () => {
