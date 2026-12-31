@@ -4,7 +4,10 @@
 //! Nothing in it is trusted before its checksum. The manifest is proven first,
 //! then the list of files and the content of each one with rows. Only if all of
 //! them are as they were saved are the rows read and compared.
-use super::{Manifest, FORMAT};
+use super::{
+    accept::{judge, words, Judged},
+    Manifest, FORMAT,
+};
 use crate::{
     rows,
     worker::{
@@ -83,6 +86,8 @@ fn lasting(collection: &Collection, row: &RawDocument) -> Option<([u8; 32], i64)
 pub(super) struct Saved {
     root: PathBuf,
     pub(super) manifest: Manifest,
+    /// The checksum of the manifest.
+    sum: String,
 }
 
 fn unreadable(error: io::Error) -> Refusal {
@@ -108,7 +113,8 @@ impl Saved {
         };
         let text = read("manifest.json", MAX_MANIFEST)?;
         let sum = read("manifest.sha256", MAX_CHECKSUM)?;
-        if sum != super::checksum(&text).as_bytes() {
+        let real = super::checksum(&text);
+        if sum != real.as_bytes() {
             return Err(Refusal::NotABackup("its manifest was changed or damaged"));
         }
 
@@ -125,11 +131,16 @@ impl Saved {
         let manifest: Manifest = serde_json::from_slice(&text).map_err(|_| INVALID)?;
         // These are printed, or become paths.
         let time = |byte| matches!(byte, b'0'..=b'9' | b'-' | b':' | b'.' | b'T' | b'Z');
-        let saved = Self { root, manifest };
+        let saved = Self {
+            root,
+            manifest,
+            sum: real,
+        };
         let (scope, manifest) = (saved.layout().scope, &saved.manifest);
         let names: BTreeSet<_> = manifest.collections.iter().map(|rows| &rows.name).collect();
         if !valid_member(Member { scope, id: "check" })
             || !manifest.taken_at.bytes().all(time)
+            || !manifest.problems.keys().all(|problem| words(problem))
             || !manifest.attachments.keys().all(|name| digest_text(name))
             || names.len() != manifest.collections.len()
         {
@@ -362,7 +373,7 @@ pub(super) fn check(
     backup: &Saved,
     earlier: Option<OsString>,
     out: &mut impl Write,
-) -> Result<Verdict, Refusal> {
+) -> Result<(Verdict, Judged), Refusal> {
     let unusable = |refusal| Refusal::Earlier(Box::new(refusal));
     let earlier = earlier.map(|path| Saved::open(path.into()));
     let earlier = earlier.transpose().map_err(unusable)?;
@@ -400,9 +411,23 @@ pub(super) fn check(
     })?;
     let mut intact = survey.rows() > 0;
     let (mut fits, mut lost) = (true, false);
+    // A restore does not look at the earlier backup.
+    let mut judged = Judged::Refused(Vec::new());
     if intact {
         intact = backup.read_files(&mut survey, |_, _| Ok(()))?;
         fits = survey.sound();
+        judged = match (manifest.sound, fits) {
+            _ if !intact => judged,
+            (true, true) => Judged::Sound,
+            // The backup does not name these problems.
+            (true, false) => judged,
+            (false, _) => judge(
+                &backup.sum,
+                &manifest.problems,
+                survey.problems(),
+                survey.holes(),
+            ),
+        };
         lost = !before.is_empty() || !older.is_empty();
         for (place, _) in before.into_values() {
             survey.problem(place, "rows that only the earlier backup has");
@@ -446,14 +471,27 @@ pub(super) fn check(
         for line in [own, since].into_iter().filter(|line| !line.is_empty()) {
             writeln!(out, "{line}")?;
         }
+        match &judged {
+            Judged::Accept(..) => writeln!(
+                out,
+                "If no better backup is left, --restore can take it with --accept-problems."
+            )?,
+            Judged::Refused(problems) if !problems.is_empty() => {
+                writeln!(out, "--restore cannot take it, because of:")?;
+                for problem in problems {
+                    writeln!(out, "    {problem}")?;
+                }
+            }
+            _ => {}
+        }
         Ok(())
     };
     print().map_err(|_: io::Error| Refusal::NoOutput)?;
-    Ok(if survey.sound() {
-        Verdict::Sound
-    } else {
-        Verdict::Damaged
-    })
+    let verdict = match survey.sound() {
+        true => Verdict::Sound,
+        false => Verdict::Damaged,
+    };
+    Ok((verdict, judged))
 }
 
 /// Entry point for the operator. Needs no configuration and no database.
@@ -467,7 +505,9 @@ pub fn run_check_backup(
     let done = match (args.next(), args.next(), args.next()) {
         (Some(backup), earlier, None) => {
             two = earlier.is_some();
-            Saved::open(backup.into()).and_then(|backup| check(&backup, earlier, &mut output))
+            Saved::open(backup.into())
+                .and_then(|backup| check(&backup, earlier, &mut output))
+                .map(|(verdict, _)| verdict)
         }
         _ => Err(Refusal::Usage("--check-backup needs one or two backups.")),
     };

@@ -295,7 +295,7 @@ It creates `intercord-<community>-<UTC time>` in that directory:
 | --- | --- |
 | `rows/<collection>.bson` | Every row of this community as MongoDB stores it, all from one moment. No other community's rows |
 | `files/<sha256>` | The attachment files, without those of deleted messages |
-| `manifest.json` | The community, the time, the version that made the backup, the finished [upgrade steps](#upgrading-an-existing-community), and the size and SHA-256 of every file |
+| `manifest.json` | The community, the time, the version that made the backup, the problems that it found, the finished [upgrade steps](#upgrading-an-existing-community), and the size and SHA-256 of every file |
 | `manifest.sha256` | The checksum of the manifest |
 
 A backup gets its name only once everything that could be read is on disk. A run that is interrupted leaves at most a directory that begins with `.partial-`, and the next run removes it. Every backup needs the space for all files again. The command never deletes a finished one. Do not use a directory inside another backup or inside the attachment directory.
@@ -329,7 +329,7 @@ With an earlier backup of the same community it also finds what `--verify` canno
 
 A finished backup can be [restored](#restore-a-community).
 
-**It does not hold any key or password.** Save these separately: the member key and signing key of the ID service, the gateway's keys and settings, and the MongoDB password. Without the ID service's member key every member gets another host-local ID and is locked out of the restored community.
+**It does not hold any key or password.** Save these separately: the member key and signing key of the ID service, and the settings of the gateway. The gateway's own key and the MongoDB password can be new. Without the ID service's member key every member gets another host-local ID and is locked out of the restored community.
 
 ## Restore a community
 
@@ -343,7 +343,7 @@ intercord-mongo --restore <backup> && intercord-mongo --check && intercord-mongo
 
 If attachment files survived, for example because only the database disk was lost, the restore refuses. Set `INTERCORD_ATTACHMENT_OBJECT_DIR` to a new, empty directory for this command **and for the worker**. The backup has every file that it needs. Keep the old directory until `--verify` passes. `--check` does not look at files. Only `--verify`, with the worker's settings, notices that the worker still uses the old directory or none.
 
-1. It makes all checks of `--check-backup`. Only a backup without any problem is restored. A later version will also take one that was made with problems.
+1. It makes all checks of `--check-backup`. A backup with problems is refused, unless they are [some that you can accept](#accept-the-problems-of-a-backup).
 2. It creates missing collections and indexes and writes every row as it was saved, and the attachment files. Other communities in the same database are not touched.
 3. It reads everything back, compares it with the backup and makes the checks of `--verify`.
 4. Only then, with one last write, it opens the community.
@@ -368,6 +368,40 @@ Exit code 0 means removed: run `--restore` again. With 2 stderr says why, and wh
 Use only this version until the community is open. Older ones do not know an unfinished restore, and their `--upgrade` can write into it.
 
 Everything comes back as it was at the time of the backup, also invites and roles that were taken away since. Messages deleted since can be read again, people kicked or banned since are members again, and bans lifted since apply again. The keys and passwords [come from elsewhere](#back-up-a-community), because the backup does not hold them.
+
+### Accept the problems of a backup
+
+A community can be damaged before it is saved. `--backup` then says so with exit code 1. If there is no better backup, `--restore` takes this one all the same, if it has no other problems than these:
+
+| Problem | What it means afterwards |
+| --- | --- |
+| `attachments: files that are missing` | The message is there, its file does not open. Uploading the same file again brings it back |
+| `messages: messages that are missing`, `messages: channels with a gap between messages`, `message_reactions: reactions to a message that is gone` | The others are there. Answers to a lost message look like answers to a deleted one |
+| Uploads, forum writes or messages `without a receipt` | Somebody who repeats such an old request could make it twice. Once the author deletes such a message, nothing says any more who asked for that. Then `--verify` names a problem that no later backup can be restored with, see below |
+| Deletions `without a receipt`, if the audit history names the moderator | The same |
+| `outbox: forum writes that are missing` | Nothing. No program reads them yet |
+| `a needed index is missing or wrong` | Nothing. A restore makes every index anew |
+
+`--restore` prints the problems, restores nothing and names a code. Repeat the command with it:
+
+```sh
+intercord-mongo --restore <backup> --accept-problems <code>
+```
+
+The code belongs to this backup and to exactly these problems. The restore opens the community only if it has the same ones and no others, and `--verify` keeps naming them, with exit code 1. `--remove-unfinished-restore` takes the same code, because it must not remove anything for a backup that could not be restored afterwards.
+
+Everything else stays refused:
+
+- **every hole that the check notices in the members, bans, timeouts, roles, channels, invites, ownership or the audit history,** and rows that contradict each other. Somebody could be back in, or have a right that was taken away. A hole that can also have a harmless cause counts too: a deletion without any record of who asked for it, and these [notes](#check-a-communitys-data) of `--verify`: `changes that the audit history does not describe`, `values that differ from the last save`, both notes about pictures and `removed channels without a record of it`. So do fewer saved settings than their revision says, which `--verify` does not mention,
+- **a row that the worker cannot read.** Nobody knows what it said, and the worker could fail at it,
+- **a lost message that was pinned, started a thread or showed a file,** because its pin, thread or file says something else,
+- **the newest messages of a channel.** The next message would get the number of a lost one, together with its receipt and reactions,
+- **a collection that was missing as a whole, if the worker needs it,** and every other problem that the backup names and that cannot be seen in it, or the other way round,
+- a backup that is damaged, incomplete, of another community or of a newer version, and one that says that there were no problems.
+
+**What `--verify` cannot notice is not refused either.** [The list](#check-a-communitys-data) is above. Of the audit history these are the rows of a revoked invite, of an ownership transfer's receipt and of reactions that a moderator took away, and a change of a role or a channel of which every row is lost. An invite that was revoked and is back is noticed only if one of its rows is left. Rows of `audit_log` expire, so nobody can tell that some or all are missing.
+
+`--check-backup` says which of the two it is. If the community still runs, repair it there and make a new backup.
 
 ## Running the private port
 

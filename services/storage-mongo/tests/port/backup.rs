@@ -21,7 +21,7 @@ pub fn target(fixture: &Fixture) -> PathBuf {
     path
 }
 
-fn backing_up(fixture: &Fixture, target: &Path) -> Command {
+pub fn backing_up(fixture: &Fixture, target: &Path) -> Command {
     // Modes must not depend on the umask, and CI has a strict one.
     let real = command(fixture);
     let mut cmd = Command::new("sh");
@@ -50,7 +50,7 @@ pub fn names(directory: &Path) -> Vec<String> {
 }
 
 /// What has the name of a backup, oldest first.
-fn backups(target: &Path) -> Vec<PathBuf> {
+pub fn backups(target: &Path) -> Vec<PathBuf> {
     let names = names(target).into_iter();
     let names = names.filter(|name| name.starts_with("intercord-"));
     names.map(|name| target.join(name)).collect()
@@ -102,7 +102,7 @@ pub fn saved(fixture: &Fixture, target: &Path) -> (PathBuf, Value) {
 }
 
 /// Without the worker's settings, as on another machine.
-fn check(backups: &[&Path]) -> Output {
+pub fn check(backups: &[&Path]) -> Output {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_intercord-mongo"));
     cmd.env_clear().arg("--check-backup").args(backups);
     cmd.output().unwrap()

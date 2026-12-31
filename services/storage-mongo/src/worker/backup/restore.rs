@@ -11,7 +11,10 @@
 //! one that removes them, can still be alive, and its next write can arrive at any
 //! time later. So every write of both commands is one transaction with a change of
 //! the run's own mark, and fails once another run has put its mark there.
-use super::saved::{check, Saved};
+use super::{
+    accept::Judged,
+    saved::{check, Saved},
+};
 use crate::{
     changed, rows,
     worker::{
@@ -20,7 +23,7 @@ use crate::{
         init::{code, owned_by, Refusal, DUPLICATE_KEY},
         schema::{collections, Collection, Kind},
         search_index::{word_count, BATCH_WORDS, SEARCH},
-        verify::Verdict,
+        verify::{survey::Problems, Verdict},
     },
     CompareMiss, Store,
 };
@@ -231,6 +234,7 @@ impl Store<'_> {
     fn restore(
         &self,
         backup: &Saved,
+        accepted: &Problems,
         objects: Option<&AttachmentObjects>,
         out: &mut impl Write,
     ) -> Result<(), Refusal> {
@@ -254,7 +258,7 @@ impl Store<'_> {
                 },
             });
         }
-        let policy = self.fill(&mark, backup, objects, out);
+        let policy = self.fill(&mark, backup, accepted, objects, out);
         // Rows that are missing can have been removed by another run.
         let policy = policy.map_err(|refusal| match self.fenced(&mark, |_| Ok(())) {
             Err(error) if Refusal::from(error.clone()) == Refusal::TakenOver => Refusal::TakenOver,
@@ -373,6 +377,7 @@ impl Store<'_> {
         &self,
         mark: &Document,
         backup: &Saved,
+        accepted: &Problems,
         objects: Option<&AttachmentObjects>,
         out: &mut impl Write,
     ) -> Result<RawDocumentBuf, Refusal> {
@@ -402,10 +407,10 @@ impl Store<'_> {
                 Refusal::Interrupted(format!("an attachment file could not be written: {kind}"))
             })
         })?;
-        let sound = intact && survey.sound();
+        let same = intact && survey.problems() == accepted;
         drop(survey);
         let other = || Refusal::Read(io::ErrorKind::InvalidData);
-        let policy = policy.filter(|_| sound).ok_or_else(other)?;
+        let policy = policy.filter(|_| same).ok_or_else(other)?;
 
         let survey = self.verify(objects, Some(&policy), |collection, row| {
             add(&mut stored, collection, row);
@@ -421,7 +426,7 @@ impl Store<'_> {
                 differ.join(", ")
             )));
         }
-        if !survey.sound() {
+        if survey.problems() != accepted {
             let _ = survey.report(out);
             let problems = "what was written has the problems above";
             return Err(Refusal::Interrupted(problems.into()));
@@ -459,11 +464,18 @@ fn run(
 ) -> Verdict {
     let run = || {
         let mut args = args.into_iter();
-        let (Some(backup), None) = (args.next(), args.next()) else {
-            return Err(Refusal::Usage(match remove {
-                true => "--remove-unfinished-restore needs the backup to restore afterwards.",
-                false => "--restore needs one backup.",
-            }));
+        let (backup, accept) = match (args.next(), args.next(), args.next(), args.next()) {
+            (Some(backup), None, ..) => (backup, None),
+            // Without a code, the answer names it.
+            (Some(backup), Some(flag), code, None) if flag == "--accept-problems" => {
+                (backup, Some(code.unwrap_or_default()))
+            }
+            _ => {
+                return Err(Refusal::Usage(match remove {
+                    true => "--remove-unfinished-restore needs the backup to restore afterwards.",
+                    false => "--restore needs one backup.",
+                }))
+            }
         };
         let backup = Saved::open(backup.into())?;
         configured(|worker| {
@@ -487,8 +499,17 @@ fn run(
             }
             // All of it, before the first write. What is about to be removed could
             // be the only copy.
-            if check(&backup, None, &mut output)? != Verdict::Sound {
-                return Err(Refusal::Problems);
+            let accepted = match (check(&backup, None, &mut output)?.1, accept) {
+                (Judged::Sound, None) => Problems::new(),
+                (Judged::Sound, Some(_)) => return Err(Refusal::NoProblems),
+                (Judged::Accept(problems, code), Some(accept)) if accept == *code => problems,
+                (Judged::Accept(_, code), _) => return Err(Refusal::Unaccepted(code)),
+                (Judged::Refused(_), _) => return Err(Refusal::Problems),
+            };
+            // Without it, nobody would notice the files that are missing.
+            let files = accepted.keys().any(|(place, _)| *place == "attachments");
+            if objects.is_none() && files {
+                return Err(Refusal::Config("INTERCORD_ATTACHMENT_OBJECT_DIR"));
             }
             if remove {
                 let _ = writeln!(
@@ -499,7 +520,7 @@ fn run(
                 let _ = writeln!(output, "{}", removed(objects));
                 return Ok(());
             }
-            store.restore(&backup, objects, &mut output)?;
+            store.restore(&backup, &accepted, objects, &mut output)?;
             // The community is open, whether or not anyone reads this.
             let _ = writeln!(
                 output,
@@ -510,6 +531,12 @@ fn run(
                  service were not in the backup.",
                 saved.taken_at
             );
+            if !accepted.is_empty() {
+                let _ = writeln!(
+                    output,
+                    "It has the problems that you accepted, and --verify names the same ones."
+                );
+            }
             Ok(())
         })?
     };

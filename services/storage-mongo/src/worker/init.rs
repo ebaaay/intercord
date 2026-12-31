@@ -40,8 +40,8 @@ const USAGE: &str = "Usage: intercord-mongo --init --name <text> --join open|inv
        intercord-mongo --verify
        intercord-mongo --backup <directory>
        intercord-mongo --check-backup <backup> [<earlier backup>]
-       intercord-mongo --restore <backup>
-       intercord-mongo --remove-unfinished-restore <backup>
+       intercord-mongo --restore <backup> [--accept-problems <code>]
+       intercord-mongo --remove-unfinished-restore <backup> [--accept-problems <code>]
 
 --join applies once the owner has joined with the invite that --init shows:
   --join open    anyone can join
@@ -111,8 +111,12 @@ pub(super) enum Refusal {
     Earlier(Box<Refusal>),
     /// The backup is of this community and origin, not of the configured one.
     OtherBackup(String),
-    /// The backup has problems.
+    /// The backup is damaged, or has problems that a restore cannot accept.
     Problems,
+    /// It has only problems that the operator can accept, with this code.
+    Unaccepted(String),
+    /// There is nothing to accept.
+    NoProblems,
     /// The directory for attachment files belongs to someone else.
     OtherOwner,
     /// A restore of this community is running or was interrupted.
@@ -265,9 +269,18 @@ impl fmt::Display for Refusal {
             ),
             Self::Problems => write!(
                 out,
-                "The backup has the problems above, and this version restores only one without \
-                 any. Use another backup. A later version will also restore one that was made \
-                 with problems, if you accept them."
+                "The backup has the problems above, and --accept-problems cannot accept them. Use \
+                 another backup."
+            ),
+            Self::Unaccepted(code) => write!(
+                out,
+                "The backup has the problems above. What is missing there is lost. Use a better \
+                 backup if there is one. To go on with these problems and no others, add this to \
+                 the same command:\n\n    --accept-problems {code}\n"
+            ),
+            Self::NoProblems => write!(
+                out,
+                "The backup has no problems. Run the same command without --accept-problems."
             ),
             Self::OtherOwner => write!(
                 out,

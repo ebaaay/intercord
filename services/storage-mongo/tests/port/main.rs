@@ -48,6 +48,7 @@ mod read_state;
 mod removal_reason;
 mod renewal;
 mod restore;
+mod restore_problems;
 mod restore_removal;
 mod role_commands;
 mod roles;

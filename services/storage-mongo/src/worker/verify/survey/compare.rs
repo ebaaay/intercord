@@ -1,7 +1,7 @@
 //! Compare the rows with each other, once all have been read.
 use super::{
     Asked, Change, Details, ForumWrite, Hash, Moderated, Name, State, Survey, TimeoutStep, Upload,
-    NO_ROW, UNREADABLE,
+    NEWEST_MESSAGES, NO_ROW, UNREADABLE,
 };
 use crate::worker::{
     attachment, init::Refusal, mentions::MENTIONS, pins::MAX_PINS, search_index, upgrade,
@@ -21,6 +21,13 @@ use std::{
 /// The collection that is damaged, and how.
 type Problem = (&'static str, &'static str);
 
+const LAST_ICON: &str = "not the picture of the last change, so changed by hand or lost";
+const LAST_SAVE: &str = "values that differ from the last save, so changed by hand or damaged";
+const NOT_DESCRIBED: &str = "changes that the audit history does not describe, so roles and \
+    channels were not compared with it";
+const NO_TOMBSTONE: &str = "older data, removed channels without a record of it";
+const OTHER_ICON: &str = "a replaced picture that no change set";
+
 impl Survey<'_> {
     pub(in crate::worker) fn compare(&mut self) {
         for (collection, what) in self.older_data() {
@@ -30,11 +37,7 @@ impl Survey<'_> {
             self.note(collection, what);
         }
         for _ in self.single_changes()..self.role_changes.len() {
-            self.note(
-                "role_config",
-                "changes that the audit history does not describe, so roles and channels were not \
-                 compared with it",
-            );
+            self.note("role_config", NOT_DESCRIBED);
         }
         // Lost rows look the same, but the worker refuses to start either way.
         let upgraded = upgrade::complete(&self.upgrades);
@@ -73,6 +76,26 @@ impl Survey<'_> {
         self.add(problems.into_iter().flatten());
     }
 
+    /// What can be a hole in the history of who may do what, but can also have
+    /// another cause, so that it is a note at most. A restore cannot accept it.
+    pub(in crate::worker) fn holes(&self) -> Vec<Problem> {
+        const HOLES: &[Problem] = &[
+            ("audit", OTHER_ICON),
+            ("community_icons", LAST_ICON),
+            ("community_settings", LAST_SAVE),
+            ("messages", NO_TOMBSTONE),
+            ("role_config", NOT_DESCRIBED),
+        ];
+        let noted = |hole: &&Problem| self.notes.contains_key(*hole);
+        let mut holes: Vec<_> = HOLES.iter().filter(noted).copied().collect();
+        // Every save raises the revision by one. An operator may raise it too.
+        let saved = self.settings.as_ref().map(|settings| settings.revision);
+        if saved.is_some_and(|saved| !self.saves.keys().copied().eq(1..=saved)) {
+            holes.push(("audit", "saved settings that are missing"));
+        }
+        holes
+    }
+
     /// What workers from before 2026-12-26 stored differently, and the worker
     /// still accepts.
     fn older_data(&self) -> Vec<Problem> {
@@ -85,10 +108,7 @@ impl Survey<'_> {
             found.push(("attachments", "older data, uploads without a receipt"));
         }
         for _ in self.channels_without_tombstone() {
-            found.push((
-                "messages",
-                "older data, removed channels without a record of it",
-            ));
+            found.push(("messages", NO_TOMBSTONE));
         }
         for receipts in self.timeouts_by_member().values() {
             for pair in receipts.windows(2) {
@@ -211,10 +231,7 @@ impl Survey<'_> {
             (&saved.name, &saved.description, saved.direct)
                 != (&settings.name, &settings.description, self.direct)
         }) {
-            found.push((
-                "community_settings",
-                "values that differ from the last save, so changed by hand or damaged",
-            ));
+            found.push(("community_settings", LAST_SAVE));
         }
         found
     }
@@ -248,15 +265,12 @@ impl Survey<'_> {
         let (mut found, set) = (Vec::new(), self.icons_set());
         let mut replaced = self.icon_changes.iter().map(|(_, [from, _])| from);
         if replaced.any(|icon| icon.is_some() && !set.contains(icon)) {
-            found.push(("audit", "a replaced picture that no change set"));
+            found.push(("audit", OTHER_ICON));
         }
         let last = self.icon_changes.iter().max_by_key(|(at, _)| at);
         let differs = last.is_some_and(|(_, [_, to])| *to != self.icon);
         if differs && !self.unread("community_icons") {
-            found.push((
-                "community_icons",
-                "not the picture of the last change, so changed by hand or lost",
-            ));
+            found.push(("community_icons", LAST_ICON));
         }
         found
     }
@@ -745,6 +759,16 @@ impl Survey<'_> {
             .collect()
     }
 
+    /// The highest number in each channel.
+    fn newest(&self) -> HashMap<Name, i64> {
+        let mut newest: HashMap<Name, i64> = HashMap::new();
+        for (channel, seq) in self.messages.keys().chain(self.deleted.keys()) {
+            let last = newest.entry(*channel).or_default();
+            *last = (*last).max(*seq);
+        }
+        newest
+    }
+
     /// Each message has exactly one receipt, written in its transaction.
     fn messages(&self) -> Vec<Problem> {
         let mut problems = Vec::new();
@@ -769,6 +793,7 @@ impl Survey<'_> {
         for _ in numbers.values().filter(|(count, last)| count != last) {
             problems.push(("messages", "channels with a gap between messages"));
         }
+        let missing = missing(self.newest());
         // Who wrote each message, by its receipt.
         let mut answered = HashMap::new();
         // Whether an edited message has the text of one of its edits.
@@ -778,7 +803,7 @@ impl Survey<'_> {
             // The receipt of someone else's request says nothing about the text.
             if receipt.asked == Asked::RemoveReactions {
                 if !self.messages.contains_key(&place) && !self.deleted.contains_key(&place) {
-                    problems.push(("messages", "messages that are missing"));
+                    problems.push(("messages", missing(&place)));
                 }
                 continue;
             }
@@ -791,7 +816,7 @@ impl Survey<'_> {
                 }
             } else {
                 match self.messages.get(&place) {
-                    None => problems.push(("messages", "messages that are missing")),
+                    None => problems.push(("messages", missing(&place))),
                     Some(_) if receipt.asked == Asked::Delete => {
                         problems.push(("messages", "deleted messages that exist again"));
                     }
@@ -859,8 +884,12 @@ impl Survey<'_> {
         for place in self.deleted.keys() {
             let actor = match asked.get(place).map_or(&[][..], Vec::as_slice) {
                 [actor] => *actor,
+                // Without either, it can have been a moderator's.
                 [] => {
-                    problems.push(("nonces", "deletions without a receipt"));
+                    problems.push(match self.moderated.contains_key(place) {
+                        true => ("nonces", "deletions without a receipt"),
+                        false => ("audit", "deletions that nothing says who asked for"),
+                    });
                     continue;
                 }
                 _ => {
@@ -868,8 +897,12 @@ impl Survey<'_> {
                     continue;
                 }
             };
-            // A missing author is reported as a missing receipt.
+            // A missing author is reported as a missing receipt. If it was not a
+            // moderator who asked, nobody can say whether that was the author.
             let Some(target) = authors.get(place).copied() else {
+                if self.moderated.get(place).map(|row| row.actor) != Some(actor) {
+                    problems.push(("audit", "deletions that nothing says who asked for"));
+                }
                 continue;
             };
             let moderated = (actor != target).then_some(Moderated { actor, target });
@@ -928,11 +961,12 @@ impl Survey<'_> {
                 problems.push((LOG, "edits that are missing"));
             }
         }
+        let missing = missing(self.newest());
         for (place, (_, last, deletions)) in &messages {
             match (self.deleted.contains_key(place), &deletions[..]) {
                 (true, [deletion]) if deletion > last => {}
                 (false, []) if self.messages.contains_key(place) => {}
-                (false, []) => problems.push(("messages", "messages that are missing")),
+                (false, []) => problems.push(("messages", missing(place))),
                 (false, _) => problems.push(("messages", "deleted messages that exist again")),
                 (true, _) => problems.push((LOG, "deletions that are missing or not the last")),
             }
@@ -950,10 +984,16 @@ impl Survey<'_> {
     /// something away.
     fn reactions(&self) -> Vec<Problem> {
         let mut problems = Vec::new();
+        let newest = self.newest();
         for place in self.counted.keys().chain(self.reacted.keys()) {
             // See `older_data`.
             if !self.messages.contains_key(place) && !self.deleted.contains_key(place) {
-                problems.push(("message_reactions", "reactions to a message that is gone"));
+                problems.push(match newest.get(&place.0) {
+                    Some(last) if place.1 < *last => {
+                        ("message_reactions", "reactions to a message that is gone")
+                    }
+                    _ => ("messages", NEWEST_MESSAGES),
+                });
             }
         }
         let places: HashSet<_> = self.counted.keys().chain(self.reacted.keys()).collect();
@@ -1055,11 +1095,7 @@ impl Survey<'_> {
         // Messages in a channel that was removed without a record get a note.
         let mut channels = self.known_channels();
         channels.extend(self.channels_without_tombstone());
-        let mut newest: HashMap<Name, i64> = HashMap::new();
-        for (channel, seq) in self.messages.keys().chain(self.deleted.keys()) {
-            let last = newest.entry(*channel).or_default();
-            *last = (*last).max(*seq);
-        }
+        let newest = self.newest();
         for reads in &self.reads {
             match self.person(&reads.member) {
                 None => problems.push(("members", "members who are missing")),
@@ -1470,6 +1506,14 @@ impl Survey<'_> {
             }
         }
         self.add(problems);
+    }
+}
+
+/// What to call a message that is gone, by the newest one of each channel.
+fn missing(newest: HashMap<Name, i64>) -> impl Fn(&(Name, i64)) -> &'static str {
+    move |(channel, seq)| match newest.get(channel) {
+        Some(last) if seq < last => "messages that are missing",
+        _ => NEWEST_MESSAGES,
     }
 }
 

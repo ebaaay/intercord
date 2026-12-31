@@ -31,6 +31,13 @@ pub(in crate::worker) type Check = fn(&mut Survey<'_>, &Document) -> MongoResult
 const UNREADABLE: &str = "rows that the worker cannot read";
 const NO_ROW: &str = "the row is missing";
 const OTHERS: &str = "other collections";
+/// The next message of the channel would get the number of a lost one, whose
+/// receipt, reactions and read marks are still there.
+pub(in crate::worker) const NEWEST_MESSAGES: &str =
+    "messages that are missing at the end of a channel";
+
+/// How often each problem was found, by collection.
+pub(in crate::worker) type Problems = BTreeMap<(&'static str, &'static str), u64>;
 
 /// A member or a channel.
 type Name = u32;
@@ -258,7 +265,7 @@ struct Origin {
 
 pub(in crate::worker) struct Survey<'a> {
     layout: Layout<'a>,
-    problems: BTreeMap<(&'static str, &'static str), u64>,
+    problems: Problems,
     notes: BTreeMap<(&'static str, &'static str), u64>,
     /// What could not be looked at.
     unchecked: BTreeMap<(&'static str, &'static str), u64>,
@@ -483,6 +490,10 @@ impl<'a> Survey<'a> {
 
     pub(in crate::worker) fn sound(&self) -> bool {
         self.problems.is_empty()
+    }
+
+    pub(in crate::worker) fn problems(&self) -> &Problems {
+        &self.problems
     }
 
     pub(super) fn is_empty(&self) -> bool {
