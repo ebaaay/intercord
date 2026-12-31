@@ -32,6 +32,22 @@ fn main() -> ExitCode {
             );
             return ExitCode::from(verdict as u8);
         }
+        Some(flag) if flag == "--restore" => {
+            let verdict = intercord_storage_mongo::run_restore(
+                args,
+                io::stdout().lock(),
+                io::stderr().lock(),
+            );
+            return ExitCode::from(verdict as u8);
+        }
+        Some(flag) if flag == "--remove-unfinished-restore" => {
+            let verdict = intercord_storage_mongo::run_remove_unfinished_restore(
+                args,
+                io::stdout().lock(),
+                io::stderr().lock(),
+            );
+            return ExitCode::from(verdict as u8);
+        }
         Some(flag) if flag == "--upgrade" => {
             intercord_storage_mongo::run_upgrade(args, io::stdout().lock(), io::stderr().lock())
         }

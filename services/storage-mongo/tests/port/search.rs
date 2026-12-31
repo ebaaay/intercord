@@ -321,6 +321,157 @@ fn pages_of_a_common_word_reach_the_end_and_show_each_hit_once() {
 
 #[test]
 #[ignore = "supply a pinned local mongod for the private temporary server"]
+fn long_messages_use_bounded_batches_and_still_page_to_the_end() {
+    let fixture = Fixture::create();
+    let db = fixture.database();
+    let mut port = community(&fixture);
+    let long = format!("apple {}", "漢字".repeat(997));
+    store(&db, COMMUNITY, "general", 1, &times(&long, 2_000));
+    upgrade(&fixture);
+
+    let request = ask(
+        "ann",
+        json!({"content":"apple","author":BOB,"channel":"general"}),
+    );
+    let mut timings = Vec::new();
+    for _ in 0..5 {
+        let start = std::time::Instant::now();
+        found(&mut port, &request);
+        timings.push(start.elapsed().as_millis());
+    }
+    timings.sort_unstable();
+    eprintln!(
+        "2,000 long messages: median {} ms, worst {} ms",
+        timings[2], timings[4]
+    );
+
+    let mut first = Value::Null;
+    let reads = fixture.profiled_reads("messages", || first = found(&mut port, &request));
+    let batches: Vec<_> = reads
+        .iter()
+        .filter_map(|read| {
+            let command = read.get_document("command").ok()?;
+            let filter = command.get_document("filter").ok()?;
+            let id = filter.get_document("_id").ok()?;
+            id.get_array("$in").ok().map(Vec::len)
+        })
+        .collect();
+    assert_eq!(batches, [100, 100]);
+    assert_eq!(first["total"], 200);
+    assert_eq!(first["atLeast"], true);
+
+    let all = pages(&mut port, request);
+    let seen: Vec<_> = all.iter().flat_map(places).map(|(_, id)| id).collect();
+    let expected: Vec<_> = (1..=2_000).rev().map(|id| format!("msg-{id}")).collect();
+    assert_eq!(seen, expected);
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn short_messages_after_long_ones_are_not_read_one_by_one() {
+    let fixture = Fixture::create();
+    let db = fixture.database();
+    let mut port = community(&fixture);
+    let long = format!("apple {}", "漢字".repeat(997));
+    store(&db, COMMUNITY, "general", 1, &times("apple", 1_802));
+    store(&db, COMMUNITY, "general", 1_803, &times(&long, 198));
+    upgrade(&fixture);
+
+    let request = ask("ann", json!({"content":"apple"}));
+    let mut first = Value::Null;
+    let reads = fixture.profiled_reads("messages", || first = found(&mut port, &request));
+    assert!(reads.len() <= 5, "{} reads", reads.len());
+    assert_eq!(first["total"], 200);
+    assert_eq!(first["atLeast"], true);
+    let seen: usize = pages(&mut port, request)
+        .iter()
+        .map(|page| places(page).len())
+        .sum();
+    assert_eq!(seen, 2_000);
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn a_hit_behind_a_whole_budget_of_changed_texts_is_found() {
+    let fixture = Fixture::create();
+    let db = fixture.database();
+    let mut port = community(&fixture);
+    store(&db, COMMUNITY, "general", 1, &times("apple", 300));
+    upgrade(&fixture);
+
+    // An older worker changed these texts and left their words behind.
+    db.collection::<Document>("messages")
+        .update_many(
+            doc! {"_id.seq":{"$gt":1_i64}},
+            doc! {"$set":{"content":"漢字".repeat(1_000)}},
+        )
+        .run()
+        .checked();
+    let all = pages(&mut port, ask("ann", json!({"content":"apple"})));
+    assert_eq!(all[0]["messages"], json!([]));
+    assert_eq!(all[0]["next"]["message"], "msg-101");
+    let seen: Vec<_> = all.iter().flat_map(places).map(|(_, id)| id).collect();
+    assert_eq!(seen, ["msg-1"]);
+    fixture.skip_final_check("simulated obsolete search rows");
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn stale_rows_do_not_name_a_deleted_message_when_a_live_cursor_exists() {
+    let fixture = Fixture::create();
+    let db = fixture.database();
+    let mut port = community(&fixture);
+    store(&db, COMMUNITY, "general", 1, &times("apple", 2_103));
+    upgrade(&fixture);
+
+    // An older worker left a run of over 2,000 stale index rows between hits.
+    db.collection::<Document>("messages")
+        .delete_many(doc! {"_id.seq":{"$gt":1_i64,"$lt":2_103_i64}})
+        .run()
+        .checked();
+    let all = pages(&mut port, ask("ann", json!({"content":"apple"})));
+    assert_eq!(all[0]["next"]["message"], "msg-2103");
+    assert_eq!(all[1]["messages"], json!([]));
+    assert_eq!(all[1]["atLeast"], true);
+    assert!(!all[1]["next"].is_null());
+    let seen: Vec<_> = all.iter().flat_map(places).map(|(_, id)| id).collect();
+    assert_eq!(seen, ["msg-2103", "msg-1"]);
+    assert_eq!(all.last().unwrap()["atLeast"], false);
+    fixture.skip_final_check("simulated obsolete search rows");
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn an_expired_search_does_not_load_another_batch() {
+    let fixture = Fixture::create();
+    let db = fixture.database();
+    let mut port = community(&fixture);
+    store(&db, COMMUNITY, "general", 1, &times("apple", 250));
+    upgrade(&fixture);
+    port.reject(
+        ask("ann", json!({"content":"a b c d e f g h i j k"})),
+        "search_too_many_words",
+    );
+
+    fixture.fail_commands(
+        doc! {"times":1},
+        doc! {"failCommands":["find"],"namespace":"intercord.messages",
+        "blockConnection":true,"blockTimeMS":700},
+    );
+    let reads = fixture.profiled_reads("messages", || {
+        let request = ask("ann", json!({"content":"apple"}));
+        let (reply, _) = within(&mut port, 400, request);
+        assert_eq!(reply["error"], "unavailable");
+        std::thread::sleep(std::time::Duration::from_millis(850));
+    });
+    assert_eq!(reads.len(), 1, "only the already-started read can finish");
+    fixture.fail_commands("off", doc! {});
+    let reply = found(&mut port, &ask("ann", json!({"content":"apple"})));
+    assert_eq!(reply["total"], 250);
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
 fn a_text_that_is_gone_is_never_found() {
     let fixture = Fixture::create();
     let db = fixture.database();

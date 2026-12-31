@@ -201,6 +201,33 @@ defmodule Intercord.Gateway.ThumbnailsTest do
     assert length(String.split(log, "does not answer")) == 2
   end
 
+  test "a caller can give less time, and hears which part ran out" do
+    limits = %{turn_ms: 100, accept_ms: 200, result_ms: 300}
+
+    took = fn result ->
+      started = System.monotonic_time(:millisecond)
+      assert Thumbnails.make(@image, "short", limits) == {:error, result}
+      assert System.monotonic_time(:millisecond) - started < 1_500
+    end
+
+    # Accepted, but never ready. Then ready, but without an answer.
+    service(fn
+      socket, 1 -> :gen_tcp.recv(socket, 0, 2_000)
+      socket, _ -> answer(socket, [])
+    end)
+
+    capture_log(fn ->
+      took.(:unavailable)
+      took.(:no_result)
+      :sys.get_state(Thumbnails)
+    end)
+
+    first = Task.async(fn -> Thumbnails.make(@image, "first") end)
+    assert_receive {:connected, 3}, 2_000
+    took.(:busy)
+    Task.shutdown(first)
+  end
+
   test "another protocol is not a service" do
     service(fn socket, _ -> :gen_tcp.send(socket, ~s({"version":2,"status":"ready"})) end)
     capture_log(fn -> assert Thumbnails.make(@image, "m") == {:error, :unavailable} end)

@@ -5,7 +5,7 @@ use super::{
     *,
 };
 use intercord_storage_mongo::schema::collections;
-use mongodb::bson::RawDocumentBuf;
+use mongodb::bson::{RawDocumentBuf, Timestamp};
 use std::{
     fs::{DirBuilder, File, Permissions},
     os::unix::fs::{symlink, DirBuilderExt, PermissionsExt},
@@ -15,7 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-fn target(fixture: &Fixture) -> PathBuf {
+pub fn target(fixture: &Fixture) -> PathBuf {
     let path = fixture.dir.join("backups");
     DirBuilder::new().mode(0o700).create(&path).unwrap();
     path
@@ -35,12 +35,12 @@ fn backing_up(fixture: &Fixture, target: &Path) -> Command {
     cmd
 }
 
-fn said(output: &Output) -> String {
+pub fn said(output: &Output) -> String {
     let text = |bytes: &[u8]| String::from_utf8(bytes.to_vec()).unwrap();
     text(&output.stdout) + &text(&output.stderr)
 }
 
-fn names(directory: &Path) -> Vec<String> {
+pub fn names(directory: &Path) -> Vec<String> {
     let entries = fs::read_dir(directory).unwrap();
     let mut names: Vec<_> = entries
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
@@ -86,7 +86,7 @@ fn intact(backup: &Path) -> Value {
 }
 
 #[track_caller]
-fn saved(fixture: &Fixture, target: &Path) -> (PathBuf, Value) {
+pub fn saved(fixture: &Fixture, target: &Path) -> (PathBuf, Value) {
     let before = backups(target).len();
     let output = backing_up(fixture, target).output().unwrap();
     assert_eq!(output.status.code(), Some(0), "{}", said(&output));
@@ -121,7 +121,7 @@ fn judged(backups: &[&Path], code: i32, reason: &str) {
 }
 
 /// Change the manifest and one file with rows, with checksums that fit.
-fn reseal(backup: &Path, name: &str, change: impl Fn(&mut Value, &mut Vec<Document>)) {
+pub fn reseal(backup: &Path, name: &str, change: impl Fn(&mut Value, &mut Vec<Document>)) {
     let mut manifest = intact(backup);
     let path = backup.join(format!("rows/{name}.bson"));
     let before = fs::read(&path).unwrap().len();
@@ -159,7 +159,7 @@ fn none(target: &Path, output: Output, reason: &str) {
     assert!(left.iter().all(|name| name.ends_with(".lock")), "{left:?}");
 }
 
-fn rows(backup: &Path, collection: &str) -> Vec<RawDocumentBuf> {
+pub fn rows(backup: &Path, collection: &str) -> Vec<RawDocumentBuf> {
     let bytes = fs::read(backup.join(format!("rows/{collection}.bson"))).unwrap();
     let (mut rest, mut rows) = (&bytes[..], Vec::new());
     while !rest.is_empty() {
@@ -524,6 +524,44 @@ fn a_backup_that_is_not_as_it_was_saved_is_noticed() {
         rows[0].insert("oldestWorker", 99);
     });
     judged(&[&bad], 2, newer);
+    // Whatever else the row says.
+    for name in ["audit", "outbox"] {
+        fresh();
+        reseal(&bad, name, |_, rows| {
+            for row in rows {
+                let id = row.get_document_mut("_id").unwrap();
+                match id.get_document_mut("scope") {
+                    Ok(scope) => scope.insert("community", "other"),
+                    Err(_) => id.insert("community", "other"),
+                };
+            }
+        });
+        judged(&[&bad], 2, "a row in it is not of its community");
+    }
+    for name in ["messages", "policies"] {
+        fresh();
+        reseal(&bad, name, |_, rows| rows.push(rows[0].clone()));
+        judged(&[&bad], 2, "a row in it is there twice");
+    }
+    // MongoDB would refuse the one and change the other.
+    fresh();
+    reseal(&bad, "members", |_, rows| {
+        for row in rows.iter_mut().take(2) {
+            row.insert("discord_id", "1");
+        }
+    });
+    judged(&[&bad], 1, "members with the Discord ID of another one: 1");
+    fresh();
+    reseal(&bad, "upgrades", |_, rows| {
+        rows[0].insert(
+            "later",
+            Timestamp {
+                time: 0,
+                increment: 0,
+            },
+        );
+    });
+    judged(&[&bad], 1, "rows with an empty timestamp: 1");
     fresh();
     reseal(&bad, "nonces", |_, rows| {
         rows[0].insert("poll", "new");
@@ -533,37 +571,192 @@ fn a_backup_that_is_not_as_it_was_saved_is_noticed() {
 
 #[test]
 #[ignore = "supply a pinned local mongod for the private temporary server"]
-fn what_cannot_be_opened_is_not_called_damaged() {
+fn a_loss_since_an_earlier_backup_is_noticed() {
+    let fixture = Fixture::create();
+    let mut port = populate(&fixture);
+    let target = target(&fixture);
+    let (first, _) = saved(&fixture, &target);
+    // Deleted messages, departures and new names are no loss.
+    for request in [
+        say("bob", "general", "more", "more"),
+        delete("bob", "general", "msg-1", "less"),
+        json!({"op":"leave","session":hash("cara")}),
+    ] {
+        let reply = port.send(request);
+        assert_eq!(reply["ok"], true, "{reply}");
+    }
+    // Neither is what expires, nor the word index while --upgrade makes it again.
+    let db = fixture.database();
+    let gone = |name: &str, rows: Document| {
+        let gone = db.collection::<Document>(name).delete_many(rows).run();
+        assert!(gone.checked().deleted_count > 0, "{name}");
+    };
+    gone("audit_log", doc! {});
+    gone("message_search", doc! {});
+    gone("upgrades", doc! {"_id.upgrade":"message-search"});
+    let (second, _) = saved(&fixture, &target);
+    judged(&[&second, &first], 0, "No problems found.");
+    judged(&[&first, &second], 2, "must be an earlier one of the same");
+
+    // --verify alone calls each of these sound.
+    let inline = format!("att-{}", hash("a"));
+    for (name, lost, problem) in [
+        (
+            "audit",
+            doc! {"event":"channel_changed"},
+            "audit: rows that only the earlier",
+        ),
+        (
+            "attachment_nonces",
+            doc! {"attachment":inline},
+            "attachments: more older data",
+        ),
+    ] {
+        let collection = db.collection::<Document>(name);
+        let lost = collection
+            .find_one_and_delete(lost)
+            .run()
+            .checked()
+            .unwrap();
+        let (third, _) = saved(&fixture, &target);
+        judged(&[&third, &second], 1, problem);
+        judged(
+            &[&third, &second],
+            1,
+            "This backup lacks data that the earlier one has",
+        );
+        collection.insert_one(lost).run().checked();
+    }
+    let (last, _) = saved(&fixture, &target);
+    judged(&[&last, &second], 0, "No problems found.");
+    reseal(&last, "role_config", |_, rows| {
+        rows[0].insert("revision", 1_i64);
+    });
+    judged(
+        &[&last, &second],
+        1,
+        "role_config: rows that are older than",
+    );
+    reseal(&last, "audit", |manifest, _| {
+        manifest["community"] = json!("0194ad36-298f-7b7a-aee5-a860e50fef99");
+    });
+    judged(&[&last, &second], 2, "must be an earlier one of the same");
+}
+
+/// Collections that never lose a row, and a number in them that never falls.
+const LASTING: &[(&str, &str)] = &[
+    ("attachments", ""),
+    ("audit", ""),
+    ("channel_tombstones", ""),
+    ("chat_counters", "next"),
+    ("community_settings", "revision"),
+    ("forum_messages", ""),
+    ("forum_nonces", ""),
+    ("forum_threads", "revision"),
+    ("member_timeouts", ""),
+    ("members", "generation"),
+    ("message_changes", ""),
+    ("messages", ""),
+    ("nonces", ""),
+    ("outbox", ""),
+    ("ownership", "revision"),
+    ("policies", "joins"),
+    ("role_config", "revision"),
+];
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn two_backups_are_told_apart() {
     let fixture = Fixture::create();
     drop(populate(&fixture));
     let target = target(&fixture);
-    let (good, _) = saved(&fixture, &target);
+    let (first, _) = saved(&fixture, &target);
+    let (second, _) = saved(&fixture, &target);
+    judged(&[&second, &first], 0, "No problems found.");
+    judged(&[&second, &second], 2, "must be an earlier one of the same");
     let bad = fixture.dir.join("bad");
-    let fresh = || {
+    let fresh = |from: &Path| {
         let _ = fs::remove_dir_all(&bad);
-        let copied = Command::new("cp").arg("-a").args([&good, &bad]).status();
+        let copied = Command::new("cp").arg("-a").args([from, &bad]).status();
         assert!(copied.unwrap().success());
     };
 
+    // The loss of any row that never goes away, and any older version of one.
+    for (name, number) in LASTING {
+        fresh(&second);
+        reseal(&bad, name, |_, rows| drop(rows.remove(0)));
+        let lost = format!("{name}: rows that only the earlier backup has: 1");
+        judged(&[&bad, &first], 1, &lost);
+        judged(
+            &[&bad, &first],
+            1,
+            "This backup lacks data that the earlier",
+        );
+        if !number.is_empty() {
+            fresh(&second);
+            reseal(&bad, name, |_, rows| {
+                rows[0].insert(*number, -1_i64);
+            });
+            let older = format!("{name}: rows that are older than in the earlier backup: 1");
+            judged(&[&bad, &first], 1, &older);
+        }
+    }
+
+    // A bad earlier one is not compared, and the good one gets no blame.
+    let earlier = "The earlier backup cannot be used. ";
+    let refused = |problem: &str| {
+        judged(&[&second, &bad], 2, &format!("{earlier}{problem}"));
+        judged(&[&second, &bad], 2, "That works without an earlier one.");
+    };
+    let damaged = "This is not a complete backup: files in it are missing, changed or extra.";
+    fresh(&first);
+    fs::write(bad.join(".DS_Store"), "x").unwrap();
+    refused(damaged);
+    fresh(&first);
+    let mut rows = fs::read(bad.join("rows/audit.bson")).unwrap();
+    rows[9] ^= 1;
+    fs::write(bad.join("rows/audit.bson"), rows).unwrap();
+    refused(damaged);
+    fs::remove_file(bad.join("manifest.json")).unwrap();
+    refused("This is not a complete backup: it has no manifest.");
+    judged(
+        &[&bad, &first],
+        2,
+        "This is about the newer backup, the first",
+    );
+    fresh(&first);
+    reseal(&bad, "audit", |manifest, _| manifest["format"] = json!(2));
+    refused("A newer version of Intercord made this backup.");
+    // Only its rows say so.
+    fresh(&first);
+    reseal(&bad, "upgrades", |_, rows| {
+        rows[0].insert("oldestWorker", 99);
+    });
+    refused("A newer version of Intercord made this backup.");
+
+    // What cannot be opened is not called damaged or incomplete.
     let gone = "The backup could not be read: not found.";
     let closed = "The backup could not be read: permission denied.";
+    fs::remove_dir_all(&bad).unwrap();
+    refused(gone);
     judged(&[&bad], 2, gone);
     let mode = |path: &Path, mode| {
         fs::set_permissions(path, Permissions::from_mode(mode)).unwrap();
     };
     let parent = fixture.dir.join("closed");
     fs::create_dir(&parent).unwrap();
-    fresh();
+    fresh(&first);
     fs::rename(&bad, parent.join("backup")).unwrap();
     // Opened again before anything can fail, or the test could not clean up.
     mode(&parent, 0);
     let inside = check(&[&parent.join("backup")]);
     mode(&parent, 0o700);
-    fresh();
+    fresh(&first);
     mode(&bad, 0);
     let alone = check(&[&bad]);
+    let compared = check(&[&second, &bad]);
     mode(&bad, 0o700);
-    for output in [inside, alone] {
+    for output in [inside, alone, compared] {
         let said = said(&output);
         assert_eq!(output.status.code(), Some(2), "{said}");
         assert!(said.contains(closed), "{said}");

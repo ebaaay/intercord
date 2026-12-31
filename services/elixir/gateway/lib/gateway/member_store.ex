@@ -59,6 +59,12 @@ defmodule Intercord.Gateway.MemberStore do
   @doc "Whether the worker keeps names and pictures. One from before refuses the fields."
   def profiles?, do: :persistent_term.get({__MODULE__, :profiles}, false)
 
+  @doc """
+  Whether the worker keeps a picture. `:unknown` until a worker has said so, also
+  while it restarts.
+  """
+  def community_icon?, do: :persistent_term.get({__MODULE__, :community_icon}, :unknown)
+
   def with_voice_authority(effect, fun) do
     Process.put(:voice_authority, {:pending, effect})
 
@@ -114,6 +120,10 @@ defmodule Intercord.Gateway.MemberStore do
         %{"ok" => true} = reply -> {:ok, Map.delete(reply, "ok")}
         %{"ok" => false, "error" => "rate_limited"} = reply -> {:error, rate_limit(reply)}
         %{"ok" => false, "error" => "unauthorized", "because" => why} -> removed(why)
+        %{"ok" => false, "error" => "search_too_many_words"} = reply
+        when map_size(reply) == 2 and :erlang.map_get("op", command) == "search" ->
+          {:error, :search_too_many_words}
+
         %{"ok" => false, "error" => error} -> {:error, Map.get(@errors, error, 503)}
         :not_sent -> {:error, :not_sent}
         {:full, wait} -> {:error, {:rate_limited, wait, false}}
@@ -161,6 +171,9 @@ defmodule Intercord.Gateway.MemberStore do
   """
   def removal, do: Process.get(:member_removal)
 
+  @doc "Take over what another process heard from `removal/0` while it asked for this one."
+  def put_removal(why), do: if(why, do: Process.put(:member_removal, why))
+
   @doc "A connection can carry the requests of several people, one after another."
   def forget_removal, do: Process.delete(:member_removal)
 
@@ -183,6 +196,7 @@ defmodule Intercord.Gateway.MemberStore do
   # others of that kind.
   @impl true
   def init(config) do
+    :persistent_term.erase({__MODULE__, :community_icon})
     Process.flag(:trap_exit, true)
     send(self(), :connect)
 
@@ -343,6 +357,7 @@ defmodule Intercord.Gateway.MemberStore do
              (not is_map_key(ping, "historyPagination") or
                 :erlang.map_get("historyPagination", ping) == 1) ->
         :persistent_term.put({__MODULE__, :profiles}, ping["profiles"] == 1)
+        :persistent_term.put({__MODULE__, :community_icon}, ping["communityIcon"] === 1)
         {:noreply, next(%{state | deadlines: ping["deadlines"] == 1, told: nil})}
 
       _ ->
@@ -418,16 +433,19 @@ defmodule Intercord.Gateway.MemberStore do
   defp request_limit(%{op: op}) when op in ["attachment_upload", "attachment_get"],
     do: @max_attachment_request
 
+  defp request_limit(%{op: "icon_set"}), do: 2 * 1024 * 1024
   defp request_limit(_), do: @max_request
 
   defp reply_limit(%{op: op}) when op in ["attachment_upload", "attachment_get"],
     do: @max_attachment_reply
 
   defp reply_limit(%{op: op}) when op in ["directory", "discord_guild"], do: @max_directory_reply
+  defp reply_limit(%{op: "icon_get"}), do: 2 * 1024 * 1024
   defp reply_limit(_), do: @max_reply
 
   # The current command may have been carried out. The waiting ones were not.
   defp disconnect(state, retry \\ @retry) do
+    :persistent_term.erase({__MODULE__, :community_icon})
     if state.port && Port.info(state.port), do: Port.close(state.port)
 
     state =

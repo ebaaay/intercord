@@ -429,18 +429,16 @@ defmodule Intercord.Gateway.Member.DirectoryTest do
              "name" => "Scoped Games",
              "branding" => %{
                "version" => 1,
-               "description" => "Stored description",
-               "icon" => "https://intercord.test/icon.png"
+               "description" => "Stored description"
              },
              "membership" => %{"version" => 1, "direct" => true},
              "signIn" => %{"version" => 1, "issuer" => "https://id.intercord.test"}
            }
   end
 
-  test "a stored description or icon that clients refuse is left out" do
+  test "legacy icon URLs and descriptions clients refuse are left out" do
     for {branding, shown} <- [
-          {%{description: "Re\u202Etro", icon: "https://intercord.test/icon.png"},
-           %{"icon" => "https://intercord.test/icon.png"}},
+          {%{description: "Re\u202Etro", icon: "https://intercord.test/icon.png"}, %{}},
           {%{description: "Games", icon: "https://intercord.test:99999/icon.png"}, %{"description" => "Games"}},
           {%{description: String.duplicate("e\u0301", 100), icon: 1}, %{}}
         ] do

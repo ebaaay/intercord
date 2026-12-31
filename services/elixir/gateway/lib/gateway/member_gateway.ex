@@ -60,6 +60,7 @@ defmodule Intercord.Gateway.MemberGateway do
     DiscordApi,
     Fields,
     Forum,
+    Icon,
     Invites,
     MemberDirectory,
     Messages,
@@ -70,6 +71,7 @@ defmodule Intercord.Gateway.MemberGateway do
     ReadState,
     RoleChanges,
     Roles,
+    Search,
     Settings,
     Voice
   }
@@ -78,7 +80,7 @@ defmodule Intercord.Gateway.MemberGateway do
 
   @doc "Answer one request. The origin is already checked, the session is not."
   @callback dispatch(Plug.Conn.t(), map, method :: String.t(), path) ::
-              {:ok, term} | {:error, term} | {:upgrade, Plug.Conn.t(), term}
+              {:ok, term} | {:error, term} | {:reply, Plug.Conn.t()} | {:upgrade, Plug.Conn.t(), term}
 
   @doc "Whether the route takes a query string."
   @callback query?(method :: String.t(), path) :: boolean
@@ -148,6 +150,9 @@ defmodule Intercord.Gateway.MemberGateway do
                 conn |> put_status(400) |> json(%{error: "Bad Request"})
             end
 
+          {:reply, sent} ->
+            sent
+
           {:ok, :empty} ->
             send_resp(conn, 204, "")
 
@@ -156,6 +161,14 @@ defmodule Intercord.Gateway.MemberGateway do
 
           {:error, error} when is_tuple(path) and elem(path, 0) == :discord ->
             DiscordApi.error(conn, error)
+
+          {:error, {:rate_limited, _, _} = error} when path == {:community, "/search"} ->
+            DiscordApi.error(conn, error)
+
+          {:error, :search_too_many_words} when path == {:community, "/search"} ->
+            conn
+            |> put_status(422)
+            |> json(%{error: "Search supports up to ten different words.", code: "search_too_many_words"})
 
           {:error, {:rate_limited, wait, slowmode}} ->
             # The header has whole seconds, so round up. Never invite a client
@@ -228,10 +241,13 @@ defmodule Intercord.Gateway.MemberGateway do
       ["", "invites" | _] -> {:ok, Invites}
       ["", "moderation" | _] -> {:ok, Moderation}
       ["", "read-state" | _] -> {:ok, ReadState}
+      ["", "search"] -> {:ok, Search}
       ["", "bans" | _] -> {:ok, Bans}
       ["", "audit-log" | _] -> {:ok, AuditLog}
       ["", "roles" | _] -> {:ok, Roles}
       ["", "role-settings" | _] -> {:ok, RoleChanges}
+      ["", "settings", "icon"] -> {:ok, Icon}
+      ["", "icon" | _] -> {:ok, Icon}
       ["", "settings" | _] -> {:ok, Settings}
       ["", "voice" | _] -> {:ok, Voice}
       ["", "attachments" | _] -> {:ok, Attachments}
@@ -623,6 +639,9 @@ defmodule Intercord.Gateway.MemberGateway do
   def attachment_body(conn) do
     read(conn, &RequestBody.read_slowly(&1, @max_attachment_body, @max_attachment_ms))
   end
+
+  @doc "A picture upload has a 2 MiB JSON body."
+  def icon_body(conn), do: read(conn, &RequestBody.read_slowly(&1, 2 * 1024 * 1024, 45_000))
 
   defp read(conn, read_body) do
     with [type] <- get_req_header(conn, "content-type"),

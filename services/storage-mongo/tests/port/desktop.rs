@@ -198,9 +198,20 @@ fn process_ids(service: &mut Service, host: &Fixture) -> [u32; 3] {
     ]
 }
 
+pub(super) fn gateway_keys(host: &Fixture, public_key: &[u8]) {
+    use std::{fs, os::unix::fs::PermissionsExt};
+
+    fs::write(host.dir.join("public"), public_key).unwrap();
+    let admission = host.dir.join("admission");
+    let mut key = [0; 32];
+    getrandom::fill(&mut key).unwrap();
+    fs::write(&admission, key).unwrap();
+    fs::set_permissions(admission, fs::Permissions::from_mode(0o400)).unwrap();
+}
+
 // Invoked only by the client harness, never by the regular port test set.
 fn client_harness(public_key: &Path) {
-    use std::{fs, os::unix::fs::PermissionsExt};
+    use std::fs;
 
     let mut host = Fixture::create();
     let neighbour = "https://garden.intercord.test";
@@ -209,12 +220,7 @@ fn client_harness(public_key: &Path) {
     if both {
         assert!(host.open_at(neighbour, second, "Fixture Garden"));
     }
-    fs::copy(public_key, host.dir.join("public")).unwrap();
-    let admission = host.dir.join("admission");
-    let mut key = [0; 32];
-    getrandom::fill(&mut key).unwrap();
-    fs::write(&admission, key).unwrap();
-    fs::set_permissions(admission, fs::Permissions::from_mode(0o400)).unwrap();
+    gateway_keys(&host, &fs::read(public_key).unwrap());
     let scopes = [(ORIGIN, super::COMMUNITY), (neighbour, second)];
     let launch = |host: &Fixture, previous: &[[u32; 3]]| {
         let (mut services, mut ports, mut processes) = (Vec::new(), Vec::new(), Vec::new());
@@ -415,7 +421,7 @@ fn start_gateway(
     )
 }
 
-fn start_gateway_with(
+pub(super) fn start_gateway_with(
     host: &Fixture,
     origin: &str,
     issuer: &str,

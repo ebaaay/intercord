@@ -196,6 +196,19 @@ defmodule Intercord.Gateway.MemberStoreTest do
     assert %{port: ^port, current: nil} = :sys.get_state(pid)
   end
 
+  test "the largest picture fits both ways" do
+    fake(store(), true)
+    # 1,100,000 bytes as base64, with the other fields.
+    size = 4 * div(1_100_000 + 2, 3) + 500
+    assert {:ok, %{"fill" => fill}} = MemberStore.request(%{op: "icon_get", bytes: size})
+    assert byte_size(fill) > size - 100
+
+    command = %{op: "icon_set", image: String.duplicate("A", size)}
+    assert {:ok, %{"length" => length}} = MemberStore.request(command)
+    assert length > size
+    assert MemberStore.request(%{command | op: "echo"}) == {:error, 413}
+  end
+
   test "64 callers at once cannot get past the queue limit" do
     pid = store()
     fake(pid, true)
@@ -499,6 +512,18 @@ defmodule Intercord.Gateway.MemberStoreTest do
     assert MemberStore.request(%{op: "exit"}) == {:error, 503}
     assert MemberStore.request(%{op: "echo"}) == {:error, :not_sent}
     assert echoed() == %{"op" => "echo"}
+  end
+
+  @tag skip: @unix_only
+  test "nobody knows whether there are pictures until a worker has answered" do
+    on_exit(fn -> :persistent_term.erase({MemberStore, :community_icon}) end)
+    started("icon")
+    assert eventually(fn -> MemberStore.community_icon?() == true end, 500)
+
+    executable("older")
+    assert MemberStore.request(%{op: "exit"}) == {:error, 503}
+    assert MemberStore.community_icon?() == :unknown
+    assert eventually(fn -> MemberStore.community_icon?() == false end, 500)
   end
 
   @tag skip: @unix_only

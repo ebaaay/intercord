@@ -24,6 +24,8 @@ defmodule Intercord.Gateway.Application do
             {Intercord.Gateway.VoiceLeases, []},
             ReadFeed,
             {Intercord.Gateway.UploadSlots, []},
+            {Intercord.Gateway.SearchLimit, []},
+            Intercord.Gateway.CommunityIcon,
             NoticeTurns,
             UnreadFeed,
             LiveFrames,

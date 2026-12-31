@@ -43,6 +43,16 @@ impl AttachmentObjects {
         matches!(&real, [Ok(path), Ok(root)] if path.starts_with(root))
     }
 
+    /// Whether files made here belong to the user of the directory.
+    pub(super) fn own(&self) -> bool {
+        self.directory.metadata().is_ok_and(|meta| own(&meta))
+    }
+
+    /// What the files of this community are called, for the operator.
+    pub(super) fn pattern(&self) -> String {
+        format!("{}/{}-*", self.root.display(), self.scope)
+    }
+
     /// Whether the directory holds any file of this community.
     pub(super) fn any(&self) -> io::Result<bool> {
         for file in fs::read_dir(&self.root)? {
@@ -135,6 +145,19 @@ pub(super) fn private_directory(meta: &fs::Metadata) -> bool {
 
 #[cfg(not(unix))]
 pub(super) fn private_directory(_: &fs::Metadata) -> bool {
+    false
+}
+
+/// Whether it belongs to the user that runs this. An administrator can write to
+/// the directories of others, but the owner could not read those files.
+#[cfg(unix)]
+pub(super) fn own(meta: &fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    fs::metadata("/proc/self").is_ok_and(|me| me.uid() == meta.uid())
+}
+
+#[cfg(not(unix))]
+pub(super) fn own(_: &fs::Metadata) -> bool {
     false
 }
 

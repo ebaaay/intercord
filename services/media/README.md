@@ -2,7 +2,7 @@
 
 `intercord-media` turns one image into a small one. It is a separate process because image files from strangers are a common way to attack a program. It has no network, database or secrets, and it never learns who sent the image.
 
-**It is off, and nothing uses it yet.** The gateway [can ask it for a thumbnail](../elixir/gateway/lib/gateway/thumbnails.ex). Storing thumbnails and showing them to members come in later changes.
+**The [community host](../../deploy/host/README.md) installs it and connects the gateway to it.** The gateway [asks it for a thumbnail](../elixir/gateway/lib/gateway/thumbnails.ex) when a member changes the picture of the community. Without it, that picture can still be shown and removed, and everything else works. Thumbnails of attachments come in later changes.
 
 ## What it does
 
@@ -63,6 +63,8 @@ Both sizes are those of the upright image. The reasons are `invalid_request`, `u
 - **Do not take `ok` for undamaged.** A damaged or cut JPEG can give a gray or garbled picture, as in browsers.
 
 ## Install
+
+`deploy/host/intercord-host.sh` does all of this for a community host. Do not do it by hand there. The steps below are for any other gateway.
 
 Build with `cargo build --locked --release` in this directory. Then run as root from the repository root:
 

@@ -18,6 +18,7 @@ mod channel_permissions;
 mod channel_readers;
 mod chat;
 mod chat_commands;
+mod community_icon;
 mod community_settings;
 mod config;
 mod departure;
@@ -54,7 +55,7 @@ mod wire;
 mod wire_ids;
 
 pub use access::Access;
-pub use backup::{run_backup, run_check_backup};
+pub use backup::{run_backup, run_check_backup, run_remove_unfinished_restore, run_restore};
 pub use dispatch::{commands, Command};
 use dispatch::{Feature, Runner, Worker};
 pub use init::{explain_usage, run_init};
@@ -95,6 +96,7 @@ enum Failure {
     RateLimited(chat::RateLimit),
     /// A limit on how many may exist. Waiting alone does not help.
     TooMany,
+    SearchTooManyWords,
     Invalid,
     Unavailable,
     Unknown,
@@ -182,6 +184,7 @@ const FEATURES: &[Feature] = &[
     channel_permissions::FEATURE,
     channel_readers::FEATURE,
     chat_commands::FEATURE,
+    community_icon::FEATURE,
     community_settings::FEATURE,
     departure::FEATURE,
     directory::FEATURE,
@@ -229,6 +232,10 @@ pub fn run_port(
         let cleanup = host.store.during(&deadline);
         let worker = Worker::new(host.store, host.attachment_limits, host.attachment_objects);
         if !worker.ready() {
+            // Not for the gateway, which tries again every second.
+            if check && worker.restoring() {
+                let _ = writeln!(errors, "{}", init::Refusal::Restoring);
+            }
             return match worker.upgrade_mismatch() {
                 Some(mismatch) => {
                     let _ = writeln!(errors, "{mismatch}");

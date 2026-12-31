@@ -13,7 +13,9 @@ use intercord_storage::ownership::{Consent, Owner};
 use intercord_storage::roles::{
     Assignment, Channel, Config, ForumConfig, ForumTag, Overwrite, Role,
 };
-use mongodb::bson::{doc, spec::BinarySubtype, Binary, Bson, Document};
+use mongodb::bson::{
+    doc, spec::BinarySubtype, Binary, Bson, Document, RawBsonRef, RawDocument, RawDocumentBuf,
+};
 
 pub(super) struct CommunitySettings {
     pub name: String,
@@ -454,6 +456,24 @@ pub(super) fn key_bounds(scope: Scope) -> [Document; 2] {
 pub(super) fn of_community(scope: Scope) -> Document {
     let [first, last] = key_bounds(scope);
     doc! { "_id": { "$gte": first, "$lt": last } }
+}
+
+/// Whether the key of a row begins with this community. The audit log has it one
+/// level down.
+pub(super) fn owns(scope: Scope, row: &RawDocument) -> bool {
+    let Ok(own) = RawDocumentBuf::from_document(&key(scope)) else {
+        return false;
+    };
+    // Both without the length at the start, and ours without the end.
+    let own = &own.as_bytes()[4..own.as_bytes().len() - 1];
+    let begins = |key: &RawDocument| key.as_bytes()[4..].starts_with(own);
+    let Ok(id) = row.get_document("_id") else {
+        return false;
+    };
+    match id.iter().next() {
+        Some(Ok(("scope" | "member", RawBsonRef::Document(key)))) => begins(key),
+        _ => begins(id),
+    }
 }
 
 pub(super) fn member_key(member: Member) -> Document {

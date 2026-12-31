@@ -13,8 +13,22 @@ if [[ ${RUNNER_ENVIRONMENT:-} != github-hosted ]]; then
 fi
 root=$(readlink -f -- "$(dirname -- "${BASH_SOURCE[0]}")/../../..")
 
-sudo apt-get update -qq
-sudo apt-get install -qq -y lxc uidmap >/dev/null
+if sudo test -e /var/lib/lxc/intercord; then echo 'There is a container already.' >&2; exit 1; fi
+# A download that hangs would otherwise use up the time of the whole run and say
+# nothing.
+twice() { # WHAT COMMAND...
+    local try
+    for try in 1 2; do
+        echo "== $1"
+        if "${@:2}" >/dev/null; then return; fi
+        echo "No success, try $try of 2." >&2
+    done
+    return 1
+}
+packages='dpkg --configure -a
+    timeout -k 10 90 apt-get update -qq
+    DEBIAN_FRONTEND=noninteractive timeout -k 10 180 apt-get install -qq -y'
+twice 'install LXC' sudo sh -ec "$packages lxc uidmap"
 for file in /etc/subuid /etc/subgid; do
     grep -q '^root:100000:65536$' $file || echo root:100000:65536 | sudo tee -a $file >/dev/null
 done
@@ -32,7 +46,9 @@ lxc.apparmor.allow_nesting = 1
 lxc.cgroup2.memory.max = 3221225472
 lxc.cgroup2.cpuset.cpus = 0-1
 CONF
-sudo lxc-create -n intercord -f /etc/lxc/intercord.conf -t download -- -d debian -r trixie -a amd64 >/dev/null
+twice 'get the image of Debian 13' sudo sh -ec 'rm -rf /var/lib/lxc/intercord
+    timeout -k 10 120 lxc-create -n intercord -f /etc/lxc/intercord.conf -t download -- \
+        -d debian -r trixie -a amd64'
 sudo chmod 755 /var/lib/lxc /var/lib/lxc/intercord
 
 inside=/var/lib/lxc/intercord/rootfs
@@ -62,10 +78,9 @@ sudo lxc-start -n intercord
 online() { in_container timeout 5 bash -c ': >/dev/tcp/deb.debian.org/80' 2>/dev/null; }
 for _ in {1..60}; do if online; then break; fi; sleep 1; done
 online || { echo 'The container has no network.' >&2; exit 1; }
-in_container sh -ec 'apt-get update -qq
-    DEBIAN_FRONTEND=noninteractive apt-get install -qq -y \
-    bsdutils ca-certificates curl iproute2 nginx openssl procps python3 util-linux xxd >/dev/null
-    systemctl disable --now nginx >/dev/null 2>&1
+twice 'install packages in the container' in_container sh -ec "$packages \
+    bsdutils ca-certificates curl iproute2 nginx openssl procps python3 util-linux xxd"
+in_container sh -ec 'systemctl disable --now nginx >/dev/null 2>&1
     useradd -M -s /bin/bash runner
     mkdir -p /home/runner
     chown runner /home/runner

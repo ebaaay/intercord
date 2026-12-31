@@ -6,7 +6,7 @@
 //! itself, because an older worker may have left outdated words behind.
 use super::{
     access::{Access, Policy},
-    chat::{valid_content, Message, MessageId},
+    chat::{valid_content, Message, MessageId, MAX_CONTENT_CHARS},
     corrupt,
     dispatch::{member, Context, Feature, MemberCommand},
     pairwise,
@@ -27,6 +27,8 @@ use std::{
 const PAGE: usize = 25;
 /// Rows of the index that one request looks at.
 const WALK: usize = 2_000;
+const TEXT_BUDGET: usize = 400_000;
+const MESSAGE_BATCH: usize = 100;
 /// Which word is the rarest is only asked up to here.
 const COUNT: i64 = 1_000;
 const MAX_WORDS: usize = 10;
@@ -153,7 +155,10 @@ impl MemberCommand for Search {
                 return Err(Failure::Invalid);
             }
             words = tokens(content);
-            if words.is_empty() || words.len() > MAX_WORDS {
+            if words.len() > MAX_WORDS {
+                return Err(Failure::SearchTooManyWords);
+            }
+            if words.is_empty() {
                 return Err(Failure::Invalid);
             }
         }
@@ -198,6 +203,7 @@ impl Store<'_> {
         query: &Query,
         readable: &[String],
     ) -> MongoResult<Reply> {
+        self.still_wanted()?;
         if !self.has_step(session, STEP)? {
             return Ok(Err(Failure::Unavailable));
         }
@@ -208,33 +214,54 @@ impl Store<'_> {
             cut = more;
             // A row that is wrong would say what a deleted text was about.
             // So the walk goes on from one that is right, if there is any.
-            let mut last = places.last().cloned();
-            let mut messages = self.messages_at(session, &places)?;
-            for place in places {
-                let key = (place.channel.clone(), place.message.0);
-                let Some(message) = messages.remove(&key) else {
-                    continue;
-                };
-                let mut words = tokens(&message.content);
-                words.insert(author_token(&message.author_id));
-                if !words.contains(rarest) {
-                    continue;
+            let (mut scanned, mut last, mut remaining) = (0, None, TEXT_BUDGET);
+            while scanned < places.len() {
+                self.still_wanted()?;
+                // Stop while the longest possible batch still fits. Smaller ones
+                // would read the rest almost one by one.
+                if remaining < MESSAGE_BATCH * MAX_CONTENT_CHARS {
+                    cut = true;
+                    break;
                 }
-                if query.words.is_subset(&words) {
-                    total += 1;
-                    if hits.len() < PAGE {
-                        let channel = key.0;
-                        hits.push(Hit { channel, message });
-                        next = Some(place.clone());
+                let count = MESSAGE_BATCH.min(places.len() - scanned);
+                let batch = &places[scanned..scanned + count];
+                let mut messages = self.messages_at(session, batch)?;
+                for place in batch {
+                    self.still_wanted()?;
+                    let key = (place.channel.clone(), place.message.0);
+                    let Some(message) = messages.remove(&key) else {
+                        continue;
+                    };
+                    remaining -= message.content.chars().count();
+                    let mut words = tokens(&message.content);
+                    words.insert(author_token(&message.author_id));
+                    if !words.contains(rarest) {
+                        continue;
                     }
+                    if query.words.is_subset(&words) {
+                        total += 1;
+                        if hits.len() < PAGE {
+                            hits.push(Hit {
+                                channel: key.0,
+                                message,
+                            });
+                            next = Some(place.clone());
+                        }
+                    }
+                    last = Some(place);
                 }
-                last = Some(place);
+                scanned += count;
             }
             if total <= PAGE {
-                next = last.filter(|_| cut);
+                next = if cut {
+                    last.or_else(|| places[..scanned].last()).cloned()
+                } else {
+                    None
+                };
             }
         }
         for channel in readable {
+            self.still_wanted()?;
             let shown = hits.iter_mut().filter(|hit| hit.channel == *channel);
             self.mark_deleted_parents(session, channel, shown.map(|hit| &mut hit.message))?;
         }
@@ -266,6 +293,7 @@ impl Store<'_> {
         }
         let mut rarest: Option<(i32, &String)> = None;
         for word in &query.words {
+            self.still_wanted()?;
             let rows = self.db.collection::<Document>(SEARCH);
             let mut counted = rows
                 .aggregate([
@@ -314,6 +342,7 @@ impl Store<'_> {
         };
         let mut places = Vec::new();
         for (range, order) in ranges {
+            self.still_wanted()?;
             let left = WALK - places.len();
             if left == 0 {
                 break;
@@ -331,6 +360,7 @@ impl Store<'_> {
                 .session(&mut *session)
                 .run()?;
             for row in rows.iter(session) {
+                self.still_wanted()?;
                 places.push(Place::read(&row?)?);
             }
         }
@@ -368,6 +398,7 @@ impl Store<'_> {
             .session(&mut *session)
             .run()?;
         for row in rows.iter(session) {
+            self.still_wanted()?;
             let row = row?;
             let key = row.get_document("_id").map_err(|_| corrupt())?;
             let channel = key.get_str("channel").map_err(|_| corrupt())?;

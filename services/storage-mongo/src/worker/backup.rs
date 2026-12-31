@@ -12,12 +12,14 @@
 //!     rows/<collection>.bson      BSON documents, one after another
 //!     files/<sha256>              attachment files
 //! ```
+pub(super) mod restore;
 mod saved;
 
+pub use restore::{run_remove_unfinished_restore, run_restore};
 pub use saved::run_check_backup;
 
 use super::{
-    attachment_objects::{create_staging, private_directory, AttachmentObjects},
+    attachment_objects::{create_staging, own, private_directory, AttachmentObjects},
     chat, configured,
     init::Refusal,
     schema::collections,
@@ -118,12 +120,8 @@ fn lock(root: &Path, community: &str) -> Result<File, Refusal> {
     }
     // An administrator can write here too, but then the owner could not read it.
     // Compared first, because a lock file of theirs would stop the owner's runs.
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if !fs::metadata("/proc/self").is_ok_and(|me| me.uid() == meta.uid()) {
-            return Err(Refusal::Backups("belongs to another system user"));
-        }
+    if !own(&meta) {
+        return Err(Refusal::Backups("belongs to another system user"));
     }
     let path = root.join(format!(".intercord-{community}.lock"));
     let lock = match create_staging(&path) {
@@ -259,7 +257,7 @@ impl Store<'_> {
             files.insert(collection.name, file);
         }
         let mut upgrades = Vec::new();
-        let mut survey = self.survey(|collection, row| {
+        let mut survey = self.survey(None, |collection, row| {
             if collection.name == UPGRADES {
                 let row = row.try_into().ok();
                 upgrades.extend(row.and_then(|row| Some(upgrade::finished_step(&row).ok()?.0)));
