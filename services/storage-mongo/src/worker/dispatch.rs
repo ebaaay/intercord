@@ -149,6 +149,22 @@ pub(super) trait MemberCommand: Request {
         Ok(())
     }
 
+    /// How long this request may work on an addition to its answer.
+    fn addition_time(_: &Self::Input) -> Option<Duration> {
+        None
+    }
+
+    /// Fields that replace those of the answer, for work that may take long.
+    /// Runs in a transaction of its own after the command's has committed, with
+    /// every check again. If it fails or is late, the answer goes out as it is.
+    fn addition(
+        _: &Self::Input,
+        _: &mut Context<'_>,
+        _: <Self::Policy as Policy>::Granted,
+    ) -> MongoResult<Reply> {
+        Ok(Err(Failure::Unavailable))
+    }
+
     /// Runs once the session and the policy have passed. A transaction that
     /// has to start over runs it again, so anything outside the database
     /// belongs in `ctx.after`.
@@ -212,8 +228,20 @@ pub(super) const fn member<C: MemberCommand>() -> Command {
                 C::slow_part(&input, worker.attachment_objects.as_ref())?;
             }
         }
-        let (reply, after) = worker.authorized::<C>(store, &grant, &input, C::run)?;
+        let (mut reply, after) = worker.authorized::<C>(store, &grant, &input, C::run)?;
         worker.finish(grant.id, after);
+        if let Some(time) = C::addition_time(&input) {
+            // Leave time for the answer: what was committed must not get lost.
+            let own = Attempt::within(time.min(store.time_left() / 2));
+            let store = store.during(&own);
+            if let Ok((Value::Object(added), _)) =
+                worker.authorized::<C>(&store, &grant, &input, C::addition)
+            {
+                for (field, value) in added {
+                    reply[field] = value;
+                }
+            }
+        }
         Ok(reply)
     });
     registered.settled = C::NEEDS_SETTLED;

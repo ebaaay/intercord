@@ -160,7 +160,9 @@ pin of a deleted message, and the repair worker removes it.
 A page needs the mentions of its messages, and counting needs the messages of one
 target after a position. So there are two tables: one by channel and message, as
 the MongoDB row, and one with the partition (origin, community, target, channel)
-and the message as its clustering key. The second is written after the message and
+and the message as its clustering key. The read state counts at most 100 rows after
+the position in the partitions of each target and channel, and a message with two
+targets of the member counts once. The second table is written after the message and
 can be left behind, so a reader ignores a row whose message is gone or has another
 edit time.
 

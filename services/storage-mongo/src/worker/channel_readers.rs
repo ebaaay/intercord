@@ -6,8 +6,9 @@ use super::{
     chat::exact_key,
     corrupt,
     dispatch::{gateway, Feature, GatewayCommand, Worker},
+    mention_counts::{mine, Span},
     rows, valid_id,
-    wire::{request, Digest},
+    wire::{optional_non_null, request, Digest},
     Failure, Reply,
 };
 use crate::{classify, run_transaction, Attempt, Store, DEFAULT_TIME};
@@ -17,7 +18,7 @@ use intercord_storage::{
 };
 use mongodb::bson::{doc, Bson, Document};
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap};
 
 /// The gateway splits a longer list. Each part is one snapshot.
@@ -28,17 +29,34 @@ const MAX_ASKED: usize = 256;
 pub(super) struct ChannelReaders {
     pub channel: String,
     pub sessions: Vec<Digest>,
+    /// New messages. The answer then says how many of them mention each member.
+    #[serde(default, deserialize_with = "optional_non_null")]
+    pub messages: Option<Span>,
 }
 
 request!(
     ChannelReaders,
     "channel_readers",
-    optional: [],
-    example: { "channel": "general", "sessions": ["b".repeat(64)] }
+    optional: ["messages"],
+    example: { "channel": "general", "sessions": ["b".repeat(64)],
+        "messages": { "from": "msg-1", "to": "msg-2" } }
 );
 
 fn key(scope: Scope<'_>, id: &str) -> Document {
     rows::member_key(Member { scope, id })
+}
+
+impl ChannelReaders {
+    /// For each session the number of mentions, or nothing if it may not read.
+    fn answer(&self, readers: &[Option<usize>]) -> Value {
+        let allowed: Vec<_> = readers.iter().map(Option::is_some).collect();
+        let mut answer = json!({"ok": true, "allowed": allowed});
+        if self.messages.is_some() {
+            let mentions = readers.iter().map(|mentions| mentions.unwrap_or(0));
+            answer["mentions"] = mentions.collect();
+        }
+        answer
+    }
 }
 
 impl GatewayCommand for ChannelReaders {
@@ -46,7 +64,10 @@ impl GatewayCommand for ChannelReaders {
     const NEEDS_SETTLED: bool = false;
 
     fn run(self, worker: &Worker<'_>, store: &Store<'_>) -> Reply {
-        if !valid_id(&self.channel) || !(1..=MAX_ASKED).contains(&self.sessions.len()) {
+        if !valid_id(&self.channel)
+            || !(1..=MAX_ASKED).contains(&self.sessions.len())
+            || self.messages.is_some_and(|span| !span.valid())
+        {
             return Err(Failure::Invalid);
         }
         store.stored_nothing();
@@ -57,7 +78,7 @@ impl GatewayCommand for ChannelReaders {
             .map(|grant| grant.member.as_str())
             .collect();
         if people.is_empty() {
-            return Ok(json!({"ok": true, "allowed": vec![false; grants.len()]}));
+            return Ok(self.answer(&vec![None; grants.len()]));
         }
         let keys: Vec<Bson> = people
             .iter()
@@ -68,14 +89,14 @@ impl GatewayCommand for ChannelReaders {
             .attempt
             .clone()
             .unwrap_or_else(|| Attempt::within(DEFAULT_TIME));
-        let allowed: Vec<bool> = run_transaction(&mut session, &deadline, |session| {
+        let readers: Vec<Option<usize>> = run_transaction(&mut session, &deadline, |session| {
             store
                 .read(session, "policies", rows::key(store.scope))?
                 .ok_or_else(corrupt)?;
             let config = store.roles(session)?;
             let (owner, owner_generation) = store.ownership_binding(session)?;
             if !config.channels.iter().any(|entry| entry.id == self.channel) {
-                return Ok(vec![false; grants.len()]);
+                return Ok(vec![None; grants.len()]);
             }
             store.still_wanted()?;
             let mut cursor = store
@@ -105,13 +126,17 @@ impl GatewayCommand for ChannelReaders {
                     active.insert(id.to_owned(), (generation, discord_id));
                 }
             }
+            let alerts = match self.messages {
+                Some(span) => store.alerts(session, &self.channel, span)?,
+                None => Vec::new(),
+            };
             grants
                 .iter()
                 .map(|grant| {
                     // The same rules as for every command of a signed-in member. A
                     // running timeout leaves the right to read, so it is not asked for.
                     let Some(grant) = grant.as_ref().filter(|grant| grant.deadline.live()) else {
-                        return Ok(false);
+                        return Ok(None);
                     };
                     let current =
                         active
@@ -122,16 +147,17 @@ impl GatewayCommand for ChannelReaders {
                                         || grant.discord_id == *discord_id)
                             });
                     if !current || owner == grant.member && owner_generation != grant.revision {
-                        return Ok(false);
+                        return Ok(None);
                     }
                     let actor = Some((grant.member.as_str(), grant.revision));
-                    roles::can_read(&config, actor, Some(&owner), &self.channel)
-                        .map_err(|_| corrupt())
+                    let may = roles::can_read(&config, actor, Some(&owner), &self.channel)
+                        .map_err(|_| corrupt())?;
+                    Ok(may.then(|| mine(&alerts, &config, &grant.member, grant.revision)))
                 })
                 .collect()
         })
         .map_err(classify)?;
-        Ok(json!({"ok": true, "allowed": allowed}))
+        Ok(self.answer(&readers))
     }
 }
 

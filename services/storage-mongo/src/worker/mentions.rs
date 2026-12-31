@@ -33,8 +33,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) const MENTIONS: &str = "message_mentions";
 pub(super) const STEP: &str = "message-mentions";
-const EVERYONE: &str = "everyone";
-const ROLE: &str = "role:";
+pub(super) const EVERYONE: &str = "everyone";
+pub(super) const ROLE: &str = "role:";
 
 pub(super) const FEATURE: Feature = Feature {
     commands: &[],

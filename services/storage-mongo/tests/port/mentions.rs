@@ -12,11 +12,11 @@ use super::{
 const READ: u64 = 1 << 10 | 1 << 16;
 const EVERYONE: u64 = 1 << 17;
 
-fn user(member: &str) -> String {
+pub fn user(member: &str) -> String {
     format!("<@{}>", canonical(member))
 }
 
-fn rows(db: &Database) -> Vec<Document> {
+pub fn rows(db: &Database) -> Vec<Document> {
     let rows = db.collection::<Document>("message_mentions");
     let rows = rows.find(doc! {}).sort(doc! {"_id":1}).run().checked();
     rows.map(Checked::checked).collect()
@@ -40,14 +40,14 @@ fn targets(db: &Database, message: &Value) -> Vec<String> {
     listed(db, message, "targets")
 }
 
-fn pinging(mut request: Value, mention: impl Into<Value>) -> Value {
+pub fn pinging(mut request: Value, mention: impl Into<Value>) -> Value {
     request["mentionAuthor"] = mention.into();
     request
 }
 
 /// The ID that a mention of this role needs.
 #[track_caller]
-fn role_id(port: &mut Port, role: &str) -> String {
+pub fn role_id(port: &mut Port, role: &str) -> String {
     let guild = port.send(super::discord_guild::request("owner", COMMUNITY));
     let mut request = json!({"op":"directory","session":hash("owner")});
     let plain = port.send(request.clone())["head"]["roles"].clone();
@@ -91,7 +91,7 @@ fn seen(port: &mut Port, seed: &str) -> Vec<Value> {
 }
 
 /// `moderators` with these rights for everyone.
-fn rights(seed: &str, revision: i64, mods: &[&str], everyone: u64, given: u64) -> Value {
+pub fn rights(seed: &str, revision: i64, mods: &[&str], everyone: u64, given: u64) -> Value {
     let mut request = moderators(seed, revision, mods, given, json!([]));
     request["roles"][0]["permissions"] = json!((everyone | READ | 1 << 11).to_string());
     request
