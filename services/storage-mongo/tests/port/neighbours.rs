@@ -134,6 +134,7 @@ fn no_command_reads_the_rows_of_other_communities() {
         json!({"op":"invite_create","session":hash("a"),"digest":hash(code),"max_age":3600,
         "max_uses":1,"request_id":code})
     };
+    ok(community_icon::set("a", None, Some("one"), "p-1"));
     let made = ok(invite("i-1"))["invite"]["id"].clone();
 
     let by = |op: &str, seed: &str| json!({"op":op,"session":hash(seed)});
@@ -250,6 +251,8 @@ fn no_command_reads_the_rows_of_other_communities() {
         shift,
         remove,
         by("editable_settings", "a"),
+        json!({"op":"icon_get"}),
+        community_icon::set("a", Some("one"), Some("two"), "p-2"),
         json!({"op":"update_settings","session":hash("a"),"revision":0,
             "from":{"name":"Retro Games","description":DESCRIPTION,"direct":true},
             "name":"Arcade","description":DESCRIPTION,"direct":true,"request_id":"s-1"}),
@@ -322,7 +325,7 @@ fn no_command_reads_the_rows_of_other_communities() {
     not_logged.sort_unstable();
     assert_eq!(
         logged.join(" "),
-        "apply_timeout ban create_channel delete_channel forum_update invite_create \
+        "apply_timeout ban create_channel delete_channel forum_update icon_set invite_create \
          invite_revoke kick member_role message_delete move_channel remove_timeout \
          replace_channels replace_roles role_create role_delete role_move role_update \
          sync_channel_permissions transfer_ownership unban update_channel \

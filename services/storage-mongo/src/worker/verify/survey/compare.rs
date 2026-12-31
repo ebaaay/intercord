@@ -23,7 +23,7 @@ impl Survey<'_> {
         for (collection, what) in self.older_data() {
             self.note(collection, what);
         }
-        for (collection, what) in self.set_by_hand() {
+        for (collection, what) in self.set_by_hand().into_iter().chain(self.other_icon()) {
             self.note(collection, what);
         }
         for _ in self.single_changes()..self.role_changes.len() {
@@ -49,6 +49,7 @@ impl Survey<'_> {
         let problems = [
             self.single_rows(),
             self.settings(),
+            self.icon(),
             self.roles(),
             self.people(),
             self.owner(),
@@ -200,6 +201,36 @@ impl Survey<'_> {
             "settings older than the audit history",
         );
         found.then_some(problem).into_iter().collect()
+    }
+
+    /// The picture that is there has the record of the change that set it.
+    fn icon(&self) -> Vec<Problem> {
+        let problem = ("audit", "changes of the picture that are missing");
+        let unknown = self.icon.is_some() && !self.icons_set().contains(&self.icon);
+        unknown.then_some(problem).into_iter().collect()
+    }
+
+    fn icons_set(&self) -> HashSet<&Option<String>> {
+        self.icon_changes.iter().map(|(_, [_, to])| to).collect()
+    }
+
+    /// An operator may delete the row or put a picture there. A change after
+    /// that names it as the one before, and receipts stay for ever.
+    fn other_icon(&self) -> Vec<Problem> {
+        let (mut found, set) = (Vec::new(), self.icons_set());
+        let mut replaced = self.icon_changes.iter().map(|(_, [from, _])| from);
+        if replaced.any(|icon| icon.is_some() && !set.contains(icon)) {
+            found.push(("audit", "a replaced picture that no change set"));
+        }
+        let last = self.icon_changes.iter().max_by_key(|(at, _)| at);
+        let differs = last.is_some_and(|(_, [_, to])| *to != self.icon);
+        if differs && !self.unread("community_icons") {
+            found.push((
+                "community_icons",
+                "not the picture of the last change, so changed by hand or lost",
+            ));
+        }
+        found
     }
 
     fn roles(&self) -> Vec<Problem> {

@@ -214,6 +214,7 @@ It reads all rows as they were at one moment, so the community can stay in use, 
 - a gap in the numbers of a channel's messages or changes, and read marks beyond the last message,
 - messages, uploads, forum text and threads that differ from their receipt or last edit, for example a private thread that became public, and a thread that is not in the state its last update left,
 - a message counter that is lower than the rows it counted,
+- the community's picture: its SHA-256, type and sides, and the audit row of the change that set it,
 - every attachment: its row, its receipt, its file, the SHA-256 of its content, and that nobody but the uploader can open one that is in no message.
 
 | Exit code | Meaning |
@@ -243,16 +244,18 @@ A line that starts with `Note` is not damage:
 - `messages without their words`, `words without their message` and `the word index is not complete` are about [message search](#the-word-index). `--upgrade` corrects all three.
 - `changes that the audit history does not describe` are made by `replace_roles`, by `replace_channels` and by an `--upgrade` that grants `ATTACH_FILES`. From then on, roles and channels are never compared with their history, and damage in them that the worker accepts goes unnoticed. The audit row of a role or channel change that is lost has the same effect. If the community never had one of the three, treat the note as a loss.
 - `values that differ from the last save` and `values that clients cannot show` are community settings that were changed in the database. If nobody did that, treat the note as damage.
+- `not the picture of the last change` means that the picture was removed or replaced in the database. If nobody did that, treat the note as damage. It can also appear if two machines changed the picture at almost the same time and their clocks differ. A picture that no change ever set is not a note but a problem, `changes of the picture that are missing`, until the next change replaces it.
+- `a replaced picture that no change set` is what remains after that: an earlier picture was put there or damaged in the database, or the audit row of its change is lost. This note never goes away.
 
 It cannot notice a loss that nothing else records:
 
 - an invite that is gone, or one that has its uses back, and the audit row of one that was revoked,
-- a pending ownership consent, a spent sign-in proof, the receipt of an ownership transfer, the audit row of a role, channel or settings change, or a removed channel that had no messages and was not deleted through `delete_channel`,
+- a pending ownership consent, a spent sign-in proof, the receipt of an ownership transfer, the audit row of a role, channel or settings change or of a removed picture, or a removed channel that had no messages and was not deleted through `delete_channel`,
 - what is inside `role_config`, if the worker still accepts it: a role, its permissions, its place or its members, or the settings, permissions and place of a channel. If every change so far was made with the commands for one role or one channel, no `--upgrade` had to grant `ATTACH_FILES` and none of their audit rows is lost, a role that is missing, came back or has permissions it never had is noticed. One that is back to earlier permissions is not. Then a channel must also be as its last change left it, apart from its place in the list. The check knows nothing about a channel that was never changed on its own, such as `general` in a new community. If the last change of `general` brought back what it was at first, any earlier version of it passes,
 - an older ban in place of the last one, if the person did not join again in between,
 - who gave the ownership away in the first transfer, if that one has no receipt,
 - the name and picture that a sign-in told,
-- the icon, and the name and `direct` of a community whose settings nobody has saved yet,
+- the `icon` address, and the name and `direct` of a community whose settings nobody has saved yet,
 - how someone joined, and the duration and the reason of a timeout,
 - older community settings, or a Discord ID that is missing or belongs to another member,
 - the time of a chat message, as long as the day is right, the time of an edit, and an edit that a later one replaced,
@@ -479,7 +482,39 @@ db.role_config.find().forEach(({ _id, roles }) => roles
 The gateway tells connected members to reload after a save, and when the answer
 to one was lost. If a save commits only after the gateway has stopped waiting for
 it, they can miss it until their next read, at most a minute later. Their
-sessions and calls continue. Audit rows are never deleted. The icon cannot be changed yet, and no client shows it.
+sessions and calls continue. Audit rows are never deleted. `icon` in this row is an operator's old address. The picture that members can change has a row of its own.
+
+### The community's picture
+
+`icon_set` replaces or removes the picture, for whoever may change the settings.
+`icon_get` returns it and needs no session: like the name, it is shown before
+someone joins. No gateway route uses either yet.
+
+| Command | Fields | Answer |
+| --- | --- | --- |
+| `icon_set` | `session`, `request_id`, `from` (the hash that the member saw, or null), `source` (the SHA-256 of the upload) and `image` (`type`, `width`, `height` and `data` in base64), both null to remove it | `icon` (the hash that this request set, or null), `changed`, `retry` |
+| `icon_get` | none | `icon`: null, or `hash`, `type`, `width`, `height` and `data` |
+
+- **Content.** At most 1,100,000 bytes and 512 by 512 pixels, as the
+  [thumbnail service](../media/README.md) writes them: PNG, or baseline JPEG. The worker
+  compares the first bytes with the type and the sides and takes the hash
+  itself. It never decodes a picture, so a gateway must send only what that
+  service made. The hash is the first 32 characters of the SHA-256.
+- **Conflicts and retries.** If the current picture is not `from`, the answer is
+  a conflict. A change writes one `icon_changed` audit row, which answers the
+  same request again. `source` and not `image` decides whether it is the same. A
+  picture and a name that are saved at once do not conflict.
+- **Limit and lost rights** are as for the settings, with ten changes in ten
+  seconds counted on their own.
+- **Only the current picture** is stored. The one before is gone at once, and the
+  audit log keeps both hashes, never a picture.
+- **A damaged row** does not close the community. `settings` gives null for one
+  that cannot be read, and the next change replaces it. If only the content is
+  damaged, `icon_get` answers `unavailable`: remove the picture and set it again.
+- **An older worker beside a newer one,** or after a rollback, leaves the picture
+  alone, and so does a transfer of the ownership. Once a picture was set, its
+  `--verify` reports an unknown collection and event, and its `--backup` refuses
+  to run. A newer worker needs no `--upgrade`.
 
 ### Changing channels
 
@@ -846,7 +881,7 @@ After an `unknown` answer, that commit may stay open for a while. If it belongs 
 
 The gateway's route and the meaning of each field are in [the audit log document](../../docs/audit-log.md).
 
-`audit_log` holds what moderators did, for people to read. Each of these writes one entry in its own transaction: kicks, bans, lifted bans, timeouts that are set, changed or removed, channels and their order and permissions, roles and their order, roles of members, settings, invites that are made or revoked, a deletion of someone else's message, a thread that is pinned, locked or archived, and a new owner. Refused, repeated and unchanged requests write none. What members do for themselves is not logged, and neither is taking away someone's reactions, because Discord's log has no entry for it. A test runs every command and fails for one that writes and is neither logged nor named there. The receipts in `audit` are separate and stay as they are. The log starts with this version: older actions, and those of an older worker beside a new one, have no entry. After a rollback, a worker from before [#430](https://github.com/ebaaay/intercord/pull/430) answers `unavailable` for the log while entries with the newer kinds of changes, such as those about channels or roles, are on the page.
+`audit_log` holds what moderators did, for people to read. Each of these writes one entry in its own transaction: kicks, bans, lifted bans, timeouts that are set, changed or removed, channels and their order and permissions, roles and their order, roles of members, settings, the community's picture, invites that are made or revoked, a deletion of someone else's message, a thread that is pinned, locked or archived, and a new owner. Refused, repeated and unchanged requests write none. What members do for themselves is not logged, and neither is taking away someone's reactions, because Discord's log has no entry for it. A test runs every command and fails for one that writes and is neither logged nor named there. The receipts in `audit` are separate and stay as they are. The log starts with this version: older actions, and those of an older worker beside a new one, have no entry. After a rollback, a worker from before [#430](https://github.com/ebaaay/intercord/pull/430) answers `unavailable` for the log while entries with the newer kinds of changes, such as those about channels or roles, are on the page.
 
 The `audit_log` command needs `VIEW_AUDIT_LOG` or `ADMINISTRATOR`, or the owner. As in Discord, whoever has it sees every entry, also about private channels. It takes a `limit` of 1 to 50 and optionally `actor`, `action` (Discord's number) and `before`, and answers `entries`, newest first, and `next`. An entry has `id`, `action`, `actor` (null if the host acted by itself) and, where they apply, `target`, `channel`, `reason`, `count`, `changes` and `cut`, which says that some changes did not fit. A change has a `key`, named as in Discord where Discord has one, and `old`, `new` or both, each a text, a whole number or a boolean. `about` names the role or member that a channel's rule is for, or the role that a member got (`$add`) or lost (`$remove`). `replace_roles` and `replace_channels` write one entry without a target, of the action 31 or 11, and each of its changes has the `id` of the role, channel or member it belongs to. An ID holds the time in the layout of Discord's IDs and random bits, so it does not tell how many entries there are. Send `next` as `before` for the next page; null means the end. With a filter, one answer looks at 500 entries at most and can be empty although `next` is set. An answer stays below 512 KiB. A damaged entry answers `unavailable`.
 
@@ -876,6 +911,7 @@ Use a complete, validated database on a replica set. `--init` creates one. The a
 | read_states | origin, community, member | Generation, revision, start and count of the current write window, and for each channel the last read sequence, the revision at which it last moved, whether that was "mark unread", and `unreadAt`, the last mark-unread revision. A missing `unreadAt` is read as zero. |
 | ownership_consents | origin, community, member | Positive target generation and nonnegative ownership revision; single-use |
 | community_settings | origin, community | Name, nullable validated description and HTTPS icon, nonnegative revision, which also counts changes of `direct` in policies |
+| community_icons | origin, community | Lowercase SHA-256 hex, `type` (`image/png` or `image/jpeg`), int32 width and height (1 to 512), `data` as generic BSON binary (at most 1,100,000 bytes) and BSON datetime changedAt. No row means no picture. MongoDB creates the collection with the first one |
 | role_config | origin, community | Nonnegative int64 revision; roles, assignments and channels arrays. A role has id, name, int32 position, nullable color, hoist and permissions as a decimal string. An assignment has member, int64 generation and roleIds. A channel has id, name, type, nullable parentId, int32 position, nullable topic, int64 slowmode, permissionsMode, overwrites and, for a forum, forum. An overwrite has type, id, nullable int64 generation, and allow and deny as decimal strings |
 | members | origin, community, member | Boolean active; nonnegative int64 generation; receipt only while active; optional canonical positive uint64 decimal string `discord_id` |
 | member_profiles | origin, community, member | Positive int64 generation; optional `username`, `global_name` and `avatar`, as a sign-in told them; deleted when the membership ends |
@@ -883,7 +919,7 @@ Use a complete, validated database on a replica set. `--init` creates one. The a
 | channel_tombstones | origin, community, channel | Nonnegative removal revision; retained to fence identifier reuse |
 | invites | origin, community, digest | Boolean revoked; int32 remaining (0 to 1000); int64 expires (Unix milliseconds). Rows from the invite commands also have id, inviter, maxUses (int32) and BSON datetime createdAt |
 | bans | origin, community, member | Pairwise actor, int64 createdAt (Unix ms), optional discord_id and reason; unique per Discord ID in a community; deleted when the ban is lifted |
-| audit | member (full member key), generation (int64), scoped transfer revision, scoped transfer, timeout, timeout removal, kick, ban, unban, invite, settings, channel or role request, or scoped forum event key | event: joined, left, kicked, banned, invite_created, invite_revoked, ownership_transferred, ownership_transfer_receipt, timeout_applied, timeout_removed, member_kicked, member_banned, member_unbanned, settings_changed, channel_changed, role_changed, forum_post_created, forum_reply_created, forum_thread_updated or message_deleted (with actor, actorGeneration, channel, seq, the author as target and createdAt), or reactions_removed (with actor, actorGeneration, channel, seq, createdAt and, unless it removed all, emoji and target; the key also has the actor and the request nonce); forum events include actor, actorGeneration, channel, thread and event-specific starterId, visibility, messageId or lifecycle booleans |
+| audit | member (full member key), generation (int64), scoped transfer revision, scoped transfer, timeout, timeout removal, kick, ban, unban, invite, settings, picture, channel or role request, or scoped forum event key | event: joined, left, kicked, banned, invite_created, invite_revoked, ownership_transferred, ownership_transfer_receipt, timeout_applied, timeout_removed, member_kicked, member_banned, member_unbanned, settings_changed, icon_changed (with action, intent, actor, actorGeneration, createdAt, and the SHA-256 or null `before` and `after`), channel_changed, role_changed, forum_post_created, forum_reply_created, forum_thread_updated or message_deleted (with actor, actorGeneration, channel, seq, the author as target and createdAt), or reactions_removed (with actor, actorGeneration, channel, seq, createdAt and, unless it removed all, emoji and target; the key also has the actor and the request nonce); forum events include actor, actorGeneration, channel, thread and event-specific starterId, visibility, messageId or lifecycle booleans |
 | audit_log | origin, community, entry (int64: milliseconds since 2015 in the upper bits, 22 random bits) | int32 action, nullable pairwise actor, BSON datetime createdAt; optional target, channel, reason, int64 count, changes (1 to 25, each with key, optional id and about, and old, new or both: string of up to 256 characters, int64 or boolean) and `cut: true`. At most 8 KiB. Removed after 45 days |
 | proofs | origin, community, proof (lowercase SHA-256 hex) | BSON datetime expires, TTL index with expireAfterSeconds 0 |
 | chat_counters | origin, community | int64 next, initially 0, the highest number given out: a forum write moves it to its time-based number, everything else by one; optional int64 departures fence |

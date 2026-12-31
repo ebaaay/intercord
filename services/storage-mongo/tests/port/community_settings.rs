@@ -64,7 +64,7 @@ fn renamed_worker(host: &Fixture) -> Port {
     Port(cmd.spawn().unwrap())
 }
 
-fn everyone(seed: &str, revision: i64, permissions: u64) -> Value {
+pub fn everyone(seed: &str, revision: i64, permissions: u64) -> Value {
     json!({"op":"replace_roles","session":hash(seed),"revision":revision,
         "roles":[{"id":"everyone","name":"@everyone","position":0,"color":null,"hoist":false,
             "permissions":permissions.to_string()}],
@@ -344,7 +344,7 @@ fn the_owner_can_repair_values_that_clients_refuse() {
     let mut port = renamed_worker(&fixture);
     assert_eq!(
         port.send(json!({"op":"settings"})),
-        json!({"ok":true,"name":"Re tro","branding":{"version":1}})
+        json!({"ok":true,"name":"Re tro","branding":{"version":1},"icon":null})
     );
     let ann = member("ann");
     assert_eq!(port.send(proof(&ann, "ann", Some(0)))["revision"], 1);
