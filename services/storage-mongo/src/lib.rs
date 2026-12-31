@@ -71,6 +71,7 @@ pub struct Store<'a> {
     /// Whether the index over messages that still exist was there at the last
     /// readiness check.
     live_index: Arc<AtomicBool>,
+    automod: worker::automod::Cache,
     /// The deadline of the command that uses this store.
     attempt: Option<Attempt>,
 }
@@ -256,6 +257,7 @@ impl<'a> Store<'a> {
             db: client.database(database),
             layout: Layout { scope },
             live_index: Default::default(),
+            automod: Default::default(),
             attempt: None,
         }
     }
@@ -280,6 +282,7 @@ impl<'a> Store<'a> {
             db: self.db.clone(),
             layout: self.layout,
             live_index: self.live_index.clone(),
+            automod: self.automod.clone(),
             attempt: Some(attempt.clone()),
         }
     }

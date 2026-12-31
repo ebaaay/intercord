@@ -9,7 +9,7 @@ mod attachment_commands;
 mod attachment_objects;
 mod audit_changes;
 mod audit_log;
-mod automod;
+pub(crate) mod automod;
 mod backup;
 mod bans;
 mod catalog;
@@ -96,6 +96,10 @@ enum Failure {
     /// Has more to say than its name. See `Failure::reply`.
     #[serde(skip)]
     RateLimited(chat::RateLimit),
+    /// Automatic moderation refused the text. The author reads what the rule says
+    /// to them, and not which word it was.
+    #[serde(skip)]
+    Blocked(Option<String>),
     /// A limit on how many may exist. Waiting alone does not help.
     TooMany,
     SearchTooManyWords,
@@ -122,6 +126,10 @@ impl Failure {
                 "ok": false, "error": "rate_limited",
                 "retryAfterMs": limit.wait_ms, "slowmode": limit.slowmode
             }),
+            Self::Blocked(None) => json!({"ok": false, "error": "blocked"}),
+            Self::Blocked(Some(message)) => {
+                json!({"ok": false, "error": "blocked", "message": message})
+            }
             // A gateway from before this field sees an ordinary ended session.
             Self::Removed(why) => {
                 json!({"ok": false, "error": "unauthorized", "because": why})

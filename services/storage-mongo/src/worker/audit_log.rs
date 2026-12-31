@@ -77,10 +77,12 @@ pub(super) enum Action {
     AutomodCreate = 140,
     AutomodUpdate = 141,
     AutomodDelete = 142,
+    /// A text that was refused. Its target is the author.
+    AutomodBlock = 143,
 }
 
 fn known_action(number: i64) -> bool {
-    matches!(number, 1 | 10..=16 | 20 | 22..=25 | 30..=33 | 40 | 42 | 72 | 111 | 140..=142)
+    matches!(number, 1 | 10..=16 | 20 | 22..=25 | 30..=33 | 40 | 42 | 72 | 111 | 140..=143)
 }
 
 /// A value in the type that Discord uses for its key.

@@ -217,7 +217,8 @@ impl MemberCommand for MessageEdit {
     }
 
     fn run(input: &Self, ctx: &mut Context<'_>, _: TextGrant) -> MongoResult<Reply> {
-        ctx.store.edit(ctx.session, input, &ctx.actor.member)
+        let actor = (ctx.actor.member.as_str(), ctx.actor.revision);
+        ctx.store.edit(ctx.session, input, actor)
     }
 }
 
@@ -383,7 +384,7 @@ impl Store<'_> {
         &self,
         session: &mut ClientSession,
         request: &MessageEdit,
-        actor: &str,
+        (actor, generation): (&str, i64),
     ) -> MongoResult<Reply> {
         let MessageEdit {
             channel,
@@ -416,6 +417,9 @@ impl Store<'_> {
         let now = DateTime::now();
         if let Some(limit) = self.changes_limited(session, channel, actor, now)? {
             return Ok(Err(Failure::RateLimited(limit)));
+        }
+        if let Some(refusal) = self.automod(session, (actor, generation), channel, &[content])? {
+            return Ok(Err(refusal));
         }
         let seen = self.counter(session)?;
         self.advance(session, seen, doc! {"next":1_i64})?;

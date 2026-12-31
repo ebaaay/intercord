@@ -1122,6 +1122,15 @@ impl Store<'_> {
         if let Some(limit) = self.forum_write_limited(session, access, entry, now)? {
             return Ok(Err(Failure::RateLimited(limit)));
         }
+        let author = (access.member, access.generation);
+        if let Some(refusal) = self.automod(
+            session,
+            author,
+            &entry.id,
+            &[request.title, request.content],
+        )? {
+            return Ok(Err(refusal));
+        }
         let created_order = forum_numbers::next(seen, now)?;
         let starter_seq = created_order.checked_add(1).ok_or_else(corrupt)?;
         let thread_id = format!("thread-{created_order}");
@@ -1429,6 +1438,10 @@ impl Store<'_> {
         let clock = DateTime::now();
         if let Some(limit) = self.forum_write_limited(session, access, entry, clock)? {
             return Ok(Err(Failure::RateLimited(limit)));
+        }
+        let author = (access.member, access.generation);
+        if let Some(refusal) = self.automod(session, author, &entry.id, &[request.content])? {
+            return Ok(Err(refusal));
         }
         let seq = forum_numbers::next(seen, clock)?;
         let previous_revision = thread.revision;

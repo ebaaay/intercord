@@ -649,6 +649,12 @@ fn communities_sharing_a_database_stay_separate() {
         assert_eq!(saved["revision"], 1, "{saved}");
     }
 
+    // Only the first one's is broken.
+    for (port, seed) in [(&mut one, "bob-1"), (&mut two, "bob-2")] {
+        let reply = port.send(say(seed, "news", &test_nonce(), "north"));
+        assert_eq!(reply["ok"], seed == "bob-2", "{reply}");
+    }
+
     keep_proofs(&db);
     let second = snapshot(&fixture, &db, SECOND);
     for name in COLLECTIONS {

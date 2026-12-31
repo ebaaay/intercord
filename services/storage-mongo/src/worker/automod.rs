@@ -1,8 +1,13 @@
-//! The rules of automatic moderation: words and mentions that a community does
-//! not want, as in Discord. This file keeps them and says who may change them.
+//! Automatic moderation: a community's own rules about words and mentions, as
+//! in Discord. A text that breaks one is refused and stored nowhere.
+//!
+//! Every command that stores a member's text asks `Store::automod` in its
+//! transaction, after its receipt and limits and before its first write. A save
+//! of the rules moves the same counter as those writes, so a text that meets a
+//! save is checked again under the new rules.
 use super::{
     audit_changes::{field, Pair},
-    audit_log::{Action, Change},
+    audit_log::{Action, Change, Entry},
     change_request::Request,
     community_settings::ManageCommunity,
     corrupt,
@@ -12,23 +17,27 @@ use super::{
     valid_id,
     verify::survey::read,
     wire::{optional_non_null, request, Digest},
-    word_filter::pattern,
+    word_filter::{fold, mentions, pattern, WordFilter},
     Failure, Reply, MAX_GENERATION,
 };
 use crate::{
+    attempt::Attempt,
     changed,
     display::{displayable, MAX_NAME},
-    Store,
+    Store, StoreError,
 };
-use intercord_storage::admission::Scope;
+use intercord_storage::{admission::Scope, roles};
 use mongodb::{
-    bson::{doc, from_document, to_bson, to_document, Document},
-    error::Result as MongoResult,
+    bson::{doc, from_document, to_bson, to_document, DateTime, Document, RawDocumentBuf},
+    error::{Error, Result as MongoResult},
     sync::ClientSession,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::collections::BTreeSet;
+use std::{
+    collections::BTreeSet,
+    sync::{Arc, Mutex},
+};
 
 const RULES: &str = "automod_rules";
 pub(super) const EVENT: &str = "automod_changed";
@@ -49,10 +58,10 @@ pub(super) const FEATURE: Feature = Feature {
     collections: &[optional(RULES, read::automod_rules)],
 };
 
-/// The names are Discord's. Every rule asks to block the text.
+/// The names are Discord's. Every rule blocks the text.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Rule {
+pub(crate) struct Rule {
     id: String,
     name: String,
     enabled: bool,
@@ -89,10 +98,16 @@ struct Row {
 
 /// Without a row there are none.
 #[derive(Default)]
-pub(super) struct Rules {
+pub(crate) struct Rules {
     pub(super) revision: i64,
     rules: Vec<Rule>,
+    /// What finds the words of each rule.
+    filters: Vec<WordFilter>,
 }
+
+/// The last row that was read and its rules, so that a post need not prepare
+/// them again. Compared by its bytes, because a restore can turn a revision back.
+pub(crate) type Cache = Arc<Mutex<Option<(RawDocumentBuf, Arc<Rules>)>>>;
 
 impl Rule {
     fn valid(&self) -> bool {
@@ -181,7 +196,7 @@ fn valid(rules: &[Rule]) -> bool {
         && rules.iter().all(Rule::valid)
 }
 
-/// For the worker and for `--verify`.
+/// For the worker and for `--verify`. Any other row refuses every text.
 pub(super) fn stored(scope: Scope, stored: &Document) -> MongoResult<Rules> {
     let row: Row = from_document(stored.clone()).map_err(|_| corrupt())?;
     // Written again, it must be the same. That refuses other types.
@@ -192,14 +207,120 @@ pub(super) fn stored(scope: Scope, stored: &Document) -> MongoResult<Rules> {
     }
     Ok(Rules {
         revision: row.revision,
+        filters: row
+            .rules
+            .iter()
+            .map(|rule| WordFilter::new(&rule.keyword_filter, &rule.allow_list))
+            .collect(),
         rules: row.rules,
     })
 }
 
+impl Rules {
+    /// The rules that the texts break in this channel.
+    fn broken(&self, channel: &str, texts: &[&str]) -> Vec<&Rule> {
+        let asked =
+            |rule: &Rule| rule.enabled && !rule.exempt_channels.iter().any(|id| id == channel);
+        if !self.rules.iter().any(asked) {
+            return vec![];
+        }
+        let folded: Vec<_> = texts.iter().map(|text| fold(text)).collect();
+        let mentioned = mentions(texts);
+        let broken = self
+            .rules
+            .iter()
+            .zip(&self.filters)
+            .filter(|(rule, filter)| {
+                asked(rule)
+                    && match rule.mention_total_limit {
+                        Some(limit) => mentioned > limit as usize,
+                        None => folded.iter().any(|text| filter.hits(text)),
+                    }
+            });
+        broken.map(|(rule, _)| rule).collect()
+    }
+}
+
 impl Store<'_> {
-    fn automod_rules(&self, session: &mut ClientSession) -> MongoResult<Rules> {
-        let row = self.read(session, RULES, rows::key(self.scope))?;
-        row.map_or_else(|| Ok(Rules::default()), |row| stored(self.scope, &row))
+    fn automod_rules(&self, session: &mut ClientSession) -> MongoResult<Arc<Rules>> {
+        let found = self
+            .db
+            .collection::<RawDocumentBuf>(RULES)
+            .find_one(doc! { "_id": rows::key(self.scope) })
+            .session(session)
+            .run()?;
+        let Some(row) = found else {
+            return Ok(Arc::default());
+        };
+        if let Some((last, rules)) = &*self.automod.lock().unwrap() {
+            if *last == row {
+                return Ok(rules.clone());
+            }
+        }
+        let document = Document::try_from(&*row).map_err(|_| corrupt())?;
+        let rules = Arc::new(stored(self.scope, &document)?);
+        *self.automod.lock().unwrap() = Some((row, rules.clone()));
+        Ok(rules)
+    }
+
+    /// Whether to refuse the texts that a member wants to store in a channel.
+    /// The caller must answer with the refusal at once and write nothing else:
+    /// this has written the entry in the audit log and counted the attempt, and
+    /// both are saved with the refusal.
+    pub(super) fn automod(
+        &self,
+        session: &mut ClientSession,
+        author: (&str, i64),
+        channel: &str,
+        texts: &[&str],
+    ) -> MongoResult<Option<Failure>> {
+        let rules = self.automod_rules(session)?;
+        let broken = rules.broken(channel, texts);
+        if broken.is_empty() {
+            return Ok(None);
+        }
+        // As in Discord, whoever may change the rules is above them.
+        let config = self.roles(session)?;
+        let (owner, generation) = self.ownership_binding(session)?;
+        if roles::holds(&config, author, (&owner, generation), roles::MANAGE_GUILD) {
+            return Ok(None);
+        }
+        let held = config
+            .assignments
+            .iter()
+            .find(|row| (&*row.member, row.generation) == author)
+            .map_or(&[][..], |row| &row.role_ids);
+        let exempt = |rule: &Rule| rule.exempt_roles.iter().any(|role| held.contains(role));
+        let Some(rule) = broken.into_iter().find(|rule| !exempt(rule)) else {
+            return Ok(None);
+        };
+        // An earlier run of this command may have saved its entry already.
+        if self
+            .attempt
+            .as_ref()
+            .is_some_and(Attempt::may_have_committed)
+        {
+            return Err(Error::custom(StoreError::CommitUnknown));
+        }
+        // They share the ten changes in ten seconds, so nobody can fill the log.
+        let now = DateTime::now();
+        if let Some(limit) = self.changes_limited(session, channel, author.0, now)? {
+            return Ok(Some(Failure::RateLimited(limit)));
+        }
+        let seen = self.counter(session)?;
+        self.advance(session, seen, doc! { "next": 1_i64 })?;
+        self.count_change(session, channel, author.0, now)?;
+        let entry = Entry {
+            action: Action::AutomodBlock,
+            actor: None,
+            target: Some(author.0),
+            channel: Some(channel),
+            reason: Some(&rule.name),
+            count: None,
+            changes: vec![],
+        };
+        self.log(session, entry)?;
+        Ok(Some(Failure::Blocked(rule.custom_message.clone())))
     }
 }
 
@@ -341,4 +462,60 @@ fn entries(old: &[Rule], new: &[Rule]) -> Vec<(Action, Option<String>, Vec<Chang
         .map(|(action, rule, pair)| (action, Some(rule.id.clone()), Rule::changes(pair)))
         .filter(|(_, _, changes)| !changes.is_empty())
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::dispatch::commands;
+
+    /// Fields that hold an ID, a number, a choice or a file.
+    const NO_TEXT: &str = "accept action actor after archived assignments attachment attachments \
+        author before bucket channel color contentType current cursor data digest direct discord_id \
+        duration_seconds emoji expires generation give guild hoist invite known limit locked marks \
+        max_age max_uses member message next nonce parent permissions pinned post private profiles \
+        proof reacted replyTo request_id revision role scoped seat seats session sessions since sort \
+        tag tags target target_generation thread type visibility with";
+    /// The port test `every_way_to_write_refuses_a_text_and_keeps_nothing_of_it`
+    /// sends each of these.
+    const CHECKED: &[&str] = &[
+        "forum_post.content",
+        "forum_post.title",
+        "forum_reply.content",
+        "message_edit.content",
+        "post.content",
+    ];
+    /// Discord's rules speak of the content of messages. These are something else:
+    /// names of files, what moderators name and write, what a search looks for,
+    /// and the names that a person has at Discord.
+    const NOT_CHECKED: &str =
+        "apply_timeout.reason attachment_upload.filename automod_save.rules ban.reason \
+        create_channel.forum create_channel.name delete_channel.name icon_set.from icon_set.image icon_set.source join.profile kick.reason \
+        move_channel.from move_channel.to remove_timeout.reason replace_channels.channels \
+        replace_roles.channels replace_roles.roles resume.profile role_create.name role_move.from \
+        role_move.to role_update.from role_update.to search.content \
+        sync_channel_permissions.from unban.reason update_channel.changes \
+        update_channel_permissions.changes update_settings.description update_settings.from \
+        update_settings.name";
+
+    /// A new field fails here until it is in one of the lists.
+    #[test]
+    fn every_field_with_text_is_checked_or_named_here() {
+        let mut found = vec![];
+        for command in commands() {
+            let example = (command.example)();
+            let fields = example.as_object().unwrap().keys();
+            for field in fields.filter(|field| *field != "op") {
+                if !NO_TEXT.split_whitespace().any(|name| name == field) {
+                    found.push(format!("{}.{field}", command.op));
+                }
+            }
+        }
+        found.sort_unstable();
+        let mut named: Vec<_> = NOT_CHECKED
+            .split_whitespace()
+            .chain(CHECKED.iter().copied())
+            .collect();
+        named.sort_unstable();
+        assert_eq!(found, named);
+    }
 }

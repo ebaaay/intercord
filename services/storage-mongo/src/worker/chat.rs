@@ -136,6 +136,7 @@ impl<'de> Deserialize<'de> for MessageId {
 pub(super) struct PostRequest<'a> {
     pub(super) channel: &'a str,
     pub(super) author: &'a str,
+    pub(super) generation: i64,
     pub(super) nonce: &'a str,
     pub(super) content: &'a str,
     pub(super) attachments: &'a [String],
@@ -714,6 +715,7 @@ impl Store<'_> {
         let PostRequest {
             channel,
             author,
+            generation,
             nonce,
             content,
             attachments,
@@ -821,6 +823,10 @@ impl Store<'_> {
                 return Ok(Err(Failure::Invalid));
             };
             references.push(Bson::Document(reference));
+        }
+        // After every other refusal, so that none of them can be used to try words.
+        if let Some(refusal) = self.automod(session, (author, generation), channel, &[content])? {
+            return Ok(Err(refusal));
         }
         let mut row = doc! {"_id":self.message_key(channel, seq),"author":author,"content":content,
         "createdAt":created,"messageId":seq.to_string(),"bucket":bucket(created)};

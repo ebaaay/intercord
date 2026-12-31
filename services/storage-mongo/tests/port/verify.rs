@@ -279,7 +279,7 @@ pub fn populate(fixture: &Fixture) -> Port {
         );
     }
 
-    // Two saves of the rules for automatic moderation.
+    // Two saves of the rules for automatic moderation. A message is refused below.
     for (revision, word) in [(0, "bad"), (1, "worse")] {
         let rules = json!([super::automod::words(&[word])]);
         send(super::automod::save("ann", revision, word, rules));
@@ -326,6 +326,7 @@ pub fn populate(fixture: &Fixture) -> Port {
         json!({"op":"transfer_ownership","session":hash("ann"),"target":bob,
         "target_generation":1,"revision":0,"request_id":"handover"}),
     );
+    port.reject(say("cara", &news, "v8", "Worse!"), "blocked");
     keep_proofs(&db);
     port
 }
