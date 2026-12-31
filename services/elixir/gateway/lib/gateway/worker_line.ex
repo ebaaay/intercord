@@ -38,7 +38,8 @@ defmodule Intercord.Gateway.WorkerLine do
               ~w(forum_list forum_thread forum_thread_page history history_page invites message_page) ++
               ~w(ownership reactors read_state role_settings roles timeouts)
   # A command that can take much longer than a page of messages belongs here.
-  @long_ops ~w(attachment_get attachment_upload audit_log directory discord_guild icon_set search)
+  @long_ops ~w(attachment_get attachment_upload audit_log automod_rules automod_save directory discord_guild icon_set) ++
+              ~w(search)
 
   @type lane :: :host | :short | :read | :long | :unknown
   @type who :: {:member, String.t()} | {:session, String.t()} | {:host, String.t()} | :unknown | :anyone

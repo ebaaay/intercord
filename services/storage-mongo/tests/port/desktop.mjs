@@ -151,6 +151,7 @@ async function ready(route, name) {
         memberDiscordApi: { version: 1, guildId: discordId("community", id) },
         unreadNotices: { version: 1 },
         auditLog: { version: 1 },
+        autoModeration: { version: 1 },
         memberTyping: { version: 1 },
         memberSearch: { version: 1 },
         communityIcon: { version: 1, hash: null, change: false },
