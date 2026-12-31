@@ -1,8 +1,8 @@
 //! Two workers, one database. Each worker serves its own community, so every
 //! row and every credential must stay on its side.
 use super::{
-    apply_timeout, attachment_get, attachment_upload, canonical, check, command, community_icon,
-    forum_channels, forum_list, forum_post, forum_reply, forum_tags, forum_thread,
+    apply_timeout, attachment_get, attachment_upload, automod, canonical, check, command,
+    community_icon, forum_channels, forum_list, forum_post, forum_reply, forum_tags, forum_thread,
     forum_thread_page, forum_update, hash, init, kick, number, post, proof, proof_with_discord,
     renumber, replace_channels, role_replace, set_counter, test_nonce, Checked, Fixture, Port,
     COMMUNITY, ORIGIN,
@@ -34,11 +34,12 @@ pub const WORKER_RIGHTS: &[&str] = &[
 
 /// Everything a community stores. The second community must have a row in each,
 /// or an unchanged snapshot would say nothing about that collection.
-const COLLECTIONS: [&str; 30] = [
+const COLLECTIONS: [&str; 31] = [
     "attachment_nonces",
     "attachments",
     "audit",
     "audit_log",
+    "automod_rules",
     "bans",
     "channel_tombstones",
     "chat_counters",
@@ -635,6 +636,17 @@ fn communities_sharing_a_database_stay_separate() {
         one.send(react("ann-1", "general", "msg-1", true)),
     ] {
         assert_eq!(reply["reactions"][0]["count"], 1, "{reply}");
+    }
+
+    // The same rule in both, about another word.
+    for (port, seed, word) in [(&mut one, "ann-1", "north"), (&mut two, "ann-2", "south")] {
+        let saved = port.send(automod::save(
+            seed,
+            0,
+            "rules",
+            json!([automod::words(&[word])]),
+        ));
+        assert_eq!(saved["revision"], 1, "{saved}");
     }
 
     keep_proofs(&db);

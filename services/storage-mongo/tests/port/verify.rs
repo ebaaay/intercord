@@ -279,6 +279,12 @@ pub fn populate(fixture: &Fixture) -> Port {
         );
     }
 
+    // Two saves of the rules for automatic moderation.
+    for (revision, word) in [(0, "bad"), (1, "worse")] {
+        let rules = json!([super::automod::words(&[word])]);
+        send(super::automod::save("ann", revision, word, rules));
+    }
+
     // One invite that works, and one that was revoked.
     for request in ["keep", "drop"] {
         send(

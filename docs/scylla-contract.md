@@ -206,6 +206,13 @@ one actor and event, so it needs a table like the one for forum writes. MongoDB
 saves the change, the receipt and the shared write fence in one transaction. An
 adapter must not confirm a change whose receipt may be missing.
 
+## Automatic moderation rules
+
+One row per community with a revision, read by its key for every text that a
+member writes. A save replaces it only at the revision that was read, in one
+transaction with its receipt, the audit log entries and the shared write fence.
+An adapter must refuse texts while it cannot read the row.
+
 ## Audit log
 
 An entry for people to read, beside the receipt of the action. Partition by scope
