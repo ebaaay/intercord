@@ -135,6 +135,7 @@ struct Logged {
     change: i64,
     seq: i64,
     deleted: bool,
+    at: DateTime,
 }
 
 /// A deletion by someone other than the author.

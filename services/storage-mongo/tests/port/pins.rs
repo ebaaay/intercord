@@ -541,12 +541,8 @@ fn entries_that_are_about_to_expire_prove_nothing() {
         let said = String::from_utf8(output.stdout).unwrap();
         assert_eq!(output.status.code(), Some(code), "{said}");
         assert!(said.contains(says), "{says}: {said}");
-        said
     };
-    let back = "Note message_pins: pins that were taken away, or a clock was wrong: 1";
-    report(0, back);
-    // A backup of it has no problems, so it can be restored.
-    super::backup::saved(&fixture, &super::backup::target(&fixture));
+    report(1, "PROBLEM message_pins: pins that were taken away: 1");
     // The entry that is left is from the last day of its 45.
     let day = 86_400_000;
     let old = DateTime::now().timestamp_millis() - 44 * day - day / 2;
@@ -560,7 +556,78 @@ fn entries_that_are_about_to_expire_prove_nothing() {
     log.insert_one(left).run().checked();
     done(&mut port, pin("owner", "msg-1", false), true);
     done(&mut port, pin("owner", "msg-1", true), true);
-    assert!(!report(0, "No problems found.").contains("message_pins"));
+    report(0, "No problems found.");
+}
+
+/// If a clock was wrong by more than a day, the last entry of a message can
+/// expire before an earlier one. The times of its changes then go back. If they
+/// do not, a pin was lost, or a row of one came back.
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn a_wrong_clock_is_told_from_a_loss() {
+    const LOST: &str = "message_pins: pins that are missing";
+    const BACK: &str = "message_pins: pins that were taken away";
+    let fixture = Fixture::create();
+    fixture.skip_final_check("it changes the audit log by hand");
+    let db = fixture.database();
+    let mut port = community(&fixture);
+    for name in ["p1", "p2"] {
+        sent(&mut port, say("ann", "general", name, "text"));
+    }
+    for (message, pinned) in [
+        ("msg-1", true),
+        ("msg-1", false),
+        ("msg-2", true),
+        ("msg-2", false),
+        ("msg-2", true),
+    ] {
+        done(&mut port, pin("owner", message, pinned), true);
+    }
+    // Only the first entry of msg-1 is left, and the second of msg-2.
+    let log = db.collection::<Document>("audit_log");
+    for (gone, count) in [
+        (doc! {"action":75, "changes.old":"msg-1"}, 1),
+        (doc! {"action":74, "changes.new":"msg-2"}, 2),
+    ] {
+        assert_eq!(log.delete_many(gone).run().checked().deleted_count, count);
+    }
+    let report = |code: i32, says: [String; 2]| {
+        let output = command(&fixture).arg("--verify").output().unwrap();
+        let said = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(output.status.code(), Some(code), "{said}");
+        for line in says {
+            assert!(said.lines().any(|found| found == line), "{line}: {said}");
+        }
+    };
+    let problem = |what: &str| format!("PROBLEM {what}: 1");
+    let note = |what: &str| format!("Note {what}, or a clock was wrong: 1");
+    report(1, [problem(LOST), problem(BACK)]);
+
+    let changes = db.collection::<Document>("message_changes");
+    let shift = |numbers: &[i64], hours: i64| {
+        for number in numbers {
+            let row = doc! {"_id.channel":"general", "_id.change":number};
+            let later = doc! {"$add":["$createdAt", hours * 3_600_000]};
+            let set = vec![doc! {"$set":{"createdAt":later}}];
+            let done = changes.update_one(row, set).run().checked();
+            assert_eq!(done.modified_count, 1);
+        }
+    };
+    let target = super::backup::target(&fixture);
+    // It was ahead for the entries that are left, or behind for the others.
+    for (numbers, hours) in [(&[1, 4][..], 48), (&[2, 3, 5][..], -48)] {
+        shift(numbers, hours);
+        report(0, [note(LOST), note(BACK)]);
+        let (backup, _) = super::backup::saved(&fixture, &target);
+        let place = Fixture::empty(&[]);
+        let output = super::restore::restore(&place, &backup).output().unwrap();
+        let said = super::backup::said(&output);
+        assert_eq!(output.status.code(), Some(0), "{said}");
+        shift(numbers, -hours);
+    }
+    // A wrong clock at one message says nothing about another.
+    shift(&[1], 48);
+    report(1, [note(LOST), problem(BACK)]);
 }
 
 /// A row that no worker writes closes the list and the pages that ask for
