@@ -24,6 +24,7 @@ import { Transcript } from "./Transcript";
 import { useMemberSearch } from "./SearchPanel";
 import { Composer } from "./Composer";
 import { usePins } from "./PinsPopout";
+import { useReactionDetails } from "./ReactionsDialog";
 
 const AnnouncementsIcon = findExportedComponentLazy("AnnouncementsIcon");
 const SearchIcon = findExportedComponentLazy("MagnifyingGlassIcon");
@@ -38,7 +39,7 @@ export function Conversation({ markRead, arrived, newAfter, room: visited, draft
     const room = { ...visited, names };
     const { channel, server, ids } = room;
     const record = useChannelRecord(channel, ids);
-    const { messages, offline, send, refresh, edit, remove, react, addRefused, older, loadOlder, authors = [], canManage, pinState } = useHistory(room);
+    const { messages, offline, send, refresh, edit, remove, react, addRefused, older, loadOlder, authors = [], canManage, pinState, change, reactors, removeReactions } = useHistory(room);
     const titleText = useRef<HTMLElement>(null);
     useLayoutEffect(() => { restoreAdmissionFocus?.(titleText.current); }, [restoreAdmissionFocus]);
     const historyAlert = useRef<HTMLDivElement | null>(null);
@@ -84,8 +85,12 @@ export function Conversation({ markRead, arrived, newAfter, room: visited, draft
     // Someone who is timed out may only remove them, as in Discord.
     const [query, setFilter] = useState<MessageQuery>("");
     const pins = usePins(room, messages, !offline && pinState?.allowed === true, pinState?.change, refresh, () => setFilter(""));
+    const reactions = useReactionDetails({
+        messages, members: server.members, managed: canManage && server.timedOutUntil === undefined, change, reactors, remove: removeReactions
+    });
     const actions = room.session ? server.memberMessageActions && {
         edit: server.timedOutUntil === undefined ? edit : undefined, remove, reply, self: room.session.memberId, removeOthers: canManage, pins: pins.menu,
+        reactions: server.memberMessageReactions && reactions,
         react: server.memberMessageReactions && {
             set: react, join: server.timedOutUntil === undefined,
             add: server.timedOutUntil === undefined && (channel.canReact ?? !addRefused)

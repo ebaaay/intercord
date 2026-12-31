@@ -34,6 +34,7 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
     const announced = useRef(false);
     const [pinState, setPinState] = useState<{ allowed: boolean; change: string; }>();
     const [canManage, setCanManage] = useState(false);
+    const [change, setChange] = useState<string>();
     const people = useRef(members);
     people.current = members;
     const loaded = useRef<Message[] | undefined>(undefined);
@@ -154,6 +155,7 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
                 const changes = Array.isArray(result) ? undefined : result.changes;
                 if (changes) {
                     lastChange.current = changes.latest;
+                    setChange(changes.latest);
                     setCanManage(changes.canManage);
                     setPinState(changes.canPin === undefined ? undefined : { allowed: changes.canPin, change: changes.latest });
                 }
@@ -443,6 +445,35 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
             throw error;
         }
     }
+    async function reactors(message: Message, emoji: string, after?: string) {
+        try {
+            return unlessLimited(await Native.reactors(address, origin, id, channel.id, message.id, emoji, after, session?.visit));
+        } catch (error) {
+            session?.check();
+            // The message or the channel may be gone.
+            refresh();
+            throw error;
+        }
+    }
+    async function removeReactions(message: Message, emoji?: string, member?: string) {
+        try {
+            // Once the reactions or the channel have changed after a failed try, this is
+            // a new request. Somebody may have reacted again, which can look the same,
+            // and with the old nonce the host would leave that reaction there.
+            await sync.write(
+                () => attempt(["reactions", message.id, emoji, member, message.reactions, lastChange.current], async nonce =>
+                    unlessLimited(await Native.removeReactions(address, origin, id, channel.id, message.id, nonce, emoji, member, session?.visit))),
+                reactions => setMessages(old => old?.map(m => m.id === message.id ? withReactions(m, reactions) : m)),
+                refresh
+            );
+        } catch (error) {
+            if (viewOpen.current) {
+                if (refusedByHost(error)) refreshDirectory.current();
+                refresh();
+            }
+            throw error;
+        }
+    }
     async function remove(message: Message) {
         const confirmDeleted = beginDelete(channel.id, message.id);
         await sync.write(
@@ -457,10 +488,11 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
         confirmDeleted();
     }
     return {
-        messages: shown, offline, refresh, addRefused, older, loadOlder, authors: pageAuthors, canManage, pinState,
+        messages: shown, offline, refresh, addRefused, older, loadOlder, authors: pageAuthors, canManage, pinState, change, reactors,
         send: guardHistoryWrite(viewOpen, send),
         edit: guardHistoryWrite(viewOpen, edit),
         react: guardHistoryWrite(viewOpen, react),
+        removeReactions: guardHistoryWrite(viewOpen, removeReactions),
         remove: guardHistoryWrite(viewOpen, remove)
     };
 }

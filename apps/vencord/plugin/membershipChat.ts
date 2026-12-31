@@ -4,7 +4,7 @@ import { parseMemberForumRequest } from "./forum";
 import { allowedDirectoryPath } from "./memberDirectory";
 import { type MemberRequest, noBody, requestTable, type RequestRule, route, validRequestId } from "./membershipFeature";
 import { allowedPinRequest } from "./membershipPins";
-import { reactionTarget } from "./membershipReactions";
+import { reactionTarget, reactorsTarget, removalTarget } from "./membershipReactions";
 import { record } from "./validation";
 
 // The directory, history, messages, attachments and forums are built by chat.ts.
@@ -95,6 +95,8 @@ export const chatRequests = requestTable(
     messageRoute("DELETE", /^\/msg-[1-9][0-9]{0,18}$/, writeBody(["nonce"])),
     messageRoute("PUT", /^(\/.+\/@me)$/s, ownReaction),
     messageRoute("DELETE", /^(\/.+\/@me)$/s, ownReaction),
+    messageRoute("GET", /^(\/.+)$/s, (body, rest = "") => body === undefined && reactorsTarget(rest)),
+    messageRoute("DELETE", /^(\/.+\/reactions(?:\/.+)?)$/s, (body, rest = "") => writeBody(["nonce"])(body) && removalTarget(rest)),
     ...(["GET", "PUT", "DELETE"] as const).map(method => ({
         method, allows: (id: string, path: string, body: unknown) => allowedPinRequest(id, method, path, body)
     })),

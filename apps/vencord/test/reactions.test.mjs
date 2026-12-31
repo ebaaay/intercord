@@ -6,13 +6,13 @@ import test from "node:test";
 import { setImmediate } from "node:timers/promises";
 
 import { createHookRuntime } from "../fixtures/hookRuntime.mjs";
-import { address, alice, aliceVisit, base, fixture, id, native, origin } from "./desktopFixture.mjs";
+import { address, alice, aliceVisit, base, bob, fixture, id, native, origin } from "./desktopFixture.mjs";
 import { createLoader } from "./pluginLoader.mjs";
 
 const hooks = registerHooks({
     resolve: (specifier, context, next) => next(context.parentURL?.includes("/vencord/plugin/") && /^\.\/\w+$/.test(specifier) ? specifier + ".ts" : specifier, context)
 });
-const { parseReactions, validEmoji } = await import("../plugin/membershipReactions.ts");
+const { parseReactions, parseReactors, validEmoji } = await import("../plugin/membershipReactions.ts");
 hooks.deregister();
 // Its hooks would catch the imports of the fixture above.
 const { createRuntime, modules } = await import("./componentRuntime.mjs");
@@ -44,7 +44,9 @@ async function signedIn(t, memberMessages, memberReactions = true) {
     return {
         state, sent: () => host.requests.slice(before).map(({ method, path, body }) => [method, path.replace(base + "/channels/general/messages", ""), body]),
         history: since => native.history(event, ...room, aliceVisit, undefined, since),
-        react: (emoji, reacted, message = "msg-1") => native.react(event, ...room, message, emoji, reacted, aliceVisit)
+        react: (emoji, reacted, message = "msg-1") => native.react(event, ...room, message, emoji, reacted, aliceVisit),
+        reactors: (emoji, after, message = "msg-1") => native.reactors(event, ...room, message, emoji, after, aliceVisit),
+        removeReactions: (nonce, emoji, member, message = "msg-1") => native.removeReactions(event, ...room, message, nonce, emoji, member, aliceVisit)
     };
 }
 
@@ -109,11 +111,66 @@ test("a refusal keeps the visit, a limit says how long, and a bad target sends n
     assert.equal(await member.state(), "active");
 });
 
+const person = number => "m_" + String(number).padStart(43, "0");
+
+test("who reacted comes in pages, and a moderator's removal names its target and nonce", async t => {
+    const full = Array.from({ length: 100 }, (_, i) => person(i));
+    const answers = [
+        [200, { members: full, more: true }], [200, { members: [person(100)], more: false }],
+        [200, { reactions: [seen(heart, 1)] }], [200, { reactions: [] }],
+        [403, { error: "redacted" }], [403, { error: "redacted" }], [404, { error: "redacted" }],
+        [429, { error: "Too Many Requests", retryAfterMs: 400, reason: "burst" }]
+    ];
+    const member = await signedIn(t, () => answers.shift());
+    assert.deepEqual(await member.reactors(thumb), { members: full, next: person(99) });
+    assert.deepEqual(await member.reactors(thumb, person(99)), { members: [person(100)] });
+    assert.deepEqual(await member.removeReactions("n1", thumb, bob), [seen(heart, 1)]);
+    assert.deepEqual(await member.removeReactions("n2"), []);
+    // Neither refusal ends the visit.
+    await assert.rejects(member.removeReactions("n3"), /403/);
+    await assert.rejects(member.reactors(thumb), /403/);
+    await assert.rejects(member.reactors(thumb));
+    assert.deepEqual(await member.removeReactions("n4"), { rateLimited: { retryAfterMs: 400, slowmode: false } });
+    const path = "/msg-1/reactions", one = path + "/%F0%9F%91%8D";
+    assert.deepEqual(member.sent(), [
+        ["GET", one, undefined], ["GET", one + "?after=" + person(99), undefined],
+        ["DELETE", one + "/" + bob, { nonce: "n1" }], ["DELETE", path, { nonce: "n2" }], ["DELETE", path, { nonce: "n3" }],
+        ["GET", one, undefined], ["GET", one, undefined], ["DELETE", path, { nonce: "n4" }]
+    ]);
+    // An emoji without a member would take more away than anybody chose here.
+    for (const [emoji, target] of [[thumb], [undefined, bob], ["a", bob], [thumb, "@me"], [thumb, "guest"]]) {
+        await assert.rejects(member.removeReactions("n", emoji, target));
+    }
+    await assert.rejects(member.removeReactions("not a nonce"));
+    await assert.rejects(member.removeReactions("n", thumb, bob, "msg-1/../msg-2"));
+    await assert.rejects(member.reactors(thumb, "m_1"));
+    await assert.rejects(member.reactors("a"));
+    assert.equal(member.sent().length, 8);
+    assert.equal(await member.state(), "active");
+
+    const old = await signedIn(t, () => [200, page([])], false);
+    await assert.rejects(old.reactors(thumb), /Unsupported member action/);
+    await assert.rejects(old.removeReactions("n"), /Unsupported member action/);
+    assert.deepEqual(old.sent(), []);
+});
+
+test("an odd page of members is refused", () => {
+    const full = Array.from({ length: 101 }, (_, i) => person(i));
+    assert.deepEqual(parseReactors({ members: [], more: false }), { members: [] });
+    for (const bad of [
+        null, [], { members: [] }, { members: [], more: true }, { members: [person(1)], more: true }, { members: full, more: false },
+        { members: [person(2), person(1)], more: false }, { members: [person(1), person(1)], more: false },
+        { members: ["guest"], more: false }, { members: [], more: false, count: 0 }
+    ]) assert.throws(() => parseReactors(bad), JSON.stringify(bad));
+    // A page that begins again would never end.
+    assert.throws(() => parseReactors({ members: [person(1)], more: false }, person(1)));
+});
+
 // The hook of an open channel, against a small host that keeps one message's reactions.
 async function channel(t) {
     const runtime = createHookRuntime(), timers = new Map(), calls = [], gates = [];
     const host = { list: [seen(thumb, 1)], fail: undefined, lose: false, held: false, revoked: false };
-    let directory = 0;
+    let directory = 0, change = 0, known = host.list;
     const put = (emoji, me) => {
         const found = host.list.find(entry => entry.emoji === emoji);
         if (!!found?.me === me) return;
@@ -124,9 +181,13 @@ async function channel(t) {
         async history() {
             if (host.revoked) return "revoked";
             const reactions = host.list;
+            // The worker records every change of a reaction.
+            if (reactions !== known) change++;
+            known = reactions;
+            const latest = String(change);
             if (host.slowRead) await host.slowRead;
             return { messages: [row(1, reactions.length ? reactions : undefined), row(2)], authors: [alice], nextCursor: null,
-                changes: { latest: "0", updated: [], deleted: [], reset: false, canManage: false } };
+                changes: { latest, updated: [], deleted: [], reset: false, canManage: false } };
         },
         edit: async (...args) => ({ ...row(1), content: args[5], editedAt: "2026-12-01T12:05:00.000Z" }),
         async react(...args) {
@@ -140,7 +201,15 @@ async function channel(t) {
             const { list } = host;
             if (host.lose) throw new Error("timed out");
             return list;
-        }
+        },
+        async removeReactions(...args) {
+            calls.push(args.slice(4, 8));
+            if (host.fail) throw host.fail;
+            host.list = args[6] ? host.list.filter(entry => entry.emoji !== args[6]) : [];
+            if (host.lose) throw new Error("timed out");
+            return host.list;
+        },
+        async reactors() { throw new Error("Unexpected HTTP status 404"); }
     };
     const { useHistory } = createLoader({ host: { api, ...runtime.react }, globals: {
         document: { hidden: false, addEventListener: stub, removeEventListener: stub }, crypto, performance, TextEncoder, Error,
@@ -285,6 +354,85 @@ test("losing the channel takes the reactions with it, and a late answer says not
     assert.equal(view.calls.length, 1);
 });
 
+test("a moderator's removal keeps its nonce until it is answered, and other reactions are a new request", async t => {
+    const view = await channel(t), first = () => view.view().messages[0];
+    const nonces = () => view.calls.map(call => call[1]);
+    view.host.fail = new Error("timed out");
+    await assert.rejects(view.view().removeReactions(first(), thumb, alice));
+    await view.settle();
+    assert.deepEqual(view.list(), [seen(thumb, 1)]);
+    view.host.fail = undefined;
+    await view.view().removeReactions(first(), thumb, alice);
+    await view.settle();
+    assert.deepEqual(view.list(), []);
+    assert.equal(nonces()[0], nonces()[1]);
+    assert.deepEqual(view.calls[1], ["msg-1", nonces()[0], thumb, alice]);
+
+    // The host removed them, but its answer was lost. Then somebody reacts again.
+    view.host.list = [seen(thumb, 1)];
+    await view.poll();
+    view.host.lose = true;
+    await assert.rejects(view.view().removeReactions(first()));
+    await view.settle();
+    assert.deepEqual(view.list(), []);
+    view.host.lose = false;
+    view.host.list = [seen(thumb, 1), seen(heart, 1)];
+    await view.poll();
+    await view.view().removeReactions(first());
+    assert.notEqual(nonces()[2], nonces()[3]);
+    assert.deepEqual(view.calls[3].slice(2), [undefined, undefined]);
+});
+
+test("a reaction that comes back after a lost answer looks the same and is still a new request", async t => {
+    for (const target of [[thumb, alice], []]) {
+        const view = await channel(t), first = () => view.view().messages[0];
+        view.host.lose = true;
+        await assert.rejects(view.view().removeReactions(first(), ...target));
+        await view.settle();
+        assert.deepEqual(view.list(), []);
+        view.host.lose = false;
+        view.host.list = [seen(thumb, 1)];
+        await view.poll();
+        assert.deepEqual(view.list(), [seen(thumb, 1)]);
+        await view.view().removeReactions(first(), ...target);
+        assert.notEqual(view.calls[0][1], view.calls[1][1]);
+    }
+});
+
+test("a member's own reaction after a lost answer makes the next removal a new request", async t => {
+    const view = await channel(t), first = () => view.view().messages[0], page = Promise.withResolvers();
+    view.host.slowRead = page.promise;
+    view.host.lose = true;
+    await assert.rejects(view.view().removeReactions(first()));
+    view.host.lose = false;
+    await view.react(heart, true);
+    await view.settle();
+    await view.view().removeReactions(first());
+    const removals = view.calls.filter(call => call[0] === "msg-1" && call.length === 4 && call[2] === undefined);
+    assert.equal(removals.length, 2);
+    assert.notEqual(removals[0][1], removals[1][1]);
+    page.resolve();
+});
+
+test("no removal starts once the channel is closed", async t => {
+    const view = await channel(t), message = view.view().messages[0];
+    view.host.revoked = true;
+    await view.poll();
+    await assert.rejects(view.view().removeReactions(message), /closed/);
+    assert.deepEqual(view.calls, []);
+});
+
+test("a refused removal reads the rights again, and a failed list looks for the message", async t => {
+    const view = await channel(t);
+    view.host.fail = new Error("Unexpected HTTP status 403");
+    await assert.rejects(view.view().removeReactions(view.view().messages[0]), /403/);
+    assert.deepEqual([view.directory(), view.list()], [1, [seen(thumb, 1)]]);
+    view.host.list = [];
+    await assert.rejects(view.view().reactors(view.view().messages[0], thumb), /404/);
+    await view.settle();
+    assert.deepEqual(view.list(), []);
+});
+
 // The row on screen, with Discord's parts named by what they look for.
 function shown(reactions, reacting, { runtime, ...more } = {}) {
     const ui = createRuntime(runtime), toasts = [], asked = [];
@@ -404,4 +552,308 @@ test("the right to react comes from the host where it says so, and otherwise fro
     assert.deepEqual(await actions({}, { canReact: true }, true), [true, true]);
     assert.deepEqual(await actions({ timedOutUntil: 1 }, { canReact: true }), [false, false]);
     assert.equal(await actions({ memberMessageReactions: undefined }), undefined);
+});
+
+// The dialogs as the conversation opens them, against a host that keeps who reacted.
+function details({ reactions = [seen(thumb, 2), seen(heart, 1)], managed = false } = {}) {
+    const ui = createRuntime(), toasts = [], asked = [], removed = [], closed = [], gates = [];
+    const names = { [alice]: "Alice", [bob]: "Bob" };
+    const state = {
+        messages: [row(1, reactions), row(2)], members: Object.entries(names).map(([id, name]) => ({ id, name, role: "", color: "" })), managed, change: "1",
+        who: { [thumb]: [alice, bob], [heart]: [alice] }, fail: undefined, held: false, size: 100
+    };
+    let hook, dialog, restored = 0;
+    const { useReactionDetails } = ui.load("ReactionsDialog.tsx", "useReactionDetails", {
+        ReactionEmoji: () => null, MemberAvatar: () => null, ColoredName: ({ member }) => member.name, getIntlMessage: key => key,
+        discordText: (_hash, text) => text, showToast: toast => toasts.push(toast.text),
+        Modal: ({ title, notice, actions = [], children: inner }) => [title, notice?.message, ...actions.map(({ text, onClick }) => ui.element("button", { onClick }, text)), inner],
+        openModal(draw, options) {
+            dialog = { draw, options };
+            return "key";
+        },
+        closeModal(key) {
+            closed.push(key);
+            const { options } = dialog;
+            dialog = undefined;
+            options.onCloseCallback();
+        }
+    });
+    const reactors = async (_message, emoji, after) => {
+        asked.push([emoji, after]);
+        const { fail } = state;
+        if (state.held) await new Promise(resolve => gates.push(resolve));
+        if (fail) throw fail;
+        const rest = state.who[emoji].filter(id => !after || id > after);
+        return { members: rest.slice(0, state.size), ...rest.length > state.size && { next: rest[state.size - 1] } };
+    };
+    const remove = async (_message, ...target) => {
+        removed.push(target);
+        if (state.held) await new Promise(resolve => gates.push(resolve));
+        if (state.fail) throw state.fail;
+    };
+    function Host() {
+        const { messages, members, managed, change } = state;
+        hook = useReactionDetails({ messages, members, managed, change, reactors, remove });
+        return null;
+    }
+    // The runtime's store hook does not subscribe, so draw the dialog once more after the update.
+    const render = async () => {
+        for (let i = 0; i < 2; i++) ui.render(() => [!state.left && ui.element(Host, {}), dialog?.draw({ onClose: () => { dialog?.options.onCloseCallback(); dialog = undefined; } })], {});
+        await ui.settle();
+    };
+    return {
+        ui, state, toasts, asked, removed, closed, render, release: () => gates.shift()(), restored: () => restored, isOpen: () => !!dialog, offers: id => hook.offers(id),
+        async open(manages = false, id = "msg-1") {
+            await render();
+            hook.open(id, manages, () => { restored++; });
+            await render();
+        },
+        people: () => ui.all(({ type }) => type === "li").map(node => ui.text(node).replace("×", "")),
+        tabs: () => ui.all(({ props }) => props["aria-label"]?.match(/, \d+ reactions?$/)).map(({ props }) => [props["aria-label"], props["aria-current"] === "true"]),
+        crosses: () => ui.all(({ props }) => props["aria-label"]?.startsWith("Remove ")).map(({ props }) => props["aria-label"])
+    };
+}
+
+test("the dialog names who used the chosen emoji, also somebody who left", async () => {
+    const gone = person(7), view = details();
+    view.state.who[heart] = [gone];
+    view.state.held = true;
+    await view.open();
+    assert.match(view.ui.text(), /Loading who reacted/);
+    view.state.held = false;
+    view.release();
+    await view.ui.settle();
+    assert.deepEqual(view.tabs(), [[thumb + ", 2 reactions", true], [heart + ", 1 reaction", false]]);
+    assert.deepEqual([view.people(), view.crosses()], [["Alice", "Bob"], []]);
+    view.ui.find(heart + ", 1 reaction").props.onClick();
+    await view.ui.settle();
+    assert.deepEqual(view.people(), ["Member " + gone.slice(2, 10)]);
+    // A late answer for the first emoji must not show under the second.
+    view.state.held = true;
+    view.ui.find(thumb + ", 2 reactions").props.onClick();
+    await view.ui.settle();
+    view.state.held = false;
+    view.ui.find(heart + ", 1 reaction").props.onClick();
+    await view.ui.settle();
+    view.release();
+    await view.ui.settle();
+    assert.deepEqual(view.people(), ["Member " + gone.slice(2, 10)]);
+});
+
+test("further pages come on demand, and a change reads all of them again", async () => {
+    const view = details();
+    view.state.size = 2;
+    view.state.who[thumb] = [1, 2, 3, 4, 5].map(person);
+    await view.open();
+    assert.equal(view.people().length, 2);
+    view.ui.button("Load more").props.onClick();
+    await view.ui.settle();
+    assert.equal(view.people().length, 4);
+    // Another member, with the same count.
+    view.state.who[thumb] = [1, 2, 3, 6, 7].map(person);
+    view.state.change = "2";
+    view.asked.length = 0;
+    await view.render();
+    assert.deepEqual(view.asked, [[thumb, undefined], [thumb, person(2)]]);
+    assert.equal(view.people().length, 4);
+    view.state.fail = new Error("lost");
+    view.ui.button("Load more").props.onClick();
+    await view.ui.settle();
+    assert.match(view.ui.text(), /Couldn’t load who reacted/);
+    assert.equal(view.people().length, 4);
+    view.state.fail = undefined;
+    view.ui.button("Retry").props.onClick();
+    await view.ui.settle();
+    assert.equal(view.people().length, 5);
+    assert.deepEqual([view.ui.button("Retry"), view.ui.button("Load more")], [undefined, undefined]);
+});
+
+test("a change during a read is read afterwards, and a first read that fails can be tried again", async () => {
+    const view = details();
+    view.state.fail = new modules["./rateLimit"].RateLimitedResponse({ retryAfterMs: 1, slowmode: false });
+    await view.open();
+    assert.match(view.ui.text(), /You are being rate limited/);
+    view.state.fail = undefined;
+    view.state.held = true;
+    view.ui.button("Retry").props.onClick();
+    view.state.change = "2";
+    await view.render();
+    assert.equal(view.asked.length, 2);
+    view.state.held = false;
+    view.state.who[thumb] = [bob];
+    view.release();
+    await view.ui.settle();
+    assert.equal(view.asked.length, 3);
+    assert.deepEqual(view.people(), ["Bob"]);
+});
+
+test("only a moderator can remove a member's reaction, and a failure says so", async () => {
+    const view = details({ managed: true });
+    await view.open();
+    const cross = name => view.ui.find(`Remove ${thumb} reaction from ${name}`);
+    view.state.fail = new Error("Unexpected HTTP status 403");
+    cross("Bob").props.onClick();
+    // A second click while the first is on its way does nothing.
+    cross("Alice").props.onClick();
+    await view.ui.settle();
+    assert.deepEqual([view.removed, view.people()], [[[thumb, bob]], ["Alice", "Bob"]]);
+    assert.match(view.ui.text(), /INLINE_NOTICE_GENERIC_ERROR/);
+    view.state.fail = undefined;
+    cross("Bob").props.onClick();
+    await view.ui.settle();
+    assert.deepEqual([view.removed.length, view.people()], [2, ["Alice"]]);
+    assert.doesNotMatch(view.ui.text(), /INLINE_NOTICE_GENERIC_ERROR/);
+    // Losing the right leaves the list.
+    view.state.managed = false;
+    await view.render();
+    assert.deepEqual([view.crosses(), view.people(), view.isOpen()], [[], ["Alice"], true]);
+});
+
+test("an emoji that goes gives way to the next, and the dialog closes with the last one or the message", async () => {
+    for (const messages of [[row(1), row(2)], [row(2)], undefined]) {
+        const view = details();
+        await view.open();
+        view.state.messages = [row(1, [seen(heart, 1)])];
+        await view.render();
+        assert.deepEqual([view.tabs(), view.people()], [[[heart + ", 1 reaction", true]], ["Alice"]]);
+        view.state.messages = [row(1, [seen(thumb, 1), seen(heart, 1)])];
+        await view.render();
+        assert.equal(view.tabs()[1][1], true, "The view must not jump back");
+        view.state.messages = messages;
+        await view.render();
+        assert.deepEqual([view.closed, view.restored(), view.isOpen()], [["key"], 1, false]);
+    }
+});
+
+test("removing all asks first, can be tried again and closes when the right goes", async () => {
+    const reader = details();
+    await reader.open(true);
+    assert.deepEqual([reader.isOpen(), reader.closed, reader.offers("msg-1"), reader.offers("msg-2")], [false, [], "view", undefined]);
+
+    const view = details({ managed: true });
+    await view.open(true);
+    assert.deepEqual(view.removed, []);
+    view.state.fail = new Error("lost");
+    view.ui.button("Remove All Reactions").props.onClick();
+    await view.ui.settle();
+    assert.match(view.ui.text(), /INLINE_NOTICE_GENERIC_ERROR/);
+    view.state.fail = undefined;
+    view.ui.button("Remove All Reactions").props.onClick();
+    await view.ui.settle();
+    assert.deepEqual([view.removed, view.isOpen(), view.restored()], [[[], []], false, 1]);
+
+    await view.open(true);
+    view.state.managed = false;
+    await view.render();
+    assert.deepEqual([view.closed, view.isOpen()], [["key"], false]);
+});
+
+test("a menu that outlives the channel offers and opens nothing", async () => {
+    const view = details({ managed: true });
+    await view.open();
+    view.state.left = true;
+    await view.render();
+    assert.deepEqual([view.closed, view.isOpen(), view.offers("msg-1")], [["key"], false, undefined]);
+    view.asked.length = 0;
+    for (const manages of [false, true]) await view.open(manages);
+    assert.deepEqual([view.isOpen(), view.asked, view.removed], [false, [], []]);
+});
+
+test("a removal that fails says so even when its dialog closes or its list has gone", async () => {
+    const refused = new Error("Unexpected HTTP status 403"), text = "INLINE_NOTICE_GENERIC_ERROR";
+    const all = details({ managed: true });
+    await all.open(true);
+    Object.assign(all.state, { fail: new Error("lost"), held: true });
+    all.ui.button("Remove All Reactions").props.onClick();
+    all.state.managed = false;
+    await all.render();
+    assert.equal(all.isOpen(), false);
+    all.release();
+    await all.ui.settle();
+    assert.deepEqual(all.toasts, [text]);
+
+    // The refusal arrives first, and the page that closes the dialog follows.
+    const late = details({ managed: true });
+    await late.open(true);
+    late.state.fail = refused;
+    late.ui.button("Remove All Reactions").props.onClick();
+    await late.ui.settle();
+    assert.deepEqual([late.toasts, late.isOpen()], [[text], true]);
+
+    const one = details({ managed: true });
+    await one.open();
+    Object.assign(one.state, { fail: refused, held: true });
+    one.ui.find(`Remove ${thumb} reaction from Bob`).props.onClick();
+    one.state.held = false;
+    one.state.fail = undefined;
+    one.ui.find(heart + ", 1 reaction").props.onClick();
+    await one.ui.settle();
+    one.state.fail = refused;
+    one.release();
+    await one.ui.settle();
+    assert.deepEqual([one.toasts, one.people()], [[text], ["Alice"]]);
+});
+
+test("an open menu follows reactions and rights, also on a host without pins", () => {
+    const ui = createRuntime(), subscribed = [], subscribe = () => stub;
+    let draw, offers = "view";
+    const { bindMessageMenu, openMessageMenu } = ui.load("MessageMenu.tsx", "", {
+        React: {
+            createElement: ui.element, cloneElement: (element, props, ...children) => ({ ...element, props: { ...element.props, ...props, children } }),
+            useSyncExternalStore(watch, read) {
+                subscribed.push(watch);
+                return read();
+            }
+        },
+        Menu: { MenuGroup: "group", MenuItem: "item" }, ContextMenuApi: { openContextMenu: (_event, render) => { draw = render; } },
+        useModerationItems: () => null, discordText: (_hash, text) => text
+    });
+    bindMessageMenu("menu", () => ui.element("menu", {}, "Copy Text"));
+    openMessageMenu({ preventDefault: stub, stopPropagation: stub }, { reactions: { message: row(1), details: { subscribe, offers: () => offers, open: stub } } }, {});
+    const labels = () => {
+        ui.render(draw, {});
+        return ui.all(({ type }) => type === "item").map(({ props }) => props.label);
+    };
+    assert.deepEqual(labels(), ["View Reactions"]);
+    assert.ok(subscribed.includes(subscribe));
+    offers = "manage";
+    assert.deepEqual(labels(), ["View Reactions", "Remove All Reactions"]);
+    offers = undefined;
+    assert.deepEqual(labels(), []);
+    assert.equal(ui.text(), "Copy Text");
+});
+
+test("the message menu offers the list to everyone and the removal to moderators", () => {
+    for (const [offers, expected] of [[undefined, []], ["view", ["View Reactions"]], ["manage", ["View Reactions", "Remove All Reactions"]]]) {
+        const ui = createRuntime(), opened = [];
+        const actions = offers && { reactions: { message: row(1), details: { subscribe: () => stub, offers: () => offers, open: (...args) => opened.push(args.slice(0, 2)) } } };
+        const { useReactionItems } = ui.load("MessageMenu.tsx", "useReactionItems", {
+            Menu: { MenuGroup: "group", MenuItem: "item" }, discordText: (_hash, text) => text
+        });
+        ui.render(() => useReactionItems(actions?.reactions) ?? null, {});
+        const items = ui.all(({ type }) => type === "item").map(({ props }) => props);
+        assert.deepEqual(items.map(({ label }) => label), expected);
+        for (const { action } of items) action();
+        assert.deepEqual(opened, expected.map((_, index) => ["msg-1", index === 1]));
+    }
+});
+
+test("a host without reactions and a member in a timeout get no removal", async () => {
+    const offered = async server => {
+        const ui = createRuntime();
+        let given, view;
+        const { Conversation } = ui.load("Conversation.tsx", "Conversation", {
+            useHistory: () => ({ messages: [], authors: [], react: stub, canManage: true, change: "1" }), Announcements: () => null, Composer: () => null,
+            useReactionDetails: next => { view = next; return "details"; }, Transcript: props => { given = props.actions; return null; }
+        });
+        ui.render(Conversation, { room: {
+            address, ids: {}, session: { visit: "visit", memberId: alice }, channel: { id: "general", name: "general", type: "text", canSend: true },
+            server: { origin, id, members: [], canSend: true, memberMessageActions: { version: 1 }, memberMessageReactions: { version: 1 }, ...server }
+        }, draft: { text: "" }, update: stub });
+        await ui.settle();
+        return [given.reactions, view.managed];
+    };
+    assert.deepEqual(await offered(), ["details", true]);
+    assert.deepEqual(await offered({ timedOutUntil: 1 }), ["details", false]);
+    assert.equal((await offered({ memberMessageReactions: undefined }))[0], undefined);
 });

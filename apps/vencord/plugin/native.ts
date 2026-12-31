@@ -525,6 +525,14 @@ export async function react(event: Event, address: string, origin: string, id: s
     return reportLimit(client(event, visit, address).react(address, origin, id, channelId, messageId, emoji, reacted === true));
 }
 
+export async function reactors(event: Event, address: string, origin: string, id: string, channelId: string, messageId: string, emoji: unknown, after?: string, visit?: string) {
+    return reportLimit(client(event, visit, address).reactors(address, origin, id, channelId, messageId, emoji, after));
+}
+
+export async function removeReactions(event: Event, address: string, origin: string, id: string, channelId: string, messageId: string, nonce: string, emoji?: unknown, member?: unknown, visit?: string) {
+    return reportLimit(client(event, visit, address).removeReactions(address, origin, id, channelId, messageId, nonce, emoji, member));
+}
+
 export async function remove(event: Event, address: string, origin: string, id: string, channelId: string, messageId: string, messageDiscordId?: string, visit?: string, nonce?: string) {
     if (visit !== undefined && messageDiscordId !== undefined) throw new Error("Unsupported member action");
     return client(event, visit, address).remove(address, origin, id, channelId, messageId, messageDiscordId, nonce);

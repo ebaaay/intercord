@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import {join} from "node:path";
+import {results} from "../lib/config.mjs";
 import {signIn} from "./sign-in.mjs";
 export {startMemberOperator as operator} from "./operator.mjs";
 
@@ -108,7 +110,84 @@ export async function run({client, session, bridge, operators: [operator]}) {
   await toggle(heart).click();
   await shows([[thumb, 1, true], [heart, 2, true]], "Joining needs no right to add");
 
+  // Who reacted, for everyone who can read, and the controls of a moderator.
+  const manage = "8192";
+  const rights = (from, to) => operator.owner.change({action: "permissions", id: channel, changes: [{type: "role", id: "everyone",
+    from: {allow: from, deny: "2112"}, to: {allow: to, deny: "2112"}}]}).then(result => assert.deepEqual(result, {state: "saved", channel}));
+  const dialog = page.getByRole("dialog", {name: "Reactions", exact: true});
+  const people = () => dialog.getByRole("listitem").locator("bdi").allInnerTexts();
+  const choice = emoji => dialog.getByRole("navigation").getByRole("button", {name: new RegExp("^" + emoji + ", ")});
+  const crosses = dialog.getByRole("button", {name: /^Remove .+ reaction from /});
+  const inDialog = () => dialog.evaluate(node => node.contains(node.ownerDocument.activeElement));
+  const current = emoji => choice(emoji).evaluate(node => node === node.ownerDocument.activeElement && node.getAttribute("aria-current") === "true");
+  const focused = () => dialog.evaluate(({ownerDocument: {activeElement}}) => activeElement?.getAttribute("aria-label") ?? activeElement?.tagName);
+  const openMenu = id => row(id).getByRole("article").click({button: "right"});
+  const atRow = () => row(post.id).evaluate(item => item.contains(item.ownerDocument.activeElement));
+
+  await openMenu(quiet.id);
+  assert.ok(!(await client.menuItems()).includes("View Reactions"), "A message without reactions has nobody to list");
+  await client.closeMenu();
+  await openMenu(post.id);
+  assert.ok(!(await client.menuItems()).includes("Remove All Reactions"), "A member may not remove everyone's reactions");
+  await client.choose("View Reactions");
+  await client.eventually(async () => (await people()).length, 1, "One member used the first emoji");
+  await client.eventually(() => current(thumb), true, "The dialog must start at the chosen emoji");
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Enter");
+  await client.eventually(() => current(heart), true, "The keyboard must choose the next emoji");
+  await client.eventually(async () => [(await people()).length, (await people()).includes("Starlight")], [2, true], "Both members used the heart");
+  assert.ok(await dialog.getByRole("listitem").locator("img").evaluateAll(images => images.length === 2 && images.every(image => image.src)),
+    "Each member needs a picture");
+  assert.equal(await crosses.count(), 0, "A member may not remove another's reaction");
+  for (let i = 0; i < 6; i++) {
+    await page.keyboard.press("Tab");
+    assert.ok(await inDialog(), "Tab must stay in the dialog");
+  }
+  await host.react(post.id, heart, false);
+  await client.eventually(async () => (await people()).includes("Starlight"), false, "A withdrawal must reach the open dialog", LIVE_MS);
+  await host.react(post.id, heart, true);
+  await client.eventually(async () => (await people()).includes("Starlight"), true, "A new reaction must reach the open dialog", LIVE_MS);
+
+  await rights("0", manage);
+  await client.eventually(() => crosses.count(), 2, "The right must bring the controls");
+  await dialog.screenshot({path: join(results, "member-reactions.png"), animations: "disabled"});
+  await dialog.getByRole("button", {name: `Remove ${heart} reaction from Starlight`, exact: true}).press("Enter");
+  await client.eventually(async () => (await people()).includes("Starlight"), false, "The removed member must leave the list");
+  await shows([[thumb, 1, true], [heart, 1, true]], "The moderator must have removed one reaction");
+  await client.eventually(() => focused().then(label => label?.startsWith(`Remove ${heart} reaction from `)), true,
+    "The focus must go to the next member").catch(async error => { throw new Error(`${error.message}, focus at ${await focused()}`); });
+  await rights(manage, "0");
+  await client.eventually(() => crosses.count(), 0, "Losing the right must take the controls away");
+  await client.eventually(() => current(heart), true, "The focus must go to the emoji");
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({state: "hidden"});
+  await client.eventually(atRow, true, "Escape must return to the message");
+
+  await rights("0", manage);
+  const question = page.getByRole("alertdialog", {name: "Remove All Reactions"});
+  // The menu takes the right up as soon as the next page has it.
+  await openMenu(post.id);
+  await client.menu.getByRole("menuitem", {name: "Remove All Reactions", exact: true}).waitFor();
+  await client.choose("Remove All Reactions");
+  await question.waitFor();
+  await page.keyboard.press("Escape");
+  await question.waitFor({state: "hidden"});
+  await shows([[thumb, 1, true], [heart, 1, true]], "Escape must remove nothing");
+  await openMenu(post.id);
+  await client.choose("Remove All Reactions");
+  await question.getByRole("button", {name: "Remove All Reactions", exact: true}).click();
+  await question.waitFor({state: "hidden"});
+  await shows([], "The confirmation must remove every reaction");
+  await client.eventually(atRow, true, "The focus must return to the message");
+  await rights(manage, "0");
+
+  await host.react(post.id, thumb, true);
+  await shows([[thumb, 1, false]], "A reaction after the removal must stay", LIVE_MS);
+  await openMenu(post.id);
+  await client.choose("View Reactions");
+  await client.eventually(people, ["Starlight"], "The dialog must list the new reaction");
   await operator.deny(channel, "2112", "3136");
+  await dialog.waitFor({state: "hidden"});
   await client.eventually(() => page.locator(".ic-reactions").count(), 0, "Losing the channel must remove its reactions");
   assert.equal(await client.room(room).count(), 0, "The channel must be gone");
 }

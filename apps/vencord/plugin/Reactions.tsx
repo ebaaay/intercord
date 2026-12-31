@@ -13,7 +13,7 @@ import { returnToRow } from "./rowFocus";
 // Discord's own parts. Its reaction button is not among them, because a click
 // on it goes to Discord. The pictures are files of Discord's app.
 const style = findCssClassesLazy("reactions", "reaction", "reactionInner", "reactionMe", "reactionReadOnly", "reactionCount", "reactionBtn", "forceShow", "icon");
-const Emoji = findComponentByCodeLazy(".emojiId&&", ".emojiName&&", ".src?null:");
+export const ReactionEmoji = findComponentByCodeLazy(".emojiId&&", ".emojiName&&", ".src?null:");
 const Picker = findComponentByCodeLazy("legacyHeaderClassName:", "headerClassName:");
 export const ReactionIcon = findExportedComponentLazy("ReactionIcon");
 const reactionLabel: (me: boolean, count: number, emoji: { name: string; }) => string =
@@ -31,11 +31,12 @@ export interface Reacting {
 
 export const addReaction = () => discordText("lfIHs4", "Add Reaction");
 
+export function reactionError(error: unknown) {
+    return error instanceof RateLimitedResponse ? discordText("Whhv4w", "You are being rate limited.") : getIntlMessage("INLINE_NOTICE_GENERIC_ERROR");
+}
+
 export function setReaction({ set }: Reacting, message: Message, emoji: string, reacted: boolean) {
-    set(message, emoji, reacted).catch(error => showToast({
-        text: error instanceof RateLimitedResponse ? discordText("Whhv4w", "You are being rate limited.") : getIntlMessage("INLINE_NOTICE_GENERIC_ERROR"),
-        variant: "critical"
-    }));
+    set(message, emoji, reacted).catch(error => showToast({ text: reactionError(error), variant: "critical" }));
 }
 
 function label({ emoji, count, me }: Reaction) {
@@ -106,7 +107,7 @@ export function Reactions({ message, reacting, limitTabs }: { message: Message; 
             return <div key={emoji} className={classes(style.reaction, me && style.reactionMe, !can && style.reactionReadOnly)}>
                 <Clickable className={style.reactionInner} aria-label={label(entry)} aria-pressed={me} aria-disabled={!can}
                     onFocus={() => { held.current = emoji; }} onClick={() => { if (can) setReaction(reacting, message, emoji, !me); }}>
-                    <Emoji emojiName={emoji} size="reaction" animated={false} />
+                    <ReactionEmoji emojiName={emoji} size="reaction" animated={false} />
                     <div className={style.reactionCount}>{count}</div>
                 </Clickable>
             </div>;

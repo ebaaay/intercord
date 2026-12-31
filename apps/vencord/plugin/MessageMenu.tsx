@@ -7,9 +7,12 @@ import { useModerationItems } from "./ModerationMenu";
 import type { ViewIds } from "./viewIds";
 
 import { PinIcon, type PinActions } from "./PinsPopout";
+import { ReactionIcon } from "./Reactions";
+import { type ReactionDetails, removeAllReactions, viewReactions } from "./ReactionsDialog";
 
 interface Actions {
     pin?: { actions: PinActions; message: Message; };
+    reactions?: { details: ReactionDetails; message: Message; };
     edit?: () => void;
     reply?: () => void;
     react?: () => void;
@@ -65,22 +68,37 @@ export const messageMenuPatches: Omit<Patch, "plugin">[] = [
     { find: /id:"delete",label:.{0,300}\.confirmDelete\(/, replacement: { match: /^.+$/, replace: source => capture(source, "delete") } }
 ];
 
+const never = () => () => {};
+
+// A hook, because Discord's menu accepts only its own items as children.
+function useReactionItems(reactions: Actions["reactions"], restoreFocus?: () => void) {
+    const id = reactions?.message.id ?? "";
+    const offers = React.useSyncExternalStore(reactions?.details.subscribe ?? never, () => reactions?.details.offers(id));
+    return offers && <Menu.MenuGroup key="reactions">
+        <Menu.MenuItem id="ic-view-reactions" label={viewReactions()} icon={ReactionIcon}
+            action={() => reactions?.details.open(id, false, restoreFocus)} />
+        {offers === "manage" && <Menu.MenuItem id="ic-remove-reactions" label={removeAllReactions()} color="danger"
+            action={() => reactions?.details.open(id, true, restoreFocus)} />}
+    </Menu.MenuGroup>;
+}
+
 interface MessageMenuProps { render: Renderer; actions: Actions; ids: ViewIds; author?: Member; restoreFocus?: () => void; }
 
-function MessageMenu({ render, actions, ids, author, restoreFocus, pin }: MessageMenuProps & { pin?: ReactNode; }) {
+function MessageMenu({ render, actions, ids, author, restoreFocus, extra = [] }: MessageMenuProps & { extra?: ReactNode[]; }) {
     const moderation = useModerationItems(ids, author, { restoreFocus });
     const element = render(actions, ContextMenuApi.closeContextMenu, deletion) as ReactElement<{ children?: ReactNode; }>;
     return <section className="ic-message-menu" aria-label="Intercord message actions">
-        {pin || moderation ? React.cloneElement(element, {}, element.props.children, pin, moderation) : element}
+        {extra.some(Boolean) || moderation ? React.cloneElement(element, {}, element.props.children, ...extra, moderation) : element}
     </section>;
 }
 
-function PinnableMenu({ actions, ...props }: MessageMenuProps & { actions: Actions & Required<Pick<Actions, "pin">>; }) {
-    const { actions: pins, message } = actions.pin;
-    const label = React.useSyncExternalStore(pins.subscribe, () => pins.state(message.id));
-    const pin = label && <Menu.MenuGroup><Menu.MenuItem id="intercord-pin-message" label={label} icon={PinIcon}
-        action={event => pins.choose(message, event, props.restoreFocus)} /></Menu.MenuGroup>;
-    return <MessageMenu {...props} actions={actions} pin={pin} />;
+// Rights, pins and reactions can change while the menu is open.
+function LiveMenu({ actions, ...props }: MessageMenuProps) {
+    const { pin: pinning, reactions } = actions;
+    const label = React.useSyncExternalStore(pinning?.actions.subscribe ?? never, () => pinning?.actions.state(pinning.message.id));
+    const pin = pinning && label && <Menu.MenuGroup><Menu.MenuItem id="intercord-pin-message" label={label} icon={PinIcon}
+        action={event => pinning.actions.choose(pinning.message, event, props.restoreFocus)} /></Menu.MenuGroup>;
+    return <MessageMenu {...props} actions={actions} extra={[useReactionItems(reactions, props.restoreFocus), pin]} />;
 }
 
 export function openMessageMenu(event: MouseEvent, actions: Actions, ids: ViewIds, author?: Member, restoreFocus?: () => void) {
@@ -89,8 +107,7 @@ export function openMessageMenu(event: MouseEvent, actions: Actions, ids: ViewId
     const render = menu;
     if (!render) return;
     const props = { render, ids, author, restoreFocus };
-    const { pin } = actions;
-    ContextMenuApi.openContextMenu(event, () => pin
-        ? <PinnableMenu {...props} actions={{ ...actions, pin }} />
+    ContextMenuApi.openContextMenu(event, () => actions.pin || actions.reactions
+        ? <LiveMenu {...props} actions={actions} />
         : <MessageMenu {...props} actions={actions} />);
 }
