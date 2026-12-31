@@ -521,6 +521,10 @@ export async function pin(event: Event, address: string, origin: string, id: str
     return reportLimit(client(event, visit, address).pin(address, origin, id, channelId, messageId, pinned));
 }
 
+export async function pollVote(event: Event, address: string, origin: string, id: string, channelId: string, visit: string, messageId: string, answers: unknown) {
+    return reportLimit(client(event, visit, address).pollVote(address, origin, id, channelId, messageId, answers));
+}
+
 export async function react(event: Event, address: string, origin: string, id: string, channelId: string, messageId: string, emoji: unknown, reacted: boolean, visit?: string) {
     return reportLimit(client(event, visit, address).react(address, origin, id, channelId, messageId, emoji, reacted === true));
 }

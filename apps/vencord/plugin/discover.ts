@@ -129,6 +129,8 @@ export async function resolveCommunity(address: string, getJson: GetJson) {
         ...memberMessageActions && { memberMessageActions }, ...forumPagination && { forumPagination },
         ...memberMessageActions && record(metadata) && record(metadata.memberPins) && metadata.memberPins.version === 1 &&
             Object.keys(metadata.memberPins).length === 1 && { memberPins: { version: 1 as const } },
+        ...memberMessageActions && record(metadata) && record(metadata.memberPolls) && metadata.memberPolls.version === 1 &&
+            Object.keys(metadata.memberPolls).length === 1 && { memberPolls: { version: 1 as const } },
         // Names come only with the member directory.
         ...memberMentions && { memberMentions: { version: 1 as const } }, ...memberMentionCounts && { memberMentionCounts: { version: 1 as const } },
         ...memberMessageReactions && { memberMessageReactions },

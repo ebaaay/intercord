@@ -375,6 +375,7 @@ test("an announcement is built when it is spoken and hides what the row hides", 
         ["## Title\n> quote", "Title\nquote"], ["[site](https://a.test/b) https://c.test/d", "site link"],
         ["snake_case_name 2 * 3 * 4", "snake_case_name 2 * 3 * 4"], ["```js\ncode```", "code"], ["x".repeat(300), "x".repeat(200) + "…"]
     ]) assert.equal(spoken({ content }), text);
+    assert.equal(spoken({ content: "Which **one**?", poll: {} }), "Which **one**?, poll", "a question has no markup");
 });
 
 test("a channel the member lost is not read out", () => {

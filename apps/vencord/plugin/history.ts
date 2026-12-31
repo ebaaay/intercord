@@ -1,9 +1,10 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "@webpack/common";
 
-import { api as Native, attachmentApi, live, messageLive, webLive } from "./api";
+import { api as Native, attachmentApi, live, memberPolls as pollApi, messageLive, webLive } from "./api";
 import type { Message } from "./chat";
 import { readAttachmentFile, uploadName } from "./attachment";
 import { refusedByHost, uploadDraftAttachments, type Draft } from "./draft";
+import { PollClosed } from "./membershipPolls";
 import { applyWishes, createWishes, grant, sameEmoji, withReactions, type Wish } from "./membershipReactions";
 import { applyHistoryChanges, createHistorySync, guardHistoryWrite, memberHistoryRefreshHasGap, mergeHistoryPages, refreshHistory } from "./historySync";
 import { AutoModBlock } from "./autoModBlock";
@@ -15,7 +16,7 @@ import { refreshWhenShown } from "./shownRefresh";
 // So many times a view may watch its channel again at once.
 const WATCH_BURST = 3, WATCH_BURST_MS = 10_000;
 
-export function useHistory({ address, server: { origin, id, liveDelivery, memberMessageActions, memberPins, memberMentions, members }, session, channel, revoked, refreshDirectory,
+export function useHistory({ address, server: { origin, id, liveDelivery, memberMessageActions, memberPins, memberMentions, memberPolls, members }, session, channel, revoked, refreshDirectory,
     attachmentReceipts, beginDelete, liveKey, messageRefresh, publicDirectory, alerts }: Room) {
     const [messages, setMessages] = useState<Message[]>();
     const [offline, setOffline] = useState(false);
@@ -283,7 +284,7 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
             stopShown?.();
         };
     }, [address, origin, id, channel.id, sync, liveDelivery?.version, liveDelivery?.publicStream,
-        refreshDirectory, session, publicDirectory, memberPins?.version, memberMentions?.version]);
+        refreshDirectory, session, publicDirectory, memberPins?.version, memberMentions?.version, memberPolls?.version]);
 
     // A member's live socket belongs to the directory. While it announces this
     // channel's changes, one read a minute is enough. Otherwise the four-second
@@ -477,6 +478,24 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
             throw error;
         }
     }
+    // Nothing is shown before the host has it. After an unclear answer the next page tells.
+    async function vote(message: Message, answers: number[]) {
+        try {
+            await sync.write(async () => {
+                if (!session || !pollApi) throw new Error("Member visit required");
+                const poll = unlessLimited(await pollApi.pollVote(address, origin, id, channel.id, session.visit, message.id, answers));
+                if (poll === "closed") throw new PollClosed("Poll closed");
+                return poll;
+            }, poll => setMessages(old => old?.map(m => m.id === message.id ? { ...m, poll } : m)), refresh);
+        } catch (error) {
+            if (viewOpen.current) {
+                session?.check();
+                if (refusedByHost(error)) refreshDirectory.current();
+                refresh();
+            }
+            throw error;
+        }
+    }
     async function remove(message: Message) {
         const confirmDeleted = beginDelete(channel.id, message.id);
         await sync.write(
@@ -495,6 +514,7 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
         send: guardHistoryWrite(viewOpen, send),
         edit: guardHistoryWrite(viewOpen, edit),
         react: guardHistoryWrite(viewOpen, react),
+        vote: guardHistoryWrite(viewOpen, vote),
         remove: guardHistoryWrite(viewOpen, remove)
     };
 }
