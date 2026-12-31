@@ -211,7 +211,7 @@ It reads all rows as they were at one moment, so the community can stay in use, 
 - messages, uploads and forum writes without their request receipt, audit row or outbox row, and the reverse,
 - edits and deletions without their receipt or their row in `message_changes`, a deleted message that exists again, and a receipt that still describes one,
 - reactions whose counts differ from who reacted, or whose message never existed,
-- pins of a message that never existed or by an unknown member, more than 250 in a channel, and two with the same time, and pins that are missing or are there again although the audit log has one entry more for the other,
+- pins of a message that never existed or by an unknown member, more than 250 in a channel, and two with the same time,
 - a gap in the numbers of a channel's messages or changes, and read marks beyond the last message,
 - messages, uploads, forum text and threads that differ from their receipt or last edit, for example a private thread that became public, and a thread that is not in the state its last update left,
 - a message counter that is lower than the rows it counted,
@@ -242,6 +242,7 @@ A line that starts with `Note` is not damage:
 - `files that only their uploader can open` were posted by an older worker after the upgrade. Run `--upgrade` again.
 - `reactions that an older worker left` belong to a message that a worker from before [#333](https://github.com/ebaaay/intercord/pull/333) deleted. Nobody can see them.
 - `pins that an older worker left` belong to a message that a worker from before pins deleted. Nobody can see them. The next pin in a channel with 250 rows removes them.
+- `pins that are missing, or a clock was wrong` and `pins that were taken away, or a clock was wrong` mean that the audit log says the opposite of what is there. If the clock of the machine was never more than a day ahead, treat the note as a loss. Otherwise the audit log can have lost the last entry before an earlier one. If you accept the pin as it is, nothing needs to be done: the note goes away when those entries expire.
 - `names of an earlier membership` were left by a worker from before [#408](https://github.com/ebaaay/intercord/pull/408). Nobody can see them.
 - `messages without their words`, `words without their message` and `the word index is not complete` are about [message search](#the-word-index). `--upgrade` corrects all three.
 - `changes that the audit history does not describe` are made by `replace_roles`, by `replace_channels` and by an `--upgrade` that grants `ATTACH_FILES`. From then on, roles and channels are never compared with their history, and damage in them that the worker accepts goes unnoticed. The audit row of a role or channel change that is lost has the same effect. If the community never had one of the three, treat the note as a loss.

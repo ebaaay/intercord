@@ -469,7 +469,10 @@ fn spoil(
         }
     };
     store(&after);
-    damaged(fixture, problem);
+    match problem.starts_with("Note ") {
+        true => assert!(sound(fixture).contains(problem), "expected {problem}"),
+        false => damaged(fixture, problem),
+    }
     store(&before);
 }
 
@@ -691,6 +694,8 @@ fn each_kind_of_damage_is_found() {
             "member_profiles",
             "message_limits",
             "message_mentions",
+            // A pin that is lost is a note.
+            "message_pins",
             "message_search",
             "ownership_consents",
             "proofs",
@@ -1958,9 +1963,9 @@ fn changed_messages(fixture: &Fixture, db: &Database) {
         let at = *rows[0].get_datetime("at").unwrap();
         rows[1].insert("at", at);
     });
-    let lost = "message_pins: pins that are missing: 2";
+    let lost = "Note message_pins: pins that are missing, or a clock was wrong: 2";
     spoil(fixture, db, pins, lost, |rows| rows.clear());
-    let back = "message_pins: pins that were taken away: 1";
+    let back = "Note message_pins: pins that were taken away, or a clock was wrong: 1";
     spoil(fixture, db, "audit_log", back, |rows| {
         // The one entry of a pin that is there becomes one of its end.
         let first = |row: &&mut Document| {

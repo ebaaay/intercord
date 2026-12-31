@@ -30,6 +30,8 @@ const LAST_SAVE: &str = "values that differ from the last save, so changed by ha
 const NOT_DESCRIBED: &str = "changes that the audit history does not describe, so roles and \
     channels were not compared with it";
 const NO_TOMBSTONE: &str = "older data, removed channels without a record of it";
+const NOT_PINNED: &str = "pins that are missing, or a clock was wrong";
+const STILL_PINNED: &str = "pins that were taken away, or a clock was wrong";
 const OTHER_ICON: &str = "a replaced picture that no change set";
 
 impl Survey<'_> {
@@ -38,6 +40,9 @@ impl Survey<'_> {
             self.note(collection, what);
         }
         for (collection, what) in self.set_by_hand().into_iter().chain(self.other_icon()) {
+            self.note(collection, what);
+        }
+        for (collection, what) in self.pin_log() {
             self.note(collection, what);
         }
         for _ in self.single_changes()..self.role_changes.len() {
@@ -1035,14 +1040,9 @@ impl Survey<'_> {
         problems
     }
 
-    /// The audit log can lack the oldest entries of a message, because they expire,
-    /// and clocks can differ, so their order proves nothing. But a message is
-    /// pinned and unpinned in turn: if the log has one more of either kind, that
-    /// was the last.
     fn pins(&self) -> Vec<Problem> {
         const PINS: &str = "message_pins";
         let mut problems = Vec::new();
-        let mut pinned = HashSet::new();
         for (channel, pins) in &self.pins {
             let live = pins
                 .iter()
@@ -1053,7 +1053,6 @@ impl Survey<'_> {
             let mut times = HashSet::new();
             for (seq, by, at) in pins {
                 let place = (*channel, *seq);
-                pinned.insert(place);
                 // See `older_data` for those of a deleted message.
                 if !self.messages.contains_key(&place) && !self.deleted.contains_key(&place) {
                     problems.push((PINS, "pins of a message that is gone"));
@@ -1065,6 +1064,21 @@ impl Survey<'_> {
                     problems.push((PINS, "pins of one channel with the same time"));
                 }
             }
+        }
+        problems
+    }
+
+    /// The audit log can lack the oldest entries of a message, because they expire,
+    /// and clocks can differ, so their order proves nothing. But a message is
+    /// pinned and unpinned in turn: if the log has one more of either kind, that
+    /// was the last. Only a note, because after a clock was more than a day ahead
+    /// a later entry can go first.
+    fn pin_log(&self) -> Vec<Problem> {
+        const PINS: &str = "message_pins";
+        let mut found = Vec::new();
+        let mut pinned = HashSet::new();
+        for (channel, pins) in &self.pins {
+            pinned.extend(pins.iter().map(|pin| (*channel, pin.0)));
         }
         // Near the end of the 45 days, clocks that differ can remove the later of
         // two entries first.
@@ -1078,12 +1092,12 @@ impl Survey<'_> {
                 continue;
             }
             match (more, pinned.contains(place)) {
-                (1, false) => problems.push((PINS, "pins that are missing")),
-                (-1, true) => problems.push((PINS, "pins that were taken away")),
+                (1, false) => found.push((PINS, NOT_PINNED)),
+                (-1, true) => found.push((PINS, STILL_PINNED)),
                 _ => {}
             }
         }
-        problems
+        found
     }
 
     /// Members of today only: whoever is mentioned was one, and no row of a

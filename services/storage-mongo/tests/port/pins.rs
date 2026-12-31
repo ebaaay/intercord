@@ -541,8 +541,12 @@ fn entries_that_are_about_to_expire_prove_nothing() {
         let said = String::from_utf8(output.stdout).unwrap();
         assert_eq!(output.status.code(), Some(code), "{said}");
         assert!(said.contains(says), "{says}: {said}");
+        said
     };
-    report(1, "PROBLEM message_pins: pins that were taken away: 1");
+    let back = "Note message_pins: pins that were taken away, or a clock was wrong: 1";
+    report(0, back);
+    // A backup of it has no problems, so it can be restored.
+    super::backup::saved(&fixture, &super::backup::target(&fixture));
     // The entry that is left is from the last day of its 45.
     let day = 86_400_000;
     let old = DateTime::now().timestamp_millis() - 44 * day - day / 2;
@@ -556,7 +560,7 @@ fn entries_that_are_about_to_expire_prove_nothing() {
     log.insert_one(left).run().checked();
     done(&mut port, pin("owner", "msg-1", false), true);
     done(&mut port, pin("owner", "msg-1", true), true);
-    report(0, "No problems found.");
+    assert!(!report(0, "No problems found.").contains("message_pins"));
 }
 
 /// A row that no worker writes closes the list and the pages that ask for
