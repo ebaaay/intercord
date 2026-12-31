@@ -48,7 +48,7 @@ export async function loadDesktop(route) {
     }
 }
 
-export async function client(native, slot, expectedMember, name = "Retro Games", direct = true, inactive = false, pictures = false) {
+export async function client(native, slot, expectedMember, name = "Retro Games", direct = true, inactive = false, pictures = false, picture = null) {
     const event = { sender: new EventEmitter() };
     const visit = randomUUID();
     const accountId = String(slot + 1);
@@ -65,7 +65,7 @@ export async function client(native, slot, expectedMember, name = "Retro Games",
     try {
         const { invites, communityIcon, ...result } = await native.observe(event, visit, accountId, address);
         assert.ok(invites === undefined || invites === true);
-        if (communityIcon !== undefined) assert.deepEqual(communityIcon, { version: 1, hash: null, change: pictures });
+        if (communityIcon !== undefined) assert.deepEqual(communityIcon, { version: 1, hash: picture, change: pictures });
         assert.deepEqual(result, { state: "ready", domain: "intercord.test", origin, id, name, direct, aliases: [address, "intercord.test"] });
         assert.equal((await native.signIn(event, visit, origin, id)).state, "pending");
         let session = await settle();

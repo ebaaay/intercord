@@ -2,41 +2,16 @@
 import assert from "node:assert/strict";
 import {createHash, randomUUID} from "node:crypto";
 import {acceptanceTarget} from "../../../apps/vencord/fixtures/desktopAcceptance.mjs";
+import {cameraPhoto, chunks, filename, traces} from "./camera-photo.mjs";
+import {colorOf, colors, photo} from "./member-icon.mjs";
 import {neighbour, startMemberOperator} from "./operator.mjs";
 import {memberPageState} from "./screen-cleanup.mjs";
-import {approveSignIn, joinIfOffered, signIn} from "./sign-in.mjs";
+import {approveSignIn, joinIfOffered} from "./sign-in.mjs";
 
-export const title = "Settings, ownership transfer and isolation in two signed-in Vesktop profiles";
-export const limit = 240_000;
-// The member gateway still sends the real catalog notice when branding is saved.
-export async function operator(host, options) {
-  const fixture = await startMemberOperator(host, {...options, twoCommunities: true,
-    extraPeople: [["charlie", {id: "810000000000000003", username: "charlie"}]]});
-  const pictures = [
-    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGPQSPkAAAI0AX0gepOJAAAAAElFTkSuQmCC",
-    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP43y4HAAQtAaXx455sAAAAAElFTkSuQmCC"
-  ].map(data => {
-    const bytes = Buffer.from(data, "base64");
-    return {bytes, hash: createHash("sha256").update(bytes).digest("hex").slice(0, 32)};
-  });
-  let current = pictures[0];
-  const request = fixture.request;
-  fixture.useNextPicture = () => { current = pictures[1]; };
-  fixture.pictureSource = () => "data:image/png;base64," + current.bytes.toString("base64");
-  fixture.request = async (via, path, options) => {
-    if (path.startsWith(base[0] + "/icon/")) {
-      for (const header of ["authorization", "cookie", "referer"]) {
-        assert.ok(!options.raw.some(([name]) => name.toLowerCase() === header));
-      }
-      return path.endsWith("/" + current.hash)
-        ? new Response(current.bytes, {headers: {"content-type": "image/png"}}) : new Response(null, {status: 404});
-    }
-    const reply = await request(via, path, options);
-    if (path !== base[0] || !reply.ok) return reply;
-    return Response.json({...await reply.json(), communityIcon: {version: 1, hash: current.hash, change: false}});
-  };
-  return fixture;
-}
+export const title = "Settings, picture, ownership transfer, restore and isolation of two communities in signed-in Vesktop profiles";
+export const limit = 360_000;
+export const operator = (host, options) => startMemberOperator(host, {...options, twoCommunities: true, pictures: true,
+  extraPeople: [["charlie", {id: "810000000000000003", username: "charlie"}]]});
 
 const button = (scope, name) => scope.getByRole("button", {name, exact: true});
 const base = [acceptanceTarget.id, neighbour.communityId].map(id => "/v1/communities/" + id);
@@ -45,7 +20,7 @@ const brand = {name: "Fixture Lantern Arcade", description: "Fixture lanterns an
 const staff = '[role="menuitem"]:is([id$="intercord-transfer"], [id$="ic-timeout"], [id$="ic-endTimeout"], [id$="ic-kick"], [id$="ic-ban"])';
 const denied = {error: "Forbidden"};
 const transferTitle = "Transfer Ownership";
-const ownerControls = /^(?:server settings|overview|channels|bans|transfer ownership|confirm transfer|save changes|permissions|use the category’s permissions|hide it anyway|(?:create|edit|delete) (?:channel|category|role)(?: .*)?|(?:timeout|change timeout of|remove timeout from|kick|ban|unban) .+)$/i;
+const ownerControls = /^(?:server settings|overview|channels|bans|transfer ownership|confirm transfer|save changes|upload image|remove server icon|permissions|use the category’s permissions|hide it anyway|(?:create|edit|delete) (?:channel|category|role)(?: .*)?|(?:timeout|change timeout of|remove timeout from|kick|ban|unban) .+)$/i;
 
 async function confirm({page}, control) {
   await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
@@ -68,6 +43,8 @@ function screen(desktop, host, actor) {
     return value;
   };
   const dialog = page.getByRole("dialog").filter({hasText: "Server settings"});
+  // Playwright catches the file picker only while someone listens, and a click can overtake the switch.
+  page.on("filechooser", () => {});
   const options = index => ({...desktop, operator: host, actor, index});
   const socket = () => host.desktopSockets(via).find(wire => wire.readyState === wire.OPEN);
   const notice = (at, op) => host.events.slice(at).find(row =>
@@ -81,20 +58,26 @@ function screen(desktop, host, actor) {
     await client.menu.waitFor();
   };
   return {client, page, auth, via, reads, wait, dialog, options, socket, notice, openMenu,
-    async settings() {
-      await openMenu();
+    async settings(index = 0) {
+      await openMenu(null, index);
       await client.choose("Server Settings");
       await dialog.getByRole("heading", {name: "Overview", exact: true}).waitFor();
       return dialog;
     },
-    async branding({name, description}) {
+    async pick(file) {
+      const chooser = page.waitForEvent("filechooser");
+      await button(dialog, "Upload Image").click();
+      await (await chooser).setFiles(file);
+      await dialog.getByLabel("Preview of the new server icon", {exact: true}).locator("img").waitFor();
+    },
+    // Both pictures must be exactly the bytes that the hosts serve.
+    async branding({name, description}, pictures) {
       await page.locator(".ic-guild-header").filter({hasText: name}).and(page.getByLabel(description, {exact: true})).waitFor();
       await client.eventually(() => page.locator(".ic-rail-icon").evaluateAll(pins => pins.map(pin =>
-        [pin.getAttribute("aria-label"), pin.querySelector("img.ic-community-picture")?.naturalWidth === 1
-          ? pin.querySelector("img.ic-community-picture").getAttribute("src")
-          : pin.querySelector(".ic-rail-initials")?.getAttribute("data-initials")])), [
-        [name + " · Intercord · " + acceptanceTarget.address, host.pictureSource()], [neighbour.name + " · Intercord · " + host.peers[0].address, "FG"]
-      ], actor + " must see both server labels, the current picture and the other server’s initials");
+        [pin.getAttribute("aria-label"), pin.querySelector("img.ic-community-picture")?.naturalWidth > 0 &&
+          pin.querySelector("img.ic-community-picture").getAttribute("src")])), [
+        [name + " · Intercord · " + acceptanceTarget.address, pictures[0].src], [neighbour.name + " · Intercord · " + host.peers[0].address, pictures[1].src]
+      ], actor + " must see both server labels and the current picture of each");
     }
   };
 }
@@ -129,6 +112,58 @@ export async function run({operators: [host, garden], openSecond, ...primary}) {
       await view.page.keyboard.press("Escape");
       await dialog.waitFor({state: "hidden"});
     };
+    // The picture that a stranger reads from the host, without a session.
+    async function picture(index) {
+      const read = async path => {
+        const response = await [host, garden][index].request("picture assertion", base[index] + path);
+        assert.equal(response.status, 200, "Anyone may read the picture");
+        return response;
+      };
+      const {communityIcon: {hash}} = await (await read("")).json();
+      if (!hash) return {hash};
+      const response = await read("/icon/" + hash), bytes = Buffer.from(await response.arrayBuffer());
+      assert.equal(createHash("sha256").update(bytes).digest("hex").slice(0, 32), hash);
+      assert.deepEqual(traces(bytes), [], "No member may receive where the photo was taken");
+      host.rememberMedia(hash);
+      return {hash, src: `data:${response.headers.get("content-type")};base64,${bytes.toString("base64")}`};
+    }
+    const pictures = [];
+    const puts = index => [host, garden][index].received.filter(row => row.via !== "ownership assertion" && row.path === base[index] + "/settings/icon");
+    const lost = async hash => assert.equal((await host.request("picture assertion", base[0] + "/icon/" + hash)).status, 404,
+      "The host must no longer serve the earlier picture");
+    async function save(view, index = 0) {
+      const {hash} = await picture(index), before = puts(index).length;
+      await button(view.dialog, "Save changes").click();
+      await view.dialog.getByRole("group", {name: "Unsaved changes"}).waitFor({state: "hidden"});
+      pictures[index] = await picture(index);
+      assert.notEqual(pictures[index].hash, hash, "Saving must change the picture");
+      assert.deepEqual(puts(index).slice(before).map(row => [row.via, row.status]), [[view.via, 200]]);
+      const sent = Buffer.from(JSON.parse(puts(index).at(-1).body).data, "base64");
+      assert.deepEqual(chunks(sent).filter(name => !["IHDR", "sRGB", "IDAT", "IEND"].includes(name)), [], "Only pixels may be sent");
+    }
+    // The sign-in or join screen of someone who is no member yet.
+    async function stranger(view, index, name) {
+      const image = view.page.locator(".ic-membership").filter({hasText: name}).locator("img.ic-community-picture");
+      await view.client.eventually(() => image.evaluateAll(images => images.map(image => image.naturalWidth > 0 && image.getAttribute("src"))),
+        [pictures[index].src], "The picture must be on the screen before joining");
+    }
+    async function enter(view, actor, index, name) {
+      const line = [host, garden][index];
+      await view.client.pin(index).click();
+      await button(view.page, "Sign in to join").waitFor();
+      if (pictures[index]) {
+        await stranger(view, index, name);
+        assert.ok(!line.received.some(row => row.via === view.via && row.headers.authorization), "The picture must not need a sign-in");
+      }
+      await approveSignIn(view.options(index));
+      if (pictures[index]) {
+        await button(view.page, "Join community").waitFor();
+        await stranger(view, index, name);
+        assert.ok(!line.received.some(row => row.via === view.via && row.path === base[index] + "/membership/join"));
+      }
+      // The fixture owner has already joined the first community as this Alice.
+      await joinIfOffered(view.client, actor === "alice" && index === 0 ? actor : undefined);
+    }
     const connect = async (view, index) => {
       const line = [host, garden][index], at = line.received.length;
       await view.client.pin(index).click();
@@ -149,7 +184,7 @@ export async function run({operators: [host, garden], openSecond, ...primary}) {
       assert.deepEqual(items.filter(item => ["Server Settings", "Leave Server"].includes(item)), [owns ? "Server Settings" : "Leave Server"]);
       await view.client.closeMenu();
     }
-    async function live(change, check, initiator) {
+    async function live(change, check, initiator, statuses = [200]) {
       const sockets = users.map(view => view.socket());
       assert.ok(sockets.every(Boolean), "Both members must be connected before the change");
       for (const {page} of users) await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
@@ -166,7 +201,7 @@ export async function run({operators: [host, garden], openSecond, ...primary}) {
             "No observer read may begin before the live notice");
           await view.page.clock.runFor(2000);
           await view.wait(() => host.received.slice(after).some(row => view.reads(row) &&
-            row.path.split("?")[0] === base[0] + "/directory" && row.status === 200), "The directory read must follow the notice");
+            row.path.split("?")[0] === base[0] + "/directory" && statuses.includes(row.status)), "The directory read must follow the notice");
         }));
         await check();
         assert.ok(Date.now() - started < 5000 && users.every((view, index) => view.socket() === sockets[index]),
@@ -176,8 +211,18 @@ export async function run({operators: [host, garden], openSecond, ...primary}) {
       }
     }
 
-    await signIn(alice.options(0));
-    await signIn(bob.options(0));
+    for (const {client} of users) await client.discordChannel();
+    await enter(alice, "alice", 0);
+    const holiday = await cameraPhoto(alice.page, colors.green);
+    host.rememberMedia(filename);
+    assert.deepEqual(await picture(0), {hash: null});
+    await alice.settings();
+    await alice.pick(holiday);
+    assert.equal(puts(0).length, 0, "Choosing a photo must send nothing");
+    await save(alice);
+    await close(alice);
+    await alice.client.eventually(() => colorOf(alice.client.pin(0).locator("img")), "green", "The picture must be the middle square of the photo");
+    await enter(bob, "bob", 0, "Retro Games");
     host.rememberDirectory(await host.owner.directory());
     const charlie = await host.openMember("charlie");
     const third = host.received.findLast(row => row.via === "fixture owner" && row.path === base[0] + "/directory").headers.authorization;
@@ -197,9 +242,14 @@ export async function run({operators: [host, garden], openSecond, ...primary}) {
 
     stage = "second community";
     for (const view of users) {
-      await view.client.pin(1).click();
-      await approveSignIn(view.options(1));
-      await joinIfOffered(view.client, view === bob ? "bob" : undefined);
+      await enter(view, view === bob ? "bob" : "alice", 1, neighbour.name);
+      if (view === alice) {
+        await alice.settings(1);
+        await alice.pick(photo("yellow"));
+        await save(alice, 1);
+        await close(alice);
+        await alice.client.eventually(() => colorOf(alice.client.pin(1).locator("img")), "yellow", "The second community must have its own picture");
+      }
       await view.wait(() => garden.received.some(row => view.reads(row, 1) && row.status === 200), "The second community must open");
     }
     const [gardenAlice, gardenBob] = await Promise.all(users.map(view => ownership(view.auth(1), 1)));
@@ -214,8 +264,8 @@ export async function run({operators: [host, garden], openSecond, ...primary}) {
     for (const view of users) await view.wait(async () => (await request(view.auth(1), "/read-state", "GET", undefined, 200, 1))
       .positions.some(({channel, message}) => channel === "general" && message === gardenMessage),
     "Both members must have saved that they read the second community's message");
-    const gardenAnswers = () => Promise.all(users.flatMap(view => ["/directory", "/ownership", general, ...(view === alice ? ["/roles", "/settings"] : [])]
-      .map(path => request(view.auth(1), path, "GET", undefined, 200, 1))));
+    const gardenAnswers = () => Promise.all([...users.flatMap(view => ["/directory", "/ownership", general, ...(view === alice ? ["/roles", "/settings"] : [])]
+      .map(path => request(view.auth(1), path, "GET", undefined, 200, 1))), picture(1)]);
     const other = await gardenAnswers(), [, otherRows, otherProofs] = await host.ownershipState(true);
     assert.ok(otherProofs.length >= 2, "Both signed-in second-community members must leave proof receipts");
     const [primaryMember, gardenRecipient] = [
@@ -247,7 +297,6 @@ export async function run({operators: [host, garden], openSecond, ...primary}) {
     await editor.getByRole("textbox", {name: "Description", exact: true}).fill(brand.description);
     await editor.getByText("Require an invite to join", {exact: true}).click();
     await Promise.all(users.map(({page}) => page.clock.install()));
-    const oldPicture = host.pictureSource();
     // Everything that the community's place in the sidebar shows from here on.
     for (const {page} of users) await page.evaluate(address => {
       const seen = window.intercordPictures = [];
@@ -259,18 +308,26 @@ export async function run({operators: [host, garden], openSecond, ...primary}) {
       look();
       new MutationObserver(look).observe(document.body, {subtree: true, childList: true, attributes: true, attributeFilter: ["src"]});
     }, acceptanceTarget.address);
-    await live(() => {
-      host.useNextPicture();
-      return button(editor, "Save changes").click();
-    }, () => Promise.all(users.map(async view => {
+    const shown = async (view, expected) => {
+      const names = new Map(expected.map(({src}, index) => [src, index]));
+      assert.deepEqual((await view.page.evaluate(() => window.intercordPictures)).map(src => names.get(src) ?? src.slice(0, 40)), [...expected.keys()],
+        "The sidebar must show each picture once, and the old one until the new one is there");
+    };
+    await live(() => button(editor, "Save changes").click(), () => Promise.all(users.map(async view => {
       await view.page.locator(".ic-guild-header").filter({hasText: brand.name}).waitFor();
+      await view.branding(brand, pictures);
+      await shown(view, pictures.slice(0, 1));
+    })), alice);
+    const [first] = pictures;
+    await alice.pick(photo("blue"));
+    await live(() => save(alice), () => Promise.all(users.map(async view => {
       // Each client waits up to four seconds after it read of the change, so that not all of them load at once.
       await view.page.clock.runFor(4000);
-      await view.branding(brand);
-      const names = {[oldPicture]: "old", [host.pictureSource()]: "new"};
-      const seen = (await view.page.evaluate(() => window.intercordPictures)).map(shown => names[shown] ?? shown);
-      assert.deepEqual(seen, ["old", "new"], "The old picture must stay until the new one is there, but the sidebar showed: " + seen.join(", "));
-    })), alice);
+      await view.branding(brand, pictures);
+      await shown(view, [first, pictures[0]]);
+      assert.equal(await colorOf(view.client.pin(0).locator("img")), "blue");
+    })), alice, [200, 304]);
+    await lost(first.hash);
     const updated = {revision: current.revision + 1, ...brand};
     assert.deepEqual(await request(alice.auth(), "/settings"), updated);
     await close(alice);
@@ -280,7 +337,7 @@ export async function run({operators: [host, garden], openSecond, ...primary}) {
       await view.wait(() => !!view.socket() && view.socket() !== socket && !!view.notice(at, "ready"), "Vesktop must reconnect");
       await view.wait(() => host.received.slice(view.notice(at, "ready").requests).some(row => view.reads(row) &&
         row.path.split("?")[0] === base[0] + "/directory" && [200, 304].includes(row.status)), "Reconnect must reread the directory");
-      await view.branding(brand);
+      await view.branding(brand, pictures);
     }
 
     stage = "missing, foreign and stale consent";
@@ -322,14 +379,17 @@ export async function run({operators: [host, garden], openSecond, ...primary}) {
     stage = "live transfer and revocation";
     await memberMenu(alice, b.member, true);
     await alice.settings();
+    await alice.pick(photo("green"));
+    const uploads = puts(0).length;
     await live(() => move(alice.auth(), b, 2), async () => {
       await editor.getByRole("status").filter({hasText: "You can no longer change these settings."}).waitFor();
-      const state = await memberPageState(alice.page, {absent: ["Server name", "Require an invite to join"],
+      const state = await memberPageState(alice.page, {absent: ["Server name", "Require an invite to join", "Upload Image"],
         controlLabels: ownerControls.source, extra: [".ic-settings-screen", staff, '[id$="intercord-settings"], [id*="intercord-edit-channel"], [id*="intercord-create-channel"], [id*="intercord-delete-channel"]'],
         permitted: [".ic-channel", ".ic-members", ".ic-message", ".ic-composer", "[contenteditable=true]", "[role=textbox]:not(.ic-settings-screen *)"]});
       assert.deepEqual(state, {hasData: false, controls: 0}, "The entire former-owner page must lose its owner controls");
     });
     await close(alice);
+    assert.equal(puts(0).length, uploads, "The former owner's chosen picture must not be sent");
     async function permissions() {
       const owned = await ownership(bob.auth());
       assert.equal(owned.owner, b.member);
@@ -349,12 +409,14 @@ export async function run({operators: [host, garden], openSecond, ...primary}) {
       const channel = {name: "fixture-owner-channel", type: "text", parent: null};
       await unchanged(async () => {
         for (const [path, method, body] of [
-          ["/settings"], ["/roles"], ["/bans"], ["/moderation/timeouts"], ["/channel-settings/general"],
+          ["/settings"], ["/audit-log"], ["/invites"], ["/role-settings"], ["/automod"], ["/roles"], ["/bans"], ["/moderation/timeouts"], ["/channel-settings/general"],
           ["/settings", "PUT", settings(edited, {...brand, name: "Fixture refused rename"})],
+          ["/settings/icon", "PUT", {from: pictures[0].hash, request_id: randomUUID(), data: photo("green").buffer.toString("base64")}],
+          ["/settings/icon", "PUT", {from: pictures[0].hash, request_id: randomUUID(), data: null}],
           ["/roles", "PUT", changedRoles], ["/channel-settings", "POST", {...channel, request_id: randomUUID()}],
-          ["/moderation/kicks", "POST", {target: b.member, target_generation: b.generation, request_id: randomUUID()}],
-          ["/moderation/timeouts", "POST", {target: b.member, target_generation: b.generation, duration_seconds: 60, request_id: randomUUID()}],
-          ["/bans", "POST", {target: b.member, request_id: randomUUID()}]
+          ["/moderation/kicks", "POST", {target: c.member, target_generation: c.generation, request_id: randomUUID()}],
+          ["/moderation/timeouts", "POST", {target: c.member, target_generation: c.generation, duration_seconds: 60, request_id: randomUUID()}],
+          ["/bans", "POST", {target: c.member, request_id: randomUUID()}]
         ]) assert.deepEqual(await request(alice.auth(), path, method, body, 403), denied);
         assert.deepEqual(await transfer(alice.auth(), c, owned.revision, 403), denied);
       });
@@ -370,38 +432,79 @@ export async function run({operators: [host, garden], openSecond, ...primary}) {
       {target: a.member, target_generation: a.generation, duration_seconds: 600, request_id: randomUUID()});
     await request(bob.auth(), "/moderation/timeout-removals", "POST",
       {target: a.member, target_generation: a.generation, request_id: randomUUID()});
+    const {hash: earlier} = pictures[0];
+    await bob.settings();
+    await bob.pick(photo("purple"));
+    await save(bob);
+    await close(bob);
+    for (const view of users) {
+      await view.branding(brand, pictures);
+      assert.equal(await colorOf(view.client.pin(0).locator("img")), "purple", "The new owner's picture must reach both");
+    }
+    await lost(earlier);
     assert.deepEqual(await gardenAnswers(), other, "Both second-community sessions must still see the full original state");
     const stored = await host.ownershipState();
     assert.deepEqual(stored[1], otherRows, "All second-community collections must remain unchanged");
     assert.deepEqual(stored[2], otherProofs, "Second-community proof receipts must remain unchanged");
 
-    stage = "restart and re-sign-in";
-    const previous = users.map(view => [view.auth(), view.auth(1)]);
-    const beforeRestart = [host, garden].map(line => line.received.length);
-    await host.restart();
-    assert.deepEqual(await host.ownershipState(), stored, "Restart must retain stored data and the original proof receipts");
-    for (const [position, view] of users.entries()) {
-      for (const [index, token] of previous[position].entries()) {
-        await request(token, "/directory", "GET", undefined, 401, index);
-        if (index) await view.client.pin(index).click();
-        await button(view.page, "Check again").or(button(view.page, "Sign in to join")).first().waitFor();
-        if (await button(view.page, "Check again").isVisible()) await button(view.page, "Check again").click();
-        await approveSignIn(view.options(index));
-        await view.client.room("general").waitFor();
-        await view.wait(() => [host, garden][index].received.some(row => view.reads(row, index) &&
-          row.status === 200 && row.headers.authorization !== token), "Re-sign-in must open a new session");
+    for (const command of ["restart", "restore"]) {
+      stage = command + " and re-sign-in";
+      const previous = users.map(view => [view.auth(), view.auth(1)]);
+      const beforeRestart = [host, garden].map(line => line.received.length);
+      await host.restart(command);
+      const [primary, secondary, receipts] = await host.ownershipState();
+      assert.deepEqual([primary, secondary], stored.slice(0, 2), "A " + command + " must retain the stored data of both communities");
+      // By the second time, the sign-ins after the restart have added receipts of their own.
+      assert.deepEqual(command === "restart" ? receipts : receipts.filter(proof => otherProofs.includes(proof)), otherProofs,
+        "A " + command + " must retain the original proof receipts");
+      for (const [position, view] of users.entries()) {
+        for (const [index, token] of previous[position].entries()) {
+          await request(token, "/directory", "GET", undefined, 401, index);
+          if (index) await view.client.pin(index).click();
+          await button(view.page, "Check again").or(button(view.page, "Sign in to join")).first().waitFor();
+          if (await button(view.page, "Check again").isVisible()) await button(view.page, "Check again").click();
+          await approveSignIn(view.options(index));
+          await view.client.room("general").waitFor();
+          await view.wait(() => [host, garden][index].received.some(row => view.reads(row, index) &&
+            row.status === 200 && row.headers.authorization !== token), "Re-sign-in must open a new session");
+        }
       }
+      assert.ok([host, garden].every((line, index) => !line.received.slice(beforeRestart[index])
+        .some(row => row.path === base[index] + "/membership/join")), "Both memberships must resume without joining again");
+      assert.deepEqual(await gardenAnswers(), other, "Second-community answers must survive the restart");
+      await serverMenu(alice, true, 1);
+      await Promise.all(users.map(view => connect(view, 0)));
+      assert.deepEqual(await picture(0), pictures[0], "The host must serve the same picture again");
+      await Promise.all(users.map(view => view.branding(brand, pictures)));
+      const [one, two, proofs] = await host.ownershipState();
+      assert.deepEqual([one, two], stored.slice(0, 2), "Both communities' stored state must survive re-sign-in");
+      assert.deepEqual(proofs.filter(proof => otherProofs.includes(proof)), otherProofs, "Re-sign-in must preserve every original proof receipt");
+      await permissions();
     }
-    assert.ok([host, garden].every((line, index) => !line.received.slice(beforeRestart[index])
-      .some(row => row.path === base[index] + "/membership/join")), "Both memberships must resume without joining again");
-    assert.deepEqual(await gardenAnswers(), other, "Second-community answers must survive the restart");
-    await serverMenu(alice, true, 1);
-    await Promise.all(users.map(view => connect(view, 0)));
-    await Promise.all(users.map(view => view.branding(brand)));
-    const [one, two, proofs] = await host.ownershipState();
-    assert.deepEqual([one, two], stored.slice(0, 2), "Both communities' stored state must survive re-sign-in");
-    assert.deepEqual(proofs.filter(proof => otherProofs.includes(proof)), otherProofs, "Re-sign-in must preserve every original proof receipt");
-    await permissions();
+
+    stage = "a stranger after the restore";
+    // Both open profiles kept their copy of the picture. This one has never seen it.
+    const visitor = screen(await openSecond({via: "third desktop"}), host, "visitor");
+    await visitor.client.discordChannel();
+    await visitor.client.pin(0).click();
+    await button(visitor.page, "Sign in to join").waitFor();
+    await stranger(visitor, 0, brand.name);
+    assert.equal(await colorOf(visitor.client.pin(0).locator("img")), "purple");
+    assert.ok(!host.received.some(row => row.via === visitor.via && row.headers.authorization));
+
+    stage = "audit log and last transfer";
+    await bob.settings();
+    await button(bob.dialog, "Audit Log").click();
+    const entries = bob.dialog.locator(".ic-audit-head");
+    await entries.first().waitFor();
+    for (const entry of await entries.all()) await entry.click();
+    const changes = bob.dialog.locator("li").filter({has: bob.page.locator(".ic-audit-head")}).filter({hasText: "Changed the server icon"});
+    assert.deepEqual((await changes.allInnerTexts()).map(text => text.includes("Starlight")), [false, true, true],
+      "The audit log must name the new owner once and the former owner twice, newest first");
+    await close(bob);
+    for (const row of [host, garden].flatMap(line => line.received)) {
+      assert.deepEqual(traces([row.path, JSON.stringify(row.raw), row.body ?? ""].join("\n")), [], "No request to a host may hold anything of the photo's metadata");
+    }
     await bob.openMenu(c.member);
     await bob.client.choose(transferTitle);
     const accepted = bob.page.getByRole("alertdialog", {name: transferTitle});
@@ -409,6 +512,8 @@ export async function run({operators: [host, garden], openSecond, ...primary}) {
     await confirm(bob, button(accepted, "Confirm transfer"));
     await accepted.waitFor({state: "hidden"});
     assert.deepEqual(await ownership(bob.auth()), {owner: c.member, revision: 4, targets: []});
+    await serverMenu(bob, false);
+    assert.deepEqual(await request(bob.auth(), "/settings", "GET", undefined, 403), denied);
     assert.deepEqual((await host.ownershipState())[1], otherRows, "The second community must remain unchanged");
   }
 }

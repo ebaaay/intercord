@@ -66,8 +66,8 @@ export async function runScenario(scenario, {assets, build, transport, desktop: 
       await scenario.run({
         ...desktop, bridge, operators,
         // Another desktop client of the same operators, with its own browser.
-        openSecond: async () => {
-          const second = bridgeTo(transport, operators, {via: "second desktop", extend: scenario.extend});
+        openSecond: async ({via = "second desktop"} = {}) => {
+          const second = bridgeTo(transport, operators, {via, extend: scenario.extend});
           stops.unshift(() => second.stop());
           return {...await start(open, {bridge: second}), bridge: second};
         },
