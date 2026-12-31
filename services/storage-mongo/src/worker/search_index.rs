@@ -31,7 +31,7 @@ const BATCH: usize = 200;
 /// It ends early once it has this many words. Each one is a key in the index,
 /// and MongoDB refuses a transaction that its cache cannot hold. A text of
 /// 2,000 characters without spaces has almost as many words.
-const BATCH_WORDS: usize = 5_000;
+pub(super) const BATCH_WORDS: usize = 5_000;
 
 /// Finds the messages with one word in several channels, newest first.
 pub(super) const WORDS: Index = Index {
@@ -326,7 +326,7 @@ impl Store<'_> {
     }
 }
 
-fn word_count(row: &Document) -> usize {
+pub(super) fn word_count(row: &Document) -> usize {
     row.get_array("tokens").map_or(1, Vec::len)
 }
 
