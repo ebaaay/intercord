@@ -60,6 +60,7 @@ The names are those of [Discord's audit log](https://docs.discord.com/developers
 | 30, 31, 32 | Role made, changed, deleted |
 | 33 | null: a new order of roles |
 | 40, 42 | Invite made, revoked |
+| 60, 61, 62 | Custom emoji added, renamed, removed. The one change has the key `name` |
 | 72 | Author of a message that someone else deleted |
 | 74, 75 | Author of a message that was pinned, unpinned. The one change has the key `message_id`, which Discord has in `options` |
 | 111 | Thread that was pinned, locked or archived, or not any more |

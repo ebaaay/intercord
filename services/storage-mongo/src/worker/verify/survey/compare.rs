@@ -5,6 +5,7 @@ use super::{
 };
 use crate::worker::{
     attachment,
+    custom_emoji::MAX_OF_A_KIND,
     init::Refusal,
     mentions::MENTIONS,
     pins::MAX_PINS,
@@ -60,6 +61,7 @@ impl Survey<'_> {
             self.single_rows(),
             self.settings(),
             self.icon(),
+            self.emojis(),
             self.automod(),
             self.roles(),
             self.people(),
@@ -293,6 +295,26 @@ impl Survey<'_> {
             found.push(("community_icons", LAST_ICON));
         }
         found
+    }
+
+    /// The emoji are what the changes made of them, in whatever order.
+    fn emojis(&self) -> Vec<Problem> {
+        const EMOJI: &str = "community_emoji";
+        let changed = self.emoji_names.iter().filter(|(_, count)| **count != 0);
+        let differ: HashSet<_> = changed.map(|((id, _), _)| id).collect();
+        let mut problems = vec![(EMOJI, "emoji that differ from their audit rows"); differ.len()];
+        for (id, creator, _) in &self.emojis {
+            if self.emoji_added.get(id).is_some_and(|by| by != creator) {
+                problems.push((EMOJI, "emoji that someone else added"));
+            }
+        }
+        for animated in [false, true] {
+            let same = self.emojis.iter().filter(|emoji| emoji.2 == animated);
+            if same.count() > MAX_OF_A_KIND {
+                problems.push((EMOJI, "more than 50 still or animated emoji"));
+            }
+        }
+        problems
     }
 
     /// Every save has its receipt. Rules that are lost would let everything pass.

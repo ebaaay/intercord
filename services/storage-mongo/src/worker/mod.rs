@@ -22,6 +22,7 @@ mod chat_commands;
 mod community_icon;
 mod community_settings;
 mod config;
+mod custom_emoji;
 mod departure;
 mod directory;
 mod discord_guild;
@@ -202,6 +203,7 @@ const FEATURES: &[Feature] = &[
     chat_commands::FEATURE,
     community_icon::FEATURE,
     community_settings::FEATURE,
+    custom_emoji::FEATURE,
     departure::FEATURE,
     directory::FEATURE,
     forum_commands::FEATURE,

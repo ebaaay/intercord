@@ -27,6 +27,8 @@ export const rolePermissions = [
     { bit: 5n, name: "Manage Server", detail: "Change the server name, description and entry policy." },
     { bit: 7n, name: "View Audit Log", detail: "See who changed what on the server, also in private channels." },
     { bit: 28n, name: "Manage Roles", detail: "Manage roles below the highest assigned role." },
+    { bit: 43n, name: "Create Expressions", detail: "Add custom emoji, and rename or remove your own." },
+    { bit: 30n, name: "Manage Expressions", detail: "Rename or remove all custom emoji." },
     { bit: 40n, name: "Time Out Members", detail: "Time out members below the highest assigned role." },
     { bit: 3n, name: "Administrator", detail: "Grants all permissions and bypasses channel restrictions. Role rank still applies." }
 ] as const;

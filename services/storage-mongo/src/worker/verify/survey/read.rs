@@ -9,7 +9,7 @@ use crate::{
     rows::{self, ActionEvent, ActionReceipt},
     worker::{
         attachment, audit_log as log, automod, channel_commands, chat, community_icon,
-        community_settings, corrupt,
+        community_settings, corrupt, custom_emoji as emoji,
         forum::{self, Visibility, POST_CREATED, REPLY_CREATED, THREAD_UPDATED},
         invites, message_actions, message_changes, message_reactions as reactions, pairwise, pins,
         profiles::Profile,
@@ -330,6 +330,7 @@ pub(in crate::worker) fn audit(survey: &mut Survey<'_>, row: &Document) -> Mongo
         event @ (invites::CREATED | invites::REVOKED) => invite_event(survey, row, event)?,
         community_icon::EVENT => icon_event(survey, row)?,
         community_settings::EVENT => settings_event(survey, row)?,
+        emoji::EVENT => emoji_event(survey, row)?,
         automod::EVENT => automod_event(survey, row)?,
         channel_commands::EVENT => channel_event(survey, row)?,
         role_commands::EVENT => role_event(survey, row)?,
@@ -490,6 +491,23 @@ fn icon_event(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
     require(attachment::digest_text(text(row, "intent")?))?;
     let sides = community_icon::receipt(row)?.map(|side| side.map(str::to_owned));
     survey.icon_changes.push((time(row, "createdAt")?, sides));
+    Ok(())
+}
+
+fn emoji_event(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
+    requested(survey, row, emoji::EVENT)?;
+    require(attachment::digest_text(text(row, "intent")?))?;
+    let (id, names) = emoji::receipt(row)?;
+    for (name, step) in names.into_iter().zip([-1, 1]) {
+        if let Some(name) = name {
+            let count = survey.emoji_names.entry((id, name.to_owned()));
+            *count.or_default() += step;
+        }
+    }
+    if names[0].is_none() {
+        let actor = survey.name(text(row, "actor")?);
+        survey.emoji_added.insert(id, actor);
+    }
     Ok(())
 }
 
@@ -760,6 +778,21 @@ pub(in crate::worker) fn channel_tombstones(
 pub(in crate::worker) fn chat_counters(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
     exact(row, &rows::key(survey.layout.scope))?;
     survey.counter = Some(chat::counter_values(row)?.0);
+    Ok(())
+}
+
+pub(in crate::worker) fn community_emoji(
+    survey: &mut Survey<'_>,
+    row: &Document,
+) -> MongoResult<()> {
+    let (found, picture) = emoji::stored(survey.layout.scope, row)?;
+    if picture.is_none() {
+        survey.problem("community_emoji", "emoji whose picture changed");
+    }
+    let creator = survey.name(&found.creator);
+    survey.emojis.push((found.id, creator, found.animated));
+    let count = survey.emoji_names.entry((found.id, found.name));
+    *count.or_default() -= 1;
     Ok(())
 }
 
