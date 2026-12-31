@@ -196,24 +196,19 @@ fn segment(bytes: &[u8]) -> Option<(u8, &[u8], &[u8])> {
     Some((*marker, segment.get(2..)?, next))
 }
 
-/// The first chunk is the canvas, or the only frame.
+/// The first chunk is the canvas, or the only frame. Chromium shows a WebP as it is
+/// stored, whatever its EXIF data says, so that is not read.
 fn webp(bytes: &[u8]) -> Option<Header<'_>> {
     let (size, rest) = bytes.strip_prefix(b"RIFF")?.split_first_chunk()?;
     if usize::try_from(u32::from_le_bytes(*size)).ok()? != rest.len() {
         return None;
     }
-    let (name, data, rest) = webp_chunk(rest.strip_prefix(b"WEBP")?)?;
-    let mut exif = None;
+    let (name, data) = webp_chunk(rest.strip_prefix(b"WEBP")?)?;
     let (width, height) = match (name, data) {
-        (b"VP8X", &[_, _, _, _, a, b, c, d, e, f]) => {
-            // Only a file with a canvas has room for it.
-            let mut chunks = std::iter::successors(webp_chunk(rest), |chunk| webp_chunk(chunk.2));
-            exif = chunks.find(|chunk| chunk.0 == b"EXIF").map(|chunk| chunk.1);
-            (
-                u32::from_le_bytes([a, b, c, 0]) + 1,
-                u32::from_le_bytes([d, e, f, 0]) + 1,
-            )
-        }
+        (b"VP8X", &[_, _, _, _, a, b, c, d, e, f]) => (
+            u32::from_le_bytes([a, b, c, 0]) + 1,
+            u32::from_le_bytes([d, e, f, 0]) + 1,
+        ),
         // Two bits of each side say how to scale it. The first bit is not set in a key frame.
         (b"VP8 ", &[tag, _, _, 0x9d, 0x01, 0x2a, a, b, c, d, ..]) if tag & 1 == 0 => (
             (u16::from_le_bytes([a, b]) & 0x3fff).into(),
@@ -232,18 +227,16 @@ fn webp(bytes: &[u8]) -> Option<Header<'_>> {
     Some(Header {
         width,
         height,
-        exif,
+        exif: None,
     })
 }
 
-/// The name and the content of a chunk, and what follows it.
-fn webp_chunk(bytes: &[u8]) -> Option<(&[u8; 4], &[u8], &[u8])> {
+/// The name and the content of the first chunk.
+fn webp_chunk(bytes: &[u8]) -> Option<(&[u8; 4], &[u8])> {
     let (name, rest) = bytes.split_first_chunk()?;
     let (length, rest) = rest.split_first_chunk()?;
     let length = usize::try_from(u32::from_le_bytes(*length)).ok()?;
-    let (data, rest) = rest.split_at_checked(length)?;
-    // The padding can be missing at the very end.
-    Some((name, data, rest.get(length % 2..).unwrap_or_default()))
+    Some((name, rest.get(..length)?))
 }
 
 impl Store<'_> {
@@ -460,6 +453,13 @@ mod tests {
         file
     }
 
+    /// The turned picture of 23 x 41, which stays upright as a WebP.
+    #[track_caller]
+    fn reads_turned(kind: &str, file: &[u8]) {
+        let (width, height) = if kind == WEBP { (23, 41) } else { (41, 23) };
+        reads(kind, file, width, height);
+    }
+
     /// A picture of 23 x 41 in each format, with each of these as its EXIF data.
     fn with_exif(parts: &[&[u8]]) -> [(&'static str, Vec<u8>); 3] {
         let all = |part: &dyn Fn(&[u8]) -> Vec<u8>| -> Vec<u8> {
@@ -478,17 +478,16 @@ mod tests {
     #[test]
     fn a_turned_picture_has_the_sides_that_it_is_shown_with() {
         for value in 0..=9 {
-            let (width, height) = match value {
-                5..=8 => (41, 23),
-                _ => (23, 41),
-            };
             for (big, kind) in [(true, 3), (true, 4), (false, 3), (false, 4)] {
                 let exif = exif_of(big, 0x0112, kind, 1, value);
                 // Some programs write the start of the JPEG form into every format.
                 for exif in [exif.clone(), [b"Exif\0\0", &exif[..]].concat()] {
                     for (format, file) in with_exif(&[&exif]) {
                         if format != JPEG || !exif.starts_with(b"Exif") {
-                            reads(format, &file, width, height);
+                            match value {
+                                5..=8 => reads_turned(format, &file),
+                                _ => reads(format, &file, 23, 41),
+                            }
                         }
                     }
                 }
@@ -500,7 +499,7 @@ mod tests {
     fn the_first_orientation_before_the_end_counts() {
         let [turned, upright] = [6, 1].map(|value| exif_of(true, 0x0112, 3, 1, value));
         for (format, file) in with_exif(&[&turned, &upright]) {
-            reads(format, &file, 41, 23);
+            reads_turned(format, &file);
         }
         for (format, file) in with_exif(&[&upright, &turned]) {
             reads(format, &file, 23, 41);
@@ -520,12 +519,6 @@ mod tests {
         reads(PNG, &file, 41, 23);
         let file = [&png_of(23, 41)[..], &pixels, &end, &exif].concat();
         reads(PNG, &file, 23, 41);
-
-        // A WebP without a canvas has room for the picture only.
-        let mut file = [lossy(23, 41), riff_chunk(b"EXIF", &turned)].concat();
-        let size = u32::try_from(file.len() - 8).unwrap().to_le_bytes();
-        file[4..8].copy_from_slice(&size);
-        reads(WEBP, &file, 23, 41);
     }
 
     #[test]
@@ -569,11 +562,11 @@ mod tests {
         }
         // A number of entries that is too high does not hide one that is there.
         for (format, file) in with_exif(&[&changed(8, &[0xff, 0xff])]) {
-            reads(format, &file, 41, 23);
+            reads_turned(format, &file);
         }
 
         for (format, file) in with_exif(&[&good]) {
-            reads(format, &file, 41, 23);
+            reads_turned(format, &file);
             // Any one byte may be wrong, and the file may end anywhere. This must not panic.
             for at in 0..file.len() {
                 let _ = measure(format, &file[..at]);
