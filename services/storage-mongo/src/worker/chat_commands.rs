@@ -6,6 +6,7 @@ use super::{
     corrupt,
     dispatch::{member, Context, Feature, MemberCommand},
     mentions::Writer,
+    polls,
     schema::{collection, indexed, Index, Kind},
     valid_id,
     verify::survey::read,
@@ -263,27 +264,40 @@ impl MemberCommand for Post {
     }
 
     fn run(input: &Self, ctx: &mut Context<'_>, granted: TextGrant) -> MongoResult<Reply> {
+        input.write(None, ctx, &granted)
+    }
+}
+
+impl Post {
+    /// Store it in a channel where the member may post.
+    pub(super) fn write(
+        &self,
+        poll: Option<&polls::Asked>,
+        ctx: &mut Context<'_>,
+        granted: &TextGrant,
+    ) -> MongoResult<Reply> {
         let member = &ctx.actor.member;
         ctx.store.post(
             ctx.session,
             chat::PostRequest {
-                channel: &input.channel,
+                channel: &self.channel,
                 author: member,
                 generation: ctx.actor.revision,
-                nonce: &input.nonce,
-                content: &input.content,
-                attachments: &input.attachments,
-                reply_to: input.reply_to,
-                mention_author: input.mention_author,
-                writer: Writer::new(ctx, &granted, &input.channel)?,
-                current: input.current,
+                nonce: &self.nonce,
+                content: &self.content,
+                attachments: &self.attachments,
+                reply_to: self.reply_to,
+                mention_author: self.mention_author,
+                writer: Writer::new(ctx, granted, &self.channel)?,
+                poll,
+                current: self.current,
                 max_files: ctx.attachment_limits.max_files_per_message,
                 slowmode_seconds: granted.slowmode_seconds,
                 bypass_slowmode: roles::skips_slowmode(
                     &granted.config,
                     (member, ctx.actor.revision),
                     &granted.owner,
-                    &input.channel,
+                    &self.channel,
                 )
                 .map_err(|_| corrupt())?,
             },

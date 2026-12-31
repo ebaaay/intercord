@@ -193,6 +193,9 @@ fn readers_and_moderators_get_no_more_than_their_rights() {
         "history_page",
         "message_page",
         "pins",
+        // Ending needs no right either, only to be the author.
+        "poll_end",
+        "poll_vote",
         "reactors",
         "search",
     ];

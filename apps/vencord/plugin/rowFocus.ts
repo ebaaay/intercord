@@ -1,7 +1,8 @@
 import { popups } from "./messageKeys";
 
 const article = '[role="article"]';
-const controls = 'button,[role="button"],a[href]';
+// A group of radio buttons has one stop. Its arrow keys reach the others.
+const controls = 'button,[role="button"],[role="checkbox"],[role="radio"][data-stop],a[href]';
 
 export function focusComposer(from: Element | null | undefined) {
     const editor = from?.closest(".ic-community")?.querySelector<HTMLElement>(

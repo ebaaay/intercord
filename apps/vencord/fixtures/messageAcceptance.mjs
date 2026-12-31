@@ -57,7 +57,7 @@ function openChannel(member) {
         } }
     };
     const { useHistory } = createLoader({ host, globals: {
-        document: { hidden: false, addEventListener: stub, removeEventListener: stub }, crypto,
+        document: { hidden: false, addEventListener: stub, removeEventListener: stub }, crypto, performance,
         setTimeout(run, ms) {
             const timer = setTimeout(() => {
                 timers.delete(timer);

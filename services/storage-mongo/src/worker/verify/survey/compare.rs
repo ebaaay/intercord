@@ -1,11 +1,15 @@
 //! Compare the rows with each other, once all have been read.
 use super::{
     Asked, Change, Details, ForumWrite, Hash, Moderated, Name, State, Survey, TimeoutStep, Upload,
-    NEWEST_MESSAGES, NO_ROW, UNREADABLE,
+    Votes, NEWEST_MESSAGES, NO_ROW, UNREADABLE,
 };
 use crate::worker::{
-    attachment, init::Refusal, mentions::MENTIONS, pins::MAX_PINS, search_index, upgrade,
-    MAX_MEMBERS,
+    attachment,
+    init::Refusal,
+    mentions::MENTIONS,
+    pins::MAX_PINS,
+    polls::{POLLS, VOTES},
+    search_index, upgrade, MAX_MEMBERS,
 };
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use intercord_storage::{
@@ -69,6 +73,7 @@ impl Survey<'_> {
             self.reactions(),
             self.pins(),
             self.mentions(),
+            self.polls(),
             self.reads(),
             self.uploads(),
             self.forum(),
@@ -158,6 +163,16 @@ impl Survey<'_> {
             };
             found.push((MENTIONS, left));
         }
+        for _ in self
+            .polls
+            .keys()
+            .filter(|place| self.deleted.contains_key(place))
+        {
+            found.push((
+                POLLS,
+                "polls that an older worker left when it deleted their message",
+            ));
+        }
         // `messages` took away the rows whose message is there.
         for _ in &self.words {
             found.push((
@@ -177,14 +192,19 @@ impl Survey<'_> {
     /// Nobody writes older data any more. If there is more of it than in an
     /// earlier backup, a row beside it was lost since. Returns whether that is so.
     pub(in crate::worker) fn compare_older(&mut self, earlier: &Self) -> bool {
-        let older = self.notes.iter().filter(|((place, what), count)| {
-            what.starts_with("older data") && earlier.notes.get(&(place, what)) < Some(count)
-        });
-        let older = older.map(|(key, _)| *key).collect::<Vec<_>>();
+        let older = self.more_older(earlier);
         for (place, _) in &older {
             self.problem(place, "more older data than in the earlier backup");
         }
         !older.is_empty()
+    }
+
+    /// The kinds of older data of which this has more.
+    pub(in crate::worker) fn more_older(&self, earlier: &Self) -> Vec<Problem> {
+        let older = self.notes.iter().filter(|((place, what), count)| {
+            what.starts_with("older data") && earlier.notes.get(&(place, what)) < Some(count)
+        });
+        older.map(|(key, _)| *key).collect()
     }
 
     fn add(&mut self, problems: impl IntoIterator<Item = Problem>) {
@@ -1088,6 +1108,42 @@ impl Survey<'_> {
         problems
     }
 
+    /// The counts of a poll are those of its votes, and nobody edits its question
+    /// but a worker from before polls. A vote stays when its member leaves.
+    fn polls(&self) -> Vec<Problem> {
+        let mut problems = Vec::new();
+        let none = Votes::default();
+        for (place, poll) in &self.polls {
+            match self.messages.get(place) {
+                Some(message) if message.edited.is_none() && message.hash != poll.request => {
+                    problems.push((POLLS, "polls that differ from their message"));
+                }
+                // See `older_data`.
+                None if !self.deleted.contains_key(place) => {
+                    problems.push((POLLS, "polls of a message that is gone"));
+                }
+                _ => {}
+            }
+            let votes = self.votes.get(place).unwrap_or(&none);
+            let mut counts = votes.counts.clone();
+            if counts.len() > poll.counts.len() || (votes.several && !poll.multiple) {
+                problems.push((VOTES, "votes that the poll does not allow"));
+                continue;
+            }
+            counts.resize(poll.counts.len(), 0);
+            if (&counts, votes.voters) != (&poll.counts, poll.voters) {
+                problems.push((POLLS, "counts that differ from the votes"));
+            }
+        }
+        for _ in (self.votes.keys()).filter(|place| !self.polls.contains_key(place)) {
+            problems.push((VOTES, "votes without their poll"));
+        }
+        for _ in (self.poll_voters.iter()).filter(|member| !self.people.contains_key(member)) {
+            problems.push((VOTES, "votes of an unknown member"));
+        }
+        problems
+    }
+
     /// Nobody can have read more than there is, and a departure ends it. Workers
     /// from before that left the row under the older generation.
     fn reads(&self) -> Vec<Problem> {
@@ -1419,6 +1475,17 @@ impl Survey<'_> {
             }
         }
         files
+    }
+
+    /// What all of them take on a disk, in blocks of 4 KiB, and how many there
+    /// are. A size that no file can have is damage, and that file is not read.
+    pub(in crate::worker) fn files_on_disk(&self) -> (u64, u64) {
+        let sizes = self.files().into_keys();
+        let sizes = sizes.filter_map(|(_, size)| usize::try_from(size).ok());
+        let sizes = sizes.filter(|size| *size <= attachment::MAX_BYTES);
+        sizes.fold((0, 0), |(bytes, count), size| {
+            (bytes + size.next_multiple_of(4096) as u64, count + 1)
+        })
     }
 
     /// Read every attachment file, and compare the content of all uploads with

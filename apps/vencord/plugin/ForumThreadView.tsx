@@ -8,7 +8,7 @@ import { isThreadPage, prependReplies, refreshThread, type LoadedThread } from "
 import { ForbiddenResponse, UnauthorizedResponse } from "./chat";
 import { LoadOlder } from "./LoadOlder";
 import { AutoModBlock } from "./autoModBlock";
-import { RateLimitedResponse, unlessLimited, type ActiveLimit } from "./rateLimit";
+import { limitText, RateLimitedResponse, unlessLimited, type ActiveLimit } from "./rateLimit";
 import { InviteWarning } from "./InviteWarning";
 import { RateLimitNotice } from "./RateLimitNotice";
 import { TimeoutNotice } from "./TimeoutNotice";
@@ -234,14 +234,14 @@ export function ForumThreadView({ room, thread, tags, onBack, onMissing, onUpdat
         setBusy(true);
         setError(undefined);
         try {
-            const result = await ForumApi!.forumUpdate(address, origin, id, channel.id, thread.id, body, session!.visit);
+            const result = unlessLimited(await ForumApi!.forumUpdate(address, origin, id, channel.id, thread.id, body, session!.visit));
             updateAttempt.current = undefined;
             onUpdated(result.thread);
             reload.current();
         } catch (err) {
             if (err instanceof UnauthorizedResponse) return revoked();
             session?.check();
-            setError({ threadId: thread.id, message: err instanceof Error ? err.message : "Update failed" });
+            setError({ threadId: thread.id, message: err instanceof RateLimitedResponse ? limitText(err) : err instanceof Error ? err.message : "Update failed" });
             reload.current();
         } finally {
             setBusy(false);

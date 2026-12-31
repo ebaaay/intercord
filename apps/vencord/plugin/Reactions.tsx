@@ -13,7 +13,7 @@ import { returnToRow } from "./rowFocus";
 // Discord's own parts. Its reaction button is not among them, because a click
 // on it goes to Discord. The pictures are files of Discord's app.
 const style = findCssClassesLazy("reactions", "reaction", "reactionInner", "reactionMe", "reactionReadOnly", "reactionCount", "reactionBtn", "forceShow", "icon");
-const Emoji = findComponentByCodeLazy(".emojiId&&", ".emojiName&&", ".src?null:");
+export const Emoji = findComponentByCodeLazy(".emojiId&&", ".emojiName&&", ".src?null:");
 const Picker = findComponentByCodeLazy("legacyHeaderClassName:", "headerClassName:");
 export const ReactionIcon = findExportedComponentLazy("ReactionIcon");
 const reactionLabel: (me: boolean, count: number, emoji: { name: string; }) => string =

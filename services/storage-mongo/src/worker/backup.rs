@@ -3,7 +3,8 @@
 //!
 //! All rows come from one snapshot, so the community can stay in use. The files
 //! follow: each was durable before its row, and none ever changes, so a later
-//! copy cannot miss one. A backup gets its name only once it is complete and on
+//! copy cannot miss one. Room for the community itself always stays free. A
+//! backup gets its name only once it is complete and on
 //! disk, so one that was interrupted can never look like a backup.
 //!
 //! ```text
@@ -13,11 +14,14 @@
 //!     files/<sha256>              attachment files
 //! ```
 mod accept;
+mod keep;
 pub(super) mod restore;
 mod saved;
 
+use keep::Cleared;
 pub use restore::{run_remove_unfinished_restore, run_restore};
 pub use saved::run_check_backup;
+use saved::Saved;
 
 use super::{
     attachment_objects::{create_staging, own, private_directory, AttachmentObjects},
@@ -42,6 +46,9 @@ use std::{
 /// The arrangement of a backup's files. A change that an older program would
 /// misread needs a new number.
 const FORMAT: u32 = 1;
+
+/// After so many bytes of rows, the free space is looked at again.
+const CHUNK: u64 = 16 << 20;
 
 const PLAIN: &str = "It is not encrypted: whoever can read it can read all messages and files. It \
 does not hold any password or key. Save the settings and keys of the gateway and of the sign-in \
@@ -84,6 +91,22 @@ struct Rows {
 impl From<io::Error> for Refusal {
     fn from(error: io::Error) -> Self {
         Self::Write(error.kind())
+    }
+}
+
+/// 2026-12-26T21:30:00.125Z becomes 20261226T213000125Z, so names sort by time.
+fn backup_name(community: &str, taken_at: &str) -> String {
+    let time = taken_at.replace(['-', ':', '.'], "");
+    format!("intercord-{community}-{time}")
+}
+
+/// Whether a name ends like that. The ID of another community can begin with
+/// this one's.
+fn is_time(time: &str) -> bool {
+    let digits = |part: &str| part.bytes().all(|byte| byte.is_ascii_digit());
+    time.len() == 19 && time.is_ascii() && {
+        let (day, rest) = time.split_at(8);
+        digits(day) && rest.starts_with('T') && rest.ends_with('Z') && digits(&rest[1..10])
     }
 }
 
@@ -146,30 +169,31 @@ fn lock(root: &Path, community: &str) -> Result<File, Refusal> {
 struct Partial {
     path: PathBuf,
     complete: PathBuf,
+    /// What stopped runs left here and this one could not remove.
+    stuck: Vec<PathBuf>,
     _lock: File,
 }
 
 impl Partial {
     fn start(root: &Path, community: &str, taken_at: &str) -> Result<Self, Refusal> {
         let lock = lock(root, community)?;
-        let prefix = format!("intercord-{community}-");
-        // What a run that was stopped left behind. None is running now.
+        let prefix = format!(".partial-{}", backup_name(community, ""));
+        // What a run that was stopped left behind. None is running now. If it
+        // cannot be removed, that is no reason to make no backup.
+        let mut stuck = Vec::new();
         for entry in fs::read_dir(root)? {
             let entry = entry?;
             let name = entry.file_name();
-            let time = (name.to_str())
-                .and_then(|name| name.strip_prefix(".partial-")?.strip_prefix(&prefix));
-            // The ID of another community can begin with this one's.
-            let is_time = |time: &str| time.bytes().all(|b| matches!(b, b'0'..=b'9' | b'T' | b'Z'));
-            if time.is_some_and(is_time) {
-                fs::remove_dir_all(entry.path())?;
+            let time = name.to_str().and_then(|name| name.strip_prefix(&prefix));
+            if time.is_some_and(is_time) && keep::erase(&entry.path()).is_err() {
+                stuck.push(entry.path());
             }
         }
-        // 2026-12-26T21:30:00.125Z becomes 20261226T213000125Z.
-        let name = format!("{prefix}{}", taken_at.replace(['-', ':', '.'], ""));
+        let name = backup_name(community, taken_at);
         let partial = Self {
             path: root.join(format!(".partial-{name}")),
             complete: root.join(name),
+            stuck,
             _lock: lock,
         };
         for path in ["", "rows", "files"] {
@@ -178,8 +202,8 @@ impl Partial {
         Ok(partial)
     }
 
-    /// Write the manifest, make everything durable and give the backup its name.
-    fn finish(self, manifest: &Manifest) -> io::Result<PathBuf> {
+    /// Write the manifest and make everything durable.
+    fn write(&self, manifest: &Manifest) -> io::Result<()> {
         let text = serde_json::to_vec_pretty(manifest)?;
         write_file(&self.path.join("manifest.json"), &text)?;
         write_file(
@@ -189,6 +213,11 @@ impl Partial {
         for directory in ["rows", "files", ""] {
             sync(&self.path.join(directory))?;
         }
+        Ok(())
+    }
+
+    /// Give the backup its name. The lock stays.
+    fn finish(&self) -> io::Result<()> {
         // This never replaces another backup, because those are not empty.
         fs::rename(&self.path, &self.complete)?;
         let named = self.complete.parent().map_or(Ok(()), sync);
@@ -196,14 +225,14 @@ impl Partial {
             // It is about to be called failed, so it must not keep its name.
             let _ = fs::rename(&self.complete, &self.path);
         }
-        named.map(|()| self.complete.clone())
+        named
     }
 }
 
 impl Drop for Partial {
     fn drop(&mut self) {
         // Finds nothing once the backup has its name.
-        let _ = fs::remove_dir_all(&self.path);
+        let _ = keep::erase(&self.path);
     }
 }
 
@@ -241,12 +270,21 @@ impl RowFile {
     }
 }
 
+struct Made<'a> {
+    survey: Survey<'a>,
+    path: PathBuf,
+    stuck: Vec<PathBuf>,
+    /// With `--keep`, and only if the community has no problems.
+    cleared: Option<io::Result<Cleared>>,
+}
+
 impl Store<'_> {
     fn back_up(
         &self,
         target: &Path,
         objects: Option<&AttachmentObjects>,
-    ) -> Result<(Survey<'_>, PathBuf), Refusal> {
+        keep: Option<usize>,
+    ) -> Result<Made<'_>, Refusal> {
         if objects.is_some_and(|objects| objects.holds(target)) {
             return Err(Refusal::Backups(
                 "must not be inside INTERCORD_ATTACHMENT_OBJECT_DIR",
@@ -254,6 +292,13 @@ impl Store<'_> {
         }
         let taken_at = chat::timestamp(DateTime::now())?;
         let partial = Partial::start(target, self.scope.community_id, &taken_at)?;
+        // The database can lie on the same disk, so its room is never used.
+        // The rows take about as much as last time, and are counted meanwhile.
+        let earlier = || keep::Earlier::find(target, self.scope, &partial.complete);
+        // One file for each collection, and two for the manifest.
+        let few = collections().len() as u64 + 2;
+        keep::room(target, earlier()?.rows(), few)?;
+        let mut unwatched = 0;
 
         // An empty collection has a file too, so that a lost one is noticed.
         let mut files = BTreeMap::new();
@@ -267,6 +312,11 @@ impl Store<'_> {
                 let row = row.try_into().ok();
                 upgrades.extend(row.and_then(|row| Some(upgrade::finished_step(&row).ok()?.0)));
             }
+            unwatched += row.as_bytes().len() as u64;
+            if unwatched >= CHUNK {
+                keep::room(target, CHUNK, few)?;
+                unwatched = 0;
+            }
             let file = files.get_mut(collection.name);
             Ok(file.map_or(Ok(()), |file| file.add(row))?)
         })?;
@@ -277,19 +327,22 @@ impl Store<'_> {
         let collections = collections.collect::<io::Result<_>>()?;
 
         // Only files that a row still needs, so none of a deleted message.
+        let (bytes, count) = survey.files_on_disk();
+        keep::room(target, bytes, count + 2)?;
         let mut attachments = BTreeMap::new();
         survey.read_files(|digest, size| {
             // Without the files, this would not be a backup.
             let objects = objects.ok_or(Refusal::Config("INTERCORD_ATTACHMENT_OBJECT_DIR"))?;
             let content = objects.get(digest, size);
             if let Ok(bytes) = &content {
+                keep::room(target, size as u64, 1)?;
                 write_file(&partial.path.join("files").join(digest), bytes)?;
                 attachments.insert(digest.to_owned(), size);
             }
             Ok(content)
         })?;
 
-        let path = partial.finish(&Manifest {
+        partial.write(&Manifest {
             format: FORMAT,
             program: env!("CARGO_PKG_VERSION").to_owned(),
             worker: upgrade::WORKER,
@@ -302,8 +355,28 @@ impl Store<'_> {
             collections,
             attachments,
         })?;
-        Ok((survey, path))
+        // Older ones may go only for one that can be read again as it was saved.
+        let keep = keep.filter(|_| survey.sound());
+        let written = keep
+            .map(|_| Saved::open(partial.path.clone()))
+            .transpose()?;
+        let proven = written.as_ref().map(Saved::prove).transpose()?;
+        partial.finish()?;
+        // From here on there is a backup, whatever happens to the older ones.
+        let cleared = keep.zip(proven);
+        let cleared = cleared.map(|(keep, new)| Ok(earlier()?.remove(&new, self.scope, keep)));
+        Ok(Made {
+            survey,
+            path: partial.complete.clone(),
+            stuck: partial.stuck.clone(),
+            cleared,
+        })
     }
+}
+
+fn lines(paths: &[PathBuf]) -> String {
+    let lines = paths.iter().map(|path| format!("\n    {}", path.display()));
+    lines.collect()
 }
 
 /// Entry point for the operator. Uses the worker's own configuration.
@@ -313,19 +386,77 @@ pub fn run_backup(
     mut errors: impl Write,
 ) -> Verdict {
     let run = || {
-        let mut args = args.into_iter();
-        let (Some(target), None) = (args.next(), args.next()) else {
-            return Err(Refusal::Usage("--backup needs one directory."));
+        let args: Vec<_> = args.into_iter().collect();
+        let (target, keep) = match &args[..] {
+            [target] if target != "--keep" => (target, None),
+            [flag, number, target] if flag == "--keep" => {
+                let number = number.to_str().and_then(|number| number.parse().ok());
+                let number = number.filter(|number| (1..=1_000).contains(number));
+                let wrong = Refusal::Usage("--keep needs a number from 1 to 1000.");
+                (target, Some(number.ok_or(wrong)?))
+            }
+            _ => return Err(Refusal::Usage("--backup needs one directory.")),
         };
         configured(|worker| {
             let objects = worker.attachment_objects.as_ref();
-            let (survey, path) = worker.store.back_up(target.as_ref(), objects)?;
+            let made = worker.store.back_up(target.as_ref(), objects, keep)?;
+            let Made { survey, path, .. } = made;
+            let mut verdict = Verdict::Sound;
             // The backup is complete, whether or not anyone reads this.
             let _ = survey.report(&mut output);
             let _ = writeln!(output, "\nSaved {}.\n{PLAIN}", path.display());
+            if !made.stuck.is_empty() {
+                let _ = writeln!(
+                    errors,
+                    "Unfinished backups of earlier runs could not be removed, and take space:{}",
+                    lines(&made.stuck)
+                );
+                // Without --keep, nobody asked for less.
+                if keep.is_some() {
+                    verdict = Verdict::Damaged;
+                }
+            }
+            if let Some(cleared) = made.cleared {
+                let cleared = cleared.unwrap_or_else(|error| Cleared {
+                    failed: Some(error.kind()),
+                    ..Cleared::default()
+                });
+                let _ = writeln!(
+                    output,
+                    "It was read again and is right. Older backups removed: {}.",
+                    cleared.removed
+                );
+                if cleared.alone > 0 {
+                    let _ = writeln!(
+                        output,
+                        "Left alone, because they are not backups as this command made them, \
+                         have a later time or are protected: {}.",
+                        cleared.alone
+                    );
+                }
+                if !cleared.needed.is_empty() {
+                    let _ = writeln!(
+                        errors,
+                        "Older backups were kept, because they have data that the new one lacks, \
+                         or cannot be read:{}\nThe community lost it since, or somebody made it \
+                         again or restored an older state. Find out which. Then move away or \
+                         delete these backups by hand.",
+                        lines(&cleared.needed)
+                    );
+                    verdict = Verdict::Damaged;
+                }
+                if let Some(kind) = cleared.failed {
+                    let _ = writeln!(
+                        errors,
+                        "This backup is complete, but an older one could not be removed: {kind}. \
+                         The disk may fill up."
+                    );
+                    verdict = Verdict::Damaged;
+                }
+            }
             // A community that still needs --upgrade is whole as it is.
             if survey.sound() {
-                return Ok(Verdict::Sound);
+                return Ok(verdict);
             }
             let _ = writeln!(
                 output,
