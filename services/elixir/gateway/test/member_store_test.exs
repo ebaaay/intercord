@@ -522,6 +522,7 @@ defmodule Intercord.Gateway.MemberStoreTest do
       :persistent_term.erase({MemberStore, :polls})
       :persistent_term.erase({MemberStore, :message_mentions})
       :persistent_term.erase({MemberStore, :mention_counts})
+      :persistent_term.erase({MemberStore, :message_window})
     end)
     started("icon")
 
@@ -533,7 +534,8 @@ defmodule Intercord.Gateway.MemberStoreTest do
           MemberStore.pins?(),
           MemberStore.polls?(),
           MemberStore.message_mentions?(),
-          MemberStore.mention_counts?()
+          MemberStore.mention_counts?(),
+          MemberStore.message_window?()
         ],
         &(&1 == known)
       )
@@ -545,6 +547,7 @@ defmodule Intercord.Gateway.MemberStoreTest do
     assert MemberStore.request(%{op: "exit"}) == {:error, 503}
     assert MemberStore.message_mentions?() == :unknown
     assert MemberStore.mention_counts?() == :unknown
+    assert MemberStore.message_window?() == :unknown
     assert MemberStore.community_icon?() == :unknown
     assert MemberStore.pins?() == :unknown
     assert MemberStore.polls?() == :unknown

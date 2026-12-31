@@ -108,6 +108,16 @@ routes with `"memberMessageActions": {"version": 1}` in the community metadata.
   after it, in
   `updated` and `deleted`. `reset` means that the client must drop its older
   pages.
+- `GET` with `around=msg-7` returns that message and the ones next to it, on hosts
+  with `"memberMessageWindow": {"version": 1}`. `limit` is 1 to 50, and 50 without
+  it. The message is in the middle, unless the channel begins or ends nearby. Then
+  the other side fills the page. `nextCursor` leads to older messages with `cursor`,
+  and `newerCursor` to newer ones with `after`. Each is null at its end of the
+  channel. A page with `after` starts with the message that follows the cursor,
+  takes the same `limit`, and has `newerCursor` but no `nextCursor`. Once that is
+  null, the reader has reached the newest message. A message that was deleted, is in
+  another channel or never existed is 404 each time. `since` and `with` work as on
+  the other pages.
 - `POST` takes `content`, `nonce`, optional `attachments` and optional `replyTo`.
 - `PATCH /{message}` takes `content` and `nonce`. Only the author may edit.
 - `DELETE /{message}` takes `nonce` and answers 204. The author and members with

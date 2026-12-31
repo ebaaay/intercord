@@ -172,7 +172,7 @@ defmodule Intercord.Gateway.WorkerLineTest do
       long: ~w(attachment_get attachment_upload audit_log directory discord_guild search),
       read:
         ~w(bans channel_permissions channel_settings channels discord_messages editable_settings forum_list) ++
-          ~w(forum_thread forum_thread_page history history_page invites message_page ownership reactors) ++
+          ~w(forum_thread forum_thread_page history history_page invites message_page message_window ownership reactors) ++
           ~w(read_state role_settings roles timeouts),
       short:
         ~w(auth forum_post forum_reply leave mark_read message_delete message_edit post react renew revoke) ++

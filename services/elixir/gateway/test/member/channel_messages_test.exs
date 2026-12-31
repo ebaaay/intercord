@@ -315,6 +315,151 @@ defmodule Intercord.Gateway.Member.ChannelMessagesTest do
     end
   end
 
+  describe "a page around a message or after a cursor" do
+    setup do
+      key = {Intercord.Gateway.MemberStore, :message_window}
+      :persistent_term.put(key, true)
+      on_exit(fn -> :persistent_term.erase(key) end)
+      %{key: key}
+    end
+
+    defp window(numbers, me, cursors) do
+      Map.merge(
+        %{
+          "authors" => [me],
+          "messages" => Enum.map(numbers, &message(&1, me)),
+          "canManage" => false,
+          "change" => "9.ab",
+          "updated" => [],
+          "deleted" => [],
+          "reset" => false
+        },
+        cursors
+      )
+    end
+
+    defp ask(context, query, fields, reply) do
+      task = Task.async(fn -> get(auth(context.token), path(query)) end)
+      command = %{"op" => "message_window", "session" => context.session, "channel" => "general"}
+      answer(Map.merge(command, fields), reply)
+      Task.await(task)
+    end
+
+    test "names the message and leads on in both directions", %{config: config, me: me} = context do
+      cursor = &MemberHistory.encode(&1, config, "general")
+      both = window(4..6, me, %{"nextBefore" => 4, "nextAfter" => 6})
+      page = json_response(ask(context, "?around=msg-5&limit=3", %{"from" => %{"around" => "msg-5"}, "limit" => 3}, both), 200)
+      shown = Map.drop(both, ["nextBefore", "nextAfter"])
+      assert page == Map.merge(shown, %{"nextCursor" => cursor.(4), "newerCursor" => cursor.(6)})
+
+      # The cursor of either side also works for the other.
+      after_4 = %{"from" => %{"after" => 4}, "limit" => 50}
+      newer = window(5..6, me, %{"nextAfter" => nil})
+      page = json_response(ask(context, "?after=" <> page["nextCursor"], after_4, newer), 200)
+      assert page["newerCursor"] == nil
+      refute Map.has_key?(page, "nextCursor")
+      empty = %{window([], me, %{"nextAfter" => nil}) | "authors" => []}
+      assert ask(context, "?after=" <> cursor.(4), after_4, empty).status == 200
+
+      # The extras and the changes are asked for as on any page.
+      fields = %{"from" => %{"around" => "msg-5"}, "limit" => 50, "since" => "4.ab", "with" => ["reactions"]}
+      changed = %{both | "deleted" => ["msg-1"]}
+      assert ask(context, "?with=reactions&since=4.ab&around=msg-5", fields, changed).status == 200
+
+      polls = {Intercord.Gateway.MemberStore, :polls}
+      :persistent_term.put(polls, true)
+      on_exit(fn -> :persistent_term.erase(polls) end)
+      fields = %{"from" => %{"around" => "msg-5"}, "limit" => 50, "with" => ["polls"]}
+      page = json_response(ask(context, "?with=polls&around=msg-5", fields, Map.put(both, "canPoll", true)), 200)
+      assert page["canPoll"] == true and page["newerCursor"] == cursor.(6)
+      assert ask(context, "?with=polls&around=msg-5", fields, both).status == 503
+
+      for {error, status} <- [{"not_found", 404}, {"denied", 403}, {"unauthorized", 401}, {"unavailable", 503}] do
+        fields = %{"from" => %{"around" => "msg-5"}, "limit" => 50}
+        assert ask(context, "?around=msg-5", fields, %{ok: false, error: error}).status == status
+      end
+    end
+
+    test "refuses an answer that is not the page asked for", %{config: config, me: me} = context do
+      both = window(4..6, me, %{"nextBefore" => 4, "nextAfter" => 6})
+      newer = window(5..6, me, %{"nextAfter" => 6})
+      cursor = MemberHistory.encode(4, config, "general")
+
+      for {from, limit, bad} <- [
+            {%{"around" => "msg-7"}, 3, both},
+            {%{"around" => "msg-5"}, 2, both},
+            {%{"around" => "msg-5"}, 3, Map.delete(both, "nextAfter")},
+            {%{"around" => "msg-5"}, 3, Map.delete(both, "nextBefore")},
+            {%{"around" => "msg-5"}, 3, %{both | "nextAfter" => 5}},
+            {%{"around" => "msg-5"}, 3, %{both | "nextAfter" => 6.0}},
+            {%{"around" => "msg-5"}, 3, %{both | "nextBefore" => 5}},
+            {%{"around" => "msg-5"}, 3, %{window([], me, %{"nextBefore" => nil, "nextAfter" => nil}) | "authors" => []}},
+            {%{"after" => 4}, 2, Map.put(newer, "nextBefore", 5)},
+            {%{"after" => 4}, 2, window(4..5, me, %{"nextAfter" => 5})},
+            {%{"after" => 4}, 2, window(5..7, me, %{"nextAfter" => 7})},
+            {%{"after" => 4}, 2, %{window([], me, %{"nextAfter" => 4}) | "authors" => []}}
+          ] do
+        place = if from["around"], do: "around=" <> from["around"], else: "after=" <> cursor
+        fields = %{"from" => from, "limit" => limit}
+        assert ask(context, "?#{place}&limit=#{limit}", fields, bad).status == 503, inspect({from, limit, bad})
+      end
+
+      # The same answers without the fault pass.
+      assert ask(context, "?around=msg-5&limit=3", %{"from" => %{"around" => "msg-5"}, "limit" => 3}, both).status == 200
+      assert ask(context, "?limit=2&after=" <> cursor, %{"from" => %{"after" => 4}, "limit" => 2}, newer).status == 200
+
+      # The pages from before never have the new cursor.
+      task = Task.async(fn -> get(auth(context.token), path()) end)
+      answer(%{"op" => "message_page", "session" => context.session, "channel" => "general"}, both)
+      assert Task.await(task).status == 503
+    end
+
+    test "checks the query before it asks the worker", %{token: token, config: config} = context do
+      cursor = MemberHistory.encode(4, config, "general")
+
+      for query <-
+            ~w(around= around=5 around=msg-0 around=msg-05 around=msg-9223372036854775808 around=msg%2D5
+               around=msg-5&around=msg-5 around=msg-5&limit=0 around=msg-5&limit=51 around=msg-5&limit=05
+               around=msg-5&limit= around=msg-5&limit=5&limit=5 around=msg-5&before=msg-9 limit=5 after= after=4) ++
+              ["after=msg-4", "after=#{cursor}&cursor=#{cursor}", "after=#{cursor}&around=msg-5",
+               "after=#{cursor}&after=#{cursor}", "cursor=#{cursor}&around=msg-5", "cursor=#{cursor}&limit=5",
+               "after=" <> MemberHistory.encode(4, config, "news")] do
+        assert get(auth(token), path("?" <> query)).status == 400, query
+      end
+
+      assert get(request(), path("?around=msg-5")).status == 401
+
+      # An older worker is not asked.
+      for {state, status} <- [{false, 404}, {:unknown, 503}], query <- ["?around=msg-5", "?after=" <> cursor] do
+        :persistent_term.put(context.key, state)
+        assert get(auth(token), path(query)).status == status
+      end
+
+      refute_received {:"$gen_call", _, _}
+    end
+
+    test "is offered only with a worker that has it" do
+      base = %{origin: @origin, communityId: id(), direct: true, messageActions: 1}
+
+      for {ping, expected} <- [
+            {base, nil},
+            {Map.put(base, :messageWindow, 1), %{"version" => 1}},
+            {Map.put(base, :messageWindow, 2), :invalid},
+            {base |> Map.put(:messageWindow, 1) |> Map.delete(:messageActions), :invalid}
+          ] do
+        task = Task.async(fn -> get(request(), community()) end)
+        answer(%{"op" => "ping"}, ping)
+
+        if expected == :invalid do
+          assert Task.await(task).status == 503
+        else
+          answer(%{"op" => "settings"}, %{name: "Retro Games", branding: %{version: 1}})
+          assert json_response(Task.await(task), 200)["memberMessageWindow"] == expected
+        end
+      end
+    end
+  end
+
   test "the older route tells watching clients and keeps its exact answers", context do
     %{token: token, session: session, me: me} = context
     listen()

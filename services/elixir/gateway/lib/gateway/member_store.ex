@@ -73,6 +73,7 @@ defmodule Intercord.Gateway.MemberStore do
 
   def message_mentions?, do: :persistent_term.get({__MODULE__, :message_mentions}, :unknown)
   def mention_counts?, do: :persistent_term.get({__MODULE__, :mention_counts}, :unknown)
+  def message_window?, do: :persistent_term.get({__MODULE__, :message_window}, :unknown)
 
   def with_voice_authority(effect, fun) do
     Process.put(:voice_authority, {:pending, effect})
@@ -228,6 +229,7 @@ defmodule Intercord.Gateway.MemberStore do
     :persistent_term.erase({__MODULE__, :polls})
     :persistent_term.erase({__MODULE__, :message_mentions})
     :persistent_term.erase({__MODULE__, :mention_counts})
+    :persistent_term.erase({__MODULE__, :message_window})
     Process.flag(:trap_exit, true)
     send(self(), :connect)
 
@@ -403,6 +405,7 @@ defmodule Intercord.Gateway.MemberStore do
         :persistent_term.put({__MODULE__, :polls}, ping["messagePolls"] === 1 and ping["messageActions"] === 1)
         :persistent_term.put({__MODULE__, :message_mentions}, ping["messageMentions"] === 1)
         :persistent_term.put({__MODULE__, :mention_counts}, ping["mentionCounts"] === 1)
+        :persistent_term.put({__MODULE__, :message_window}, ping["messageWindow"] === 1 and ping["messageActions"] === 1)
         {:noreply, next(%{state | deadlines: ping["deadlines"] == 1, told: nil})}
 
       _ ->
@@ -498,6 +501,7 @@ defmodule Intercord.Gateway.MemberStore do
     :persistent_term.erase({__MODULE__, :polls})
     :persistent_term.erase({__MODULE__, :message_mentions})
     :persistent_term.erase({__MODULE__, :mention_counts})
+    :persistent_term.erase({__MODULE__, :message_window})
     if state.port && Port.info(state.port), do: Port.close(state.port)
 
     state =

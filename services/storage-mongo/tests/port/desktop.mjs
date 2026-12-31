@@ -148,6 +148,7 @@ async function ready(route, name) {
         memberPolls: { version: 1 },
         memberMentions: { version: 1 },
         memberMentionCounts: { version: 1 },
+        memberMessageWindow: { version: 1 },
         forumPagination: { version: 1 },
         memberDirectory: { version: 1 },
         memberRoles: { version: 1 },

@@ -16,6 +16,7 @@ defmodule Intercord.Gateway.Member.ChannelMessages do
 
   @max_sequence Fields.max_sequence()
   @page 50
+  @limit ~r/\A(?:[1-9]|[1-4][0-9]|50)\z/
   @max_changes 100
   # The worker's marker of the last change. Only the worker reads it.
   @marker ~r/\A[0-9a-f.]{1,64}\z/
@@ -73,29 +74,75 @@ defmodule Intercord.Gateway.Member.ChannelMessages do
          :ok <- pins_available(asked[:with] || []),
          :ok <- Polls.available("polls" in (asked[:with] || [])),
          :ok <- Mentions.available(MemberStore.message_mentions?(), "mentions" in (asked[:with] || [])),
-         command = Map.merge(asked, %{op: "message_page", session: session, channel: channel}),
+         :ok <- Mentions.available(MemberStore.message_window?(), window?(asked)),
+         command = Map.merge(command(asked), %{session: session, channel: channel}),
          {:ok, reply} <- MemberStore.request(command),
-         true <- valid_page?(reply, asked[:before], asked[:since], asked[:with] || []) do
-      cursor = reply["nextBefore"] && MemberHistory.encode(reply["nextBefore"], config, channel)
-      {:ok, reply |> Map.delete("nextBefore") |> Map.put("nextCursor", cursor)}
+         true <- valid_page?(reply, asked) do
+      {cursors, page} = Map.split(reply, ["nextBefore", "nextAfter"])
+
+      {:ok,
+       Enum.reduce(cursors, page, fn {name, sequence}, page ->
+         cursor = sequence && MemberHistory.encode(sequence, config, channel)
+         Map.put(page, if(name == "nextBefore", do: "nextCursor", else: "newerCursor"), cursor)
+       end)}
     else
       {:error, _} = error -> error
       _ -> {:error, 503}
     end
   end
 
-  # At most one `cursor`, one `since` and one `with`, in any order. A page
-  # has up to 50. `with` names what a page adds to its messages, so that older
+  # A page around one message, or of the messages after a cursor.
+  defp window?(asked), do: is_map_key(asked, :around) or is_map_key(asked, :after)
+
+  defp command(asked) do
+    if window?(asked) do
+      {from, asked} = Map.split(asked, [:around, :after])
+      Map.merge(%{limit: @page}, asked) |> Map.merge(%{op: "message_window", from: from})
+    else
+      Map.put(asked, :op, "message_page")
+    end
+  end
+
+  # At most one each of `since`, `with` and either `cursor`, `after` or
+  # `around`, in any order. A page has up to 50, or up to `limit` with `after`
+  # or `around`. `with` names what a page adds to its messages, so that older
   # clients never see a field they do not know.
   defp query("", _, _), do: {:ok, %{}}
 
   defp query(query, config, channel) when byte_size(query) <= 512 do
+    with {:ok, asked} <- fields(query, config, channel) do
+      if Enum.count([:before, :after, :around], &is_map_key(asked, &1)) <= 1 and
+           (window?(asked) or not is_map_key(asked, :limit)),
+         do: {:ok, asked},
+         else: {:error, :bad_request}
+    end
+  end
+
+  defp query(_, _, _), do: {:error, :bad_request}
+
+  defp fields(query, config, channel) do
     Enum.reduce_while(String.split(query, "&"), {:ok, %{}}, fn
       "cursor=" <> token, {:ok, asked} when not is_map_key(asked, :before) ->
         case MemberHistory.decode(token, config, channel) do
           {:ok, before} -> {:cont, {:ok, Map.put(asked, :before, before)}}
           error -> {:halt, error}
         end
+
+      "after=" <> token, {:ok, asked} when not is_map_key(asked, :after) ->
+        case MemberHistory.decode(token, config, channel) do
+          {:ok, sequence} -> {:cont, {:ok, Map.put(asked, :after, sequence)}}
+          error -> {:halt, error}
+        end
+
+      "around=" <> id, {:ok, asked} when not is_map_key(asked, :around) ->
+        if sequence(id),
+          do: {:cont, {:ok, Map.put(asked, :around, id)}},
+          else: {:halt, {:error, :bad_request}}
+
+      "limit=" <> limit, {:ok, asked} when not is_map_key(asked, :limit) ->
+        if limit =~ @limit,
+          do: {:cont, {:ok, Map.put(asked, :limit, String.to_integer(limit))}},
+          else: {:halt, {:error, :bad_request}}
 
       "since=" <> marker, {:ok, asked} when not is_map_key(asked, :since) ->
         if marker =~ @marker,
@@ -112,8 +159,6 @@ defmodule Intercord.Gateway.Member.ChannelMessages do
         {:halt, {:error, :bad_request}}
     end)
   end
-
-  defp query(_, _, _), do: {:error, :bad_request}
 
   defp pins_available(extras) do
     if "pins" in extras, do: Directory.pins_available(), else: :ok
@@ -199,37 +244,51 @@ defmodule Intercord.Gateway.Member.ChannelMessages do
   defp accepted({:error, _} = error, _, _, _), do: error
   defp accepted(_, _, _, _), do: {:error, 503}
 
-  defp valid_page?(reply, before, since, extras) do
-    {capabilities, fields} = Map.split(reply, ["canPin", "canPoll"])
+  defp valid_page?(reply, asked) do
+    {cursors, fields} = Map.split(reply, ["nextBefore", "nextAfter"])
+    {capabilities, fields} = Map.split(fields, ["canPin", "canPoll"])
+    extras = asked[:with] || []
 
-    Enum.all?([{"canPin", "pins"}, {"canPoll", "polls"}], fn {key, name} ->
-      case Map.fetch(capabilities, key) do
-        {:ok, value} -> name in extras and is_boolean(value)
-        :error -> name not in extras
+    cursors? =
+      case asked do
+        %{around: _} -> map_size(cursors) == 2
+        %{after: _} -> is_map_key(cursors, "nextAfter") and map_size(cursors) == 1
+        _ -> is_map_key(cursors, "nextBefore") and map_size(cursors) == 1
       end
-    end) and valid_page_fields?(fields, before, since, extras)
+
+    capabilities? =
+      Enum.all?([{"canPin", "pins"}, {"canPoll", "polls"}], fn {key, name} ->
+        case Map.fetch(capabilities, key) do
+          {:ok, value} -> name in extras and is_boolean(value)
+          :error -> name not in extras
+        end
+      end)
+
+    cursors? and capabilities? and valid_page_fields?(fields, cursors, asked)
   end
 
   defp valid_page_fields?(
          %{
            "authors" => authors,
            "messages" => messages,
-           "nextBefore" => next_before,
            "canManage" => manages,
            "change" => change,
            "updated" => updated,
            "deleted" => deleted,
            "reset" => reset
          } = fields,
-         before,
-         since,
-         extras
+         cursors,
+         asked
        )
-       when map_size(fields) == 8 and is_boolean(manages) and is_list(authors) and is_list(messages) and length(messages) <= @page and
+       when map_size(fields) == 7 and is_boolean(manages) and is_list(authors) and is_list(messages) and length(messages) <= @page and
               is_list(updated) and length(updated) <= @max_changes and is_list(deleted) and
               length(deleted) <= @max_changes and is_binary(change) and
               is_boolean(reset) do
     shown = messages ++ updated
+    since = asked[:since]
+    extras = asked[:with] || []
+    next_before = cursors["nextBefore"]
+    next_after = cursors["nextAfter"]
 
     with true <- Enum.all?(shown, &valid_row?(&1, extras)),
          numbers = Enum.map(messages, &sequence(&1["id"])),
@@ -240,8 +299,11 @@ defmodule Intercord.Gateway.Member.ChannelMessages do
 
       Enum.uniq(authors) == authors and MapSet.new(authors) == MapSet.new(shown, & &1["authorId"]) and
         MapSet.disjoint?(existing, MapSet.new(gone)) and
-        (is_nil(before) or Enum.all?(numbers, &(&1 < before))) and
+        length(numbers) <= Map.get(asked, :limit, @page) and
+        Enum.all?(numbers, &(&1 < Map.get(asked, :before, @max_sequence + 1) and &1 > Map.get(asked, :after, 0))) and
+        (not is_map_key(asked, :around) or sequence(asked.around) in numbers) and
         (is_nil(next_before) or (numbers != [] and next_before === hd(numbers))) and
+        (is_nil(next_after) or (numbers != [] and next_after === List.last(numbers))) and
         ((not is_nil(since) and not reset) or (updated == [] and deleted == [])) and
         (not is_nil(since) or not reset)
     else
@@ -249,7 +311,7 @@ defmodule Intercord.Gateway.Member.ChannelMessages do
     end
   end
 
-  defp valid_page_fields?(_, _, _, _), do: false
+  defp valid_page_fields?(_, _, _), do: false
 
   # A message carries extensions only when requested and present.
   defp valid_row?(%{} = message, extras) do
