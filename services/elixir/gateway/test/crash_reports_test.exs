@@ -3,7 +3,7 @@ defmodule Intercord.Gateway.CrashReportsTest do
   # marker stands for a message text, bearer, proof or answer.
   use ExUnit.Case, async: false
 
-  alias Intercord.Gateway.{LabStore, MemberStore, NoticeTurns, UploadSlots, VoiceLeases, WorkerLine}
+  alias Intercord.Gateway.{LabStore, MemberStore, NoticeTurns, UploadSlots, VoiceLeases, VoiceSfu, WorkerLine}
 
   @moduletag :capture_log
 
@@ -109,9 +109,10 @@ defmodule Intercord.Gateway.CrashReportsTest do
     assert logged =~ "failed with FunctionClauseError"
   end
 
-  test "voice leases, upload slots and notice turns do not log what they hold" do
+  test "voice leases, the SFU connection, upload slots and notice turns do not log what they hold" do
     for {module, argument, kind} <- [
           {VoiceLeases, %{leases: %{}, reservations: %{}}, :call},
+          {VoiceSfu, [path: "/no/such/socket", scope: {"https://intercord.test", "c"}], :call},
           {UploadSlots, [], :call},
           {NoticeTurns, nil, :cast}
         ] do
