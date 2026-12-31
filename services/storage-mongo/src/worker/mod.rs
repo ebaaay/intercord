@@ -9,6 +9,7 @@ mod attachment_commands;
 mod attachment_objects;
 mod audit_changes;
 mod audit_log;
+mod automod;
 mod backup;
 mod bans;
 mod catalog;
@@ -53,6 +54,7 @@ mod verify;
 mod voice;
 mod wire;
 mod wire_ids;
+mod word_filter;
 
 pub use access::Access;
 pub use backup::{run_backup, run_check_backup, run_remove_unfinished_restore, run_restore};
@@ -178,6 +180,7 @@ fn corrupt() -> Error {
 const FEATURES: &[Feature] = &[
     attachment_commands::FEATURE,
     audit_log::FEATURE,
+    automod::FEATURE,
     bans::FEATURE,
     catalog::FEATURE,
     channel_commands::FEATURE,

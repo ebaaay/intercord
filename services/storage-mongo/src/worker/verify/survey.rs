@@ -266,6 +266,9 @@ pub(in crate::worker) struct Survey<'a> {
     icon: Option<String>,
     /// The pictures before and after each change of it.
     icon_changes: Vec<(DateTime, [Option<String>; 2])>,
+    /// The revision of the rules of automatic moderation, and of each save.
+    automod_revision: i64,
+    automod_saves: Vec<i64>,
     /// The finished upgrades.
     upgrades: Vec<String>,
     /// Channels that a member made, changed or moved.
@@ -370,6 +373,8 @@ impl<'a> Survey<'a> {
             saves: BTreeMap::new(),
             icon: None,
             icon_changes: Vec::new(),
+            automod_revision: 0,
+            automod_saves: Vec::new(),
             upgrades: Vec::new(),
             kept_channels: Vec::new(),
             deleted_channels: Vec::new(),

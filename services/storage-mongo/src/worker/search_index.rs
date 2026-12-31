@@ -109,7 +109,7 @@ fn ignored(c: char) -> bool {
 }
 
 /// Chinese and Japanese, then Thai and Lao, Burmese and Khmer.
-fn spaceless(c: char) -> bool {
+pub(super) fn spaceless(c: char) -> bool {
     matches!(c,
         '\u{3005}'..='\u{3007}' | '\u{3040}'..='\u{30ff}' | '\u{31f0}'..='\u{31ff}'
         | '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}' | '\u{f900}'..='\u{faff}'

@@ -49,7 +49,7 @@ fn valid_username(value: &str) -> bool {
 /// Whether a character shows nothing: white space, U+2800 (the empty Braille
 /// pattern) and Unicode's `Default_Ignorable_Code_Point`. The same set as in the
 /// sign-in service.
-fn blank(c: char) -> bool {
+pub(super) fn blank(c: char) -> bool {
     c.is_whitespace()
         || matches!(
             c,

@@ -53,6 +53,7 @@ const INVALID: Refusal = Refusal::NotABackup("its manifest is not valid");
 const LASTING: &[(&str, &str)] = &[
     ("attachments", ""),
     ("audit", ""),
+    ("automod_rules", "revision"),
     ("channel_tombstones", ""),
     ("chat_counters", "next"),
     ("community_settings", "revision"),

@@ -74,10 +74,13 @@ pub(super) enum Action {
     InviteDelete = 42,
     MessageDelete = 72,
     ThreadUpdate = 111,
+    AutomodCreate = 140,
+    AutomodUpdate = 141,
+    AutomodDelete = 142,
 }
 
 fn known_action(number: i64) -> bool {
-    matches!(number, 1 | 10..=16 | 20 | 22..=25 | 30..=33 | 40 | 42 | 72 | 111)
+    matches!(number, 1 | 10..=16 | 20 | 22..=25 | 30..=33 | 40 | 42 | 72 | 111 | 140..=142)
 }
 
 /// A value in the type that Discord uses for its key.

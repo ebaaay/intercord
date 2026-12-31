@@ -62,6 +62,7 @@ The names are those of [Discord's audit log](https://docs.discord.com/developers
 | 40, 42 | Invite made, revoked |
 | 72 | Author of a message that someone else deleted |
 | 111 | Thread that was pinned, locked or archived, or not any more |
+| 140, 141, 142 | Rule of automatic moderation made, changed, deleted. Its lists are in keys such as `$add_keyword_filter` and `$remove_keyword_filter` |
 
 11 or 31 with a null target means that the owner replaced the whole list of channels or of roles.
 

@@ -129,6 +129,12 @@ fn no_command_reads_the_rows_of_other_communities() {
     ok(named);
     ok(by_owner("ban", 'g', "ban-1"));
     ok(apply_timeout("a", &id('d'), 1, 600, "timeout-1"));
+    ok(automod::save(
+        "a",
+        0,
+        "m-1",
+        json!([automod::words(&["bad"])]),
+    ));
     ok(json!({"op":"consent_ownership","session":hash("c"),"revision":0}));
     let invite = |code: &str| {
         json!({"op":"invite_create","session":hash("a"),"digest":hash(code),"max_age":3600,
@@ -265,6 +271,8 @@ fn no_command_reads_the_rows_of_other_communities() {
         by_owner("ban", 'h', "ban-2"),
         by("bans", "a"),
         json!({"op":"audit_log","session":hash("a"),"limit":50}),
+        by("automod_rules", "a"),
+        automod::save("a", 1, "m-2", json!([automod::words(&["worse"])])),
         by_owner("unban", 'g', "unban-1"),
         consent,
         transfer,
@@ -325,7 +333,7 @@ fn no_command_reads_the_rows_of_other_communities() {
     not_logged.sort_unstable();
     assert_eq!(
         logged.join(" "),
-        "apply_timeout ban create_channel delete_channel forum_update icon_set invite_create \
+        "apply_timeout automod_save ban create_channel delete_channel forum_update icon_set invite_create \
          invite_revoke kick member_role message_delete move_channel remove_timeout \
          replace_channels replace_roles role_create role_delete role_move role_update \
          sync_channel_permissions transfer_ownership unban update_channel \

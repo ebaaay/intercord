@@ -6,6 +6,7 @@ mod announcements;
 mod attachment_permission;
 mod attachments;
 mod audit_log;
+mod automod;
 mod backup;
 mod bans;
 mod catalog;

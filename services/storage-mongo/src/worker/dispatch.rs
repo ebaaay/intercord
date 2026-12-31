@@ -906,6 +906,8 @@ mod tests {
                 "attachment_get",
                 "attachment_upload",
                 "audit_log",
+                "automod_rules",
+                "automod_save",
                 "ban",
                 "bans",
                 "channel_permissions",

@@ -8,8 +8,8 @@ use super::{
 use crate::{
     rows::{self, ActionEvent, ActionReceipt},
     worker::{
-        attachment, audit_log as log, channel_commands, chat, community_icon, community_settings,
-        corrupt,
+        attachment, audit_log as log, automod, channel_commands, chat, community_icon,
+        community_settings, corrupt,
         forum::{self, Visibility, POST_CREATED, REPLY_CREATED, THREAD_UPDATED},
         invites, message_actions, message_changes, message_reactions as reactions, pairwise,
         profiles::Profile,
@@ -330,6 +330,7 @@ pub(in crate::worker) fn audit(survey: &mut Survey<'_>, row: &Document) -> Mongo
         event @ (invites::CREATED | invites::REVOKED) => invite_event(survey, row, event)?,
         community_icon::EVENT => icon_event(survey, row)?,
         community_settings::EVENT => settings_event(survey, row)?,
+        automod::EVENT => automod_event(survey, row)?,
         channel_commands::EVENT => channel_event(survey, row)?,
         role_commands::EVENT => role_event(survey, row)?,
         role_commands::MEMBER_EVENT => member_role_event(survey, row)?,
@@ -349,6 +350,24 @@ pub(in crate::worker) fn audit_log(survey: &mut Survey<'_>, row: &Document) -> M
     if !log::known(survey.layout.scope, row)? {
         survey.problem("audit_log", "actions that this version does not know");
     }
+    Ok(())
+}
+
+fn automod_event(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
+    requested(survey, row, automod::EVENT)?;
+    let revision = number(row, "revision")?;
+    require(
+        row.len() == 8
+            && revision > 0
+            && text(row, "action")? == "saved"
+            && attachment::digest_text(text(row, "intent")?),
+    )?;
+    survey.automod_saves.push(revision);
+    Ok(())
+}
+
+pub(in crate::worker) fn automod_rules(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
+    survey.automod_revision = automod::stored(survey.layout.scope, row)?.revision;
     Ok(())
 }
 
