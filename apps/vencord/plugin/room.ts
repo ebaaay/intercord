@@ -3,6 +3,7 @@ import type { useReadState } from "./readState";
 import type { api as Native, OwnershipState } from "./api";
 import type { MemberVisit } from "./Membership";
 import type { Channel } from "./chat";
+import type { Names } from "./mentions";
 import type { DraftAttachment } from "./draft";
 import type { createDirectoryTimer } from "./directoryTimer";
 
@@ -13,6 +14,8 @@ export type Room = {
     ids: ViewIds; address: string; server: Directory; channel: Channel; session?: MemberVisit;
     revoked: () => void; refreshDirectory: React.MutableRefObject<() => void>;
     forumRefresh?: React.MutableRefObject<(idle?: boolean) => void>;
+    // Whom a mention can name. Only for hosts with mentions.
+    names?: Names;
     avatarReceipts?: Set<string>;
     attachmentReceipts?: WeakMap<DraftAttachment, string>;
     liveKey?: string;

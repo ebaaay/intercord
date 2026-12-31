@@ -6,8 +6,9 @@ const OTHER_LINKS = /https?:\/\/\S+|\b(?:discord|steam|mailto|tel|sms):(?=\S)|\b
 // Discord would look these up as channels and messages of its own.
 const CHANNEL_LINKS = /https?:(?=\/\/(?:[^\s/]*\.)?discord(?:app)?\.com\/channels\/)/gi;
 
-export function plainMarkup(content: string, links: boolean) {
-    return content.replace(/<(?=[@#:/at])/g, "<" + HIDDEN).replace(OTHER_LINKS, found =>
+// A row that draws the names of a community itself keeps the mentions, see MentionText.tsx.
+export function plainMarkup(content: string, links: boolean, mentions = false) {
+    return content.replace(mentions ? /<(?=[@#:/at])(?!@[!&]?\d+>)/g : /<(?=[@#:/at])/g, "<" + HIDDEN).replace(OTHER_LINKS, found =>
         /^http/i.test(found) ? found.replace(links ? CHANNEL_LINKS : /https?:/gi, "$&" + HIDDEN) : found + HIDDEN);
 }
 

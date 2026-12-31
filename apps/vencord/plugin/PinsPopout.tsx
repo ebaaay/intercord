@@ -9,6 +9,7 @@ import { Header } from "./discordParts";
 import { forumMemberName } from "./memberProfile";
 import { escapeFirst } from "./messageKeys";
 import type { PinsPage } from "./membershipPins";
+import { type Names, namedText } from "./mentions";
 import { RateLimitedResponse, unlessLimited } from "./rateLimit";
 import { whenPopupsClosed } from "./rowFocus";
 import type { Room } from "./room";
@@ -19,14 +20,14 @@ type Shift = { shiftKey?: boolean; };
 type ListPosition = { pages: number; scroll: number; };
 type Reading = ReturnType<NonNullable<typeof memberPins>["pins"]>;
 
-function Preview({ message, people, pictures }: { message: Message; people: Member[]; pictures?: Set<string>; }) {
+function Preview({ message, people, pictures, names }: { message: Message; people: Member[]; pictures?: Set<string>; names?: Names; }) {
     const { authorId, createdAt, content, attachments } = message;
     const name = forumMemberName(people, authorId);
     const member = people.find(person => person.id === authorId) ?? { id: authorId, name, role: "", color: "" };
     return <div className="ic-pin-preview">
         <MemberAvatar member={member} size={32} cached={src => pictures?.has(src) === true} />
         <div><bdi>{name}</bdi> <time dateTime={createdAt}>{new Date(createdAt).toLocaleString()}</time>
-            <div><bdi>{content || attachments?.map(file => file.filename).join(", ")}</bdi></div>
+            <div><bdi>{namedText(content, names) || attachments?.map(file => file.filename).join(", ")}</bdi></div>
         </div>
     </div>;
 }
@@ -134,7 +135,7 @@ export function usePins(room: Room, messages: Message[] | undefined, allowed: bo
                     if (listed || store.state(message.id) === action) void write(message, pinned);
                     modal.onClose();
                 } }
-            ]}><Preview message={message} people={server.members} pictures={room.avatarReceipts} /></Modal>, {
+            ]}><Preview message={message} people={server.members} pictures={room.avatarReceipts} names={room.names} /></Modal>, {
             onCloseCallback() {
                 dialog.current = undefined;
                 if (listed && opener) {
@@ -255,7 +256,7 @@ function PinList({ room, messages, change, reload, reading, position, visit, all
             if (page?.next && !error && list.scrollHeight - list.scrollTop - list.clientHeight < 48) void load(page);
         }}>
             {page?.pins.map(({ message }) => <article key={message.id} data-pin={message.id} tabIndex={-1}>
-                <Preview message={message} people={server.members} pictures={room.avatarReceipts} />
+                <Preview message={message} people={server.members} pictures={room.avatarReceipts} names={room.names} />
                 <div className="ic-pin-actions">
                     {messages?.some(row => row.id === message.id) && <Button size="xs" variant="secondary" onClick={() => {
                         if (!jumpToMessage(message.id)) {

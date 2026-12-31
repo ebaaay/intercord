@@ -5,6 +5,7 @@ import { runInNewContext } from "node:vm";
 import ts from "typescript";
 
 import { AutoModBlock } from "../plugin/autoModBlock.ts";
+import { modules } from "./componentRuntime.mjs";
 
 // Run only the local row. Capture the controls it gives the host without mounting Discord.
 function fixture() {
@@ -26,7 +27,7 @@ function fixture() {
     let native;
     const stub = () => {};
     const host = {
-        AutoModBlock, getUserSettingLazy: stub, findByCodeLazy: stub, findComponentByCodeLazy: stub,
+        ...modules["./mentions"], AutoModBlock, getUserSettingLazy: stub, findByCodeLazy: stub, findComponentByCodeLazy: stub,
         findByPropsLazy: stub, findExportedComponentLazy: stub, IconUtils: { getDefaultAvatarURL: stub },
         getIntlMessage: key => key, authorColor: () => ({}), TextArea: "input", Button: "button",
         useRef(value) { return state[cursor++] ??= { current: value }; },

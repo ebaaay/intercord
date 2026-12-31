@@ -123,6 +123,7 @@ function parseRole(value: unknown, managed: boolean): Role {
     if ((id === "everyone") !== (position === 0)) invalid("role");
     return {
         id, name: named(doc.name, id), position, hoist: flag(doc.hoist), color: doc.color === null ? null : color(doc.color),
+        ...doc.discordId !== undefined && { discordId: snowflake(doc.discordId) },
         ...managed && { permissions: permissionBits(doc.permissions) },
         ...doc.administrator !== undefined && { administrator: flag(doc.administrator) }
     };
@@ -190,6 +191,7 @@ function parseHead(value: unknown): Head {
     const roles = rows(doc.roles, 250).map(role => parseRole(role, can.manageRoles)).sort((a, b) => b.position - a.position);
     unique(roles, role => role.id);
     unique(roles, role => role.position);
+    unique(roles.filter(role => role.discordId), role => role.discordId);
     if (!roles.some(role => role.id === "everyone")) invalid("roles");
     const listed = unique(rows(doc.channels, 200).map(item => record(item) ? item : invalid("channel")), item => item.id);
     const categories = listed.filter(item => item.type === "category").map(item => {
@@ -307,12 +309,14 @@ export function projectDirectory({ head, latest, members }: DirectoryState): Dir
 }
 
 // `keep` receives what has arrived so far, and nothing once it is complete.
+// `roleIds` asks for what a mention needs. Hosts without mentions refuse it.
 export async function readMemberDirectory(held: DirectoryState | undefined, get: (query: string) => Promise<unknown>,
-    keep: (state?: DirectoryState) => void = () => {}) {
+    keep: (state?: DirectoryState) => void = () => {}, roleIds = false) {
     let state = held ?? empty;
     for (let round = 0; round < MAX_ROUNDS; round++) {
-        const known = state.digests.some(digest => digest !== NOTHING) ? "?known=" + state.digests.join("") : "";
-        const next = applyDirectory(state, await get(known));
+        const query = [state.digests.some(digest => digest !== NOTHING) && "known=" + state.digests.join(""), roleIds && "roleIds=true"]
+            .filter(Boolean).join("&");
+        const next = applyDirectory(state, await get(query && "?" + query));
         ({ state } = next);
         keep(next.complete ? undefined : state);
         if (next.complete) return { state, directory: projectDirectory(state) };
@@ -322,5 +326,6 @@ export async function readMemberDirectory(held: DirectoryState | undefined, get:
 
 export function allowedDirectoryPath(communityId: string, path: string) {
     const directory = "/v1/communities/" + communityId + "/directory";
-    return path === directory || path.startsWith(directory + "?known=") && /^[A-Za-z0-9_-]{1056}$/.test(path.slice(directory.length + 7));
+    return path === directory || path.startsWith(directory + "?") &&
+        /^(?:known=[A-Za-z0-9_-]{1056}(?:&roleIds=true)?|roleIds=true)$/.test(path.slice(directory.length + 1));
 }

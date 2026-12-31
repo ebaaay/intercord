@@ -18,6 +18,7 @@ import { MessageAttachments } from "./MessageAttachments";
 import type { LoadAttachment } from "./picture";
 import type { Reads } from "./memberReads";
 import { messageNumber } from "./membershipReadState";
+import type { Names } from "./mentions";
 import { matchesSearch } from "./transcriptSearch";
 import type { useHistory } from "./history";
 
@@ -32,7 +33,8 @@ function groupingRecord(message: Message) {
     };
 }
 
-export function Transcript({ ids, record, messages, channel, people, filter, authorId, actions, find, markRead, arrived, newAfter, older, loadOlder, loadAttachment, avatarReceipts }: {
+export function Transcript({ ids, record, messages, channel, people, filter, authorId, actions, find, markRead, arrived, newAfter, older, loadOlder, loadAttachment, avatarReceipts, names }: {
+    names?: Names;
     markRead: Reads["markRead"];
     arrived?: Reads["arrived"];
     // The last message that was read when the member opened the channel.
@@ -181,7 +183,7 @@ export function Transcript({ ids, record, messages, channel, people, filter, aut
                 const attachmentsId = loadAttachment && message.attachments ? "ic-attachments-" + message.id : undefined;
                 return <li key={message.id} ref={index === 0 ? firstRow : undefined} id={"ic-post-" + message.id}>
                     {(newDay || isNew) && <DateDivider isBeforeGroup isUnread={isNew}>{newDay ? dateLabel.format(date) : undefined}</DateDivider>}
-                    <DiscordMessage ids={ids} channel={record} find={find} actions={actions} message={message}
+                    <DiscordMessage ids={ids} names={names} channel={record} find={find} actions={actions} message={message}
                         member={authors.get(message.authorId)} avatarReceipts={avatarReceipts} groupId={groupId} parent={parent} attachmentsId={attachmentsId}
                         limitTabs={limitTabsSoon} restoreFocus={() => memory.afterDialog(rows.current)}
                         parentMember={parent && authors.get(parent.authorId)} />

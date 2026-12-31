@@ -1,0 +1,136 @@
+// Whom a text mentions: `<@1>` is a member, `<@&1>` a role, and `@everyone` is
+// itself. The host decides which of them take effect and says so with each
+// message. A name is only ever text, taken from the member directory.
+import type { Member, Role } from "./chat";
+import { validMember } from "./membershipFeature";
+import { record } from "./validation";
+
+export interface Mentions { everyone: boolean; members: string[]; roles: string[]; }
+
+// A name that a writer picked, or that an edit began with, and what it stands for.
+export interface Picked { label: string; token: string; }
+
+export interface Names {
+    self?: Member;
+    members: Map<string, Member>;
+    roles: Map<string, Role>;
+}
+
+const UNKNOWN_MEMBER = "Unknown member", UNKNOWN_ROLE = "Unknown role";
+
+export function parseMentions(value: unknown): Mentions {
+    const ids = (list: unknown, valid: (id: unknown) => boolean): list is string[] => Array.isArray(list) &&
+        list.length <= 2000 && list.every((id, i) => valid(id) && (i === 0 || list[i - 1] < id));
+    if (!record(value) || Object.keys(value).length !== 3 || typeof value.everyone !== "boolean" || !ids(value.members, validMember) ||
+        !ids(value.roles, id => typeof id === "string" && id !== "everyone" && /^[A-Za-z0-9_-]{1,128}$/.test(id)) ||
+        !value.everyone && !value.members.length && !value.roles.length) throw new Error("Invalid mentions");
+    return { everyone: value.everyone, members: value.members, roles: value.roles };
+}
+
+export function mentionNames({ members, roles = [] }: { members: Member[]; roles?: Role[]; }, self?: string): Names {
+    return {
+        self: members.find(member => member.id === self),
+        members: new Map(members.flatMap(member => member.discordId ? [[member.discordId, member]] : [])),
+        roles: new Map(roles.flatMap(role => role.discordId && role.id !== "everyone" ? [[role.discordId, role]] : []))
+    };
+}
+
+export function mentionsReader(mentions: Mentions | undefined, { self }: Names) {
+    return !!mentions && !!self && (mentions.everyone || mentions.members.includes(self.id) ||
+        mentions.roles.some(id => !!self.roleIds?.includes(id)));
+}
+
+// The parts of a text in and out of `code`, by the same rule as the host's: as
+// many backticks as began it end it, three or more end a block, and without an
+// end they are only characters. So is one after a backslash.
+function parts(text: string) {
+    const found: { text: string; code: boolean; }[] = [];
+    const ticks = (at: number) => /^`*/.exec(text.slice(at))![0].length;
+    let start = 0, at = 0;
+    while (at < text.length) {
+        if (text[at] === "\\") at += 2;
+        else if (text[at] !== "`") at++;
+        else {
+            const opening = ticks(at);
+            let next = at + opening, end = 0;
+            while (!end && (next = text.indexOf("`", next)) >= 0) {
+                const closing = ticks(next);
+                next += closing;
+                if (closing === opening || Math.min(closing, opening) >= 3) end = next;
+            }
+            if (end) {
+                found.push({ text: text.slice(start, at), code: false }, { text: text.slice(at, end), code: true });
+                start = end;
+            }
+            at = end || at + opening;
+        }
+    }
+    found.push({ text: text.slice(start), code: false });
+    return found;
+}
+
+const outsideCode = (text: string, change: (text: string) => string) =>
+    parts(text).map(part => part.code ? part.text : change(part.text)).join("");
+
+export const mentionToken = /<@([!&]?)(\d+)>/;
+const tokens = new RegExp(mentionToken, "g");
+
+function known(names: Names, sign: string, id: string) {
+    return sign === "&" ? names.roles.get(id)?.name : names.members.get(id)?.name;
+}
+
+export function mentionName(names: Names, sign: string, id: string) {
+    return "@" + (known(names, sign, id) ?? (sign === "&" ? UNKNOWN_ROLE : UNKNOWN_MEMBER));
+}
+
+// For places that show plain text, such as a quote, a pin or a search result.
+export function namedText(text: string, names: Names | undefined) {
+    if (!names || !mentionToken.test(text)) return text;
+    return outsideCode(text, part => part.replace(tokens, (_token, sign, id) => mentionName(names, sign, id)));
+}
+
+// A letter or digit that goes on from a name makes it another word. Writing
+// without spaces has no such end.
+const goesOn = /^(?![\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}])[\p{L}\p{N}]/u;
+
+// What is sent for a text that shows names.
+export function mentionWire(text: string, picked: Picked[] = []) {
+    if (!picked.length) return text;
+    const longest = picked.toSorted((a, b) => b.label.length - a.label.length);
+    return outsideCode(text, part => {
+        let wire = "";
+        for (let at = 0; at < part.length;) {
+            const found = part[at] === "@" && longest.find(({ label }) => part.startsWith(label, at) && !goesOn.test(part.slice(at + label.length)));
+            wire += found ? found.token : part[at];
+            at += found ? found.label.length : 1;
+        }
+        return wire;
+    });
+}
+
+// What an edit starts with. Whatever would not come back exactly as it was,
+// such as a mention of somebody who is gone, keeps its own form.
+export function mentionDraft(text: string, names: Names | undefined): { text: string; picked: Picked[]; } {
+    const picked: Picked[] = [];
+    if (!names) return { text, picked };
+    const shown = outsideCode(text, part => part.replace(tokens, (token, sign, id) => {
+        const name = known(names, sign, id);
+        if (name === undefined) return token;
+        const { label } = pickMention(picked, name, token);
+        return label;
+    }));
+    return mentionWire(shown, picked) === text ? { text: shown, picked } : { text, picked: [] };
+}
+
+// Two roles can have one name, and a member can take the old name of another.
+// The label of the second says that it is not the first. A backtick or backslash
+// in a name would begin code around it.
+export function pickMention(picked: Picked[], name: string, token: string): Picked {
+    for (let count = 1; ; count++) {
+        const label = "@" + name.replace(/[`\\]/g, "") + (count > 1 ? ` (${count})` : "");
+        const taken = picked.find(entry => entry.label === label);
+        if (taken && taken.token !== token) continue;
+        if (!taken) picked.push({ label, token });
+        return { label, token };
+    }
+}

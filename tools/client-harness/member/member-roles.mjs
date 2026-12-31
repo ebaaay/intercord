@@ -135,7 +135,7 @@ export async function run({operators: [host], openSecond, ...first}) {
         await client.eventually(() => !!notice(screen, from, "event", "update"), true,
           "The owner fixture's role change must invalidate both live catalogs");
         const after = notice(screen, from, "event", "update").sequence;
-        const fresh = await result(await direct(via(screen), "/directory"), 200, "The changed directory must be readable");
+        const fresh = await result(await direct(via(screen), "/directory?roleIds=true"), 200, "The changed directory must be readable");
         assert.ok(fresh.digests, "The full directory must have digests");
         await client.eventually(async () => {
           await client.page.clock.runFor(100);

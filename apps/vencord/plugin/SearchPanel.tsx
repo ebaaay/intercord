@@ -5,6 +5,7 @@ import { memberSearch } from "./api";
 import type { Message } from "./chat";
 import { escapeFirst } from "./messageKeys";
 import { forumMemberName } from "./memberProfile";
+import { namedText } from "./mentions";
 import type { SearchQuery, SearchResult } from "./membershipSearch";
 import type { Room } from "./room";
 import { canJumpToHit, jumpToMessage, searchQuery } from "./searchQuery";
@@ -130,7 +131,7 @@ export function useMemberSearch(room: Room, loaded: Message[] | undefined) {
             {hits?.map(hit => <article key={hit.channel + ":" + hit.id}>
                 <div><bdi>{forumMemberName(server.members, hit.authorId)}</bdi> · <bdi>#{server.channels.find(c => c.id === hit.channel)?.name}</bdi></div>
                 <time dateTime={hit.createdAt}>{new Date(hit.createdAt).toLocaleString()}</time>
-                <div><bdi>{hit.content || hit.attachments?.map(file => file.filename).join(", ")}</bdi></div>
+                <div><bdi>{namedText(hit.content, room.names) || hit.attachments?.map(file => file.filename).join(", ")}</bdi></div>
                 {canJumpToHit(hit, channel.id, loaded ?? []) && <Button size="small" onClick={() => jumpToMessage(hit.id)}>Jump</Button>}
             </article>)}
             {view?.page && view.status && <p role="status">{view.status}</p>}

@@ -11,7 +11,7 @@ import { unlessLimited } from "./rateLimit";
 import type { Room } from "./room";
 import { refreshWhenShown } from "./shownRefresh";
 
-export function useHistory({ address, server: { origin, id, liveDelivery, memberMessageActions, memberPins, members }, session, channel, revoked, refreshDirectory,
+export function useHistory({ address, server: { origin, id, liveDelivery, memberMessageActions, memberPins, memberMentions, members }, session, channel, revoked, refreshDirectory,
     attachmentReceipts, beginDelete, liveKey, messageRefresh, publicDirectory }: Room) {
     const [messages, setMessages] = useState<Message[]>();
     const [offline, setOffline] = useState(false);
@@ -278,7 +278,7 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
             stopShown?.();
         };
     }, [address, origin, id, channel.id, sync, liveDelivery?.version, liveDelivery?.publicStream,
-        refreshDirectory, session, publicDirectory, memberPins?.version]);
+        refreshDirectory, session, publicDirectory, memberPins?.version, memberMentions?.version]);
 
     // A member's live socket belongs to the directory. While it announces this
     // channel's changes, one read a minute is enough. Otherwise the four-second
@@ -409,7 +409,7 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
             () => session ? attempt(["edit", message.id, content, message.editedAt], async nonce =>
                 unlessLimited(await Native.edit(address, origin, id, channel.id, message.id, content, undefined, session.visit, nonce)))
                 : Native.edit(address, origin, id, channel.id, message.id, content, message.discordId).then(result => unlessLimited(result)),
-            saved => setMessages(old => old?.map(m => m.id === saved.id ? { ...saved, discordId: m.discordId, ...m.reactions && { reactions: m.reactions } } : m)),
+            saved => setMessages(old => old?.map(m => m.id === saved.id ? { ...saved, discordId: m.discordId, ...m.reactions && { reactions: m.reactions }, ...m.mentions && { mentions: m.mentions } } : m)),
             refresh
         );
     }

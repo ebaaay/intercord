@@ -7,6 +7,7 @@ import { ChannelView, useChannelRecord } from "./ChannelView";
 import type { Reads } from "./memberReads";
 import { MemberList } from "./MemberList";
 import { forumMemberName, neutralName } from "./memberProfile";
+import { mentionNames } from "./mentions";
 import type { MessageQuery } from "./MemberRoles";
 import { attachmentApi } from "./api";
 import { canPost, type Message } from "./chat";
@@ -27,11 +28,14 @@ import { usePins } from "./PinsPopout";
 const AnnouncementsIcon = findExportedComponentLazy("AnnouncementsIcon");
 const SearchIcon = findExportedComponentLazy("MagnifyingGlassIcon");
 
-export function Conversation({ markRead, arrived, newAfter, room, draft, update, expanded, toggle, restoreAdmissionFocus }: {
+export function Conversation({ markRead, arrived, newAfter, room: visited, draft, update, expanded, toggle, restoreAdmissionFocus }: {
     markRead: Reads["markRead"]; arrived?: Reads["arrived"]; newAfter?: Reads["newAfter"];
     room: Room; draft: Draft; update: (change: DraftChange) => void; expanded: boolean; toggle: () => void;
     restoreAdmissionFocus?: (title: HTMLElement | null) => void;
 }) {
+    const { memberMentions, members, roles } = visited.server, self = visited.session?.memberId;
+    const names = useMemo(() => memberMentions && mentionNames({ members, roles }, self), [!!memberMentions, members, roles, self]);
+    const room = { ...visited, names };
     const { channel, server, ids } = room;
     const record = useChannelRecord(channel, ids);
     const { messages, offline, send, refresh, edit, remove, react, addRefused, older, loadOlder, authors = [], canManage, pinState } = useHistory(room);
@@ -132,7 +136,7 @@ export function Conversation({ markRead, arrived, newAfter, room, draft, update,
                 {offline && <div ref={bindHistoryAlert} className="ic-status" role="alert">
                     Can’t refresh messages. <Button size="small" onClick={refresh}>Retry</Button>
                 </div>}
-                {messages ? <Transcript ids={ids} markRead={markRead} arrived={arrived}
+                {messages ? <Transcript ids={ids} names={names} markRead={markRead} arrived={arrived}
                     newAfter={newAfter?.channel === channel.id ? newAfter.number : undefined} record={record} find={find} actions={actions} messages={messages} channel={channel}
                     people={people} filter={hostSearch.enabled ? "" : filter} authorId={hostSearch.enabled || typeof query === "string" ? undefined : query.authorId}
                     older={older} loadOlder={loadOlder} loadAttachment={loadAttachment} avatarReceipts={server.memberPins && room.avatarReceipts} />
@@ -141,6 +145,6 @@ export function Conversation({ markRead, arrived, newAfter, room, draft, update,
                     clearSearch={hasReplyTarget(draft, messages) ? () => setFilter("") : undefined}
                     sent={() => setFilter("")} />
                 {/* Lab clients share one guest, so another client's posts count as the reader's own. */}
-                <Announcements messages={messages} people={people} own={room.session?.memberId ?? "guest"} />
+                <Announcements messages={messages} people={people} own={room.session?.memberId ?? "guest"} names={names} />
             </div>} />;
 }
