@@ -962,10 +962,14 @@ impl Survey<'_> {
         problems
     }
 
-    /// A pin has its message, and nothing else that lasts says that there was one.
+    /// The audit log can lack the oldest entries of a message, because they expire,
+    /// and clocks can differ, so their order proves nothing. But a message is
+    /// pinned and unpinned in turn: if the log has one more of either kind, that
+    /// was the last.
     fn pins(&self) -> Vec<Problem> {
         const PINS: &str = "message_pins";
         let mut problems = Vec::new();
+        let mut pinned = HashSet::new();
         for (channel, pins) in &self.pins {
             let live = pins
                 .iter()
@@ -976,6 +980,7 @@ impl Survey<'_> {
             let mut times = HashSet::new();
             for (seq, by, at) in pins {
                 let place = (*channel, *seq);
+                pinned.insert(place);
                 // See `older_data` for those of a deleted message.
                 if !self.messages.contains_key(&place) && !self.deleted.contains_key(&place) {
                     problems.push((PINS, "pins of a message that is gone"));
@@ -986,6 +991,23 @@ impl Survey<'_> {
                 if !times.insert(at.timestamp_millis()) {
                     problems.push((PINS, "pins of one channel with the same time"));
                 }
+            }
+        }
+        // Near the end of the 45 days, clocks that differ can remove the later of
+        // two entries first.
+        let settled = self
+            .last_logged
+            .map(|at| at.timestamp_millis() - 44 * 86_400_000);
+        for (place, (more, first)) in &self.pins_logged {
+            if !self.messages.contains_key(place)
+                || settled.is_some_and(|settled| first.timestamp_millis() < settled)
+            {
+                continue;
+            }
+            match (more, pinned.contains(place)) {
+                (1, false) => problems.push((PINS, "pins that are missing")),
+                (-1, true) => problems.push((PINS, "pins that were taken away")),
+                _ => {}
             }
         }
         problems

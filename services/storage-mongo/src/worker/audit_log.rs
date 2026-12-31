@@ -42,6 +42,8 @@ const MAX_PAGE_BYTES: usize = 500 * 1024;
 const MAX_CHANGES: usize = 25;
 const MAX_VALUE_CHARS: usize = 256;
 const MAX_ENTRY_BYTES: usize = 8 * 1024;
+/// The message of a pin. Discord has it in `options`.
+pub(super) const MESSAGE_ID: &str = "message_id";
 
 pub(super) const FEATURE: Feature = Feature {
     commands: &[member::<AuditLog>()],

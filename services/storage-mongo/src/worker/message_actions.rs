@@ -12,7 +12,7 @@ use super::{
     corrupt,
     dispatch::{member, Context, Feature, MemberCommand},
     message_changes::{Change, Changes, Marker},
-    rows,
+    pins, rows,
     schema::optional,
     valid_id,
     verify::survey::read,
@@ -64,6 +64,7 @@ pub(super) struct MessagePage {
 #[serde(rename_all = "snake_case")]
 pub(super) enum Extra {
     Reactions,
+    Pins,
 }
 
 fn extras<'de, D: Deserializer<'de>>(input: D) -> Result<BTreeSet<Extra>, D::Error> {
@@ -80,7 +81,7 @@ request!(
     "message_page",
     optional: ["before", "since", "with"],
     example: { "session": "b".repeat(64), "channel": "general", "before": 50, "since": "0",
-        "with": ["reactions"] }
+        "with": ["reactions", "pins"] }
 );
 
 #[derive(Deserialize)]
@@ -185,9 +186,14 @@ impl MemberCommand for MessagePage {
     fn run(input: &Self, ctx: &mut Context<'_>, granted: TextGrant) -> MongoResult<Reply> {
         let manages = manages(ctx, &granted, &input.channel)?;
         let reactions = input.with.contains(&Extra::Reactions);
+        let can_pin = match input.with.contains(&Extra::Pins) {
+            true => Some(pins::may_pin(ctx, &granted, &input.channel)?),
+            false => None,
+        };
         let viewer = Viewer {
             manages,
             reactions: reactions.then_some(ctx.actor.member.as_str()),
+            can_pin,
         };
         ctx.store.message_page(ctx.session, input, viewer)
     }
@@ -258,6 +264,8 @@ struct Viewer<'a> {
     manages: bool,
     /// The member whose own reactions to mark, if the page shows reactions.
     reactions: Option<&'a str>,
+    /// Whether they may pin, if the page shows what is pinned.
+    can_pin: Option<bool>,
 }
 
 /// Whether the member may delete the messages of others in this channel.
@@ -348,7 +356,7 @@ impl Store<'_> {
         let latest = self.latest_change(session, channel)?;
         let mut changes = match since {
             Some(since) => {
-                self.changes_since(session, channel, since, latest, viewer.reactions.is_some())?
+                self.changes_since(session, channel, since, latest, !request.with.is_empty())?
             }
             None => Changes::default(),
         };
@@ -357,12 +365,25 @@ impl Store<'_> {
             let numbered = shown.map(|message| Ok((message.number()?, message)));
             let numbered = numbered.collect::<MongoResult<_>>()?;
             self.add_reactions(session, channel, member, numbered)?;
+        }
+        if viewer.can_pin.is_some() {
+            let shown = messages.iter_mut().chain(&mut changes.updated);
+            let mut numbered = shown
+                .map(|message| Ok((message.number()?, message)))
+                .collect::<MongoResult<Vec<_>>>()?;
+            let sequences = numbered.iter().map(|(seq, _)| *seq).collect();
+            let pinned = self.pinned_among(session, channel, &sequences)?;
+            for (seq, message) in &mut numbered {
+                message.pinned = pinned.contains(seq);
+            }
+        }
+        if !request.with.is_empty() {
             changes = changes.bounded()?;
         }
         Ok(Ok(page_reply(
             &messages,
             more,
-            viewer.manages,
+            (viewer.manages, viewer.can_pin),
             latest,
             &changes,
         )?))
@@ -561,7 +582,7 @@ pub(super) fn json_bytes(value: &impl Serialize) -> MongoResult<usize> {
 fn page_reply(
     messages: &[Message],
     more: bool,
-    manages: bool,
+    (manages, can_pin): (bool, Option<bool>),
     latest: Marker,
     changes: &Changes,
 ) -> MongoResult<serde_json::Value> {
@@ -570,6 +591,9 @@ fn page_reply(
         "canManage":manages, "change":latest,
         "updated":changes.updated, "deleted":changes.deleted, "reset":changes.reset
     });
+    if let Some(can_pin) = can_pin {
+        reply["canPin"] = json!(can_pin);
+    }
     let mut bytes = json_bytes(&reply)?;
     let mut authors: BTreeSet<_> = changes
         .updated
@@ -615,7 +639,7 @@ mod tests {
     use super::*;
     use crate::worker::message_reactions::Reaction;
 
-    /// Every message has its own author, 20 reactions, an edit and a deleted
+    /// Every message has its own author, a pin, 20 reactions, an edit and a deleted
     /// parent, so that each part of the answer counts.
     #[test]
     fn the_largest_page_ends_exactly_below_the_limit() {
@@ -623,21 +647,16 @@ mod tests {
         let latest: Marker = serde_json::from_value(json!(latest)).unwrap();
         let messages: Vec<_> = (0..50)
             .map(|n| Message {
-                id: format!("msg-{}", i64::MAX - n),
-                author_id: format!("m_{n:a>43}"),
-                content: "🟩".repeat(6_000),
-                created_at: "2026-12-29T00:00:00.000Z".into(),
-                created: DateTime::from_millis(1_798_502_400_000),
                 edited_at: Some("2026-12-29T00:00:00.000Z".into()),
-                reply_to: None,
                 parent_deleted: true,
-                attachments: Vec::new(),
                 reactions: Reaction::widest(),
+                pinned: true,
+                ..Message::sample(i64::MAX - n, "🟩".repeat(6_000))
             })
             .collect();
         let changes = Changes::default();
         let sent = |messages: &[Message]| {
-            let reply = page_reply(messages, true, true, latest, &changes).unwrap();
+            let reply = page_reply(messages, true, (true, Some(false)), latest, &changes).unwrap();
             let count = reply["messages"].as_array().unwrap().len();
             assert_eq!(reply["authors"].as_array().unwrap().len(), count);
             assert_eq!(

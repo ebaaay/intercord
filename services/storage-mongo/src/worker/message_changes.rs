@@ -23,7 +23,8 @@ const LIMITS: &str = "message_limits";
 /// With more changed messages than this, a client starts again from the newest
 /// page.
 const MAX_CHANGED: usize = 100;
-/// The same for rows of the log. One popular message alone can fill hundreds.
+/// The same for rows of the log, if the client asks for reactions or pins. One
+/// popular message alone can fill hundreds.
 const MAX_CHANGES: i64 = 1_000;
 /// Keeps an answer with a full page of messages below the gateway's 1 MiB.
 const MAX_CHANGED_BYTES: usize = 256 * 1024;
@@ -265,12 +266,12 @@ impl Store<'_> {
         channel: &str,
         since: Marker,
         latest: Marker,
-        reactions: bool,
+        extended: bool,
     ) -> MongoResult<Changes> {
         if since == latest {
             return Ok(Changes::default());
         }
-        let max_changes = if reactions {
+        let max_changes = if extended {
             MAX_CHANGES
         } else {
             MAX_CHANGED as i64

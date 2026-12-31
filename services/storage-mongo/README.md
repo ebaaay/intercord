@@ -211,7 +211,7 @@ It reads all rows as they were at one moment, so the community can stay in use, 
 - messages, uploads and forum writes without their request receipt, audit row or outbox row, and the reverse,
 - edits and deletions without their receipt or their row in `message_changes`, a deleted message that exists again, and a receipt that still describes one,
 - reactions whose counts differ from who reacted, or whose message never existed,
-- pins of a message that never existed or by an unknown member, more than 250 in a channel, and two with the same time,
+- pins of a message that never existed or by an unknown member, more than 250 in a channel, and two with the same time, and pins that are missing or are there again although the audit log has one entry more for the other,
 - a gap in the numbers of a channel's messages or changes, and read marks beyond the last message,
 - messages, uploads, forum text and threads that differ from their receipt or last edit, for example a private thread that became public, and a thread that is not in the state its last update left,
 - a message counter that is lower than the rows it counted,
@@ -266,7 +266,7 @@ It cannot notice a loss that nothing else records:
 - the record of a moderator who took reactions away,
 - a whole forum thread that is lost from all its collections,
 - all reactions of a message lost at once, its counts and the rows of its members. A part of them is noticed, because the counts no longer fit,
-- a pin,
+- a pin whose first entry in the audit log is older than 44 days, or that was as often pinned as unpinned in the entries that are left,
 - the newest row of a channel in `message_changes`, if it was for a reaction or a pin,
 - what a member has read, and their recent times in `message_limits` and `reaction_limits`,
 - several collections that are all from the same older moment, for example `messages`, `nonces` and `chat_counters`, or `attachments` and `attachment_nonces`. Always restore a whole backup.
@@ -649,7 +649,7 @@ What stays after a deletion:
 
 Two collections belong to this. MongoDB creates them with the first edit or deletion, so an upgrade needs no preparation:
 
-- `message_changes` has one row for each edit, deletion and change of reactions or pins, numbered per channel, without content or author. `message_page` returns a marker of the last change, and with that marker in `since` also what became of every message that changed after it. A client that was away learns of edits and deletions in pages it scrolled back to. The marker has a random part, so after a restore a change with the same number does not pass for the one the client knew. After more than 100 changes (1,000 with reactions), more than 100 changed messages, more than 256 KiB of them or an unknown marker, the answer says `reset`, and the client starts again from the newest page. A restore that also undid posts is noticed only if the client knew a change that is gone. Sessions end with the worker, so stop it for a restore. The rows are never pruned.
+- `message_changes` has one row for each edit, deletion and change of reactions or pins, numbered per channel, without content or author. `message_page` returns a marker of the last change, and with that marker in `since` also what became of every message that changed after it. A client that was away learns of edits and deletions in pages it scrolled back to. The marker has a random part, so after a restore a change with the same number does not pass for the one the client knew. After more than 100 changes (1,000 with reactions or pins), more than 100 changed messages, more than 256 KiB of them or an unknown marker, the answer says `reset`, and the client starts again from the newest page. A restore that also undid posts is noticed only if the client knew a change that is gone. Sessions end with the worker, so stop it for a restore. The rows are never pruned.
 - `message_limits` has one row per member and channel. It allows ten edits and deletions in ten seconds and remembers when deleted posts were written, so that deleting a message does not end slowmode or free a place in the burst limit. Edits and deletions neither wait for slowmode nor start it. A refused one says how long to wait, as for posts.
 
 Deleted rows are never removed, so pages and the channel directory skip them through an index. Two more indexes keep the cost of a deletion apart from how much its author has written. The worker runs without all three, only slower. `--init` creates them. On an existing database, run this in `mongosh`, connected to the `intercord` database. Older workers can keep running meanwhile. Do it at a quiet time: each build reads the whole collection, which slows everything else down while it lasts.
@@ -671,17 +671,18 @@ Members react to messages with `react`, which says whether their own reaction wi
 - With `MANAGE_MESSAGES`, `reactions_remove` takes away one member's reaction, one emoji or all of them, whatever the member's rank. A new request uses the reaction allowance and stores a nonce receipt even when nothing was removed. An actual removal also writes one `reactions_removed` audit row. Repeating a receipt does not remove newer reactions.
 - Only Unicode emoji are accepted, from the table of the `emojis` crate. Different spellings of one emoji are stored as one. An emoji from a newer worker is shown by an older one, but the older one refuses to add it.
 
-`message_page` includes reactions only with `"with": ["reactions"]`, because an older gateway refuses a page with a field that it does not know. `reactors` names the members who used one emoji, 100 at a time, also those who have left. MongoDB creates the two collections on their first write, so an upgrade needs no preparation.
+`message_page` includes reactions only with `"reactions"` in `with`, because an older gateway refuses a page with a field that it does not know. `reactors` names the members who used one emoji, 100 at a time, also those who have left. MongoDB creates the two collections on their first write, so an upgrade needs no preparation.
 
 - `message_reactions` has one row for each member who reacted to a message and one row with the counts, which change together. Deleting the message deletes them in the same transaction. **A worker from before reactions leaves these rows behind when it deletes a message.** Nobody can read them, and they stay until someone removes them by hand.
 - `reaction_limits` has one row per member. Twenty writes are allowed at once and then two a second, in all channels together and apart from posts and edits.
 
-Members pin messages of text and announcement channels with `pin`, which says whether the message should be pinned, and read the list with `pins`. The rules are Discord's for [pinning](https://docs.discord.com/developers/resources/message#pin-message). The gateway has no routes for them yet, and `ping` does not name them.
+Members pin messages of text and announcement channels with `pin`, which says whether the message should be pinned, and read the list with `pins`. The rules are Discord's for [pinning](https://docs.discord.com/developers/resources/message#pin-message). `ping` has `"messagePins": 1`. The gateway has no routes for them yet.
 
 - `pin` needs [`PIN_MESSAGES`](https://docs.discord.com/developers/topics/permissions) (bit 51) and the right to read the channel and its history, and nothing else. `MANAGE_MESSAGES` [does not give it](https://docs.discord.com/developers/change-log). **Only the owner and administrators can pin until the owner gives it to a role.** The answer is `changed`. Pinning shares the allowance of edits and deletions.
 - A channel has at most [250 pins](https://docs.discord.com/developers/topics/opcodes-and-status-codes). The next one is refused with `conflict`.
 - **Repeats carry no nonce.** Repeating a request changes nothing while the message is as it asks. But a late repeat that arrives after someone else has unpinned the message pins it again, as in Discord.
 - `pins` answers up to 50 `pins`, the last pinned first, each with `pinnedAt`, `by` and the `message` as in a page of messages, and `more`. `before` takes the last `pinnedAt`. The answer has the size limit of `message_page` below. Each page reads the rows of all pins in the channel and at most 51 messages, unless an older worker left rows.
+- `message_page` with `"pins"` in `with` says `"pinned": true` of each pinned message, also in `updated`, and in `canPin` whether the member may pin there. The answers to a post or an edit never say what is pinned.
 - An edited message stays pinned. A deleted one loses its pin in the same transaction, without an entry in the audit log. The pins of a deleted channel stay with its messages, and nobody can read either.
 - `message_pins` has one row for each pinned message. MongoDB creates it with the first pin, so an upgrade needs no preparation. A worker from before pins can run beside this one. It leaves the row when it deletes a pinned message. Its `--verify` calls the collection and the new log entries damage, and its `--backup` refuses, so use this version for both. After a rollback, it shows pins in the audit log as entries of an unknown kind.
 - Unlike Discord, no message in the channel says that something was pinned. Posts and threads of forums cannot be pinned this way.
