@@ -54,7 +54,7 @@ mod wire;
 mod wire_ids;
 
 pub use access::Access;
-pub use backup::{run_backup, run_check_backup};
+pub use backup::{run_backup, run_check_backup, run_restore};
 pub use dispatch::{commands, Command};
 use dispatch::{Feature, Runner, Worker};
 pub use init::{explain_usage, run_init};

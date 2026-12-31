@@ -43,6 +43,11 @@ impl AttachmentObjects {
         matches!(&real, [Ok(path), Ok(root)] if path.starts_with(root))
     }
 
+    /// Whether files made here belong to the user of the directory.
+    pub(super) fn own(&self) -> bool {
+        self.directory.metadata().is_ok_and(|meta| own(&meta))
+    }
+
     /// Whether the directory holds any file of this community.
     pub(super) fn any(&self) -> io::Result<bool> {
         for file in fs::read_dir(&self.root)? {
