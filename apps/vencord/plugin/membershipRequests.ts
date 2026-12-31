@@ -1,4 +1,5 @@
 import { attachmentRequests, chatRequests, forumRequests } from "./membershipChat";
+import { autoModRequests } from "./membershipAutoMod";
 import { auditRequests } from "./membershipAudit";
 import { channelEditorRequests } from "./membershipChannelEditor";
 import { channelRequests } from "./membershipChannels";
@@ -18,6 +19,7 @@ import { voiceRequests } from "./membershipVoice";
 export const memberRequests = Object.freeze({
     attachments: attachmentRequests,
     audit: auditRequests,
+    autoMod: autoModRequests,
     channelEditor: channelEditorRequests,
     channels: channelRequests,
     chat: chatRequests,

@@ -14,7 +14,7 @@ import type { Directory } from "./room";
 type IconType = ComponentType<{ size?: string; color?: string; }>;
 // Discord's message and the English text that stands in for it.
 type Words = readonly [hash: string, english: string];
-type Kind = "server" | "channel" | "member" | "role" | "invite" | "message" | "thread";
+type Kind = "server" | "channel" | "member" | "role" | "invite" | "message" | "thread" | "automod";
 type Tone = "create" | "update" | "delete";
 interface Action { label: Words; says: Words; kind: Kind; tone: Tone; icon: IconType; }
 
@@ -47,7 +47,11 @@ export const auditActions = new Map<number, Action>([
     [40, { kind: "invite", icon: LinkIcon, tone: "create", label: ["0BNJdX", "Create Invite"], says: ["", "{user} created an invite"] }],
     [42, { kind: "invite", icon: LinkIcon, tone: "delete", label: ["iP40Az", "Delete Invite"], says: ["", "{user} deleted an invite"] }],
     [72, { kind: "message", icon: ChatIcon, tone: "delete", label: ["daTfXh", "Delete Messages"], says: ["HPkD+M", "{user} deleted a message by {target} in {channel}"] }],
-    [111, { kind: "thread", icon: ThreadIcon, tone: "update", label: ["rbIry3", "Update Thread"], says: ["PSsy4t", "{user} made changes to the thread {target}"] }]
+    [111, { kind: "thread", icon: ThreadIcon, tone: "update", label: ["rbIry3", "Update Thread"], says: ["PSsy4t", "{user} made changes to the thread {target}"] }],
+    [140, { kind: "automod", icon: HammerIcon, tone: "create", label: ["", "Create AutoMod Rule"], says: ["", "{user} created the AutoMod rule {target}"] }],
+    [141, { kind: "automod", icon: HammerIcon, tone: "update", label: ["", "Update AutoMod Rule"], says: ["", "{user} updated the AutoMod rule {target}"] }],
+    [142, { kind: "automod", icon: HammerIcon, tone: "delete", label: ["", "Delete AutoMod Rule"], says: ["", "{user} deleted the AutoMod rule {target}"] }],
+    [143, { kind: "message", icon: HammerIcon, tone: "delete", label: ["", "AutoMod Blocked Message"], says: ["", "AutoMod blocked a message from {target} in {channel}"] }]
 ]);
 export const UnknownIcon = ServerIcon;
 

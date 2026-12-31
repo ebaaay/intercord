@@ -1,3 +1,4 @@
+import { AutoModPage } from "./AutoModPage";
 import { AuditLogPage } from "./AuditLogPage";
 import { BansPage } from "./BansPage";
 import { ChannelsPage } from "./ChannelsPage";
@@ -13,6 +14,7 @@ export const settingsSections: SettingsSection[] = [
     },
     { id: "channels", label: "Channels", page: ChannelsPage, offered: server => !!server.can?.manageChannels },
     { id: "roles", label: "Roles", page: RolesPage, closeOnRevoke: true, offered: server => !!server.memberRoles && !!server.can?.editRoles },
+    { id: "automod", label: "AutoMod", page: AutoModPage, offered: server => !!server.autoModeration && !!server.can?.manageCommunity },
     { id: "bans", label: "Bans", page: BansPage, offered: server => !!server.can?.ban },
     { id: "audit-log", label: "Audit Log", page: AuditLogPage, closeOnRevoke: true, offered: server => !!server.auditLog && !!server.can?.viewAuditLog }
 ];

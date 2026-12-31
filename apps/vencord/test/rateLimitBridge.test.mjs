@@ -55,6 +55,21 @@ test("the desktop bridge returns the host's wait as data and keeps the session",
     assert.ok(state.requests.some(({ method, path }) => method === "POST" && path === base + "/threads/thread-1/messages"));
 });
 
+const block = () => [422, { error: "Unprocessable Entity", code: "automod", message: "Be kind." }];
+const post = { nonce: "n", title: "T", tags: [], content: "c" };
+for (const [kind, options, write] of [
+    ["message", { forum: true, refuse: block }, [native.send, "general", "Hi", "n", undefined, undefined]],
+    ["edit", { historyPagination: true, messageAttachments: true, memberMessages: block }, [native.edit, "general", "msg-1", "Hi", undefined, aliceVisit, "n"]],
+    ["forum post", { forum: true, refuse: block }, [native.forumPost, "help", post]],
+    ["forum reply", { forum: true, refuse: block }, [native.forumReply, "help", "thread-1", { nonce: "n", content: "c" }]]
+]) test("the desktop bridge returns an AutoMod block as data: " + kind, async t => {
+    const { event } = await signedIn(t, options);
+    const [call, ...fields] = write;
+    if (kind !== "edit") fields.push(aliceVisit);
+    assert.deepEqual(structuredClone(await call(event, address, origin, id, ...fields)), { autoModMessage: "Be kind." });
+    assert.deepEqual(await native.status(event, aliceVisit), { state: "active", memberId: alice });
+});
+
 test("a refusal is read up to 1 KiB and no further", async t => {
     const padded = size => Buffer.from(JSON.stringify(body(5)).padEnd(size));
     let answer;
