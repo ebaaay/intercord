@@ -59,6 +59,7 @@ export async function openFront({path, tls, assets, operators, faults, via, sess
 
   async function toOperator(operator, incoming, outgoing) {
     const body = await buffer(incoming);
+    if (incoming.method === "DELETE" && /\/pins\/msg-\d+$/.test(incoming.url)) await faults.pinRemoval;
     const response = await operator.request(via, incoming.url, {
       method: incoming.method, headers: forwarded(Object.entries(incoming.headers)), raw: headerPairs(incoming), body: body.length ? body : undefined
     });

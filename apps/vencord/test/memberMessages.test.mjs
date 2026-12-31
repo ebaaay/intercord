@@ -14,6 +14,7 @@ const hooks = registerHooks({
     }
 });
 const { parseMessagePage } = await import("../plugin/chat.ts");
+const { parsePins } = await import("../plugin/membershipPins.ts");
 const { liveBridge } = await import("../plugin/liveBridge.ts");
 hooks.deregister();
 
@@ -44,6 +45,8 @@ async function signedIn(t, options) {
     return {
         ...host, state: async () => (await native.status(event, aliceVisit)).state,
         sent: () => host.requests.slice(before).map(({ method, path, body }) => [method, path.replace(base, ""), body]),
+        pins: before => native.pins(event, ...room, aliceVisit, before),
+        pin: (message, value) => native.pin(event, ...room, aliceVisit, message, value),
         history: (cursor, since) => native.history(event, ...room, aliceVisit, cursor, since),
         send: (content, reply, files) => native.send(event, ...room, content, "n", reply, undefined, aliceVisit, files),
         edit: (message, content, nonce = "n") => native.edit(event, ...room, message, content, undefined, aliceVisit, nonce),
@@ -313,7 +316,7 @@ function conversation(t, { live = true } = {}) {
         return {
             messages, authors: [alice], nextCursor: below.length > 50 ? messages[0].id.slice(4) : null,
             changes: {
-                latest: channel.log.length + ".0a", canManage: false, reset: !!channel.reset,
+                latest: channel.log.length + ".0a", canManage: false, canPin: channel.canPin, reset: !!channel.reset,
                 updated: channel.reset ? [] : [...touched].map(now).filter(Boolean),
                 deleted: channel.reset ? [] : [...touched].filter(number => !now(number)).map(number => "msg-" + number)
             }
@@ -594,4 +597,84 @@ test("older messages stop trying in a channel that changes all the time, and can
     view = await loadOlder(chat, view);
     assert.equal(view.older, "idle");
     assert.equal(view.messages.length, 100);
+});
+
+const pinRow = (id, pinnedAt) => ({ pinnedAt, by: alice, message: row(id) });
+
+test("pin pagination validates a strict descending cursor and unique member messages", () => {
+    const first = pinRow(1, later), second = pinRow(2, time);
+    assert.deepEqual(parsePins({ pins: [first, second], more: true }), {
+        pins: [{ pinnedAt: later, message: row(1) }, { pinnedAt: time, message: row(2) }], next: time
+    });
+    const tooMany = Array.from({ length: 51 }, (_, i) => pinRow(i + 1, new Date(Date.parse(later) - i).toISOString()));
+    for (const pins of [[second, first], [first, { ...second, pinnedAt: later }], [first, { ...second, message: first.message }],
+        [{ ...first, by: "stranger" }], [{ ...first, pinnedAt: "2026-02-30T12:00:00.000Z" }], tooMany, []]) {
+        assert.throws(() => parsePins({ pins, more: true }), /Invalid/);
+    }
+    assert.throws(() => parsePins({ pins: [second], more: false }, time), /order/);
+});
+
+test("pins and reactions can be requested together and rights stay in the member history page", () => {
+    const reactions = [{ emoji: "👍", count: 1, me: false }];
+    const message = row(2, { pinned: true, reactions });
+    const doc = page([message], { canPin: false });
+    const result = parseMessagePage(doc, undefined, undefined, true, true);
+    assert.deepEqual(result.messages, [message]);
+    assert.equal(result.changes.canPin, false);
+    assert.throws(() => parseMessagePage(doc, undefined, undefined, true));
+    assert.throws(() => parseMessagePage({ ...doc, canPin: "yes" }, undefined, undefined, true, true));
+    assert.throws(() => parseMessagePage(page([row(1)]), undefined, undefined, false, true));
+    assert.throws(() => parseMessagePage(page([row(1, { pinned: false })], { canPin: true }), undefined, undefined, false, true));
+    assert.equal(parseMessagePage(page([row(1)], { canPin: true, updated: [message] }), undefined, "0", true, true)
+        .changes.updated[0].pinned, true);
+});
+
+test("pin calls are scoped to the member channel and only an empty acknowledgement confirms a write", async t => {
+    const answers = [[200, { pins: [pinRow(2, later)], more: true }], [200, { pins: [pinRow(1, time)], more: false }],
+        [204], [204], [200, {}], [409], [403], [503],
+        [429, { error: "Too Many Requests", retryAfterMs: 1200, reason: "burst" }], [403]];
+    const member = await signedIn(t, {
+        memberReactions: true, memberMessages: () => [200, page([], { canPin: true })],
+        memberPins: () => answers.shift()
+    });
+    assert.equal((await member.history()).changes.canPin, true);
+    assert.equal((await member.pins()).next, later);
+    assert.equal((await member.pins(later)).pins[0].message.id, "msg-1");
+    assert.equal(await member.pin("msg-1", true), "confirmed");
+    assert.equal(await member.pin("msg-1", false), "confirmed");
+    await assert.rejects(member.pin("msg-1", true), /acknowledgement/);
+    assert.equal(await member.pin("msg-1", true), "full");
+    assert.equal(await member.pin("msg-1", false), "refused");
+    await assert.rejects(member.pin("msg-1", true));
+    assert.deepEqual(await member.pin("msg-1", true), { rateLimited: { retryAfterMs: 1200, slowmode: false } });
+    assert.equal(await member.pins(), "revoked");
+    await assert.rejects(member.pin("msg-1", "yes"));
+    await assert.rejects(member.pin("msg-1/../../x", true));
+    await assert.rejects(member.pins("bad&before=" + time));
+    assert.equal(await member.state(), "active");
+    const prefix = "/channels/general/pins";
+    assert.deepEqual(member.sent(), [
+        ["GET", "/channels/general/messages?with=reactions,pins", undefined],
+        ["GET", prefix, undefined], ["GET", prefix + "?before=" + encodeURIComponent(later), undefined],
+        ...["PUT", "DELETE", "PUT", "PUT", "DELETE", "PUT", "PUT"].map(method => [method, prefix + "/msg-1", undefined]),
+        ["GET", prefix, undefined]
+    ]);
+});
+
+test("a host without the pins capability receives no pin calls or page fields", async t => {
+    const member = await signedIn(t, { memberMessages: () => [200, page([])] });
+    assert.equal((await member.history()).changes.canPin, undefined);
+    await assert.rejects(member.pins());
+    await assert.rejects(member.pin("msg-1", true));
+    assert.deepEqual(member.sent(), [["GET", "/channels/general/messages", undefined]]);
+});
+
+test("the history hook follows the host's pin permission across live pages", async t => {
+    const chat = conversation(t);
+    chat.channel.canPin = true;
+    chat.notify("refresh");
+    assert.equal((await chat.settle()).pinState?.allowed, true);
+    chat.channel.canPin = false;
+    chat.notify("refresh");
+    assert.equal((await chat.settle()).pinState?.allowed, false);
 });

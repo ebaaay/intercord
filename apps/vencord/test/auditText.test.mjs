@@ -42,3 +42,9 @@ test("replacing roles shows whose channel override changed and reports moved bit
         { ...rule, key: "deny", old: "0", new: "1024" }
     ]), ["general: Denied for Mods: View Channels"]);
 });
+
+test("audit filters name message pins and unpins", () => {
+    const { auditActions } = createRuntime().load("auditText.tsx", "");
+    assert.equal(auditActions.get(74).label[1], "Pin Message");
+    assert.equal(auditActions.get(75).label[1], "Unpin Message");
+});

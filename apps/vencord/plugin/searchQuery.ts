@@ -52,3 +52,10 @@ export function searchQuery(text: string, members: Member[], channels: Channel[]
 export function canJumpToHit(hit: { channel: string; id: string; }, channel: string, loaded: { id: string; }[]) {
     return hit.channel === channel && loaded.some(message => message.id === hit.id);
 }
+
+export function jumpToMessage(id: string) {
+    const row = document.getElementById("ic-post-" + id);
+    row?.scrollIntoView({ block: "center" });
+    row?.querySelector<HTMLElement>('[role="article"]')?.focus({ preventScroll: true });
+    return !!row;
+}

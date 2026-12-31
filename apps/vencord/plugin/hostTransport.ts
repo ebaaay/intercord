@@ -112,8 +112,10 @@ export function requestJson(options: https.RequestOptions, signal: AbortSignal, 
         const fail = () => reject(new UnavailableResponse(signal.aborted ? "Community request timed out" : "Could not reach a public HTTPS host"));
         const request = https.request(options, response => {
             response.on("error", fail);
-            if (response.statusCode === 204 && options.method === "DELETE" && (options.path?.startsWith("/api/v10/") ||
-                (member && options.path?.match(/\/(?:membership(?:\/session)?|voice\/lease|channels\/[A-Za-z0-9_-]+\/messages\/msg-[0-9]+)$/)))) {
+            const pinWrite = member && token && (options.method === "PUT" || options.method === "DELETE") &&
+                /^\/v1\/communities\/[^/]+\/channels\/[^/]+\/pins\/msg-[1-9][0-9]{0,18}$/.test(options.path ?? "");
+            if (response.statusCode === 204 && (pinWrite || options.method === "DELETE" && (options.path?.startsWith("/api/v10/") ||
+                (member && options.path?.match(/\/(?:membership(?:\/session)?|voice\/lease|channels\/[A-Za-z0-9_-]+\/messages\/msg-[0-9]+)$/))))) {
                 response.on("end", () => resolve(undefined));
                 response.resume();
                 return;

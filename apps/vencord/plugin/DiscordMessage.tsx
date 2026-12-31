@@ -22,6 +22,7 @@ import { escapeFirst, handleSubmitKey, messageAction, quickDelete } from "./mess
 import { plainMarkup, webLink } from "./links";
 import { ChatMessage } from "./nativeMessage";
 import { addReaction, ReactionIcon, ReactionPicker, setReaction, type Reacting } from "./Reactions";
+import type { PinActions } from "./PinsPopout";
 import { hasRoom } from "./membershipReactions";
 
 const ChannelMessage = findComponentByCodeLazy("childrenExecutedCommand:", ".hideAccessories");
@@ -35,6 +36,8 @@ const Edit = findExportedComponentLazy("PencilIcon");
 const Reply = findExportedComponentLazy("ArrowAngleLeftUpIcon");
 const More = findExportedComponentLazy("MoreHorizontalIcon");
 const Delete = findExportedComponentLazy("TrashIcon");
+const PinIcon = findExportedComponentLazy("PinIcon");
+const UserIcon = findExportedComponentLazy("UserIcon");
 const Id = findExportedComponentLazy("IdIcon");
 
 // Keep the same default avatar color across visits.
@@ -52,9 +55,13 @@ function avatar(id: string, member?: Member) {
     return IconUtils.getDefaultAvatarURL(discordId ?? String(Number(avatarSeed(id)) * 4194304), "0");
 }
 
-export function MemberAvatar({ member, size }: { member: Member; size: 32 | 40; }) {
-    return <Avatar size={size === 32 ? "SIZE_32" : "SIZE_40"} aria-hidden
-        src={avatar(member.id, member)} />;
+export function MemberAvatar({ member, size, cached }: { member: Member; size: 32 | 40; cached?: (src: string) => boolean; }) {
+    const src = avatar(member.id, member);
+    // A pin can outlive its author's visible messages. It never initiates an avatar download.
+    if (cached && (!src || !cached(src))) {
+        return <span className="ic-pin-avatar" aria-hidden><UserIcon size="md" color="currentColor" /></span>;
+    }
+    return <Avatar size={size === 32 ? "SIZE_32" : "SIZE_40"} aria-hidden src={src} />;
 }
 
 interface Props {
@@ -67,6 +74,7 @@ interface Props {
     find: FindMessages;
     groupId: string;
     attachmentsId?: string;
+    avatarReceipts?: Set<string>;
     restoreFocus?: () => void;
     limitTabs?: () => void;
     actions?: {
@@ -77,6 +85,7 @@ interface Props {
         self?: string;
         removeOthers?: boolean;
         react?: Reacting;
+        pins?: PinActions;
     };
 }
 
@@ -157,7 +166,7 @@ function useRecord(ids: ViewIds, channel: ChannelRecord, message?: Message, memb
         if (!message) return;
         const name = member?.name ?? "Unknown member";
         return makeMessage({
-            id: ids.message(channel.id, message.id, preview), channel_id: channel.id, type: 0, flags: 0,
+            id: ids.message(channel.id, message.id, preview), channel_id: channel.id, type: 0, flags: 0, pinned: !preview && !!message.pinned,
             author: { id: ids.member(message.authorId), username: name, global_name: name, avatar: null, discriminator: "0" },
             content: plainMarkup(message.content, links),
             timestamp: message.createdAt, edited_timestamp: message.editedAt ?? null,
@@ -211,7 +220,7 @@ function NativeMessage({ ids, channel, message, member, parent, parentMember, gr
         compact={compact} groupId={ids.message(channel.id, groupId)}
         intercord={{
             buttons, editor, reply, author,
-            describedBy: [quoted && "message-reply-context-" + record.id, attachmentsId].filter(Boolean).join(" ") || undefined
+            describedBy: [quoted && "message-reply-context-" + record.id, attachmentsId, message.pinned && "ic-pinned-" + message.id].filter(Boolean).join(" ") || undefined
         }} />;
 }
 
@@ -280,6 +289,13 @@ export function DiscordMessage(props: Props) {
         if (editRequested && !edit) setEditRequested(false);
     }, [editRequested, !edit]);
     const root = useRef<HTMLDivElement>(null);
+    const { avatarReceipts } = props;
+    const picture = avatar(message.authorId, member);
+    useLayoutEffect(() => {
+        if (!avatarReceipts || !picture) return;
+        const image = root.current?.querySelector<HTMLImageElement>('img[class^="avatar_"]');
+        if (image && image.getAttribute("src") !== picture) image.setAttribute("src", picture);
+    }, [avatarReceipts, picture, props.groupId]);
     const [picking, setPicking] = useState(false);
     const react = actions?.react?.add && hasRoom(message.reactions) ? actions.react : undefined;
     const author = useRef<HTMLElement | null>(null);
@@ -317,6 +333,7 @@ export function DiscordMessage(props: Props) {
         edit: edit ? () => setEditRequested(true) : undefined,
         remove: removable ? remove : undefined,
         react: react && (() => setPicking(true)),
+        pin: actions?.pins && { actions: actions.pins, message },
         reply: actions?.reply && (() => actions.reply?.(message)),
         copy: () => copy(message.content),
         copyId: () => copy(message.id)
@@ -341,6 +358,13 @@ export function DiscordMessage(props: Props) {
     }
     return <>
         <div className="ic-message" ref={root} style={messageStyle(message, member)}
+            onLoadCapture={avatarReceipts && (event => {
+                const image = event.target as HTMLImageElement;
+                if (!picture || !image.matches('img[class^="avatar_"]') || image.getAttribute("src") !== picture ||
+                    !image.naturalWidth || avatarReceipts.has(picture)) return;
+                if (avatarReceipts.size >= 128) avatarReceipts.delete(avatarReceipts.values().next().value!);
+                avatarReceipts.add(picture);
+            })}
             onContextMenuCapture={menu} onClickCapture={guard} onDoubleClickCapture={guard}
             onMouseDownCapture={guard} onAuxClickCapture={guard}
             onKeyDownCapture={e => {
@@ -360,6 +384,9 @@ export function DiscordMessage(props: Props) {
                     if (!e.repeat) toggleAuthor(e.target);
                 }
             }}>
+            {message.pinned && <span id={"ic-pinned-" + message.id} className="ic-pin-mark" role="img" aria-label="Pinned Message">
+                <PinIcon size="xs" color="currentColor" aria-hidden />
+            </span>}
             <ErrorBoundary fallback={() => <div className="ic-message-fallback">
                 <strong>{props.member?.name}</strong> {props.message.content}
             </div>}>

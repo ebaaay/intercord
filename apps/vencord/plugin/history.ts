@@ -11,7 +11,7 @@ import { unlessLimited } from "./rateLimit";
 import type { Room } from "./room";
 import { refreshWhenShown } from "./shownRefresh";
 
-export function useHistory({ address, server: { origin, id, liveDelivery, memberMessageActions, members }, session, channel, revoked, refreshDirectory,
+export function useHistory({ address, server: { origin, id, liveDelivery, memberMessageActions, memberPins, members }, session, channel, revoked, refreshDirectory,
     attachmentReceipts, beginDelete, liveKey, messageRefresh, publicDirectory }: Room) {
     const [messages, setMessages] = useState<Message[]>();
     const [offline, setOffline] = useState(false);
@@ -31,6 +31,7 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
     const pageCursor = useRef<string | null | undefined>(undefined);
     const lastChange = useRef<string | undefined>(undefined);
     const announced = useRef(false);
+    const [pinState, setPinState] = useState<{ allowed: boolean; change: string; }>();
     const [canManage, setCanManage] = useState(false);
     const people = useRef(members);
     people.current = members;
@@ -153,6 +154,7 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
                 if (changes) {
                     lastChange.current = changes.latest;
                     setCanManage(changes.canManage);
+                    setPinState(changes.canPin === undefined ? undefined : { allowed: changes.canPin, change: changes.latest });
                 }
                 wishes.dropDone();
                 setMessages(old => refreshHistory(changes ? applyHistoryChanges(old, changes) : old, page, keepOlder));
@@ -276,7 +278,7 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
             stopShown?.();
         };
     }, [address, origin, id, channel.id, sync, liveDelivery?.version, liveDelivery?.publicStream,
-        refreshDirectory, session, publicDirectory]);
+        refreshDirectory, session, publicDirectory, memberPins?.version]);
 
     // A member's live socket belongs to the directory. While it announces this
     // channel's changes, one read a minute is enough. Otherwise the four-second
@@ -318,6 +320,7 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
         if (!messageRefresh || !memberMessageActions) return;
         messageRefresh.current = () => {
             setAddRefused(false);
+            setPinState(old => old && { ...old, allowed: false });
             pollNow.current();
         };
         return () => { messageRefresh.current = () => {}; };
@@ -449,7 +452,7 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
         confirmDeleted();
     }
     return {
-        messages: shown, offline, refresh, addRefused, older, loadOlder, authors: pageAuthors, canManage,
+        messages: shown, offline, refresh, addRefused, older, loadOlder, authors: pageAuthors, canManage, pinState,
         send: guardHistoryWrite(viewOpen, send),
         edit: guardHistoryWrite(viewOpen, edit),
         react: guardHistoryWrite(viewOpen, react),

@@ -40,7 +40,7 @@ export function limitTabStops(list: HTMLElement, keep = true) {
 }
 
 // A dialog holds focus until its closing animation ends.
-function whenPopupsClosed(document: Document, then: () => void) {
+export function whenPopupsClosed(document: Document, then: () => void) {
     let frames = 120;
     const wait = () => {
         if (document.querySelector(popups) && frames-- > 0) requestAnimationFrame(wait);

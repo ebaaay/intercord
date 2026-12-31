@@ -122,6 +122,8 @@ export async function resolveCommunity(address: string, getJson: GetJson) {
         ...messageActions && { messageActions }, ...liveDelivery && { liveDelivery },
         ...historyPagination && { historyPagination }, ...messageAttachments && { messageAttachments },
         ...memberMessageActions && { memberMessageActions }, ...forumPagination && { forumPagination },
+        ...memberMessageActions && record(metadata) && record(metadata.memberPins) && metadata.memberPins.version === 1 &&
+            Object.keys(metadata.memberPins).length === 1 && { memberPins: { version: 1 as const } },
         ...memberMessageReactions && { memberMessageReactions },
         ...invites && { invites },
         ...membership && record(metadata) && record(metadata.memberSearch) && metadata.memberSearch.version === 1 &&

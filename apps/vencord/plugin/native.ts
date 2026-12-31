@@ -512,6 +512,15 @@ export async function edit(event: Event, address: string, origin: string, id: st
     return reportLimit(client(event, visit, address).edit(address, origin, id, channelId, messageId, content, messageDiscordId, nonce));
 }
 
+export async function pins(event: Event, address: string, origin: string, id: string, channelId: string, visit: string, before?: string) {
+    return reportLimit(client(event, visit, address).pins(address, origin, id, channelId, before));
+}
+
+export async function pin(event: Event, address: string, origin: string, id: string, channelId: string, visit: string, messageId: string, pinned: boolean) {
+    if (typeof pinned !== "boolean") throw new Error("Invalid pin action");
+    return reportLimit(client(event, visit, address).pin(address, origin, id, channelId, messageId, pinned));
+}
+
 export async function react(event: Event, address: string, origin: string, id: string, channelId: string, messageId: string, emoji: unknown, reacted: boolean, visit?: string) {
     return reportLimit(client(event, visit, address).react(address, origin, id, channelId, messageId, emoji, reacted === true));
 }

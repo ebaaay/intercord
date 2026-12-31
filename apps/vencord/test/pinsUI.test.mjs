@@ -1,0 +1,81 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { createRuntime } from "./componentRuntime.mjs";
+
+const room = {
+    address: "community.test", server: { origin: "https://community.test", id: "retro", members: [], memberPins: { version: 1 } },
+    session: { visit: "visit", check() {} }, channel: { id: "general", name: "general" }
+};
+const message = { id: "msg-1", authorId: "m_fixture", content: "a pin", createdAt: "2026-12-01T12:00:00.000Z" };
+
+test("pin writes announce the limit, exact wait, and missing confirmation", async () => {
+    const ui = createRuntime(), toasts = [];
+    let menu, answer, refreshes = 0;
+    const { usePins } = ui.load("PinsPopout.tsx", "usePins", {
+        memberPins: { async pin() { return answer(); } },
+        showToast: toast => toasts.push(toast.text)
+    });
+    ui.render(() => {
+        menu = usePins(room, [message], true, "0", () => { refreshes++; }, () => {}).menu;
+        return null;
+    }, {});
+
+    const cases = [
+        [() => "full", "This channel has reached the limit of 250 pinned messages."],
+        [() => ({ rateLimited: { retryAfterMs: 1000, slowmode: false } }), "Too many requests. Try again in 1 second."],
+        [() => ({ rateLimited: { retryAfterMs: 1501, slowmode: false } }), "Too many requests. Try again in 2 seconds."],
+        [() => { throw new Error("unavailable"); }, "Couldn’t confirm the pin change. Check pinned messages and try again."]
+    ];
+    for (const [reply, text] of cases) {
+        answer = reply;
+        menu.choose(message, { shiftKey: true });
+        await ui.settle();
+        assert.equal(toasts.at(-1), text);
+        assert.equal(menu.state(message.id), "Pin Message");
+    }
+    assert.equal(refreshes, 4);
+});
+
+test("live refresh keeps all displayed pin pages until their replacement is complete", async () => {
+    const ui = createRuntime(), calls = [];
+    let channelChange = "0";
+    const pending = [];
+    const entry = (id, content) => ({ message: { ...message, id, content } });
+    const { PinList } = ui.load("PinsPopout.tsx", "PinList", {
+        MemberAvatar: () => null,
+        memberPins: { pins(...args) {
+            calls.push(args.at(-1));
+            const request = Promise.withResolvers();
+            pending.push(request);
+            return request.promise;
+        } }
+    });
+    const props = { room, visit: "visit", allowed: true, reading: {}, position: { pages: 1, scroll: 0 }, close() {} };
+    const render = () => ui.render(PinList, { ...props, change: channelChange });
+    const resolve = async (pins, next) => {
+        pending.shift().resolve({ pins, next });
+        await ui.settle();
+    };
+    render();
+    await resolve([entry("msg-1", "old first")], "cursor");
+    assert.equal(ui.text(ui.find("Unpin message from Member fixture")), "×");
+    ui.button("Load more").props.onClick();
+    await resolve([entry("msg-2", "old second")]);
+    assert.match(ui.text(), /old first.*old second/);
+
+    channelChange = "1";
+    render();
+    await resolve([entry("msg-1", "new first")], "new cursor");
+    assert.match(ui.text(), /old first.*old second/);
+    channelChange = "2";
+    render();
+    assert.deepEqual(calls, [undefined, "cursor", undefined, "new cursor"]);
+    await resolve([entry("msg-2", "new second")]);
+    assert.match(ui.text(), /new first.*new second/);
+    await resolve([entry("msg-1", "final first")], "final cursor");
+    assert.match(ui.text(), /new first.*new second/);
+    await resolve([entry("msg-2", "final second")]);
+    assert.match(ui.text(), /final first.*final second/);
+    assert.equal(pending.length, 0);
+});

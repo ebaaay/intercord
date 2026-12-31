@@ -47,6 +47,8 @@ export const auditActions = new Map<number, Action>([
     [40, { kind: "invite", icon: LinkIcon, tone: "create", label: ["0BNJdX", "Create Invite"], says: ["", "{user} created an invite"] }],
     [42, { kind: "invite", icon: LinkIcon, tone: "delete", label: ["iP40Az", "Delete Invite"], says: ["", "{user} deleted an invite"] }],
     [72, { kind: "message", icon: ChatIcon, tone: "delete", label: ["daTfXh", "Delete Messages"], says: ["HPkD+M", "{user} deleted a message by {target} in {channel}"] }],
+    [74, { kind: "message", icon: ChatIcon, tone: "create", label: ["", "Pin Message"], says: ["", "{user} pinned a message by {target} in {channel}"] }],
+    [75, { kind: "message", icon: ChatIcon, tone: "delete", label: ["", "Unpin Message"], says: ["", "{user} unpinned a message by {target} in {channel}"] }],
     [111, { kind: "thread", icon: ThreadIcon, tone: "update", label: ["rbIry3", "Update Thread"], says: ["PSsy4t", "{user} made changes to the thread {target}"] }],
     [140, { kind: "automod", icon: HammerIcon, tone: "create", label: ["", "Create AutoMod Rule"], says: ["", "{user} created the AutoMod rule {target}"] }],
     [141, { kind: "automod", icon: HammerIcon, tone: "update", label: ["", "Update AutoMod Rule"], says: ["", "{user} updated the AutoMod rule {target}"] }],

@@ -96,6 +96,8 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
     const agreed = useRef(-1);
     const ownershipGeneration = useRef(0);
     const [view, setView] = useState<ChannelDrafts & { source: Directory; server: Directory; channel?: Channel; }>();
+    const avatarReceipts = useMemo(() => new Set<string>(), []);
+    useLayoutEffect(() => () => avatarReceipts.clear(), [avatarReceipts]);
     const attachmentReceipts = useMemo(() => new WeakMap<DraftAttachment, string>(), []);
     const source = view?.source;
     const server = view?.server;
@@ -459,7 +461,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
                         accountId, address, visit: session.visit, origin: server.origin, id: server.id
                     }, channel, title))} />
                 : <Conversation markRead={read.markRead} key={draftKey} arrived={read.arrived} newAfter={read.newAfter} room={{ ids, server, address, channel, session, refreshDirectory,
-                attachmentReceipts, liveKey, messageRefresh,
+                avatarReceipts, attachmentReceipts, liveKey, messageRefresh,
                 publicDirectory: publicHistory ? directoryTimer : undefined,
                 beginDelete: read.beginDelete,
                 revoked: session && !server.memberMessageActions ? session.disconnect : closeChannel
