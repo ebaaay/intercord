@@ -165,6 +165,29 @@ pub fn populate(fixture: &Fixture) -> Port {
         send(with_file);
     }
 
+    // Two polls: bob and cara vote in both, once for two answers, and one ends.
+    for (multiple, choices) in [(false, [&[1][..], &[2]]), (true, [&[1, 3], &[3]])] {
+        let mut asked = super::polls::poll("ann", "general", &test_nonce(), &["a", "b", "c"]);
+        asked["multiple"] = json!(multiple);
+        let message = send(asked)["message"]["id"].as_str().unwrap().to_owned();
+        for (seed, answers) in ["bob", "cara"].into_iter().zip(choices) {
+            send(super::polls::vote(seed, &message, answers));
+        }
+        if multiple {
+            send(super::polls::end("ann", &message));
+        }
+    }
+
+    // The last change in this channel is one that left a receipt.
+    let last = send(say("ann", "general", "v9", "A draft"))["message"]["id"].clone();
+    send(edit(
+        "ann",
+        "general",
+        last.as_str().unwrap(),
+        "v10",
+        "A text",
+    ));
+
     let thread = send(forum_post(
         "ann",
         "help",
@@ -201,6 +224,21 @@ pub fn populate(fixture: &Fixture) -> Port {
         CONTENT,
         "private",
     ));
+
+    // A private thread of a text channel, with a guest and closed invitations.
+    let mut hidden = forum_post("ann", "general", &test_nonce(), "Private", &[], CONTENT);
+    hidden["visibility"] = json!("private");
+    let hidden = send(hidden)["thread"]["id"].clone();
+    send(
+        json!({"op":"thread_member","session":hash("ann"),"thread":hidden,"member":bob,
+        "generation":1,"present":true,"request_id":"guest"}),
+    );
+    send(
+        json!({"op":"forum_update","session":hash("ann"),"thread":hidden,"invitable":false,
+        "nonce":test_nonce()}),
+    );
+    let hidden = hidden.as_str().unwrap();
+    send(forum_reply("ann", hidden, &test_nonce(), CONTENT));
 
     // One channel is deleted. In the other one, messages are answered, edited
     // and deleted, by their author and by the owner.
@@ -486,7 +524,7 @@ fn a_community_in_use_is_sound() {
     unchecked(verify(&fixture), "This community does not exist.");
     assert!(fixture.open(COMMUNITY, "Retro Games"));
     // Nobody has joined yet.
-    assert!(sound(&fixture).starts_with("Checked 8 rows and 0 attachment files."));
+    assert!(sound(&fixture).starts_with("Checked 9 rows and 0 attachment files."));
     let mut port = populate(&fixture);
     let db = fixture.database();
     for collection in collections() {
@@ -1079,8 +1117,8 @@ fn each_kind_of_damage_is_found() {
     // Collections and indexes.
     let mut id = key();
     id.insert("poll", "p1");
-    let polls = db.collection::<Document>("polls");
-    polls
+    let unknown = db.collection::<Document>("stickers");
+    unknown
         .insert_many([
             doc! {"_id":{"origin":"https://other.test","community":COMMUNITY,"poll":"p1"}},
             doc! {"_id":{"scope":{"origin":ORIGIN,"community":"other"},"poll":"p1"}},
@@ -1095,11 +1133,11 @@ fn each_kind_of_damage_is_found() {
         doc! {"_id":"p1"},
         doc! {"community":COMMUNITY},
     ] {
-        let added = polls.insert_one(row).run().checked().inserted_id;
+        let added = unknown.insert_one(row).run().checked().inserted_id;
         damaged(&fixture, "other collections: collections that this version");
-        polls.delete_one(doc! {"_id":added}).run().checked();
+        unknown.delete_one(doc! {"_id":added}).run().checked();
     }
-    polls.drop().run().checked();
+    unknown.drop().run().checked();
     fixture.rename("invites", "kept");
     damaged(&fixture, "invites: the collection is missing");
     fixture.rename("kept", "invites");
@@ -1204,6 +1242,8 @@ fn changed_details_are_found() {
         "messages",
         "nonces",
         "outbox",
+        "poll_votes",
+        "polls",
     ] {
         let problem = format!("{collection}: rows that the worker cannot read: 1");
         let long = |row: &Document| row.get_document("_id").unwrap().len() > 3;
@@ -1272,7 +1312,7 @@ fn changed_details_are_found() {
     for (name, problem, lost) in [
         (
             "forum_messages",
-            "forum_messages: first messages that are missing: 3",
+            "forum_messages: first messages that are missing: 4",
             &starter as &dyn Fn(&Document) -> bool,
         ),
         (
@@ -1991,6 +2031,61 @@ fn changed_messages(fixture: &Fixture, db: &Database) {
         row.get_document_mut("_id").unwrap().insert("seq", 40_i64);
     };
     spoil_each(fixture, db, mentions, gone, |_| true, change);
+
+    // Polls: the counts, the votes and the message with the question.
+    let (polls, votes) = ("polls", "poll_votes");
+    let each = |name: &str, problem: &str, change: &dyn Fn(&mut Document)| {
+        spoil_each(fixture, db, name, problem, |_| true, change);
+    };
+    each(
+        polls,
+        "polls: counts that differ from the votes: 1",
+        &|row| {
+            let counts = row.get_array_mut("counts").unwrap();
+            counts.rotate_left(1);
+        },
+    );
+    each(
+        polls,
+        "polls: polls that differ from their message: 1",
+        &|row| {
+            row.insert("question", "Another one?");
+        },
+    );
+    let renumber = |row: &mut Document| {
+        row.get_document_mut("_id").unwrap().insert("seq", 40_i64);
+    };
+    each(
+        polls,
+        "polls: polls of a message that is gone: 1",
+        &renumber,
+    );
+    each(polls, "poll_votes: votes without their poll: 1", &renumber);
+    each(votes, "poll_votes: votes without their poll: 1", &renumber);
+    each(
+        votes,
+        "poll_votes: votes that the poll does not allow: 1",
+        &|row| {
+            row.insert("answers", vec![1, 4]);
+        },
+    );
+    each(votes, "poll_votes: votes of an unknown member: 1", &|row| {
+        row.get_document_mut("_id")
+            .unwrap()
+            .insert("member", member('z'));
+    });
+    for (name, field, value) in [
+        (polls, "voters", Bson::from(9_i64)),
+        (polls, "endedAt", 1.into()),
+        (votes, "answers", Vec::<i32>::new().into()),
+        (votes, "at", 1.into()),
+        (votes, "more", 1.into()),
+    ] {
+        let problem = format!("{name}: {unreadable}: 1");
+        each(name, &problem, &|row| {
+            row.insert(field, value.clone());
+        });
+    }
 
     // Files that a deletion withdrew, and who may open the others.
     let withdrawn = |row: &Document| row.get_bool("revoked") == Ok(true);

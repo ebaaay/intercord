@@ -30,6 +30,8 @@ export function memberMessages({ native, event, visit }, channelId = channel) {
         edit: (message, content) => native.edit(event, address, origin, id, channelId, message, content, undefined, visit, randomUUID()),
         remove: message => native.remove(event, address, origin, id, channelId, message, undefined, visit, randomUUID()),
         pin: (message, pinned) => native.pin(event, address, origin, id, channelId, visit, message, pinned),
+        poll: asked => native.pollCreate(event, address, origin, id, channelId, visit, asked, randomUUID()),
+        vote: (message, answers) => native.pollVote(event, address, origin, id, channelId, visit, message, answers),
         react: (message, emoji, reacted) => native.react(event, address, origin, id, channelId, message, emoji, reacted, visit)
     };
 }
@@ -57,7 +59,7 @@ function openChannel(member) {
         } }
     };
     const { useHistory } = createLoader({ host, globals: {
-        document: { hidden: false, addEventListener: stub, removeEventListener: stub }, crypto,
+        document: { hidden: false, addEventListener: stub, removeEventListener: stub }, crypto, performance,
         setTimeout(run, ms) {
             const timer = setTimeout(() => {
                 timers.delete(timer);

@@ -10,10 +10,11 @@ const MOST: i64 = 50;
 const DESCRIPTION: &str = "A community for classic games, hardware and high scores.";
 
 /// What members do for themselves. `reactions_remove` is a moderator's, but
-/// Discord's audit log has no entry for it either.
+/// Discord's audit log has no entry for it either. An entry about a private
+/// thread would tell everyone who reads the log that there is one.
 const NOT_LOGGED: &str = "\
     attachment_upload consent_ownership forum_post forum_reply join leave mark_read \
-    message_edit post react reactions_remove resume";
+    message_edit poll_create poll_end poll_vote post react reactions_remove resume thread_leave thread_member";
 
 fn id(ch: char) -> String {
     format!("m_{}", ch.to_string().repeat(43))
@@ -125,6 +126,17 @@ fn no_command_reads_the_rows_of_other_communities() {
         &test_nonce(),
         Some(hello),
     ));
+    let mut private = forum_post("b", "general", &test_nonce(), "Private", &[], "Text");
+    private["visibility"] = json!("private");
+    let private = ok(private)["thread"]["id"].clone();
+    let in_thread = |op: &str| json!({"op":op,"session":hash("b"),"thread":private});
+    let mut add = in_thread("thread_member");
+    add["member"] = json!(id('c'));
+    add["generation"] = json!(1);
+    add["present"] = json!(true);
+    add["request_id"] = json!("t-1");
+    let mut go = in_thread("thread_leave");
+    go["request_id"] = json!("t-2");
     // The first edit, deletion and ban each create a collection.
     let slip = ok(say("b", "general", "slip", "Slip"))["message"]["id"].clone();
     ok(edit(
@@ -204,6 +216,10 @@ fn no_command_reads_the_rows_of_other_communities() {
             "pinned":pinned})
     };
     ok(pin("a", true));
+    let poll = || super::polls::poll("a", "general", &test_nonce(), &["Yes", "No"]);
+    let asked = ok(poll())["message"]["id"].clone();
+    let asked = asked.as_str().unwrap();
+    ok(super::polls::vote("b", asked, &[1]));
     let mut two_roles = role_replace("a", 2, json!([]), json!([]));
     two_roles["roles"].as_array_mut().unwrap().push(
         json!({"id":"helper","name":"Helper","position":2,"color":null,"hoist":false,
@@ -212,7 +228,7 @@ fn no_command_reads_the_rows_of_other_communities() {
     channels[0]["topic"] = json!("Another topic");
     add_neighbours(&db);
     let mut everything = page("b", "general");
-    everything["with"] = json!(["reactions", "pins", "mentions"]);
+    everything["with"] = json!(["reactions", "pins", "mentions", "polls"]);
     let requests = [
         json!({"op":"ping"}),
         json!({"op":"settings"}),
@@ -235,6 +251,9 @@ fn no_command_reads_the_rows_of_other_communities() {
         reactors,
         reaction_remove,
         pin("a", false),
+        super::polls::vote("b", asked, &[2]),
+        super::polls::end("a", asked),
+        poll(),
         json!({"op":"pins","session":hash("b"),"channel":"general"}),
         json!({"op":"channel_read","session":hash("b"),"channel":"general"}),
         json!({"op":"channel_readers","channel":"general","sessions":[hash("a"),hash("b"),hash("c")]}),
@@ -254,6 +273,9 @@ fn no_command_reads_the_rows_of_other_communities() {
         forum_thread("b", &thread),
         forum_thread_page("b", &thread, None),
         forum_update("a", &thread, &test_nonce(), Some(true), None, None),
+        add,
+        in_thread("thread_members"),
+        go,
         observe_timeouts("a"),
         admit,
         json!({"op":"voice_review","seats":[

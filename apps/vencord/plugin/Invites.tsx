@@ -51,7 +51,7 @@ function ended() {
     return "Your session here has ended. Open the community and sign in again.";
 }
 
-function Choice({ label, options, value, change, disabled }: {
+export function Choice({ label, options, value, change, disabled }: {
     label: string; options: { label: string; value: number; }[]; value: number; change: (value: number) => void; disabled: boolean;
 }) {
     const id = choiceIdPrefix + React.useId();

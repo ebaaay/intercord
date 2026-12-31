@@ -7,7 +7,7 @@ import type { KeyboardEvent, MouseEvent } from "react";
 import { createViewIds } from "./viewIds";
 import { type Reads, useMemberReads } from "./memberReads";
 import { setUnreadBadge } from "./unreadBadge";
-import { trackLastChannel, useReadState } from "./readState";
+import { trackLastChannel, unattended, useReadState } from "./readState";
 import { GuildSidebar } from "./GuildSidebar";
 import { GuildChannels } from "./GuildChannels";
 import { PageTitle } from "./PageTitle";
@@ -19,6 +19,12 @@ import { leaveServer } from "./discordText";
 import { api as Native, directoryLive, type OwnershipState, webLive } from "./api";
 import type { MemberVisit } from "./Membership";
 import type { Channel } from "./chat";
+import { createMentionAlerts } from "./mentionAlert";
+import { closeReadAlerts, mayAlert, showMention } from "./mentionNotice";
+import { mentionNames } from "./mentions";
+import { forumMemberName } from "./memberProfile";
+import { messageNumber } from "./membershipReadState";
+import { subscribePlaces, takeChannel } from "./openPlace";
 import { channelDraftKey, syncChannelDrafts, updateChannelDraft, type ChannelDrafts, type DraftAttachment, type DraftChange } from "./draft";
 import { keepDrafts, keptDrafts } from "./draftStore";
 import { guardHeldKeys, scrollPage } from "./messageKeys";
@@ -26,7 +32,7 @@ import { focusView } from "./rowFocus";
 import { createDirectoryRefresh, reconcileDirectory, withNewest } from "./directoryRefresh";
 import { createDirectoryTimer } from "./directoryTimer";
 import { createSpread } from "./liveSpread";
-import { rememberIcon } from "./CommunityIcon";
+import { iconSource, rememberIcon } from "./CommunityIcon";
 import { refreshWhenShown } from "./shownRefresh";
 import { useTimeoutEnd } from "./TimeoutNotice";
 import type { Directory, OwnershipSummary, OwnershipView } from "./room";
@@ -120,10 +126,54 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
         return () => { reads.delete(address); };
     }, [reads, address, read, server]);
     const unread = read.loaded === true && [...read.unread].some(id => !read.muted.has(id));
+    // Also those in muted channels, as in Discord.
+    const mentions = read.mentions?.values().reduce((sum, count) => sum + count, 0) ?? 0;
     useLayoutEffect(() => {
         // The icon keeps the last known state after this view closes.
-        if (server && read.loaded !== false) setUnreadBadge(accountId, address, unread);
-    }, [accountId, address, server, read.loaded, unread]);
+        if (server && read.loaded !== false) setUnreadBadge(accountId, address, unread, ...mentions ? [mentions] : []);
+    }, [accountId, address, server, read.loaded, unread, mentions]);
+    useLayoutEffect(() => {
+        if (server && read.isRead) closeReadAlerts(accountId, address, read.isRead);
+    }, [accountId, address, server, read]);
+    const now = useRef({ read, channel });
+    now.current = { read, channel };
+    const alerts = useMemo(() => session && createMentionAlerts({
+        async read(id) {
+            const server = visible.current;
+            const result = server && await Native.history(address, server.origin, server.id, id, session.visit);
+            return typeof result === "object" && !Array.isArray(result) ? result.messages : undefined;
+        },
+        room(id) {
+            const server = visible.current;
+            return server?.memberMentionCounts && server.channels.some(channel => channel.id === id)
+                ? { names: mentionNames(server, session.memberId), muted: now.current.read.muted.has(id) } : undefined;
+        },
+        open: id => now.current.channel?.id === id,
+        hidden: () => document.hidden,
+        allowed: mayAlert,
+        attended: id => now.current.channel?.id === id && !unattended(),
+        isRead: (id, number) => now.current.read.isRead?.(id, number) ?? false,
+        counted(id, newest, numbers) {
+            setView(current => {
+                const server = current && withNewest(current.server, [[id, newest]]);
+                return server === current?.server ? current : { ...current!, server: server! };
+            });
+            now.current.read.mentioned?.(id, numbers);
+        },
+        show(id, message) {
+            const server = visible.current, channel = server?.channels.find(channel => channel.id === id);
+            if (!server || !channel) return;
+            showMention({
+                accountId, address, community: server.name, channel, message, number: messageNumber(message.id)!,
+                author: { name: forumMemberName(server.members, message.authorId), discordId: server.members.find(({ id }) => id === message.authorId)?.discordId },
+                names: mentionNames(server, session.memberId), icon: iconSource(accountId, address, server)
+            });
+        }
+    }), [accountId, address, session]);
+    useEffect(() => alerts?.stop, [alerts]);
+    useLayoutEffect(() => {
+        for (const { id, latestMessageId } of server?.channels ?? []) alerts?.known(id, latestMessageId);
+    }, [alerts, server?.channels]);
     const { opened, reload } = read;
     useLayoutEffect(() => {
         if (channel?.id) opened?.(channel.id);
@@ -209,6 +259,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
     // would read the directory a second time.
     const followReads = !!source?.readState;
     const followUnread = !!source?.unreadNotices;
+    const followMentions = !!source?.memberMentionCounts;
     const followTyping = !!source?.memberTyping;
     useEffect(() => {
         const live = directoryLive;
@@ -221,7 +272,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
             try {
                 const first = followReads || followTyping
                     ? live.watchDirectory(key, session.visit, origin, communityId, {
-                        ...followReads && { reads: true }, ...followUnread && { unread: true }, ...followTyping && { typing: true }
+                        ...followReads && { reads: true }, ...followUnread && { unread: true }, ...followUnread && followMentions && { mentions: true }, ...followTyping && { typing: true }
                     })
                     : live.watchDirectory(key, session.visit, origin, communityId);
                 // The open channel asks for its notices on this same socket.
@@ -241,11 +292,13 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
                             const server = current && withNewest(current.server, unread);
                             return server === current?.server ? current : { ...current!, server: server! };
                         });
+                        for (const [id, message, count] of unread) alerts?.announced(id, message, count);
                         notice = await live.nextDirectoryUpdate(key);
                         continue;
                     }
                     const refresh = notice !== "idle" && (notice !== "offline" || healthy);
                     healthy = notice !== "offline";
+                    if (!healthy) alerts?.interrupted();
                     directoryTimer.pace(healthy);
                     if (refresh) {
                         spread.run(() => {
@@ -274,6 +327,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
             }
             if (stopped) return;
             directoryTimer.pace(false);
+            alerts?.interrupted();
             // The open channel's notices ended with it. It asks again on the new one.
             setLiveKey(undefined);
             // The native side ends a watch that nobody asked about for a minute,
@@ -288,7 +342,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
             setLiveKey(current => current === key ? undefined : current);
             live.unwatchDirectory(key);
         };
-    }, [address, origin, communityId, session, directoryTimer, followReads, followUnread, followTyping, accountId]);
+    }, [address, origin, communityId, session, directoryTimer, followReads, followUnread, followMentions, followTyping, accountId, alerts]);
 
     // The sign-in screens, the leave dialog and the sidebar still have the name
     // from the start of the visit.
@@ -369,6 +423,19 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
     useEffect(() => {
         if (channelId) document.getElementById("ic-channel-" + channelId)?.scrollIntoView({ block: "nearest" });
     }, [channelId]);
+
+    // Somebody clicked an alert, in this view or before it opened.
+    useEffect(() => {
+        if (!loaded) return;
+        const go = () => {
+            const wanted = takeChannel(accountId, address), next = visible.current?.channels.find(({ id }) => id === wanted);
+            if (!next) return;
+            chosen.current = next.id;
+            setView(current => current && { ...current, channel: current.server.channels.find(({ id }) => id === next.id) ?? current.channel });
+        };
+        go();
+        return subscribePlaces(go);
+    }, [accountId, address, loaded]);
 
     // A live notice reads the ownership too. Without the socket, a directory with
     // another owner does.
@@ -470,7 +537,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
                         accountId, address, visit: session.visit, origin: server.origin, id: server.id
                     }, channel, title))} />
                 : <Conversation markRead={read.markRead} key={draftKey} arrived={read.arrived} newAfter={read.newAfter} room={{ ids, server, address, channel, session, refreshDirectory,
-                avatarReceipts, attachmentReceipts, liveKey, messageRefresh,
+                avatarReceipts, attachmentReceipts, liveKey, messageRefresh, alerts: server.memberMentionCounts && alerts,
                 publicDirectory: publicHistory ? directoryTimer : undefined,
                 beginDelete: read.beginDelete,
                 revoked: session && !server.memberMessageActions ? session.disconnect : closeChannel

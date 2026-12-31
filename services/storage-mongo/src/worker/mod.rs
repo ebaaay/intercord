@@ -44,6 +44,7 @@ mod moderation_commands;
 mod owner_invite;
 mod ownership;
 mod pins;
+mod polls;
 mod profiles;
 mod read_state;
 mod role_commands;
@@ -53,6 +54,7 @@ mod search;
 mod search_index;
 mod session;
 mod text_threads;
+mod thread_members;
 mod upgrade;
 mod verify;
 mod voice;
@@ -214,6 +216,7 @@ const FEATURES: &[Feature] = &[
     ownership::FEATURE,
     mentions::FEATURE,
     pins::FEATURE,
+    polls::FEATURE,
     profiles::FEATURE,
     read_state::FEATURE,
     role_commands::FEATURE,
@@ -221,6 +224,7 @@ const FEATURES: &[Feature] = &[
     search::FEATURE,
     search_index::FEATURE,
     session::FEATURE,
+    thread_members::FEATURE,
     upgrade::FEATURE,
     voice::FEATURE,
 ];
@@ -282,7 +286,9 @@ pub fn run_port(
         }
         // Rows that an older worker left behind go now. Nothing waits for this,
         // and a failure leaves them for the next start.
+        let threads = cleanup.during(&deadline);
         thread::spawn(move || cleanup.forget_ended_profiles(&deadline));
+        thread::spawn(move || thread_members::keep_removing(&threads));
         let runner = Runner::new(worker);
         let served = wire::serve(input, output, |within, op, body| {
             runner.run(within, op, body)

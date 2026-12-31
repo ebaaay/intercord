@@ -1,9 +1,10 @@
 //! One function for each collection, in alphabetical order. Each is named in
 //! the table in schema.rs.
 use super::{
-    Answer, Asked, Change, Consent, Details, ForumMessage, ForumWrite, Hash, Invited, Logged,
-    Mentioned, Message, MessageReceipt, Moderated, Origin, Owner, Person, Reads, Settings, Shown,
-    State, Survey, Thread, TimeoutStep, Transfer, Upload, UploadReceipt,
+    Answer, Asked, Change, Consent, Details, ForumMessage, ForumWrite, Hash, InThread, Invited,
+    Logged, MemberStep, Mentioned, Message, MessageReceipt, Moderated, Origin, Owner, Person,
+    Polled, Reads, Settings, Shown, State, Survey, Thread, TimeoutStep, Transfer, Upload,
+    UploadReceipt,
 };
 use crate::{
     rows::{self, ActionEvent, ActionReceipt},
@@ -13,7 +14,9 @@ use crate::{
         forum::{self, Visibility, POST_CREATED, REPLY_CREATED, THREAD_UPDATED},
         invites, message_actions, message_changes, message_reactions as reactions, pairwise, pins,
         profiles::Profile,
-        read_state, role_commands, search_index, upgrade, valid_id, MAX_GENERATION,
+        read_state, role_commands, search_index,
+        thread_members::{self, ADDED, LEFT, MENTIONED, REMOVED, STARTED},
+        upgrade, valid_id, MAX_GENERATION,
     },
     Store,
 };
@@ -53,11 +56,18 @@ fn flag(row: &Document, field: &str) -> MongoResult<bool> {
     row.get_bool(field).map_err(|_| corrupt())
 }
 
+/// Only a private thread of a text channel has it.
+fn invitable(row: &Document) -> MongoResult<Option<bool>> {
+    let named = row.contains_key("invitable");
+    named.then(|| flag(row, "invitable")).transpose()
+}
+
 fn state(row: &Document) -> MongoResult<State> {
     Ok(State {
         pinned: flag(row, "pinned")?,
         locked: flag(row, "locked")?,
         archived: flag(row, "archived")?,
+        invitable: invitable(row)?,
     })
 }
 
@@ -79,11 +89,15 @@ fn thread_facts(thread: &Value) -> MongoResult<(Hash, State)> {
         let value = thread.remove(name).and_then(|value| value.as_bool());
         value.ok_or_else(corrupt)
     };
-    let state = State {
+    let mut state = State {
         pinned: flag("pinned")?,
         locked: flag("locked")?,
         archived: flag("archived")?,
+        invitable: None,
     };
+    if let Some(value) = thread.remove("invitable") {
+        state.invitable = Some(value.as_bool().ok_or_else(corrupt)?);
+    }
     thread.remove("activityAt").ok_or_else(corrupt)?;
     // Receipts from before private threads do not name a visibility.
     thread
@@ -336,11 +350,73 @@ pub(in crate::worker) fn audit(survey: &mut Survey<'_>, row: &Document) -> Mongo
         role_commands::MEMBER_EVENT => member_role_event(survey, row)?,
         message_actions::DELETE_EVENT => deletion_event(survey, row)?,
         reactions::REMOVE_EVENT => removal_event(survey, row)?,
+        thread_members::EVENT => thread_member_event(survey, row)?,
         event @ (POST_CREATED | REPLY_CREATED | THREAD_UPDATED) => {
             let (write, origin) = forum_write(survey, row, event, None)?;
             survey.audited.insert(write, origin);
         }
         _ => survey.problem("audit", UNKNOWN_EVENT),
+    }
+    Ok(())
+}
+
+fn thread_member_event(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
+    let action = text(row, "action")?;
+    let (member, generation) = (text(row, "member")?, number(row, "generation")?);
+    let (thread, channel) = (text(row, "thread")?, text(row, "channel")?);
+    let (actor, at) = (text(row, "actor")?, time(row, "createdAt")?);
+    let asked = [ADDED, REMOVED, LEFT].contains(&action);
+    let order = if row.contains_key("order") {
+        Some(number(row, "order")?)
+    } else {
+        None
+    };
+    if asked {
+        requested(survey, row, thread_members::EVENT)?;
+        let content = if action == LEFT {
+            json!([action, [thread]])
+        } else {
+            json!([action, [thread, member, generation]])
+        };
+        let intent = hex::encode(Sha256::digest(content.to_string()));
+        require(text(row, "intent")? == intent)?;
+    } else {
+        require([STARTED, MENTIONED].contains(&action))?;
+        let place = order.ok_or_else(corrupt)?;
+        let event = thread_members::EVENT;
+        let key = survey.key(&[
+            ("event", event.into()),
+            ("order", place.into()),
+            ("member", member.into()),
+        ]);
+        exact(row, &key)?;
+        let generation = number(row, "actorGeneration")?;
+        require(pairwise(actor) && generation > 0)?;
+        survey.involve(actor, generation, true);
+    }
+    require(
+        row.len() == 10 + usize::from(asked) + usize::from(order.is_some())
+            && order.is_none_or(|order| order > 0)
+            && pairwise(member)
+            && generation > 0
+            && valid_id(channel)
+            && (![LEFT, STARTED].contains(&action) || member == actor),
+    )?;
+    let entry = InThread {
+        member: survey.name(member),
+        generation,
+        channel: survey.name(channel),
+        thread: local(thread, "thread-")?,
+        by: survey.name(actor),
+        at,
+    };
+    if let Some(order) = order {
+        survey.involve(member, generation, true);
+        survey.member_steps.push(MemberStep {
+            order,
+            inside: ![REMOVED, LEFT].contains(&action),
+            entry,
+        });
     }
     Ok(())
 }
@@ -689,6 +765,11 @@ fn forum_write(
         POST_CREATED => {
             // One write takes a number for the thread and the next for its text.
             require(text(row, "starterId")? == format!("fmsg-{}", thread.saturating_add(1)))?;
+            // What it started with, for the checks of its later state.
+            after = invitable(row)?.map(|invitable| State {
+                invitable: Some(invitable),
+                ..State::default()
+            });
             (ForumWrite::Post { thread }, 1, Some(thread))
         }
         REPLY_CREATED => {
@@ -717,7 +798,11 @@ fn forum_write(
             None => return Err(corrupt()),
         };
     require(
-        row.len() == 7 + details + usize::from(visibility) + usize::from(order.is_some())
+        row.len()
+            == 7 + details
+                + usize::from(after.is_some_and(|state| state.invitable.is_some()))
+                + usize::from(visibility)
+                + usize::from(order.is_some())
             && (order.is_none() || place.is_none() || order == place)
             && text(row, "thread")? == name
             && pairwise(actor)
@@ -839,8 +924,10 @@ pub(in crate::worker) fn forum_nonces(survey: &mut Survey<'_>, row: &Document) -
                 .map(serde_json::from_value)
                 .transpose()
                 .map_err(|_| corrupt())?;
-            let hashed =
-                |visibility| forum::post_hash(target, content, &tags, title, visibility, source);
+            let hashed = |visibility| {
+                let invitable = state.invitable;
+                forum::post_hash(target, content, &tags, title, visibility, source, invitable)
+            };
             answered(survey, ForumWrite::Post { thread }, &response["starter"])?;
             match response["thread"]["visibility"].as_str() {
                 Some("private") => vec![hashed(Some(Visibility::Private))?],
@@ -869,9 +956,11 @@ pub(in crate::worker) fn forum_nonces(survey: &mut Survey<'_>, row: &Document) -
                     value(1, state.pinned),
                     value(2, state.locked),
                     value(4, state.archived),
+                    state.invitable.filter(|_| sent & 8 != 0),
                 )
             };
-            (1..8).map(hashed).collect::<MongoResult<_>>()?
+            let most = if state.invitable.is_some() { 16 } else { 8 };
+            (1..most).map(hashed).collect::<MongoResult<_>>()?
         }
         _ => return Err(corrupt()),
     };
@@ -927,6 +1016,23 @@ pub(in crate::worker) fn thread_sources(
     let thread = local(text(row, "thread")?, "thread-")?;
     let name = survey.name(channel);
     survey.thread_sources.insert((name, seq), thread);
+    Ok(())
+}
+
+pub(in crate::worker) fn thread_members(
+    survey: &mut Survey<'_>,
+    row: &Document,
+) -> MongoResult<()> {
+    let found = survey.layout.in_thread(row)?;
+    let entry = InThread {
+        member: survey.name(&found.member),
+        generation: found.generation,
+        channel: survey.name(&found.channel),
+        thread: local(&found.thread, "thread-")?,
+        by: survey.name(&found.by),
+        at: found.at,
+    };
+    survey.thread_members.push(entry);
     Ok(())
 }
 
@@ -1061,6 +1167,40 @@ pub(in crate::worker) fn message_mentions(
     };
     let place = (survey.name(channel), seq);
     survey.mentions.insert(place, mentioned);
+    Ok(())
+}
+
+pub(in crate::worker) fn polls(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
+    let (channel, seq) = (text(id(row)?, "channel")?, number(id(row)?, "seq")?);
+    require(valid_id(channel) && seq > 0)?;
+    let poll = survey.layout.poll(row, channel, seq)?;
+    let polled = Polled {
+        request: hash(&chat::post_hash(&poll.question, &[], None)?)?,
+        counts: poll.counts,
+        voters: poll.voters,
+        multiple: poll.multiple,
+    };
+    let place = (survey.name(channel), seq);
+    survey.polls.insert(place, polled);
+    Ok(())
+}
+
+pub(in crate::worker) fn poll_votes(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
+    let (channel, seq) = (text(id(row)?, "channel")?, number(id(row)?, "seq")?);
+    let member = text(id(row)?, "member")?;
+    require(valid_id(channel) && seq > 0 && pairwise(member))?;
+    let key = survey.layout.reaction_key(channel, seq, member);
+    let chosen = survey.layout.voted(row, key)?;
+    let (place, member) = ((survey.name(channel), seq), survey.name(member));
+    survey.poll_voters.insert(member);
+    let votes = survey.votes.entry(place).or_default();
+    votes.voters += 1;
+    votes.several |= chosen.len() > 1;
+    for id in chosen {
+        let id = id as usize;
+        votes.counts.resize(votes.counts.len().max(id), 0);
+        votes.counts[id - 1] += 1;
+    }
     Ok(())
 }
 

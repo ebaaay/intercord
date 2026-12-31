@@ -881,7 +881,9 @@ mod tests {
                 "reactors",
                 "read_state",
                 "renew",
-                "search"
+                "search",
+                "thread_leave",
+                "thread_members"
             ]
         );
     }
@@ -966,6 +968,9 @@ mod tests {
                 "move_channel",
                 "pin",
                 "pins",
+                "poll_create",
+                "poll_end",
+                "poll_vote",
                 "post",
                 "react",
                 "reactions_remove",
@@ -978,6 +983,9 @@ mod tests {
                 "role_update",
                 "search",
                 "sync_channel_permissions",
+                "thread_leave",
+                "thread_member",
+                "thread_members",
                 "timeouts",
                 "unban",
                 "update_channel",

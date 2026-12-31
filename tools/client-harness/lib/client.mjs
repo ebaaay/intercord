@@ -77,8 +77,9 @@ export class Client {
     await this.page.locator(".ic-channel").first().waitFor();
   }
 
+  // A channel row may end with its number of mentions.
   room(name) {
-    return this.page.locator(".ic-channel").filter({hasText: new RegExp(`^\\s*${name}\\s*$`)});
+    return this.page.locator(".ic-channel").filter({hasText: new RegExp(`^\\s*${name}\\s*(?:\\d+\\+?)?\\s*$`)});
   }
 
   async openRoom(name) {

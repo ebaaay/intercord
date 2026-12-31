@@ -24,9 +24,9 @@ import { RowList, useListItem } from "./listNavigator";
 const emptyReply: ReplyDraft = { text: "" };
 const emptyForum: ForumDraft = { title: "", tags: [], content: "", visibility: "public", replies: {} };
 
-// Everything of a post that is sent. The nonce of an attempt belongs to exactly this.
+// Everything of a post that is sent, so without the spaces around the title. The nonce of an attempt belongs to exactly this.
 function postKey({ title, tags, content, visibility }: ForumDraft) {
-    return JSON.stringify([title, tags, content, visibility]);
+    return JSON.stringify([title.trim(), tags, content, visibility]);
 }
 
 function ThreadRow({ id, open, children }: { id: string; open: () => void; children: ReactNode; }) {
@@ -109,7 +109,12 @@ export function ForumConversation({ room: given, expanded, toggle, restoreAdmiss
     async function submitPost(event: React.FormEvent) {
         event.preventDefault();
         if (!available || !canPost || busy || waitSeconds) return;
-        if (!title.trim() || !content.trim()) { setError("Add a title and starter message."); return; }
+        // Sent without the spaces around it too, because the gateway counts them.
+        const postTitle = title.trim();
+        if (!postTitle || !content.trim()) { setError("Add a title and starter message."); return; }
+        // A field's own maxLength counts an emoji as two or more, and the host does not.
+        if (Array.from(postTitle).length > 100) { setError("Use at most 100 characters in the title."); return; }
+        if (Array.from(content).length > 2000) { setError("Use at most 2,000 characters in the starter message."); return; }
         if (missingRequired.length) { setError("Select every required tag."); return; }
         const key = postKey(draft.forum ?? emptyForum);
         const nonce = attempt?.key === key ? attempt.nonce : crypto.randomUUID();
@@ -119,7 +124,7 @@ export function ForumConversation({ room: given, expanded, toggle, restoreAdmiss
         setLimited(undefined);
         try {
             const result = unlessLimited(await ForumApi!.forumPost(room.address, server.origin, server.id, channel.id,
-                { nonce, title, tags, content, visibility: postVisibility }, session!.visit));
+                { nonce, title: postTitle, tags, content, visibility: postVisibility }, session!.visit));
             const createdVisibility = postVisibility;
             // The answer can come after leaving, returning and changing any part of the post.
             change(old => old.attempt?.nonce !== nonce ? {} : postKey(old) === key
@@ -197,7 +202,7 @@ export function ForumConversation({ room: given, expanded, toggle, restoreAdmiss
                 {!available && <div className="ic-status">Sign in as a member to view forum threads.</div>}
                 {available && server.timedOutUntil !== undefined && <div className="ic-status"><TimeoutNotice until={server.timedOutUntil} /></div>}
                 {available && canPost && !archivedView && <form className="ic-forum-post" onSubmit={submitPost}>
-                    <input aria-label="New thread title" placeholder="Thread title" value={title} maxLength={100}
+                    <input aria-label="New thread title" placeholder="Thread title" value={title}
                         disabled={busy} onChange={event => {
                             const title = event.target.value;
                             change(() => ({ title }));
@@ -220,7 +225,7 @@ export function ForumConversation({ room: given, expanded, toggle, restoreAdmiss
                         </label>
                     </div>
                     <textarea aria-label="Starter message" placeholder="Write the first post…" value={content} rows={3}
-                        maxLength={2000} disabled={busy} onChange={event => {
+                        disabled={busy} onChange={event => {
                             const content = event.target.value;
                             change(() => ({ content }));
                         }} />

@@ -271,7 +271,7 @@ defmodule Intercord.Gateway.MemberStoreTest do
   end
 
   defp held(fun) do
-    go = Path.join(System.tmp_dir!(), "fake-worker-go-#{System.unique_integer([:positive])}")
+    go = Path.join(System.tmp_dir!(), "fake-worker-go-#{System.pid()}-#{System.unique_integer([:positive])}")
     on_exit(fn -> File.rm(go) end)
     first = Task.async(fn -> MemberStore.request(%{op: "hold", until: go}) end)
     assert eventually(fn -> :sys.get_state(MemberStore).current end)
@@ -417,7 +417,7 @@ defmodule Intercord.Gateway.MemberStoreTest do
   test "the worker learns how much time is left, queue included" do
     pid = store()
     fake(pid, true)
-    go = Path.join(System.tmp_dir!(), "fake-worker-go-#{System.unique_integer([:positive])}")
+    go = Path.join(System.tmp_dir!(), "fake-worker-go-#{System.pid()}-#{System.unique_integer([:positive])}")
     on_exit(fn -> File.rm(go) end)
     now = fn -> System.monotonic_time(:millisecond) end
 
@@ -515,18 +515,31 @@ defmodule Intercord.Gateway.MemberStoreTest do
   end
 
   @tag skip: @unix_only
-  test "each worker connection announces whether it keeps pictures, pins and mentions" do
+  test "each worker connection announces whether it keeps pictures, pins, polls and mentions" do
     on_exit(fn ->
       :persistent_term.erase({MemberStore, :community_icon})
       :persistent_term.erase({MemberStore, :pins})
+      :persistent_term.erase({MemberStore, :polls})
       :persistent_term.erase({MemberStore, :message_mentions})
       :persistent_term.erase({MemberStore, :mention_counts})
     end)
     started("icon")
-    assert eventually(fn -> MemberStore.community_icon?() == true and MemberStore.pins?() == true end, 500)
 
-    assert MemberStore.message_mentions?() == true
-    assert MemberStore.mention_counts?() == true
+    # The store writes them one after the other.
+    all? = fn known ->
+      Enum.all?(
+        [
+          MemberStore.community_icon?(),
+          MemberStore.pins?(),
+          MemberStore.polls?(),
+          MemberStore.message_mentions?(),
+          MemberStore.mention_counts?()
+        ],
+        &(&1 == known)
+      )
+    end
+
+    assert eventually(fn -> all?.(true) end, 500)
 
     executable("older")
     assert MemberStore.request(%{op: "exit"}) == {:error, 503}
@@ -534,9 +547,10 @@ defmodule Intercord.Gateway.MemberStoreTest do
     assert MemberStore.mention_counts?() == :unknown
     assert MemberStore.community_icon?() == :unknown
     assert MemberStore.pins?() == :unknown
-    assert eventually(fn -> MemberStore.community_icon?() == false and MemberStore.pins?() == false end, 500)
-    assert MemberStore.message_mentions?() == false
-    assert MemberStore.mention_counts?() == false
+    assert MemberStore.polls?() == :unknown
+    assert eventually(fn -> all?.(false) end, 500)
+    assert MemberStore.request(%{op: "poll_vote", answers: []}) == {:error, 404}
+    assert MemberStore.request(%{op: "message_page", with: ["polls"]}) == {:error, 404}
   end
 
   @tag skip: @unix_only
