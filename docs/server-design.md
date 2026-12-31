@@ -113,6 +113,29 @@ routes with `"memberMessageActions": {"version": 1}` in the community metadata.
 - `DELETE /{message}` takes `nonce` and answers 204. The author and members with
   `MANAGE_MESSAGES` may delete.
 
+A host with `"memberSearch": {"version": 1}` in community metadata accepts
+`POST /v1/communities/{id}/search` with a member bearer and a JSON body.
+Discord's search GET puts the words in the URL. This route uses a POST body
+to keep them out of URL logs. Supply `content` (up to
+1,024 characters and ten distinct indexed words), `author` (a host-local
+`m_…` member ID), or both. Optional `channel` restricts the search to one text
+or announcement channel. The worker checks access again on every page.
+A hidden or missing channel returns 403. A worker without budgeted search returns 404.
+More than ten distinct indexed words returns 422 with code
+`search_too_many_words` and an `error` message that the client can display.
+
+The response contains `messages` (up to 25 history messages with their
+`channel`, newest first), `total` (hits counted from this page onward),
+`atLeast` (true when the count is a lower bound), and `next`. Send the
+`next` object (`at` in milliseconds, `channel`, and `message`) as `before`
+in the next request. Continue even if a page is empty and stop when `next`
+is null. Offsets, exact phrases, and relevance sorting are unavailable.
+
+Each member can search five times in any ten-second window across all their
+sessions. A 429 includes whole seconds in `Retry-After` and Discord's JSON
+fields `message`, `retry_after` (seconds), and `global: false`. Other v1 routes return
+`retryAfterMs` and `reason`.
+
 Reactions are below `/{message}/reactions`, on hosts with
 `"memberMessageReactions": {"version": 1}`. An emoji in a path is
 percent-encoded.

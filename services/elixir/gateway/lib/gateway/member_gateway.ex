@@ -70,6 +70,7 @@ defmodule Intercord.Gateway.MemberGateway do
     ReadState,
     RoleChanges,
     Roles,
+    Search,
     Settings,
     Voice
   }
@@ -157,6 +158,14 @@ defmodule Intercord.Gateway.MemberGateway do
           {:error, error} when is_tuple(path) and elem(path, 0) == :discord ->
             DiscordApi.error(conn, error)
 
+          {:error, {:rate_limited, _, _} = error} when path == {:community, "/search"} ->
+            DiscordApi.error(conn, error)
+
+          {:error, :search_too_many_words} when path == {:community, "/search"} ->
+            conn
+            |> put_status(422)
+            |> json(%{error: "Search supports up to ten different words.", code: "search_too_many_words"})
+
           {:error, {:rate_limited, wait, slowmode}} ->
             # The header has whole seconds, so round up. Never invite a client
             # back too early.
@@ -228,6 +237,7 @@ defmodule Intercord.Gateway.MemberGateway do
       ["", "invites" | _] -> {:ok, Invites}
       ["", "moderation" | _] -> {:ok, Moderation}
       ["", "read-state" | _] -> {:ok, ReadState}
+      ["", "search"] -> {:ok, Search}
       ["", "bans" | _] -> {:ok, Bans}
       ["", "audit-log" | _] -> {:ok, AuditLog}
       ["", "roles" | _] -> {:ok, Roles}

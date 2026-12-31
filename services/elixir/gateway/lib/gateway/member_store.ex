@@ -114,6 +114,10 @@ defmodule Intercord.Gateway.MemberStore do
         %{"ok" => true} = reply -> {:ok, Map.delete(reply, "ok")}
         %{"ok" => false, "error" => "rate_limited"} = reply -> {:error, rate_limit(reply)}
         %{"ok" => false, "error" => "unauthorized", "because" => why} -> removed(why)
+        %{"ok" => false, "error" => "search_too_many_words"} = reply
+        when map_size(reply) == 2 and :erlang.map_get("op", command) == "search" ->
+          {:error, :search_too_many_words}
+
         %{"ok" => false, "error" => error} -> {:error, Map.get(@errors, error, 503)}
         :not_sent -> {:error, :not_sent}
         {:full, wait} -> {:error, {:rate_limited, wait, false}}

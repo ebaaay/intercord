@@ -48,6 +48,9 @@ defmodule Intercord.Gateway.Member.Directory do
       }
 
       metadata =
+        if policy.message_search, do: Map.put(metadata, :memberSearch, %{version: 1}), else: metadata
+
+      metadata =
         if policy.history_pagination,
           do: Map.put(metadata, :historyPagination, %{version: 1}),
           else: metadata
@@ -174,6 +177,7 @@ defmodule Intercord.Gateway.Member.Directory do
              true <- not Map.has_key?(reply, "historyPagination") or pagination === 1,
              true <- not Map.has_key?(reply, "messageAttachments") or (attachments === 1 and pagination === 1),
              true <- Map.get(reply, "messageActions", 1) === 1,
+             true <- Map.get(reply, "messageSearch", 1) === 1,
              # Reactions are part of the pages that came with message actions.
              true <- not Map.has_key?(reply, "messageReactions") or
                        (reply["messageReactions"] === 1 and Map.has_key?(reply, "messageActions")),
@@ -191,6 +195,7 @@ defmodule Intercord.Gateway.Member.Directory do
              direct: direct,
              history_pagination: pagination === 1,
              message_attachments: attachments === 1,
+             message_search: Map.has_key?(reply, "messageSearch"),
              message_actions: Map.has_key?(reply, "messageActions"),
              invites: Map.has_key?(reply, "invites"),
              message_reactions: Map.has_key?(reply, "messageReactions"),
