@@ -148,6 +148,16 @@ fn roles_and_everyone_need_the_right_and_members_do_not() {
             &[BOB]
         };
         assert_eq!(targets(&db, &message), expected, "{revision}");
+        // The directory says the same, to a gateway that asks for the IDs.
+        let request = json!({"op":"directory","session":hash("bob")});
+        let mut asking = request.clone();
+        asking["roleIds"] = json!(true);
+        for (request, expected) in [(request, Value::Null), (asking, json!(may))] {
+            let reply = port.send(request);
+            let mut channels = reply["head"]["channels"].as_array().unwrap().iter();
+            let general = channels.find(|channel| channel["id"] == "general");
+            assert_eq!(general.unwrap()["canMentionAll"], expected, "{revision}");
+        }
     }
 
     // Nothing here mentions anybody, whoever writes it.

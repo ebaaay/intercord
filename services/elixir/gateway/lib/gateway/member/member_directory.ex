@@ -188,7 +188,7 @@ defmodule Intercord.Gateway.Member.MemberDirectory do
       Enum.all?(roles, &valid_role?(&1, can, role_ids)) and
       (not role_ids or unique?(roles, & &1["discordId"])) and unique?(roles, & &1["id"]) and
       unique?(roles, & &1["position"]) and Enum.any?(roles, &(&1["id"] == "everyone")) and
-      Enum.all?(channels, &valid_channel?/1) and unique?(channels, & &1["id"]) and
+      Enum.all?(channels, &valid_channel?(&1, role_ids)) and unique?(channels, & &1["id"]) and
       valid_parents?(channels)
   end
 
@@ -251,6 +251,13 @@ defmodule Intercord.Gateway.Member.MemberDirectory do
         String.to_integer(value) <= @max_permissions
 
   defp valid_permissions?(_), do: false
+
+  # Only an answer with role IDs says where this member may mention roles and
+  # everyone. A worker from before `canMentionAll` does not send it.
+  defp valid_channel?(%{"canMentionAll" => all, "type" => type} = channel, true) when type in ["text", "announcement"],
+    do: is_boolean(all) and valid_channel?(Map.delete(channel, "canMentionAll"))
+
+  defp valid_channel?(channel, _), do: valid_channel?(channel)
 
   defp valid_channel?(%{"id" => id, "name" => name, "type" => type} = channel) when type in @kinds,
     do: valid_id?(id) and valid_stored_text?(name, 100) and valid_kind?(channel, type)

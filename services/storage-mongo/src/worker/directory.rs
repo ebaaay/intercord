@@ -11,6 +11,7 @@ use super::{
     corrupt,
     dispatch::{member, After, Context, Feature, MemberCommand},
     grants::Grant,
+    mentions::may_mention_all,
     message_reactions::may_start,
     pairwise,
     profiles::Profile,
@@ -516,7 +517,15 @@ fn directory_response(
             value
         }).collect::<Vec<_>>(),
         "channels": channels.iter()
-            .map(|channel| directory_channel(&config, grant, &owner, moderate, channel))
+            .map(|channel| {
+                let mut value = directory_channel(&config, grant, &owner, moderate, channel)?;
+                // Asked for together with the IDs that such a mention needs.
+                if role_ids && matches!(channel.kind.as_str(), "text" | "announcement") {
+                    let all = may_mention_all(&config, (&grant.member, grant.revision), &owner, &channel.id)?;
+                    value["canMentionAll"] = json!(all);
+                }
+                Ok(value)
+            })
             .collect::<MongoResult<Vec<_>>>()?,
     });
     if owns {

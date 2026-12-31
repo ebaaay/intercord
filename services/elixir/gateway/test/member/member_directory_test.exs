@@ -115,7 +115,10 @@ defmodule Intercord.Gateway.Member.MemberDirectoryTest do
 
     reply = full(member())
     roles = Enum.zip_with(reply["head"]["roles"], ["1", "18446744073709551615"], &Map.put(&1, "discordId", &2))
-    extended = put_in(reply, ["head", "roles"], roles)
+    channels = Enum.map(reply["head"]["channels"], fn channel ->
+      if channel["type"] in ["text", "announcement"], do: Map.put(channel, "canMentionAll", true), else: channel
+    end)
+    extended = put_in(reply, ["head", "roles"], roles) |> put_in(["head", "channels"], channels)
     ask = fn reply ->
       task = Task.async(fn -> get(auth(token), query) end)
       answer(%{"op" => "directory", "session" => sha(token), "roleIds" => true}, reply)
@@ -128,6 +131,19 @@ defmodule Intercord.Gateway.Member.MemberDirectoryTest do
     for id <- ["01", "18446744073709551616", 1, "1"] do
       assert ask.(put_in(extended, ["head", "roles"], [hd(roles), %{List.last(roles) | "discordId" => id}])).status == 503
     end
+
+    # Only text and announcement channels say whether this member may mention
+    # everyone, and a worker from before that says nothing.
+    changed = fn change -> put_in(extended, ["head", "channels"], Enum.map(channels, change)) end
+    text? = &(&1["type"] in ["text", "announcement"])
+    for change <- [
+          &if(text?.(&1), do: %{&1 | "canMentionAll" => "yes"}, else: &1),
+          &Map.put(&1, "canMentionAll", true)
+        ] do
+      assert ask.(changed.(change)).status == 503
+    end
+    older = changed.(&Map.delete(&1, "canMentionAll"))
+    assert json_response(ask.(older), 200) == older
   end
 
   test "sends what the worker sent, once it is complete and valid" do

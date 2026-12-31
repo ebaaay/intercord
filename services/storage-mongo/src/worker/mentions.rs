@@ -129,6 +129,21 @@ fn outside_code(text: &str) -> Vec<&str> {
     parts
 }
 
+/// Whether a member may mention roles and everyone in a channel. The member
+/// directory shows this, so it must say what the commands do.
+pub(super) fn may_mention_all(
+    config: &Config,
+    member: (&str, i64),
+    owner: &str,
+    channel: &str,
+) -> MongoResult<bool> {
+    let (member, owner) = (Some(member), Some(owner));
+    let bits = roles::channel_bits(config, member, owner, channel).map_err(|_| corrupt())?;
+    // Whoever may not post there cannot edit such a mention in either.
+    Ok(bits & roles::MENTION_EVERYONE != 0
+        && roles::can_post(config, member, owner, channel).map_err(|_| corrupt())?)
+}
+
 /// What decides whom a writer mentions.
 #[derive(Clone, Copy)]
 pub(super) struct Writer<'a> {
@@ -145,11 +160,7 @@ impl<'a> Writer<'a> {
     ) -> MongoResult<Self> {
         let config = &granted.config;
         let actor = (ctx.actor.member.as_str(), ctx.actor.revision);
-        let owner = Some(granted.owner.as_str());
-        let bits = roles::channel_bits(config, Some(actor), owner, channel);
-        // Whoever may not post there cannot edit such a mention in either.
-        let all = bits.map_err(|_| corrupt())? & roles::MENTION_EVERYONE != 0
-            && roles::can_post(config, Some(actor), owner, channel).map_err(|_| corrupt())?;
+        let all = may_mention_all(config, actor, &granted.owner, channel)?;
         Ok(Self { config, all })
     }
 }
