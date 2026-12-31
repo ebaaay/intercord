@@ -8,27 +8,17 @@ import { createPrivateKey, randomBytes, sign } from "node:crypto";
 import { once } from "node:events";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
-import { json } from "node:stream/consumers";
+
+import { call as ask, readSettings, way } from "./gateway.mjs";
 
 const [keyFile, settingsFile, stateFile, action, value] = process.argv.slice(2);
 const key = createPrivateKey(readFileSync(keyFile));
-const settings = Object.fromEntries(readFileSync(settingsFile, "utf8").trim().split("\n").map(line => line.split("=")));
-const { INTERCORD_ORIGIN: origin, INTERCORD_ID_ISSUER: issuer, INTERCORD_COMMUNITY_ID: id } = settings;
+const { origin, issuer, id } = readSettings(settingsFile);
 const community = "/v1/communities/" + id, messages = "/v1/channels/general/messages";
 const state = existsSync(stateFile) ? JSON.parse(readFileSync(stateFile, "utf8")) :
     { member: "m_" + randomBytes(32).toString("base64url"), discord: "810000000000000001" };
 
-const way = process.env.WEB ? { host: "127.0.0.1", port: 418 } : { socketPath: "/run/intercord-gateway/web.sock" };
-
-async function call(method, path, body, credential) {
-    const headers = { host: origin.slice(8), "x-forwarded-proto": "https" };
-    if (credential) headers.authorization = "Bearer " + credential;
-    if (body) headers["content-type"] = "application/json";
-    const outgoing = request({ ...way, method, path, headers, agent: false, signal: AbortSignal.timeout(10_000) });
-    outgoing.end(body && JSON.stringify(body));
-    const [response] = await once(outgoing, "response");
-    return { status: response.statusCode, body: await json(response) };
-}
+const call = (...request) => ask(origin, ...request);
 
 function signIn(intent) {
     const iat = Date.now();
