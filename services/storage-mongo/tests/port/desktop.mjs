@@ -145,6 +145,8 @@ async function ready(route, name) {
         memberMessageActions: { version: 1 },
         memberMessageReactions: { version: 1 },
         memberPins: { version: 1 },
+        memberMentions: { version: 1 },
+        memberMentionCounts: { version: 1 },
         forumPagination: { version: 1 },
         memberDirectory: { version: 1 },
         memberRoles: { version: 1 },

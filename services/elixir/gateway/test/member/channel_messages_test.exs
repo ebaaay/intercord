@@ -63,6 +63,8 @@ defmodule Intercord.Gateway.Member.ChannelMessagesTest do
 
     for {reply, replay} <- [
           {Map.delete(good, "replyTo"), false},
+          {%{good | "id" => "msg-9223372036854775808"}, false},
+          {Map.put(good, "attachments", false), false},
           {%{good | "replyTo" => "msg-2"}, false},
           {%{good | "replyTo" => "msg-5"}, false},
           {%{good | "content" => "other"}, false},
@@ -83,6 +85,51 @@ defmodule Intercord.Gateway.Member.ChannelMessagesTest do
     posted = message(6, context.me, %{"content" => "", "attachments" => [file]})
     response = write(context, :post, path(), body, Map.merge(body, %{"op" => "post", "current" => true}), %{message: posted, replay: false})
     assert json_response(response, 200) == posted
+  end
+
+  test "reply mentions and page mentions require worker support and explicit requests", context do
+    key = {Intercord.Gateway.MemberStore, :message_mentions}
+    :persistent_term.put(key, false)
+    on_exit(fn -> :persistent_term.erase(key) end)
+    assert get(auth(context.token), path("?with=mentions")).status == 404
+    body = %{"content" => "text", "nonce" => "n", "replyTo" => "msg-3", "mentionAuthor" => true}
+    task = send_json(:post, context.token, path(), body)
+    answer(%{"op" => "auth", "session" => context.session}, active(context.me))
+    assert Task.await(task).status == 404
+    refute_received {:"$gen_call", _, _}
+    :persistent_term.put(key, true)
+    row = message(5, context.me, %{"replyTo" => "msg-3"})
+    command = Map.merge(body, %{"op" => "post", "current" => true})
+    assert write(context, :post, path(), body, command, %{message: row, replay: false}).status == 200
+
+    for bad <- [Map.delete(body, "replyTo"), %{body | "mentionAuthor" => "true"}] do
+      task = send_json(:post, context.token, path(), bad)
+      answer(%{"op" => "auth", "session" => context.session}, active(context.me))
+      assert Task.await(task).status == 422
+      refute_received {:"$gen_call", _, _}
+    end
+
+    ask = fn query, fields, rows ->
+      task = Task.async(fn -> get(auth(context.token), path(query)) end)
+      command = %{"op" => "message_page", "session" => context.session, "channel" => "general"}
+      reply = %{authors: [context.me], messages: rows, nextBefore: nil, canManage: false,
+                change: "5.ab", updated: [], deleted: [], reset: false}
+      answer(Map.merge(command, fields), reply)
+      Task.await(task)
+    end
+
+    bare = ask.("", %{}, [row])
+    assert bare.resp_body == ask.("?with=mentions", %{"with" => ["mentions"]}, [row]).resp_body
+    mentions = %{"everyone" => false, "members" => ["m_" <> random()], "roles" => ["mods"]}
+    named = Map.put(row, "mentions", mentions)
+    assert json_response(ask.("?with=reactions,mentions", %{"with" => ["reactions", "mentions"]}, [named]), 200)["messages"] == [named]
+    assert ask.("", %{}, [named]).status == 503
+
+    for bad <- [%{mentions | "everyone" => 1}, %{mentions | "members" => ["m_bad"]},
+                %{mentions | "members" => [], "roles" => []}, %{mentions | "roles" => ["mods", "mods"]},
+                %{mentions | "roles" => ["everyone"]}] do
+      assert ask.("?with=mentions", %{"with" => ["mentions"]}, [Map.put(row, "mentions", bad)]).status == 503
+    end
   end
 
   test "an edit returns the author's own message with its new text", context do
@@ -248,6 +295,7 @@ defmodule Intercord.Gateway.Member.ChannelMessagesTest do
           {"?since=4.ab", %{"since" => "4.ab"}, %{reply | "canManage" => 1}},
           {"", %{}, %{plain | "messages" => Enum.reverse(rows)}},
           {"", %{}, %{plain | "nextBefore" => 102}},
+          {"", %{}, %{plain | "nextBefore" => 101.0}},
           {"", %{}, %{plain | "messages" => tl(rows)}},
           {"?cursor=" <> cursor.(150), %{"before" => 150}, plain}
         ] do

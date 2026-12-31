@@ -15,7 +15,7 @@ defmodule Intercord.Gateway.Member.MemberDirectory do
   @behaviour Intercord.Gateway.MemberGateway
 
   alias Intercord.Gateway.{MemberProof, MemberStore}
-  alias Intercord.Gateway.Member.{Directory, Fields, Profile}
+  alias Intercord.Gateway.Member.{Directory, Fields, Mentions, Profile}
   import Intercord.Gateway.Member.Fields, only: [valid_id?: 1, strictly_increasing?: 1, valid_stored_text?: 2]
   import Intercord.Gateway.MemberGateway, only: [bearer: 1]
 
@@ -37,10 +37,10 @@ defmodule Intercord.Gateway.Member.MemberDirectory do
   @impl true
   def dispatch(conn, _, "GET", {:community, "/directory"}) do
     with {:ok, session} <- bearer(conn),
-         {:ok, known} <- known(conn.query_string),
+         {:ok, known, role_ids} <- query(conn.query_string),
          asked = MemberStore.profiles?(),
-         {:ok, reply} <- read(command(session, known, asked), @attempts),
-         true <- valid?(reply, known) and (asked or bare?(reply)) do
+         {:ok, reply} <- read(command(session, known, asked, role_ids), @attempts),
+         true <- valid?(reply, known, role_ids) and (asked or bare?(reply)) do
       {:ok, reply}
     else
       {:error, _} = error -> error
@@ -57,19 +57,29 @@ defmodule Intercord.Gateway.Member.MemberDirectory do
   @impl true
   def changes, do: []
 
-  defp known(""), do: {:ok, nil}
+  defp query(""), do: {:ok, nil, false}
 
-  defp known("known=" <> digests) do
-    if digests?(digests), do: {:ok, digests}, else: {:error, 400}
+  defp query(query) when byte_size(query) <= @length + 22 do
+    case String.split(query, "&") do
+      ["roleIds=true"] -> {:ok, nil, true}
+      ["known=" <> known] -> known_query(known, false)
+      ["known=" <> known, "roleIds=true"] -> known_query(known, true)
+      ["roleIds=true", "known=" <> known] -> known_query(known, true)
+      _ -> {:error, 400}
+    end
   end
 
-  defp known(_), do: {:error, 400}
+  defp query(_), do: {:error, 400}
 
-  # A worker from before refuses `profiles`.
-  defp command(session, known, asked) do
+  defp known_query(known, role_ids),
+    do: if(digests?(known), do: {:ok, known, role_ids}, else: {:error, 400})
+
+  # Older workers refuse these fields.
+  defp command(session, known, profiles, role_ids) do
     command = %{op: "directory", session: session}
     command = if known, do: Map.put(command, :known, known), else: command
-    if asked, do: Map.put(command, :profiles, true), else: command
+    command = if profiles, do: Map.put(command, :profiles, true), else: command
+    if role_ids, do: Map.put(command, :roleIds, true), else: command
   end
 
   # Nobody asked for names and pictures, so none may arrive.
@@ -81,6 +91,12 @@ defmodule Intercord.Gateway.Member.MemberDirectory do
   end
 
   defp read(command, attempts) do
+    with :ok <- Mentions.available(MemberStore.message_mentions?(), command[:roleIds] == true) do
+      read_once(command, attempts)
+    end
+  end
+
+  defp read_once(command, attempts) do
     case MemberStore.request(command) do
       {:error, :not_sent} when attempts > 1 ->
         Process.sleep(:rand.uniform(@retry_ms))
@@ -96,10 +112,10 @@ defmodule Intercord.Gateway.Member.MemberDirectory do
       is_binary(value) and byte_size(value) == @length and
         Regex.match?(~r/\A[A-Za-z0-9_-]+\z/, value)
 
-  defp valid?(%{"version" => 1, "unchanged" => true} = reply, known),
+  defp valid?(%{"version" => 1, "unchanged" => true} = reply, known, _role_ids),
     do: map_size(reply) == 2 and known != nil
 
-  defp valid?(%{"version" => 1, "digests" => digests, "buckets" => buckets} = reply, known)
+  defp valid?(%{"version" => 1, "digests" => digests, "buckets" => buckets} = reply, known, role_ids)
        when is_list(buckets) and length(buckets) <= 64 do
     known = known || String.duplicate(@nothing, @sections)
 
@@ -107,7 +123,7 @@ defmodule Intercord.Gateway.Member.MemberDirectory do
       digests?(digests) and digests != known and
       Map.has_key?(reply, "head") == differs?(digests, known, 0) and
       Map.has_key?(reply, "latest") == differs?(digests, known, 1) and
-      (not Map.has_key?(reply, "head") or valid_head?(reply["head"])) and
+      (not Map.has_key?(reply, "head") or valid_head?(reply["head"], role_ids)) and
       (not Map.has_key?(reply, "latest") or valid_latest?(reply["latest"])) and
       Enum.all?(buckets, &valid_bucket?(&1, digests, known)) and
       strictly_increasing?(Enum.map(buckets, & &1["index"])) and
@@ -115,7 +131,7 @@ defmodule Intercord.Gateway.Member.MemberDirectory do
       progress?(reply, digests, known)
   end
 
-  defp valid?(_, _), do: false
+  defp valid?(_, _, _), do: false
 
   # Without this a client could ask for the same missing section forever.
   defp progress?(%{"buckets" => []}, digests, known) do
@@ -162,20 +178,21 @@ defmodule Intercord.Gateway.Member.MemberDirectory do
   defp valid_latest?(_), do: false
 
   # Only a member who is timed out has this. A head may hold no other extra field.
-  defp valid_head?(%{"timedOutUntil" => until} = head),
-    do: is_integer(until) and until in 1..@max_revision and valid_head?(Map.delete(head, "timedOutUntil"))
+  defp valid_head?(%{"timedOutUntil" => until} = head, role_ids),
+    do: is_integer(until) and until in 1..@max_revision and valid_head?(Map.delete(head, "timedOutUntil"), role_ids)
 
-  defp valid_head?(%{"owner" => owner, "can" => can, "roles" => roles, "channels" => channels} = head)
+  defp valid_head?(%{"owner" => owner, "can" => can, "roles" => roles, "channels" => channels} = head, role_ids)
        when is_list(roles) and length(roles) in 1..250 and is_list(channels) and
               length(channels) <= 200 do
     MemberProof.member?(owner) and valid_can?(can) and valid_revision?(head, can) and
-      Enum.all?(roles, &valid_role?(&1, can)) and unique?(roles, & &1["id"]) and
+      Enum.all?(roles, &valid_role?(&1, can, role_ids)) and
+      (not role_ids or unique?(roles, & &1["discordId"])) and unique?(roles, & &1["id"]) and
       unique?(roles, & &1["position"]) and Enum.any?(roles, &(&1["id"] == "everyone")) and
       Enum.all?(channels, &valid_channel?/1) and unique?(channels, & &1["id"]) and
       valid_parents?(channels)
   end
 
-  defp valid_head?(_), do: false
+  defp valid_head?(_, _), do: false
 
   defp valid_can?(%{"viewAuditLog" => view} = can) when is_boolean(view),
     do: valid_can?(Map.delete(can, "viewAuditLog"))
@@ -212,19 +229,21 @@ defmodule Intercord.Gateway.Member.MemberDirectory do
 
   defp valid_role?(
          %{"id" => id, "name" => name, "position" => position, "color" => color, "hoist" => hoist} = role,
-         can
+         can,
+         role_ids
        ) do
     acts = can["moderate"] or can["kick"] or can["ban"]
 
     valid_id?(id) and valid_stored_text?(name, 100) and is_integer(position) and position in 0..249 and
       (id == "everyone") == (position == 0) and is_boolean(hoist) and
       (is_nil(color) or (is_binary(color) and Regex.match?(~r/\A#[0-9A-Fa-f]{6}\z/, color))) and
-      map_size(role) == 5 + Enum.count([can["manageRoles"], acts], & &1) and
+      map_size(role) == 5 + Enum.count([can["manageRoles"], acts, role_ids], & &1) and
+      (not role_ids or MemberProof.snowflake?(role["discordId"])) and
       (not can["manageRoles"] or valid_permissions?(role["permissions"])) and
       (not acts or is_boolean(role["administrator"]))
   end
 
-  defp valid_role?(_, _), do: false
+  defp valid_role?(_, _, _), do: false
 
   defp valid_permissions?(value) when is_binary(value) and byte_size(value) <= 20,
     do:

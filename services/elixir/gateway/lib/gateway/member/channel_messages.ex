@@ -10,7 +10,7 @@ defmodule Intercord.Gateway.Member.ChannelMessages do
   @behaviour Intercord.Gateway.MemberGateway
 
   alias Intercord.Gateway.{LiveFeed, MemberGateway, MemberHistory, MemberStore, UnreadFeed}
-  alias Intercord.Gateway.Member.{Directory, Fields, Messages, Reactions}
+  alias Intercord.Gateway.Member.{Directory, Fields, Mentions, Messages, Reactions}
   import Intercord.Gateway.Member.Fields, only: [valid_id?: 1, valid_content?: 1, strictly_increasing?: 1]
   import MemberGateway, only: [bearer: 1, body: 1]
 
@@ -59,8 +59,8 @@ defmodule Intercord.Gateway.Member.ChannelMessages do
 
     if changed, do: LiveFeed.publish_message(config.origin, config.community, channel, kind)
 
-    with :create <- kind, {:ok, %{"id" => id, "authorId" => author}} <- result,
-         do: UnreadFeed.publish({config.origin, config.community}, channel, id, author)
+    with :create <- kind, {:ok, %{"id" => id, "authorId" => author, "createdAt" => created_at}} <- result,
+         do: UnreadFeed.publish({config.origin, config.community}, channel, id, author, created_at)
 
     result
   end
@@ -71,6 +71,7 @@ defmodule Intercord.Gateway.Member.ChannelMessages do
     with {:ok, session} <- bearer(conn),
          {:ok, asked} <- query(conn.query_string, config, channel),
          :ok <- pins_available(asked[:with] || []),
+         :ok <- Mentions.available(MemberStore.message_mentions?(), "mentions" in (asked[:with] || [])),
          command = Map.merge(asked, %{op: "message_page", session: session, channel: channel}),
          {:ok, reply} <- MemberStore.request(command),
          true <- valid_page?(reply, asked[:before], asked[:since], asked[:with] || []) do
@@ -102,7 +103,7 @@ defmodule Intercord.Gateway.Member.ChannelMessages do
 
       "with=" <> value, {:ok, asked} when not is_map_key(asked, :with) ->
         extras = value |> URI.decode() |> String.split(",")
-        if Enum.all?(extras, &(&1 in ["reactions", "pins"])) and Enum.uniq(extras) == extras,
+        if Enum.all?(extras, &(&1 in ["reactions", "pins", "mentions"])) and Enum.uniq(extras) == extras,
           do: {:cont, {:ok, Map.put(asked, :with, extras)}},
           else: {:halt, {:error, :bad_request}}
 
@@ -141,12 +142,16 @@ defmodule Intercord.Gateway.Member.ChannelMessages do
 
   defp command(:create, fields, nil) do
     {reply_to, fields} = Map.pop(fields, "replyTo", :none)
+    {mention_author, fields} = Map.pop(fields, "mentionAuthor", :none)
 
     # A repeated post answers with the message as it is now.
     with {:ok, command} <- Messages.post_command(fields), command = Map.put(command, :current, true) do
       cond do
-        reply_to == :none -> {:ok, command}
-        sequence(reply_to) -> {:ok, Map.put(command, :replyTo, reply_to)}
+        reply_to == :none and mention_author == :none -> {:ok, command}
+        sequence(reply_to) != nil and mention_author == :none -> {:ok, Map.put(command, :replyTo, reply_to)}
+        sequence(reply_to) != nil and is_boolean(mention_author) ->
+          with :ok <- Mentions.available(MemberStore.message_mentions?(), true),
+            do: {:ok, Map.merge(command, %{replyTo: reply_to, mentionAuthor: mention_author})}
         true -> {:error, 422}
       end
     end
@@ -177,16 +182,17 @@ defmodule Intercord.Gateway.Member.ChannelMessages do
     same = message["content"] == command.content or (replay and Map.has_key?(message, "editedAt"))
 
     expected =
-      case kind do
-        :create ->
-          Enum.map(Map.get(message, "attachments", []), & &1["id"]) == Map.get(command, :attachments, []) and
-            message["replyTo"] == command[:replyTo]
+      valid_message?(message) and
+        case kind do
+          :create ->
+            Enum.map(Map.get(message, "attachments", []), & &1["id"]) == Map.get(command, :attachments, []) and
+              message["replyTo"] == command[:replyTo]
 
-        :update ->
-          message["id"] == command.message and Map.has_key?(message, "editedAt")
-      end
+          :update ->
+            message["id"] == command.message and Map.has_key?(message, "editedAt")
+        end
 
-    if valid_message?(message) and same and expected, do: {:ok, message}, else: {:error, 503}
+    if same and expected, do: {:ok, message}, else: {:error, 503}
   end
 
   defp accepted({:error, _} = error, _, _, _), do: error
@@ -231,7 +237,7 @@ defmodule Intercord.Gateway.Member.ChannelMessages do
       Enum.uniq(authors) == authors and MapSet.new(authors) == MapSet.new(shown, & &1["authorId"]) and
         MapSet.disjoint?(existing, MapSet.new(gone)) and
         (is_nil(before) or Enum.all?(numbers, &(&1 < before))) and
-        (is_nil(next_before) or (numbers != [] and next_before == hd(numbers))) and
+        (is_nil(next_before) or (numbers != [] and next_before === hd(numbers))) and
         ((not is_nil(since) and not reset) or (updated == [] and deleted == [])) and
         (not is_nil(since) or not reset)
     else
@@ -241,13 +247,14 @@ defmodule Intercord.Gateway.Member.ChannelMessages do
 
   defp valid_page_fields?(_, _, _, _), do: false
 
-  # A message only mentions reactions and pins when requested and present.
+  # A message carries extensions only when requested and present.
   defp valid_row?(%{} = message, extras) do
-    {extensions, message} = Map.split(message, ["reactions", "pinned"])
+    {extensions, message} = Map.split(message, ["reactions", "pinned", "mentions"])
 
     Enum.all?(extensions, fn
       {"reactions", reactions} -> "reactions" in extras and reactions != [] and Reactions.valid_list?(reactions)
       {"pinned", pinned} -> "pins" in extras and pinned === true
+      {"mentions", mentions} -> "mentions" in extras and Mentions.valid?(mentions)
     end) and valid_message?(message)
   end
 
@@ -257,10 +264,12 @@ defmodule Intercord.Gateway.Member.ChannelMessages do
   def valid_message?(%{} = message) do
     {extra, message} = Map.split(message, ["editedAt", "replyTo", "parentDeleted"])
 
-    Messages.valid_message?(message) and
+    id = sequence(message["id"])
+
+    not is_nil(id) and Messages.valid_message?(message) and
       Enum.all?(extra, fn
         {"editedAt", time} -> Messages.valid_time?(time) and time >= message["createdAt"]
-        {"replyTo", parent} -> (number = sequence(parent)) != nil and number < sequence(message["id"])
+        {"replyTo", parent} -> (number = sequence(parent)) != nil and number < id
         {"parentDeleted", deleted} -> deleted == true and Map.has_key?(extra, "replyTo")
       end)
   end

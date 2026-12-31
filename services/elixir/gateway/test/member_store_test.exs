@@ -515,19 +515,28 @@ defmodule Intercord.Gateway.MemberStoreTest do
   end
 
   @tag skip: @unix_only
-  test "each worker connection announces whether it keeps pictures and pins" do
+  test "each worker connection announces whether it keeps pictures, pins and mentions" do
     on_exit(fn ->
       :persistent_term.erase({MemberStore, :community_icon})
       :persistent_term.erase({MemberStore, :pins})
+      :persistent_term.erase({MemberStore, :message_mentions})
+      :persistent_term.erase({MemberStore, :mention_counts})
     end)
     started("icon")
     assert eventually(fn -> MemberStore.community_icon?() == true and MemberStore.pins?() == true end, 500)
 
+    assert MemberStore.message_mentions?() == true
+    assert MemberStore.mention_counts?() == true
+
     executable("older")
     assert MemberStore.request(%{op: "exit"}) == {:error, 503}
+    assert MemberStore.message_mentions?() == :unknown
+    assert MemberStore.mention_counts?() == :unknown
     assert MemberStore.community_icon?() == :unknown
     assert MemberStore.pins?() == :unknown
     assert eventually(fn -> MemberStore.community_icon?() == false and MemberStore.pins?() == false end, 500)
+    assert MemberStore.message_mentions?() == false
+    assert MemberStore.mention_counts?() == false
   end
 
   @tag skip: @unix_only
