@@ -15,7 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-fn target(fixture: &Fixture) -> PathBuf {
+pub fn target(fixture: &Fixture) -> PathBuf {
     let path = fixture.dir.join("backups");
     DirBuilder::new().mode(0o700).create(&path).unwrap();
     path
@@ -35,12 +35,12 @@ fn backing_up(fixture: &Fixture, target: &Path) -> Command {
     cmd
 }
 
-fn said(output: &Output) -> String {
+pub fn said(output: &Output) -> String {
     let text = |bytes: &[u8]| String::from_utf8(bytes.to_vec()).unwrap();
     text(&output.stdout) + &text(&output.stderr)
 }
 
-fn names(directory: &Path) -> Vec<String> {
+pub fn names(directory: &Path) -> Vec<String> {
     let entries = fs::read_dir(directory).unwrap();
     let mut names: Vec<_> = entries
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
@@ -86,7 +86,7 @@ fn intact(backup: &Path) -> Value {
 }
 
 #[track_caller]
-fn saved(fixture: &Fixture, target: &Path) -> (PathBuf, Value) {
+pub fn saved(fixture: &Fixture, target: &Path) -> (PathBuf, Value) {
     let before = backups(target).len();
     let output = backing_up(fixture, target).output().unwrap();
     assert_eq!(output.status.code(), Some(0), "{}", said(&output));
@@ -121,7 +121,7 @@ fn judged(backups: &[&Path], code: i32, reason: &str) {
 }
 
 /// Change the manifest and one file with rows, with checksums that fit.
-fn reseal(backup: &Path, name: &str, change: impl Fn(&mut Value, &mut Vec<Document>)) {
+pub fn reseal(backup: &Path, name: &str, change: impl Fn(&mut Value, &mut Vec<Document>)) {
     let mut manifest = intact(backup);
     let path = backup.join(format!("rows/{name}.bson"));
     let before = fs::read(&path).unwrap().len();
@@ -159,7 +159,7 @@ fn none(target: &Path, output: Output, reason: &str) {
     assert!(left.iter().all(|name| name.ends_with(".lock")), "{left:?}");
 }
 
-fn rows(backup: &Path, collection: &str) -> Vec<RawDocumentBuf> {
+pub fn rows(backup: &Path, collection: &str) -> Vec<RawDocumentBuf> {
     let bytes = fs::read(backup.join(format!("rows/{collection}.bson"))).unwrap();
     let (mut rest, mut rows) = (&bytes[..], Vec::new());
     while !rest.is_empty() {
@@ -524,6 +524,25 @@ fn a_backup_that_is_not_as_it_was_saved_is_noticed() {
         rows[0].insert("oldestWorker", 99);
     });
     judged(&[&bad], 2, newer);
+    // Whatever else the row says.
+    for name in ["audit", "outbox"] {
+        fresh();
+        reseal(&bad, name, |_, rows| {
+            for row in rows {
+                let id = row.get_document_mut("_id").unwrap();
+                match id.get_document_mut("scope") {
+                    Ok(scope) => scope.insert("community", "other"),
+                    Err(_) => id.insert("community", "other"),
+                };
+            }
+        });
+        judged(&[&bad], 2, "a row in it is not of its community");
+    }
+    for name in ["messages", "policies"] {
+        fresh();
+        reseal(&bad, name, |_, rows| rows.push(rows[0].clone()));
+        judged(&[&bad], 2, "a row in it is there twice");
+    }
     fresh();
     reseal(&bad, "nonces", |_, rows| {
         rows[0].insert("poll", "new");

@@ -404,6 +404,10 @@ impl Worker<'_> {
         self.store.ready().is_ok()
     }
 
+    pub(super) fn restoring(&self) -> bool {
+        self.store.unfinished()
+    }
+
     pub(super) fn upgrade_mismatch(&self) -> Option<Mismatch> {
         self.store.upgrade_mismatch()
     }

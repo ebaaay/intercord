@@ -107,6 +107,8 @@ pub(super) enum Refusal {
     Read(io::ErrorKind),
     /// Why the backup to compare with cannot be used.
     Earlier(Box<Refusal>),
+    /// A restore of this community is running or was interrupted.
+    Restoring,
 }
 
 impl fmt::Display for Refusal {
@@ -232,6 +234,13 @@ impl fmt::Display for Refusal {
             ),
             Self::Read(kind) => write!(out, "The backup could not be read: {kind}."),
             Self::Earlier(refusal) => write!(out, "The earlier backup cannot be used. {refusal}"),
+            Self::Restoring => write!(
+                out,
+                "A restore of this community has not finished, and no worker serves it. If the \
+                 restore is still running, wait for it. If it was interrupted, this version can \
+                 neither continue it nor remove what it wrote. Restore the backup into an empty \
+                 place instead: a new MongoDB and a new directory for attachment files."
+            ),
         }
     }
 }
@@ -397,6 +406,10 @@ pub(super) fn owned_by(scope: Scope) -> Document {
 impl Store<'_> {
     fn create_community(&self, community: &Community, invite: OwnerInvite) -> Result<(), Refusal> {
         self.check_primary()?;
+        let mut session = self.client.start_session().run()?;
+        if self.restoring(&mut session)? {
+            return Err(Refusal::Restoring);
+        }
         // Look at everything first, so that a refusal changes nothing.
         let mut existing = HashMap::new();
         for entry in self
@@ -426,7 +439,6 @@ impl Store<'_> {
             };
             steps.push((collection, create, indexes));
         }
-        let mut session = self.client.start_session().run()?;
         for collection in collections() {
             self.check_vacant(&mut session, collection)?;
         }

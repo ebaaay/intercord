@@ -138,6 +138,19 @@ pub(super) fn private_directory(_: &fs::Metadata) -> bool {
     false
 }
 
+/// Whether it belongs to the user that runs this. An administrator can write to
+/// the directories of others, but the owner could not read those files.
+#[cfg(unix)]
+pub(super) fn own(meta: &fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    fs::metadata("/proc/self").is_ok_and(|me| me.uid() == meta.uid())
+}
+
+#[cfg(not(unix))]
+pub(super) fn own(_: &fs::Metadata) -> bool {
+    false
+}
+
 #[cfg(unix)]
 fn private_file(meta: &fs::Metadata) -> bool {
     use std::os::unix::fs::MetadataExt;

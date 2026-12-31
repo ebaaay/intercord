@@ -6,6 +6,7 @@
 //! them are as they were saved are the rows read and compared.
 use super::{Manifest, FORMAT};
 use crate::{
+    rows,
     worker::{
         attachment::digest_text,
         init::Refusal,
@@ -21,7 +22,7 @@ use mongodb::bson::{RawBsonRef, RawDocument, RawDocumentBuf};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeSet, HashMap, HashSet},
     ffi::OsString,
     fs::{self, File},
     io::{self, BufRead, BufReader, Read, Write},
@@ -77,9 +78,9 @@ fn lasting(collection: &Collection, row: &RawDocument) -> Option<([u8; 32], i64)
     Some((key.finalize().into(), row.get_i64(field).unwrap_or(0)))
 }
 
-struct Saved {
+pub(super) struct Saved {
     root: PathBuf,
-    manifest: Manifest,
+    pub(super) manifest: Manifest,
 }
 
 fn unreadable(error: io::Error) -> Refusal {
@@ -87,7 +88,7 @@ fn unreadable(error: io::Error) -> Refusal {
 }
 
 impl Saved {
-    fn open(root: PathBuf) -> Result<Self, Refusal> {
+    pub(super) fn open(root: PathBuf) -> Result<Self, Refusal> {
         // A wrong path, or no right to open it, says nothing about the backup.
         if !fs::symlink_metadata(&root).map_err(unreadable)?.is_dir() {
             return Err(Refusal::NotABackup("it is not a directory"));
@@ -172,11 +173,12 @@ impl Saved {
         Ok(())
     }
 
-    /// Prove the files, then read and compare the rows. `keep` gets each row.
+    /// Prove the files, then read and compare the rows. `keep` gets each row, and
+    /// all of them were as they were saved only if this returns without an error.
     /// If a file is not as it was saved, the survey holds nothing but that.
-    fn survey(
+    pub(super) fn survey(
         &self,
-        mut keep: impl FnMut(&'static Collection, &RawDocument),
+        mut keep: impl FnMut(&'static Collection, &RawDocument) -> Result<(), Refusal>,
     ) -> Result<Survey<'_>, Refusal> {
         let mut survey = Survey::new(self.layout());
         let known = |name: &str| collections().into_iter().find(|known| known.name == name);
@@ -221,8 +223,19 @@ impl Saved {
         for (known, rows) in saved {
             let file = File::open(file(known.name)).map_err(unreadable)?;
             let mut file = BufReader::with_capacity(1 << 20, file);
+            let (mut digest, mut keys) = (Sha256::new(), HashSet::new());
             for _ in 0..rows.rows {
                 let row = next_row(&mut file).map_err(unreadable)?;
+                digest.update(row.as_bytes());
+                if !rows::owns(self.layout().scope, &row) {
+                    return Err(Refusal::NotABackup("a row in it is not of its community"));
+                }
+                // MongoDB holds each key once, and a restore would stop there.
+                let key = row.get_document("_id").map(RawDocument::as_bytes);
+                let key = key.map(|key| <[u8; 32]>::from(Sha256::digest(key)));
+                if !key.is_ok_and(|key| keys.insert(key)) {
+                    return Err(Refusal::NotABackup("a row in it is there twice"));
+                }
                 if known.name == UPGRADES {
                     let step = row.as_ref().try_into().ok();
                     let step = step.and_then(|row| upgrade::finished_step(&row).ok());
@@ -231,10 +244,14 @@ impl Saved {
                     }
                 }
                 survey.read(known, &row);
-                keep(known, &row);
+                keep(known, &row)?;
             }
             if !file.fill_buf().map_err(unreadable)?.is_empty() {
                 return Err(INVALID);
+            }
+            // The file can have changed since it was proven.
+            if hex::encode(digest.finalize()) != rows.sha256 {
+                return Err(unreadable(invalid()));
             }
         }
         if survey.rows() == 0 {
@@ -244,9 +261,13 @@ impl Saved {
         Ok(survey)
     }
 
-    /// Compare the attachment files with their checksums and with the rows.
-    /// Returns whether they are as they were saved.
-    fn read_files(&self, survey: &mut Survey<'_>) -> Result<bool, Refusal> {
+    /// Compare the attachment files with their checksums and with the rows. `keep`
+    /// gets each one that is right. Returns whether all are as they were saved.
+    pub(super) fn read_files(
+        &self,
+        survey: &mut Survey<'_>,
+        mut keep: impl FnMut(&str, &[u8]) -> Result<(), Refusal>,
+    ) -> Result<bool, Refusal> {
         let mut unread: BTreeSet<_> = self.manifest.attachments.keys().collect();
         let mut intact = true;
         survey.read_files(|sha256, size| {
@@ -265,7 +286,10 @@ impl Saved {
                 let right = hex::encode(Sha256::digest(&content)) == *sha256;
                 right.then_some(content).ok_or_else(invalid)
             });
-            intact &= content.is_ok();
+            match &content {
+                Ok(content) => keep(sha256, content)?,
+                Err(_) => intact = false,
+            }
             Ok(content)
         })?;
         for _ in unread {
@@ -317,12 +341,11 @@ fn shallow(row: &RawDocument, levels: usize) -> bool {
         })
 }
 
-fn check(
-    backup: OsString,
+pub(super) fn check(
+    backup: &Saved,
     earlier: Option<OsString>,
     out: &mut impl Write,
 ) -> Result<Verdict, Refusal> {
-    let backup = Saved::open(backup.into())?;
     let unusable = |refusal| Refusal::Earlier(Box::new(refusal));
     let earlier = earlier.map(|path| Saved::open(path.into()));
     let earlier = earlier.transpose().map_err(unusable)?;
@@ -341,6 +364,7 @@ fn check(
         let survey = earlier.survey(|collection, row| {
             let row = lasting(collection, row);
             before.extend(row.map(|(key, number)| (key, (collection.name, number))));
+            Ok(())
         });
         let survey = survey.map_err(unusable)?;
         if survey.rows() == 0 {
@@ -355,11 +379,12 @@ fn check(
             let known = before.remove(&key);
             older.extend(known.filter(|(_, then)| number < *then));
         }
+        Ok(())
     })?;
     let mut intact = survey.rows() > 0;
     let (mut fits, mut lost) = (true, false);
     if intact {
-        intact = backup.read_files(&mut survey)?;
+        intact = backup.read_files(&mut survey, |_, _| Ok(()))?;
         fits = survey.sound();
         lost = !before.is_empty() || !older.is_empty();
         for (place, _) in before.into_values() {
@@ -425,7 +450,7 @@ pub fn run_check_backup(
     let done = match (args.next(), args.next(), args.next()) {
         (Some(backup), earlier, None) => {
             two = earlier.is_some();
-            check(backup, earlier, &mut output)
+            Saved::open(backup.into()).and_then(|backup| check(&backup, earlier, &mut output))
         }
         _ => Err(Refusal::Usage("--check-backup needs one or two backups.")),
     };
