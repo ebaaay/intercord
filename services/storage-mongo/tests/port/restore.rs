@@ -17,8 +17,9 @@ use std::{
     time::Duration,
 };
 
-const OTHER: &str = "0194ad36-298f-7b7a-aee5-a860e50fef99";
-const UNFINISHED: &str = "A restore of this community has not finished, and no worker serves it.";
+pub const OTHER: &str = "0194ad36-298f-7b7a-aee5-a860e50fef99";
+pub const UNFINISHED: &str =
+    "A restore of this community has not finished, and no worker serves it.";
 
 /// No command and no worker uses this community.
 #[track_caller]
@@ -54,9 +55,9 @@ fn locked(place: &Fixture) {
 }
 
 /// Every row of the database as it is stored, in the order of its bytes.
-type Rows = BTreeMap<String, Vec<Vec<u8>>>;
+pub type Rows = BTreeMap<String, Vec<Vec<u8>>>;
 
-fn stored(db: &Database) -> Rows {
+pub fn stored(db: &Database) -> Rows {
     let names = db.list_collection_names().run().checked().into_iter();
     let names = names.filter(|name| !name.starts_with("system."));
     let read = |name: String| {
@@ -73,19 +74,19 @@ fn stored(db: &Database) -> Rows {
     names.map(read).collect()
 }
 
-fn restore(fixture: &Fixture, backup: &Path) -> Command {
+pub fn restore(fixture: &Fixture, backup: &Path) -> Command {
     let mut cmd = command(fixture);
     cmd.arg("--restore").arg(backup);
     cmd
 }
 
-fn copy(from: &Path, to: &Path) {
+pub fn copy(from: &Path, to: &Path) {
     let _ = fs::remove_dir_all(to);
     let copied = Command::new("cp").arg("-a").args([from, to]).status();
     assert!(copied.unwrap().success());
 }
 
-fn signal(child: &Child, name: &str) {
+pub fn signal(child: &Child, name: &str) {
     let mut kill = Command::new("kill");
     let sent = kill.args([name, &child.id().to_string()]).status();
     assert!(sent.unwrap().success());
@@ -102,10 +103,10 @@ fn refused(mut cmd: Command, reason: &str) {
 }
 
 /// A community with a row in every collection and two files, and its backup.
-struct Source {
-    fixture: Fixture,
-    backup: PathBuf,
-    rows: Rows,
+pub struct Source {
+    pub fixture: Fixture,
+    pub backup: PathBuf,
+    pub rows: Rows,
 }
 
 impl Source {
@@ -128,7 +129,7 @@ impl Source {
     /// Nobody can use a restore that stopped, and it stays as it is. True if it
     /// never began.
     #[track_caller]
-    fn closed(&self, place: &Fixture, other: &Rows) -> bool {
+    pub fn closed(&self, place: &Fixture, other: &Rows) -> bool {
         let db = place.database();
         let now = stored(&db);
         for (name, rows) in other {
@@ -146,7 +147,7 @@ impl Source {
 
     /// All of it is there, byte for byte, beside what was there before.
     #[track_caller]
-    fn complete(&self, place: &Fixture, other: &Rows) {
+    pub fn complete(&self, place: &Fixture, other: &Rows) {
         let mut expected = self.rows.clone();
         for (name, rows) in &mut expected {
             rows.extend(other.get(name).into_iter().flatten().cloned());
@@ -171,7 +172,7 @@ impl Source {
 }
 
 /// Remove this community by hand, as only a test may.
-fn clear(place: &Fixture) {
+pub fn clear(place: &Fixture) {
     // A killed run can hold the mark.
     place.end_sessions();
     let ours = ["_id", "_id.scope", "_id.member"].map(|at| {
@@ -410,17 +411,17 @@ fn a_refused_restore_changes_nothing() {
 }
 
 /// A place with another community, where the server can fail on purpose.
-struct Trial {
-    source: Source,
-    place: Fixture,
-    admin: Database,
-    other: Rows,
+pub struct Trial {
+    pub source: Source,
+    pub place: Fixture,
+    pub admin: Database,
+    pub other: Rows,
 }
 
 /// The last write, which opens the community. Before it come one that finds
 /// nothing, the mark, a change of the mark and the rows for each other collection,
 /// and a change of the mark for each of two files.
-fn last() -> i32 {
+pub fn last() -> i32 {
     2 * collections().len() as i32 + 2
 }
 
@@ -430,7 +431,7 @@ fn last_update() -> i32 {
 }
 
 impl Trial {
-    fn create() -> Self {
+    pub fn create() -> Self {
         let place = Fixture::empty(&["enableTestCommands=1", "transactionLifetimeLimitSeconds=4"]);
         assert!(place.open(OTHER, "Other"));
         let (admin, other) = (place.admin(), stored(&place.database()));
@@ -444,11 +445,11 @@ impl Trial {
     }
 
     /// Restore, and do something while the server holds this write.
-    fn during(&self, backup: &Path, write: i32, act: impl Fn(&mut Child)) -> Output {
+    pub fn during(&self, backup: &Path, write: i32, act: impl Fn(&mut Child)) -> Output {
         self.holding(&["insert", "update"], write, 250, backup, act)
     }
 
-    fn holding(
+    pub fn holding(
         &self,
         commands: &[&str],
         first: i32,
@@ -456,17 +457,33 @@ impl Trial {
         backup: &Path,
         act: impl Fn(&mut Child),
     ) -> Output {
+        let cmd = restore(&self.place, backup);
+        let (held, output) = self.holding_any(cmd, commands, first, milliseconds, act);
+        assert!(held, "too few writes");
+        output
+    }
+
+    /// The same for any command. Also returns whether it came that far.
+    pub fn holding_any(
+        &self,
+        mut cmd: Command,
+        commands: &[&str],
+        first: i32,
+        milliseconds: i32,
+        act: impl Fn(&mut Child),
+    ) -> (bool, Output) {
         let count = hold(&self.admin, commands, first, milliseconds);
-        let mut cmd = restore(&self.place, backup);
         let mut child = cmd
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        assert!(held(&self.admin, &mut child, count), "too few writes");
-        act(&mut child);
+        let held = held(&self.admin, &mut child, count);
+        if held {
+            act(&mut child);
+        }
         release(&self.admin);
-        child.wait_with_output().unwrap()
+        (held, child.wait_with_output().unwrap())
     }
 
     /// Kill a restore after this time. If it is open then, all of it is there.

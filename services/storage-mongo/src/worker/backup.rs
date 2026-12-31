@@ -15,7 +15,7 @@
 pub(super) mod restore;
 mod saved;
 
-pub use restore::run_restore;
+pub use restore::{run_remove_unfinished_restore, run_restore};
 pub use saved::run_check_backup;
 
 use super::{
