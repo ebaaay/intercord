@@ -112,56 +112,12 @@ struct Change {
     icon: Option<Icon>,
 }
 
-/// The type and sides of a WebP that is not animated. An extended one names the
-/// sides of its canvas and of the image on it, and the two must agree.
-fn webp(bytes: &[u8]) -> Option<(&'static str, u32, u32)> {
-    let (length, rest) = bytes.strip_prefix(b"RIFF")?.split_first_chunk::<4>()?;
-    if usize::try_from(u32::from_le_bytes(*length)) != Ok(rest.len()) {
-        return None;
-    }
-    let mut chunks = rest.strip_prefix(b"WEBP")?;
-    let mut canvas = None;
-    loop {
-        let (name, rest) = chunks.split_first_chunk::<4>()?;
-        let (size, rest) = rest.split_first_chunk::<4>()?;
-        let size = usize::try_from(u32::from_le_bytes(*size)).ok()?;
-        let sides = match (name, rest.get(..size)?) {
-            (b"VP8 ", [_, _, _, 0x9d, 0x01, 0x2a, w0, w1, h0, h1, ..]) => {
-                let side = |bytes| u32::from(u16::from_le_bytes(bytes) & 0x3fff);
-                (side([*w0, *w1]), side([*h0, *h1]))
-            }
-            (b"VP8L", [0x2f, a, b, c, d, ..]) => {
-                let bits = u32::from_le_bytes([*a, *b, *c, *d]);
-                ((bits & 0x3fff) + 1, (bits >> 14 & 0x3fff) + 1)
-            }
-            (b"VP8X", [flags, _, _, _, w0, w1, w2, h0, h1, h2])
-                if canvas.is_none() && flags & 2 == 0 =>
-            {
-                let side = |[a, b, c]: [u8; 3]| u32::from_le_bytes([a, b, c, 0]) + 1;
-                canvas = Some((side([*w0, *w1, *w2]), side([*h0, *h1, *h2])));
-                chunks = &rest[size..];
-                continue;
-            }
-            (b"VP8 " | b"VP8L" | b"VP8X", _) => return None,
-            // Colors, transparency and the like, only in an extended one. Each
-            // chunk has an even length.
-            _ if canvas.is_some() => {
-                chunks = rest.get(size + size % 2..)?;
-                continue;
-            }
-            _ => return None,
-        };
-        let agree = canvas.is_none_or(|canvas| canvas == sides);
-        return agree.then_some(("image/webp", sides.0, sides.1));
-    }
-}
-
 impl Picture {
     fn new(kind: &str, data: Vec<u8>) -> Option<Self> {
         if data.len() > MAX_BYTES {
             return None;
         }
-        let (found, width, height) = measure(&data).or_else(|| webp(&data))?;
+        let (found, width, height) = measure(&data)?;
         let sides = [width, height];
         let fits = found == kind && sides.iter().all(|side| (1..=MAX_SIDE).contains(side));
         fits.then(|| Self {
@@ -216,10 +172,7 @@ fn named(row: &Document) -> MongoResult<&str> {
         return Emoji::stored(row);
     }
     let hash = row.get_str("sha256").map_err(|_| corrupt())?;
-    let known = matches!(
-        row.get_str("type"),
-        Ok("image/png" | "image/jpeg" | "image/webp")
-    );
+    let known = matches!(row.get_str("type"), Ok("image/png" | "image/jpeg"));
     let sound = fields == 4 && known && sha256(hash);
     sound.then_some(hash).ok_or_else(corrupt)
 }
@@ -497,50 +450,6 @@ mod tests {
     use super::*;
     use crate::worker::wire::{testing::parse, Request as _};
 
-    fn riff(chunk: &[u8; 4], body: &[u8]) -> Vec<u8> {
-        let length = (body.len() as u32 + 12).to_le_bytes();
-        let size = (body.len() as u32).to_le_bytes();
-        [&b"RIFF"[..], &length, b"WEBP", chunk, &size, body].concat()
-    }
-
-    #[test]
-    fn a_webp_names_its_sides_in_each_of_its_three_forms() {
-        let lossy = |w: u8| riff(b"VP8 ", &[0, 0, 0, 0x9d, 1, 0x2a, w, 0x41, 3, 0x80]);
-        let simple = riff(b"VP8L", &[0x2f, 0xff, 0xc1, 0, 0]);
-        // The canvas, a color profile of three bytes, and then an image of 512 by 4.
-        let extended = |flags, height| {
-            let mut body = vec![flags, 0, 0, 0, 0xff, 1, 0, height, 0, 0];
-            body.extend(b"ICCP\x03\0\0\0abc\0");
-            body.extend(&simple[12..]);
-            let mut bytes = riff(b"VP8X", &body);
-            bytes[16] = 10;
-            bytes
-        };
-        for (bytes, width, height) in [
-            (lossy(2), 258, 3),
-            (simple.clone(), 512, 4),
-            (extended(0x10, 3), 512, 4),
-        ] {
-            assert_eq!(webp(&bytes), Some(("image/webp", width, height)));
-            for end in 0..bytes.len() {
-                assert_eq!(webp(&bytes[..end]), None);
-            }
-        }
-        // Animated, an image that is not as large as its canvas, more than the
-        // header says, and other formats.
-        let mut longer = simple.clone();
-        longer.push(0);
-        for bad in [
-            &extended(2, 3)[..],
-            &extended(0x10, 2),
-            &longer,
-            b"GIF89a",
-            b"<svg/>",
-        ] {
-            assert_eq!(webp(bad), None);
-        }
-    }
-
     #[test]
     fn an_icon_is_checked_before_the_session() {
         let accepted = |changes: &[(&str, Value)]| {
@@ -561,15 +470,18 @@ mod tests {
         largest.resize(256 * 1024, 0);
         let mut larger = largest.clone();
         larger.push(0);
-        let picture = riff(b"VP8L", &[0x2f, 0xff, 0xc1, 0, 0]);
-        // One pixel more than 512.
-        let wide = riff(b"VP8L", &[0x2f, 0, 2, 0, 0]);
+        let png = |width: u32| {
+            let sides = [width.to_be_bytes(), 1u32.to_be_bytes()].concat();
+            [&b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR"[..], &sides].concat()
+        };
+        // The thumbnail service never writes this type.
+        let webp = b"RIFF\x11\0\0\0WEBPVP8L\x05\0\0\0\x2f\x3f\xc0\x0f\0";
         for good in [
             &[][..],
             &none,
             &emoji("🛡️"),
             &[data(&largest)],
-            &[data(&picture), kind("image/webp")],
+            &[data(&png(512))],
             &[("/from", json!("a".repeat(32)))],
             &[("/from", json!("🛡️"))],
         ] {
@@ -577,8 +489,9 @@ mod tests {
         }
         for bad in [
             &[data(&larger)][..],
-            &[data(&picture)],
-            &[data(&wide), kind("image/webp")],
+            &[data(&png(513))],
+            &[data(webp), kind("image/webp")],
+            &[data(webp)],
             &[data(b"GIF89a"), kind("image/gif")],
             &[data(b"")],
             &[kind("image/jpeg")],

@@ -289,10 +289,6 @@ fn each_format_comes_back_as_it_was_sent_and_the_largest_one_fits() {
             "image/jpeg",
             b"\xff\xd8\xff\xc0\0\x11\x08\0\x40\0\x40".to_vec(),
         ),
-        (
-            "image/webp",
-            b"RIFF\x11\0\0\0WEBPVP8L\x05\0\0\0\x2f\x3f\xc0\x0f\0".to_vec(),
-        ),
     ]
     .into_iter()
     .enumerate()
@@ -311,7 +307,7 @@ fn each_format_comes_back_as_it_was_sent_and_the_largest_one_fits() {
     request["from"] = from;
     let mut mislabelled = request.clone();
     request["image"]["data"] = json!(STANDARD.encode(&largest));
-    mislabelled["image"]["type"] = json!("image/webp");
+    mislabelled["image"]["type"] = json!("image/jpeg");
     let mut both = request.clone();
     both["image"] = set("ann", "low", None, Some("x"), "")["image"].clone();
     both["emoji"] = json!("🎉");

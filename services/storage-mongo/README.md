@@ -686,8 +686,8 @@ returns it. `ping` has `"roleIcons": 1`. No gateway route uses either yet.
 - **Who.** Setting an icon needs what `role_update` needs for a name, so nobody
   can give `everyone` one. Every member can read it, also during a timeout,
   because the directory names every role to every member.
-- **Content.** At most 256 KiB and 512 by 512 pixels: PNG, baseline JPEG, or WebP
-  that is not animated. The worker reads the type and the sides from the first
+- **Content.** At most 256 KiB and 512 by 512 pixels, PNG or baseline JPEG, the
+  two types that the thumbnail service writes. The worker reads the type and the sides from the first
   bytes, compares the type and takes the hash itself. It never decodes a
   picture, so a gateway must send only what the
   [thumbnail service](../media/README.md) made. That service can write more than
@@ -1113,7 +1113,7 @@ Use a complete, validated database on a replica set. `--init` creates one. The a
 | community_settings | origin, community | Name, nullable validated description and HTTPS icon, nonnegative revision, which also counts changes of `direct` in policies |
 | community_icons | origin, community | Lowercase SHA-256 hex, `type` (`image/png` or `image/jpeg`), int32 width and height (1 to 512), `data` as generic BSON binary (at most 1,100,000 bytes) and BSON datetime changedAt. No row means no picture. MongoDB creates the collection with the first one |
 | role_config | origin, community | Nonnegative int64 revision; roles, assignments and channels arrays. A role has id, name, int32 position, nullable color, hoist and permissions as a decimal string. An assignment has member, int64 generation and roleIds. A channel has id, name, type, nullable parentId, int32 position, nullable topic, int64 slowmode, permissionsMode, overwrites and, for a forum, forum. An overwrite has type, id, nullable int64 generation, and allow and deny as decimal strings |
-| role_icons | origin, community, role | BSON datetime changedAt and either `emoji`, or lowercase SHA-256 hex, `type` (`image/png`, `image/jpeg` or `image/webp`) and `data` as generic BSON binary (at most 262,144 bytes). No row means no icon. MongoDB creates the collection with the first one |
+| role_icons | origin, community, role | BSON datetime changedAt and either `emoji`, or lowercase SHA-256 hex, `type` (`image/png` or `image/jpeg`) and `data` as generic BSON binary (at most 262,144 bytes). No row means no icon. MongoDB creates the collection with the first one |
 | members | origin, community, member | Boolean active; nonnegative int64 generation; receipt only while active; optional canonical positive uint64 decimal string `discord_id` |
 | member_profiles | origin, community, member | Positive int64 generation; optional `username`, `global_name` and `avatar`, as a sign-in told them; deleted when the membership ends |
 | member_timeouts | origin, community, member | Pairwise member; positive int64 generation and until (Unix ms), nonnegative int64 revision, validated requestId; retained after expiry and generation replacement |
