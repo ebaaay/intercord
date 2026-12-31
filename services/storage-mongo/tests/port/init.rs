@@ -31,7 +31,7 @@ const SEEDED: [&str; 5] = [
 /// Every collection and index that a community needs, by the server's names.
 /// Written out by hand on purpose. The table in schema.rs drives `--init`, the
 /// checks and the other tests, so an entry lost there would go unnoticed.
-const EXPECTED: [(&str, &[&str]); 35] = [
+const EXPECTED: [(&str, &[&str]); 37] = [
     ("attachment_nonces", &[]),
     ("attachments", &[]),
     (
@@ -90,6 +90,8 @@ const EXPECTED: [(&str, &[&str]); 35] = [
     ("ownership", &[]),
     ("ownership_consents", &[]),
     ("policies", &[]),
+    ("poll_votes", &[]),
+    ("polls", &[]),
     ("proofs", &["expires_1 expiry"]),
     ("reaction_limits", &[]),
     ("read_states", &[]),
@@ -133,7 +135,7 @@ const REFUSALS: &[(&str, &str)] = &[
         "\nUsage: intercord-mongo --init --name <text> --join open|invite \
          [--description <text>]\n       intercord-mongo --owner-invite\n       \
          intercord-mongo --verify\n       \
-         intercord-mongo --backup <directory>\n       \
+         intercord-mongo --backup [--keep <number>] <directory>\n       \
          intercord-mongo --check-backup <backup> [<earlier backup>]\n       \
          intercord-mongo --restore <backup> [--accept-problems <code>]\n       \
          intercord-mongo --remove-unfinished-restore <backup> \
@@ -399,7 +401,7 @@ fn the_worker_requires_all_but_five_entries() {
     for (name, indexes) in EXPECTED {
         // The first join creates the ownership collection, the first ban its own,
         // the first edit or deletion the two about messages, the first reaction
-        // its two, the first mention and the first pin their own, the first mark or departure the one for read state, and the
+        // its two, the first mention, pin, poll and vote their own, the first mark or departure the one for read state, and the
         // first name the one for profiles. The first moderation creates the audit log,
         // the first picture its own, and the first rule the one for automatic moderation.
         let later = [
@@ -415,6 +417,8 @@ fn the_worker_requires_all_but_five_entries() {
             "message_reactions",
             "message_search",
             "ownership",
+            "poll_votes",
+            "polls",
             "reaction_limits",
             "read_states",
             "thread_sources",

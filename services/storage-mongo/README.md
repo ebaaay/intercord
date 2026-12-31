@@ -266,9 +266,10 @@ It cannot notice a loss that nothing else records:
 - the record of a moderator who took reactions away,
 - a whole forum thread that is lost from all its collections,
 - all reactions of a message lost at once, its counts and the rows of its members. A part of them is noticed, because the counts no longer fit,
+- a poll and all its votes lost at once, because the message then looks like any other,
 - whom a message mentions, because that depended on the rights of that moment,
 - a pin whose first entry in the audit log is older than 44 days, or that was as often pinned as unpinned in the entries that are left,
-- the newest row of a channel in `message_changes`, if it was for a reaction or a pin,
+- the newest row of a channel in `message_changes`, if it was for a reaction, a pin or a poll,
 - what a member has read, and their recent times in `message_limits` and `reaction_limits`,
 - several collections that are all from the same older moment, for example `messages`, `nonces` and `chat_counters`, or `attachments` and `attachment_nonces`. Always restore a whole backup.
 
@@ -298,9 +299,20 @@ It creates `intercord-<community>-<UTC time>` in that directory:
 | `manifest.json` | The community, the time, the version that made the backup, the problems that it found, the finished [upgrade steps](#upgrading-an-existing-community), and the size and SHA-256 of every file |
 | `manifest.sha256` | The checksum of the manifest |
 
-A backup gets its name only once everything that could be read is on disk. A run that is interrupted leaves at most a directory that begins with `.partial-`, and the next run removes it. Every backup needs the space for all files again. The command never deletes a finished one. Do not use a directory inside another backup or inside the attachment directory.
+A backup gets its name only once everything that could be read is on disk. A run that is interrupted leaves at most a directory that begins with `.partial-`, and the next run removes it. Every backup needs the space for all files again. Without `--keep`, the command never deletes a finished one. Do not use a directory inside another backup or inside the attachment directory.
 
-It also makes the checks of `--verify`. Exit code 0 means saved, no problems found. With 1 it is saved, but with the problems that stdout names, so keep the older backups. It can then lack attachment files that are lost, damaged or closed to this user, even all of them if their volume is not mounted. Correct the cause and run it again. With 2 no backup was made, and stderr says why.
+**It leaves 1 GiB and 1,000 files (inodes) free on that disk**, because the database often lies on the same one. It looks at the free space before it starts, while it saves the rows and before it copies the files, and otherwise makes no backup. Quotas are not looked at.
+
+`--backup --keep 7 <directory>` also removes older backups. It first reads the new one again, with the checks of `--check-backup`, and gives it its name only if that finds no problem. Then the newest seven without problems stay, with the new one, and everything between them. **Nothing is removed if the community has a problem or no backup was made.** Before one goes, it is compared with the new one, as `--check-backup <new> <old>` does. If the new one lacks anything of it, or it cannot be read, it stays. Then the exit code is 1, stderr names it, and this repeats with every run until someone moves it away or deletes it. Older means by the time in the name. These always stay, and the answer counts those whose name looks like a backup of this community:
+
+- a link, a file, or a directory with another name, of another system user or of another community,
+- a backup in which a file was added, is missing or has another size, whose manifest was changed, or that a newer version made. A change that keeps the size of a file is not noticed here,
+- a backup from a later time than the new one, which a wrong clock can leave behind,
+- a backup that is write-protected or immutable, or that is a mount or has one in it.
+
+A backup that is removed loses its name first. So a run that is stopped leaves only whole ones, and the next run removes the rest. Only files with the names that `--backup` gives are ever deleted. An unfinished one that cannot be removed is named on stderr, and stops nothing. With `--keep` the exit code is then 1.
+
+It also makes the checks of `--verify`. Exit code 0 means saved, no problems found. With 1 it is saved, but with the problems that stdout names, so keep the older backups. It can then lack attachment files that are lost, damaged or closed to this user, even all of them if their volume is not mounted. Correct the cause and run it again. Exit code 1 also means that the backup is good but an older one could not be removed. With 2 no backup was made, and stderr says why.
 
 A community that still needs `--upgrade` can be saved. The backup keeps it as it is, without the missing steps. One that a newer version has upgraded is refused, and so is a database with a collection that this version does not know, if a row in it can be of this community.
 
@@ -323,7 +335,7 @@ This needs no settings and no database. It compares every file with the manifest
 | 2, `not a complete backup` | It lacks its manifest or a directory, or the manifest was changed, or someone put its rows together by hand. Use another copy |
 | 2, `The earlier backup cannot be used` | This is only about the second backup. Check the first one without it |
 
-With an earlier backup of the same community it also finds what `--verify` cannot notice alone: rows that never go away in normal use but are gone, such as a row of `audit`, and rows that are older than before. It cannot tell a lost row from one that may go, such as an entry of `audit_log`, a reaction, a ban or an invite.
+With an earlier backup of the same community it also finds what `--verify` cannot notice alone: rows that never go away in normal use but are gone, such as a row of `audit`, and rows that are older than before. It cannot tell a lost row from one that may go, such as an entry of `audit_log`, a reaction or an invite. `--verify` itself notices a lost ban by the audit history.
 
 **It is not encrypted.** Whoever can read a backup can read all messages, Discord IDs and files of the community, including private threads. Directories have mode 0700 and files 0600. Encrypt every copy that leaves the machine. The checksums find damage, not a deliberate change.
 
@@ -758,6 +770,22 @@ A text in a text or announcement channel names a member as `<@123>` with their D
 - A worker from before mentions can run beside this one. What it posts mentions nobody, and it leaves the row as it was when it edits or deletes a message, which `--verify` notes. The next edit by a worker of this version puts it right. Its own `--verify` calls the collection damage and its `--backup` refuses, so use this version for both.
 - Forum posts and threads cannot mention anybody yet.
 
+### Polls
+
+A member who may post in a text or announcement channel and has [`SEND_POLLS`](https://docs.discord.com/developers/topics/permissions) (bit 49) starts a poll with `poll_create`. The limits and rules are those of [Discord's polls](https://docs.discord.com/developers/resources/poll). `ping` has `"messagePolls": 1`. The gateway has no routes for polls yet.
+
+- `--init` gives `SEND_POLLS` to `@everyone`. **On an existing community, only the owner and administrators can start a poll until a role has "Create Polls":** the owner or whoever may manage roles ticks it for `@everyone` or another role in the role settings, or allows it in single channels.
+- `poll_create` takes `question` (one line of up to 300 characters, with something to see and no marks that turn text around), 1 to 10 `answers`, each with `text` of up to 55 characters and an optional Unicode `emoji`, `multiple`, whether a member may choose several, and `hours`, from 1 to 768 (32 days). Discord uses 24 hours and one choice when a request does not say. The answer is that of `post`, with the poll in the message.
+- A poll is a message with the question as its text. So slowmode, the limits, the search and unread marks treat it like one, and automatic moderation checks the question and each answer. A question mentions nobody. The same `nonce` with the same poll returns it as it is now. With anything else, also a post of the same text, it is refused with `conflict`.
+- `poll_vote` takes the member's whole choice in `answers`, the numbers from 1. An empty list takes the vote back. Whoever can read the channel may vote, but not during a timeout. Several answers in a poll with one choice, or an answer that it does not have, are `invalid`. Voting shares the allowance of reactions.
+- `poll_end` ends it early. Only its author may do that, moderators and the owner of the community cannot. Otherwise the worker's clock ends it at `endsAt`, and nothing is written then. A vote after the end is refused with `conflict`.
+- Both answer `changed` and the `poll`. Repeating a request changes nothing, also after the end, so neither has a nonce.
+- `message_page` with `"polls"` in `with` adds `poll` to a message: `question`, `answers` with `id`, `text`, `emoji`, `count` and `me`, `multiple`, `endsAt`, `ended` and `voters`. `canPoll` says whether the member may start one there. A vote or the end reaches clients as an `update` of the message. The other lists of messages, such as `pins` and `search`, show the question alone.
+- `message_edit` refuses a poll with `invalid`. A deletion removes the poll and its votes in the same transaction. Votes of members who left, were kicked or banned stay counted, and nobody can ask who voted for what.
+- `polls` has one row per poll with its counts, and `poll_votes` one per member who voted. They change together. A row with counts that cannot be right makes the page `unavailable` for whoever asks for polls. MongoDB creates both collections with the first poll and vote, so an upgrade needs no preparation.
+- A worker from before polls can run beside this one and shows the question as an ordinary message. It lets the author edit that text, but the poll keeps its question. It leaves both rows when it deletes a poll, which `--verify` notes. Its own `--verify` calls the collections damage and its `--backup` refuses, so use this version for both.
+- Forum posts and threads cannot have polls yet.
+
 ### Message reply limits
 
 The complete `message_page` reply is at most 1,047,552 JSON bytes (1,023 KiB),
@@ -1057,12 +1085,14 @@ Use a complete, validated database on a replica set. `--init` creates one. The a
 | message_search | origin, community, channel, seq (int64) | BSON datetime `at`, the message's createdAt, and `tokens`: `@` with the author, then the different words, sorted. Optional index on origin, community, tokens, channel, `at` descending and seq descending, which `--upgrade` creates. Made from `messages` alone, so it can be made anew |
 | messages | origin, community, channel, seq (int64) | author, content, BSON datetime createdAt, logical `messageId` decimal string and UTC `bucket` (legacy rows derive these from seq); optional attachments, replyTo (an earlier seq, int64) and BSON datetime editedAt, not before createdAt. A deleted message retains BSON datetime deletedAt and, on new tombstones, its original createdAt |
 | nonces | origin, community, channel, author, nonce | For a post: seq (int64), hash (SHA-256 hex of the content, or of content, files and parent), logical `messageId` and `bucket` for adapter parity. For an edit, a deletion or a removal of reactions: seq, `kind` (`edit`, `delete` or `reactions`) and, except for a deletion, hash. The hash goes when the message is deleted |
-| message_changes | origin, community, channel, change (int64 from 1, without gaps) | seq (int64) of the message, kind (`update`, also for reactions and pins, or `delete`), ObjectId mark, BSON datetime createdAt; never pruned |
+| message_changes | origin, community, channel, change (int64 from 1, without gaps) | seq (int64) of the message, kind (`update`, also for reactions, pins and polls, or `delete`), ObjectId mark, BSON datetime createdAt; never pruned |
 | message_limits | origin, community, channel, member | changes and posts, each at most ten BSON datetimes |
 | message_mentions | origin, community, channel, seq (int64) | pairwise `author`; `targets`, sorted and different: `everyone`, member IDs, or `role:` and a role ID; optional `added` in the same form, for what an edit added; optional `reply`, the target that the reply mentions; BSON datetime `edited`, the message's editedAt, if an edit wrote the row. No row without targets. Optional index on origin, community, targets, channel and seq |
 | message_pins | origin, community, channel, seq (int64) | pairwise `by`, BSON datetime `at`, later than that of every pin already in the channel |
+| polls | origin, community, channel, seq (int64) | question, answers (1 to 10, each with int32 `id` from 1, `text` and optional `emoji`), boolean `multiple`, BSON datetime `endsAt`, optional BSON datetime `endedAt` before it, int64 `counts` for each answer, int64 `voters`. The message has the question as its content |
+| poll_votes | origin, community, channel, seq (int64), member | answers, one or more different int32 ids in ascending order, BSON datetime `at`. No row without answers |
 | message_reactions | origin, community, channel, seq (int64), member | emojis, 1 to 20 entries that each name another emoji. A member's row has `emoji` and BSON datetime `at`, oldest first. The row with an empty member has `emoji` and int64 `count`, the number of members' rows that name it, in the order of first use. No row without entries |
-| reaction_limits | origin, community, member | BSON datetime until, when the whole allowance is back |
+| reaction_limits | origin, community, member | BSON datetime until, when the whole allowance for reactions and votes is back |
 | forum_threads | origin, community, thread | channel, required visibility (`public` or `private`; legacy rows without it read as public), validated title, author, unique tags (at most 20), starterSeq, pinned/locked/archived booleans, createdOrder/activityOrder, BSON datetime createdAt/activityAt, nonnegative revision |
 | forum_messages | origin, community, thread, seq (int64) | pairwise author, validated content, BSON datetime createdAt and starter boolean; the starter must match the thread author and createdAt |
 | forum_nonces | origin, community, operation, target, author, nonce | lowercase SHA-256 request hash and canonical JSON response receipt; exact retries only |

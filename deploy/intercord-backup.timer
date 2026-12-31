@@ -1,0 +1,18 @@
+# Off until you turn it on: intercord-host.sh daily-backups on
+[Unit]
+Description=Save the Intercord community every day
+Documentation=https://github.com/ebaaay/intercord/blob/main/docs/backup-and-restore.md
+# Otherwise it stays off after somebody has changed the time a few times.
+StartLimitIntervalSec=0
+
+[Timer]
+# Between 4 and 6 in the morning by the clock of this machine. Each machine has
+# its own time in there, the same every day.
+OnCalendar=*-*-* 04:00:00
+RandomizedDelaySec=2h
+FixedRandomDelay=true
+# If the machine was off, soon after it starts again.
+Persistent=true
+
+[Install]
+WantedBy=timers.target

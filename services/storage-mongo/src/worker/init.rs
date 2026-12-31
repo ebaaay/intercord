@@ -38,7 +38,7 @@ const USAGE: &str = "Usage: intercord-mongo --init --name <text> --join open|inv
 [--description <text>]
        intercord-mongo --owner-invite
        intercord-mongo --verify
-       intercord-mongo --backup <directory>
+       intercord-mongo --backup [--keep <number>] <directory>
        intercord-mongo --check-backup <backup> [<earlier backup>]
        intercord-mongo --restore <backup> [--accept-problems <code>]
        intercord-mongo --remove-unfinished-restore <backup> [--accept-problems <code>]
@@ -46,6 +46,11 @@ const USAGE: &str = "Usage: intercord-mongo --init --name <text> --join open|inv
 --join applies once the owner has joined with the invite that --init shows:
   --join open    anyone can join
   --join invite  people need an invite, which the owner can create through the host";
+
+/// What a backup leaves free on its disk.
+pub(super) const RESERVE: u64 = 1 << 30;
+/// And how many files must still fit there.
+pub(super) const RESERVE_FILES: u64 = 1_000;
 
 /// Server error codes. The driver does not name them.
 const UNAUTHORIZED: i32 = 13;
@@ -103,6 +108,18 @@ pub(super) enum Refusal {
     /// Another run is making a backup.
     Busy,
     Write(io::ErrorKind),
+    /// So many bytes would be needed, and so many are free.
+    NoRoom {
+        needed: u64,
+        free: u64,
+    },
+    /// The same for a number of files.
+    NoFiles {
+        needed: u64,
+        free: u64,
+    },
+    /// What was written reads differently.
+    NotAsSaved,
     /// What was named is not a complete backup, and why.
     NotABackup(&'static str),
     NewerBackup,
@@ -244,6 +261,25 @@ impl fmt::Display for Refusal {
             Self::Backups(problem) => write!(out, "The directory for backups {problem}."),
             Self::Busy => write!(out, "Another backup of this community is running."),
             Self::Write(kind) => write!(out, "The backup could not be written: {kind}."),
+            Self::NoRoom { needed, free } => write!(
+                out,
+                "The disk for the backups is too full. {} MB are free. This needs {} MB, and \
+                 another {} MB must stay free, so that the community can go on writing.",
+                free / 1_000_000,
+                needed.div_ceil(1_000_000),
+                RESERVE.div_ceil(1_000_000)
+            ),
+            Self::NoFiles { needed, free } => write!(
+                out,
+                "The disk for the backups is too full. It has room for {free} more files, \
+                 however small. This needs {needed}, and another {RESERVE_FILES} must stay free, \
+                 so that the community can go on writing."
+            ),
+            Self::NotAsSaved => write!(
+                out,
+                "The backup could not be read again as it was saved. The disk or the memory of \
+                 this machine may be failing."
+            ),
             Self::NotABackup(problem) => write!(out, "This is not a complete backup: {problem}."),
             Self::NewerBackup => write!(
                 out,
@@ -423,7 +459,7 @@ impl Community {
     }
 
     /// The first rows of a community. Members can see the one channel, read its
-    /// history, post in it, attach files and mention everyone.
+    /// history, post in it, attach files, start polls and mention everyone.
     fn rows(&self, scope: Scope, invite: OwnerInvite) -> [(&'static str, Vec<Document>); 5] {
         let key = rows::key(scope);
         let config = Config {
@@ -440,6 +476,7 @@ impl Community {
                     | roles::READ_MESSAGE_HISTORY
                     | roles::ATTACH_FILES
                     | roles::MENTION_EVERYONE
+                    | roles::SEND_POLLS
                     | roles::CREATE_PUBLIC_THREADS
                     | roles::SEND_MESSAGES_IN_THREADS,
             }],

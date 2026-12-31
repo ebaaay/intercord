@@ -6,7 +6,7 @@
 //! them are as they were saved are the rows read and compared.
 use super::{
     accept::{judge, words, Judged},
-    Manifest, FORMAT,
+    Manifest, Rows, FORMAT,
 };
 use crate::{
     rows,
@@ -84,7 +84,7 @@ fn lasting(collection: &Collection, row: &RawDocument) -> Option<([u8; 32], i64)
 }
 
 pub(super) struct Saved {
-    root: PathBuf,
+    pub(super) root: PathBuf,
     pub(super) manifest: Manifest,
     /// The checksum of the manifest.
     sum: String,
@@ -186,16 +186,12 @@ impl Saved {
         Ok(())
     }
 
-    /// Prove the files, then read and compare the rows. `keep` gets each row, and
-    /// all of them were as they were saved only if this returns without an error.
-    /// If a file is not as it was saved, the survey holds nothing but that.
-    pub(super) fn survey(
-        &self,
-        mut keep: impl FnMut(&'static Collection, &RawDocument) -> Result<(), Refusal>,
-    ) -> Result<Survey<'_>, Refusal> {
+    /// Whether the files have the names and sizes that the manifest names, and
+    /// what each file with rows holds. No content is read.
+    #[allow(clippy::type_complexity)]
+    pub(super) fn files(&self) -> Result<(Survey<'_>, Vec<(&'static Collection, &Rows)>), Refusal> {
         let mut survey = Survey::new(self.layout());
         let known = |name: &str| collections().into_iter().find(|known| known.name == name);
-        let file = |name: &str| self.root.join(format!("rows/{name}.bson"));
         let mut saved = Vec::new();
         for rows in &self.manifest.collections {
             saved.push((known(&rows.name).ok_or(Refusal::NewerBackup)?, rows));
@@ -218,6 +214,18 @@ impl Saved {
         let files = self.manifest.attachments.iter();
         let files = files.map(|(name, bytes)| (name.clone(), ("attachments", *bytes)));
         self.list(&mut survey, "files", files.collect())?;
+        Ok((survey, saved))
+    }
+
+    /// Prove the files, then read and compare the rows. `keep` gets each row, and
+    /// all of them were as they were saved only if this returns without an error.
+    /// If a file is not as it was saved, the survey holds nothing but that.
+    pub(super) fn survey(
+        &self,
+        mut keep: impl FnMut(&'static Collection, &RawDocument) -> Result<(), Refusal>,
+    ) -> Result<Survey<'_>, Refusal> {
+        let (mut survey, mut saved) = self.files()?;
+        let file = |name: &str| self.root.join(format!("rows/{name}.bson"));
         if survey.sound() {
             for (known, rows) in &saved {
                 match digest(&file(known.name)) {
@@ -324,6 +332,41 @@ impl Saved {
             survey.problem("attachments", "files that no message or upload names");
         }
         Ok(intact)
+    }
+}
+
+/// A backup that was read again and is right, and what must be in every later one.
+pub(super) struct Proven<'a> {
+    survey: Survey<'a>,
+    rows: HashMap<[u8; 32], i64>,
+}
+
+impl Saved {
+    pub(super) fn prove(&self) -> Result<Proven<'_>, Refusal> {
+        let mut rows = HashMap::new();
+        let mut survey = self.survey(|collection, row| {
+            rows.extend(lasting(collection, row));
+            Ok(())
+        })?;
+        let read = survey.rows() > 0 && self.read_files(&mut survey, |_, _| Ok(()))?;
+        if !read || !survey.sound() {
+            return Err(Refusal::NotAsSaved);
+        }
+        Ok(Proven { survey, rows })
+    }
+}
+
+impl Proven<'_> {
+    /// Whether an earlier backup can be read and has nothing that this one lacks.
+    /// The same comparison as in `check`, for many backups in a row.
+    pub(super) fn covers(&self, earlier: &Saved) -> bool {
+        let then = earlier.survey(|collection, row| {
+            let kept = lasting(collection, row)
+                .is_none_or(|(key, then)| self.rows.get(&key).is_some_and(|now| *now >= then));
+            // The rest need not be read.
+            kept.then_some(()).ok_or(Refusal::Problems)
+        });
+        then.is_ok_and(|then| then.rows() > 0 && self.survey.more_older(&then).is_empty())
     }
 }
 
