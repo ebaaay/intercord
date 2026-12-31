@@ -452,7 +452,7 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
             () => session ? attempt(["edit", message.id, content, message.editedAt], async nonce =>
                 unlessLimited(await Native.edit(address, origin, id, channel.id, message.id, content, undefined, session.visit, nonce)))
                 : Native.edit(address, origin, id, channel.id, message.id, content, message.discordId).then(result => unlessLimited(result)),
-            saved => setMessages(old => old?.map(m => m.id === saved.id ? { ...saved, discordId: m.discordId, ...m.reactions && { reactions: m.reactions }, ...m.mentions && { mentions: m.mentions } } : m)),
+            saved => setMessages(old => old?.map(m => m.id === saved.id ? { ...saved, discordId: m.discordId, ...m.pinned && { pinned: m.pinned }, ...m.reactions && { reactions: m.reactions }, ...m.mentions && { mentions: m.mentions } } : m)),
             refresh
         );
     }
