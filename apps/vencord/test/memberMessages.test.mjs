@@ -6,6 +6,7 @@ import { setImmediate } from "node:timers/promises";
 
 import { address, alice, aliceVisit, base, bob, fixture, historyCursor, id, native, origin } from "./desktopFixture.mjs";
 import { createHookRuntime } from "../fixtures/hookRuntime.mjs";
+import { directoryHost, everyone } from "./memberDirectoryHost.mjs";
 import { createLoader } from "./pluginLoader.mjs";
 
 const hooks = registerHooks({
@@ -677,4 +678,24 @@ test("the history hook follows the host's pin permission across live pages", asy
     chat.channel.canPin = false;
     chat.notify("refresh");
     assert.equal((await chat.settle()).pinState?.allowed, false);
+});
+
+test("a host with mentions is asked for them, and another host is not", async t => {
+    const mentions = { everyone: false, members: [alice], roles: [] }, host = directoryHost(), queries = [];
+    host.members = [{ id: alice, roleIds: [], discordId: "11" }];
+    host.head = { ...host.head, owner: alice, roles: [{ ...everyone, discordId: "23" }] };
+    const member = await signedIn(t, {
+        memberMentions: true, memberMessages: () => [200, page([row(2, { mentions })])],
+        directory({ path }) {
+            const query = new URL(path, origin).searchParams;
+            queries.push(query.get("roleIds"));
+            return [200, host.answer(query.get("known") ?? undefined)];
+        }
+    });
+    assert.deepEqual((await member.history()).messages[0].mentions, mentions);
+    assert.deepEqual(member.sent().filter(([, to]) => to.startsWith("/channels")), [["GET", "/channels/general/messages?with=mentions", undefined]]);
+    assert.ok(queries.length && queries.every(value => value === "true"));
+    const old = await signedIn(t, { memberMessages: () => [200, page([])] });
+    await old.history();
+    assert.deepEqual(old.sent(), [["GET", "/channels/general/messages", undefined]]);
 });

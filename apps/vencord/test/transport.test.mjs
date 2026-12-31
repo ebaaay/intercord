@@ -127,6 +127,18 @@ test("pins require the exact member capability and member history pages", async 
     }
 });
 
+test("mentions require the exact capability, member history pages and the member directory", async t => {
+    const member = {
+        membership: { version: 1, direct: true }, historyPagination: { version: 1 }, memberMessageActions: { version: 1 }, memberDirectory: { version: 1 },
+        memberMentions: { version: 1 }
+    };
+    const shapes = [member, { ...member, memberMentions: { version: 2 } }, { ...member, memberMentions: { version: 1, more: true } }, { ...member, memberMentions: undefined },
+        { ...member, memberMessageActions: undefined }, { ...member, memberDirectory: undefined }];
+    simulate(t, shapes.flatMap(fields => [{ chunks: [json(example)] }, { chunks: [json({ ...metadata, ...fields })] }]));
+    assert.deepEqual((await discover(null, "games.example")).memberMentions, { version: 1 });
+    for (const shape of shapes.slice(1)) assert.equal((await discover(null, "games.example")).memberMentions, undefined, JSON.stringify(shape));
+});
+
 test("an empty pin write acknowledgement requires authenticated member transport", async t => {
     const cases = [
         ["PUT", token, true, true], ["DELETE", token, true, true],

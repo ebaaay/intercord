@@ -1213,3 +1213,12 @@
 .ic-pins-list article:focus-within .ic-pin-actions {
     opacity: 1;
 }
+
+.ic-mention {
+    background: color-mix(in srgb, var(--ic-mention, var(--mention-background)) var(--ic-mention-strength, 100%), transparent);
+    color: var(--ic-mention, var(--mention-foreground));
+}
+
+.ic-mention[style] {
+    --ic-mention-strength: 10%;
+}

@@ -45,7 +45,13 @@ function messageRoute(method: MemberRequest["method"], rest: RegExp, valid: (bod
 
 function pageQuery(body: unknown, query?: string) {
     if (body !== undefined) return false;
-    query = query?.replace(/^(?:(.+)&)?with=(?:reactions(?:,pins)?|pins)$/, "$1") || undefined;
+    const extras = /^(?:(.+)&)?with=([a-z,]+)$/.exec(query ?? "");
+    if (extras) {
+        // Each once and in the order in which chat.ts names them.
+        const asked = extras[2].split(",");
+        if (["reactions", "pins", "mentions"].filter(name => asked.includes(name)).join(",") !== extras[2]) return false;
+        query = extras[1];
+    }
     if (query === undefined) return true;
     const [first, second, ...more] = query.split("&");
     const since = (part: string | undefined) => part !== undefined && /^since=[0-9a-f.]{1,64}$/.test(part);

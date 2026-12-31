@@ -5,6 +5,7 @@ import {
 } from "./attachment";
 import { resolveCommunity } from "./discover";
 import { type Category, DIRECTORY_LIMIT, type DirectoryRights, type DirectoryState, readMemberDirectory } from "./memberDirectory";
+import { type Mentions, parseMentions } from "./mentions";
 import { parsePins, pinTime } from "./membershipPins";
 import { parseReactions, reactionPath, type Reaction } from "./membershipReactions";
 import { parseAddress } from "./protocol";
@@ -101,6 +102,8 @@ export interface Message {
     attachments?: AttachmentReference[];
     reactions?: Reaction[];
     pinned?: true;
+    // Whom the host says it mentions. Members who left and deleted roles are left out.
+    mentions?: Mentions;
 }
 
 export type AttachmentReference = ReturnType<typeof parseAttachmentReference>;
@@ -467,8 +470,13 @@ function ascending(ids: string[]) {
     return ids.every((id, i) => i === 0 || memberMessageSequence(ids[i - 1]) < memberMessageSequence(id));
 }
 
-export function parseMessagePage(doc: unknown, before?: bigint, since?: string, reactions = false, pins = false): HistoryPage {
-    const base = reactions ? parseReactedMessage : parseMemberMessage;
+export function parseMessagePage(doc: unknown, before?: bigint, since?: string, reactions = false, pins = false, mentions = false): HistoryPage {
+    const plain = reactions ? parseReactedMessage : parseMemberMessage;
+    const base = (row: unknown): Message => {
+        if (!mentions || !record(row) || !("mentions" in row)) return plain(row);
+        const { mentions: named, ...rest } = row;
+        return { ...plain(rest), mentions: parseMentions(named) };
+    };
     const parse = (row: unknown): Message => {
         if (!pins || !record(row) || !("pinned" in row)) return base(row);
         const { pinned, ...plain } = row;
@@ -784,7 +792,7 @@ export function createChat(connect: (address: string) => Connection) {
                 connection.request(host, `/v1/communities/${info.id}/directory${query}`, DIRECTORY_LIMIT), state => {
                 if (state) unfinished.set(key, { info, state });
                 else unfinished.delete(key);
-            }) : undefined;
+            }, !!info.memberMentions) : undefined;
             const directory = read ? undefined : info.guildSnapshot
                 ? normalizeSnapshot(await connection.request(host, `/api/v10/guilds/${info.guildSnapshot.id}`, 1024 * 1024),
                     info.guildSnapshot, info.id, info.name)
@@ -855,9 +863,10 @@ export function createChat(connect: (address: string) => Connection) {
         const memberActions = memberPagination && !!data.memberMessageActions;
         const memberReactions = memberActions && !!data.memberMessageReactions;
         const memberPins = memberActions && !!data.memberPins;
+        const memberMentions = memberActions && !!data.memberMentions;
         const base = `/v1/communities/${data.id}/channels/${channel.id}`;
         const scoped = base + "/messages";
-        const extras = [memberReactions && "reactions", memberPins && "pins"].filter(Boolean).join(",");
+        const extras = [memberReactions && "reactions", memberPins && "pins", memberMentions && "mentions"].filter(Boolean).join(",");
         const readable = canRead(channel);
         function pinsPath() {
             if (!memberPins || !readable) throw new Error("Unsupported member pins");
@@ -889,7 +898,7 @@ export function createChat(connect: (address: string) => Connection) {
                     }
                     // The page authors are authoritative for this page, including
                     // departed authors who are not in the active directory.
-                    if (memberActions) return parseMessagePage(doc, before, since, memberReactions, memberPins);
+                    if (memberActions) return parseMessagePage(doc, before, since, memberReactions, memberPins, memberMentions);
                     return parseHistoryPage(doc, before, memberAttachments);
                 }
                 if (cursor !== undefined && !channel.discordId) throw new Error("Pagination requires Discord history");

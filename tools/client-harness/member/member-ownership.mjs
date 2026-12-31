@@ -225,7 +225,7 @@ export async function run({operators: [host, garden], openSecond, ...primary}) {
     await enter(bob, "bob", 0, "Retro Games");
     host.rememberDirectory(await host.owner.directory());
     const charlie = await host.openMember("charlie");
-    const third = host.received.findLast(row => row.via === "fixture owner" && row.path === base[0] + "/directory").headers.authorization;
+    const third = host.received.findLast(row => row.via === "fixture owner" && row.path.split("?")[0] === base[0] + "/directory").headers.authorization;
     const [aa, bb] = await Promise.all(users.map(view => ownership(view.auth())));
     const a = {member: aa.owner, generation: 1}, b = aa.targets.find(target => target.member !== charlie.memberId);
     const c = aa.targets.find(target => target.member === charlie.memberId);

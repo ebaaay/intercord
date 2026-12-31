@@ -78,6 +78,7 @@ function fixture(t, options = {}) {
         ...options.historyPagination !== undefined && { historyPagination: options.historyPagination === true ? { version: 1 } : options.historyPagination },
         ...options.memberMessages && { memberMessageActions: { version: 1 } },
         ...options.memberPins && { memberPins: { version: 1 } },
+        ...options.memberMentions && { memberMentions: { version: 1 }, memberDirectory: { version: 1 } },
         ...options.memberReactions && { memberMessageReactions: { version: 1 } },
         ...options.messageAttachments && { messageAttachments: { version: 1 } },
         ...options.forumPage && { forumPagination: { version: 1 } } };

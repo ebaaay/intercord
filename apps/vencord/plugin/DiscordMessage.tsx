@@ -16,6 +16,8 @@ import type { ChannelRecord } from "./ChannelView";
 import type { Member, Message } from "./chat";
 import { type FindMessages, MemberRoles, openMemberMenu } from "./MemberRoles";
 import { pictureAddress } from "./memberProfile";
+import { mentionContent } from "./MentionText";
+import { mentionDraft, mentionsReader, mentionWire, type Names, namedText } from "./mentions";
 import { authorColor } from "./nameColor";
 import { openMessageMenu } from "./MessageMenu";
 import { escapeFirst, handleSubmitKey, messageAction, quickDelete } from "./messageKeys";
@@ -72,6 +74,7 @@ interface Props {
     parent?: Message;
     parentMember?: Member;
     find: FindMessages;
+    names?: Names;
     groupId: string;
     attachmentsId?: string;
     avatarReceipts?: Set<string>;
@@ -102,38 +105,43 @@ async function copy(text: string) {
     }
 }
 
-function InlineEdit({ message, save, close }: {
-    message: Message; save: NonNullable<NonNullable<Props["actions"]>["edit"]>; close: () => void;
+function InlineEdit({ message, save, close, names }: {
+    names?: Names; message: Message; save: NonNullable<NonNullable<Props["actions"]>["edit"]>; close: () => void;
 }) {
     const mounted = useRef(false);
     useLayoutEffect(() => {
         mounted.current = true;
         return () => { mounted.current = false; };
     }, []);
-    const [value, setValue] = useState(message.content);
+    // Mentions are names here. The first ones stay what they are, whoever is renamed meanwhile.
+    const [{ text: shown, picked }, setShown] = useState(mentionDraft(message.content, names));
+    const [value, setValue] = useState(shown);
+    const wire = mentionWire(value, picked);
     // The text that this edit started from. Another device can change it meanwhile.
     const [base, setBase] = useState(message.content);
     const [busy, setBusy] = useState(false);
     const [failed, setFailed] = useState<string>();
-    const valid = (!!value.trim() || !!message.attachments && !value) && Array.from(value).length <= 2000;
+    const valid = (!!value.trim() || !!message.attachments && !value) && Array.from(wire).length <= 2000;
     // Saving disables the field, which drops focus. Escape still belongs to this
     // edit: it waits for a running save and cancels an idle or failed one.
     useLayoutEffect(() => escapeFirst("edit", () => { if (!busy) close(); }), [busy]);
-    const replaced = !busy && message.content !== base && message.content !== value;
+    const replaced = !busy && message.content !== base && message.content !== wire;
     useLayoutEffect(() => {
         // Nothing was typed, so go on from the new text.
-        if (!replaced || value !== base) return;
+        if (!replaced || wire !== base) return;
+        const next = mentionDraft(message.content, names);
         setBase(message.content);
-        setValue(message.content);
+        setShown(next);
+        setValue(next.text);
     }, [replaced, message.content]);
     async function submit() {
         if (busy || !valid) return;
         // An untouched text never overwrites a newer one.
-        if (value === message.content || value === base) return close();
+        if (wire === message.content || wire === base) return close();
         setBusy(true);
         setFailed(undefined);
         try {
-            await save(message, value);
+            await save(message, wire);
             // A newer editor may now own this row and its focus.
             if (mounted.current) close();
         } catch (error) {
@@ -154,34 +162,43 @@ function InlineEdit({ message, save, close }: {
         <div className="ic-edit-actions">
             <span className="ic-announcements" role="alert">{failed}</span>
             <span role="status">{replaced && "This message was changed elsewhere. Saving replaces the new text."}</span>
-            {!valid && <span role="status">{2000 - Array.from(value).length}</span>}
+            {!valid && <span role="status">{2000 - Array.from(wire).length}</span>}
             <Button variant="secondary" size="small" onClick={close} disabled={busy}>{getIntlMessage("CANCEL")}</Button>
             <Button size="small" onClick={submit} disabled={busy || !valid}>{getIntlMessage("SAVE")}</Button>
         </div>
     </div>;
 }
 
-function useRecord(ids: ViewIds, channel: ChannelRecord, message?: Message, member?: Member, preview?: boolean, links = false) {
+function useRecord(ids: ViewIds, channel: ChannelRecord, message?: Message, member?: Member, names?: Names, as: "row" | "preview" | "quote" = "row") {
     return useMemo(() => {
         if (!message) return;
         const name = member?.name ?? "Unknown member";
-        return makeMessage({
-            id: ids.message(channel.id, message.id, preview), channel_id: channel.id, type: 0, flags: 0, pinned: !preview && !!message.pinned,
+        const preview = as === "preview", id = ids.message(channel.id, message.id, preview);
+        const record = makeMessage({
+            id, channel_id: channel.id, type: 0, flags: 0, pinned: !preview && !!message.pinned,
             author: { id: ids.member(message.authorId), username: name, global_name: name, avatar: null, discriminator: "0" },
-            content: plainMarkup(message.content, links),
+            content: plainMarkup(as === "quote" ? namedText(message.content, names) : message.content, as === "row"),
             timestamp: message.createdAt, edited_timestamp: message.editedAt ?? null,
             mentions: [], mention_roles: [], attachments: [], embeds: []
         });
-    }, [ids, channel, message, member?.name, preview, links]);
+        if (names && as !== "quote") {
+            if (/<@[!&]?\d+>|@(?:everyone|here)/.test(message.content)) record.customRenderedContent = {
+                content: mentionContent(plainMarkup(message.content, as === "row", true), message.content, names, message.mentions, { channelId: channel.id, messageId: id }),
+                hasSpoilerEmbeds: false, hasBailedAst: false
+            };
+            record.mentioned = mentionsReader(message.mentions, names);
+        }
+        return record;
+    }, [ids, channel, message, member?.name, names, as]);
 }
 
-function NativeMessage({ ids, channel, message, member, parent, parentMember, groupId, attachmentsId, buttons, editor, preview, find }: Pick<Props,
-    "ids" | "attachmentsId" | "channel" | "message" | "member" | "groupId" | "parent" | "parentMember" | "find"> & {
+function NativeMessage({ ids, channel, message, member, parent, parentMember, groupId, attachmentsId, buttons, editor, preview, find, names }: Pick<Props,
+    "names" | "ids" | "attachmentsId" | "channel" | "message" | "member" | "groupId" | "parent" | "parentMember" | "find"> & {
     buttons?: ReactNode; editor?: ReactNode; preview?: boolean;
 }) {
     const compact = compactMode.useSetting();
-    const record = useRecord(ids, channel, message, member, preview, !preview);
-    const quoted = useRecord(ids, channel, parent, parentMember);
+    const record = useRecord(ids, channel, message, member, names, preview ? "preview" : "row");
+    const quoted = useRecord(ids, channel, parent, parentMember, names, "quote");
     // The header is memoized, so keep the author between renders.
     const author = useMemo(() => ({ nick: member?.name ?? "Unknown member", ...authorColor(member) }), [member]);
     const quote = useRef<HTMLDivElement>(null);
@@ -199,7 +216,7 @@ function NativeMessage({ ids, channel, message, member, parent, parentMember, gr
         }
     }
     const fallback = <div className="ic-reference">{parent
-        ? <><strong>{parentMember?.name}</strong> {parent.content}</> : "Original message unavailable"}</div>;
+        ? <><strong>{parentMember?.name}</strong> {namedText(parent.content, names)}</> : "Original message unavailable"}</div>;
     // Never supply NOT_LOADED. Discord plugins can try to fetch that ID on hover.
     const reply = message.replyTo && (quoted || message.parentDeleted ? <ErrorBoundary fallback={() => fallback}>
         <div className="ic-quote" ref={quote} style={parent && messageStyle(parent, parentMember)}>
@@ -228,7 +245,7 @@ function messageStyle(message: Message, member?: Member) {
     return { "--ic-avatar": `url("${avatar(message.authorId, member)}")` } as CSSProperties;
 }
 
-function DeleteConfirmation({ ids, channel, message, member, actions, modal, find }: Props & { modal: RenderModalProps; }) {
+function DeleteConfirmation({ names, ids, channel, message, member, actions, modal, find }: Props & { modal: RenderModalProps; }) {
     const [busy, setBusy] = useState(false);
     const [failed, setFailed] = useState(false);
     async function remove() {
@@ -251,7 +268,7 @@ function DeleteConfirmation({ ids, channel, message, member, actions, modal, fin
             { text: getIntlMessage("DELETE"), variant: "critical-primary", onClick: remove, loading: busy, disabled: busy }
         ]}>
         <div className="ic-message ic-delete-preview" style={messageStyle(message, member)} inert>
-            <NativeMessage ids={ids} channel={channel} message={message} member={member} groupId={message.id} find={find} preview />
+            <NativeMessage ids={ids} names={names} channel={channel} message={message} member={member} groupId={message.id} find={find} preview />
         </div>
     </Modal>;
 }
@@ -388,10 +405,10 @@ export function DiscordMessage(props: Props) {
                 <PinIcon size="xs" color="currentColor" aria-hidden />
             </span>}
             <ErrorBoundary fallback={() => <div className="ic-message-fallback">
-                <strong>{props.member?.name}</strong> {props.message.content}
+                <strong>{props.member?.name}</strong> {namedText(props.message.content, props.names)}
             </div>}>
                 <NativeMessage {...props} buttons={editing ? null : <MessageActions handlers={handlers} menu={menu} limitTabs={props.limitTabs} />}
-                    editor={editing ? <InlineEdit message={message} save={edit}
+                    editor={editing ? <InlineEdit message={message} names={props.names} save={edit}
                         close={() => {
                             setEditRequested(false);
                             root.current?.querySelector<HTMLElement>('[role="article"]')?.focus({ preventScroll: true });

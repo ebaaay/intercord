@@ -9,8 +9,9 @@ export const title = "Signed-in message pins, live updates, permission loss and 
 
 export async function run({client, session, openSecond, operators: [host]}) {
   const channel = host.second, room = "arcade-fixture", owner = host.messages(channel);
-  const text = "A pinned fixture <@123> **as text**";
-  const post = await owner.post(text);
+  // Nobody here has this ID. The list shows a neutral name and leaves the rest as text.
+  const text = "A pinned fixture @Unknown member **as text**";
+  const post = await owner.post("A pinned fixture <@123> **as text**");
   const pinBit = String(1n << 51n);
   const rights = async (from, to) => assert.deepEqual(await host.owner.change({action: "permissions", id: channel,
     changes: [{type: "role", id: "everyone", from: {allow: from, deny: "0"}, to: {allow: to, deny: "0"}}]}),
