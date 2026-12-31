@@ -722,10 +722,14 @@ fn communities_sharing_a_database_stay_separate() {
     let gone = one.send(pin("ann-1", "news", "msg-1", false));
     assert_eq!(gone["changed"], true, "{gone}");
     let mut seen = json!({"op":"message_page","session":hash("ann-2"),"channel":"news"});
-    seen["with"] = json!(["reactions", "pins"]);
+    seen["with"] = json!(["reactions", "pins", "mentions"]);
     let seen = two.send(seen);
     let first = &seen["messages"][0];
     assert_eq!(first["pinned"], true);
+    assert_eq!(
+        seen["messages"][2]["mentions"]["members"],
+        json!([cara_two])
+    );
     // The same Discord account is another member here.
     let mentions = db.collection::<Document>("message_mentions");
     for (community, cara) in [(COMMUNITY, &cara_one), (SECOND, &cara_two)] {

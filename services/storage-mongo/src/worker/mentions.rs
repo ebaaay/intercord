@@ -12,7 +12,7 @@
 //! writer about their rights. Whoever counts or announces mentions has to ask
 //! for the rights of that moment.
 use super::{
-    chat::{exact_key, field, Message},
+    chat::{exact_key, field, timestamp, Message},
     chat_commands::TextGrant,
     corrupt,
     dispatch::{Context, Feature},
@@ -28,7 +28,8 @@ use intercord_storage::{
     roles::{self, Config},
 };
 use mongodb::bson::{doc, Bson};
-use std::collections::BTreeSet;
+use serde::Serialize;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) const MENTIONS: &str = "message_mentions";
 pub(super) const STEP: &str = "message-mentions";
@@ -166,6 +167,14 @@ pub(super) struct Mentioned {
     /// The edit that this row belongs to. If the message has another one, a
     /// worker from before mentions changed the text.
     pub(super) edited: Option<DateTime>,
+}
+
+/// The mentions of a message as the reader of a page gets them.
+#[derive(Default, PartialEq, Serialize)]
+pub(super) struct Mentions {
+    pub(super) everyone: bool,
+    pub(super) members: Vec<String>,
+    pub(super) roles: Vec<String>,
 }
 
 fn targets(row: &Document, name: &str) -> MongoResult<BTreeSet<String>> {
@@ -326,6 +335,69 @@ impl Store<'_> {
             .delete_one(doc! {"_id":self.message_key(channel, seq)})
             .session(session)
             .run()?;
+        Ok(())
+    }
+
+    /// Say for each message whom it mentions. Members who left and deleted roles
+    /// are left out, so that the reader's directory has all that are named.
+    pub(super) fn add_mentions(
+        &self,
+        session: &mut ClientSession,
+        channel: &str,
+        config: &Config,
+        messages: Vec<(i64, &mut Message)>,
+    ) -> MongoResult<()> {
+        if messages.is_empty() {
+            return Ok(());
+        }
+        let keys = messages.iter();
+        let keys: Vec<_> = keys
+            .map(|(seq, _)| self.message_key(channel, *seq))
+            .collect();
+        let mut cursor = self
+            .db
+            .collection::<Document>(MENTIONS)
+            .find(doc! {"_id":{"$in":keys}})
+            .session(&mut *session)
+            .run()?;
+        let rows = cursor.iter(session);
+        let rows: BTreeMap<_, _> = rows
+            .map(|row| self.mentioned(&row?, channel))
+            .collect::<MongoResult<_>>()?;
+        let mut shown = Vec::new();
+        for (seq, message) in messages {
+            let Some(row) = rows.get(&seq) else {
+                continue;
+            };
+            let current = row.edited.map(timestamp).transpose()? == message.edited_at;
+            let named: Vec<_> = match current {
+                true => row.targets.iter().chain(&row.added).collect(),
+                // The names may no longer be in the text.
+                false => row.reply.iter().collect(),
+            };
+            shown.push((message, named));
+        }
+        let members = shown.iter().flat_map(|(_, named)| named);
+        let members = members.filter(|target| pairwise(target));
+        let members = members.map(|member| (*member).clone()).collect();
+        let active = self.active_among(session, &members)?;
+        for (message, named) in shown {
+            let mut mentions = Mentions::default();
+            for target in named {
+                if let Some(role) = target.strip_prefix(ROLE) {
+                    if config.roles.iter().any(|entry| entry.id == role) {
+                        mentions.roles.push(role.to_owned());
+                    }
+                } else if target == EVERYONE {
+                    mentions.everyone = true;
+                } else if active.contains(target) {
+                    mentions.members.push(target.clone());
+                }
+            }
+            mentions.members.sort_unstable();
+            mentions.roles.sort_unstable();
+            message.mentions = (mentions != Mentions::default()).then_some(mentions);
+        }
         Ok(())
     }
 

@@ -86,6 +86,8 @@ pub(super) struct Message {
     pub(super) reactions: Vec<Reaction>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub(super) pinned: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) mentions: Option<mentions::Mentions>,
 }
 
 impl Message {
@@ -103,6 +105,7 @@ impl Message {
             attachments: Vec::new(),
             reactions: Vec::new(),
             pinned: false,
+            mentions: None,
         }
     }
 
@@ -583,6 +586,7 @@ impl Layout<'_> {
             attachments,
             reactions: Vec::new(),
             pinned: false,
+            mentions: None,
         })
     }
 }

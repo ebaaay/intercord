@@ -16,6 +16,7 @@ use super::{
     profiles::Profile,
     rows,
     wire::{request, Digest},
+    wire_ids::scoped_id,
     DateTime, Failure, Reply,
 };
 use crate::Store;
@@ -67,13 +68,18 @@ pub(super) struct Directory {
     /// one refuses a member with fields that it doesn't know.
     #[serde(default)]
     pub profiles: bool,
+    /// A gateway that can pass on the ID that a mention of a role needs asks
+    /// for it, for the same reason.
+    #[serde(default, rename = "roleIds")]
+    pub role_ids: bool,
 }
 
 request!(
     Directory,
     "directory",
-    optional: ["known", "profiles"],
-    example: { "session": "b".repeat(64), "known": NOTHING.repeat(SECTIONS), "profiles": true }
+    optional: ["known", "profiles", "roleIds"],
+    example: { "session": "b".repeat(64), "known": NOTHING.repeat(SECTIONS), "profiles": true,
+        "roleIds": true }
 );
 
 fn known<'de, D: Deserializer<'de>>(input: D) -> Result<Option<String>, D::Error> {
@@ -452,7 +458,7 @@ impl MemberCommand for Directory {
         let mut cache = ctx.directory_cache.lock().unwrap().clone();
         let nothing = NOTHING.repeat(SECTIONS);
         let known = input.known.as_deref().unwrap_or(&nothing);
-        let reply = directory_response(ctx, known, input.profiles, &mut cache)?;
+        let reply = directory_response(ctx, known, (input.profiles, input.role_ids), &mut cache)?;
         ctx.after = After::KeepDirectory(cache);
         Ok(Ok(reply))
     }
@@ -461,7 +467,7 @@ impl MemberCommand for Directory {
 fn directory_response(
     ctx: &mut Context<'_>,
     known: &str,
-    profiles: bool,
+    (profiles, role_ids): (bool, bool),
     cache: &mut Cache,
 ) -> MongoResult<Value> {
     let config = ctx.roles()?;
@@ -500,6 +506,9 @@ fn directory_response(
                 "color": role.color, "hoist": role.hoist});
             if owns {
                 value["permissions"] = json!(role.permissions.to_string());
+            }
+            if role_ids {
+                value["discordId"] = json!(scoped_id(store.scope, "role", &role.id));
             }
             if acts {
                 value["administrator"] = json!(role.permissions & roles::ADMINISTRATOR != 0);
