@@ -1,5 +1,6 @@
 //! A page around one message, and reading on from it towards both ends.
 use super::{
+    directory,
     invites::during,
     message_actions::{
         community, delete, edit, forget_limits, ids, moderators, page, reply, say, sent, sign_in,
@@ -364,6 +365,73 @@ fn a_window_is_one_snapshot() {
     port.reject(request, "not_found");
 }
 
+/// A page that is too large loses messages on both sides alike, and the walks go
+/// on from there without a gap.
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn a_shortened_window_keeps_the_middle_and_the_walks_lose_nothing() {
+    let fixture = Fixture::create();
+    let db = fixture.database();
+    let mut port = community(&fixture);
+    let gone = |seq: i64| seq % 11 == 0;
+    fill(&fixture, 130, gone);
+    // The longest text, four files and 255 mentions make each about 26 KB.
+    let files: Vec<_> = (0..4)
+        .map(|n| {
+            doc! {"id":format!("att-{n:064}"), "filename":"🟩".repeat(255),
+            "contentType":"🟩".repeat(128), "size":1_i64, "sha256":"f".repeat(64)}
+        })
+        .collect();
+    let long = doc! {"$set":{"content":"🟩".repeat(2_000), "attachments":files}};
+    let messages = db.collection::<Document>("messages");
+    let live = doc! {"author":{"$exists":true}};
+    messages.update_many(live, long).run().checked();
+    directory::fill(&db, 252);
+    let members = db.collection::<Document>("members").find(doc! {}).run();
+    let members: Vec<String> = members
+        .checked()
+        .map(|row| {
+            let row = row.checked();
+            let id = row.get_document("_id").unwrap();
+            id.get_str("member").unwrap().to_owned()
+        })
+        .collect();
+    let rows = (1..=130).filter(|seq| !gone(*seq)).map(|seq| {
+        let mut id = key();
+        id.insert("channel", "general");
+        id.insert("seq", seq);
+        doc! {"_id":id, "author":ANN, "targets":&members}
+    });
+    let mentions = db.collection::<Document>("message_mentions");
+    mentions.insert_many(rows).run().checked();
+
+    let with = |mut request: Value| {
+        request["with"] = json!(["mentions"]);
+        request
+    };
+    let every: Vec<i64> = (1..=130).filter(|seq| !gone(*seq)).collect();
+    let start = port.send(with(around(61, 50)));
+    let mut all = numbers(&start);
+    assert!((20..50).contains(&all.len()), "{all:?}");
+    let at = all.iter().position(|seq| *seq == 61).unwrap();
+    assert!((0..=1).contains(&(at as i64 - (all.len() - 1 - at) as i64)));
+    let (mut older, mut newer) = (start["nextBefore"].as_i64(), start["nextAfter"].as_i64());
+    assert_eq!((older, newer), (all.first().copied(), all.last().copied()));
+    while let Some(next) = older {
+        let reply = port.send(with(before(next)));
+        all.splice(0..0, numbers(&reply));
+        older = reply["nextBefore"].as_i64();
+    }
+    while let Some(next) = newer {
+        let reply = port.send(with(after(next, 50)));
+        let found = numbers(&reply);
+        assert!(found.len() < 50);
+        newer = reply["nextAfter"].as_i64();
+        all.extend(found);
+    }
+    assert_eq!(all, every);
+}
+
 /// With the index, a page reads no more than its limit needs. Without it the
 /// answers are the same and nothing is sorted.
 #[test]
@@ -399,6 +467,11 @@ fn a_window_reads_no_more_than_its_limit() {
     let live = "_id.origin_1__id.community_1__id.channel_1__id.seq_-1";
     messages.drop_index(live).run().checked();
     assert_eq!(port.send(json!({"op":"ping"}))["ok"], true);
+    // The channel ends where the next one begins.
+    sent(&mut port, say("ann", "other", "o1", "elsewhere"));
+    let end = port.send(after(5_990, 50));
+    assert_eq!(numbers(&end), (5_991..=6_000).collect::<Vec<_>>());
+    assert_eq!(end["nextAfter"], Value::Null);
     let reads = fixture.profiled_reads("messages", || {
         for (request, answer) in requests.iter().zip(&answers) {
             assert_eq!(&port.send(request.clone()), answer);
