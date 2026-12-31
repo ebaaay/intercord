@@ -10,7 +10,7 @@
     "node": "^22.18.0 || >=24"
   },
   "scripts": {
-    "test": "node --test apps/vencord/test/*.test.mjs",
+    "test": "node --test apps/vencord/test/*.test.mjs packages/client/test/*.test.mjs",
     "check:sidebar": "node tools/check-sidebar.mjs",
     "typecheck": "tsc --noEmit",
     "typecheck:plugin": "node tools/plugin-types/check.mjs",
