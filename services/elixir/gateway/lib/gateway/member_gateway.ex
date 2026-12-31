@@ -60,6 +60,7 @@ defmodule Intercord.Gateway.MemberGateway do
     DiscordApi,
     Fields,
     Forum,
+    Icon,
     Invites,
     MemberDirectory,
     Messages,
@@ -79,7 +80,7 @@ defmodule Intercord.Gateway.MemberGateway do
 
   @doc "Answer one request. The origin is already checked, the session is not."
   @callback dispatch(Plug.Conn.t(), map, method :: String.t(), path) ::
-              {:ok, term} | {:error, term} | {:upgrade, Plug.Conn.t(), term}
+              {:ok, term} | {:error, term} | {:reply, Plug.Conn.t()} | {:upgrade, Plug.Conn.t(), term}
 
   @doc "Whether the route takes a query string."
   @callback query?(method :: String.t(), path) :: boolean
@@ -148,6 +149,9 @@ defmodule Intercord.Gateway.MemberGateway do
               WebSockAdapter.UpgradeError ->
                 conn |> put_status(400) |> json(%{error: "Bad Request"})
             end
+
+          {:reply, sent} ->
+            sent
 
           {:ok, :empty} ->
             send_resp(conn, 204, "")
@@ -242,6 +246,8 @@ defmodule Intercord.Gateway.MemberGateway do
       ["", "audit-log" | _] -> {:ok, AuditLog}
       ["", "roles" | _] -> {:ok, Roles}
       ["", "role-settings" | _] -> {:ok, RoleChanges}
+      ["", "settings", "icon"] -> {:ok, Icon}
+      ["", "icon" | _] -> {:ok, Icon}
       ["", "settings" | _] -> {:ok, Settings}
       ["", "voice" | _] -> {:ok, Voice}
       ["", "attachments" | _] -> {:ok, Attachments}
@@ -633,6 +639,9 @@ defmodule Intercord.Gateway.MemberGateway do
   def attachment_body(conn) do
     read(conn, &RequestBody.read_slowly(&1, @max_attachment_body, @max_attachment_ms))
   end
+
+  @doc "A picture upload has a 2 MiB JSON body."
+  def icon_body(conn), do: read(conn, &RequestBody.read_slowly(&1, 2 * 1024 * 1024, 45_000))
 
   defp read(conn, read_body) do
     with [type] <- get_req_header(conn, "content-type"),

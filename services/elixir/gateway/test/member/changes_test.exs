@@ -2,7 +2,7 @@ defmodule Intercord.Gateway.Member.ChangesTest do
   use ExUnit.Case, async: false, parameterize: Intercord.Gateway.MemberCase.communities()
   use Intercord.Gateway.MemberCase
 
-  alias Intercord.Gateway.{LiveFeed, MemberGateway, MemberProof, SearchLimit, VoiceLeases}
+  alias Intercord.Gateway.{CommunityIcon, LiveFeed, MemberGateway, MemberProof, MemberStore, SearchLimit, VoiceLeases}
 
   # Whether voice seats end when the route changed something or may have. Use
   # :ends_voice for a route that can take rights from a member.
@@ -20,6 +20,7 @@ defmodule Intercord.Gateway.Member.ChangesTest do
     {"PUT", {:community, "/role-settings/order"}, :channels},
     {"PUT", {:community, "/role-settings/members/:id"}, :channels},
     {"PUT", {:community, "/settings"}, :keeps_voice},
+    {"PUT", {:community, "/settings/icon"}, :keeps_voice},
     {"POST", {:community, "/channel-settings"}, :keeps_voice},
     {"PATCH", {:community, "/channel-settings/:id"}, :channels},
     {"POST", {:community, "/channel-settings/:id/move"}, :channels},
@@ -225,6 +226,8 @@ defmodule Intercord.Gateway.Member.ChangesTest do
          request_id: "r"
        }, [%{revision: 2, retry: false}],
        :told},
+      {"PUT", {:community, "/settings/icon"}, %{from: nil, request_id: "icon-1", data: nil},
+       asked ++ [%{}, %{icon: nil, changed: false, retry: false}], :not_told},
       {"POST", {:community, "/channel-settings"}, %{name: "News", type: "text", parent: nil, request_id: "c"},
        [%{channel: "c-1", retry: false, changed: true, voice: []}], :told},
       {"POST", {:community, "/moderation/timeout-removals"}, %{target: me, target_generation: 3, request_id: "u"},
@@ -501,6 +504,9 @@ defmodule Intercord.Gateway.Member.ChangesTest do
   test "a join, a forum post and every other route that takes no rights keeps calls alive", context do
     start_supervised!({SearchLimit, []})
     {:ok, _, _} = LiveFeed.subscribe_catalog("https://intercord.test", id(), nil)
+    :persistent_term.put({MemberStore, :community_icon}, true)
+    on_exit(fn -> :persistent_term.erase({MemberStore, :community_icon}) end)
+    start_supervised!(CommunityIcon)
     samples = keeping(context)
     keeps = for {method, route, :keeps_voice} <- listed(), do: {method, route}
     voice = for {_, {:community, "/voice/" <> _}} = route <- keeps, do: route

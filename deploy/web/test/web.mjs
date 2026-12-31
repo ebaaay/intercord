@@ -453,6 +453,20 @@ const steps = {
         assert.match(page.body, /^Sign-in is not available right now\. Please wait a moment/);
     },
 
+    async icon() {
+        const s = await standIns();
+        const base = "/v1/communities/" + id;
+        const put = (size, headers) => call(community, base + "/settings/icon", {
+            method: "PUT", headers: { "content-length": size, ...headers }, body: Buffer.alloc(size)
+        });
+        assert.equal((await put(2 * 1024 * 1024)).status, 200);
+        assert.equal((await put(2 * 1024 * 1024 + 1)).status, 413);
+        assert.equal((await put(500_000, { "x-test-stranger": "1" })).status, 401);
+        assert.equal((await call(community, base + "/icon/" + "a".repeat(32))).status, 200);
+        assert.equal(s.seen.filter(line => line === "community PUT " + base + "/settings/icon").length, 1);
+        await s.close();
+    },
+
     async uploads() {
         const waiting = [];
         const s = await standIns(async (name, req) => {
