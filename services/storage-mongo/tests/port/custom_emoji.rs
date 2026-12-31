@@ -139,6 +139,7 @@ fn emoji_follow_the_rights_and_survive_a_crash() {
     let better = rename("bob", &bobs, "retro", "Arcade_1", "b-2");
     assert_eq!(port.send(better.clone()), done(&bobs, true, false));
     assert_eq!(port.send(better), done(&bobs, true, true));
+    port.reject(rename("bob", &bobs, "retro", "other", "b-2"), "conflict");
     port.reject(rename("bob", &bobs, "retro", "late", "b-3"), "conflict");
     let same = rename("bob", &bobs, "Arcade_1", "Arcade_1", "b-3");
     assert_eq!(port.send(same), done(&bobs, false, false));
@@ -203,6 +204,7 @@ fn emoji_follow_the_rights_and_survive_a_crash() {
     );
     let gone = remove("ann", &bobs, "a-1");
     assert_eq!(port.send(gone.clone()), done(&bobs, true, false));
+    port.reject(remove("ann", &cats, "a-1"), "conflict");
     port.reject(remove("ann", &bobs, "a-2"), "not_found");
 
     let log = json!({"op":"audit_log","session":hash("ann"),"limit":50,"action":62});
@@ -214,6 +216,13 @@ fn emoji_follow_the_rights_and_survive_a_crash() {
     let entries = port.send(log)["entries"].clone();
     assert_eq!(entries.as_array().unwrap().len(), 2);
     assert_eq!(entries[1]["changes"], json!([{"key":"name","new":"retro"}]));
+    let log = json!({"op":"audit_log","session":hash("ann"),"limit":50,"action":61});
+    let entries = port.send(log)["entries"].clone();
+    assert_eq!(entries.as_array().unwrap().len(), 3);
+    assert_eq!(
+        entries[0]["changes"],
+        json!([{"key":"name","old":"games","new":"back"}])
+    );
     assert_eq!(written(&db), [6, 6]);
 
     drop((port, rows, db));

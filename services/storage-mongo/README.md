@@ -602,7 +602,8 @@ contain such an emoji. `ping` names them as `customEmoji`.
 - **Pictures** are PNG, JPEG, WebP or GIF of at most 256 KiB. The worker reads the
   type from the bytes. It never decodes a picture. Unlike Discord, it does not make
   a large one smaller, so more than 512 by 512 pixels are `invalid`. The picture of
-  an emoji never changes. A GIF must be complete, with its last byte.
+  an emoji never changes. A GIF must be complete, with its last byte. A JPEG
+  that names more pictures in the same file (`MPF`, as in HDR photos) is `invalid`.
 - **At most 50 still and 50 animated emoji.** The next one is a `conflict`. A GIF is
   animated if it has more than one frame. An animated WebP or PNG counts too.
 - **IDs** hold the time in the layout of Discord's IDs and random bits.

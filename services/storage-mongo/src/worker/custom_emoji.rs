@@ -181,8 +181,14 @@ fn png(bytes: &[u8]) -> Option<Measured> {
     }
 }
 
+/// An index of more pictures in the file (`MPF`) is refused, wherever it is. It
+/// can name one for bright screens, of any size, which Chromium decodes too.
 fn jpeg(bytes: &[u8]) -> Option<Measured> {
     let mut rest = bytes.strip_prefix(b"\xff\xd8")?;
+    let index = |part: &[u8]| part.starts_with(b"\xff\xe2") && part.ends_with(b"MPF\0");
+    if bytes.windows(8).any(index) {
+        return None;
+    }
     loop {
         match *rest {
             [0xff, 0xff, ..] => rest = &rest[1..],
@@ -718,6 +724,11 @@ mod tests {
         is(&gif(&[0]), "image/gif", [2, 3], false);
         is(&gif(&[0, 0]), "image/gif", [2, 3], true);
         is(&gif(&[600]), "image/gif", [601, 3], false);
+        let mut lower = gif(&[0]);
+        let frame = lower.len() - 24;
+        assert_eq!(lower[frame], 0x2c);
+        lower[frame + 3..frame + 5].copy_from_slice(&600_u16.to_le_bytes());
+        is(&lower, "image/gif", [2, 601], false);
         let lossy = b"\0\0\0\x9d\x01\x2a\x02\x40\x03\0";
         is(&webp(b"VP8 ", lossy), "image/webp", [2, 3], false);
         let lossless = b"\x2f\x01\x80\0\0";
@@ -743,8 +754,15 @@ mod tests {
                 assert_eq!(measure(&whole[..end]), None, "{end}");
             }
         }
+        // More pictures, named before or behind the sides.
+        let index = b"\xff\xe2\0\x08MPF\0ab";
+        let mut before = jpeg(0xc0, 1, 1);
+        before.splice(2..2, *index);
+        let behind = [&jpeg(0xc0, 1, 1)[..], index].concat();
         for bad in [
             &gif(&[])[..],
+            &before,
+            &behind,
             &jpeg(0xc3, 1, 1),
             b"\xff\xd8\xff\xdb\0\0\xff\xc0\0\x11\x08\0\x01\0\x01",
             &png(1, 1, &[b"acTL"]),
