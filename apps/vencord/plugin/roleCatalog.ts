@@ -19,6 +19,7 @@ export const rolePermissions = [
     { bit: 2n, name: "Ban Members", detail: "Ban members below the highest assigned role." },
     { bit: 4n, name: "Manage Channels", detail: "Change channels and categories." },
     { bit: 5n, name: "Manage Server", detail: "Change the server name, description and entry policy." },
+    { bit: 7n, name: "View Audit Log", detail: "See who changed what on the server, also in private channels." },
     { bit: 28n, name: "Manage Roles", detail: "Manage roles below the highest assigned role." },
     { bit: 40n, name: "Time Out Members", detail: "Time out members below the highest assigned role." },
     { bit: 3n, name: "Administrator", detail: "Grants all permissions and bypasses channel restrictions. Role rank still applies." }

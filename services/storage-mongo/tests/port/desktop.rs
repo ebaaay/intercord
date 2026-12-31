@@ -250,6 +250,11 @@ fn client_harness(public_key: &Path) {
     for line in io::stdin().lock().lines() {
         match line.unwrap().as_str() {
             "moderation-audit" => moderation_audit(&host.database()),
+            "audit-log" => audit_log(&host.database()),
+            command if command.starts_with("collections-with ") => {
+                let text = command.trim_start_matches("collections-with ");
+                collections_with(&host.database(), text);
+            }
             "media-audit" => media_audit(&host),
             command @ ("ownership-state" | "pin-ownership-proofs") if both => {
                 let db = host.database();
@@ -422,6 +427,42 @@ fn moderation_audit(db: &Database) {
         })
         .collect();
     println!("harness-audit {}", serde_json::json!(receipts));
+}
+
+/// The audit log as it is stored, newest entry first. JavaScript cannot hold
+/// the number of an entry, so it goes as text.
+fn audit_log(db: &Database) {
+    let rows: Vec<_> = db
+        .collection::<Document>("audit_log")
+        .find(doc! {})
+        .sort(doc! {"_id.entry": -1})
+        .run()
+        .checked()
+        .map(|row| {
+            let mut row = row.checked();
+            let entry = row.get_document("_id").unwrap().get_i64("entry").unwrap();
+            let created = row.get_datetime("createdAt").unwrap().timestamp_millis();
+            row.insert("_id", entry.to_string());
+            row.insert("createdAt", created);
+            row
+        })
+        .collect();
+    println!("harness-audit-log {}", serde_json::json!(rows));
+}
+
+/// The names of the collections that hold a text anywhere in a row.
+fn collections_with(db: &Database, text: &str) {
+    assert!(!text.is_empty());
+    let mut names = db.list_collection_names().run().checked();
+    names.sort();
+    names.retain(|name| {
+        ordered_rows(db, name, doc! {}).any(|row| {
+            row.as_bytes()
+                .windows(text.len())
+                .any(|part| part == text.as_bytes())
+        })
+    });
+    println!("harness-collections-with {}", serde_json::json!(names));
 }
 
 fn start_gateway(
