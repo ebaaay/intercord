@@ -24,6 +24,11 @@ import { RowList, useListItem } from "./listNavigator";
 const emptyReply: ReplyDraft = { text: "" };
 const emptyForum: ForumDraft = { title: "", tags: [], content: "", visibility: "public", replies: {} };
 
+// Everything of a post that is sent. The nonce of an attempt belongs to exactly this.
+function postKey({ title, tags, content, visibility }: ForumDraft) {
+    return JSON.stringify([title, tags, content, visibility]);
+}
+
 function ThreadRow({ id, open, children }: { id: string; open: () => void; children: ReactNode; }) {
     return <li><button {...useListItem(id)} role={undefined} className="ic-forum-thread" onClick={open}>{children}</button></li>;
 }
@@ -106,7 +111,7 @@ export function ForumConversation({ room: given, expanded, toggle, restoreAdmiss
         if (!available || !canPost || busy || waitSeconds) return;
         if (!title.trim() || !content.trim()) { setError("Add a title and starter message."); return; }
         if (missingRequired.length) { setError("Select every required tag."); return; }
-        const key = JSON.stringify([title, tags, content, postVisibility]);
+        const key = postKey(draft.forum ?? emptyForum);
         const nonce = attempt?.key === key ? attempt.nonce : crypto.randomUUID();
         change(() => ({ attempt: { key, nonce } }));
         setBusy(true);
@@ -116,8 +121,8 @@ export function ForumConversation({ room: given, expanded, toggle, restoreAdmiss
             const result = unlessLimited(await ForumApi!.forumPost(room.address, server.origin, server.id, channel.id,
                 { nonce, title, tags, content, visibility: postVisibility }, session!.visit));
             const createdVisibility = postVisibility;
-            // The answer can come after leaving, returning and writing something else.
-            change(old => old.attempt?.nonce !== nonce ? {} : old.title === title && old.content === content
+            // The answer can come after leaving, returning and changing any part of the post.
+            change(old => old.attempt?.nonce !== nonce ? {} : postKey(old) === key
                 ? { ...emptyForum, attempt: undefined, replies: old.replies } : { attempt: undefined });
             if (createdVisibility !== visibility) setVisibility(createdVisibility);
             else reloadRef.current.current();

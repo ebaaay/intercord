@@ -410,3 +410,37 @@ test("a forum post still on its way when the view closes is sent again as the sa
     await ui.settle();
     assert.equal(ui.find("Starter message").props.value, "Another post");
 });
+
+// The member sends a post, goes to another channel and back, and changes one choice.
+for (const [changed, visibility, tag, kept] of [
+    ["only the visibility", true, false, true], ["only a tag", false, true, true], ["nothing", false, false, false]
+]) test(`a late answer to a forum post ${kept ? "keeps" : "clears"} the form when ${changed} was changed since`, async () => {
+    const sent = [];
+    const view = await open({
+        general: { type: "forum", canPost: true, forum: { guidelines: "Hi.", tags: [{ id: "bug", name: "Bug" }] } },
+        forum: {
+            forumList: async () => ({ threads: [], nextCursor: null }),
+            forumPost: () => new Promise(resolve => sent.push(resolve))
+        }
+    });
+    const { ui, state } = view;
+    const type = async (label, value) => { ui.find(label).props.onChange({ target: { value } }); await ui.settle(); };
+    const go = async id => { state.select(state.channels.find(channel => channel.id === id)); await ui.settle(); };
+    const boxes = () => ui.all(({ props }) => props.type === "checkbox");
+    const form = () => [
+        ...["New thread title", "Starter message"].map(label => ui.find(label).props.value), ...boxes().map(({ props }) => props.checked)
+    ];
+    await type("New thread title", "My title");
+    await type("Starter message", "A first post");
+    void ui.all(({ type }) => type === "form")[0].props.onSubmit({ preventDefault() {} });
+    await ui.settle();
+    await go("other");
+    await go("general");
+    const [tagBox, privateBox] = boxes();
+    if (tag) tagBox.props.onChange();
+    if (visibility) privateBox.props.onChange({ target: { checked: true } });
+    await ui.settle();
+    sent[0]({ thread: {} });
+    await ui.settle();
+    assert.deepEqual(form(), kept ? ["My title", "A first post", tag, visibility] : ["", "", false, false]);
+});
