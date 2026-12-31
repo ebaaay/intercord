@@ -12,6 +12,7 @@
 //!     rows/<collection>.bson      BSON documents, one after another
 //!     files/<sha256>              attachment files
 //! ```
+mod accept;
 pub(super) mod restore;
 mod saved;
 
@@ -63,6 +64,10 @@ struct Manifest {
     taken_at: String,
     /// Whether the check found no problems.
     sound: bool,
+    /// What it found, as it is printed, and how often. Without this, nobody can
+    /// say later what a collection lacks that was lost as a whole.
+    #[serde(default)]
+    problems: BTreeMap<String, u64>,
     collections: Vec<Rows>,
     /// The size of each file, by its SHA-256.
     attachments: BTreeMap<String, usize>,
@@ -293,6 +298,7 @@ impl Store<'_> {
             community: self.scope.community_id.to_owned(),
             taken_at,
             sound: survey.sound(),
+            problems: accept::by_name(survey.problems()),
             collections,
             attachments,
         })?;

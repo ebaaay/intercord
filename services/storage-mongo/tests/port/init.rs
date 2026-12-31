@@ -135,8 +135,9 @@ const REFUSALS: &[(&str, &str)] = &[
          intercord-mongo --verify\n       \
          intercord-mongo --backup <directory>\n       \
          intercord-mongo --check-backup <backup> [<earlier backup>]\n       \
-         intercord-mongo --restore <backup>\n       \
-         intercord-mongo --remove-unfinished-restore <backup>\n\n\
+         intercord-mongo --restore <backup> [--accept-problems <code>]\n       \
+         intercord-mongo --remove-unfinished-restore <backup> \
+         [--accept-problems <code>]\n\n\
          --join applies once the owner has joined with the invite that --init shows:\n  \
          --join open    anyone can join\n  \
          --join invite  people need an invite, which the owner can create through the host",

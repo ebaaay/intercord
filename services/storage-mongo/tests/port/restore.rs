@@ -112,7 +112,7 @@ pub struct Source {
 }
 
 impl Source {
-    fn create() -> Self {
+    pub fn create() -> Self {
         let fixture = Fixture::create();
         let mut port = populate(&fixture);
         let long = "bG9uZ2Vy".repeat(500);
@@ -342,7 +342,7 @@ fn a_refused_restore_changes_nothing() {
         (
             "audit",
             |manifest, _| manifest["sound"] = json!(false),
-            "if you accept them.",
+            "backup: problems that it does not name",
         ),
         (
             "nonces",

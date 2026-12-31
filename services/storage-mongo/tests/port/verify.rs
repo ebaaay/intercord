@@ -1817,11 +1817,19 @@ fn changed_messages(fixture: &Fixture, db: &Database) {
     spoil(fixture, db, "messages", gap, |rows| {
         rows.remove(0);
     });
+    // The author's own deletion has no other trace, so it can have been a
+    // moderator's whose record is lost too.
     let deletion = "nonces: deletions without a receipt: 1";
-    spoil(fixture, db, "nonces", deletion, |rows| {
-        let place = rows.iter().position(kind("delete")).unwrap();
-        rows.remove(place);
-    });
+    let unknown = "audit: deletions that nothing says who asked for: 1";
+    for (author, problem) in [('a', deletion), ('b', unknown)] {
+        spoil(fixture, db, "nonces", problem, |rows| {
+            let of = |row: &Document| {
+                row.get_document("_id").unwrap().get_str("author") == Ok(&member(author))
+            };
+            let place = rows.iter().position(|row| kind("delete")(row) && of(row));
+            rows.remove(place.unwrap());
+        });
+    }
     // The hash of a deleted text would confirm a guess at it.
     let still = "nonces: receipts that still describe a deleted message: 1";
     let bare = |row: &Document| !row.contains_key("kind") && !row.contains_key("hash");
@@ -1870,7 +1878,7 @@ fn changed_messages(fixture: &Fixture, db: &Database) {
         let row = doc! {"_id":row.get("_id")};
         assert_eq!(reactions.delete_one(row).run().checked().deleted_count, 1);
     }
-    let gone = "message_reactions: reactions to a message that is gone";
+    let gone = "messages: messages that are missing at the end of a channel";
     spoil_each(
         fixture,
         db,
