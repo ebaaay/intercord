@@ -8,6 +8,7 @@ on:
       - deploy/host/**
       - deploy/lib/**
       - deploy/web/**
+      - docs/backup-and-restore.md
       - deploy/intercord-web.service
       - deploy/intercord-db.service
       - deploy/intercord-host.service
@@ -28,6 +29,7 @@ on:
       - deploy/host/**
       - deploy/lib/**
       - deploy/web/**
+      - docs/backup-and-restore.md
       - deploy/intercord-web.service
       - deploy/intercord-db.service
       - deploy/intercord-host.service
@@ -83,6 +85,10 @@ jobs:
         run: >-
           sudo env "RUNNER_ENVIRONMENT=$RUNNER_ENVIRONMENT" "PATH=$RUNNER_TEMP/mongosh:$PATH"
           deploy/host/test/units.sh "$RUNNER_TEMP/build" "$RUNNER_TEMP/mongod/mongod" "$(command -v node)"
+      - name: Every command of the guide to backups
+        run: >-
+          sudo env "RUNNER_ENVIRONMENT=$RUNNER_ENVIRONMENT" "PATH=$RUNNER_TEMP/mongosh:$PATH"
+          deploy/host/test/guide.sh "$RUNNER_TEMP/build" "$RUNNER_TEMP/mongod/mongod" "$(command -v node)"
       # As in a Proxmox container with nesting, where some limits cannot work.
       - name: The same in a container
         run: |

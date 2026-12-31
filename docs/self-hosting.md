@@ -217,28 +217,7 @@ Always run the services as these units. A sign-in service that was started by ha
 
 **An update of the community host can need [an upgrade of the database](../deploy/host/README.md#upgrade-the-database).** `install` does not do that by itself. It says that the new version does not work, and the messages of `intercord-host` say that the community needs an upgrade.
 
-<!-- Backup and restore go here, with the timer. -->
-
-**There is no backup command yet.** Until there is one, stop the host and copy its data and keys to a private place, as root:
-
-```sh
-systemctl stop intercord-host intercord-db
-(umask 077; tar -cf /root/community.tar /var/lib/intercord-host /etc/intercord-host)
-systemctl start intercord-db intercord-host
-```
-
-This file holds every message and every key of the community.
-
-To restore it, on this machine or a new one, do steps 1 and 2. If there is still a community on the machine that you want to replace, stop it and move `/etc/intercord-host` and `/var/lib/intercord-host` away first. Then install the host, but **do not run `setup` or `mongo --init`**, because the backup brings its own keys and data:
-
-```sh
-deploy/host/intercord-host.sh install /home/you/intercord-build /root/programs/mongodb-linux-x86_64-debian12-8.0.40/bin/mongod
-tar -C / -xpf /root/community.tar
-systemctl enable --now intercord-db intercord-host
-curl -f --retry 30 --retry-delay 1 --retry-all-errors --unix-socket /run/intercord-gateway/web.sock http://localhost/health
-```
-
-The last line waits up to half a minute and answers when the community is back. On a new machine, continue with [step 5](#5-open-it). On the same one, run `systemctl restart intercord-web`. Everything that happened after the backup is gone, and people have to sign in again.
+**[Save the community every day](backup-and-restore.md) and keep a copy on another machine.** As root, `deploy/host/intercord-host.sh backup` does the first part while the community runs. The same page says how to restore it, here or on a new machine.
 
 If you run the sign-in service, [back up its keys](../deploy/identity/README.md#back-up-and-restore-the-keys) too. Without its `member-key`, nobody gets back into any community.
 

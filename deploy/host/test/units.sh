@@ -25,8 +25,12 @@ report() {
     # MongoDB writes a lot. Only warnings and errors.
     journalctl --no-pager -o cat -n 400 -u intercord-db | grep -vE '"s":"[ID]' | tail -20 | cut -c1-400
 }
-trap 'status=$?; if ((status)); then report || true; fi; exit $status' EXIT
-fail() { echo "FAILED: $*" >&2; exit 1; }
+# The report is long, so the reason comes once more after it.
+failed=
+set -E
+trap 'failed="line $LINENO: $BASH_COMMAND"' ERR
+trap 'status=$?; if ((status)); then report || true; echo "FAILED: $failed" >&2; fi; exit $status' EXIT
+fail() { failed=$*; echo "FAILED: $*" >&2; exit 1; }
 # The command must fail and say this.
 refused() {
     local text=$1
@@ -139,7 +143,7 @@ folder=\$(dirname "\$(readlink /proc/\$\$/fd/1)")
 exec $(command -v openssl) "\$@"
 SHIM
 chmod 755 "$work"/bin/*
-refused 'Run setup again' env "PATH=$work/bin:$PATH" "${tool[@]}" setup $origin https://id.unregisteredzone "$work/id-public"
+refused 'Run the same command again' env "PATH=$work/bin:$PATH" "${tool[@]}" setup $origin https://id.unregisteredzone "$work/id-public"
 [[ ! -e $etc/host.env ]] || fail 'an unfinished setup looks finished'
 refused 'setup first' "${tool[@]}" mongo --check
 # No other user of this machine can take the empty database.
@@ -220,8 +224,9 @@ for unit in intercord-db intercord-host; do
     systemctl disable $unit 2>/dev/null
 done
 # Only the database has a port, so no remote control of Erlang either.
-[[ $(ss -Hltnp | grep -E 'mongod|beam.smp|epmd' | awk '{print $4}' | sort | tr '\n' ' ') == '127.0.0.1:27018 ' ]] ||
-    fail "it listens elsewhere: $(ss -Hltnp | grep -E 'mongod|beam.smp|epmd')"
+# Another MongoDB on this machine is not ours.
+listens() { ss -Hltne | grep -E "uid:$(id -u intercord-host)( |\$)"; }
+[[ $(listens | awk '{print $4}' | sort | tr '\n' ' ') == '127.0.0.1:27018 ' ]] || fail "it listens elsewhere: $(listens)"
 
 echo '== nobody else can take their places'
 answers() { # USER GROUP: whether this user reaches the gateway
@@ -355,7 +360,8 @@ for unit in intercord-db intercord-host; do
         >/etc/systemd/system/$unit.service.d/probe.conf
     systemctl daemon-reload
     systemctl start $unit || true
-    probed() { journalctl --no-pager -o cat _SYSTEMD_UNIT=$unit.service | sed -n 's/^probe //p' | grep .; }
+    run=$(show $unit InvocationID)
+    probed() { journalctl --no-pager -o cat "_SYSTEMD_INVOCATION_ID=$run" | sed -n 's/^probe //p' | grep .; }
     settle probed || fail "the probe in $unit did not run"
     probed >"$work/inside"
     python3 - "$work" "$container" <<'PY' || fail "the sandbox of $unit lets it do more"
@@ -371,6 +377,7 @@ PY
     rm -r "/etc/systemd/system/${unit:?}.service.d"
 done
 kill "$listener"
+ip address del 169.254.7.7/32 dev lo
 rm -r /opt/intercord-host/probe-folder /opt/intercord-host/probe.py /var/lib/intercord-host/probe-program
 systemctl daemon-reload
 systemctl reset-failed intercord-db intercord-host 2>/dev/null || true

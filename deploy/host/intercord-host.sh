@@ -8,6 +8,7 @@ here=$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")
 opt=/opt/intercord-host
 etc=/etc/intercord-host
 data=/var/lib/intercord-host
+backups=/var/backups/intercord-host
 units=(intercord-host.service intercord-db.service)
 # The thumbnail service. intercord-host.service wants its socket, so it needs no
 # command to start. Its unit names these two places: the first leads to the
@@ -23,8 +24,12 @@ usage() {
   install BUILD MONGOD              copy a finished build and a mongod, then switch to them
   setup ORIGIN ISSUER PUBLIC-KEY [SLUG] [OLD-SLUGS]
                                     make the keys, the settings and the database user, once
+  setup-from BACKUP ISSUER PUBLIC-KEY [SLUG] [OLD-SLUGS]
+                                    the same for the community of a backup, with new keys
   mongo ARGUMENTS                   run intercord-mongo with the settings of this host,
                                     such as: mongo --init --name "Retro Games" --join open
+  backup                            save the community into /var/backups/intercord-host
+  set-aside                         move the data away and start an empty database
   rollback                          switch back to the last version that worked
   remove                            remove the programs and units, keep data, keys and settings
   delete-data ORIGIN                after remove: delete all of this community for good'
@@ -93,14 +98,39 @@ secret() { # NAME COMMAND...
 }
 password() { printf %s "$(openssl rand -hex 32)"; }
 
+socket=/run/intercord-host/mongodb-27018.sock
+installed() { [[ -e $opt/current ]] || fail 'Run intercord-host.sh install first.'; }
+find_mongosh() {
+    mongosh=$(command -v mongosh) || fail 'mongosh is needed for this step only. Get it from mongodb.com.'
+}
+# Start a database without data and make its user, with the keys that are there.
+new_database() {
+    local tools
+    # Only root can write to /var/lib, so this cannot be a link.
+    install -d -o intercord-host -g intercord-host -m 700 "$data"
+    systemctl start intercord-db || true
+    for _ in {1..60}; do [[ ! -S $socket ]] || break; sleep 1; done
+    [[ -S $socket ]] || fail 'The database did not start. See: journalctl -u intercord-db'
+    # A copy, because this user may not reach the original, and a home for it.
+    tools=$(mktemp -d)
+    # shellcheck disable=SC2064 # The folder is known now.
+    trap "rm -rf -- '${tools:?}'" EXIT
+    chmod 711 "$tools"
+    install -m 755 "$(readlink -f -- "$mongosh")" "$tools/mongosh"
+    install -d -o intercord-host -m 700 "$tools/home"
+    as_host env -i "HOME=$tools/home" "INTERCORD_SOCKET=$socket" INTERCORD_DB_PORT=27018 "INTERCORD_ETC=$etc" \
+        "$tools/mongosh" --quiet --nodb --norc --eval "$(<"$here/db-setup.js")" >/dev/null ||
+        fail 'The database user could not be made. Run the same command again.'
+}
+
 setup() {
-    local origin=$1 issuer=$2 public=$3 slug=community old_slugs= address socket mongosh tools
+    local origin=$1 issuer=$2 public=$3 slug=community old_slugs= address
     local LC_ALL=C old
     (( $# < 4 )) || slug=$4
     (( $# < 5 )) || old_slugs=$5
-    [[ -e $opt/current ]] || fail 'Run intercord-host.sh install first.'
+    installed
     [[ ! -e $etc/host.env ]] || fail "$etc is already set up. Nothing was changed."
-    mongosh=$(command -v mongosh) || fail 'mongosh is needed for this step only. Get it from mongodb.com.'
+    find_mongosh
     for address in "$origin" "$issuer"; do
         [[ $address =~ ^https://[a-z0-9.-]+$ ]] || fail "$address is not an address such as https://community.example."
     done
@@ -130,28 +160,60 @@ setup() {
     secret db-keyfile password
     secret db-password password
     secret member-key openssl rand 32
-    # The folder above belongs to root, so this one cannot be a link.
-    install -d -o intercord-host -g intercord-host -m 700 "$data"
-    systemctl start intercord-db || true
-    socket=/run/intercord-host/mongodb-27018.sock
-    for _ in {1..60}; do [[ ! -S $socket ]] || break; sleep 1; done
-    [[ -S $socket ]] || fail 'The database did not start. See: journalctl -u intercord-db'
-    # A copy, because this user may not reach the original, and a home for it.
-    tools=$(mktemp -d)
-    # shellcheck disable=SC2064 # The folder is known now.
-    trap "rm -rf -- '${tools:?}'" EXIT
-    chmod 711 "$tools"
-    install -m 755 "$(readlink -f -- "$mongosh")" "$tools/mongosh"
-    install -d -o intercord-host -m 700 "$tools/home"
-    as_host env -i "HOME=$tools/home" "INTERCORD_SOCKET=$socket" INTERCORD_DB_PORT=27018 "INTERCORD_ETC=$etc" \
-        "$tools/mongosh" --quiet --nodb --norc --eval "$(<"$here/db-setup.js")" >/dev/null ||
-        fail 'The database user could not be made. Run setup again.'
+    new_database
     secret mongo-uri printf %s "mongodb://intercord_app:$(<"$etc/db-password")@${socket//\//%2F}/intercord?authSource=intercord&replicaSet=intercord&directConnection=true"
     # Last, because this file marks a finished setup.
     printf 'INTERCORD_ORIGIN=%s\nINTERCORD_ID_ISSUER=%s\nINTERCORD_COMMUNITY_ID=%s\nINTERCORD_COMMUNITY_SLUG=%s\nINTERCORD_COMMUNITY_OLD_SLUGS=%s\n' \
-        "$origin" "$issuer" "$(</proc/sys/kernel/random/uuid)" "$slug" "$old_slugs" >"$etc/.host.env"
+        "$origin" "$issuer" "${community:-$(</proc/sys/kernel/random/uuid)}" "$slug" "$old_slugs" >"$etc/.host.env"
     mv "$etc/.host.env" "$etc/host.env"
-    echo "Set up $etc. Now create the community with: ${0##*/} mongo --init"
+    if [[ -n $community ]]; then
+        echo "Set up $etc. Now restore the community with: ${0##*/} mongo --restore"
+    else
+        echo "Set up $etc. Now create the community with: ${0##*/} mongo --init"
+    fi
+}
+
+# The ID and the address come from the backup. --restore refuses any others.
+community=
+setup_from() {
+    field() { sed -nE "s/^  \"$1\": \"([a-z0-9:/.-]+)\",\$/\1/p" "$2/manifest.json"; }
+    [[ -f $1/manifest.json ]] || fail "$1 is not a backup."
+    community=$(field community "$1")
+    [[ $community =~ ^[a-z0-9-]+$ ]] || fail "$1 is not a backup."
+    setup "$(field origin "$1")" "${@:2}"
+}
+
+backup() {
+    [[ -e $etc/host.env ]] || fail 'Run intercord-host.sh setup first.'
+    install -d -o intercord-host -g intercord-host -m 700 "$backups"
+    mongo --backup "$backups"
+}
+
+# For a restore on the same machine, also after one that was interrupted.
+set_aside() {
+    local old disk=
+    installed
+    [[ -e $etc/mongo-uri && -e $etc/host.env ]] || fail 'Run intercord-host.sh setup first.'
+    [[ $(state intercord-host ActiveState) == @(inactive|failed) ]] ||
+        fail 'Stop the host first: systemctl stop intercord-host. Nothing was changed.'
+    find_mongosh
+    [[ ! -L $data ]] || fail "$data is a link, and its target would stay in use. Nothing was changed. Mount the disk at $data itself."
+    # A disk stays where it is mounted. An empty one can be used as it is.
+    if mountpoint -q "$data"; then
+        [[ -z $(find "$data" -mindepth 1 -maxdepth 1 ! -name lost+found) ]] ||
+            fail "$data is a disk of its own and cannot be moved. Nothing was changed. Stop intercord-db, mount the disk at another place to keep it, and mount an empty one here if you want. Then run this again."
+        disk=1
+    fi
+    umask 022
+    lock "$etc"
+    old=$data.old-$(date -u +%Y%m%dT%H%M%SZ)
+    systemctl stop intercord-db
+    if [[ -z $disk && -e $data ]]; then
+        mv -T -- "$data" "$old"
+        echo "The data is now in $old."
+    fi
+    new_database
+    echo "The database is empty. Now restore the community with: ${0##*/} mongo --restore"
 }
 
 mongo() {
@@ -170,10 +232,11 @@ delete_data() {
     if [[ -e $etc/host.env ]]; then
         grep -xF "INTERCORD_ORIGIN=$1" "$etc/host.env" >/dev/null || fail 'This host serves another address. Nothing was deleted.'
     fi
-    rm -rf -- /var/lib/intercord-host /etc/intercord-host
+    rm -rf -- /var/lib/intercord-host /var/lib/intercord-host.old-* /etc/intercord-host
     remove_overrides
     if getent passwd intercord-host >/dev/null; then userdel intercord-host; fi
     echo "Deleted the community of $1, its files, its keys and the settings."
+    [[ ! -e $backups ]] || echo "Its backups are still in $backups."
 }
 
 case "${1:-} $#" in
@@ -181,8 +244,11 @@ case "${1:-} $#" in
 'setup 4') setup "$2" "$3" "$4" ;;
 'setup 5') setup "$2" "$3" "$4" "$5" ;;
 'setup 6') setup "$2" "$3" "$4" "$5" "$6" ;;
+setup-from\ [456]) setup_from "${@:2}" ;;
 'mongo 1') usage ;;
 mongo\ *) mongo "${@:2}" ;;
+'backup 1') backup ;;
+'set-aside 1') set_aside ;;
 'rollback 1') rollback ;;
 'remove 1')
     remove_releases

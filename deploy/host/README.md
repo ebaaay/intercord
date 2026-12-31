@@ -83,9 +83,9 @@ If `--upgrade` says that MongoDB is not available, the database is still startin
 
 To stay on the old version instead, run `rollback` before `--upgrade`. If you went back later, run `--upgrade` again when you return to the new version.
 
-<!-- Backup and restore go here. -->
+### Back up and restore
 
-There is no backup command yet. Until there is one, stop both units and copy `/var/lib/intercord-host` and `/etc/intercord-host` together to a private place.
+`deploy/host/intercord-host.sh backup` saves the community into `/var/backups/intercord-host` while it runs. [The guide](../../docs/backup-and-restore.md) says where to keep copies, how to check them, and how to restore one on this or a new machine.
 
 ## Remove it
 
@@ -93,7 +93,7 @@ There is no backup command yet. Until there is one, stop both units and copy `/v
 deploy/host/intercord-host.sh remove
 ```
 
-This removes the programs and units. The empty group `intercord` stays, because other Intercord services can use it. The community stays, and installing again continues with it. Only this second command deletes the messages, members, files, keys and your settings from `systemctl edit`, and it needs the exact address:
+This removes the programs and units. The empty group `intercord` stays, because other Intercord services can use it. The community stays, and installing again continues with it. Only this second command deletes the messages, members, files, keys, what `set-aside` kept and your settings from `systemctl edit`, and it needs the exact address. It leaves the backups in `/var/backups/intercord-host`:
 
 ```sh
 deploy/host/intercord-host.sh delete-data https://community.example
