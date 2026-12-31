@@ -63,6 +63,47 @@ runs_current() {
     # The start script of the gateway replaces itself with the Erlang machine.
     [[ $(readlink "/proc/$(show intercord-host MainPID)/exe") == "$(current)/gateway/"*beam.smp ]]
 }
+media=/run/intercord-media.sock
+# The gateway's own code asks for a thumbnail, in place of the gateway in its
+# unit: with its user, groups, sandbox and settings.
+thumbnail() { # RESULT
+    local run
+    cat >/opt/intercord-host/ask.exs <<'ELIXIR'
+alias Intercord.Gateway.{MemberConfig, Thumbnails}
+{:ok, _} = Thumbnails.start_link(address: {:local, MemberConfig.load!().media_socket}, port: 0)
+chunk = fn type, data -> <<byte_size(data)::32, type::binary, data::binary, :erlang.crc32([type, data])::32>> end
+pixels = :zlib.compress(:binary.copy(<<0, :binary.copy(<<200, 80, 40>>, 1000)::binary>>, 500))
+png = <<0x89, "PNG\r\n", 0x1A, "\n">> <> chunk.("IHDR", <<1000::32, 500::32, 8, 2, 0, 0, 0>>) <>
+  chunk.("IDAT", pixels) <> chunk.("IEND", "")
+case Thumbnails.make(png, "somebody") do
+  {:ok, made} -> IO.puts("thumbnail #{made.type} #{made.width}x#{made.height}")
+  {:error, reason} -> IO.puts("thumbnail #{inspect(reason)}")
+end
+ELIXIR
+    systemctl stop intercord-host
+    mkdir -p /etc/systemd/system/intercord-host.service.d
+    printf '[Service]\nExecStart=\nExecStart=%s eval "Code.eval_file(~s(/opt/intercord-host/ask.exs))"\nRestart=no\n' \
+        /opt/intercord-host/current/gateway/bin/intercord_host >/etc/systemd/system/intercord-host.service.d/ask.conf
+    systemctl daemon-reload
+    systemctl start intercord-host
+    run=$(show intercord-host InvocationID)
+    said() { journalctl --no-pager -o cat "_SYSTEMD_INVOCATION_ID=$run" | sed -n 's/^thumbnail //p' | grep .; }
+    settle said || fail 'nobody asked for a thumbnail'
+    [[ $(said) == "$1" ]] || fail "the thumbnail service: $(said)"
+    rm -r /etc/systemd/system/intercord-host.service.d /opt/intercord-host/ask.exs
+    systemctl daemon-reload
+    systemctl reset-failed intercord-host 2>/dev/null || true
+    systemctl restart intercord-host
+    settle healthy || fail 'no answer after a thumbnail'
+}
+# What an update must leave as it is, apart from the programs.
+installed() {
+    secrets
+    getent passwd intercord-host
+    getent group intercord intercord-host
+    sha256sum /etc/systemd/system/intercord-*
+    stat -c '%a %U %G %N' /usr/local/lib/intercord{,/*} /var/lib/intercord-media /var/lib/intercord-host $media
+}
 # An unprivileged container may not filter addresses, and shares some settings
 # of the kernel with its host.
 container=$(systemd-detect-virt --container || true)
@@ -78,7 +119,7 @@ refused 'MongoDB 8.0 is needed' "${tool[@]}" install "$build" /bin/true
 # Under another file name, as people may save it.
 cp "$mongod" "$work/mongod-8"
 "${tool[@]}" install "$build" "$work/mongod-8"
-systemd-analyze verify /etc/systemd/system/intercord-{db,host}.service
+systemd-analyze verify /etc/systemd/system/intercord-{db,host}.service /etc/systemd/system/intercord-media.socket
 refused 'setup first' "${tool[@]}" mongo --check
 refused 'different addresses' "${tool[@]}" setup $origin $origin "$work/id-public"
 refused 'community slug' "${tool[@]}" setup $origin https://id.unregisteredzone "$work/id-public" BadSlug
@@ -194,6 +235,73 @@ if setpriv --reuid=nobody --regid=intercord-host --clear-groups touch /run/inter
 # What else that group may read: only what the gateway writes for itself, and nothing in there.
 others=$(find /etc/intercord-host /var/lib/intercord-host /run/intercord-host /run/intercord-gateway -group intercord-host -perm /g+rwx ! -path /run/intercord-gateway ! -path $socket)
 [[ -z $others ]] || fail "the group can use: $others"
+
+echo '== only the gateway reaches the thumbnail service'
+[[ $(stat -c '%a %U %G' $media) == '660 root intercord' ]] || fail 'wrong rights on the thumbnail socket'
+thumbnail 'image/jpeg 512x256'
+[[ -z $(show intercord-db SupplementaryGroups) ]] || fail 'the database can use the thumbnail service'
+connects() { # USER GROUP [GROUPS]
+    setpriv --reuid="$1" --regid="$2" "${3:---clear-groups}" \
+        python3 -c "import socket; socket.socket(socket.AF_UNIX).connect('$media')"
+}
+connects nobody nogroup "--groups=$(getent group intercord | cut -d: -f3)" || fail 'the group does not open the thumbnail service'
+refused PermissionError connects nobody nogroup
+# The web server's user is in this group.
+refused PermissionError connects nobody intercord-host
+refused PermissionError connects intercord-host intercord-host
+
+echo '== the thumbnail service sees nothing of the community'
+cat >/opt/intercord-host/media-probe.py <<'PYTHON'
+import json, os, socket
+works = []
+def attempt(name, action):
+    try:
+        action()
+        works.append(name)
+    except OSError:
+        pass
+def reach(family, address):
+    with socket.socket(family) as client:
+        client.settimeout(3)
+        client.connect(address)
+for file in ("/etc/intercord-host/host.env", "/etc/intercord-host/mongo-uri", "/etc/passwd"):
+    attempt(file, lambda: open(file).read())
+for folder in ("/var/lib/intercord-host", "/opt/intercord-host/releases", "/run/intercord-host"):
+    attempt(folder, lambda: os.listdir(folder))
+attempt("database", lambda: reach(socket.AF_UNIX, "/run/intercord-host/mongodb-27018.sock"))
+attempt("gateway", lambda: reach(socket.AF_UNIX, "/run/intercord-gateway/web.sock"))
+attempt("network", lambda: reach(socket.AF_INET, ("127.0.0.1", 4446)))
+print(json.dumps(works), flush=True)
+PYTHON
+python3 -c 'import socket, time; s = socket.create_server(("127.0.0.1", 4446)); time.sleep(600)' &
+listener=$!
+sleep 1
+[[ $(python3 -I /opt/intercord-host/media-probe.py | tr -cd , | wc -c) == 8 ]] || fail 'the probe does not work without the sandbox either'
+probe_unit=/etc/systemd/system/intercord-media@.service.d
+mkdir "$probe_unit"
+printf '[Service]\nBindReadOnlyPaths=/usr/bin /opt/intercord-host/media-probe.py\nExecPaths=/usr/bin\nExecStart=\nExecStart=/usr/bin/python3 -I /opt/intercord-host/media-probe.py\n' >"$probe_unit/probe.conf"
+systemctl daemon-reload
+probed() {
+    python3 -c "import socket; s = socket.socket(socket.AF_UNIX); s.connect('$media'); print(s.makefile().read(), end='')" >"$work/media" && [[ -s $work/media ]]
+}
+settle probed || fail 'the probe in the thumbnail service did not run'
+[[ $(<"$work/media") == '[]' ]] || fail "the thumbnail service can use: $(<"$work/media")"
+kill "$listener"
+rm -r "$probe_unit" /opt/intercord-host/media-probe.py
+systemctl daemon-reload
+
+echo '== the host works without the thumbnail service'
+systemctl stop intercord-media.socket
+mkdir "$work/media-units"
+mv /etc/systemd/system/intercord-media* "$work/media-units/"
+systemctl daemon-reload
+systemctl restart intercord-host
+settle healthy || fail 'the host needs the thumbnail service'
+person resume
+person read 'before the restart'
+thumbnail ':unavailable'
+mv "$work"/media-units/* /etc/systemd/system/
+systemctl daemon-reload
 systemctl stop intercord-host intercord-db
 for folder in /run/intercord-gateway /run/intercord-host; do
     [[ ! -e $folder ]] || fail "$folder is left"
@@ -354,11 +462,37 @@ echo '== update and go back'
 # first install of a version that supports configurable slugs.
 sed -i '/^INTERCORD_COMMUNITY_SLUG=/d; /^INTERCORD_COMMUNITY_OLD_SLUGS=/d' "$etc/host.env"
 secrets >"$work/secrets"
+# It has no thumbnail service either.
+systemctl stop intercord-host intercord-media.socket
+rm "$(current)"/{intercord-media,units/intercord-media*} /etc/systemd/system/intercord-media*
+rm -r /usr/local/lib/intercord /var/lib/intercord-media
+groupdel intercord
+sed -i '/intercord-media/d; /^SupplementaryGroups=/d' "$(current)/units/intercord-host.service"
+cp "$(current)/units/intercord-host.service" /etc/systemd/system/
+systemctl daemon-reload
+systemctl start intercord-host
+settle healthy || fail 'the old host does not answer'
+old=$(current) pid=$(show intercord-host MainPID)
+cp -a "$build" "$work/unfinished"
+rm "$work/unfinished/intercord-media"
+refused 'not a finished build' "${tool[@]}" install "$work/unfinished" "$mongod"
+[[ $(current) == "$old" && $(show intercord-host MainPID) == "$pid" ]] || fail 'an unfinished build touched the running host'
 before=$(readlink /opt/intercord-host/current)
 "${tool[@]}" install "$build" "$mongod"
 [[ $(readlink /opt/intercord-host/current) != "$before" ]] || fail 'no new version'
 runs_current || fail 'an old program still runs after an update'
 assert_default retro
+thumbnail 'image/jpeg 512x256'
+"${tool[@]}" rollback
+[[ $(current) == "$old" ]] || fail 'not the version without the thumbnail service'
+[[ -z $(find /etc/systemd/system /run -name 'intercord-media*') ]] || fail 'the older version still has the thumbnail service'
+person resume
+person read 'after a crash'
+"${tool[@]}" rollback
+thumbnail 'image/jpeg 512x256'
+installed >"$work/installed"
+"${tool[@]}" install "$build" "$mongod"
+installed | diff "$work/installed" - || fail 'installing the same version again changed something'
 good=$(current)
 person resume
 person read 'after a crash'
@@ -420,7 +554,7 @@ person read 'before the restart'
 refused 'another address' "${tool[@]}" delete-data https://other.unregisteredzone
 [[ -d /var/lib/intercord-host/db ]] || fail 'a refused delete removed data'
 "${tool[@]}" delete-data $origin
-[[ -z $(find /etc /opt /var/lib /run -name '*intercord*' 2>/dev/null) ]] || fail 'something is left'
+[[ -z $(find /etc /opt /var/lib /run /usr/local -name '*intercord*' 2>/dev/null) ]] || fail 'something is left'
 [[ -z $(pgrep -u intercord-host 2>/dev/null) ]] || fail 'something still runs'
 if getent passwd intercord-host >/dev/null; then fail 'the user is left'; fi
 rm -rf -- "${work:?}"

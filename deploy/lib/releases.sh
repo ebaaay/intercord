@@ -2,6 +2,8 @@
 # scripts in deploy/identity and deploy/host, which set
 #   opt       the folder of the versions, such as /opt/intercord-id
 #   units     the unit files of the service, which belong to a version too
+#   extras    more unit files, if any. Older versions may be without them, and
+#             the service works without them
 # and define
 #   stopped   whether the service was stopped on purpose
 #   works     whether the running service works
@@ -13,6 +15,7 @@
 #                               worked, if there is any
 
 unit_folder=${unit_folder:-/etc/systemd/system}
+[[ -v extras ]] || extras=()
 staging=''
 
 fail() { echo "$*" >&2; exit 1; }
@@ -59,9 +62,25 @@ point() {
     mv -T "$opt/.link" "$opt/$1"
 }
 
+# Stop a unit and take its file away.
+remove_unit() {
+    # A template such as name@.service stands for all that it started.
+    local unit=$1 running=${1/@./@*.}
+    # Also when somebody has deleted the unit file while it runs.
+    systemctl stop "$running" 2>/dev/null || true
+    if systemctl is-active --quiet "$running"; then fail "$unit does not stop. Nothing more was removed."; fi
+    # Nobody can enable a template itself.
+    [[ ! -e $unit_folder/$unit || $unit == *@.* ]] || systemctl disable "$unit"
+    rm -f -- "${unit_folder:?}/${unit:?}" "${unit_folder:?}/.${unit:?}.new"
+}
+
 use_release() {
     local unit
-    for unit in "${units[@]}"; do
+    for unit in "${extras[@]}"; do
+        [[ -e $opt/$1/units/$unit ]] || remove_unit "$unit"
+    done
+    for unit in "${units[@]}" "${extras[@]}"; do
+        [[ -e $opt/$1/units/$unit || " ${extras[*]} " != *" $unit "* ]] || continue
         install -m 644 "$opt/$1/units/$unit" "$unit_folder/.$unit.new"
         mv "$unit_folder/.$unit.new" "$unit_folder/$unit"
     done
@@ -84,7 +103,7 @@ start_release() {
 finish_release() {
     local unit name before old keep
     mkdir "$staging/units"
-    for unit in "${units[@]}"; do install -m 644 "$1/$unit" "$staging/units/"; done
+    for unit in "${units[@]}" "${extras[@]}"; do install -m 644 "$1/$unit" "$staging/units/"; done
     name=releases/$(date -u +%Y%m%dT%H%M%SZ)-$RANDOM
     before=$(target current)
     # A version that somebody started by hand and that works now is good too.
@@ -122,21 +141,15 @@ rollback() {
 # Stop everything and take away the programs and units.
 remove_releases() {
     local unit
-    for unit in "${units[@]}"; do
-        # Also when somebody has deleted the unit file while it runs.
-        systemctl stop "$unit" 2>/dev/null || true
-        if systemctl is-active --quiet "$unit"; then fail "$unit does not stop. Nothing was removed."; fi
-        [[ ! -e $unit_folder/$unit ]] || systemctl disable "$unit"
-        rm -f -- "${unit_folder:?}/${unit:?}" "${unit_folder:?}/.${unit:?}.new"
-    done
+    for unit in "${units[@]}" "${extras[@]}"; do remove_unit "$unit"; done
     systemctl daemon-reload
-    systemctl reset-failed "${units[@]}" 2>/dev/null || true
+    systemctl reset-failed "${units[@]}" "${extras[@]}" 2>/dev/null || true
     rm -rf -- "${opt:?}"
 }
 
 # Settings from `systemctl edit`. They go with the data, not with the programs.
 remove_overrides() {
     local unit
-    for unit in "${units[@]}"; do rm -rf -- "${unit_folder:?}/${unit:?}.d"; done
+    for unit in "${units[@]}" "${extras[@]}"; do rm -rf -- "${unit_folder:?}/${unit:?}.d"; done
     systemctl daemon-reload
 }

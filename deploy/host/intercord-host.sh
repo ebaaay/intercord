@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Install, set up, update, go back or remove one community host: MongoDB, the
-# storage worker and the gateway. Run as root. See README.md in this folder.
+# storage worker, the gateway and the thumbnail service. Run as root. See
+# README.md in this folder.
 set -euo pipefail
 
 here=$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")
@@ -8,6 +9,12 @@ opt=/opt/intercord-host
 etc=/etc/intercord-host
 data=/var/lib/intercord-host
 units=(intercord-host.service intercord-db.service)
+# The thumbnail service. intercord-host.service wants its socket, so it needs no
+# command to start. Its unit names these two places: the first leads to the
+# program of the current version, the second is the empty folder that it sees as "/".
+extras=(intercord-media.socket intercord-media@.service)
+media_folder=/usr/local/lib/intercord
+media_root=/var/lib/intercord-media
 # shellcheck source=../lib/releases.sh
 . "$here/../lib/releases.sh"
 
@@ -35,11 +42,17 @@ works() {
     curl -fsS -o /dev/null --max-time 5 --unix-socket /run/intercord-gateway/web.sock http://localhost/health 2>/dev/null
 }
 restart() {
+    # The start of the host opens the socket again, with the new settings.
+    systemctl stop intercord-media.socket 2>/dev/null || true
     systemctl stop intercord-host intercord-db
-    systemctl reset-failed intercord-host intercord-db 2>/dev/null || true
+    systemctl reset-failed intercord-host intercord-db intercord-media.socket 2>/dev/null || true
     systemctl start intercord-db intercord-host || true
     for _ in {1..60}; do
-        if works; then return; fi
+        if works; then
+            [[ ! -e $unit_folder/intercord-media.socket ]] || systemctl is-active --quiet intercord-media.socket ||
+                echo 'The thumbnail service is off, so nobody can upload a picture for the community. See: systemctl status intercord-media.socket' >&2
+            return
+        fi
         sleep 1
     done
     return 1
@@ -47,16 +60,22 @@ restart() {
 
 install_release() {
     local build=$1 mongod=$2
-    [[ -x $build/gateway/bin/intercord_host && -x $build/intercord-mongo ]] || fail "$build is not a finished build. Run build.sh first."
+    [[ -x $build/gateway/bin/intercord_host && -x $build/intercord-mongo && -x $build/intercord-media ]] || fail "$build is not a finished build. Run build.sh first."
     [[ $("$mongod" --version 2>/dev/null) == 'db version v8.0.'* ]] || fail 'MongoDB 8.0 is needed. Give the path of its mongod.'
     getent passwd intercord-host >/dev/null ||
         useradd --system --no-create-home --home-dir "$data" --shell /usr/sbin/nologin intercord-host
+    # Only this group may use the thumbnail service.
+    groupadd --system --force intercord
     begin_release
+    own_folder "$media_folder"
+    own_folder "$media_root"
     cp -r "$build/gateway" "$staging/gateway"
     install -m 755 "$build/intercord-mongo" "$staging/intercord-mongo"
+    install -m 755 "$build/intercord-media" "$staging/intercord-media"
     install -m 755 "$mongod" "$staging/mongod"
     chown -R root:root "$staging"
     chmod -R u=rwX,go=rX "$staging"
+    ln -sfn "$opt/current/intercord-media" "$media_folder/intercord-media"
     finish_release "$here/.."
 }
 
@@ -167,6 +186,9 @@ mongo\ *) mongo "${@:2}" ;;
 'rollback 1') rollback ;;
 'remove 1')
     remove_releases
+    rm -f -- "${media_folder:?}/intercord-media"
+    [[ ! -d $media_folder ]] || rmdir --ignore-fail-on-non-empty "$media_folder"
+    rm -rf --one-file-system -- "${media_root:?}"
     echo "Removed the programs. The community is still in $data and its keys are in $etc."
     ;;
 'delete-data 2') delete_data "$2" ;;
