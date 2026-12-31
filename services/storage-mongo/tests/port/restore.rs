@@ -6,7 +6,7 @@ use super::{
     *,
 };
 use intercord_storage_mongo::schema::collections;
-use mongodb::bson::RawDocumentBuf;
+use mongodb::bson::{oid::ObjectId, RawDocumentBuf};
 use std::{
     collections::BTreeMap,
     fs::{DirBuilder, File},
@@ -18,6 +18,8 @@ use std::{
 };
 
 pub const OTHER: &str = "0194ad36-298f-7b7a-aee5-a860e50fef99";
+/// In one message, which can have several hundred.
+const WORDS: i64 = 50;
 pub const UNFINISHED: &str =
     "A restore of this community has not finished, and no worker serves it.";
 
@@ -784,6 +786,43 @@ fn more_rows_than_one_batch_come_back() {
     assert!(expected
         .iter()
         .all(|row| now["audit_log"].binary_search(row).is_ok()));
+}
+
+/// Every word is an entry in an index, and MongoDB must hold all that one
+/// transaction changes in its cache, 256 MB here as on an installed host.
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn messages_with_many_words_come_back() {
+    let trial = Trial::create();
+    let large = trial.place.dir.join("large");
+    copy(&trial.source.backup, &large);
+    reseal(&large, "message_search", |_, rows| {
+        let row = rows[0].clone();
+        *rows = (1_000..11_000_i64)
+            .map(|seq| {
+                let mut row = row.clone();
+                row.get_document_mut("_id").unwrap().insert("seq", seq);
+                let words = (0..WORDS).map(|word| format!("{:06}", seq * 7 % 1_000 * 100 + word));
+                row.insert("tokens", words.collect::<Vec<_>>());
+                row
+            })
+            .collect();
+    });
+    let output = restore(&trial.place, &large).output().unwrap();
+    assert_eq!(output.status.code(), Some(0), "{}", said(&output));
+    let now = stored(&trial.place.database());
+    let others = trial.other.get("message_search").map_or(0, Vec::len);
+    assert_eq!(now["message_search"].len(), 10_000 + others);
+    // The same for a removal.
+    let policies = trial.place.database().collection::<Document>("policies");
+    let mark = doc! {"_id":key(),"restoring":ObjectId::new()};
+    let marked = policies.replace_one(doc! {"_id":key()}, mark).run();
+    assert_eq!(marked.checked().modified_count, 1);
+    let mut removal = command(&trial.place);
+    let removal = removal.arg("--remove-unfinished-restore");
+    let output = removal.arg(&trial.source.backup).output().unwrap();
+    assert_eq!(output.status.code(), Some(0), "{}", said(&output));
+    assert!(stored(&trial.place.database()) == trial.other);
 }
 
 #[test]

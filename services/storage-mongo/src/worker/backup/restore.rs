@@ -19,6 +19,7 @@ use crate::{
         configured, corrupt,
         init::{code, owned_by, Refusal, DUPLICATE_KEY},
         schema::{collections, Collection, Kind},
+        search_index::{word_count, BATCH_WORDS, SEARCH},
         verify::Verdict,
     },
     CompareMiss, Store,
@@ -42,6 +43,9 @@ pub(in crate::worker) const RESTORING: &str = "restoring";
 /// 100,000 rows, but all that a transaction changes must fit into its cache.
 const BATCH_BYTES: usize = 8 * 1024 * 1024;
 const BATCH_ROWS: usize = 10_000;
+/// What a word in the word index counts, so that a transaction ends at as many as
+/// one of `--upgrade`.
+const WORD_BYTES: usize = BATCH_BYTES / BATCH_WORDS;
 /// How many rows one look finds and one transaction deletes at most.
 const BATCH_KEYS: usize = 1_000;
 /// Counts in the mark what its run has written, because only a real change keeps
@@ -75,7 +79,10 @@ struct Batch<'a> {
 
 impl Batch<'_> {
     fn add(&mut self, collection: &'static str, row: &RawDocument) -> MongoResult<()> {
-        let size = row.as_bytes().len();
+        let mut size = row.as_bytes().len();
+        if collection == SEARCH {
+            size += Document::try_from(row).map_or(0, |row| word_count(&row)) * WORD_BYTES;
+        }
         if self.collection != collection
             || self.bytes + size > BATCH_BYTES
             || self.rows.len() == BATCH_ROWS
@@ -306,12 +313,18 @@ impl Store<'_> {
                 // The keys name rows of this community, and nothing is deleted
                 // without the mark.
                 let found = rows.find(ours.clone());
-                let found = found.projection(doc! { "size": { "$bsonSize": "$$ROOT" } });
+                let found = found.projection(doc! {
+                    "size": { "$bsonSize": "$$ROOT" },
+                    "words": { "$cond": [
+                        { "$isArray": "$tokens" }, { "$size": "$tokens" }, 0,
+                    ] },
+                });
                 let found = found.limit(BATCH_KEYS as i64).run()?;
                 let found = found.collect::<MongoResult<Vec<_>>>()?;
                 let (mut keys, mut bytes, mut gone) = (Vec::new(), 0, 0);
                 for mut row in found {
-                    let size = row.get_i32("size").map_err(|_| corrupt())? as usize;
+                    let number = |name| row.get_i32(name).map_err(|_| corrupt());
+                    let size = number("size")? as usize + number("words")? as usize * WORD_BYTES;
                     if !keys.is_empty() && bytes + size > BATCH_BYTES {
                         gone += self.delete_rows(mark, &rows, std::mem::take(&mut keys))?;
                         bytes = 0;
