@@ -110,6 +110,37 @@ test("discovery accepts search only from a member host with the exact capability
     assert.equal((await discover(null, "games.example")).memberSearch, undefined);
 });
 
+test("pins require the exact member capability and member history pages", async t => {
+    const member = { membership: { version: 1, direct: true }, historyPagination: { version: 1 }, memberMessageActions: { version: 1 } };
+    const shapes = [
+        { ...member, memberPins: { version: 1 } },
+        { ...member, memberPins: { version: 2 } },
+        { ...member, memberPins: { version: "1" } },
+        { ...member, memberPins: { version: 1, other: true } },
+        { ...member, memberMessageActions: undefined, memberPins: { version: 1 } },
+        { memberPins: { version: 1 } }
+    ];
+    simulate(t, shapes.flatMap(fields => [{ chunks: [json(example)] }, { chunks: [json({ ...metadata, ...fields })] }]));
+    assert.deepEqual((await discover(null, "games.example")).memberPins, { version: 1 });
+    for (const shape of shapes.slice(1)) {
+        assert.equal((await discover(null, "games.example")).memberPins, undefined, JSON.stringify(shape));
+    }
+});
+
+test("an empty pin write acknowledgement requires authenticated member transport", async t => {
+    const cases = [
+        ["PUT", token, true, true], ["DELETE", token, true, true],
+        ["PUT", undefined, true, false], ["DELETE", token, false, false], ["GET", token, true, false]
+    ];
+    simulate(t, cases.map(() => ({ status: 204, chunks: [] })));
+    const path = "/v1/communities/retro/channels/general/pins/msg-1";
+    for (const [method, credential, member, accepted] of cases) {
+        const result = requestJson({ path, method }, AbortSignal.timeout(1000), 1024, undefined, credential, member);
+        if (accepted) assert.equal(await result, undefined);
+        else await assert.rejects(result, /204/);
+    }
+});
+
 test("only the specific search HTTP refusal becomes a word limit", async t => {
     simulate(t, ["search_too_many_words", "invalid"].map(code => ({ status: 422, chunks: [json({ code })] })));
     const search = () => requestJson({ path: "/v1/communities/retro/search" }, AbortSignal.timeout(1000), 1024, "{}", token, true);

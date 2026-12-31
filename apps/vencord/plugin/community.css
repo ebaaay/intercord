@@ -1139,3 +1139,77 @@
     border: 1px solid var(--border-subtle);
     border-radius: 4px;
 }
+
+.ic-pins {
+    width: min(420px, 90vw);
+    color: var(--text-default);
+    border: 1px solid var(--border-subtle);
+    border-radius: 8px;
+    box-shadow: var(--shadow-high);
+}
+
+.ic-pins-list {
+    max-height: min(520px, 65vh);
+    overflow: auto;
+    scrollbar-width: thin;
+    scrollbar-color: var(--scrollbar-thin-thumb) transparent;
+}
+
+.ic-pin-preview {
+    display: flex;
+    gap: 8px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+.ic-pin-avatar {
+    display: grid;
+    place-items: center;
+    flex: 0 0 32px;
+    height: 32px;
+    border-radius: 50%;
+    color: var(--text-muted);
+    background: var(--background-modifier-accent);
+}
+
+.ic-message:has(> .ic-pin-mark) { position: relative; }
+
+.ic-pin-mark {
+    position: absolute;
+    inset-inline-end: 8px;
+    color: var(--text-muted);
+    pointer-events: none;
+}
+
+.ic-pins-list article {
+    position: relative;
+}
+
+.ic-pin-preview > div:last-child {
+    min-width: 0;
+}
+
+.ic-pins-list .ic-pin-preview > div:last-child {
+    padding-inline-end: 92px;
+}
+
+.ic-pin-actions {
+    position: absolute;
+    inset-block-start: 7px;
+    inset-inline-end: 6px;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    opacity: 0;
+}
+
+.ic-pin-actions .ic-pin-unpin {
+    width: 24px;
+    height: 24px;
+    font-size: 16px;
+}
+
+.ic-pins-list article:hover .ic-pin-actions,
+.ic-pins-list article:focus-within .ic-pin-actions {
+    opacity: 1;
+}

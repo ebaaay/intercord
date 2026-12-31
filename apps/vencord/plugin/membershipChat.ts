@@ -3,6 +3,7 @@ import { parseMemberHistoryCursor, parseMemberHistoryPath } from "./chat";
 import { parseMemberForumRequest } from "./forum";
 import { allowedDirectoryPath } from "./memberDirectory";
 import { type MemberRequest, noBody, requestTable, type RequestRule, route, validRequestId } from "./membershipFeature";
+import { allowedPinRequest } from "./membershipPins";
 import { reactionTarget } from "./membershipReactions";
 import { record } from "./validation";
 
@@ -44,7 +45,7 @@ function messageRoute(method: MemberRequest["method"], rest: RegExp, valid: (bod
 
 function pageQuery(body: unknown, query?: string) {
     if (body !== undefined) return false;
-    query = query?.replace(/(?:^|&)with=reactions$/, "") || undefined;
+    query = query?.replace(/^(?:(.+)&)?with=(?:reactions(?:,pins)?|pins)$/, "$1") || undefined;
     if (query === undefined) return true;
     const [first, second, ...more] = query.split("&");
     const since = (part: string | undefined) => part !== undefined && /^since=[0-9a-f.]{1,64}$/.test(part);
@@ -87,6 +88,9 @@ export const chatRequests = requestTable(
     messageRoute("DELETE", /^\/msg-[1-9][0-9]{0,18}$/, writeBody(["nonce"])),
     messageRoute("PUT", /^(\/.+\/@me)$/s, ownReaction),
     messageRoute("DELETE", /^(\/.+\/@me)$/s, ownReaction),
+    ...(["GET", "PUT", "DELETE"] as const).map(method => ({
+        method, allows: (id: string, path: string, body: unknown) => allowedPinRequest(id, method, path, body)
+    })),
     route("GET", "/channels", noBody),
     { method: "GET", allows: (communityId, path, body) => body === undefined && allowedDirectoryPath(communityId, path) },
     { method: "GET", allows: (_communityId, path, body) => body === undefined && historyPath(path) },

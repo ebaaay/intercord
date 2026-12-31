@@ -32,7 +32,7 @@ function groupingRecord(message: Message) {
     };
 }
 
-export function Transcript({ ids, record, messages, channel, people, filter, authorId, actions, find, markRead, arrived, newAfter, older, loadOlder, loadAttachment }: {
+export function Transcript({ ids, record, messages, channel, people, filter, authorId, actions, find, markRead, arrived, newAfter, older, loadOlder, loadAttachment, avatarReceipts }: {
     markRead: Reads["markRead"];
     arrived?: Reads["arrived"];
     // The last message that was read when the member opened the channel.
@@ -44,6 +44,7 @@ export function Transcript({ ids, record, messages, channel, people, filter, aut
     messages: Message[]; channel: Channel; people: Member[]; filter: string; authorId?: string;
     older: ReturnType<typeof useHistory>["older"]; loadOlder: ReturnType<typeof useHistory>["loadOlder"];
     loadAttachment?: LoadAttachment;
+    avatarReceipts?: Set<string>;
 }) {
     const viewport = useRef<ScrollerBaseRef>(null);
     const spacing = useStateFromStores([AccessibilityStore], () => AccessibilityStore.messageGroupSpacing);
@@ -181,7 +182,7 @@ export function Transcript({ ids, record, messages, channel, people, filter, aut
                 return <li key={message.id} ref={index === 0 ? firstRow : undefined} id={"ic-post-" + message.id}>
                     {(newDay || isNew) && <DateDivider isBeforeGroup isUnread={isNew}>{newDay ? dateLabel.format(date) : undefined}</DateDivider>}
                     <DiscordMessage ids={ids} channel={record} find={find} actions={actions} message={message}
-                        member={authors.get(message.authorId)} groupId={groupId} parent={parent} attachmentsId={attachmentsId}
+                        member={authors.get(message.authorId)} avatarReceipts={avatarReceipts} groupId={groupId} parent={parent} attachmentsId={attachmentsId}
                         limitTabs={limitTabsSoon} restoreFocus={() => memory.afterDialog(rows.current)}
                         parentMember={parent && authors.get(parent.authorId)} />
                     {loadAttachment && message.attachments && <MessageAttachments id={attachmentsId} files={message.attachments} load={loadAttachment}

@@ -3,6 +3,7 @@
 const base = "/v1/communities/retro", member = "m_" + "A".repeat(43), lease = { lease: "a".repeat(43) };
 const file = "att-" + "a".repeat(64), messages = "/v1/channels/general/messages";
 const scoped = base + "/channels/general/messages";
+const pins = base + "/channels/general/pins";
 const cursor = "mhc1." + "A".repeat(10) + "E." + "A".repeat(43);
 const upload = { channel: "general", nonce: "n", data: "aGVsbG8=", filename: "a.txt", contentType: "text/plain" };
 
@@ -33,6 +34,11 @@ export const requests = [
     ["chat", "GET", scoped + "?cursor=" + cursor + "&since=12.0a&with=reactions"],
     ["chat", "PUT", scoped + "/msg-1/reactions/" + encodeURIComponent("👍") + "/@me"],
     ["chat", "DELETE", scoped + "/msg-1/reactions/" + encodeURIComponent("1️⃣") + "/@me"],
+    ["chat", "GET", scoped + "?with=reactions,pins"],
+    ["chat", "GET", pins],
+    ["chat", "GET", pins + "?before=2026-12-01T12%3A00%3A00.000Z"],
+    ["chat", "PUT", pins + "/msg-1"],
+    ["chat", "DELETE", pins + "/msg-1"],
     ["attachments", "POST", base + "/attachments", upload],
     ["attachments", "POST", base + "/attachments", { ...upload, scoped: true }],
     ["attachments", "GET", base + "/attachments/" + file],
@@ -107,15 +113,16 @@ export const refusedLivePaths = [
 // its rule accepts any object without "replyTo" or "attachments".
 const plainMessage = (method, path, body) => method === "POST" && path === messages && !("attachments" in body);
 
-// One path adds and takes back a reaction, so there both methods are right.
-const ownReaction = (method, path) => (method === "PUT" || method === "DELETE") && path.endsWith("/@me");
+// Reactions and pins use the same path for adding and taking back.
+const toggle = (method, path) => (method === "PUT" || method === "DELETE") &&
+    (path.endsWith("/@me") || path === pins + "/msg-1");
 
 // [label, community ID, method, path, body, allowed]
 export function* nearMisses([, method, path, body]) {
     const [plain, query] = path.split("?");
     const withQuery = value => value + (query === undefined ? "" : "?" + query);
     const last = plain.lastIndexOf("/");
-    for (const other of methods) if (other !== method) yield ["method " + other, communityId, other, path, body, ownReaction(other, path)];
+    for (const other of methods) if (other !== method) yield ["method " + other, communityId, other, path, body, toggle(other, path)];
     for (const [label, changed] of [
         ["extra segment", withQuery(plain + "/extra")],
         ["trailing slash", withQuery(plain + "/")],

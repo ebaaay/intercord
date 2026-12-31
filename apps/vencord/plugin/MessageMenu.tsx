@@ -1,12 +1,15 @@
 import type { Patch } from "@utils/types";
-import { ContextMenuApi, React } from "@webpack/common";
+import { ContextMenuApi, Menu, React } from "@webpack/common";
 import type { MouseEvent, ReactElement, ReactNode } from "react";
 
-import type { Member } from "./chat";
+import type { Member, Message } from "./chat";
 import { useModerationItems } from "./ModerationMenu";
 import type { ViewIds } from "./viewIds";
 
+import { PinIcon, type PinActions } from "./PinsPopout";
+
 interface Actions {
+    pin?: { actions: PinActions; message: Message; };
     edit?: () => void;
     reply?: () => void;
     react?: () => void;
@@ -64,19 +67,30 @@ export const messageMenuPatches: Omit<Patch, "plugin">[] = [
 
 interface MessageMenuProps { render: Renderer; actions: Actions; ids: ViewIds; author?: Member; restoreFocus?: () => void; }
 
-// Discord's menu with one group more: what this member may do to the author.
-function MessageMenu({ render, actions, ids, author, restoreFocus }: MessageMenuProps) {
+function MessageMenu({ render, actions, ids, author, restoreFocus, pin }: MessageMenuProps & { pin?: ReactNode; }) {
     const moderation = useModerationItems(ids, author, { restoreFocus });
     const element = render(actions, ContextMenuApi.closeContextMenu, deletion) as ReactElement<{ children?: ReactNode; }>;
     return <section className="ic-message-menu" aria-label="Intercord message actions">
-        {moderation ? React.cloneElement(element, {}, element.props.children, moderation) : element}
+        {pin || moderation ? React.cloneElement(element, {}, element.props.children, pin, moderation) : element}
     </section>;
+}
+
+function PinnableMenu({ actions, ...props }: MessageMenuProps & { actions: Actions & Required<Pick<Actions, "pin">>; }) {
+    const { actions: pins, message } = actions.pin;
+    const label = React.useSyncExternalStore(pins.subscribe, () => pins.state(message.id));
+    const pin = label && <Menu.MenuGroup><Menu.MenuItem id="intercord-pin-message" label={label} icon={PinIcon}
+        action={event => pins.choose(message, event, props.restoreFocus)} /></Menu.MenuGroup>;
+    return <MessageMenu {...props} actions={actions} pin={pin} />;
 }
 
 export function openMessageMenu(event: MouseEvent, actions: Actions, ids: ViewIds, author?: Member, restoreFocus?: () => void) {
     event.preventDefault();
     event.stopPropagation();
     const render = menu;
-    if (render) ContextMenuApi.openContextMenu(event, () =>
-        <MessageMenu render={render} actions={actions} ids={ids} author={author} restoreFocus={restoreFocus} />);
+    if (!render) return;
+    const props = { render, ids, author, restoreFocus };
+    const { pin } = actions;
+    ContextMenuApi.openContextMenu(event, () => pin
+        ? <PinnableMenu {...props} actions={{ ...actions, pin }} />
+        : <MessageMenu {...props} actions={actions} />);
 }

@@ -135,6 +135,18 @@ test("a picture comes from Discord's own server, else Discord's default one", ()
     assert.match(avatarOf({ id: id("a"), name: "Ann", profile: { avatar: picture } }), /^default:\d+:0$/);
 });
 
+test("a pin preview only uses a picture the document has loaded", () => {
+    const member = { id: id("a"), name: "Ann", discordId: account, profile: { avatar: picture } };
+    const src = avatarOf(member);
+    for (const loaded of [false, true]) {
+        const runtime = createRuntime();
+        const receipts = new Set(loaded ? [src] : []);
+        const { MemberAvatar } = pictures(runtime);
+        runtime.render(MemberAvatar, { member, size: 32, cached: url => receipts.has(url) });
+        assert.equal(runtime.all(node => node.type === "avatar")[0]?.props.src, loaded ? src : undefined);
+    }
+});
+
 function popout(member) {
     const runtime = createRuntime();
     const { MemberRoles } = runtime.load("MemberRoles.tsx", "MemberRoles", {

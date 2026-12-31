@@ -13,6 +13,7 @@ export type Room = {
     ids: ViewIds; address: string; server: Directory; channel: Channel; session?: MemberVisit;
     revoked: () => void; refreshDirectory: React.MutableRefObject<() => void>;
     forumRefresh?: React.MutableRefObject<(idle?: boolean) => void>;
+    avatarReceipts?: Set<string>;
     attachmentReceipts?: WeakMap<DraftAttachment, string>;
     liveKey?: string;
     messageRefresh?: React.MutableRefObject<() => void>;

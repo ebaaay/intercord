@@ -77,6 +77,7 @@ function fixture(t, options = {}) {
     const metadata = { id, name, branding: { version: 1, description: "A community for classic games, hardware and high scores." }, membership: { version: 1, direct: true },
         ...options.historyPagination !== undefined && { historyPagination: options.historyPagination === true ? { version: 1 } : options.historyPagination },
         ...options.memberMessages && { memberMessageActions: { version: 1 } },
+        ...options.memberPins && { memberPins: { version: 1 } },
         ...options.memberReactions && { memberMessageReactions: { version: 1 } },
         ...options.messageAttachments && { messageAttachments: { version: 1 } },
         ...options.forumPage && { forumPagination: { version: 1 } } };
@@ -464,6 +465,9 @@ function fixture(t, options = {}) {
                 forumNonces.set(key, { body: JSON.stringify(body), response });
                 return [200, response];
             }
+        }
+        if (options.memberPins && path.startsWith(base + "/channels/general/pins")) {
+            return options.memberPins({ path, method, body });
         }
         if (options.memberMessages && path.startsWith(base + "/channels/general/messages")) {
             return options.memberMessages({ path: path.slice((base + "/channels/general/messages").length), method, body, member });

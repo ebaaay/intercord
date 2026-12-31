@@ -190,6 +190,7 @@ export async function run({operators: [host], openSecond, ...first}) {
       if (client === admin) {
         actions.unshift("Add Reaction", "Edit Message");
         actions.splice(-1, 0, "Delete Message");
+        actions.push("Pin Message");
       }
       assert.ok(JSON.stringify(await client.menuItems()) === JSON.stringify(actions), "Role message menu disagreed with the fixture");
       await client.closeMenu();

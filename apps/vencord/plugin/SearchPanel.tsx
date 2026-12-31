@@ -7,7 +7,7 @@ import { escapeFirst } from "./messageKeys";
 import { forumMemberName } from "./memberProfile";
 import type { SearchQuery, SearchResult } from "./membershipSearch";
 import type { Room } from "./room";
-import { canJumpToHit, searchQuery } from "./searchQuery";
+import { canJumpToHit, jumpToMessage, searchQuery } from "./searchQuery";
 
 type Page = Extract<SearchResult, { messages: unknown; }>;
 type View = { query?: SearchQuery; page?: Page; status?: string; busy?: boolean; };
@@ -131,11 +131,7 @@ export function useMemberSearch(room: Room, loaded: Message[] | undefined) {
                 <div><bdi>{forumMemberName(server.members, hit.authorId)}</bdi> · <bdi>#{server.channels.find(c => c.id === hit.channel)?.name}</bdi></div>
                 <time dateTime={hit.createdAt}>{new Date(hit.createdAt).toLocaleString()}</time>
                 <div><bdi>{hit.content || hit.attachments?.map(file => file.filename).join(", ")}</bdi></div>
-                {canJumpToHit(hit, channel.id, loaded ?? []) && <Button size="small" onClick={() => {
-                    const row = document.getElementById("ic-post-" + hit.id);
-                    row?.scrollIntoView({ block: "center" });
-                    row?.querySelector<HTMLElement>('[role="article"]')?.focus({ preventScroll: true });
-                }}>Jump</Button>}
+                {canJumpToHit(hit, channel.id, loaded ?? []) && <Button size="small" onClick={() => jumpToMessage(hit.id)}>Jump</Button>}
             </article>)}
             {view?.page && view.status && <p role="status">{view.status}</p>}
             {view?.page?.next && query && <Button size="small" disabled={view.busy} onClick={() => {

@@ -22,6 +22,7 @@ import { focusHeading } from "./rowFocus";
 import { Transcript } from "./Transcript";
 import { useMemberSearch } from "./SearchPanel";
 import { Composer } from "./Composer";
+import { usePins } from "./PinsPopout";
 
 const AnnouncementsIcon = findExportedComponentLazy("AnnouncementsIcon");
 const SearchIcon = findExportedComponentLazy("MagnifyingGlassIcon");
@@ -33,7 +34,7 @@ export function Conversation({ markRead, arrived, newAfter, room, draft, update,
 }) {
     const { channel, server, ids } = room;
     const record = useChannelRecord(channel, ids);
-    const { messages, offline, send, refresh, edit, remove, react, addRefused, older, loadOlder, authors = [], canManage } = useHistory(room);
+    const { messages, offline, send, refresh, edit, remove, react, addRefused, older, loadOlder, authors = [], canManage, pinState } = useHistory(room);
     const titleText = useRef<HTMLElement>(null);
     useLayoutEffect(() => { restoreAdmissionFocus?.(titleText.current); }, [restoreAdmissionFocus]);
     const historyAlert = useRef<HTMLDivElement | null>(null);
@@ -77,14 +78,15 @@ export function Conversation({ markRead, arrived, newAfter, room, draft, update,
     } : undefined;
     // Members may correct and remove their messages where they may no longer post.
     // Someone who is timed out may only remove them, as in Discord.
+    const [query, setFilter] = useState<MessageQuery>("");
+    const pins = usePins(room, messages, !offline && pinState?.allowed === true, pinState?.change, refresh, () => setFilter(""));
     const actions = room.session ? server.memberMessageActions && {
-        edit: server.timedOutUntil === undefined ? edit : undefined, remove, reply, self: room.session.memberId, removeOthers: canManage,
+        edit: server.timedOutUntil === undefined ? edit : undefined, remove, reply, self: room.session.memberId, removeOthers: canManage, pins: pins.menu,
         react: server.memberMessageReactions && {
             set: react, join: server.timedOutUntil === undefined,
             add: server.timedOutUntil === undefined && (channel.canReact ?? !addRefused)
         }
     } : reply && { edit, remove, reply };
-    const [query, setFilter] = useState<MessageQuery>("");
     const hostSearch = useMemberSearch(room, messages);
     const find = (next: MessageQuery) => {
         if (!hostSearch.enabled || typeof next === "string") return setFilter(next);
@@ -96,6 +98,7 @@ export function Conversation({ markRead, arrived, newAfter, room, draft, update,
     const searchName = discordText("LDZtFO", `Search #${channel.name}`, { name: "#" + channel.name });
     const Icon = channel.type === "announcement" ? AnnouncementsIcon : TextIcon;
     const header = <Header className={chat.title} aria-label={channel.name} toolbar={<>
+            {pins.header}
             <span className="ic-member-toggle">
                 <Header.Icon icon={MembersIcon} selected={expanded} onClick={toggle}
                     aria-expanded={expanded} tooltip={expanded ? "Hide Member List" : "Show Member List"} />
@@ -132,7 +135,7 @@ export function Conversation({ markRead, arrived, newAfter, room, draft, update,
                 {messages ? <Transcript ids={ids} markRead={markRead} arrived={arrived}
                     newAfter={newAfter?.channel === channel.id ? newAfter.number : undefined} record={record} find={find} actions={actions} messages={messages} channel={channel}
                     people={people} filter={hostSearch.enabled ? "" : filter} authorId={hostSearch.enabled || typeof query === "string" ? undefined : query.authorId}
-                    older={older} loadOlder={loadOlder} loadAttachment={loadAttachment} />
+                    older={older} loadOlder={loadOlder} loadAttachment={loadAttachment} avatarReceipts={server.memberPins && room.avatarReceipts} />
                     : <div className="ic-loading" role="status">{!offline && "Loading messages…"}</div>}
                 <Composer room={room} messages={messages} people={people} draft={draft} update={update} send={send}
                     clearSearch={hasReplyTarget(draft, messages) ? () => setFilter("") : undefined}
