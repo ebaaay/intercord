@@ -225,6 +225,21 @@ pub fn populate(fixture: &Fixture) -> Port {
         "private",
     ));
 
+    // A private thread of a text channel, with a guest and closed invitations.
+    let mut hidden = forum_post("ann", "general", &test_nonce(), "Private", &[], CONTENT);
+    hidden["visibility"] = json!("private");
+    let hidden = send(hidden)["thread"]["id"].clone();
+    send(
+        json!({"op":"thread_member","session":hash("ann"),"thread":hidden,"member":bob,
+        "generation":1,"present":true,"request_id":"guest"}),
+    );
+    send(
+        json!({"op":"forum_update","session":hash("ann"),"thread":hidden,"invitable":false,
+        "nonce":test_nonce()}),
+    );
+    let hidden = hidden.as_str().unwrap();
+    send(forum_reply("ann", hidden, &test_nonce(), CONTENT));
+
     // One channel is deleted. In the other one, messages are answered, edited
     // and deleted, by their author and by the owner.
     let create = |name: &str| {
@@ -509,7 +524,7 @@ fn a_community_in_use_is_sound() {
     unchecked(verify(&fixture), "This community does not exist.");
     assert!(fixture.open(COMMUNITY, "Retro Games"));
     // Nobody has joined yet.
-    assert!(sound(&fixture).starts_with("Checked 8 rows and 0 attachment files."));
+    assert!(sound(&fixture).starts_with("Checked 9 rows and 0 attachment files."));
     let mut port = populate(&fixture);
     let db = fixture.database();
     for collection in collections() {
@@ -1297,7 +1312,7 @@ fn changed_details_are_found() {
     for (name, problem, lost) in [
         (
             "forum_messages",
-            "forum_messages: first messages that are missing: 3",
+            "forum_messages: first messages that are missing: 4",
             &starter as &dyn Fn(&Document) -> bool,
         ),
         (

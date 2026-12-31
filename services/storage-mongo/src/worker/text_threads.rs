@@ -1,8 +1,9 @@
-//! Public threads inherit the permissions of their text or announcement parent.
+//! Threads inherit the permissions of their text or announcement parent. Who is
+//! in a private one is in `thread_members.rs`.
 use super::{
-    chat::MessageId,
+    chat::{field, MessageId},
     corrupt,
-    forum::Access,
+    forum::{Access, ThreadRow},
     schema::{Index, Kind},
     Channel, ClientSession, Document, Failure, MongoResult, Store,
 };
@@ -63,20 +64,54 @@ impl Store<'_> {
         Ok(Ok(key))
     }
 
+    /// Whether one more thread can be open: 1,000 public ones in the channel, and
+    /// 100 private ones of each author, while they are in it. A shared limit would
+    /// tell everybody how many private threads there are.
     pub(super) fn thread_has_room(
         &self,
         session: &mut ClientSession,
         channel: &str,
+        private_of: Option<&Access<'_>>,
     ) -> MongoResult<bool> {
         let mut filter = self.scope_filter();
         filter.extend(doc! {"channel": channel, "archived": false, "source": {"$exists": true}});
-        let count = self
-            .db
-            .collection::<Document>("forum_threads")
-            .count_documents(filter)
-            .limit(1000)
-            .session(session)
+        let threads = self.db.collection::<Document>("forum_threads");
+        let Some(author) = private_of else {
+            filter.insert("visibility", "public");
+            let open = threads.count_documents(filter).limit(1000);
+            return Ok(open.session(session).run()? < 1000);
+        };
+        filter.extend(doc! {"visibility": "private", "author": author.member});
+        let mut found = threads
+            .find(filter)
+            .projection(doc! {"_id": 1})
+            .session(&mut *session)
             .run()?;
-        Ok(count < 1000)
+        let ids = found
+            .iter(session)
+            .map(|row| {
+                let row = row?;
+                let key = row.get_document("_id").map_err(|_| corrupt())?;
+                Ok(field(key, "thread")?.to_owned())
+            })
+            .collect::<MongoResult<Vec<_>>>()?;
+        let ids: Vec<_> = ids.iter().map(|id| (channel, id.as_str())).collect();
+        Ok(self.inside_of(session, author, &ids)?.len() < 100)
+    }
+
+    /// The same for a closed thread. Only the author of a private one hears about
+    /// their limit, so others can always reopen it.
+    pub(super) fn can_reopen(
+        &self,
+        session: &mut ClientSession,
+        access: &Access<'_>,
+        thread: &ThreadRow,
+    ) -> MongoResult<bool> {
+        let private = thread.invitable.is_some();
+        if private && thread.author != access.member {
+            return Ok(true);
+        }
+        let author = private.then_some(access);
+        self.thread_has_room(session, &thread.channel, author)
     }
 }
