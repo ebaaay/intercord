@@ -67,6 +67,10 @@ test("each action has its own sentence with names, and an unknown one is no erro
         [{ action: 31, targetId: null }, "Ann changed roles"],
         [{ action: 72, channelId: "general" }, "Ann deleted a message by Bob in #general"],
         [{ action: 111, targetId: "thread-5", channelId: "help" }, "Ann made changes to the thread thread-5"],
+        [{ action: 140, targetId: "rule", changes: [change("name", undefined, "Words")] }, "Ann created the AutoMod rule Words"],
+        [{ action: 141, targetId: "rule" }, "Ann updated the AutoMod rule rule"],
+        [{ action: 142, targetId: "rule", changes: [change("name", "Words")] }, "Ann deleted the AutoMod rule Words"],
+        [{ action: 143, userId: null, channelId: "general" }, "AutoMod blocked a message from Bob in #general"],
         [{ action: 4711, targetId: "x", userId: null }, "The server: action 4711 on x"]
     ];
     const page = await open(() => ({ entries: said.map(([more], n) => entry(100 - n, more)), next: null }));

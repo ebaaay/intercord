@@ -194,6 +194,7 @@ export function Composer({ room, messages, people, draft, update, send, sent, cl
             {ReplyBar ? <ReplyBar name={author?.name ?? "Unknown"} color={color.colorString} roleName={color.colorRoleName} jump={jump} cancel={cancelReply} /> : fallback()}
         </ErrorBoundary>}
         {canSend && <RateLimitNotice limit={limited} seconds={waitSeconds} />}
+        {draft.autoModNotice && <div className="ic-status" role="alert">{draft.autoModNotice}</div>}
         {canSend && failedNonce && !limited && !sending && <div className="ic-status" role="alert">
             {refused ? "This message wasn’t sent. The community refused it." : draft.unsent ? unsentTexts[draft.unsent] : "Couldn’t confirm delivery."} <Button size="small" onClick={submit} disabled={!ready}>Retry</Button>
         </div>}

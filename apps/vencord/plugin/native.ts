@@ -14,6 +14,7 @@ import type { AuditQuery } from "./membershipAudit";
 import type { SearchQuery } from "./membershipSearch";
 import type { ReadMark } from "./membershipReadState";
 import { createMemberRoute, noMemberRoute } from "./memberRoute";
+import type { AutoModSave } from "./membershipAutoMod";
 import type { ChannelAction } from "./membershipChannelEditor";
 import type { ModerationAction } from "./membershipModeration";
 import type { RoleAction } from "./membershipRoles";
@@ -234,6 +235,10 @@ export async function revokeInvite(event: Event, visit: string, id: string, requ
 
 export async function bans({ sender }: Event, visit: string, after?: string) {
     return membership.bans(sender, visit, after);
+}
+
+export async function autoMod({ sender }: Event, visit: string, change?: AutoModSave) {
+    return membership.autoMod(sender, visit, change);
 }
 
 export async function auditLog({ sender }: Event, visit: string, query?: AuditQuery) {
@@ -504,7 +509,7 @@ export async function attachmentGet(event: Event, address: string, origin: strin
 // send and refuses before any request.
 export async function edit(event: Event, address: string, origin: string, id: string, channelId: string, messageId: string, content: string, messageDiscordId?: string, visit?: string, nonce?: string) {
     if (visit !== undefined && messageDiscordId !== undefined) throw new Error("Unsupported member action");
-    return client(event, visit, address).edit(address, origin, id, channelId, messageId, content, messageDiscordId, nonce);
+    return reportLimit(client(event, visit, address).edit(address, origin, id, channelId, messageId, content, messageDiscordId, nonce));
 }
 
 export async function react(event: Event, address: string, origin: string, id: string, channelId: string, messageId: string, emoji: unknown, reacted: boolean, visit?: string) {

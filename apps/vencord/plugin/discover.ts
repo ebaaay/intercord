@@ -67,6 +67,8 @@ export async function resolveCommunity(address: string, getJson: GetJson) {
         metadata.memberMessageReactions.version === 1 && Object.keys(metadata.memberMessageReactions).length === 1) {
         memberMessageReactions = { version: 1 };
     }
+    const autoModeration = record(metadata) && record(metadata.autoModeration) && metadata.autoModeration.version === 1 &&
+        Object.keys(metadata.autoModeration).length === 1 && membership ? { version: 1 as const } : undefined;
     let auditLog: { version: 1; } | undefined;
     if (record(metadata) && record(metadata.auditLog) && metadata.auditLog.version === 1 && Object.keys(metadata.auditLog).length === 1 && membership) {
         auditLog = { version: 1 };
@@ -125,7 +127,7 @@ export async function resolveCommunity(address: string, getJson: GetJson) {
         ...membership && record(metadata) && record(metadata.memberSearch) && metadata.memberSearch.version === 1 &&
             Object.keys(metadata.memberSearch).length === 1 && { memberSearch: { version: 1 as const } },
         ...readState && { readState }, ...unreadNotices && { unreadNotices }, ...memberTyping && { memberTyping },
-        ...auditLog && { auditLog }, ...memberDirectory && { memberDirectory }, ...voiceChat && { voiceChat },
+        ...autoModeration && { autoModeration }, ...auditLog && { auditLog }, ...memberDirectory && { memberDirectory }, ...voiceChat && { voiceChat },
         ...memberDirectory && record(metadata) && record(metadata.memberRoles) && metadata.memberRoles.version === 1 && Object.keys(metadata.memberRoles).length === 1 && { memberRoles: { version: 1 as const } },
         ...attachmentLimits && { attachmentLimits }
     };

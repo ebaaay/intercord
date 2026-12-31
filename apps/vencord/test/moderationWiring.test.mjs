@@ -137,3 +137,14 @@ test("an open community offers moderation with its newest directory, until it cl
     ui.render(() => null, {});
     assert.deepEqual([offers.length, offers[0].open, source.ended()], [1, false, true]);
 });
+
+test("AutoMod requires both the host capability and Manage Guild", () => {
+    const { settingsSections } = createRuntime().load("settingsSections.ts", "");
+    const section = settingsSections.find(section => section.id === "automod");
+    const supported = { autoModeration: { version: 1 } };
+    assert.equal(section.offered({ ...server({ manageCommunity: true }), ...supported }), true);
+    assert.equal(section.offered(server({ manageCommunity: true })), false);
+    assert.equal(section.offered({ ...server({ viewAuditLog: true }), ...supported }), false);
+    // A draft of many words stays to be copied.
+    assert.equal(section.closeOnRevoke, undefined);
+});

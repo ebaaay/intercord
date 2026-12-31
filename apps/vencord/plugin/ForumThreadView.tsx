@@ -7,6 +7,7 @@ import { type ForumMessage, type ForumTag, type ForumThread } from "./forum";
 import { isThreadPage, prependReplies, refreshThread, type LoadedThread } from "./forumThreadPages";
 import { ForbiddenResponse, UnauthorizedResponse } from "./chat";
 import { LoadOlder } from "./LoadOlder";
+import { AutoModBlock } from "./autoModBlock";
 import { RateLimitedResponse, unlessLimited, type ActiveLimit } from "./rateLimit";
 import { InviteWarning } from "./InviteWarning";
 import { RateLimitNotice } from "./RateLimitNotice";
@@ -209,6 +210,11 @@ export function ForumThreadView({ room, thread, tags, onBack, onMissing, onUpdat
             update(current => current.attempt?.nonce !== nonce ? current : { text: current.text === text ? "" : current.text });
             reload.current();
         } catch (err) {
+            if (err instanceof AutoModBlock) {
+                update(current => current.attempt?.nonce === nonce ? { text: current.text } : current);
+                setError({ threadId: thread.id, message: err.message });
+                return;
+            }
             if (err instanceof UnauthorizedResponse) return revoked();
             if (err instanceof RateLimitedResponse) return setLimited(err.limited);
             session?.check();
