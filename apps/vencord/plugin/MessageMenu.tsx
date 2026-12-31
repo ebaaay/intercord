@@ -3,6 +3,7 @@ import { ContextMenuApi, Menu, React } from "@webpack/common";
 import type { MouseEvent, ReactElement, ReactNode } from "react";
 
 import type { Member, Message } from "./chat";
+import { EndPollIcon, endPollLabel } from "./EndPoll";
 import { useModerationItems } from "./ModerationMenu";
 import type { ViewIds } from "./viewIds";
 
@@ -10,6 +11,7 @@ import { PinIcon, type PinActions } from "./PinsPopout";
 
 interface Actions {
     pin?: { actions: PinActions; message: Message; };
+    endPoll?: () => void;
     edit?: () => void;
     reply?: () => void;
     react?: () => void;
@@ -70,8 +72,9 @@ interface MessageMenuProps { render: Renderer; actions: Actions; ids: ViewIds; a
 function MessageMenu({ render, actions, ids, author, restoreFocus, pin }: MessageMenuProps & { pin?: ReactNode; }) {
     const moderation = useModerationItems(ids, author, { restoreFocus });
     const element = render(actions, ContextMenuApi.closeContextMenu, deletion) as ReactElement<{ children?: ReactNode; }>;
+    const poll = actions.endPoll && <Menu.MenuGroup><Menu.MenuItem id="end-poll-early" label={endPollLabel()} icon={EndPollIcon} action={actions.endPoll} /></Menu.MenuGroup>;
     return <section className="ic-message-menu" aria-label="Intercord message actions">
-        {pin || moderation ? React.cloneElement(element, {}, element.props.children, pin, moderation) : element}
+        {pin || poll || moderation ? React.cloneElement(element, {}, element.props.children, poll, pin, moderation) : element}
     </section>;
 }
 
