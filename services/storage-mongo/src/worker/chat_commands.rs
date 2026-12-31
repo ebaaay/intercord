@@ -264,6 +264,7 @@ impl MemberCommand for Post {
             chat::PostRequest {
                 channel: &input.channel,
                 author: member,
+                generation: ctx.actor.revision,
                 nonce: &input.nonce,
                 content: &input.content,
                 attachments: &input.attachments,

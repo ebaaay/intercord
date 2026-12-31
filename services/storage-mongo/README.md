@@ -900,7 +900,11 @@ Entries are kept for 45 days, as in Discord. Reading leaves older ones out, and 
 
 ## Automatic moderation
 
-A community can have up to six rules about words (`trigger_type` 1) and one about mentions (5), with [Discord's names and numbers](https://docs.discord.com/developers/resources/auto-moderation). **This version only keeps the rules. It refuses no message yet.**
+A community can have up to six rules about words (`trigger_type` 1) and one about mentions (5), with [Discord's names and numbers](https://docs.discord.com/developers/resources/auto-moderation). The worker checks them in the transaction that stores a text: `post`, `message_edit`, `forum_post` (title and text) and `forum_reply`. The names of files are not checked, because Discord's rules speak of the content of messages.
+
+A refused text is stored nowhere. The answer is `blocked`, with the rule's own text as `message` if it has one, and never says which word it was. The audit log gets one entry (143) with the author as `target`, the channel and the rule's name as `reason`. Refused texts share the author's limit of ten edits and deletions in ten seconds per channel, and more answer `rate_limited`. A repeat of a refused request is a new attempt. A repeat of an accepted one answers as before, whatever the rules say now.
+
+The owner and members with `ADMINISTRATOR` or `MANAGE_GUILD` are exempt from every rule, as in Discord. A forum's threads count as the forum. If the stored rules cannot be read, the worker stores no text from anybody, the owner included, and answers `unavailable`. No command can repair that: `--verify` names the collection, and the operator restores the row from a backup.
 
 `automod_rules` answers `revision` and `rules`, and 0 and `[]` before the first save. `automod_save` takes the whole new list, the `revision` that was read and a `request_id`. Both need `MANAGE_GUILD` or `ADMINISTRATOR`, or the owner. A save from an older revision answers `conflict`. An exact repeat answers `retry: true` with the revision that it made, and the same ID for anything else is a `conflict`. A member can save ten times in ten seconds.
 
@@ -914,9 +918,9 @@ A community can have up to six rules about words (`trigger_type` 1) and one abou
 | `exempt_roles`, `exempt_channels` | Up to 20 and 50 IDs. An unknown one exempts nobody, and `everyone` is refused |
 | `custom_message` | Optional line of up to 150 characters for the author of a refused text |
 
-`*` at the start or end of a word opens that side. A word needs a letter or a sign besides it. Regular expressions and Discord's other triggers and actions are not supported.
+`*` at the start or end of a word opens that side. A word needs a letter or a sign besides it. Without `*` it must stand alone, with spaces or signs around it, or anything in scripts without spaces. Case, accents, the width of letters, invisible characters and longer spaces do not matter, but `ñ` is not `n`. Thai tone marks, the Hindi virama and the marks of Russian `й` and `ё` count as accents, so a rule can also match another word there, which `allow_list` can let through. Not found are look-alike letters of other alphabets, letters in black squares or circles, small capitals, `đ` for `d`, `ß` for `ss`, `ñ` for `n`, and letters with something between them. An allowed word covers a blocked one inside it and must have the accents of the text. A mention rule refuses a text with more different members and roles than its limit. Regular expressions and Discord's other triggers and actions are not supported.
 
-Each rule that is made, changed or deleted has an entry in the [audit log](#audit-log) (140, 141, 142). Another order of rules or words is no change and is not saved. MongoDB creates the collection with the first save, so neither `--init` nor `--upgrade` is needed. `--verify` finds rules that are lost or older than the last save. An older worker runs beside this one and ignores the rules, but its `--verify` calls the new rows unknown.
+Each rule that is made, changed or deleted has an entry in the [audit log](#audit-log) (140, 141, 142). Another order of rules or words is no change and is not saved. MongoDB creates the collection with the first save, so neither `--init` nor `--upgrade` is needed. `--verify` finds rules that are lost or older than the last save. An older worker runs beside this one and ignores the rules, so it still accepts every text. Its `--verify` calls the new rows unknown. An older gateway answers 503 for `blocked`.
 
 ## Changing the worker
 
