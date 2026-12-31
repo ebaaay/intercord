@@ -213,7 +213,7 @@ fn a_removal_leaves_only_what_is_not_its_own() {
     copy(&trial.source.backup, &bad);
     reseal(&bad, "nonces", |_, rows| drop(rows.remove(0)));
     refused(&mut remove(place, &bad), "has the problems above");
-    db.collection("polls")
+    db.collection("stickers")
         .insert_one(doc! {"x":1})
         .run()
         .checked();
@@ -221,7 +221,7 @@ fn a_removal_leaves_only_what_is_not_its_own() {
         &mut half.remove(),
         "a collection that this version does not know",
     );
-    db.collection::<Document>("polls").drop().run().checked();
+    db.collection::<Document>("stickers").drop().run().checked();
     place.grant(Some(&[
         "find",
         "insert",
