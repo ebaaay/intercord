@@ -262,6 +262,10 @@ pub(in crate::worker) struct Survey<'a> {
     settings: Option<rows::CommunitySettings>,
     /// Settings that members saved, by revision.
     saves: BTreeMap<i64, Settings>,
+    /// The SHA-256 of the community's picture.
+    icon: Option<String>,
+    /// The pictures before and after each change of it.
+    icon_changes: Vec<(DateTime, [Option<String>; 2])>,
     /// The finished upgrades.
     upgrades: Vec<String>,
     /// Channels that a member made, changed or moved.
@@ -364,6 +368,8 @@ impl<'a> Survey<'a> {
             direct: false,
             settings: None,
             saves: BTreeMap::new(),
+            icon: None,
+            icon_changes: Vec::new(),
             upgrades: Vec::new(),
             kept_channels: Vec::new(),
             deleted_channels: Vec::new(),

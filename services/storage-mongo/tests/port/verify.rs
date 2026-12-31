@@ -254,6 +254,10 @@ pub fn populate(fixture: &Fixture) -> Port {
         );
     }
 
+    for (from, to) in [(None, "first"), (Some("first"), "second")] {
+        send(super::community_icon::set("ann", from, Some(to), to));
+    }
+
     let mut named = proof(&bob, "bob-named", None);
     named["profile"] = json!({"username":"bob.b","global_name":"Bob the Builder"});
     send(named);
@@ -636,6 +640,7 @@ fn each_kind_of_damage_is_found() {
         });
         let unrecorded = [
             "audit_log",
+            "community_icons",
             "invites",
             "member_profiles",
             "message_limits",
@@ -680,6 +685,8 @@ fn each_kind_of_damage_is_found() {
                 || found.get_str("event") == Ok("channel_changed")
                 || found.get_str("event") == Ok("role_changed")
                 || found.get_str("event") == Ok("member_role_changed")
+                // A picture that was replaced since. Losing its row is a note.
+                || found.get_str("event") == Ok("icon_changed") && found.is_null("before")
                 // Only the message counter showed these, before forum numbers
                 // followed the clock.
                 || found.get_str("event") == Ok("reactions_removed")

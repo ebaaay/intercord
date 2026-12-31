@@ -1,10 +1,11 @@
 //! Two workers, one database. Each worker serves its own community, so every
 //! row and every credential must stay on its side.
 use super::{
-    apply_timeout, attachment_get, attachment_upload, canonical, check, command, forum_channels,
-    forum_list, forum_post, forum_reply, forum_tags, forum_thread, forum_thread_page, forum_update,
-    hash, init, kick, number, post, proof, proof_with_discord, renumber, replace_channels,
-    role_replace, set_counter, test_nonce, Checked, Fixture, Port, COMMUNITY, ORIGIN,
+    apply_timeout, attachment_get, attachment_upload, canonical, check, command, community_icon,
+    forum_channels, forum_list, forum_post, forum_reply, forum_tags, forum_thread,
+    forum_thread_page, forum_update, hash, init, kick, number, post, proof, proof_with_discord,
+    renumber, replace_channels, role_replace, set_counter, test_nonce, Checked, Fixture, Port,
+    COMMUNITY, ORIGIN,
 };
 use mongodb::{
     bson::{doc, spec::BinarySubtype, Binary, DateTime, Document, RawDocumentBuf},
@@ -33,7 +34,7 @@ pub const WORKER_RIGHTS: &[&str] = &[
 
 /// Everything a community stores. The second community must have a row in each,
 /// or an unchanged snapshot would say nothing about that collection.
-const COLLECTIONS: [&str; 29] = [
+const COLLECTIONS: [&str; 30] = [
     "attachment_nonces",
     "attachments",
     "audit",
@@ -41,6 +42,7 @@ const COLLECTIONS: [&str; 29] = [
     "bans",
     "channel_tombstones",
     "chat_counters",
+    "community_icons",
     "community_settings",
     "forum_messages",
     "forum_nonces",
@@ -615,6 +617,12 @@ fn communities_sharing_a_database_stay_separate() {
         assert_eq!(two.send(consent(seed, 0))["ok"], true);
     }
 
+    // The same picture in both.
+    for (port, seed) in [(&mut one, "ann-1"), (&mut two, "ann-2")] {
+        let picture = community_icon::set(seed, None, Some("same"), "picture");
+        assert_eq!(port.send(picture)["changed"], true);
+    }
+
     // Bob reads the same channel in both.
     assert_eq!(two.send(mark("bob-2", 0, "msg-2"))["revision"], 1);
     // Bob changes messages of the same channel, number and nonce in both.
@@ -758,6 +766,8 @@ fn communities_sharing_a_database_stay_separate() {
         kick("bob-1", &dan, 1, "request"),
         settings("bob-1", "Retro Games", "First", "request"),
         restored("bob-1", "First", "Retro Games"),
+        community_icon::set("bob-1", Some("same"), None, "picture-2"),
+        community_icon::set("bob-1", None, Some("other"), "picture-3"),
         ban("bob-1", &gus),
     ] {
         let reply = one.send(request);
@@ -840,6 +850,8 @@ fn communities_sharing_a_database_stay_separate() {
         kick("ann-4", &eve, 1, "request"),
         settings("ann-4", "Second", "Second again", "request"),
         restored("ann-4", "Second again", "Second"),
+        community_icon::set("ann-4", Some("same"), None, "picture-2"),
+        community_icon::set("ann-4", None, Some("same"), "picture-3"),
     ] {
         let reply = two.send(request);
         assert_eq!(reply["ok"], true, "{reply}");

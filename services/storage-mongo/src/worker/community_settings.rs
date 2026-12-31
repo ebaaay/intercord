@@ -70,8 +70,10 @@ request!(
         "name": "Retro Games", "description": "Classic games", "direct": true, "request_id": "req-1" }
 );
 
-/// Null clears the description. Leaving the field out is an error.
-fn nullable<'de, D: Deserializer<'de>>(input: D) -> Result<Option<String>, D::Error> {
+/// Null clears the value. Leaving the field out is an error.
+pub(super) fn nullable<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    input: D,
+) -> Result<Option<T>, D::Error> {
     Option::deserialize(input)
 }
 
