@@ -58,6 +58,20 @@ with the ID of the newest message, never its text or author. Before that, it che
 
 A channel is checked at most once a second, and messages in that time are one notice. A notice can get lost, for example when the database is busy or the message came through another gateway. Clients therefore also read the directory again every 8 to 12 minutes.
 
+## Mentions
+
+A host with `"memberMentionCounts": {"version": 1}` also counts the unread messages that mention the member. A client asks with `GET /read-state?mentions=true` and with `"mentions": true` beside `marks`. Then either every position has `"mentions"`, from 0 to 100, or none has. 100 means 100 or more. With `{"op":"unread","mentions":true}` the notice of a new message gets `"mentions": n` if n of the announced messages mention the member.
+
+The desktop client shows the numbers on the channel and on the community's icon. A number can be too small, never too large:
+
+- An answer without numbers keeps the last ones. A number ends once the member has read past the position that it counts from, here or on another device.
+- A notice does not add its number, because the last answer may already contain it. The client reads the channel, which checks the right to see it again, and counts the mentions on that page. It does not count edited messages, because the page does not say whether the edit added the mention.
+- A lost channel, or a deleted newest message, takes the number away until the next answer. A host that stops counting takes all numbers away.
+
+Everybody hears of a message at the same moment, and a member can write one a second. So a client waits up to three seconds at random, reads one page at a time, and leaves a channel alone for five to ten seconds after it. Notices that come in between add up. If a read fails, its notices wait for the next one, three times at most. It reads nothing for a notice without `mentions`, a muted channel or an open one, whose view reads anyway. A muted channel gets its number with the next read state. While the window is hidden, the client stops watching the open channel, so that the host announces its mentions too, and reads only if Discord would show or sound an alert.
+
+The same page decides about an alert. Only messages after the last notice can alert, so an old unread mention does not come back when the new one is deleted. The first notice of a connection has none before it. It starts from the newest message that the directory had named five seconds earlier, because the notice of a newer one may still be on its way. There is none for a refused or muted channel, one's own message, a message that has been read or that already had its alert, or the channel that is open in a window with focus. The client gets no notice for the channel that it watches, so there it looks at its own pages. The alert uses Discord's own notification function with its tracking turned off, and follows Discord's settings for notifications and sounds, Do Not Disturb and streamer mode.
+
 ## Leaving
 
 Leaving, being kicked or being banned removes the positions in the same transaction. Someone who rejoins starts without any. A timeout keeps them and still allows reading and marking channels.

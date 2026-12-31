@@ -364,7 +364,7 @@ function conversation(t, { live = true } = {}) {
     };
     const { useHistory } = createLoader({ host, globals: {
         document: { hidden: false, addEventListener: stub, removeEventListener: stub }, crypto,
-        setTimeout: (run, ms) => { timers.set(run, ms); return run; }, clearTimeout: run => timers.delete(run)
+        performance, setTimeout: (run, ms) => { timers.set(run, ms); return run; }, clearTimeout: run => timers.delete(run)
     } })("history.ts", "useHistory");
     const room = {
         address, session: { visit: "visit", memberId: alice, check: () => { checks++; }, disconnect: stub }, liveKey: "key",
