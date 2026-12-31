@@ -732,3 +732,29 @@ test("forum texts may have as many characters as the host allows, and longer one
     await forum.submit();
     assert.deepEqual(sent, [[title, text], text]);
 });
+
+test("spaces around a forum title are neither counted nor sent", async () => {
+    const sent = [];
+    const forum = await openForum({
+        forumList: async () => page(1),
+        forumThread: async () => detail(1),
+        forumPost: async (...args) => {
+            sent.push(args[4]);
+            if (sent.length === 1) throw new Error("No answer");
+            return { thread: thread(1), starter: message(10) };
+        }
+    });
+    const title = "😀".repeat(100);
+    await forum.type("Starter message", "Content");
+    await forum.type("New thread title", " " + title + "a ");
+    await forum.submit();
+    assert.match(forum.ui.text(), /Use at most 100 characters in the title/);
+    assert.deepEqual(sent, []);
+    await forum.type("New thread title", title + " ");
+    await forum.submit();
+    assert.match(forum.ui.text(), /No answer/);
+    await forum.type("New thread title", " " + title + " ");
+    await forum.submit();
+    assert.deepEqual(sent.map(post => post.title), [title, title]);
+    assert.equal(sent[1].nonce, sent[0].nonce, "another space is still the same post");
+});

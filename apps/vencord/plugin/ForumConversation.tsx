@@ -104,12 +104,14 @@ export function ForumConversation({ room: given, expanded, toggle, restoreAdmiss
     async function submitPost(event: React.FormEvent) {
         event.preventDefault();
         if (!available || !canPost || busy || waitSeconds) return;
-        if (!title.trim() || !content.trim()) { setError("Add a title and starter message."); return; }
+        // Sent without the spaces around it too, because the gateway counts them.
+        const postTitle = title.trim();
+        if (!postTitle || !content.trim()) { setError("Add a title and starter message."); return; }
         // A field's own maxLength counts an emoji as two or more, and the host does not.
-        if (Array.from(title).length > 100) { setError("Use at most 100 characters in the title."); return; }
+        if (Array.from(postTitle).length > 100) { setError("Use at most 100 characters in the title."); return; }
         if (Array.from(content).length > 2000) { setError("Use at most 2,000 characters in the starter message."); return; }
         if (missingRequired.length) { setError("Select every required tag."); return; }
-        const key = JSON.stringify([title, tags, content, postVisibility]);
+        const key = JSON.stringify([postTitle, tags, content, postVisibility]);
         const attempt = postAttempt.current;
         const nonce = attempt?.key === key ? attempt.nonce : crypto.randomUUID();
         postAttempt.current = { key, nonce };
@@ -118,7 +120,7 @@ export function ForumConversation({ room: given, expanded, toggle, restoreAdmiss
         setLimited(undefined);
         try {
             const result = unlessLimited(await ForumApi!.forumPost(room.address, server.origin, server.id, channel.id,
-                { nonce, title, tags, content, visibility: postVisibility }, session!.visit));
+                { nonce, title: postTitle, tags, content, visibility: postVisibility }, session!.visit));
             const createdVisibility = postVisibility;
             postAttempt.current = undefined;
             setTitle(""); setTags([]); setContent(""); setPostVisibility("public");
