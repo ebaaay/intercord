@@ -110,6 +110,11 @@ export async function resolveCommunity(address: string, getJson: GetJson) {
         Object.keys(metadata.unreadNotices).length === 1) {
         unreadNotices = { version: 1 };
     }
+    // Whoever reads which messages mention them can also be told how many are unread.
+    const memberMentions = !!memberMessageActions && !!memberDirectory && record(metadata) && record(metadata.memberMentions) &&
+        metadata.memberMentions.version === 1 && Object.keys(metadata.memberMentions).length === 1;
+    const memberMentionCounts = memberMentions && !!readState && record(metadata.memberMentionCounts) &&
+        metadata.memberMentionCounts.version === 1 && Object.keys(metadata.memberMentionCounts).length === 1;
     let memberTyping: { version: 1; } | undefined;
     if (record(metadata) && record(metadata.memberTyping) && metadata.memberTyping.version === 1 &&
         Object.keys(metadata.memberTyping).length === 1 && membership) {
@@ -125,8 +130,7 @@ export async function resolveCommunity(address: string, getJson: GetJson) {
         ...memberMessageActions && record(metadata) && record(metadata.memberPins) && metadata.memberPins.version === 1 &&
             Object.keys(metadata.memberPins).length === 1 && { memberPins: { version: 1 as const } },
         // Names come only with the member directory.
-        ...memberMessageActions && memberDirectory && record(metadata) && record(metadata.memberMentions) && metadata.memberMentions.version === 1 &&
-            Object.keys(metadata.memberMentions).length === 1 && { memberMentions: { version: 1 as const } },
+        ...memberMentions && { memberMentions: { version: 1 as const } }, ...memberMentionCounts && { memberMentionCounts: { version: 1 as const } },
         ...memberMessageReactions && { memberMessageReactions },
         ...invites && { invites },
         ...membership && record(metadata) && record(metadata.memberSearch) && metadata.memberSearch.version === 1 &&

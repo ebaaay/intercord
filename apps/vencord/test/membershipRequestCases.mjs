@@ -63,7 +63,9 @@ export const requests = [
     ["channels", "PUT", base + "/channels", { revision: 1, channels: [] }],
     ["search", "POST", base + "/search", { content: "fixture words" }],
     ["readState", "GET", base + "/read-state"],
+    ["readState", "GET", base + "/read-state?mentions=true"],
     ["readState", "POST", base + "/read-state", { revision: 0, marks: [] }],
+    ["readState", "POST", base + "/read-state", { revision: 0, marks: [], mentions: true }],
     ["invites", "GET", base + "/invites"],
     ["invites", "POST", base + "/invites", { max_age: 3600, max_uses: 1, request_id: "r" }],
     ["invites", "POST", base + "/invites/revoke", { id: "inv-" + "a".repeat(32), request_id: "r" }],
@@ -161,7 +163,7 @@ export function* nearMisses([, method, path, body]) {
     for (const name of Object.keys(body)) {
         if (name === "scoped") continue;
         const { [name]: _removed, ...rest } = body;
-        yield ["missing " + name, communityId, method, path, rest, loose || name === "attachments" || name === "mentionAuthor" || name === "replyTo" && !("mentionAuthor" in body) || name === "reason"];
+        yield ["missing " + name, communityId, method, path, rest, loose || name === "attachments" || name === "mentionAuthor" || name === "mentions" || name === "replyTo" && !("mentionAuthor" in body) || name === "reason"];
         yield ["renamed " + name, communityId, method, path, { ...rest, [name + "_"]: body[name] },
             loose || name === "attachments" && path === messages];
     }

@@ -132,7 +132,7 @@ export function createRuntime({ commit = () => {}, globals: extra } = {}) {
                 default: children, Button: "button", Clickable: "button", Paragraph: "p", TextInput: "input", Modal: children,
                 useState, useMemo, useCallback: (fn, deps) => useMemo(() => fn, deps), useEffect, useLayoutEffect: useEffect, useRef: value => useMemo(() => ({ current: value }), []),
                 findByCodeLazy: code => code === "toolbarClassName:" ? Header : () => ({}),
-                findByPropsLazy: () => ({}), findCssClassesLazy: () => ({}),
+                findByPropsLazy: () => ({}), findStoreLazy: () => ({}), getUserSettingLazy: () => ({ getSetting: () => undefined }), findCssClassesLazy: () => ({}),
                 findExportedComponentLazy: () => empty, findComponentByCodeLazy: () => empty,
                 classes: (...names) => names.filter(Boolean).join(" "), ReactDOM: { createPortal: node => node }, Tooltip: empty,
                 ChannelView: ({ header, chat }) => [header, chat], useChannelRecord: () => ({}),
