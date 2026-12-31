@@ -313,7 +313,7 @@ This needs no settings and no database. It compares every file with the manifest
 | 1, `This backup lacks data that the earlier one has` | The community itself lost data between the two backups. Keep the earlier one and delete no older ones. Run `--verify`, and find out who or what changed the database before you make more changes. After an older backup was put back, this is expected |
 | 1 or 2, `A newer version` | Check it with that version. The backup can be good |
 | 2, `could not be read` | The path is wrong or this user may not open it. This says nothing about the backup |
-| 2, `not a complete backup` | It lacks its manifest or a directory, or the manifest was changed. Use another copy |
+| 2, `not a complete backup` | It lacks its manifest or a directory, or the manifest was changed, or someone put its rows together by hand. Use another copy |
 | 2, `The earlier backup cannot be used` | This is only about the second backup. Check the first one without it |
 
 With an earlier backup of the same community it also finds what `--verify` cannot notice alone: rows that never go away in normal use but are gone, such as a row of `audit`, and rows that are older than before. It cannot tell a lost row from one that may go, such as an entry of `audit_log`, a reaction, a ban or an invite.

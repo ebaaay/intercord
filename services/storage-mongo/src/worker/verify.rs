@@ -18,7 +18,7 @@ use crate::Store;
 use intercord_storage::admission::Scope;
 use mongodb::{
     bson::{doc, Document, RawDocument, RawDocumentBuf},
-    error::Error,
+    error::{Error, Result as MongoResult},
     sync::ClientSession,
 };
 use std::{ffi::OsString, io::Write, time::Instant};
@@ -83,6 +83,9 @@ impl Store<'_> {
         }
 
         let mut session = self.snapshot()?;
+        if self.restoring(&mut session)? {
+            return Err(Refusal::Restoring);
+        }
         // Rows of a newer version would all look like damage. A row that cannot
         // be read is reported below.
         if let Ok(Some(newer @ Mismatch::Newer)) = self.mismatch(&mut session) {
@@ -103,7 +106,22 @@ impl Store<'_> {
                 keep(collection, &row)?;
             }
         }
-        // Listed after the snapshot began, so that none that it holds is missed.
+        let unknown = self.unknown_collections(&mut session);
+        for _ in 0..unknown.map_err(|error| self.unread(error, started, survey.rows()))? {
+            survey.unknown_collection();
+        }
+        if survey.is_empty() {
+            return Err(Refusal::NoCommunity);
+        }
+        survey.compare();
+        Ok(survey)
+    }
+
+    /// How many collections that this version does not know can hold rows of this
+    /// community.
+    fn unknown_collections(&self, session: &mut ClientSession) -> MongoResult<usize> {
+        let mut found = 0;
+        // Listed after a snapshot began, so that none that it holds is missed.
         let names = self.db.list_collection_names().run()?;
         for name in names.iter().filter(|name| {
             !name.starts_with("system.") && collections().iter().all(|known| known.name != *name)
@@ -113,18 +131,11 @@ impl Store<'_> {
                 .collection::<Document>(name)
                 .find_one(maybe_owned_by(self.scope))
                 .projection(doc! { "_id": 1 })
-                .session(&mut session)
-                .run()
-                .map_err(|error| self.unread(error, started, survey.rows()))?;
-            if row.is_some() {
-                survey.unknown_collection();
-            }
+                .session(&mut *session)
+                .run()?;
+            found += usize::from(row.is_some());
         }
-        if survey.is_empty() {
-            return Err(Refusal::NoCommunity);
-        }
-        survey.compare();
-        Ok(survey)
+        Ok(found)
     }
 
     /// A session in which every read sees the database at the same moment.
