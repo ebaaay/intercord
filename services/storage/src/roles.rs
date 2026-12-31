@@ -35,6 +35,7 @@ pub const MANAGE_THREADS: u64 = 1 << 34;
 pub const CREATE_PUBLIC_THREADS: u64 = 1 << 35;
 pub const SEND_MESSAGES_IN_THREADS: u64 = 1 << 38;
 pub const MODERATE_MEMBERS: u64 = 1 << 40;
+pub const SEND_POLLS: u64 = 1 << 49;
 /// Needed to pin since 23 February 2026, when Discord took it out of `MANAGE_MESSAGES`.
 pub const PIN_MESSAGES: u64 = 1 << 51;
 // Its own permission since 23 February 2026. On that day `MANAGE_MESSAGES`,
@@ -64,6 +65,7 @@ const ROLE_EDITOR_BITS: u64 = CREATE_INSTANT_INVITE
     | CREATE_PUBLIC_THREADS
     | SEND_MESSAGES_IN_THREADS
     | MODERATE_MEMBERS
+    | SEND_POLLS
     | PIN_MESSAGES
     | BYPASS_SLOWMODE;
 
@@ -476,6 +478,16 @@ pub fn can_attach(
     channel: &str,
 ) -> Result<bool, &'static str> {
     may_write(config, member, owner, channel, ATTACH_FILES)
+}
+
+/// Whether a member may also start polls in one channel.
+pub fn can_poll(
+    config: &Config,
+    member: Option<(&str, i64)>,
+    owner: Option<&str>,
+    channel: &str,
+) -> Result<bool, &'static str> {
+    may_write(config, member, owner, channel, SEND_POLLS)
 }
 
 /// Whether a member may read the messages of one channel and the files in them.
@@ -1350,6 +1362,7 @@ mod tests {
             (SEND_MESSAGES_IN_THREADS, 38),
             (CREATE_GUILD_EXPRESSIONS, 43),
             (CREATE_EVENTS, 44),
+            (SEND_POLLS, 49),
             (PIN_MESSAGES, 51),
         ] {
             assert_eq!(permission, 1 << bit);
