@@ -883,7 +883,9 @@ mod tests {
                 "reactors",
                 "read_state",
                 "renew",
-                "search"
+                "search",
+                "thread_leave",
+                "thread_members"
             ]
         );
     }
@@ -988,12 +990,20 @@ mod tests {
                 "role_update",
                 "search",
                 "sync_channel_permissions",
+                "thread_leave",
+                "thread_member",
+                "thread_members",
                 "timeouts",
                 "unban",
                 "update_channel",
                 "update_channel_permissions",
                 "update_settings",
-                "voice_admit"
+                "voice_admit",
+                "webhook_create",
+                "webhook_delete",
+                "webhook_renew",
+                "webhook_update",
+                "webhooks"
             ]
         );
     }

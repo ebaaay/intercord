@@ -478,6 +478,7 @@ impl Community {
                     | roles::MENTION_EVERYONE
                     | roles::SEND_POLLS
                     | roles::CREATE_PUBLIC_THREADS
+                    | roles::CREATE_PRIVATE_THREADS
                     | roles::SEND_MESSAGES_IN_THREADS,
             }],
             assignments: vec![],

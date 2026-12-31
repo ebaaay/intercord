@@ -201,6 +201,27 @@ targets of the member counts once. The second table is written after the message
 can be left behind, so a reader ignores a row whose message is gone or has another
 edit time.
 
+## Webhooks
+
+```sql
+CREATE TABLE webhooks (
+    origin text,
+    community text,
+    webhook text,
+    channel text,
+    name text,
+    digest blob,
+    creator text,
+    created_at timestamp,
+    PRIMARY KEY ((origin, community), webhook)
+);
+```
+
+One partition holds the webhooks of a community, and a list reads all of it. The
+limit of 15 in a channel needs a conditional update on a counter for that channel.
+Removing a channel marks it first and then deletes its webhooks. Readers ignore a
+webhook of a removed channel, and a repair worker deletes what is left.
+
 ## Message search
 
 MongoDB keeps one `message_search` row per live message, with its author and

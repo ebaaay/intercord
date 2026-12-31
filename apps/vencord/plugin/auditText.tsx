@@ -107,6 +107,9 @@ const lines: Partial<Record<Kind, Record<string, Line>>> = {
             cleared: ["ULSdnE", "Removed timeout"]
         }
     },
+    thread: {
+        member: { set: ["", "Added {newValue}"], cleared: ["", "Removed {oldValue}"] }
+    },
     invite: {
         max_age: { set: ["Q+5kcO", "Which expires after {newValue}"] },
         max_uses: { set: ["3ygnwU", "Which expires after {newValue} uses"] }
@@ -120,6 +123,7 @@ const flags: Record<string, { on: Words; off: Words; }> = {
         on: ["JSy1QW", "Locked the thread, restricting it to only be opened by moderators"],
         off: ["C7Jgo8", "Unlocked the thread, allowing it to be opened by non-moderators"]
     },
+    invitable: { on: ["", "Let everyone in the thread add others"], off: ["", "Let only moderators and the author add others"] },
     pinned: { on: ["", "Pinned the thread"], off: ["", "Unpinned the thread"] },
     synced: { on: ["", "Uses the permissions of its category"], off: ["", "Has its own permissions"] },
     direct: { on: ["", "Anyone can join without an invite"], off: ["", "People need an invite to join"] }
@@ -209,7 +213,7 @@ function duration(seconds: number) {
 
 function valueText(key: string, value: AuditValue, server: Directory): string | number {
     if (typeof value === "string") {
-        if (key === "owner_id" || key === "inviter_id") return forumMemberName(server.members, value);
+        if (key === "owner_id" || key === "inviter_id" || key === "member") return forumMemberName(server.members, value);
         if (key === "parent_id") return channelName(server, value) ?? value;
         if (key === "communication_disabled_until" && !Number.isNaN(Date.parse(value))) {
             return new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(Date.parse(value));

@@ -3,6 +3,7 @@ import type { useReadState } from "./readState";
 import type { api as Native, OwnershipState } from "./api";
 import type { MemberVisit } from "./Membership";
 import type { Channel } from "./chat";
+import type { createMentionAlerts } from "./mentionAlert";
 import type { Names } from "./mentions";
 import type { DraftAttachment } from "./draft";
 import type { createDirectoryTimer } from "./directoryTimer";
@@ -16,6 +17,7 @@ export type Room = {
     forumRefresh?: React.MutableRefObject<(idle?: boolean) => void>;
     // Whom a mention can name. Only for hosts with mentions.
     names?: Names;
+    alerts?: Pick<ReturnType<typeof createMentionAlerts>, "page">;
     avatarReceipts?: Set<string>;
     attachmentReceipts?: WeakMap<DraftAttachment, string>;
     liveKey?: string;

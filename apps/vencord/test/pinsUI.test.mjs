@@ -79,3 +79,48 @@ test("live refresh keeps all displayed pin pages until their replacement is comp
     assert.match(ui.text(), /final first.*final second/);
     assert.equal(pending.length, 0);
 });
+
+test("an edit keeps the pin mark of a pinned message", async () => {
+    const ui = createRuntime();
+    let history;
+    const { useHistory } = ui.load("history.ts", "useHistory", { api: {
+        history: async () => ({ messages: [{ ...message, pinned: true }], authors: [message.authorId], nextCursor: null,
+            changes: { latest: "0", updated: [], deleted: [], reset: false, canManage: false, canPin: true } }),
+        edit: async (...args) => ({ ...message, content: args[5], editedAt: "2026-12-01T12:01:00.000Z" })
+    } });
+    const props = { ...room, session: { ...room.session, memberId: message.authorId }, revoked() {},
+        refreshDirectory: { current() {} }, beginDelete: () => () => {} };
+    ui.render(() => {
+        history = useHistory(props);
+        return null;
+    }, {});
+    await ui.settle();
+    assert.equal(history.messages[0].pinned, true);
+    await history.edit(history.messages[0], "changed");
+    await ui.settle();
+    assert.equal(history.messages[0].content, "changed");
+    assert.equal(history.messages[0].pinned, true);
+});
+
+test("a second message can be pinned while the first pin is on its way", async () => {
+    const ui = createRuntime(), sent = [], first = Promise.withResolvers();
+    let menu;
+    const { usePins } = ui.load("PinsPopout.tsx", "usePins", {
+        memberPins: { pin(...args) {
+            sent.push(args[5]);
+            return first.promise;
+        } },
+        showToast() {}
+    });
+    const other = { ...message, id: "msg-2" };
+    ui.render(() => {
+        menu = usePins(room, [message, other], true, "0", () => {}, () => {}).menu;
+        return null;
+    }, {});
+    menu.choose(message, { shiftKey: true });
+    menu.choose(message, { shiftKey: true });
+    menu.choose(other, { shiftKey: true });
+    assert.deepEqual(sent, ["msg-1", "msg-2"], "each message once");
+    first.resolve();
+    await ui.settle();
+});

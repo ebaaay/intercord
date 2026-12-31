@@ -1270,3 +1270,190 @@
     margin-inline: 8px;
     background: var(--border-subtle);
 }
+
+/* Polls, with the sizes and colors of Discord's card. */
+.ic-poll {
+    display: flex;
+    flex-direction: column;
+    position: relative;
+    box-sizing: border-box;
+    max-inline-size: 472px;
+    margin-inline: clamp(16px, 9%, 72px) 16px;
+    margin-block: 4px;
+    padding: 16px;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm, 8px);
+    background: var(--background-surface-high);
+    color: var(--text-default);
+}
+
+.ic-poll-question {
+    font-size: 16px;
+    font-weight: 500;
+    line-height: 1.25;
+    overflow-wrap: anywhere;
+}
+
+.ic-poll-note {
+    color: var(--text-muted);
+    font-size: 14px;
+    margin-block-start: 4px;
+}
+
+.ic-poll-answers {
+    display: grid;
+    gap: 8px;
+    grid-auto-rows: 1fr;
+    margin: 8px 0 16px;
+    padding: 0;
+    list-style: none;
+}
+
+.ic-poll-answer {
+    --ic-poll-fill: var(--interactive-background-active);
+
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    position: relative;
+    z-index: 1;
+    box-sizing: border-box;
+    min-block-size: 50px;
+    padding: 8px 16px;
+    overflow: hidden;
+    border: 1px solid transparent;
+    border-radius: var(--radius-sm, 8px);
+    background: var(--background-mod-muted);
+    font-size: 14px;
+    font-weight: 600;
+}
+
+.ic-poll-answer[role] {
+    cursor: pointer;
+}
+
+.ic-poll-answer[role]:hover {
+    border-color: var(--border-strong);
+}
+
+.ic-poll-answer[aria-disabled="true"] {
+    cursor: not-allowed;
+}
+
+.ic-poll-own,
+.ic-poll-answer[aria-checked="true"] {
+    --ic-poll-fill: var(--polls-voted-fill);
+
+    border-color: var(--control-brand-foreground);
+}
+
+.ic-poll-winner {
+    --ic-poll-fill: var(--polls-victor-fill);
+
+    border-color: var(--status-positive);
+}
+
+.ic-poll-bar {
+    position: absolute;
+    z-index: -1;
+    inset-block: 0;
+    inset-inline-start: 0;
+    background: var(--ic-poll-fill);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+    .ic-poll-bar {
+        transition: width .4s ease;
+    }
+}
+
+.ic-poll-emoji {
+    flex-shrink: 0;
+    inline-size: 24px;
+    block-size: 24px;
+}
+
+.ic-poll-text {
+    min-inline-size: 0;
+    margin-inline-end: auto;
+    overflow-wrap: anywhere;
+}
+
+.ic-poll-votes {
+    display: flex;
+    flex-shrink: 0;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+}
+
+.ic-poll-votes strong {
+    font-size: 16px;
+}
+
+.ic-poll-check {
+    flex-shrink: 0;
+    color: var(--control-brand-foreground);
+}
+
+.ic-poll-winner .ic-poll-check {
+    color: var(--status-positive);
+}
+
+.ic-poll-mark {
+    flex-shrink: 0;
+    box-sizing: border-box;
+    inline-size: 20px;
+    block-size: 20px;
+    border: 2px solid var(--text-default);
+    border-radius: 50%;
+}
+
+.ic-poll-box {
+    border-radius: 4px;
+}
+
+[aria-checked="true"] > .ic-poll-mark {
+    border-color: var(--control-brand-foreground);
+    background: radial-gradient(var(--control-brand-foreground) 45%, transparent 50%);
+}
+
+[aria-checked="true"] > .ic-poll-box {
+    background: var(--control-brand-foreground);
+}
+
+[aria-checked="true"] > .ic-poll-box::after {
+    content: "✓";
+    display: block;
+    color: var(--white, #fff);
+    line-height: 16px;
+    text-align: center;
+}
+
+.ic-poll-bottom {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 16px;
+}
+
+.ic-poll-bottom > .ic-poll-note {
+    margin-block-start: 0;
+    margin-inline-end: auto;
+}
+
+.ic-poll-look {
+    color: var(--text-default);
+    cursor: pointer;
+    font-size: 14px;
+    font-weight: 500;
+}
+
+.ic-poll-look:hover {
+    text-decoration: underline;
+}
+
+.ic-poll-bottom [aria-disabled="true"] {
+    cursor: not-allowed;
+    opacity: .5;
+}

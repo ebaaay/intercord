@@ -62,6 +62,7 @@ mod sessions;
 mod slowmode;
 mod support;
 mod text_threads;
+mod thread_members;
 mod timeout_removal;
 mod timeout_rights;
 mod transfers;
@@ -70,6 +71,7 @@ mod upgrade;
 mod upload_flood;
 mod verify;
 mod voice;
+mod webhooks;
 
 use fixture::{key, Checked, Fixture, COMMUNITY, ORIGIN};
 use mongodb::{

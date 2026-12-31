@@ -93,6 +93,9 @@ export function namedText(text: string, names: Names | undefined) {
     return outsideCode(text, part => part.replace(tokens, (_token, sign, id) => mentionName(names, sign, id)));
 }
 
+// A poll's question is nobody's mention.
+export const messageText = ({ content, poll }: { content: string; poll?: unknown; }, names: Names | undefined) => poll ? content : namedText(content, names);
+
 // A letter or digit that goes on from a name makes it another word. Writing
 // without spaces has no such end, and Korean puts endings right after a name.
 const goesOn = /^(?![\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}])[\p{L}\p{N}]/u;

@@ -71,6 +71,10 @@ fn every_command_during_a_timeout() {
     assert_eq!(port.send(say("owner"))["message"]["id"], "msg-2");
     let opened = forum_post("owner", "help", &test_nonce(), "Title", &[], "Text");
     let thread = port.send(opened)["thread"]["id"].clone();
+    let mut opened = forum_post("muted", "general", &test_nonce(), "Title", &[], "Text");
+    opened["visibility"] = json!("private");
+    let own = port.send(opened)["thread"]["id"].clone();
+    assert!(own.is_string());
     let upload = attachment_upload(
         "owner",
         "general",
@@ -156,6 +160,10 @@ fn every_command_during_a_timeout() {
                 request[field] = value.clone();
             }
         }
+        // Who is in a thread, and leaving it, is only about private ones.
+        if command.op.starts_with("thread_") {
+            request["thread"] = own.clone();
+        }
         if command.op == "emoji_get" {
             request["emoji"] = emoji.clone();
         }
@@ -204,7 +212,7 @@ fn every_command_during_a_timeout() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:?}");
-    assert_eq!(works.len(), 23, "{works:?}");
+    assert_eq!(works.len(), 25, "{works:?}");
 
     // The session renews, and they may leave. Coming back does not help.
     let mut renew = session("renew", "muted");
