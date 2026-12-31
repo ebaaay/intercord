@@ -73,14 +73,19 @@ pub(super) struct Directory {
     /// for it, for the same reason.
     #[serde(default, rename = "roleIds")]
     pub role_ids: bool,
+    /// The generation of every member, for a gateway that fills it into a
+    /// command such as `thread_member`. It must not pass them on: to others than
+    /// moderators they would say how often somebody left.
+    #[serde(default)]
+    pub generations: bool,
 }
 
 request!(
     Directory,
     "directory",
-    optional: ["known", "profiles", "roleIds"],
+    optional: ["known", "profiles", "roleIds", "generations"],
     example: { "session": "b".repeat(64), "known": NOTHING.repeat(SECTIONS), "profiles": true,
-        "roleIds": true }
+        "roleIds": true, "generations": true }
 );
 
 fn known<'de, D: Deserializer<'de>>(input: D) -> Result<Option<String>, D::Error> {
@@ -459,7 +464,7 @@ impl MemberCommand for Directory {
         let mut cache = ctx.directory_cache.lock().unwrap().clone();
         let nothing = NOTHING.repeat(SECTIONS);
         let known = input.known.as_deref().unwrap_or(&nothing);
-        let reply = directory_response(ctx, known, (input.profiles, input.role_ids), &mut cache)?;
+        let reply = directory_response(ctx, known, input, &mut cache)?;
         ctx.after = After::KeepDirectory(cache);
         Ok(Ok(reply))
     }
@@ -468,7 +473,12 @@ impl MemberCommand for Directory {
 fn directory_response(
     ctx: &mut Context<'_>,
     known: &str,
-    (profiles, role_ids): (bool, bool),
+    &Directory {
+        profiles,
+        role_ids,
+        generations,
+        ..
+    }: &Directory,
     cache: &mut Cache,
 ) -> MongoResult<Value> {
     let config = ctx.roles()?;
@@ -540,7 +550,7 @@ fn directory_response(
     let latest = store.latest_messages(session, cache, messages, &channels)?;
 
     let roster = store.roster_now(session, cache, departures)?;
-    let generations = owns || moderate || kick || edit_roles;
+    let generations = generations || owns || moderate || kick || edit_roles;
     let slot = &mut cache.buckets[usize::from(generations) + 2 * usize::from(profiles)];
     let buckets = match slot {
         Some(buckets) if buckets.revision == config.revision => buckets.clone(),

@@ -34,7 +34,7 @@ pub const WORKER_RIGHTS: &[&str] = &[
 
 /// Everything a community stores. The second community must have a row in each,
 /// or an unchanged snapshot would say nothing about that collection.
-const COLLECTIONS: [&str; 36] = [
+const COLLECTIONS: [&str; 37] = [
     "attachment_nonces",
     "attachments",
     "audit",
@@ -69,6 +69,7 @@ const COLLECTIONS: [&str; 36] = [
     "reaction_limits",
     "read_states",
     "role_config",
+    "thread_members",
     "thread_sources",
     "upgrades",
 ];
@@ -545,6 +546,11 @@ fn communities_sharing_a_database_stay_separate() {
     let source = |seed| super::text_threads::start(seed, "general", &n1, Some("msg-1"));
     assert_eq!(one.send(source("ann-1"))["thread"]["sourceId"], "msg-1");
     assert_eq!(two.send(source("ann-2"))["thread"]["sourceId"], "msg-1");
+    for (port, seed) in [(&mut one, "ann-1"), (&mut two, "ann-2")] {
+        let mut private = super::text_threads::start(seed, "general", &n2, None);
+        private["visibility"] = json!("private");
+        assert_eq!(port.send(private)["ok"], true);
+    }
     posted(&mut one, say("ann-1", "general", &n3, "one d"), "msg-4");
     posted(&mut two, say("bob-2", "general", &n1, "two b"), "msg-2");
     posted(&mut two, say("ann-2", "news", &n1, "two news"), "msg-1");
