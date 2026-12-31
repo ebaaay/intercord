@@ -266,6 +266,7 @@ It cannot notice a loss that nothing else records:
 - the record of a moderator who took reactions away,
 - a whole forum thread that is lost from all its collections,
 - all reactions of a message lost at once, its counts and the rows of its members. A part of them is noticed, because the counts no longer fit,
+- whom a message mentions, because that depended on the rights of that moment,
 - a pin whose first entry in the audit log is older than 44 days, or that was as often pinned as unpinned in the entries that are left,
 - the newest row of a channel in `message_changes`, if it was for a reaction or a pin,
 - what a member has read, and their recent times in `message_limits` and `reaction_limits`,
@@ -703,6 +704,18 @@ Discord's [Get Channel Pins](https://docs.discord.com/developers/resources/messa
 - `message_pins` has one row for each pinned message. MongoDB creates it with the first pin, so an upgrade needs no preparation. A worker from before pins can run beside this one. It leaves the row when it deletes a pinned message. Its `--verify` calls the collection and the new log entries damage, and its `--backup` refuses, so use this version for both. After a rollback, it shows pins in the audit log as entries of an unknown kind.
 - Forum posts and threads cannot be pinned this way.
 
+### Mentions
+
+A text in a text or announcement channel names a member as `<@123>` with their Discord ID, a role as `<@&123>` with its ID from `discord_guild`, and all members as `@everyone`, as in [Discord](https://docs.discord.com/developers/resources/message). The worker works out who that is when it stores a post. **Nothing shows, counts or announces mentions yet,** and `ping` does not name them.
+
+- Whoever may post may mention a member. `@everyone` and roles need [`MENTION_EVERYONE`](https://docs.discord.com/developers/topics/permissions) (bit 17) in the channel. Without it the text is posted as it is and mentions nobody. No role has Discord's "mentionable" switch yet.
+- `--init` gives this right to `@everyone`. Discord does not say in words what a new server starts with, but the `@everyone` role in its [example of a server](https://docs.discord.com/developers/resources/guild#get-guild) has it (`49794752`). **In a community from before mentions only the owner and administrators have it** until the owner gives it to a role.
+- `@here`, the ID of the `@everyone` role and everything in `code` or a block of it mention nobody. Nor do people who left and accounts that never joined.
+- **Members who cannot read the channel are stored like others,** and the answer to a post never names anybody, so the writer learns nothing about their rights. Whoever counts or announces must check the rights of that moment, and that the message is still there.
+- `message_mentions` has one row for each message that mentions somebody. `@everyone` is one entry, however many members there are. A text without a mention costs no query, and a deletion removes the row.
+- A worker from before mentions can run beside this one. What it posts mentions nobody, and it leaves the row when it deletes a message, which `--verify` notes. Its own `--verify` calls the collection damage and its `--backup` refuses, so use this version for both.
+- Forum posts and threads cannot mention anybody yet.
+
 ### Message reply limits
 
 The complete `message_page` reply is at most 1,047,552 JSON bytes (1,023 KiB),
@@ -795,13 +808,14 @@ Without a finished step that is required, `--check` and the worker print one lin
 
 **How long it takes.** It goes through every message and every stored file. In small steps for long messages in Chinese, Japanese or Thai, because each pair of characters is a word there. In a test with 100,000 files in 90,000 messages it took between one and a half and four and a half minutes. It shows no progress meanwhile.
 
-It works through a list of steps in order, and `upgrades` holds one row for each finished step. A step also creates the collections that it introduces. Once it has finished, a missing collection is an error again, because an incomplete restore looks the same. The worker does without a step that is not `required`, and without its collection. There are three steps now, and a file repair:
+It works through a list of steps in order, and `upgrades` holds one row for each finished step. A step also creates the collections that it introduces. Once it has finished, a missing collection is an error again, because an incomplete restore looks the same. The worker does without a step that is not `required`, and without its collection. There are four steps now, and a file repair:
 
 - **`attach-files`.** Uploading needs `ATTACH_FILES` (bit 15), which existing roles lack. The step adds it to every role and channel overwrite that grants `SEND_MESSAGES`, so the same people can upload as before. An overwrite that already denies the bit keeps denying it. The change raises the role revision by one, and is recorded in `upgrades` in the same transaction. Later runs do not grant it again, so an owner can take it away for good.
 - **State of stored files.** Files in a message become `attached` and all others `pending`. Every run repeats this part for files that lack the right state. **After a rollback, run the command again before you return to this version**, also if it had finished before. Files that an older worker stored or posted meanwhile are otherwise readable only by their uploaders, and `--check` does not notice, because looking for them would read every file's row.
 - **`message-search`**, not required. It creates the [word index](#the-word-index) and adds the messages that it lacks. Every run repeats this, corrects rows that do not fit their message and removes those without one. If there is something to correct, the step counts as open until the run has finished, so a run that stops halfway does not look complete. **If only this step is missing, the gateway and the current workers may keep running.** Posts, edits and deletions meanwhile are kept.
 
 - **`text-threads`.** Creates `thread_sources` and the two optional `forum_threads` list indexes. Both have the prefix `(_id.origin, _id.community, channel, archived, pinned DESC)`, then `activityOrder DESC` or `createdOrder DESC`, then `_id.thread DESC`. `--init` creates the same entries. Existing communities can serve threads immediately and read more rows per list until the indexes are installed.
+- **`message-mentions`**, not required. It creates `message_mentions` with its index. Mentions work without it. Messages from before mention nobody.
 
 An older worker ignores the new permission, the state and the `upgrades` collection, so this upgrade itself does not stand in the way of going back. Replies, edits, deletions and bans [do](#running-the-private-port) once somebody has used them. While it runs, any member who can read the channel can read an unposted file whose ID they know, as before.
 
@@ -957,7 +971,7 @@ The owner and members with `ADMINISTRATOR` or `MANAGE_GUILD` are exempt from eve
 | `exempt_roles`, `exempt_channels` | Up to 20 and 50 IDs. An unknown one exempts nobody, and `everyone` is refused |
 | `custom_message` | Optional line of up to 150 characters for the author of a refused text |
 
-`*` at the start or end of a word opens that side. A word needs a letter or a sign besides it. Without `*` it must stand alone, with spaces or signs around it, or anything in scripts without spaces. Case, accents, the width of letters, invisible characters and longer spaces do not matter, but `ñ` is not `n`. Thai tone marks, the Hindi virama and the marks of Russian `й` and `ё` count as accents, so a rule can also match another word there, which `allow_list` can let through. Not found are look-alike letters of other alphabets, letters in black squares or circles, small capitals, `đ` for `d`, `ß` for `ss`, `ñ` for `n`, and letters with something between them. An allowed word covers a blocked one inside it and must have the accents of the text. A mention rule refuses a text with more different members and roles than its limit. Regular expressions and Discord's other triggers and actions are not supported.
+`*` at the start or end of a word opens that side. A word needs a letter or a sign besides it. Without `*` it must stand alone, with spaces or signs around it, or anything in scripts without spaces. Case, accents, the width of letters, invisible characters and longer spaces do not matter, but `ñ` is not `n`. Thai tone marks, the Hindi virama and the marks of Russian `й` and `ё` count as accents, so a rule can also match another word there, which `allow_list` can let through. Not found are look-alike letters of other alphabets, letters in black squares or circles, small capitals, `đ` for `d`, `ß` for `ss`, `ñ` for `n`, and letters with something between them. An allowed word covers a blocked one inside it and must have the accents of the text. A mention rule refuses a text with more different members and roles than its limit. **Mentions in `code` or a block of it do not count,** because they mention nobody. The same mentions outside of code do, also with an ID that nobody has. Regular expressions and Discord's other triggers and actions are not supported.
 
 Each rule that is made, changed or deleted has an entry in the [audit log](#audit-log) (140, 141, 142). Another order of rules or words is no change and is not saved. MongoDB creates the collection with the first save, so neither `--init` nor `--upgrade` is needed. `--verify` finds rules that are lost or older than the last save. An older worker runs beside this one and ignores the rules, so it still accepts every text. Its `--verify` calls the new rows unknown. An older gateway answers 503 for `blocked`.
 
@@ -1003,6 +1017,7 @@ Use a complete, validated database on a replica set. `--init` creates one. The a
 | nonces | origin, community, channel, author, nonce | For a post: seq (int64), hash (SHA-256 hex of the content, or of content, files and parent), logical `messageId` and `bucket` for adapter parity. For an edit, a deletion or a removal of reactions: seq, `kind` (`edit`, `delete` or `reactions`) and, except for a deletion, hash. The hash goes when the message is deleted |
 | message_changes | origin, community, channel, change (int64 from 1, without gaps) | seq (int64) of the message, kind (`update`, also for reactions and pins, or `delete`), ObjectId mark, BSON datetime createdAt; never pruned |
 | message_limits | origin, community, channel, member | changes and posts, each at most ten BSON datetimes |
+| message_mentions | origin, community, channel, seq (int64) | pairwise `author`; `targets`, sorted and different: `everyone`, member IDs, or `role:` and a role ID. No row without targets. Optional index on origin, community, targets, channel and seq |
 | message_pins | origin, community, channel, seq (int64) | pairwise `by`, BSON datetime `at`, later than that of every pin already in the channel |
 | message_reactions | origin, community, channel, seq (int64), member | emojis, 1 to 20 entries that each name another emoji. A member's row has `emoji` and BSON datetime `at`, oldest first. The row with an empty member has `emoji` and int64 `count`, the number of members' rows that name it, in the order of first use. No row without entries |
 | reaction_limits | origin, community, member | BSON datetime until, when the whole allowance is back |

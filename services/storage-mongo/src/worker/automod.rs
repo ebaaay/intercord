@@ -12,12 +12,13 @@ use super::{
     community_settings::ManageCommunity,
     corrupt,
     dispatch::{member, Context, Feature, MemberCommand},
+    mentions::Named,
     rows,
     schema::optional,
     valid_id,
     verify::survey::read,
     wire::{optional_non_null, request, Digest},
-    word_filter::{fold, mentions, pattern, WordFilter},
+    word_filter::{fold, pattern, WordFilter},
     Failure, Reply, MAX_GENERATION,
 };
 use crate::{
@@ -225,7 +226,7 @@ impl Rules {
             return vec![];
         }
         let folded: Vec<_> = texts.iter().map(|text| fold(text)).collect();
-        let mentioned = mentions(texts);
+        let mentioned = Named::new(texts).count();
         let broken = self
             .rules
             .iter()

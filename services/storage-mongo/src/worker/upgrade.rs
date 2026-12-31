@@ -10,6 +10,7 @@ use super::{
     configured, corrupt,
     dispatch::Feature,
     init::{report, Refusal},
+    mentions::{self, MENTIONS},
     rows,
     schema::{collection, collections, IndexState},
     search_index::{SEARCH, STEP as MESSAGE_SEARCH},
@@ -87,6 +88,15 @@ const STEPS: &[Step] = &[
         required: false,
         oldest_worker: 1,
         collections: &[SOURCES, "forum_threads"],
+        repeat: |_| Ok(()),
+        once: |_, _| Ok(()),
+    },
+    // Older messages mention nobody, because nothing says who could be meant.
+    Step {
+        name: mentions::STEP,
+        required: false,
+        oldest_worker: 1,
+        collections: &[MENTIONS],
         repeat: |_| Ok(()),
         once: |_, _| Ok(()),
     },

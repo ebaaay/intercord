@@ -10,7 +10,7 @@
 //! One pass over the text finds all words of a list, whatever they are, so no
 //! rule can make a check slow.
 use super::{profiles, search_index::spaceless};
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::VecDeque;
 use unicode_normalization::{
     char::{canonical_combining_class, compose},
     UnicodeNormalization,
@@ -240,19 +240,6 @@ impl WordFilter {
     }
 }
 
-/// How many different members and roles the texts mention.
-pub(super) fn mentions(texts: &[&str]) -> usize {
-    let parts = texts.iter().flat_map(|text| text.split("<@").skip(1));
-    let found = parts.filter_map(|part| {
-        let (id, _) = part.split_once('>')?;
-        // `<@!1>` is an older form of `<@1>`.
-        let id = id.strip_prefix('!').unwrap_or(id);
-        let digits = id.strip_prefix('&').unwrap_or(id);
-        (!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())).then_some(id)
-    });
-    found.collect::<BTreeSet<_>>().len()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -365,12 +352,6 @@ mod tests {
         assert!(!hits(&["papa"], &["papá"], "Mi PAPÁ, papa\u{301}"));
         assert!(hits(&["papa"], &["papá"], "papá papa"));
         assert!(hits(&["papa"], &["papa"], "papá"));
-    }
-
-    #[test]
-    fn mentions_count_once_for_each_member_and_role() {
-        assert_eq!(mentions(&["<@1> <@!1> <@&1>", "<@1><@2>"]), 3);
-        assert_eq!(mentions(&["<@> <@a> <@1 <#1> <@!> <@&> @1 <@-1>"]), 0);
     }
 
     /// The worst texts for the most rules. This build is not optimized.

@@ -410,7 +410,7 @@ impl Community {
     }
 
     /// The first rows of a community. Members can see the one channel, read its
-    /// history, post in it and attach files.
+    /// history, post in it, attach files and mention everyone.
     fn rows(&self, scope: Scope, invite: OwnerInvite) -> [(&'static str, Vec<Document>); 5] {
         let key = rows::key(scope);
         let config = Config {
@@ -426,6 +426,7 @@ impl Community {
                     | roles::SEND_MESSAGES
                     | roles::READ_MESSAGE_HISTORY
                     | roles::ATTACH_FILES
+                    | roles::MENTION_EVERYONE
                     | roles::CREATE_PUBLIC_THREADS
                     | roles::SEND_MESSAGES_IN_THREADS,
             }],

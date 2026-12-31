@@ -215,7 +215,8 @@ pub fn populate(fixture: &Fixture) -> Port {
     );
     let news = send(create("news"))["channel"].as_str().unwrap().to_owned();
     send(say("bob", &news, "v1", CONTENT));
-    send(reply("cara", &news, "v2", CONTENT, "msg-1"));
+    let answer = format!("{CONTENT} <@{}>", canonical(&bob));
+    send(reply("cara", &news, "v2", &answer, "msg-1"));
     send(edit("bob", &news, "msg-1", "v3", "an edited message"));
     let draft = attachment_upload(
         "bob",
@@ -483,7 +484,7 @@ fn a_community_in_use_is_sound() {
     unchecked(verify(&fixture), "This community does not exist.");
     assert!(fixture.open(COMMUNITY, "Retro Games"));
     // Nobody has joined yet.
-    assert!(sound(&fixture).starts_with("Checked 7 rows and 0 attachment files."));
+    assert!(sound(&fixture).starts_with("Checked 8 rows and 0 attachment files."));
     let mut port = populate(&fixture);
     let db = fixture.database();
     for collection in collections() {
@@ -664,6 +665,7 @@ fn each_kind_of_damage_is_found() {
             "invites",
             "member_profiles",
             "message_limits",
+            "message_mentions",
             "message_search",
             "ownership_consents",
             "proofs",
@@ -1193,6 +1195,7 @@ fn changed_details_are_found() {
         "forum_nonces",
         "message_changes",
         "message_limits",
+        "message_mentions",
         "message_pins",
         "message_reactions",
         "message_search",
@@ -1946,6 +1949,30 @@ fn changed_messages(fixture: &Fixture, db: &Database) {
     assert!(sound(fixture).contains("Note message_pins: pins that an older worker left"));
     let left = doc! {"_id":left.get("_id")};
     assert_eq!(rows.delete_one(left).run().checked().deleted_count, 1);
+
+    // Mentions, compared with the messages and the members.
+    let (mentions, ann, zoe) = ("message_mentions", member('a'), member('z'));
+    for (problem, field, value) in [
+        ("mentions that name another author", "author", ann.into()),
+        ("mentions of an unknown member", "targets", vec![zoe].into()),
+        (unreadable, "author", Bson::from("x")),
+        (unreadable, "targets", vec!["here"].into()),
+        (unreadable, "targets", vec!["everyone", "everyone"].into()),
+        (unreadable, "targets", vec!["role:"].into()),
+        (unreadable, "targets", Vec::<String>::new().into()),
+        (unreadable, "more", 1.into()),
+    ] {
+        let problem = format!("{mentions}: {problem}: 1");
+        let change = |row: &mut Document| {
+            row.insert(field, value.clone());
+        };
+        spoil_each(fixture, db, mentions, &problem, |_| true, change);
+    }
+    let gone = "message_mentions: mentions of a message that is gone: 1";
+    let change = |row: &mut Document| {
+        row.get_document_mut("_id").unwrap().insert("seq", 40_i64);
+    };
+    spoil_each(fixture, db, mentions, gone, |_| true, change);
 
     // Files that a deletion withdrew, and who may open the others.
     let withdrawn = |row: &Document| row.get_bool("revoked") == Ok(true);

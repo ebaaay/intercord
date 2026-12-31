@@ -1,0 +1,338 @@
+//! Whom a message in a text or announcement channel mentions.
+//!
+//! A text names a member as `<@1>`, a role as `<@&1>` and all members as
+//! `@everyone`, with the IDs that the Discord-shaped API uses. Whoever may post
+//! may mention a member. Roles and `@everyone` need `MENTION_EVERYONE`. Without
+//! it the text stays as it is and mentions nobody, as in Discord.
+//!
+//! `message_mentions` has one row for each message that mentions somebody, and
+//! `@everyone` is one target in it, however many members there are. Members who
+//! cannot read the channel are stored too: to leave them out would tell the
+//! writer about their rights. Whoever counts or announces mentions has to ask
+//! for the rights of that moment.
+use super::{
+    chat::{exact_key, field, Message},
+    chat_commands::TextGrant,
+    corrupt,
+    dispatch::{Context, Feature},
+    pairwise,
+    schema::{Collection, Index, Kind},
+    verify::survey::read,
+    wire_ids::scoped_id,
+    ClientSession, Document, Layout, MongoResult, Store,
+};
+use crate::{rows, valid_discord_id};
+use intercord_storage::{
+    admission::Member,
+    roles::{self, Config},
+};
+use mongodb::bson::{doc, Bson};
+use std::collections::BTreeSet;
+
+pub(super) const MENTIONS: &str = "message_mentions";
+pub(super) const STEP: &str = "message-mentions";
+const EVERYONE: &str = "everyone";
+const ROLE: &str = "role:";
+
+pub(super) const FEATURE: Feature = Feature {
+    commands: &[],
+    collections: &[Collection {
+        name: MENTIONS,
+        required: false,
+        // Finds the messages that mention one member, their roles or everyone.
+        indexes: &[Index {
+            keys: &[
+                ("_id.origin", 1),
+                ("_id.community", 1),
+                ("targets", 1),
+                ("_id.channel", 1),
+                ("_id.seq", 1),
+            ],
+            kind: Kind::Plain,
+            required: false,
+        }],
+        check: read::message_mentions,
+    }],
+};
+
+/// Whom texts name, whether or not they exist or the writer may mention them.
+#[derive(Default)]
+pub(super) struct Named<'a> {
+    members: BTreeSet<&'a str>,
+    roles: BTreeSet<&'a str>,
+    everyone: bool,
+}
+
+impl<'a> Named<'a> {
+    pub(super) fn new(texts: &[&'a str]) -> Self {
+        let mut named = Self::default();
+        for part in texts.iter().flat_map(|text| outside_code(text)) {
+            named.everyone |= part.contains("@everyone");
+            for part in part.split("<@").skip(1) {
+                let Some((id, _)) = part.split_once('>') else {
+                    continue;
+                };
+                let (list, id) = match id.strip_prefix('&') {
+                    Some(id) => (&mut named.roles, id),
+                    // `<@!1>` is an older form of `<@1>`.
+                    None => (&mut named.members, id.strip_prefix('!').unwrap_or(id)),
+                };
+                if !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()) {
+                    list.insert(id);
+                }
+            }
+        }
+        named
+    }
+
+    /// How many different members and roles, as automatic moderation counts them.
+    pub(super) fn count(&self) -> usize {
+        self.members.len() + self.roles.len()
+    }
+}
+
+/// The parts of a text that are not in `code` or a block of it. As many
+/// backticks as began it end it, and three or more end a block. Without an end
+/// they are only characters, and so is one after a backslash.
+fn outside_code(text: &str) -> Vec<&str> {
+    let bytes = text.as_bytes();
+    let ticks = |at: usize| bytes[at..].iter().take_while(|b| **b == b'`').count();
+    let (mut parts, mut start, mut at) = (Vec::new(), 0, 0);
+    while at < bytes.len() {
+        match bytes[at] {
+            b'\\' => at += 2,
+            b'`' => {
+                let opening = ticks(at);
+                let mut next = at + opening;
+                let end = loop {
+                    let Some(found) = text[next..].find('`') else {
+                        break None;
+                    };
+                    let closing = ticks(next + found);
+                    next += found + closing;
+                    if closing == opening || closing.min(opening) >= 3 {
+                        break Some(next);
+                    }
+                };
+                if let Some(end) = end {
+                    parts.push(&text[start..at]);
+                    start = end;
+                }
+                at = end.unwrap_or(at + opening);
+            }
+            _ => at += 1,
+        }
+    }
+    parts.push(&text[start..]);
+    parts
+}
+
+/// What decides whom a writer mentions.
+#[derive(Clone, Copy)]
+pub(super) struct Writer<'a> {
+    config: &'a Config,
+    /// Whether they may mention roles and everyone in this channel.
+    all: bool,
+}
+
+impl<'a> Writer<'a> {
+    pub(super) fn new(
+        ctx: &Context<'_>,
+        granted: &'a TextGrant,
+        channel: &str,
+    ) -> MongoResult<Self> {
+        let config = &granted.config;
+        let actor = (ctx.actor.member.as_str(), ctx.actor.revision);
+        let bits = roles::channel_bits(config, Some(actor), Some(&granted.owner), channel);
+        let all = bits.map_err(|_| corrupt())? & roles::MENTION_EVERYONE != 0;
+        Ok(Self { config, all })
+    }
+}
+
+/// A row. A target is `everyone`, a member or `role:` and the role's own ID.
+pub(super) struct Mentioned {
+    pub(super) author: String,
+    pub(super) targets: BTreeSet<String>,
+}
+
+fn targets(row: &Document, name: &str) -> MongoResult<BTreeSet<String>> {
+    let listed = row.get_array(name).map_err(|_| corrupt())?;
+    let found: BTreeSet<_> = listed
+        .iter()
+        .filter_map(Bson::as_str)
+        .filter(|target| {
+            let role = target.strip_prefix(ROLE);
+            *target == EVERYONE || pairwise(target) || role.is_some_and(super::valid_id)
+        })
+        .map(str::to_owned)
+        .collect();
+    if found.len() != listed.len() {
+        return Err(corrupt());
+    }
+    Ok(found)
+}
+
+impl Layout<'_> {
+    pub(super) fn mentioned(&self, row: &Document, channel: &str) -> MongoResult<(i64, Mentioned)> {
+        let key = row.get_document("_id").map_err(|_| corrupt())?;
+        let seq = key.get_i64("seq").map_err(|_| corrupt())?;
+        exact_key(row, self.message_key(channel, seq))?;
+        let mentioned = Mentioned {
+            author: field(row, "author")?.to_owned(),
+            targets: targets(row, "targets")?,
+        };
+        if row.len() != 3
+            || seq <= 0
+            || !pairwise(&mentioned.author)
+            || mentioned.targets.is_empty()
+        {
+            return Err(corrupt());
+        }
+        Ok((seq, mentioned))
+    }
+}
+
+impl Store<'_> {
+    /// In the transaction that writes the message.
+    pub(super) fn mention(
+        &self,
+        session: &mut ClientSession,
+        (channel, seq): (&str, i64),
+        message: &Message,
+        writer: Writer<'_>,
+    ) -> MongoResult<()> {
+        let targets = self.resolve(session, &message.content, writer)?;
+        if targets.is_empty() {
+            return Ok(());
+        }
+        let targets: Vec<_> = targets.into_iter().collect();
+        self.db
+            .collection::<Document>(MENTIONS)
+            .insert_one(
+                doc! {"_id":self.message_key(channel, seq), "author":&message.author_id,
+                "targets":targets},
+            )
+            .session(session)
+            .run()?;
+        Ok(())
+    }
+
+    /// In the transaction that deletes the message.
+    pub(super) fn drop_mentions(
+        &self,
+        session: &mut ClientSession,
+        channel: &str,
+        seq: i64,
+    ) -> MongoResult<()> {
+        self.db
+            .collection::<Document>(MENTIONS)
+            .delete_one(doc! {"_id":self.message_key(channel, seq)})
+            .session(session)
+            .run()?;
+        Ok(())
+    }
+
+    /// Whom a text mentions now. One that names nobody costs no query.
+    fn resolve(
+        &self,
+        session: &mut ClientSession,
+        content: &str,
+        writer: Writer<'_>,
+    ) -> MongoResult<BTreeSet<String>> {
+        let named = Named::new(&[content]);
+        let ids = named.members.iter().filter(|id| valid_discord_id(id));
+        let ids: Vec<_> = ids.copied().collect();
+        let mut found = BTreeSet::new();
+        if !ids.is_empty() {
+            let mut filter = self.scope_filter();
+            // The index holds only strings, and the query must say so.
+            filter.insert("discord_id", doc! {"$in":ids, "$type":"string"});
+            found = self.active_where(session, filter)?;
+        }
+        if writer.all {
+            found.extend(named.everyone.then(|| EVERYONE.to_owned()));
+            if !named.roles.is_empty() {
+                // `<@&1>` for the role of all members does nothing, as in Discord.
+                let roles = writer.config.roles.iter().filter(|role| {
+                    let id = scoped_id(self.scope, "role", &role.id);
+                    role.id != EVERYONE && named.roles.contains(id.as_str())
+                });
+                found.extend(roles.map(|role| format!("{ROLE}{}", role.id)));
+            }
+        }
+        Ok(found)
+    }
+
+    fn active_where(
+        &self,
+        session: &mut ClientSession,
+        mut filter: Document,
+    ) -> MongoResult<BTreeSet<String>> {
+        filter.insert("active", true);
+        let mut cursor = self
+            .db
+            .collection::<Document>("members")
+            .find(filter)
+            .session(&mut *session)
+            .run()?;
+        let mut found = BTreeSet::new();
+        for row in cursor.iter(session) {
+            let row = row?;
+            let key = row.get_document("_id").map_err(|_| corrupt())?;
+            let id = field(key, "member")?;
+            let scope = self.scope;
+            exact_key(&row, rows::member_key(Member { scope, id }))?;
+            if !pairwise(id) {
+                return Err(corrupt());
+            }
+            found.insert(id.to_owned());
+        }
+        Ok(found)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mentions_count_once_for_each_member_and_role() {
+        let count = |texts: &[&str]| Named::new(texts).count();
+        assert_eq!(count(&["<@1> <@!1> <@&1>", "<@1><@2>"]), 3);
+        assert_eq!(count(&["<@> <@a> <@1 <#1> <@!> <@&> @1 <@-1> <@!&1>"]), 0);
+        assert_eq!(count(&["@everyone @here"]), 0);
+    }
+
+    #[test]
+    fn everyone_is_named_anywhere_in_a_text_and_here_is_not() {
+        let everyone = |text| Named::new(&[text]).everyone;
+        for (text, named) in [
+            ("hi@everyone! é`", true),
+            ("everyone @Everyone @here @every one `@everyone`", false),
+        ] {
+            assert_eq!(everyone(text), named, "{text}");
+        }
+    }
+
+    #[test]
+    fn code_names_nobody_and_ends_where_its_backticks_say() {
+        for (text, count) in [
+            ("`<@1>` <@2>", 1),
+            ("é`é<@1>é`é<@2>", 1),
+            ("``<@1>`<@2>``<@3>", 1),
+            ("```\n<@1>`` `<@2>\n```<@3>", 1),
+            ("```<@1>````<@2>", 1),
+            // Without an end, or with one of another length, it is no code.
+            ("`<@1>", 1),
+            ("``<@1>`", 1),
+            ("```<@1>``", 1),
+            ("`` `<@1>` <@2>", 1),
+            ("\\`<@1>`", 1),
+            ("\\\\`<@1>`", 0),
+            ("\\", 0),
+            ("<`x`@1>", 0),
+        ] {
+            assert_eq!(Named::new(&[text]).count(), count, "{text}");
+        }
+    }
+}

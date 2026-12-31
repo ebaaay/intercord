@@ -33,6 +33,7 @@ mod hierarchy;
 mod init;
 mod invites;
 mod member_lookup;
+mod mentions;
 mod message_actions;
 mod message_reactions;
 mod messages;

@@ -4,7 +4,8 @@ use super::{
     NO_ROW, UNREADABLE,
 };
 use crate::worker::{
-    attachment, init::Refusal, pins::MAX_PINS, search_index, upgrade, MAX_MEMBERS,
+    attachment, init::Refusal, mentions::MENTIONS, pins::MAX_PINS, search_index, upgrade,
+    MAX_MEMBERS,
 };
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use intercord_storage::{
@@ -64,6 +65,7 @@ impl Survey<'_> {
             self.message_log(),
             self.reactions(),
             self.pins(),
+            self.mentions(),
             self.reads(),
             self.uploads(),
             self.forum(),
@@ -124,6 +126,13 @@ impl Survey<'_> {
                     "pins that an older worker left when it deleted their message",
                 ));
             }
+        }
+        let mentioned = self.mentions.keys();
+        for _ in mentioned.filter(|place| self.deleted.contains_key(place)) {
+            found.push((
+                MENTIONS,
+                "mentions that an older worker left when it deleted their message",
+            ));
         }
         // `messages` took away the rows whose message is there.
         for _ in &self.words {
@@ -1008,6 +1017,31 @@ impl Survey<'_> {
                 (1, false) => problems.push((PINS, "pins that are missing")),
                 (-1, true) => problems.push((PINS, "pins that were taken away")),
                 _ => {}
+            }
+        }
+        problems
+    }
+
+    /// Whoever is mentioned was a member, and no row of a member is ever removed.
+    /// Roles are, without a trace.
+    fn mentions(&self) -> Vec<Problem> {
+        let mut problems = Vec::new();
+        for (place, (author, members)) in &self.mentions {
+            match self.messages.get(place) {
+                Some(message) if message.author != *author => {
+                    problems.push((MENTIONS, "mentions that name another author"));
+                }
+                // See `older_data`.
+                None if !self.deleted.contains_key(place) => {
+                    problems.push((MENTIONS, "mentions of a message that is gone"));
+                }
+                _ => {}
+            }
+            if members
+                .iter()
+                .any(|member| !self.people.contains_key(member))
+            {
+                problems.push((MENTIONS, "mentions of an unknown member"));
             }
         }
         problems

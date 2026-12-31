@@ -1,0 +1,281 @@
+//! Mentions in posts: who may mention whom, what is stored and what it costs.
+use super::{
+    message_actions::{community, delete, moderators, repeated, say, sent, sign_in, ANN, BOB},
+    message_reactions::{backdate, while_reading},
+    *,
+};
+
+const READ: u64 = 1 << 10 | 1 << 16;
+const EVERYONE: u64 = 1 << 17;
+
+fn user(member: &str) -> String {
+    format!("<@{}>", canonical(member))
+}
+
+fn rows(db: &Database) -> Vec<Document> {
+    let rows = db.collection::<Document>("message_mentions");
+    let rows = rows.find(doc! {}).sort(doc! {"_id":1}).run().checked();
+    rows.map(Checked::checked).collect()
+}
+
+/// Whom the message mentions, in the order of the row, or nothing.
+fn targets(db: &Database, message: &Value) -> Vec<String> {
+    let seq = message["id"].as_str().unwrap().strip_prefix("msg-");
+    let seq: i64 = seq.unwrap().parse().unwrap();
+    let row = rows(db).into_iter().find(|row| {
+        let key = row.get_document("_id").unwrap();
+        key.get_i64("seq") == Ok(seq)
+    });
+    let row = row.unwrap_or_default();
+    let list = row.get_array("targets").into_iter().flatten();
+    list.map(|target| target.as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// The ID that a mention of this role needs.
+fn role_id(port: &mut Port, role: &str) -> String {
+    let guild = port.send(super::discord_guild::request("owner", COMMUNITY));
+    let roles = guild["guild"]["roles"].as_array().expect("roles").iter();
+    let mut roles = roles.filter(|entry| entry["intercord_id"] == role);
+    roles.next().unwrap()["id"].as_str().unwrap().to_owned()
+}
+
+/// `moderators` with these rights for everyone.
+fn rights(seed: &str, revision: i64, mods: &[&str], everyone: u64, given: u64) -> Value {
+    let mut request = moderators(seed, revision, mods, given, json!([]));
+    request["roles"][0]["permissions"] = json!((everyone | READ | 1 << 11).to_string());
+    request
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn roles_and_everyone_need_the_right_and_members_do_not() {
+    let fixture = Fixture::create();
+    let db = fixture.database();
+    let mut port = community(&fixture);
+    assert_eq!(port.send(rights("owner", 1, &[BOB], 0, 0))["ok"], true);
+    let role = role_id(&mut port, "mod");
+    let all = role_id(&mut port, "everyone");
+    let text = format!("{} <@&{role}> <@&{all}> @everyone @here", user(BOB));
+
+    let request = say("ann", "general", "p1", &text);
+    let first = sent(&mut port, request.clone());
+    // Neither the answer nor a repeat names anybody.
+    assert_eq!(first["content"], text);
+    assert_eq!(first.as_object().unwrap().len(), 4);
+    assert_eq!(repeated(&mut port, request)["message"], first);
+    assert_eq!(targets(&db, &first), [BOB]);
+
+    // From a role, from everyone's rights, and against a rule of the channel.
+    let rule = |allow: u64, deny: u64| {
+        json!([{"type":"role","id":"mod","generation":null,"allow":allow.to_string(),
+            "deny":deny.to_string()}])
+    };
+    for (revision, everyone, given, general, may) in [
+        (2, 0, EVERYONE, json!([]), true),
+        (3, EVERYONE, 0, json!([]), true),
+        (4, EVERYONE, 0, rule(0, EVERYONE), false),
+        (5, 0, 0, rule(EVERYONE, 0), true),
+        (
+            6,
+            0,
+            !(EVERYONE | 1 << 3) & ((1 << 53) - 1),
+            json!([]),
+            false,
+        ),
+        (7, 0, 1 << 3, json!([]), true),
+    ] {
+        let mut request = rights("owner", revision, &[BOB], everyone, given);
+        request["channels"][0]["overwrites"] = general;
+        assert_eq!(port.send(request)["ok"], true);
+        let message = sent(
+            &mut port,
+            say("bob", "general", &format!("r{revision}"), &text),
+        );
+        let expected = if may {
+            &["everyone", BOB, "role:mod"][..]
+        } else {
+            &[BOB]
+        };
+        assert_eq!(targets(&db, &message), expected, "{revision}");
+    }
+
+    // Nothing here mentions anybody, whoever writes it.
+    backdate(&db);
+    let before = rows(&db);
+    for (n, text) in [
+        format!("`{} @everyone` ```\n<@&{role}>```", user(BOB)),
+        format!("<@&{all}> @here everyone @Everyone"),
+        // Nobody's ID, one that no Discord account has, and the parts of one.
+        "<@4> <@0> <@99999999999999999999999> <@&4> <@>".to_owned(),
+        format!("<@&{}> <@{role}> @{BOB}", canonical(BOB)),
+    ]
+    .iter()
+    .enumerate()
+    {
+        sent(&mut port, say("owner", "general", &format!("n{n}"), text));
+    }
+    assert_eq!(rows(&db), before);
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn a_mention_rule_counts_only_outside_of_code() {
+    let fixture = Fixture::create();
+    let mut port = community(&fixture);
+    let mut rule = super::automod::words(&[]);
+    rule["trigger_type"] = json!(5);
+    rule["mention_total_limit"] = json!(2);
+    let saved = port.send(super::automod::save("owner", 0, "m-1", json!([rule])));
+    assert_eq!(saved["ok"], true, "{saved}");
+    let three = "<@1> <@2> <@&3>";
+    for (n, (text, blocked)) in [
+        (three.to_owned(), true),
+        (format!("`{three}`"), false),
+        (format!("```\n{three}\n``` <@4> <@5>"), false),
+        // Code beside them, or a backtick without its other half, hides none.
+        (format!("`code` {three}"), true),
+        (format!("` {three}"), true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let reply = port.send(say("ann", "general", &format!("p{n}"), &text));
+        assert_eq!(reply["error"] == "blocked", blocked, "{text}: {reply}");
+        assert_eq!(reply["ok"], !blocked, "{text}: {reply}");
+    }
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn whoever_cannot_read_is_stored_and_whoever_left_is_not() {
+    let fixture = Fixture::create();
+    let db = fixture.database();
+    let mut port = community(&fixture);
+    let mut hidden = rights("owner", 1, &[], 0, 0);
+    hidden["channels"][0]["overwrites"] = json!([{"type":"member","id":ANN,"generation":1,
+        "allow":"0","deny":"1024"}]);
+    assert_eq!(port.send(hidden)["ok"], true);
+    port.reject(history("ann"), "denied");
+    let role = role_id(&mut port, "mod");
+    let text = format!("{} {} <@&{role}>", user(ANN), user(BOB));
+    let message = sent(&mut port, say("owner", "general", "p1", &text));
+    assert_eq!(targets(&db, &message), [ANN, BOB, "role:mod"]);
+
+    let row = rows(&db);
+    for gone in [
+        kick("owner", ANN, 1, "k"),
+        json!({"op":"ban","session":hash("owner"),"target":BOB,"request_id":"b"}),
+        json!({"op":"role_delete","session":hash("owner"),"role":"mod","request_id":"r"}),
+    ] {
+        let reply = port.send(gone);
+        assert_eq!(reply["ok"], true, "{reply}");
+    }
+    sent(&mut port, say("owner", "general", "p2", &text));
+    // What was stored stays, and is healthy for `--verify`, which runs at the end.
+    assert_eq!(rows(&db), row);
+    assert_eq!(port.send(proof(ANN, "ann-3", Some(2)))["ok"], true);
+    let back = sent(&mut port, say("owner", "general", "p3", &text));
+    assert_eq!(targets(&db, &back), [ANN]);
+}
+
+/// A right or a member that goes while the post waits.
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn a_waiting_post_checks_again() {
+    let fixture = Fixture::create();
+    let db = fixture.database();
+    let mut port = community(&fixture);
+    let mut other = Port::start(&fixture);
+    sign_in(&mut other, "-2");
+    assert_eq!(
+        other.send(rights("owner-2", 1, &[BOB], 0, EVERYONE))["ok"],
+        true
+    );
+    // A post reads its receipt after its rights.
+    let mut during = while_reading(&fixture, "nonces", (&mut port, &mut other));
+    let taken = rights("owner-2", 2, &[BOB], 0, 0);
+    let leaves = json!({"op":"leave","session":hash("ann-2")});
+    for (name, text, meanwhile) in [("p1", "@everyone", taken), ("p2", &user(ANN), leaves)] {
+        let reply = during(say("bob", "general", name, text), meanwhile);
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert!(rows(&db).is_empty(), "{text}");
+    }
+}
+
+/// One row for everyone, and nothing for a message without a mention.
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn the_cost_does_not_grow_with_the_community() {
+    let fixture = Fixture::create();
+    fixture.skip_final_check("it adds members by hand");
+    let db = fixture.database();
+    let mut port = community(&fixture);
+    // The worker takes no more than 256 members today.
+    super::directory::fill(&db, 250);
+    // The commands on these collections, and how many rows they read.
+    let mut cost = |request: Value| {
+        let entries = fixture.profiled(|| {
+            sent(&mut port, request);
+        });
+        ["message_mentions", "members"].map(|name| {
+            let ns = format!("intercord.{name}");
+            let of = entries
+                .iter()
+                .filter(|entry| entry.get_str("ns") == Ok(&ns));
+            of.fold((0, 0), |(commands, read), entry| {
+                let plan = entry.get_str("planSummary").unwrap_or_default();
+                assert!(!plan.contains("COLLSCAN"), "{entry}");
+                let more = super::neighbours::number(entry, "docsExamined");
+                (commands + 1, read + more)
+            })
+        })
+    };
+    let plain = cost(say("owner", "general", "p1", "a plain text, `<@1>` @here"));
+    assert_eq!(plain[0], (0, 0));
+    let (commands, read) = plain[1];
+    let everyone = cost(say("owner", "general", "p2", "@everyone"));
+    assert_eq!(everyone, [(1, 0), (commands, read)]);
+    let names: String = (0..90).map(|n| format!("<@{}>", 1_000 + n)).collect();
+    let names = cost(say("owner", "general", "p3", &(names + &user(ANN))));
+    assert_eq!(names, [(1, 0), (commands + 1, read + 1)]);
+}
+
+/// Mentions work before. A worker from before them leaves a deleted message's row.
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn an_upgrade_adds_the_index() {
+    let fixture = Fixture::create();
+    let db = fixture.database();
+    let mut port = community(&fixture);
+    let mentions = db.collection::<Document>("message_mentions");
+    let step = doc! {"_id.upgrade":"message-mentions"};
+    let upgrades = db.collection::<Document>("upgrades");
+    mentions.drop().run().checked();
+    let gone = upgrades.delete_one(step.clone()).run().checked();
+    assert_eq!(gone.deleted_count, 1);
+    check(&fixture, true);
+    let text = format!("@everyone {}", user(ANN));
+    sent(&mut port, say("owner", "general", "p1", &text));
+    assert!(advice(&fixture).contains("targets"));
+    for _ in 0..2 {
+        super::upgrade::upgrade(&fixture);
+        assert_eq!(mentions.list_indexes().run().checked().count(), 2);
+        assert_eq!(upgrades.count_documents(step.clone()).run().checked(), 1);
+        assert_eq!(rows(&db).len(), 1);
+    }
+    assert_eq!(advice(&fixture), "");
+
+    let kept = rows(&db);
+    let request = delete("owner", "general", "msg-1", "d1");
+    assert_eq!(port.send(request)["ok"], true);
+    assert!(rows(&db).is_empty());
+    mentions.insert_many(kept).run().checked();
+    let report = command(&fixture).arg("--verify").output().unwrap();
+    let report = String::from_utf8(report.stdout).unwrap();
+    assert!(
+        report.contains("left when it deleted their message: 1"),
+        "{report}"
+    );
+    assert!(report.ends_with("No problems found.\n"), "{report}");
+}
