@@ -315,6 +315,12 @@ test("historyPagination metadata is additive, strict and requires membership", a
         assert.equal((await resolveCommunity(address, lookup({ ...both, unreadNotices }))).unreadNotices, undefined);
     }
     assert.equal((await resolveCommunity(address, lookup({ ...capability, unreadNotices: { version: 1 } }))).unreadNotices, undefined);
+    const mentions = { ...both, historyPagination: { version: 1 }, memberMessageActions: { version: 1 }, memberDirectory: { version: 1 }, memberMentions: { version: 1 }, memberMentionCounts: { version: 1 } };
+    assert.deepEqual((await resolveCommunity(address, lookup(mentions))).memberMentionCounts, { version: 1 });
+    for (const change of [{ memberMentionCounts: undefined }, { memberMentionCounts: { version: 2 } }, { memberMentionCounts: { version: 1, extra: true } },
+        { memberMentions: undefined }, { readState: undefined }, { memberDirectory: undefined }]) {
+        assert.equal((await resolveCommunity(address, lookup({ ...mentions, ...change }))).memberMentionCounts, undefined);
+    }
     assert.deepEqual((await resolveCommunity(address, lookup({ ...capability, auditLog: { version: 1 } }))).auditLog, { version: 1 });
     for (const auditLog of [undefined, true, { version: 2 }, { version: 1, extra: true }]) {
         assert.equal((await resolveCommunity(address, lookup({ ...capability, auditLog }))).auditLog, undefined);

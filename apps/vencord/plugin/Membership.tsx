@@ -13,6 +13,7 @@ import { cancel, discordText, leaveServer } from "./discordText";
 import { dropDrafts } from "./draftStore";
 import type { ReadLifetime, ReadsHost } from "./hostReads";
 import { setUnreadBadge } from "./unreadBadge";
+import { dropAlerts } from "./mentionNotice";
 import { type InviteActions, inviteActions } from "./inviteActions";
 import { activePinSelector } from "./messageKeys";
 import { pressGuard } from "./pressGuard";
@@ -231,9 +232,14 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
         return screen;
     }
 
+    function clearMarks() {
+        setUnreadBadge(accountId, address, false);
+        dropAlerts(accountId, address);
+    }
+
     // `bare` leaves out the addresses. They help with a fault, and this is none.
     function ended([title, detail]: readonly [title: string, detail: string], bare = false) {
-        setUnreadBadge(accountId, address, false);
+        clearMarks();
         close();
         prompt(title, detail, { label: "Check again", run() {
             close();
@@ -359,17 +365,17 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
         }
         const screen: Extract<View, { state: "active"; }> = { state: "active", session: {
             reads: {
-                async load() {
+                async load(mentions) {
                     // A returning visit starts with the previous visit's final position.
                     const earlier = closingReads.get(readKey(accountId, host.origin, host.id));
                     if (earlier) await earlier;
                     if (current !== screen) throw new Error("No member session");
-                    return bridge.readState(visit).catch(reconcileSession);
+                    return (mentions ? bridge.readState(visit, true) : bridge.readState(visit)).catch(reconcileSession);
                 },
-                async save(revision, marks) {
+                async save(revision, marks, mentions) {
                     if (flushing?.screen === screen) await flushing.hidden;
                     if (current !== screen && flushing?.screen !== screen) throw new Error("No member session");
-                    return bridge.markRead(visit, revision, marks).catch(reconcileSession);
+                    return (mentions ? bridge.markRead(visit, revision, marks, true) : bridge.markRead(visit, revision, marks)).catch(reconcileSession);
                 }
             },
             onEnding(lifetime) { if (current === screen) readLifetime = lifetime; },
@@ -379,7 +385,7 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
             async signOut() {
                 if (current !== screen) return;
                 stopReads();
-                setUnreadBadge(accountId, address, false);
+                clearMarks();
                 const waiting = prompt("Signing out", "Disconnecting this device.");
                 const confirmed = await bridge.signOut(visit).catch(() => false);
                 dropHere();
@@ -401,7 +407,7 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
                     async run() {
                         if (current !== screen || confirmation !== dialog) return;
                         stopReads();
-                        setUnreadBadge(accountId, address, false);
+                        clearMarks();
                         const waiting = prompt("Leaving community", "Closing now won't undo a completed departure.");
                         const left = await bridge.leave(visit).catch(() => false);
                         if (left === true) {

@@ -12,8 +12,11 @@ import { unlessLimited } from "./rateLimit";
 import type { Room } from "./room";
 import { refreshWhenShown } from "./shownRefresh";
 
+// So many times a view may watch its channel again at once.
+const WATCH_BURST = 3, WATCH_BURST_MS = 10_000;
+
 export function useHistory({ address, server: { origin, id, liveDelivery, memberMessageActions, memberPins, memberMentions, members }, session, channel, revoked, refreshDirectory,
-    attachmentReceipts, beginDelete, liveKey, messageRefresh, publicDirectory }: Room) {
+    attachmentReceipts, beginDelete, liveKey, messageRefresh, publicDirectory, alerts }: Room) {
     const [messages, setMessages] = useState<Message[]>();
     const [offline, setOffline] = useState(false);
     const [older, setOlder] = useState<"idle" | "loading" | "failed" | "restarted" | "end">("idle");
@@ -161,6 +164,7 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
                 setMessages(old => refreshHistory(changes ? applyHistoryChanges(old, changes) : old, page, keepOlder));
                 setOffline(false);
                 success = true;
+                if (!Array.isArray(result)) alerts?.page(channel.id, page);
             } catch {
                 if (!stopped) {
                     session?.check();
@@ -287,13 +291,34 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
     useEffect(() => {
         const watch = messageLive;
         if (!watch || !session || !memberMessageActions || !liveKey) return;
-        let stopped = false;
+        let stopped = false, following = false, left = false;
+        // A window can come and go many times a second, and the host checks each watch.
+        let started: number[] = [];
+        let again: ReturnType<typeof setTimeout>;
+        // A hidden view reads nothing. For a channel that nobody watches, the host
+        // announces how many messages mention this member, so stop watching.
+        const away = () => !!alerts && document.hidden;
+        function shown() {
+            clearTimeout(again);
+            if (away()) {
+                if (!following) return;
+                left = true;
+                watch!.unwatchMessages(liveKey!, channel.id).catch(() => {});
+            } else if (!following) {
+                const wait = started.length < WATCH_BURST ? 0 : started[0] + WATCH_BURST_MS - performance.now();
+                if (wait > 0) again = setTimeout(() => { void follow(); }, wait);
+                else void follow();
+            }
+        }
         function set(value: boolean) {
             if (announced.current === value) return;
             announced.current = value;
             pollNow.current();
         }
         async function follow() {
+            if (stopped || following || away()) return;
+            following = true;
+            started = [...started, performance.now()].slice(-WATCH_BURST);
             try {
                 let notice = await watch!.watchMessages(liveKey!, channel.id);
                 while (!stopped && notice !== "closed") {
@@ -306,15 +331,24 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
             } catch {
                 // Polling goes on without the native bridge.
             }
-            if (!stopped) set(false);
+            following = false;
+            if (stopped) return;
+            set(false);
+            if (left) {
+                left = false;
+                shown();
+            }
         }
         void follow();
+        if (alerts) document.addEventListener("visibilitychange", shown);
         return () => {
             stopped = true;
+            clearTimeout(again);
+            if (alerts) document.removeEventListener("visibilitychange", shown);
             set(false);
             watch.unwatchMessages(liveKey, channel.id).catch(() => {});
         };
-    }, [liveKey, channel.id, session, memberMessageActions?.version]);
+    }, [liveKey, channel.id, session, memberMessageActions?.version, !!alerts]);
 
     // A role change can add or remove the controls without any new message.
     useEffect(() => {

@@ -121,6 +121,37 @@ test("channels join their own list and say their type, unread state and selectio
     assert.equal(context.onKeyDown, "keys");
 });
 
+test("a channel shows how many messages mention the member, also when muted or in a closed category", () => {
+    const ui = createRuntime();
+    let toggle;
+    const { bindList, GuildChannels } = ui.load("GuildChannels.tsx", "GuildChannels", {
+        findComponentByCodeLazy: () => "row", Category(props) { toggle = props.onToggle; return null; }
+    });
+    bindList(function () {
+        const [count] = this.props.guildChannels.getSections();
+        return { type: ({ children }) => children({}), props: { children: () => ({ type: "scroller", props: {
+            children: [this.renderSection({ section: 0 }), Array.from({ length: count }, (_, row) => this.renderRow({ section: 0, row }))]
+        } }) } };
+    });
+    const show = mentions => {
+        ui.render(GuildChannels, {
+            ids: { category: key => key }, selected: "general", select: assert.fail,
+            read: { muted: new Set(["quiet", "calm"]), unread: new Set(["news", "quiet"]), pinned: new Set(), hideMuted: true, mentions },
+            channels: ["general", "news", "quiet", "calm", "lobby"].map(id => ({ id, type: "text", name: id, category: "All" }))
+        });
+        return ui.all(({ type }) => type === "row").map(({ props }) => {
+            const badge = [props.trailing].flat(5).flatMap(node => [node?.props?.children ?? node].flat(5)).find(node => node?.props?.className === "ic-mention-count");
+            return [props["aria-label"], badge && [badge.props.children].flat().join("")];
+        });
+    };
+    const mentions = new Map([["news", 1], ["quiet", 100]]);
+    assert.deepEqual(show(mentions), [["general (text channel)", undefined], ["1 mention, news (text channel)", "1"],
+        ["99+ mentions, quiet (text channel)", "99+"], ["lobby (text channel)", undefined]]);
+    assert.deepEqual(show(undefined).map(([name]) => name), ["general (text channel)", "unread, news (text channel)", "lobby (text channel)"]);
+    toggle();
+    assert.deepEqual(show(mentions).map(([name]) => name), ["general (text channel)", "1 mention, news (text channel)", "99+ mentions, quiet (text channel)"]);
+});
+
 test("the channel overlay forwards current-page state to the focus target", () => {
     const { channelCurrentPatch } = createRuntime().load("GuildChannels.tsx", "channelCurrentPatch");
     const { match, replace } = channelCurrentPatch.replacement;

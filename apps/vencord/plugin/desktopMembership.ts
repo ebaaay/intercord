@@ -695,13 +695,13 @@ export function createDesktopMembership(driver: Driver) {
             if (!session || status?.state !== "active") throw new Error("No member session");
             return session.search(status.memberId, fields);
         },
-        readState(sender: Sender, visit: string) {
+        readState(sender: Sender, visit: string, mentions = false) {
             const session = find(sender, visit)?.session;
             const status = session?.status();
             if (!session || status?.state !== "active") return Promise.reject(new Error("No member session"));
-            return session.readState(status.memberId);
+            return session.readState(status.memberId, mentions);
         },
-        markRead(sender: Sender, visit: string, revision: number, marks: ReadMark[]) {
+        markRead(sender: Sender, visit: string, revision: number, marks: ReadMark[], mentions = false) {
             const owner = find(sender, visit);
             // Only read marks can outlive the visit, even after reattachment.
             const active = owners.get(sender)?.session;
@@ -710,7 +710,7 @@ export function createDesktopMembership(driver: Driver) {
             const session = owner?.session ?? hidden;
             const status = session?.status();
             if (!session || status?.state !== "active") return Promise.reject(new Error("No member session"));
-            return session.markRead(status.memberId, revision, marks, hidden?.readFlushes.get(visit));
+            return session.markRead(status.memberId, revision, marks, mentions, hidden?.readFlushes.get(visit));
         },
         watch(sender: Sender, visit: string, path: string, handlers: MemberLiveHandlers) {
             const owner = find(sender, visit);
