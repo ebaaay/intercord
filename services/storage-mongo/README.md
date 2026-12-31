@@ -772,7 +772,7 @@ A text in a text or announcement channel names a member as `<@123>` with their D
 
 ### Polls
 
-A member who may post in a text or announcement channel and has [`SEND_POLLS`](https://docs.discord.com/developers/topics/permissions) (bit 49) starts a poll with `poll_create`. The limits and rules are those of [Discord's polls](https://docs.discord.com/developers/resources/poll). `ping` has `"messagePolls": 1`. The gateway has no routes for polls yet.
+A member who may post in a text or announcement channel and has [`SEND_POLLS`](https://docs.discord.com/developers/topics/permissions) (bit 49) starts a poll with `poll_create`. The limits and rules are those of [Discord's polls](https://docs.discord.com/developers/resources/poll). `ping` has `"messagePolls": 1`.
 
 - `--init` gives `SEND_POLLS` to `@everyone`. **On an existing community, only the owner and administrators can start a poll until a role has "Create Polls":** the owner or whoever may manage roles ticks it for `@everyone` or another role in the role settings, or allows it in single channels.
 - `poll_create` takes `question` (one line of up to 300 characters, with something to see and no marks that turn text around), 1 to 10 `answers`, each with `text` of up to 55 characters and an optional Unicode `emoji`, `multiple`, whether a member may choose several, and `hours`, from 1 to 768 (32 days). Discord uses 24 hours and one choice when a request does not say. The answer is that of `post`, with the poll in the message.
