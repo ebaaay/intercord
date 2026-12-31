@@ -1820,6 +1820,7 @@ impl Store<'_> {
         if let Some(archived) = request.archived {
             thread.archived = archived;
         }
+        let invited = thread.invitable;
         thread.invitable = request.invitable.or(thread.invitable);
         thread.revision = thread.revision.checked_add(1).ok_or_else(corrupt)?;
         let order = seen.checked_add(1).ok_or_else(corrupt)?;
@@ -1873,15 +1874,25 @@ impl Store<'_> {
             now,
         )?;
         let after = [thread.pinned, thread.locked, thread.archived];
-        let changes = ["pinned", "locked", "archived"]
+        let mut changes = ["pinned", "locked", "archived"]
             .into_iter()
             .zip(before.into_iter().zip(after))
             .filter(|(_, (old, new))| old != new)
             .map(|(key, (old, new))| audit_log::Change::new(key, Some(old), Some(new)))
             .collect::<Vec<_>>();
-        // The log is for everyone with `VIEW_AUDIT_LOG`, and that does not show
-        // private threads.
-        if !changes.is_empty() && thread.invitable.is_none() {
+        if thread.invitable.is_some() {
+            if thread.invitable != invited {
+                changes.push(audit_log::Change::new(
+                    "invitable",
+                    invited,
+                    thread.invitable,
+                ));
+            }
+            if manages && thread.author != access.member {
+                let place = (entry.id.as_str(), thread.id.as_str());
+                self.log_private(session, access.member, place, changes)?;
+            }
+        } else if !changes.is_empty() {
             let entry = audit_log::Entry {
                 action: audit_log::Action::ThreadUpdate,
                 actor: Some(access.member),
