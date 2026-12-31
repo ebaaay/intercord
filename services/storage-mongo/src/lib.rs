@@ -296,6 +296,13 @@ impl<'a> Store<'a> {
         }
     }
 
+    /// For `maxTimeMS`, so that the server ends a query that nobody waits for.
+    /// Zero would mean no limit.
+    pub(crate) fn time_left(&self) -> Duration {
+        let left = self.attempt.as_ref().map(Attempt::remaining);
+        left.unwrap_or(DEFAULT_TIME).max(Duration::from_millis(1))
+    }
+
     pub(crate) fn settings(&self) -> Result<rows::CommunitySettings, StoreError> {
         let mut session = self.client.start_session().run().map_err(classify)?;
         let row = self

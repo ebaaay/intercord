@@ -31,24 +31,34 @@ use mongodb::{
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Duration,
+};
 
 const COLLECTION: &str = "read_states";
 /// Several devices share this limit. One client sends far fewer marks.
 const WINDOW_WRITES: i64 = 20;
 const WINDOW_MS: i64 = 10_000;
+/// Every request of the host waits for the one that runs. Numbers that take
+/// longer are left out.
+const COUNT_TIME: Duration = Duration::from_secs(1);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ReadState {
     pub session: Digest,
+    /// A gateway that can pass the numbers of mentions on asks for them. An
+    /// older one gets the answer that it knows.
+    #[serde(default)]
+    pub mentions: bool,
 }
 
 request!(
     ReadState,
     "read_state",
-    optional: [],
-    example: { "session": "b".repeat(64) }
+    optional: ["mentions"],
+    example: { "session": "b".repeat(64), "mentions": true }
 );
 
 #[derive(Deserialize)]
@@ -58,6 +68,9 @@ pub(super) struct MarkRead {
     /// The revision that the device had seen when the member read these.
     pub revision: i64,
     pub marks: Vec<MarkInput>,
+    /// As in `ReadState`.
+    #[serde(default)]
+    pub mentions: bool,
 }
 
 #[derive(Deserialize)]
@@ -72,9 +85,10 @@ pub(super) struct MarkInput {
 request!(
     MarkRead,
     "mark_read",
-    optional: [],
+    optional: ["mentions"],
     example: { "session": "b".repeat(64), "revision": 0,
-        "marks": [{ "channel": "general", "message": "msg-1", "unread": false }] }
+        "marks": [{ "channel": "general", "message": "msg-1", "unread": false }],
+        "mentions": true }
 );
 
 pub(super) const FEATURE: Feature = Feature {
@@ -92,6 +106,7 @@ struct Mark {
 pub(super) struct Marks {
     revision: i64,
     marks: Vec<Mark>,
+    mentions: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -373,15 +388,47 @@ fn readable(ctx: &mut Context<'_>, config: &Config) -> MongoResult<Vec<String>> 
         .collect())
 }
 
-fn positions(reads: &Reads, readable: &[String]) -> Vec<Value> {
-    readable
-        .iter()
-        .filter_map(|channel| {
-            let read = reads.channels.get(channel)?.read;
-            let message = (read > 0).then(|| format!("msg-{read}"));
-            Some(json!({"channel":channel, "message":message}))
-        })
-        .collect()
+/// The positions in these channels, with the number of mentions after each if
+/// counted. A channel that was never opened is listed only if it has any.
+fn positions(
+    reads: &Reads,
+    readable: &[String],
+    counts: Option<&BTreeMap<String, usize>>,
+) -> Vec<Value> {
+    let listed = readable.iter().filter_map(|channel| {
+        let count = counts.and_then(|counts| counts.get(channel).copied());
+        let read = reads.channels.get(channel).map(|position| position.read);
+        let read = read.or(count.map(|_| 0))?;
+        let message = (read > 0).then(|| format!("msg-{read}"));
+        let mut position = json!({"channel":channel, "message":message});
+        if counts.is_some() {
+            position["mentions"] = json!(count.unwrap_or(0));
+        }
+        Some(position)
+    });
+    listed.collect()
+}
+
+/// The state as it is now, with the numbers of mentions. Before the first mark
+/// nothing counts: what was there before is not new.
+fn counted(ctx: &mut Context<'_>) -> MongoResult<Reply> {
+    let member = Member {
+        scope: ctx.store.scope,
+        id: &ctx.actor.member,
+    };
+    let reads = ctx.store.reads(ctx.session, member, ctx.actor.revision)?;
+    let config = ctx.roles()?;
+    let readable = readable(ctx, &config)?;
+    let mut counts = BTreeMap::new();
+    if reads.revision > 0 {
+        let read = |channel: &String| reads.channels.get(channel).map_or(0, |at| at.read);
+        let after = readable.iter();
+        let after = after.map(|channel| (channel.as_str(), read(channel)));
+        let who = (ctx.actor.member.as_str(), ctx.actor.revision);
+        counts = (ctx.store).mentions_after(ctx.session, &config, who, after.collect())?;
+    }
+    Ok(Ok(json!({"revision":reads.revision,
+        "positions":positions(&reads, &readable, Some(&counts))})))
 }
 
 impl MemberCommand for ReadState {
@@ -399,6 +446,14 @@ impl MemberCommand for ReadState {
         AnyMember
     }
 
+    fn addition_time(input: &Self) -> Option<Duration> {
+        input.mentions.then_some(COUNT_TIME)
+    }
+
+    fn addition(_: &Self, ctx: &mut Context<'_>, (): ()) -> MongoResult<Reply> {
+        counted(ctx)
+    }
+
     fn run(_: &Self, ctx: &mut Context<'_>, (): ()) -> MongoResult<Reply> {
         let member = Member {
             scope: ctx.store.scope,
@@ -408,7 +463,7 @@ impl MemberCommand for ReadState {
         let config = ctx.roles()?;
         let readable = readable(ctx, &config)?;
         Ok(Ok(json!({"ok":true, "revision":reads.revision,
-            "positions":positions(&reads, &readable)})))
+            "positions":positions(&reads, &readable, None)})))
     }
 }
 
@@ -446,6 +501,7 @@ impl MemberCommand for MarkRead {
                     Marks {
                         revision: self.revision,
                         marks,
+                        mentions: self.mentions,
                     },
                 ))
             }
@@ -455,6 +511,14 @@ impl MemberCommand for MarkRead {
 
     fn policy(_: &Marks) -> AnyMember {
         AnyMember
+    }
+
+    fn addition_time(input: &Marks) -> Option<Duration> {
+        input.mentions.then_some(COUNT_TIME)
+    }
+
+    fn addition(_: &Marks, ctx: &mut Context<'_>, (): ()) -> MongoResult<Reply> {
+        counted(ctx)
     }
 
     fn run(input: &Marks, ctx: &mut Context<'_>, (): ()) -> MongoResult<Reply> {
@@ -494,7 +558,7 @@ impl MemberCommand for MarkRead {
         Ok(Ok(json!({"ok":true, "member":member.id,
             "sign_in":hex::encode(ctx.actor.id),
             "changed":changed || replayed || store.commit_was_unclear(),
-            "revision":reads.revision, "positions":positions(&reads, &readable)})))
+            "revision":reads.revision, "positions":positions(&reads, &readable, None)})))
     }
 }
 

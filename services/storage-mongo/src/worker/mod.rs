@@ -34,6 +34,7 @@ mod grants;
 mod host;
 mod init;
 mod invites;
+mod mention_counts;
 mod mentions;
 mod message_actions;
 mod message_changes;
