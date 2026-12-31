@@ -136,7 +136,8 @@ function gifAnimation(data: DataView): Animation | undefined {
         return at + 1;
     }
     let frames = 0;
-    for (let at = 13 + colors(data.getUint8(10)); at < data.byteLength;) {
+    let at = 13 + colors(data.getUint8(10));
+    while (at < data.byteLength) {
         const kind = data.getUint8(at);
         if (kind === 0x3b) return frames ? { ...canvas, frames } : undefined;
         if (kind === 0x21) at = blocks(at + 2);
@@ -146,6 +147,8 @@ function gifAnimation(data: DataView): Animation | undefined {
             at = blocks(at + 11 + colors(data.getUint8(at + 9)));
         } else return;
     }
+    // Some programs leave out the last byte. Chromium shows such a file, and every frame was counted.
+    if (at === data.byteLength && frames) return { ...canvas, frames };
 }
 
 function pngAnimation(data: DataView): Animation | undefined {

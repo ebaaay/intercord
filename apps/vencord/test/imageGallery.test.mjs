@@ -92,7 +92,13 @@ test("a hostile animation is refused, and quickly", () => {
     const refused = (bytes, type, why) => assert.throws(() => picturePreview(bytes, type), /Unsupported image/, type + ": " + why);
     for (const [type, { make, frame }] of Object.entries(animated)) {
         const whole = make(20, 10, times(2, frame(0, 0, 20, 10)));
-        for (let length = 0; length < whole.length; length++) refused(whole.subarray(0, length), type, "cut at " + length);
+        // A GIF may end after any whole frame, because its last byte is often missing.
+        const ends = type === "image/gif" ? [1, 2].map(count => make(20, 10, times(count, frame(0, 0, 20, 10))).length - 1) : [];
+        for (let length = 0; length < whole.length; length++) {
+            const cut = whole.subarray(0, length), count = ends.indexOf(length) + 1;
+            if (count) assert.deepEqual(picturePreview(cut, type), { width: 20, height: 10, animated: count > 1 }, "cut at " + length);
+            else refused(cut, type, "cut at " + length);
+        }
         refused(make(20, 10), type, "no frame");
         for (const part of [[2, 0, 20, 10], [0, 2, 20, 10], [0, 0, 21, 10], [0, 0, 20, 11]]) refused(make(20, 10, times(2, frame(...part))), type, "frame " + part);
         assert.equal(picturePreview(make(1, 1, times(200_000, frame(0, 0, 1, 1))), type), undefined);
