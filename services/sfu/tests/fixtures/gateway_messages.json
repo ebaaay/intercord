@@ -1,0 +1,30 @@
+{
+  "requests": [
+    { "version": 1, "id": 0, "type": "open", "origin": "https://intercord.test", "community": "one", "channel_id": "voice", "grant": "icvg2.e30.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "muted": true, "deafened": false, "sdp": "v=0\r\ns=\"\\/~\r\n" },
+    { "version": 1, "id": 1, "type": "restart", "seat_id": "CQkJCQkJCQkJCQkJCQkJCQ", "sdp": "v=0\r\n" },
+    { "version": 1, "id": 2, "type": "renew", "seat_id": "CQkJCQkJCQkJCQkJCQkJCQ", "grant": "icvg2.e30.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" },
+    { "version": 1, "id": 3, "type": "set", "seat_id": "CQkJCQkJCQkJCQkJCQkJCQ", "muted": false, "deafened": true },
+    { "version": 1, "id": 4, "type": "close", "seat_id": "CQkJCQkJCQkJCQkJCQkJCQ" },
+    { "version": 1, "id": 5, "type": "health" },
+    { "version": 1, "id": 9007199254740991, "type": "close_community", "origin": "https://intercord.test", "community": "one", "before": 1800000000000, "keep": ["CQkJCQkJCQkJCQkJCQkJCQ", "AAAAAAAAAAAAAAAAAAAAAA"] }
+  ],
+  "replies": [
+    { "version": 1, "id": 0, "type": "answer", "seat_id": "CQkJCQkJCQkJCQkJCQkJCQ", "expires_at": 1800000060000, "sdp": "v=0\r\n", "hears": [{ "seat_id": "AAAAAAAAAAAAAAAAAAAAAA", "slot": 15 }], "heard_by": [{ "seat_id": "AAAAAAAAAAAAAAAAAAAAAA", "slot": 0 }, { "seat_id": "_____________________w", "slot": null }] },
+    { "version": 1, "id": 1, "type": "restarted", "sdp": "v=0\r\n" },
+    { "version": 1, "id": 2, "type": "renewed", "expires_at": 1800000060000 },
+    { "version": 1, "id": 3, "type": "done" },
+    { "version": 1, "id": 4, "type": "done" },
+    { "version": 1, "id": 5, "type": "health", "seats": 3, "connected": 2, "rooms": 1, "max_seats": 64 },
+    { "version": 1, "id": 9007199254740991, "type": "refused", "code": "unknown" }
+  ],
+  "refusals": ["grant", "ended", "offer", "limit", "unsynced", "unknown"],
+  "events": [
+    { "version": 1, "type": "hello", "seats": ["CQkJCQkJCQkJCQkJCQkJCQ"] },
+    { "version": 1, "type": "connected", "seat_id": "CQkJCQkJCQkJCQkJCQkJCQ" },
+    { "version": 1, "type": "speaking", "seat_id": "CQkJCQkJCQkJCQkJCQkJCQ", "speaking": true },
+    { "version": 1, "type": "slot", "seat_id": "CQkJCQkJCQkJCQkJCQkJCQ", "speaker_id": "AAAAAAAAAAAAAAAAAAAAAA", "slot": 15 },
+    { "version": 1, "type": "seat_closed", "seat_id": "CQkJCQkJCQkJCQkJCQkJCQ", "reason": "expired" },
+    { "version": 1, "type": "seat_closed", "seat_id": "CQkJCQkJCQkJCQkJCQkJCQ", "reason": "media" },
+    { "version": 1, "type": "seat_closed", "seat_id": "CQkJCQkJCQkJCQkJCQkJCQ", "reason": "unconfirmed" }
+  ]
+}
