@@ -13,6 +13,7 @@ import { type ChannelAction, createChannelEditor } from "./membershipChannelEdit
 import { createChannels } from "./membershipChannels";
 import type { FeatureRequest, FeatureSession } from "./membershipFeature";
 import { validInviteCode } from "./inviteCodes";
+import { createIcon } from "./membershipIcon";
 import { createInvites } from "./membershipInvites";
 import { createModeration, type ModerationAction } from "./membershipModeration";
 import { createOwnership } from "./membershipOwnership";
@@ -363,6 +364,13 @@ function session(route: Driver, owner: Owner, target: Destination) {
                 stop("disconnected");
                 throw new Error("Unsupported member request");
             }
+            if (request.upload) return uploads.run(request.upload, holdBearer, async upload => {
+                let response: Promise<unknown> | undefined;
+                if (!withBearer(credential => {
+                    response = driver.request(origin, { path, method, body, limit, credential, signal, upload });
+                })) throw new UnauthorizedResponse("No member session");
+                return response;
+            });
             const signals = [signal, AbortSignal.timeout(5000)];
             if (request.signal) signals.push(request.signal);
             const deadline = AbortSignal.any(signals);
@@ -380,6 +388,7 @@ function session(route: Driver, owner: Owner, target: Destination) {
         ...createAudit(feature("audit")),
         ...createChannelEditor(feature("channelEditor")),
         ...createChannels(feature("channels")),
+        ...createIcon(feature("icon")),
         ...createInvites(feature("invites")),
         ...createModeration(feature("moderation")),
         ...createOwnership(feature("ownership")),
@@ -744,6 +753,12 @@ export function createDesktopMembership(driver: Driver) {
             const status = session?.status();
             if (!session || status?.state !== "active") return Promise.resolve({ state: "unauthorized" } as const);
             return session.roleSettings(status.memberId, action, requestId);
+        },
+        changeIcon(sender: Sender, visit: string, from: string | null, data: string | null, requestId: string) {
+            const session = find(sender, visit)?.session;
+            const status = session?.status();
+            if (!session || status?.state !== "active") return Promise.resolve({ state: "unauthorized" } as const);
+            return session.changeIcon(status.memberId, from, data, requestId);
         },
         saveSettings(sender: Sender, visit: string, before: CommunitySettings, values: SettingsValues, requestId: string) {
             const session = find(sender, visit)?.session;

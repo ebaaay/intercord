@@ -74,6 +74,7 @@ export const requests = [
     ["channelEditor", "POST", base + "/channel-permissions/help/sync", { from: [], request_id: "r" }],
     ["settings", "GET", base + "/settings"],
     ["settings", "PUT", base + "/settings", { revision: 1, from: {}, name: "Retro", description: null, direct: true, request_id: "r" }],
+    ["icon", "PUT", base + "/settings/icon", { from: null, request_id: "r", data: null }],
     ["roles", "GET", base + "/role-settings"],
     ["roles", "POST", base + "/role-settings", { name: "Helper", color: null, hoist: false, permissions: "0", requestId: "r" }],
     ["roles", "PATCH", base + "/role-settings/helper", { from: { hoist: false }, to: { hoist: true }, requestId: "r" }],

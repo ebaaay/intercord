@@ -94,7 +94,7 @@ export function SettingsScreen({ modal, source, section, target, onLeave }: Scre
     // Only for the first visit. Someone who comes back starts at the beginning.
     const [goal, setGoal] = useState(target);
     const [held, setHeld] = useState(0);
-    const state = useRef({ dirty: false, busy: false, stay: false });
+    const state = useRef({ dirty: false, busy: false, stay: false, closes: false });
     useEffect(() => {
         const update = () => {
             setServer(source.current());
@@ -105,8 +105,8 @@ export function SettingsScreen({ modal, source, section, target, onLeave }: Scre
     }, [source]);
 
     const sections = sectionsFor(server);
-    const { dirty, busy, stay } = state.current;
-    const kept = dirty || busy || stay || ended;
+    const { dirty, busy, stay, closes } = state.current;
+    const kept = dirty && !closes || busy || stay || ended;
     const chosen = settingsSections.find(entry => entry.id === selected);
     const revoked = chosen?.closeOnRevoke && !sections.includes(chosen);
     const open = chosen && (sections.includes(chosen) || kept && !revoked) ? chosen : sections[0];
@@ -114,7 +114,7 @@ export function SettingsScreen({ modal, source, section, target, onLeave }: Scre
         if (revoked) { select(open?.id); setHeld(0); setGoal(undefined); }
     }, [revoked, open]);
     const guard = useMemo(() => ({
-        report: (dirty: boolean, busy = false, stay = false) => { state.current = { dirty, busy, stay }; },
+        report: (dirty: boolean, busy = false, stay = false, closes = false) => { state.current = { dirty, busy, stay, closes }; },
         release: () => setHeld(0),
         leave(go: () => void) {
             if (!source.ended() && (state.current.dirty || state.current.busy)) return setHeld(count => count + 1);

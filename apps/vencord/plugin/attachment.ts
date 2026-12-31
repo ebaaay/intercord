@@ -97,7 +97,7 @@ export function allowedAttachmentUpload(body: unknown) {
     }
 }
 
-export async function readAttachmentFile(file: File) {
+export async function readAttachmentFile(file: Blob) {
     if (file.size < 1 || file.size > MAX_ATTACHMENT_BYTES) throw new Error("Attachments must be 1 byte to 8 MiB");
     const bytes = new Uint8Array(await file.arrayBuffer());
     const chunks: string[] = [];

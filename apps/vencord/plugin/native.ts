@@ -182,6 +182,11 @@ export async function saveSettings({ sender }: Event, visit: string, before: Com
     return membership.saveSettings(sender, visit, before, values, requestId);
 }
 
+// The feature checks the hash and the picture before it uses the member's credential.
+export async function changeIcon({ sender }: Event, visit: string, from: string | null, data: string | null, requestId: string) {
+    return membership.changeIcon(sender, visit, from, data, requestId);
+}
+
 export async function transfer(event: Event, visit: string, target: string) {
     if (arguments.length !== 3 || !record(event) || !record(event.sender) ||
         typeof event.sender.once !== "function" || typeof event.sender.removeListener !== "function" ||

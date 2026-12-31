@@ -432,6 +432,9 @@ pub(super) fn start_gateway_with(
     let mut cmd = runner("gateway");
     if process_ids {
         cmd.env("INTERCORD_HARNESS_PROCESS_IDS", "1");
+        if let Some(socket) = env::var_os("INTERCORD_HARNESS_MEDIA_SOCKET") {
+            cmd.env("INTERCORD_MEDIA_SOCKET", socket);
+        }
     }
     cmd.env("ERL_CRASH_DUMP", "/dev/null")
         .env("INTERCORD_MEMBERSHIP", "1")

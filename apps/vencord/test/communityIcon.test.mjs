@@ -224,6 +224,36 @@ test("a try that still waits for its turn asks nothing once the community is for
     assert.deepEqual(calls, [address, "slow.example"]);
 });
 
+test("another account, a logout or switching the plugin off ends every try and wait", async t => {
+    const pass = clock(t, 0.5);
+    const calls = [], store = storage();
+    let up = true;
+    const cache = createIconCache(store, async (place, _origin, _id, wanted) => { calls.push([place, wanted]); return up ? picture("A") : undefined; }, offline);
+    await cache.update("1", address, server);
+    await cache.update("2", "two.example", server);
+    await cache.update("22", "third.example", server);
+    up = false;
+    await cache.update("1", "failed.example", server);
+    // One waits its random moment, one for its next try, and one stays.
+    await cache.update("1", address, withHash(second));
+    await cache.update("2", "two.example", withHash(second));
+    calls.length = 0;
+    // An account whose ID only begins the same is another one.
+    await cache.update("22", "third.example", withHash(second));
+    calls.length = 0;
+    cache.keepOnly("2");
+    await pass(4_000);
+    assert.deepEqual(calls, [["two.example", second]]);
+    cache.keepOnly();
+    await pass(10_000_000);
+    assert.equal(calls.length, 1);
+    // Back again: the stored picture at once, then the newer one.
+    up = true;
+    await cache.update("1", address, withHash(second));
+    assert.deepEqual(calls.at(-1), [address, second]);
+    assert.equal(cache.loaded("1", address), second);
+});
+
 test("the old picture stays on screen and on disk until the new one is there", async t => {
     const pass = clock(t, 0.5);
     const store = storage(), seen = [];
@@ -274,6 +304,29 @@ test("a change in an open community loads within four seconds at random, a first
     assert.deepEqual(calls, [hash]);
     await pass(1);
     assert.deepEqual(calls, [hash, third]);
+});
+
+test("a picture that this member waits for skips the random wait, before and after the notice", async t => {
+    clock(t, 0.75);
+    const calls = [];
+    const cache = createIconCache(storage(), async (_address, _origin, _id, wanted) => { calls.push(wanted); return picture("A"); }, offline);
+    await cache.update("1", address, server);
+    assert.equal(cache.loaded("1", address), hash);
+    // The answer to the save came first, then the directory.
+    cache.loadNow(second);
+    await cache.update("1", address, withHash(second));
+    assert.deepEqual(calls, [hash, second]);
+    // The directory came first, and its wait has begun.
+    await cache.update("1", address, withHash(third));
+    assert.deepEqual([calls.length, cache.loaded("1", address)], [2, second]);
+    cache.loadNow(third);
+    await setImmediate();
+    assert.deepEqual(calls, [hash, second, third]);
+    assert.equal(cache.loaded("1", address), third);
+    // Nothing is loaded twice.
+    cache.loadNow(third);
+    await setImmediate();
+    assert.equal(calls.length, 3);
 });
 
 test("after a 404 the metadata is read again", async t => {

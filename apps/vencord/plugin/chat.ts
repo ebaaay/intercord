@@ -623,6 +623,8 @@ export class BadRequestResponse extends Error {}
 export class NonceConflict extends Error {}
 // No answer, or one that says to try later. It decides nothing.
 export class UnavailableResponse extends Error {}
+// The host itself said that it cannot do this now.
+export class UnreadyResponse extends UnavailableResponse {}
 
 // Only what identifies the host and the member. The owner can edit the name,
 // branding and join policy, so those come from the latest verified metadata.

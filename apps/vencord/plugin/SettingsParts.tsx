@@ -11,7 +11,8 @@ import type { SettingsSource } from "./SettingsScreen";
 export interface SettingsGuard {
     // `stay` keeps a page on the screen after its right has gone, so that its
     // text can still be copied. Unsaved changes do that by themselves.
-    report: (dirty: boolean, busy?: boolean, stay?: boolean) => void;
+    // `closes` lets it go with its right although something is unsaved.
+    report: (dirty: boolean, busy?: boolean, stay?: boolean, closes?: boolean) => void;
     // Counts the attempts to leave that were stopped. Zero after release().
     held: number;
     release: () => void;
@@ -75,11 +76,11 @@ export function StatusBox({ text, urgent, focus, node }: Status & { node?: RefOb
 
 // Tells the window whether this page may be left. A page that goes away leaves
 // nothing behind that could hold the window. A <SettingsForm> does this itself.
-export function useReport(guard: SettingsGuard, dirty: boolean, busy: boolean, stay?: boolean) {
+export function useReport(guard: SettingsGuard, dirty: boolean, busy: boolean, stay?: boolean, closes?: boolean) {
     useLayoutEffect(() => {
-        guard.report(dirty, busy, stay);
+        guard.report(dirty, busy, stay, closes);
         return () => guard.report(false);
-    }, [dirty, busy, stay]);
+    }, [dirty, busy, stay, closes]);
 }
 
 interface FormProps {
@@ -90,6 +91,7 @@ interface FormProps {
     // Whether the changes cannot be saved as they are.
     blocked?: boolean;
     stay?: boolean;
+    closes?: boolean;
     saveLabel?: string;
     onSave: () => void;
     onReset: () => void;
@@ -98,9 +100,9 @@ interface FormProps {
 
 // A page's form. Its content scrolls between the status and the save bar, which
 // both stay in view. Enter in a text field saves.
-export function SettingsForm({ guard, status, dirty, saving, blocked, stay, saveLabel = "Save changes", onSave, onReset, children }: FormProps) {
+export function SettingsForm({ guard, status, dirty, saving, blocked, stay, closes, saveLabel = "Save changes", onSave, onReset, children }: FormProps) {
     const result = useRef<HTMLDivElement>(null);
-    useReport(guard, dirty, saving, stay);
+    useReport(guard, dirty, saving, stay, closes);
     const held = guard.held > 0;
     function submit(event: FormEvent) {
         event.preventDefault();
