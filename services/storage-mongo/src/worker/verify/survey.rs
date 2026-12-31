@@ -91,8 +91,14 @@ struct Message {
     author: Name,
     /// Of the last edit, or of the post if there was none.
     hash: Hash,
-    edited: bool,
+    edited: Option<DateTime>,
     day: i64,
+}
+
+struct Mentioned {
+    author: Name,
+    members: Vec<Name>,
+    edited: Option<DateTime>,
 }
 
 /// What a message request asked for.
@@ -339,8 +345,8 @@ pub(in crate::worker) struct Survey<'a> {
     removed_reactions: HashMap<Removal, i64>,
     /// Pinned messages of each channel, with who pinned them and when.
     pins: HashMap<Name, Vec<(i64, Name, DateTime)>>,
-    /// Whom each message mentions: the author and the members.
-    mentions: HashMap<(Name, i64), (Name, Vec<Name>)>,
+    /// Whom each message mentions: the author, the members and the edit.
+    mentions: HashMap<(Name, i64), Mentioned>,
     /// How many more times the audit log says pinned than unpinned.
     /// And the first entry about it.
     pins_logged: HashMap<(Name, i64), (i64, DateTime)>,

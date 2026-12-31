@@ -27,6 +27,9 @@ pub(super) struct Post {
     pub attachments: Vec<String>,
     #[serde(default, rename = "replyTo", deserialize_with = "optional_non_null")]
     pub reply_to: Option<MessageId>,
+    /// Whether the reply mentions the author of that message.
+    #[serde(default, rename = "mentionAuthor")]
+    pub mention_author: bool,
     /// Answer a repeated post with the message as it is now. Older gateways
     /// expect the text they sent, without new fields.
     #[serde(default)]
@@ -36,9 +39,9 @@ pub(super) struct Post {
 request!(
     Post,
     "post",
-    optional: ["attachments", "replyTo", "current"],
+    optional: ["attachments", "replyTo", "mentionAuthor", "current"],
     example: { "session": "b".repeat(64), "channel": "general", "nonce": "n1", "content": "Hello",
-        "attachments": [], "replyTo": "msg-1", "current": true }
+        "attachments": [], "replyTo": "msg-1", "mentionAuthor": true, "current": true }
 );
 
 #[derive(Deserialize)]
@@ -243,6 +246,7 @@ impl MemberCommand for Post {
         if !valid_id(&self.channel)
             || !valid_id(&self.nonce)
             || !attachment::valid_references(&self.attachments)
+            || (self.mention_author && self.reply_to.is_none())
             || !chat::valid_post_content(&self.content, !self.attachments.is_empty())
         {
             return Err(Failure::Invalid);
@@ -270,6 +274,7 @@ impl MemberCommand for Post {
                 content: &input.content,
                 attachments: &input.attachments,
                 reply_to: input.reply_to,
+                mention_author: input.mention_author,
                 writer: Writer::new(ctx, &granted, &input.channel)?,
                 current: input.current,
                 max_files: ctx.attachment_limits.max_files_per_message,

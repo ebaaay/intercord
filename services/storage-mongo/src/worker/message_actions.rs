@@ -11,6 +11,7 @@ use super::{
     chat_commands::{TextChannel, TextGrant},
     corrupt,
     dispatch::{member, Context, Feature, MemberCommand},
+    mentions::Writer,
     message_changes::{Change, Changes, Marker},
     pins, rows,
     schema::optional,
@@ -222,9 +223,10 @@ impl MemberCommand for MessageEdit {
         TextChannel::read(&input.channel)
     }
 
-    fn run(input: &Self, ctx: &mut Context<'_>, _: TextGrant) -> MongoResult<Reply> {
+    fn run(input: &Self, ctx: &mut Context<'_>, granted: TextGrant) -> MongoResult<Reply> {
         let actor = (ctx.actor.member.as_str(), ctx.actor.revision);
-        ctx.store.edit(ctx.session, input, actor)
+        let writer = Writer::new(ctx, &granted, &input.channel)?;
+        ctx.store.edit(ctx.session, input, actor, writer)
     }
 }
 
@@ -406,6 +408,7 @@ impl Store<'_> {
         session: &mut ClientSession,
         request: &MessageEdit,
         (actor, generation): (&str, i64),
+        writer: Writer<'_>,
     ) -> MongoResult<Reply> {
         let MessageEdit {
             channel,
@@ -446,7 +449,8 @@ impl Store<'_> {
         self.advance(session, seen, doc! {"next":1_i64})?;
         // A clock that was set back must not date the edit before the message.
         let posted = *row.get_datetime("createdAt").map_err(|_| corrupt())?;
-        let edit = doc! {"content":content, "editedAt":now.max(posted)};
+        let edited = now.max(posted);
+        let edit = doc! {"content":content, "editedAt":edited};
         row.extend(edit.clone());
         let message = self.message(&row, channel, *seq)?;
         changed(
@@ -460,6 +464,7 @@ impl Store<'_> {
                 .run()?,
         )?;
         self.index_words(session, channel, *seq, &message)?;
+        self.mention_again(session, (channel, *seq), &message, writer, edited)?;
         self.record_change(session, channel, *seq, Change::Update, now)?;
         self.count_change(session, channel, actor, now)?;
         self.db

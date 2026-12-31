@@ -3,7 +3,8 @@
 //! A text names a member as `<@1>`, a role as `<@&1>` and all members as
 //! `@everyone`, with the IDs that the Discord-shaped API uses. Whoever may post
 //! may mention a member. Roles and `@everyone` need `MENTION_EVERYONE`. Without
-//! it the text stays as it is and mentions nobody, as in Discord.
+//! it the text stays as it is and mentions nobody. A reply can mention the
+//! author it answers. All of this is as in Discord.
 //!
 //! `message_mentions` has one row for each message that mentions somebody, and
 //! `@everyone` is one target in it, however many members there are. Members who
@@ -19,7 +20,7 @@ use super::{
     schema::{Collection, Index, Kind},
     verify::survey::read,
     wire_ids::scoped_id,
-    ClientSession, Document, Layout, MongoResult, Store,
+    ClientSession, DateTime, Document, Layout, MongoResult, Store,
 };
 use crate::{rows, valid_discord_id};
 use intercord_storage::{
@@ -143,16 +144,28 @@ impl<'a> Writer<'a> {
     ) -> MongoResult<Self> {
         let config = &granted.config;
         let actor = (ctx.actor.member.as_str(), ctx.actor.revision);
-        let bits = roles::channel_bits(config, Some(actor), Some(&granted.owner), channel);
-        let all = bits.map_err(|_| corrupt())? & roles::MENTION_EVERYONE != 0;
+        let owner = Some(granted.owner.as_str());
+        let bits = roles::channel_bits(config, Some(actor), owner, channel);
+        // Whoever may not post there cannot edit such a mention in either.
+        let all = bits.map_err(|_| corrupt())? & roles::MENTION_EVERYONE != 0
+            && roles::can_post(config, Some(actor), owner, channel).map_err(|_| corrupt())?;
         Ok(Self { config, all })
     }
 }
 
 /// A row. A target is `everyone`, a member or `role:` and the role's own ID.
+#[derive(Default)]
 pub(super) struct Mentioned {
     pub(super) author: String,
+    /// From the post, and still mentioned. Only these are counted and announced.
     pub(super) targets: BTreeSet<String>,
+    /// An edit added them, which notifies nobody.
+    pub(super) added: BTreeSet<String>,
+    /// The target that the reply mentions, which no edit changes.
+    pub(super) reply: Option<String>,
+    /// The edit that this row belongs to. If the message has another one, a
+    /// worker from before mentions changed the text.
+    pub(super) edited: Option<DateTime>,
 }
 
 fn targets(row: &Document, name: &str) -> MongoResult<BTreeSet<String>> {
@@ -177,41 +190,125 @@ impl Layout<'_> {
         let key = row.get_document("_id").map_err(|_| corrupt())?;
         let seq = key.get_i64("seq").map_err(|_| corrupt())?;
         exact_key(row, self.message_key(channel, seq))?;
+        let text = |name| field(row, name).map(str::to_owned);
+        let has = |name| row.contains_key(name);
+        let edited = has("edited").then(|| row.get_datetime("edited").copied());
         let mentioned = Mentioned {
-            author: field(row, "author")?.to_owned(),
+            author: text("author")?,
             targets: targets(row, "targets")?,
+            added: match has("added") {
+                true => targets(row, "added")?,
+                false => BTreeSet::new(),
+            },
+            reply: has("reply").then(|| text("reply")).transpose()?,
+            edited: edited.transpose().map_err(|_| corrupt())?,
         };
-        if row.len() != 3
+        let optional = ["added", "reply", "edited"].map(has);
+        if row.len() != 3 + optional.iter().filter(|has| **has).count()
             || seq <= 0
             || !pairwise(&mentioned.author)
-            || mentioned.targets.is_empty()
+            || (mentioned.targets.is_empty() && mentioned.added.is_empty())
+            || has("added") == mentioned.added.is_empty()
+            || (has("added") && !has("edited"))
+            || !mentioned.targets.is_disjoint(&mentioned.added)
+            || (mentioned.reply.as_ref())
+                .is_some_and(|reply| !pairwise(reply) || !mentioned.targets.contains(reply))
         {
             return Err(corrupt());
         }
         Ok((seq, mentioned))
     }
+
+    fn mention_row(&self, channel: &str, seq: i64, mentioned: Mentioned) -> Document {
+        let list = |targets: BTreeSet<String>| targets.into_iter().collect::<Vec<_>>();
+        let mut row = doc! {"_id":self.message_key(channel, seq), "author":mentioned.author,
+        "targets":list(mentioned.targets)};
+        if !mentioned.added.is_empty() {
+            row.insert("added", list(mentioned.added));
+        }
+        if let Some(reply) = mentioned.reply {
+            row.insert("reply", reply);
+        }
+        if let Some(edited) = mentioned.edited {
+            row.insert("edited", edited);
+        }
+        row
+    }
 }
 
 impl Store<'_> {
-    /// In the transaction that writes the message.
+    /// In the transaction that writes the message. `answered` is the author that
+    /// a reply mentions.
     pub(super) fn mention(
         &self,
         session: &mut ClientSession,
         (channel, seq): (&str, i64),
         message: &Message,
         writer: Writer<'_>,
+        answered: Option<String>,
     ) -> MongoResult<()> {
-        let targets = self.resolve(session, &message.content, writer)?;
+        let mut targets = self.resolve(session, &message.content, writer)?;
+        let answered = answered.filter(|answered| *answered != message.author_id);
+        let reply = match answered {
+            Some(answered) => {
+                let asked = BTreeSet::from([answered]);
+                self.active_among(session, &asked)?.pop_first()
+            }
+            None => None,
+        };
+        targets.extend(reply.clone());
         if targets.is_empty() {
             return Ok(());
         }
-        let targets: Vec<_> = targets.into_iter().collect();
+        let mentioned = Mentioned {
+            author: message.author_id.clone(),
+            targets,
+            reply,
+            ..Mentioned::default()
+        };
         self.db
             .collection::<Document>(MENTIONS)
-            .insert_one(
-                doc! {"_id":self.message_key(channel, seq), "author":&message.author_id,
-                "targets":targets},
-            )
+            .insert_one(self.mention_row(channel, seq, mentioned))
+            .session(session)
+            .run()?;
+        Ok(())
+    }
+
+    /// Work the mentions out again for an edited text, in its transaction.
+    pub(super) fn mention_again(
+        &self,
+        session: &mut ClientSession,
+        (channel, seq): (&str, i64),
+        message: &Message,
+        writer: Writer<'_>,
+        edited: DateTime,
+    ) -> MongoResult<()> {
+        let mut named = self.resolve(session, &message.content, writer)?;
+        let key = self.message_key(channel, seq);
+        let before = match self.read(session, MENTIONS, key.clone())? {
+            Some(row) => Some(self.mentioned(&row, channel)?.1),
+            None if named.is_empty() => return Ok(()),
+            None => None,
+        };
+        let before = before.unwrap_or_default();
+        named.extend(before.reply.clone());
+        if named.is_empty() {
+            return self.drop_mentions(session, channel, seq);
+        }
+        let (targets, added) = named
+            .into_iter()
+            .partition(|target| before.targets.contains(target));
+        let mentioned = Mentioned {
+            author: message.author_id.clone(),
+            targets,
+            added,
+            reply: before.reply,
+            edited: Some(edited),
+        };
+        self.db
+            .collection::<Document>(MENTIONS)
+            .replace_one(doc! {"_id":key}, self.mention_row(channel, seq, mentioned))
+            .upsert(true)
             .session(session)
             .run()?;
         Ok(())
@@ -261,6 +358,22 @@ impl Store<'_> {
             }
         }
         Ok(found)
+    }
+
+    fn active_among(
+        &self,
+        session: &mut ClientSession,
+        members: &BTreeSet<String>,
+    ) -> MongoResult<BTreeSet<String>> {
+        if members.is_empty() {
+            return Ok(BTreeSet::new());
+        }
+        let scope = self.scope;
+        let keys = members
+            .iter()
+            .map(|id| rows::member_key(Member { scope, id }));
+        let keys: Vec<_> = keys.collect();
+        self.active_where(session, doc! {"_id":{"$in":keys}})
     }
 
     fn active_where(

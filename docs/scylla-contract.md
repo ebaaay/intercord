@@ -155,6 +155,15 @@ it. A conditional batch on `pinned` and `last` keeps the limit and gives each pi
 its own time. The log rows come after it, as for reactions. Readers ignore the
 pin of a deleted message, and the repair worker removes it.
 
+## Mentions
+
+A page needs the mentions of its messages, and counting needs the messages of one
+target after a position. So there are two tables: one by channel and message, as
+the MongoDB row, and one with the partition (origin, community, target, channel)
+and the message as its clustering key. The second is written after the message and
+can be left behind, so a reader ignores a row whose message is gone or has another
+edit time.
+
 ## Message search
 
 MongoDB keeps one `message_search` row per live message, with its author and

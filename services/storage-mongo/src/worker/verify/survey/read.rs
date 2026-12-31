@@ -2,8 +2,8 @@
 //! the table in schema.rs.
 use super::{
     Answer, Asked, Change, Consent, Details, ForumMessage, ForumWrite, Hash, Invited, Logged,
-    Message, MessageReceipt, Moderated, Origin, Owner, Person, Reads, Settings, Shown, State,
-    Survey, Thread, TimeoutStep, Transfer, Upload, UploadReceipt,
+    Mentioned, Message, MessageReceipt, Moderated, Origin, Owner, Person, Reads, Settings, Shown,
+    State, Survey, Thread, TimeoutStep, Transfer, Upload, UploadReceipt,
 };
 use crate::{
     rows::{self, ActionEvent, ActionReceipt},
@@ -1052,10 +1052,14 @@ pub(in crate::worker) fn message_mentions(
     let channel = text(id(row)?, "channel")?;
     require(valid_id(channel))?;
     let (seq, row) = survey.layout.mentioned(row, channel)?;
-    let members = row.targets.iter().filter(|target| pairwise(target));
-    let members = members.map(|member| survey.name(member)).collect();
+    let members = row.targets.iter().chain(&row.added);
+    let members = members.filter(|target| pairwise(target));
+    let mentioned = Mentioned {
+        author: survey.name(&row.author),
+        members: members.map(|member| survey.name(member)).collect(),
+        edited: row.edited,
+    };
     let place = (survey.name(channel), seq);
-    let mentioned = (survey.name(&row.author), members);
     survey.mentions.insert(place, mentioned);
     Ok(())
 }
@@ -1123,8 +1127,8 @@ pub(in crate::worker) fn messages(survey: &mut Survey<'_>, row: &Document) -> Mo
     let bucket = row.get("bucket");
     require(valid_id(channel) && bucket.is_none_or(|bucket| *bucket == Bson::Int64(day)))?;
     let files: Vec<_> = message.attachments.iter().map(|f| f.id.as_str()).collect();
-    let edited = message.edited_at.is_some();
-    let hash = if edited {
+    let edited = row.get_datetime("editedAt").ok().copied();
+    let hash = if edited.is_some() {
         hash(&message_actions::edit_hash(seq, &message.content)?)?
     } else {
         hash(&chat::post_hash(
