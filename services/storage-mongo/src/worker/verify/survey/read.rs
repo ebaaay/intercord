@@ -2,8 +2,8 @@
 //! the table in schema.rs.
 use super::{
     Answer, Asked, Change, Consent, Details, ForumMessage, ForumWrite, Hash, Invited, Logged,
-    Mentioned, Message, MessageReceipt, Moderated, Origin, Owner, Person, Reads, Settings, Shown,
-    State, Survey, Thread, TimeoutStep, Transfer, Upload, UploadReceipt,
+    Mentioned, Message, MessageReceipt, Moderated, Origin, Owner, Person, Polled, Reads, Settings,
+    Shown, State, Survey, Thread, TimeoutStep, Transfer, Upload, UploadReceipt,
 };
 use crate::{
     rows::{self, ActionEvent, ActionReceipt},
@@ -1068,9 +1068,33 @@ pub(in crate::worker) fn polls(survey: &mut Survey<'_>, row: &Document) -> Mongo
     let (channel, seq) = (text(id(row)?, "channel")?, number(id(row)?, "seq")?);
     require(valid_id(channel) && seq > 0)?;
     let poll = survey.layout.poll(row, channel, seq)?;
-    let request = hash(&chat::post_hash(&poll.question, &[], None)?)?;
+    let polled = Polled {
+        request: hash(&chat::post_hash(&poll.question, &[], None)?)?,
+        counts: poll.counts,
+        voters: poll.voters,
+        multiple: poll.multiple,
+    };
     let place = (survey.name(channel), seq);
-    survey.polls.insert(place, request);
+    survey.polls.insert(place, polled);
+    Ok(())
+}
+
+pub(in crate::worker) fn poll_votes(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
+    let (channel, seq) = (text(id(row)?, "channel")?, number(id(row)?, "seq")?);
+    let member = text(id(row)?, "member")?;
+    require(valid_id(channel) && seq > 0 && pairwise(member))?;
+    let key = survey.layout.reaction_key(channel, seq, member);
+    let chosen = survey.layout.voted(row, key)?;
+    let (place, member) = ((survey.name(channel), seq), survey.name(member));
+    survey.poll_voters.insert(member);
+    let votes = survey.votes.entry(place).or_default();
+    votes.voters += 1;
+    votes.several |= chosen.len() > 1;
+    for id in chosen {
+        let id = id as usize;
+        votes.counts.resize(votes.counts.len().max(id), 0);
+        votes.counts[id - 1] += 1;
+    }
     Ok(())
 }
 
