@@ -466,6 +466,32 @@ fn a_repeated_or_refused_upload_adds_no_dimensions() {
     assert_eq!(rows[0].get_i32("width"), Ok(640));
 }
 
+/// The receipt is the last thing that an upload writes.
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn an_upload_that_fails_halfway_leaves_no_dimensions() {
+    let fixture = Fixture::create();
+    let db = fixture.database();
+    let mut port = community(&fixture);
+    let receipts = doc! {"failCommands":["insert"], "namespace":"intercord.attachment_nonces"};
+    let request = picture("ann", "image/png", &png(640, 480));
+
+    let mut lasting = receipts.clone();
+    lasting.insert("errorCode", 8000);
+    fixture.fail_commands("alwaysOn", lasting);
+    port.reject(request.clone(), "unavailable");
+    fixture.fail_commands("off", doc! {});
+    assert!(measured(&db).is_empty());
+
+    // The driver runs the whole transaction again.
+    let mut passing = receipts;
+    passing.extend(doc! {"errorCode":112, "errorLabels":["TransientTransactionError"]});
+    fixture.fail_commands(doc! {"times":1}, passing);
+    let reply = port.send(request);
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(measured(&db).len(), 1);
+}
+
 #[test]
 #[ignore = "supply a pinned local mongod for the private temporary server"]
 fn a_picture_that_is_shown_turned_has_the_sides_of_the_turned_one() {
