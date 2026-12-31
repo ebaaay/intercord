@@ -174,10 +174,12 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
                     ...syncChannelDrafts(server.channels, current)
                 };
             });
-        }, () => document.hidden, resumeDirectory, () => visible.current ?? source);
+        }, () => document.hidden, resumeDirectory, () => visible.current ?? source,
+        // A 404 can have told the picture of a later one. If the earlier one is back, only this read says so.
+        same => { void rememberIcon(accountId, address, same, false); });
         refreshDirectory.current = check;
         return stop;
-    }, [address, source, session]);
+    }, [accountId, address, source, session]);
 
     const origin = source?.origin;
     const communityId = source?.id;

@@ -88,8 +88,8 @@ async function gateway(directory, publicKey, cleanup, twoCommunities, media) {
     mediaAudit: () => command("media-audit", "harness-media "),
     forumCounts: () => command("forum-counts", "harness-forum-counts "),
     ownershipState: (pinProofs = false) => command(pinProofs ? "pin-ownership-proofs" : "ownership-state", "harness-ownership-state "),
-    async restart() {
-      child.stdin.write("restart\n");
+    async restart(command) {
+      child.stdin.write(command + "\n");
       return ports();
     }};
 }
@@ -167,7 +167,8 @@ export async function startMemberOperator(_host, {assets, build, extraPeople, tw
     };
     const openMember = async (actor = "bob", expectedMember, inactive = false) => {
       const native = await loadDesktop({gateway: {ca, port: front.port}, issuer: peer, pair: code => call("pair", {code, actor})});
-      const member = await client(native, actor === "bob" ? 1 : 2, expectedMember, undefined, undefined, inactive, pictures);
+      const {communityIcon} = await (await line.request("check", policy)).json();
+      const member = await client(native, actor === "bob" ? 1 : 2, expectedMember, undefined, undefined, inactive, pictures, communityIcon?.hash);
       cleanup.push(member.close);
       return member;
     };
@@ -206,9 +207,10 @@ export async function startMemberOperator(_host, {assets, build, extraPeople, tw
       moderationAudit: backend.moderationAudit, forumCounts: backend.forumCounts,
       mediaAudit: backend.mediaAudit, rememberMedia: (...values) => values.forEach(value => media.add(value)),
       rememberForumData: (...values) => values.forEach(value => forumData.add(value)),
-      async restart() {
-        const {name, membership: {direct}} = await (await line.request("check", policy)).json();
-        restarting = backend.restart().then(async ([port, other]) => {
+      // "restore" also saves a backup, removes the community and restores it before everything starts again.
+      async restart(command = "restart") {
+        const {name, membership: {direct}, communityIcon} = await (await line.request("check", policy)).json();
+        restarting = backend.restart(command).then(async ([port, other]) => {
           line.setPort(port);
           peers[0]?.setPort(other);
           await readyGateway();
@@ -220,7 +222,7 @@ export async function startMemberOperator(_host, {assets, build, extraPeople, tw
         }
         const member = owner.memberId;
         owner.close();
-        owner = await client(native, 0, member, name, direct, undefined, pictures);
+        owner = await client(native, 0, member, name, direct, undefined, pictures, communityIcon?.hash);
         cleanup.push(owner.close);
       },
       pair: (code, actor = "bob", index) => call("pair", {code, actor, index}),

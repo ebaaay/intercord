@@ -71,7 +71,7 @@ test("the join prompt loads the picture before anyone joins", async () => {
 });
 
 test("an open community passes each new directory on, so a changed picture arrives", async () => {
-    let notify, hash = communityIcon.hash;
+    let notify, same = false, hash = communityIcon.hash;
     const ui = createRuntime(), loads = [];
     const { Session } = ui.load("Community.tsx", "Session", {
         api: {
@@ -79,19 +79,26 @@ test("an open community passes each new directory on, so a changed picture arriv
                 members: [{ id: "ren", name: "Ren" }], channels: [], liveDelivery: { version: 1 } }),
             history: async () => []
         },
-        rememberIcon: (account, place, { communityIcon }) => loads.push([account, place, communityIcon.hash]),
-        createDirectoryRefresh: (_source, load, apply) => ({ refresh: () => load().then(next => apply(next, next)), stop: stub }),
+        rememberIcon: (account, place, { communityIcon }, again) => loads.push([account, place, communityIcon.hash, again]),
+        createDirectoryRefresh: (_source, load, apply, _hidden, _resume, _visible, unchanged) => ({
+            refresh: () => load().then(next => same ? unchanged(next) : apply(next, next)), stop: stub
+        }),
         refreshWhenShown: refresh => { notify = refresh; return stub; },
         live: undefined, directoryLive: undefined,
         trackLastChannel: (_key, open) => { open(); return { choose: stub, stop: stub }; }, Transcript: () => null, Composer: () => null
     });
     ui.render(Session, { reads: new Map(), address, accountId: "1", sidebar: {} });
     await ui.settle();
-    assert.deepEqual(loads, [["1", address, hash]]);
+    assert.deepEqual(loads, [["1", address, hash, undefined]]);
     hash = "b".repeat(32);
     notify();
     await ui.settle();
-    assert.deepEqual(loads.slice(1), [["1", address, hash]]);
+    assert.deepEqual(loads.slice(1), [["1", address, hash, undefined]]);
+    // The picture on screen can be ahead of the directory, so an unchanged one counts too.
+    same = true;
+    notify();
+    await ui.settle();
+    assert.deepEqual(loads.slice(2), [["1", address, hash, false]]);
 });
 
 test("leaving drops the picture of this account, and removing the shortcut every account's", async () => {
