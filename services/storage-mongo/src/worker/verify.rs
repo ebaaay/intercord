@@ -9,6 +9,7 @@ pub(super) mod survey;
 
 use super::{
     attachment_objects::AttachmentObjects,
+    backup::restore::POLICIES,
     configured,
     init::{code, owned_by, Refusal},
     schema::{collections, Collection, IndexState},
@@ -37,11 +38,16 @@ pub enum Verdict {
 impl Store<'_> {
     /// The files come last. They never change once a row names them, so they
     /// need no snapshot, and reading them does not use up its time.
-    fn verify(&self, objects: Option<&AttachmentObjects>) -> Result<Survey<'_>, Refusal> {
+    pub(super) fn verify(
+        &self,
+        objects: Option<&AttachmentObjects>,
+        opening: Option<&RawDocument>,
+        keep: impl FnMut(&Collection, &RawDocument) -> Result<(), Refusal>,
+    ) -> Result<Survey<'_>, Refusal> {
         // Listed before the rows are read, or every upload during the check
         // would look like a file without a row.
         let listed = objects.map(AttachmentObjects::list);
-        let mut survey = self.survey(|_, _| Ok(()))?;
+        let mut survey = self.survey(opening, keep)?;
         match objects.zip(listed) {
             None => survey.skip_files(),
             Some((objects, listed)) => {
@@ -53,9 +59,11 @@ impl Store<'_> {
     }
 
     /// Read the whole community at one moment and compare its rows. `keep` gets
-    /// each one as it is stored.
+    /// each one as it is stored. `opening` is for the end of a restore: the join
+    /// policy that is about to replace the mark of the restore.
     pub(super) fn survey(
         &self,
+        opening: Option<&RawDocument>,
         mut keep: impl FnMut(&Collection, &RawDocument) -> Result<(), Refusal>,
     ) -> Result<Survey<'_>, Refusal> {
         self.check_primary()?;
@@ -82,8 +90,12 @@ impl Store<'_> {
             }
         }
 
-        let mut session = self.snapshot()?;
-        if self.restoring(&mut session)? {
+        // Nobody else can write yet during a restore, however long this takes.
+        let mut session = match opening {
+            Some(_) => self.client.start_session().run()?,
+            None => self.snapshot()?,
+        };
+        if opening.is_none() && self.restoring(&mut session)? {
             return Err(Refusal::Restoring);
         }
         // Rows of a newer version would all look like damage. A row that cannot
@@ -101,7 +113,10 @@ impl Store<'_> {
                 .run()
                 .map_err(|error| self.unread(error, started, survey.rows()))?;
             while let Some(row) = cursor.next(&mut session) {
-                let row = row.map_err(|error| self.unread(error, started, survey.rows()))?;
+                let mut row = row.map_err(|error| self.unread(error, started, survey.rows()))?;
+                if let Some(policy) = opening.filter(|_| collection.name == POLICIES) {
+                    row = policy.to_raw_document_buf();
+                }
                 survey.read(collection, &row);
                 keep(collection, &row)?;
             }
@@ -119,7 +134,7 @@ impl Store<'_> {
 
     /// How many collections that this version does not know can hold rows of this
     /// community.
-    fn unknown_collections(&self, session: &mut ClientSession) -> MongoResult<usize> {
+    pub(super) fn unknown_collections(&self, session: &mut ClientSession) -> MongoResult<usize> {
         let mut found = 0;
         // Listed after a snapshot began, so that none that it holds is missed.
         let names = self.db.list_collection_names().run()?;
@@ -200,7 +215,8 @@ pub fn run_verify(
             return Err(Refusal::Usage("--verify takes no arguments."));
         }
         configured(|worker| {
-            let survey = worker.store.verify(worker.attachment_objects.as_ref())?;
+            let survey =
+                (worker.store).verify(worker.attachment_objects.as_ref(), None, |_, _| Ok(()))?;
             survey.report(&mut output).map_err(|_| Refusal::NoOutput)?;
             if survey.verdict() == Verdict::Unchecked {
                 let _ = writeln!(errors, "The community was not checked completely.");

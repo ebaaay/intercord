@@ -275,7 +275,7 @@ Every collection that a feature lists must name its check in [read.rs](src/worke
 
 ## Back up a community
 
-**There is no command yet that restores a backup, so do not rely on one alone.** `intercord-mongo --backup` saves one community while it is in use, with the same settings and system user as the worker. It needs the same rights as [`--verify`](#check-a-communitys-data) and never writes to the database. Make a directory that only this user can open, here the user `intercord-host`:
+`intercord-mongo --backup` saves one community while it is in use, with the same settings and system user as the worker. It needs the same rights as [`--verify`](#check-a-communitys-data) and never writes to the database. Make a directory that only this user can open, here the user `intercord-host`:
 
 ```sh
 sudo install -d -m 0700 -o intercord-host /var/backups/intercord
@@ -320,7 +320,36 @@ With an earlier backup of the same community it also finds what `--verify` canno
 
 **It is not encrypted.** Whoever can read a backup can read all messages, Discord IDs and files of the community, including private threads. Directories have mode 0700 and files 0600. Encrypt every copy that leaves the machine. The checksums find damage, not a deliberate change.
 
+A finished backup can be [restored](#restore-a-community).
+
 **It does not hold any key or password.** Save these separately: the member key and signing key of the ID service, the gateway's keys and settings, and the MongoDB password. Without the ID service's member key every member gets another host-local ID and is locked out of the restored community.
+
+## Restore a community
+
+`intercord-mongo --restore <backup>` puts a backup into a place that has nothing of its community: neither a row in the database nor a file in the attachment directory. It uses the settings and the system user of the worker. The database user needs the [rights](#database-rights) of `--init` and of the worker, which `readWrite` covers. `INTERCORD_ORIGIN` and `INTERCORD_COMMUNITY_ID` must be those of the backup, which `--check-backup` prints.
+
+**Stop the gateway and every worker of this community first, and start them only at the end.** A worker that was running keeps its sign-ins in memory. After the restore they would go on, and new messages would get the IDs of messages that were lost, which clients may still show. Someone who signs in while the place is empty also leaves a row there: the restore then refuses with `already has data in the collection proofs`, for up to two minutes.
+
+```sh
+intercord-mongo --restore <backup> && intercord-mongo --check && intercord-mongo --verify
+```
+
+If attachment files survived, for example because only the database disk was lost, the restore refuses. Set `INTERCORD_ATTACHMENT_OBJECT_DIR` to a new, empty directory for this command **and for the worker**. The backup has every file that it needs. Keep the old directory until `--verify` passes. `--check` does not look at files. Only `--verify`, with the worker's settings, notices that the worker still uses the old directory or none.
+
+1. It makes all checks of `--check-backup`. Only a backup without any problem is restored. A later version will also take one that was made with problems.
+2. It creates missing collections and indexes and writes every row as it was saved, and the attachment files. Other communities in the same database are not touched.
+3. It reads everything back, compares it with the backup and makes the checks of `--verify`.
+4. Only then, with one last write, it opens the community.
+
+Exit code 0 means restored. With 2 the community is not open, and stderr says why and whether anything was written. In one case, if the answer to the last write was lost, it can be open, and stderr says so. `--check` then gives the answer.
+
+**If it is interrupted, the community stays closed.** This also holds after a crash, a full disk or a lost connection. Until the last write, its row in `policies` holds a mark that no worker accepts. `--check` names the unfinished restore, and `--init`, `--upgrade`, `--verify`, `--backup` and another `--restore` refuse. This version can neither continue such a restore nor remove what it wrote. Restore the backup into a new MongoDB with a new attachment directory instead.
+
+**Upgrade steps that the community lacked are still missing.** `--check` then asks for [`--upgrade`](#upgrading-an-existing-community). A backup of a newer version is refused.
+
+Use only this version until the community is open. Older ones do not know an unfinished restore, and their `--upgrade` can write into it.
+
+Everything comes back as it was at the time of the backup, also invites and roles that were taken away since. Messages deleted since can be read again, people kicked or banned since are members again, and bans lifted since apply again. The keys and passwords [come from elsewhere](#back-up-a-community), because the backup does not hold them.
 
 ## Running the private port
 
