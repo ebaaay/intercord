@@ -664,7 +664,7 @@ fn communities_sharing_a_database_stay_separate() {
 
     // Only the first one's is broken.
     for (port, seed) in [(&mut one, "bob-1"), (&mut two, "bob-2")] {
-        let reply = port.send(say(seed, "news", &test_nonce(), "north"));
+        let reply = port.send(say(seed, "news", &test_nonce(), &format!("north {hello}")));
         assert_eq!(reply["ok"], seed == "bob-2", "{reply}");
     }
 

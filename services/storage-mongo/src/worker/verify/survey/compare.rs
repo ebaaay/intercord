@@ -127,12 +127,16 @@ impl Survey<'_> {
                 ));
             }
         }
-        let mentioned = self.mentions.keys();
-        for _ in mentioned.filter(|place| self.deleted.contains_key(place)) {
-            found.push((
-                MENTIONS,
-                "mentions that an older worker left when it deleted their message",
-            ));
+        for (place, row) in &self.mentions {
+            let left = match self.messages.get(place) {
+                Some(message) if message.edited == row.edited => continue,
+                Some(_) => "mentions that an older worker left when it edited their message",
+                None if self.deleted.contains_key(place) => {
+                    "mentions that an older worker left when it deleted their message"
+                }
+                None => continue,
+            };
+            found.push((MENTIONS, left));
         }
         // `messages` took away the rows whose message is there.
         for _ in &self.words {
@@ -793,13 +797,13 @@ impl Survey<'_> {
                     }
                     Some(message) => {
                         let exact = receipt.hash == Some(message.hash);
-                        if receipt.asked == Asked::Edit && message.edited {
+                        if receipt.asked == Asked::Edit && message.edited.is_some() {
                             *edited.entry(place).or_default() |= exact;
                         }
                         // An edited message had other texts before.
                         if message.author != receipt.author
                             || receipt.hash.is_none()
-                            || !(exact || message.edited)
+                            || !(exact || message.edited.is_some())
                             || receipt.day.is_some_and(|day| day != message.day)
                         {
                             problems.push(("messages", "messages that differ from their receipt"));
@@ -817,7 +821,7 @@ impl Survey<'_> {
             }
         }
         for (place, message) in &self.messages {
-            if message.edited && edited.get(place) != Some(&true) {
+            if message.edited.is_some() && edited.get(place) != Some(&true) {
                 problems.push(("messages", "messages that differ from their last edit"));
             }
         }
@@ -1022,13 +1026,13 @@ impl Survey<'_> {
         problems
     }
 
-    /// Whoever is mentioned was a member, and no row of a member is ever removed.
-    /// Roles are, without a trace.
+    /// Members of today only: whoever is mentioned was one, and no row of a
+    /// member is ever removed. Roles are, without a trace.
     fn mentions(&self) -> Vec<Problem> {
         let mut problems = Vec::new();
-        for (place, (author, members)) in &self.mentions {
+        for (place, row) in &self.mentions {
             match self.messages.get(place) {
-                Some(message) if message.author != *author => {
+                Some(message) if message.author != row.author => {
                     problems.push((MENTIONS, "mentions that name another author"));
                 }
                 // See `older_data`.
@@ -1037,10 +1041,7 @@ impl Survey<'_> {
                 }
                 _ => {}
             }
-            if members
-                .iter()
-                .any(|member| !self.people.contains_key(member))
-            {
+            if (row.members.iter()).any(|member| !self.people.contains_key(member)) {
                 problems.push((MENTIONS, "mentions of an unknown member"));
             }
         }

@@ -117,8 +117,7 @@ fn no_command_reads_the_rows_of_other_communities() {
     ));
     let thread = thread["thread"]["id"].as_str().unwrap().to_owned();
     ok(forum_reply("b", &thread, &test_nonce(), "Reply"));
-    let ann = format!("Hello <@{}>", canonical(&id('a')));
-    let hello = ok(post("b", &ann))["message"]["id"].clone();
+    let hello = ok(post("b", "Hello"))["message"]["id"].clone();
     let hello = hello.as_str().unwrap();
     ok(super::text_threads::start(
         "a",
@@ -128,7 +127,13 @@ fn no_command_reads_the_rows_of_other_communities() {
     ));
     // The first edit, deletion and ban each create a collection.
     let slip = ok(say("b", "general", "slip", "Slip"))["message"]["id"].clone();
-    ok(edit("b", "general", hello, "e-1", "Hello all"));
+    ok(edit(
+        "b",
+        "general",
+        hello,
+        "e-1",
+        &format!("Hello <@{}>", canonical(&id('a'))),
+    ));
     ok(delete("b", "general", slip.as_str().unwrap(), "d-1"));
     let by_owner = |op: &str, target: char, request: &str| json!({"op":op,"session":hash("a"),"target":id(target),"request_id":request});
     let mut named = proof(&id('b'), "named", None);
@@ -231,7 +236,13 @@ fn no_command_reads_the_rows_of_other_communities() {
         json!({"op":"pins","session":hash("b"),"channel":"general"}),
         json!({"op":"channel_read","session":hash("b"),"channel":"general"}),
         json!({"op":"channel_readers","channel":"general","sessions":[hash("a"),hash("b"),hash("c")]}),
-        edit("b", "general", hello, "e-2", "Hello everyone"),
+        edit(
+            "b",
+            "general",
+            hello,
+            "e-2",
+            &format!("Bye <@{}>", canonical(&id('c'))),
+        ),
         delete("a", "general", hello, "d-2"),
         upload(&test_nonce(), "Yg=="),
         attachment_get("b", file.as_str().unwrap()),

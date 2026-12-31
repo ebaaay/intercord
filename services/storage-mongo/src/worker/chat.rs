@@ -160,6 +160,9 @@ pub(super) struct PostRequest<'a> {
     pub(super) content: &'a str,
     pub(super) attachments: &'a [String],
     pub(super) reply_to: Option<MessageId>,
+    /// Whether the reply mentions the author it answers. Not a part of the hash:
+    /// an older worker could not tell, and a retry gets the first result.
+    pub(super) mention_author: bool,
     pub(super) writer: mentions::Writer<'a>,
     pub(super) current: bool,
     pub(super) max_files: usize,
@@ -741,6 +744,7 @@ impl Store<'_> {
             content,
             attachments,
             reply_to,
+            mention_author,
             writer,
             current,
             max_files,
@@ -818,9 +822,13 @@ impl Store<'_> {
         if let Some(limit) = self.post_limit(session, channel, author, slowmode_seconds, now)? {
             return Ok(Err(Failure::RateLimited(limit)));
         }
+        let mut answered = None;
         if let Some(parent) = reply_to {
-            if self.live_row(session, channel, parent.0)?.is_none() {
+            let Some(row) = self.live_row(session, channel, parent.0)? else {
                 return Ok(Err(Failure::NotFound));
+            };
+            if mention_author {
+                answered = Some(self.message(&row, channel, parent.0)?.author_id);
             }
         }
         let _ = seen.checked_add(1).ok_or_else(corrupt)?;
@@ -866,7 +874,7 @@ impl Store<'_> {
             .session(&mut *session)
             .run()?;
         self.index_words(session, channel, seq, &msg)?;
-        self.mention(session, (channel, seq), &msg, writer)?;
+        self.mention(session, (channel, seq), &msg, writer, answered)?;
         self.mark_attached(session, attachments)?;
         self.db
             .collection::<Document>("nonces")

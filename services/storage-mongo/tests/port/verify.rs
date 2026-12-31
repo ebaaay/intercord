@@ -215,9 +215,11 @@ pub fn populate(fixture: &Fixture) -> Port {
     );
     let news = send(create("news"))["channel"].as_str().unwrap().to_owned();
     send(say("bob", &news, "v1", CONTENT));
-    let answer = format!("{CONTENT} <@{}>", canonical(&bob));
-    send(reply("cara", &news, "v2", &answer, "msg-1"));
-    send(edit("bob", &news, "msg-1", "v3", "an edited message"));
+    let mut answer = reply("cara", &news, "v2", CONTENT, "msg-1");
+    answer["mentionAuthor"] = json!(true);
+    send(answer);
+    let edited = format!("an edited message for <@{}>", canonical(&cara));
+    send(edit("bob", &news, "msg-1", "v3", &edited));
     let draft = attachment_upload(
         "bob",
         &news,
@@ -1950,7 +1952,7 @@ fn changed_messages(fixture: &Fixture, db: &Database) {
     let left = doc! {"_id":left.get("_id")};
     assert_eq!(rows.delete_one(left).run().checked().deleted_count, 1);
 
-    // Mentions, compared with the messages and the members.
+    // Mentions: a reply's, and one that an edit added.
     let (mentions, ann, zoe) = ("message_mentions", member('a'), member('z'));
     for (problem, field, value) in [
         ("mentions that name another author", "author", ann.into()),
@@ -1959,15 +1961,23 @@ fn changed_messages(fixture: &Fixture, db: &Database) {
         (unreadable, "targets", vec!["here"].into()),
         (unreadable, "targets", vec!["everyone", "everyone"].into()),
         (unreadable, "targets", vec!["role:"].into()),
-        (unreadable, "targets", Vec::<String>::new().into()),
+        (unreadable, "added", Vec::<String>::new().into()),
+        (unreadable, "edited", 1.into()),
+        (unreadable, "reply", member('a').into()),
         (unreadable, "more", 1.into()),
     ] {
         let problem = format!("{mentions}: {problem}: 1");
         let change = |row: &mut Document| {
+            row.remove("reply");
             row.insert(field, value.clone());
         };
         spoil_each(fixture, db, mentions, &problem, |_| true, change);
     }
+    let unknown = "message_mentions: mentions of an unknown member: 1";
+    let edited = |row: &Document| row.contains_key("added");
+    spoil_each(fixture, db, mentions, unknown, edited, |row| {
+        row.insert("added", vec![member('z')]);
+    });
     let gone = "message_mentions: mentions of a message that is gone: 1";
     let change = |row: &mut Document| {
         row.get_document_mut("_id").unwrap().insert("seq", 40_i64);
