@@ -124,6 +124,7 @@ step useless
 step lockout
 step people
 step community
+step automod
 step uploads
 step icon
 step strangers

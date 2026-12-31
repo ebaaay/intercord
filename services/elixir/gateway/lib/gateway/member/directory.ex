@@ -82,6 +82,9 @@ defmodule Intercord.Gateway.Member.Directory do
         if policy.audit_log, do: Map.put(metadata, :auditLog, %{version: 1}), else: metadata
 
       metadata =
+        if policy.auto_moderation, do: Map.put(metadata, :autoModeration, %{version: 1}), else: metadata
+
+      metadata =
         if policy.typing,
           do: Map.put(metadata, :memberTyping, %{version: 1}),
           else: metadata
@@ -191,6 +194,7 @@ defmodule Intercord.Gateway.Member.Directory do
              true <- not Map.has_key?(reply, "forumPagination") or reply["forumPagination"] === 1,
              true <- Map.get(reply, "readState", 1) === 1,
              true <- Map.get(reply, "auditLog", 1) === 1,
+             true <- Map.get(reply, "autoModeration", 1) === 1,
              true <- Map.get(reply, "typing", 1) === 1,
              # Departed authors are only in the pages, not in this directory.
              true <- not Map.has_key?(reply, "memberDirectory") or (directory === 1 and pagination === 1),
@@ -209,6 +213,7 @@ defmodule Intercord.Gateway.Member.Directory do
              forum_pagination: Map.has_key?(reply, "forumPagination"),
              read_state: Map.has_key?(reply, "readState"),
              audit_log: Map.has_key?(reply, "auditLog"),
+             auto_moderation: Map.has_key?(reply, "autoModeration"),
              typing: Map.has_key?(reply, "typing"),
              community_icon: reply["communityIcon"] === 1,
              member_directory: directory === 1,
