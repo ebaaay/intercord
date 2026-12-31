@@ -114,9 +114,9 @@ export function refreshHistory(old: Message[] | undefined, page: Message[], expa
         const next = rows[i];
         return m === next || m.id === next.id && m.discordId === next.discordId && m.authorId === next.authorId &&
             m.createdAt === next.createdAt && m.editedAt === next.editedAt &&
-            m.replyTo === next.replyTo && m.parentDeleted === next.parentDeleted && m.content === next.content &&
+            m.replyTo === next.replyTo && m.parentDeleted === next.parentDeleted && m.pinned === next.pinned && m.content === next.content &&
             sameAttachments(m.attachments, next.attachments) && JSON.stringify(m.reactions) === JSON.stringify(next.reactions) &&
-            JSON.stringify(m.mentions) === JSON.stringify(next.mentions);
+            JSON.stringify(m.mentions) === JSON.stringify(next.mentions) && JSON.stringify(m.poll) === JSON.stringify(next.poll);
     }) ? old : rows;
 }
 

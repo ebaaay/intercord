@@ -28,14 +28,17 @@ pub(super) struct ForumPost {
     pub visibility: Option<String>,
     #[serde(default, deserialize_with = "optional_non_null")]
     pub source: Option<chat::MessageId>,
+    /// Whether everyone in a private thread may add others. They may by default.
+    #[serde(default, deserialize_with = "optional_non_null")]
+    pub invitable: Option<bool>,
 }
 
 request!(
     ForumPost,
     "forum_post",
-    optional: ["visibility", "source"],
+    optional: ["visibility", "source", "invitable"],
     example: { "session": "b".repeat(64), "channel": "help", "title": "Need help", "tags": ["bug"],
-        "content": "Details", "nonce": "n1", "visibility": "public", "source": "msg-1" }
+        "content": "Details", "nonce": "n1", "visibility": "public", "source": "msg-1", "invitable": true }
 );
 
 #[derive(Deserialize)]
@@ -122,15 +125,17 @@ pub(super) struct ForumUpdate {
     pub locked: Option<bool>,
     #[serde(default, deserialize_with = "optional_non_null")]
     pub archived: Option<bool>,
+    #[serde(default, deserialize_with = "optional_non_null")]
+    pub invitable: Option<bool>,
     pub nonce: String,
 }
 
 request!(
     ForumUpdate,
     "forum_update",
-    optional: ["pinned", "locked", "archived"],
+    optional: ["pinned", "locked", "archived", "invitable"],
     example: { "session": "b".repeat(64), "thread": "thread-1", "pinned": true, "locked": false, "archived": false,
-        "nonce": "n1" }
+        "invitable": true, "nonce": "n1" }
 );
 
 fn forum_limit<'de, D: Deserializer<'de>>(input: D) -> Result<Option<u32>, D::Error> {
@@ -179,11 +184,21 @@ pub(super) struct ForumGrant {
     config: Config,
     owner: String,
     owner_generation: i64,
-    channel: Channel,
+    pub(super) channel: Channel,
+}
+
+impl ForumPostAccess {
+    pub(super) fn read(thread: &str) -> Self {
+        Self {
+            thread: thread.to_owned(),
+            write: false,
+            moderate: false,
+        }
+    }
 }
 
 impl ForumGrant {
-    fn access<'a>(&'a self, ctx: &Context<'a>) -> forum::Access<'a> {
+    pub(super) fn access<'a>(&'a self, ctx: &Context<'a>) -> forum::Access<'a> {
         forum::Access {
             config: &self.config,
             owner: &self.owner,
@@ -320,6 +335,7 @@ impl MemberCommand for ForumPost {
                 content: &input.content,
                 visibility: *visibility,
                 source: input.source,
+                invitable: input.invitable,
             },
         )
     }
@@ -509,7 +525,7 @@ impl MemberCommand for ForumUpdate {
     fn prepare(self) -> Result<(Digest, Self), Failure> {
         if !forum::valid_thread_id(&self.thread)
             || !valid_id(&self.nonce)
-            || (self.pinned.is_none() && self.locked.is_none() && self.archived.is_none())
+            || [self.pinned, self.locked, self.archived, self.invitable] == [None; 4]
         {
             return Err(Failure::Invalid);
         }
@@ -540,6 +556,7 @@ impl MemberCommand for ForumUpdate {
                 pinned: input.pinned,
                 locked: input.locked,
                 archived: input.archived,
+                invitable: input.invitable,
             },
         )
     }
@@ -583,6 +600,8 @@ mod tests {
             ("title", json!(1)),
             ("source", Value::Null),
             ("source", json!("msg-01")),
+            ("invitable", Value::Null),
+            ("invitable", json!("true")),
             ("nonce", Value::Null),
             ("visibility", Value::Null),
             ("visibility", json!(1)),
@@ -660,6 +679,7 @@ mod tests {
             ("pinned", json!("true")),
             ("locked", json!(1)),
             ("archived", Value::Null),
+            ("invitable", Value::Null),
             ("nonce", Value::Null),
             ("extra", json!(true)),
         ] {

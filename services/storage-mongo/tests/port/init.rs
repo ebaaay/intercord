@@ -31,7 +31,7 @@ const SEEDED: [&str; 5] = [
 /// Every collection and index that a community needs, by the server's names.
 /// Written out by hand on purpose. The table in schema.rs drives `--init`, the
 /// checks and the other tests, so an entry lost there would go unnoticed.
-const EXPECTED: [(&str, &[&str]); 38] = [
+const EXPECTED: [(&str, &[&str]); 40] = [
     ("attachment_nonces", &[]),
     ("attachments", &[]),
     (
@@ -92,10 +92,15 @@ const EXPECTED: [(&str, &[&str]); 38] = [
     ("policies", &[]),
     ("poll_votes", &[]),
     ("polls", &[]),
+    ("private_audit_log", &[]),
     ("proofs", &["expires_1 expiry"]),
     ("reaction_limits", &[]),
     ("read_states", &[]),
     ("role_config", &[]),
+    (
+        "thread_members",
+        &["_id.origin_1__id.community_1__id.thread_1__id.member_1"],
+    ),
     ("thread_sources", &[]),
     ("upgrades", &[]),
     ("webhooks", &[]),
@@ -349,7 +354,7 @@ fn creates_what_the_worker_needs() {
         // The first entry describes the collection, then its index on _id.
         let rows = found[name].len() - 2 - indexes.len();
         // One for each step of `--upgrade`.
-        let steps = 3 * usize::from(name == "upgrades");
+        let steps = 4 * usize::from(name == "upgrades");
         assert_eq!(rows, usize::from(SEEDED.contains(&name)) + steps, "{name}");
     }
 
@@ -421,8 +426,10 @@ fn the_worker_requires_all_but_five_entries() {
             "ownership",
             "poll_votes",
             "polls",
+            "private_audit_log",
             "reaction_limits",
             "read_states",
+            "thread_members",
             "thread_sources",
             "webhooks",
         ];
@@ -451,6 +458,7 @@ fn the_worker_requires_all_but_five_entries() {
                 "bans",
                 "forum_threads",
                 "message_mentions",
+                "thread_members",
             ]
             .contains(&name)
             {
@@ -726,7 +734,7 @@ fn two_runs_at_once() {
         for name in SEEDED {
             let rows = db.collection::<Document>(name);
             // One for each step of `--upgrade`.
-            let steps = 3 * u64::from(name == "upgrades") + 1;
+            let steps = 4 * u64::from(name == "upgrades") + 1;
             assert_eq!(rows.count_documents(doc! {}).run().checked(), 2 * steps);
         }
         release(&admin);
