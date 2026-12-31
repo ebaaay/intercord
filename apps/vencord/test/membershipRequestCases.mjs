@@ -4,6 +4,7 @@ const base = "/v1/communities/retro", member = "m_" + "A".repeat(43), lease = { 
 const file = "att-" + "a".repeat(64), messages = "/v1/channels/general/messages";
 const scoped = base + "/channels/general/messages";
 const pins = base + "/channels/general/pins";
+const polls = base + "/channels/general/polls";
 const cursor = "mhc1." + "A".repeat(10) + "E." + "A".repeat(43);
 const upload = { channel: "general", nonce: "n", data: "aGVsbG8=", filename: "a.txt", contentType: "text/plain" };
 
@@ -39,6 +40,9 @@ export const requests = [
     ["chat", "GET", scoped + "?with=reactions,pins"],
     ["chat", "GET", scoped + "?since=12.0a&with=reactions,pins,mentions"],
     ["chat", "GET", scoped + "?with=mentions"],
+    ["chat", "GET", scoped + "?since=12.0a&with=reactions,pins,mentions,polls"],
+    ["chat", "PUT", polls + "/msg-1/vote", { answers: [1, 10] }],
+    ["chat", "PUT", polls + "/msg-1/vote", { answers: [] }],
     ["chat", "POST", scoped, { content: "hi", nonce: "n", replyTo: "msg-1", mentionAuthor: false }],
     ["chat", "GET", pins],
     ["chat", "GET", pins + "?before=2026-12-01T12%3A00%3A00.000Z"],
@@ -63,7 +67,9 @@ export const requests = [
     ["channels", "PUT", base + "/channels", { revision: 1, channels: [] }],
     ["search", "POST", base + "/search", { content: "fixture words" }],
     ["readState", "GET", base + "/read-state"],
+    ["readState", "GET", base + "/read-state?mentions=true"],
     ["readState", "POST", base + "/read-state", { revision: 0, marks: [] }],
+    ["readState", "POST", base + "/read-state", { revision: 0, marks: [], mentions: true }],
     ["invites", "GET", base + "/invites"],
     ["invites", "POST", base + "/invites", { max_age: 3600, max_uses: 1, request_id: "r" }],
     ["invites", "POST", base + "/invites/revoke", { id: "inv-" + "a".repeat(32), request_id: "r" }],
@@ -161,7 +167,7 @@ export function* nearMisses([, method, path, body]) {
     for (const name of Object.keys(body)) {
         if (name === "scoped") continue;
         const { [name]: _removed, ...rest } = body;
-        yield ["missing " + name, communityId, method, path, rest, loose || name === "attachments" || name === "mentionAuthor" || name === "replyTo" && !("mentionAuthor" in body) || name === "reason"];
+        yield ["missing " + name, communityId, method, path, rest, loose || name === "attachments" || name === "mentionAuthor" || name === "mentions" || name === "replyTo" && !("mentionAuthor" in body) || name === "reason"];
         yield ["renamed " + name, communityId, method, path, { ...rest, [name + "_"]: body[name] },
             loose || name === "attachments" && path === messages];
     }

@@ -155,6 +155,41 @@ it. A conditional batch on `pinned` and `last` keeps the limit and gives each pi
 its own time. The log rows come after it, as for reactions. Readers ignore the
 pin of a deleted message, and the repair worker removes it.
 
+## Polls
+
+```sql
+CREATE TABLE polls (
+    origin text,
+    community text,
+    channel text,
+    message_id text,
+    question text static,
+    answers frozen<list<tuple<text, text>>> static,
+    multiple boolean static,
+    ends_at timestamp static,
+    ended_at timestamp static,
+    counts frozen<list<bigint>> static,
+    voters bigint static,
+    member text,
+    chosen frozen<set<int>>,
+    at timestamp,
+    PRIMARY KEY ((origin, community, channel, message_id), member)
+);
+```
+
+One partition holds a poll and its votes, at most one row per member. A page reads
+the static columns and the reader's own row.
+
+- A vote is a conditional batch of the member's row and the counts, on the
+  condition that `counts` and `voters` are what was read and `ended_at` is null.
+  The end is a conditional update of `ended_at`. Both are decided in one
+  partition, so no vote follows the end.
+- The message is in another partition. Write the poll first and the message after
+  it, so that nobody sees a poll as plain text. A repair worker removes a poll
+  whose message never came. A deletion marks the message first, and readers ignore
+  the poll of a deleted message, as for reactions.
+- The log row comes after the batch and must be repeatable, as for reactions.
+
 ## Mentions
 
 A page needs the mentions of its messages, and counting needs the messages of one

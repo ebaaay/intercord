@@ -13,6 +13,7 @@ import type { Channel, Member, Message } from "./chat";
 import { DiscordMessage } from "./DiscordMessage";
 import { RowNavigatorProvider, useRowNavigator } from "./listNavigator";
 import { createRowMemory, focusComposer, limitTabStops } from "./rowFocus";
+import { PollCard, type Polling } from "./PollCard";
 import { Reactions } from "./Reactions";
 import { MessageAttachments } from "./MessageAttachments";
 import type { LoadAttachment } from "./picture";
@@ -42,7 +43,7 @@ export function Transcript({ ids, record, messages, channel, people, filter, aut
     find: FindMessages;
     ids: ViewIds;
     record: ChannelRecord;
-    actions: ComponentProps<typeof DiscordMessage>["actions"];
+    actions: (NonNullable<ComponentProps<typeof DiscordMessage>["actions"]> & { polls?: Polling; }) | undefined;
     messages: Message[]; channel: Channel; people: Member[]; filter: string; authorId?: string;
     older: ReturnType<typeof useHistory>["older"]; loadOlder: ReturnType<typeof useHistory>["loadOlder"];
     loadAttachment?: LoadAttachment;
@@ -180,7 +181,7 @@ export function Transcript({ ids, record, messages, channel, people, filter, aut
                 const grouped = !needle && !newDay && !isNew && !message.replyTo && !startGroup(undefined, groupingRecord(before), groupingRecord(message));
                 if (!grouped) groupId = message.id;
                 const parent = message.replyTo && !message.parentDeleted ? messages.find(m => m.id === message.replyTo) : undefined;
-                const attachmentsId = loadAttachment && message.attachments ? "ic-attachments-" + message.id : undefined;
+                const attachmentsId = message.poll ? "ic-poll-" + message.id : loadAttachment && message.attachments ? "ic-attachments-" + message.id : undefined;
                 return <li key={message.id} ref={index === 0 ? firstRow : undefined} id={"ic-post-" + message.id}>
                     {(newDay || isNew) && <DateDivider isBeforeGroup isUnread={isNew}>{newDay ? dateLabel.format(date) : undefined}</DateDivider>}
                     <DiscordMessage ids={ids} names={names} channel={record} find={find} actions={actions} message={message}
@@ -189,6 +190,7 @@ export function Transcript({ ids, record, messages, channel, people, filter, aut
                         parentMember={parent && authors.get(parent.authorId)} />
                     {loadAttachment && message.attachments && <MessageAttachments id={attachmentsId} files={message.attachments} load={loadAttachment}
                         limitTabs={limitTabsSoon} />}
+                    {message.poll && <PollCard id={attachmentsId} message={message} poll={message.poll} polling={actions?.polls} limitTabs={limitTabsSoon} />}
                     {message.reactions && <Reactions message={message} reacting={actions?.react} limitTabs={limitTabsSoon} />}
                 </li>;
             })}

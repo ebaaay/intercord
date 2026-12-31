@@ -101,3 +101,26 @@ test("an edit keeps the pin mark of a pinned message", async () => {
     assert.equal(history.messages[0].content, "changed");
     assert.equal(history.messages[0].pinned, true);
 });
+
+test("a second message can be pinned while the first pin is on its way", async () => {
+    const ui = createRuntime(), sent = [], first = Promise.withResolvers();
+    let menu;
+    const { usePins } = ui.load("PinsPopout.tsx", "usePins", {
+        memberPins: { pin(...args) {
+            sent.push(args[5]);
+            return first.promise;
+        } },
+        showToast() {}
+    });
+    const other = { ...message, id: "msg-2" };
+    ui.render(() => {
+        menu = usePins(room, [message, other], true, "0", () => {}, () => {}).menu;
+        return null;
+    }, {});
+    menu.choose(message, { shiftKey: true });
+    menu.choose(message, { shiftKey: true });
+    menu.choose(other, { shiftKey: true });
+    assert.deepEqual(sent, ["msg-1", "msg-2"], "each message once");
+    first.resolve();
+    await ui.settle();
+});

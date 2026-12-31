@@ -2,8 +2,9 @@ import type { Channel, Message } from "./chat";
 import { type HostReads, MAX_MARKS, messageNumber, READ_FLUSH_MS, type ReadLoad, type ReadMark, type ReadSave } from "./membershipReadState";
 
 export interface ReadsHost {
-    load(): Promise<ReadLoad>;
-    save(revision: number, marks: ReadMark[]): Promise<ReadSave>;
+    // With `mentions`, the host may add how many unread messages mention the member.
+    load(mentions?: boolean): Promise<ReadLoad>;
+    save(revision: number, marks: ReadMark[], mentions?: boolean): Promise<ReadSave>;
 }
 
 export type ReadLifetime = Pick<ReturnType<typeof createHostReads>, "finish" | "stop">;
@@ -25,13 +26,16 @@ const about = (ms: number, extra = ms) => ms + Math.random() * extra;
 // from before a "mark unread" on another device. In doubt a channel is unread.
 // `behind` says that another device may know a message newer than `latest`. Until
 // the directory is read again, marking it as unread there would not show here.
-export function createHostReads(host: ReadsHost, notify: () => void, behind = () => {}) {
+export function createHostReads(host: ReadsHost, notify: () => void, behind = () => {}, numbered = () => false) {
     let revision = 0;
     let loaded = false;
     let phase: "open" | "finishing" | "stopped" = "open";
     let saved = new Map<string, bigint>();
     let latest = new Map<string, bigint>();
     let listed = new Set<string>();
+    // How many messages after a position mention the member. It may be too small,
+    // never too large: once the member has read past that position, it is gone.
+    let counts = new Map<string, { count: number; after: bigint; }>();
     const pending = new Map<string, Pending>();
     // Channels that were marked as unread. Seeing the newest message no longer
     // marks them as read, until the member opens the channel again.
@@ -64,6 +68,11 @@ export function createHostReads(host: ReadsHost, notify: () => void, behind = ()
         return loaded && newest !== undefined && newest > (position(channel) ?? 0n);
     }
 
+    function mentions(channel: string) {
+        const known = counts.get(channel);
+        return known && unread(channel) && (position(channel) ?? 0n) <= known.after ? known.count : 0;
+    }
+
     function moveLine(channel: string) {
         if (line?.channel === channel) line = { channel, after: position(channel), fresh: false };
     }
@@ -79,6 +88,11 @@ export function createHostReads(host: ReadsHost, notify: () => void, behind = ()
         revision = next.revision;
         saved = new Map(next.positions.map(({ channel, message }) => [channel, messageNumber(message) ?? 0n]));
         loaded = true;
+        // An answer without numbers says nothing about them, unless the host has none any more.
+        if (!numbered()) counts.clear();
+        if (numbered() && next.positions.some(entry => entry.mentions !== undefined)) {
+            counts = new Map(next.positions.map(({ channel, message, mentions: count = 0 }) => [channel, { count, after: messageNumber(message) ?? 0n }]));
+        }
         if (first) {
             // The line shows where the member stopped, before this visit's marks.
             if (line?.fresh) line.after = saved.get(line.channel);
@@ -141,7 +155,7 @@ export function createHostReads(host: ReadsHost, notify: () => void, behind = ()
 
     async function fetchReads() {
         try {
-            const next = await host.load();
+            const next = await (numbered() ? host.load(true) : host.load());
             if (phase === "stopped") return;
             if ("retryAfterMs" in next) {
                 backoff(next.retryAfterMs);
@@ -181,7 +195,7 @@ export function createHostReads(host: ReadsHost, notify: () => void, behind = ()
     async function sendBatch() {
         const { base, entries, marks } = batch(), known = revision;
         try {
-            const next = await host.save(base, marks);
+            const next = await (numbered() ? host.save(base, marks, true) : host.save(base, marks));
             if (phase === "stopped") return false;
             if (next !== "refused" && "retryAfterMs" in next) {
                 backoff(next.retryAfterMs);
@@ -336,6 +350,14 @@ export function createHostReads(host: ReadsHost, notify: () => void, behind = ()
             line = { channel, after: at, fresh: false };
             notify();
         },
+        // A page of the channel shows these unread messages that mention the member.
+        mentioned(channel: string, messages: readonly bigint[]) {
+            const after = position(channel) ?? 0n, count = Math.min(messages.filter(number => number > after).length, 100);
+            if (phase !== "open" || !loaded || count <= mentions(channel)) return;
+            counts.set(channel, { count, after });
+            notify();
+        },
+        isRead: (channel: string, number: bigint) => !listed.has(channel) || loaded && number <= (position(channel) ?? 0n),
         // Deleted messages keep their number, so positions stay right.
         beginDelete: () => () => {},
         reload: load
@@ -357,13 +379,23 @@ export function createHostReads(host: ReadsHost, notify: () => void, behind = ()
             // here without messages has none, and its first message is announced to
             // everybody at once, who must not all ask the host then.
             const back = loaded && [...next.keys()].some(id => !listed.has(id));
+            if (!numbered()) counts.clear();
+            // A deleted message may have been one of those that were counted.
+            let deleted = false;
+            for (const [id, { count }] of counts) {
+                const now = next.get(id);
+                const older = now !== undefined && now < (latest.get(id) ?? 0n);
+                deleted ||= older && count > 0;
+                if (older || now === undefined || !listed.has(id)) counts.delete(id);
+            }
             latest = next;
             listed = new Set(channels.map(({ id }) => id));
-            if (back) void load();
+            if (back || deleted) void load();
         },
         finish,
         stop,
         snapshot: () => ({
+            mentions: new Map([...counts.keys()].flatMap(id => mentions(id) ? [[id, mentions(id)] as const] : [])),
             ...actions, markRead: loaded ? actions.markRead : beforeLoad, loaded, unread: new Set([...latest.keys()].filter(unread)),
             newAfter: line?.after === undefined ? undefined : { channel: line.channel, number: line.after }
         })

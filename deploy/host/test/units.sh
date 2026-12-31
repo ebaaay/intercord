@@ -20,7 +20,8 @@ etc=/etc/intercord-host
 socket=/run/intercord-gateway/web.sock
 origin=https://community.unregisteredzone
 report() {
-    systemctl --no-pager -l status intercord-db intercord-host
+    systemctl --no-pager -l status intercord-db intercord-host intercord-backup.timer
+    journalctl --no-pager -n 30 -u intercord-backup | cut -c1-400
     journalctl --no-pager -n 30 -u intercord-host | cut -c1-400
     # MongoDB writes a lot. Only warnings and errors.
     journalctl --no-pager -o cat -n 400 -u intercord-db | grep -vE '"s":"[ID]' | tail -20 | cut -c1-400
@@ -342,6 +343,236 @@ chmod 711 /run/intercord-host
 refused 'runs as another system user' as_other
 chmod 700 /run/intercord-host
 
+echo '== daily backups'
+saved=/var/backups/intercord-host
+timer=intercord-backup.timer
+stamp=/var/lib/systemd/timers/stamp-$timer
+made() { (cd $saved && ls -d intercord-* 2>/dev/null) || true; }
+says() { # STATUS TEXT: what the command status answers
+    local status=0
+    "${tool[@]}" status >"$work/status" 2>&1 || status=$?
+    [[ $status == "$1" ]] && grep -F -- "$2" "$work/status" >/dev/null || fail "status is $status: $(cat "$work/status")"
+}
+if systemctl is-enabled $timer 2>/dev/null || systemctl is-active --quiet $timer; then fail 'nobody asked for daily backups'; fi
+says 0 'Daily backups are off.'
+says 0 'There is no backup without problems.'
+for wrong in 0 1001 x -1 ''; do refused 'KEEP is a number' "${tool[@]}" daily-backups on "$wrong" 05:00; done
+for wrong in soon --version 2020-01-01 '05:00%i' $'05:00\nUnit=x.service'; do refused 'does not know this time' "${tool[@]}" daily-backups on 7 "$wrong"; done
+for wrong in hourly '0/5:00' 'Sun 05:00,06:00' '*-12-24 22:00,30'; do refused 'too often' "${tool[@]}" daily-backups on 7 "$wrong"; done
+refused Usage "${tool[@]}" daily-backups off 7
+[[ ! -e $etc/backup.env && ! -e $saved ]] || fail 'a refused command changed something'
+"${tool[@]}" daily-backups on >"$work/said"
+grep 'MB are\|room for\|do not survive this disk' "$work/said"
+systemd-analyze verify /etc/systemd/system/intercord-backup.{service,timer}
+[[ $(systemctl is-enabled $timer) == enabled && $(<$etc/backup.env) == INTERCORD_BACKUP_KEEP=7 ]] || fail 'daily backups are not on'
+[[ $(stat -c '%a %U' $saved) == '700 intercord-host' ]] || fail 'the folder for backups is open'
+next() { date -d "$(TZ=UTC show $timer NextElapseUSecRealtime)" +%s; }
+planned=$(next)
+[[ $(date -d "@$planned" +%H:%M) == @(04|05):* ]] || fail "not at a quiet time: $(date -d "@$planned")"
+systemctl restart $timer
+[[ $(next) == "$planned" ]] || fail 'another time every day'
+[[ -z $(made) ]] || fail 'a backup that nobody asked for'
+
+person upload
+[[ $(show intercord-backup StartLimitIntervalUSec) == 4h && $(show intercord-backup StartLimitBurst) == 3 ]] || fail 'other limits'
+systemctl start intercord-backup || fail 'no backup in the sandbox'
+[[ $(made | wc -l) == 1 ]] || fail 'no backup'
+says 0 'Last backup without problems: '
+says 0 '0 hours ago'
+"${tool[@]}" mongo --check-backup "$saved/$(made)"
+systemd-analyze security --no-pager --threshold=5 intercord-backup >/dev/null || fail 'the sandbox of the backup is weaker than it was'
+# Quicker attempts, and as many as this test needs.
+mkdir -p /etc/systemd/system/{intercord-backup.service,$timer}.d
+printf '[Unit]\nStartLimitIntervalSec=0\n[Service]\nRestartSec=1\n' >/etc/systemd/system/intercord-backup.service.d/test.conf
+printf '[Timer]\nRandomizedDelaySec=0\nAccuracySec=1\n' >/etc/systemd/system/$timer.d/test.conf
+systemctl daemon-reload
+
+# The machine was off at the planned time.
+systemctl stop $timer
+touch -d '3 days ago' $stamp
+systemctl start $timer
+caught_up() { [[ $(made | wc -l) == 2 && $(show intercord-backup ActiveState) == inactive ]]; }
+settle caught_up || fail 'the timer did not catch up'
+"${tool[@]}" daily-backups on 2 '0/6:00' >/dev/null
+[[ $(($(next) % 21600)) == 0 ]] || fail 'not every six hours'
+# Every few seconds, so that this takes no days. Two stay, the newest ones.
+printf 'OnCalendar=\nOnCalendar=*:*:0/3\n' >>/etc/systemd/system/$timer.d/test.conf
+mv /etc/systemd/system/$timer.d/{test,zz}.conf
+systemctl daemon-reload
+systemctl restart $timer
+made >"$work/made"
+turned_over() { [[ $(show intercord-backup ActiveState) == inactive ]] && ! made | grep -xFf "$work/made" >/dev/null; }
+settle turned_over || fail 'the old backups are still there'
+[[ $(made | wc -l) == 2 ]] || fail "not two: $(made)"
+person post 'while the community is saved'
+printf '[Timer]\nRandomizedDelaySec=0\nAccuracySec=1\n' >/etc/systemd/system/$timer.d/zz.conf
+"${tool[@]}" daily-backups on 1 'Sun 05:00'
+[[ $(date -d "@$(next)" '+%a %H:%M:%S') == 'Sun 05:00:00' ]] || fail 'not at the chosen time'
+idle() { [[ $(show intercord-backup ActiveState) == @(inactive|failed) ]]; }
+settle idle
+
+# Another run holds the lock.
+exec 9>>"$(echo $saved/.intercord-*.lock)"
+flock 9
+refused 'Another backup of this community is running' "${tool[@]}" backup
+exec 9>&-
+
+# An old backup, from this day of 2020 or another time, and as good as new.
+community=$(sed -n 's/^INTERCORD_COMMUNITY_ID=//p' $etc/host.env)
+old() { # TIME
+    local path=$saved/intercord-$community-${1//[-:.]/}
+    cp -a "$saved/$(made | tail -n 1)" "$path"
+    sed -i -E "s/(\"takenAt\": \")[^\"]*/\1$1/" "$path/manifest.json"
+    (cd "$path" && sha256sum manifest.json >manifest.sha256)
+    chown -R intercord-host:intercord-host "$path"
+    echo "$path"
+}
+# One of a wrong clock is not the last good one.
+later=$(old 2099-01-01T00:00:00.000Z)
+says 0 '0 hours ago'
+says 0 'Backups with a time in the future, which count for nothing here: 1'
+if grep '^Last.*2099' "$work/status"; then fail 'the last backup is from the future'; fi
+rm -r "$later"
+if [[ $container == none ]]; then
+    # Nobody can delete these four, or should. The fifth goes, every night.
+    other=$(old 2020-01-01T04:00:00.000Z)
+    chown nobody "$other"
+    chmod 777 "$other"
+    inner=$(old 2020-01-02T04:00:00.000Z)
+    mount --bind "$inner/files" "$inner/files"
+    outer=$(old 2020-01-03T04:00:00.000Z)
+    mount --bind "$outer" "$outer"
+    fixed=$(old 2020-01-04T04:00:00.000Z)
+    chattr +i "$fixed/rows/audit.bson"
+    find "$other" "$inner" "$outer" "$fixed" -printf '%p %s %T@\n' | sort >"$work/protected"
+    for _ in 1 2; do
+        gone=$(old 2020-01-05T04:00:00.000Z)
+        systemctl start intercord-backup || fail 'a protected backup stops the others'
+        [[ ! -e $gone && $(made | wc -l) == 5 ]] || fail "not only the protected ones are left: $(made)"
+        find "$other" "$inner" "$outer" "$fixed" -printf '%p %s %T@\n' | sort | cmp - "$work/protected" || fail 'a protected backup was changed'
+    done
+    # The rest of a run that was stopped, with a mount in it.
+    left=$saved/.partial-${inner##*/}
+    umount "$inner/files"
+    mv "$inner" "$left"
+    mkdir -m 700 "$work/mounted"
+    echo mine >"$work/mounted/$(printf %064d 1)"
+    chown -R intercord-host "$work/mounted"
+    mount --bind "$work/mounted" "$left/files"
+    "${tool[@]}" backup >"$work/said" 2>&1 || fail 'a leftover stops a backup'
+    grep -F "$left" "$work/said" >/dev/null || fail 'nobody hears of a leftover'
+    if systemctl start intercord-backup; then fail 'a leftover is no reason to look'; fi
+    [[ $(cat "$work"/mounted/*) == mine ]] || fail 'something in another mount was deleted'
+    umount "$left/files" "$outer"
+    chattr -i "$fixed/rows/audit.bson"
+    systemctl start intercord-backup || fail 'no backup'
+    [[ ! -e $left && $(made | wc -l) == 2 ]] || fail "more is left: $(ls -A $saved)"
+    rm -r "$other"
+fi
+
+# With a problem nothing is removed, and there is no second attempt.
+lost=$(find /var/lib/intercord-host/objects -name '*.blob' | head -n 1)
+mv "$lost" "$work/lost.blob"
+made >"$work/made"
+for _ in 1 2; do
+    if systemctl start intercord-backup 2>/dev/null; then fail 'a problem went unnoticed'; fi
+    [[ $(show intercord-backup ExecMainStatus) == 1 && $(show intercord-backup ActiveState) == failed ]] || fail 'another attempt after a problem'
+done
+[[ $(made | wc -l) == $(($(wc -l <"$work/made") + 2)) && -z $(made | comm -13 - "$work/made") ]] || fail 'a backup was removed in spite of a problem'
+says 1 'FAILED or found problems'
+says 1 "0 hours ago, $saved/$(tail -n 1 "$work/made")"
+says 1 'A newer one has problems'
+# The result is lost when the machine restarts, but not the time.
+systemctl reset-failed intercord-backup
+systemctl stop $timer
+# Times are compared in whole seconds.
+sleep 2
+touch -d '1 hour ago' $etc/backup.env
+touch $stamp
+systemctl start $timer
+says 1 'is not there or has problems'
+mv "$work/lost.blob" "$lost"
+
+# Without the database it tries again, and never starts it by itself.
+made >"$work/made"
+systemctl stop intercord-host intercord-db
+if systemctl start intercord-backup 2>/dev/null; then fail 'a backup without a database'; fi
+waits() { [[ $(show intercord-backup SubState) == auto-restart* ]]; }
+sleep 3
+printf '[Unit]\nStartLimitIntervalSec=0\n[Service]\nRestartSec=20\n' >/etc/systemd/system/intercord-backup.service.d/test.conf
+systemctl daemon-reload
+# From now on, 20 seconds lie between two attempts.
+sleep 3
+settle waits || fail 'no other attempt'
+says 1 'The last attempt made no backup.'
+[[ $(show intercord-db ActiveState) == inactive ]] || fail 'it started the database'
+made | cmp - "$work/made" || fail 'a failed run removed a backup'
+systemctl start intercord-db intercord-host
+settle healthy || fail 'the host does not answer'
+one() { [[ $(made | wc -l) == 1 && $(show intercord-backup ActiveState) == inactive ]]; }
+settle one || fail 'no backup after the database came back'
+says 0 'Last backup without problems'
+rm /etc/systemd/system/intercord-backup.service.d/test.conf
+printf '[Service]\nRestartSec=1\n' >/etc/systemd/system/intercord-backup.service.d/test.conf
+systemctl daemon-reload
+systemctl reset-failed intercord-backup 2>/dev/null || true
+systemctl stop intercord-host intercord-db
+began=$(date +%s)
+if systemctl start intercord-backup 2>/dev/null; then fail 'a backup without a database'; fi
+gave_up() { [[ $(show intercord-backup ActiveState) == failed ]]; }
+settle gave_up || fail 'it never gives up'
+attempts=$(journalctl --no-pager -o cat --since "@$began" -u intercord-backup | grep -c 'No backup was made' || true)
+[[ $attempts == 3 ]] || fail "attempts: $attempts"
+systemctl start intercord-db intercord-host
+settle healthy || fail 'the host does not answer'
+rm -r /etc/systemd/system/intercord-backup.service.d
+systemctl daemon-reload
+systemctl reset-failed intercord-backup
+
+if [[ $container == none ]]; then
+    # 1024 MB stay free, first for the rows and then for the files.
+    full() { # SIZE[,OPTION]
+        mount -t tmpfs -o "size=$1,mode=700,uid=$(id -u intercord-host),gid=$(id -g intercord-host)" tmpfs $saved
+    }
+    # What it needs tells when it stopped: before the rows, or before the files.
+    for full in 1000m:'This needs 0 MB' 1026m:'This needs 4 MB' 1040m,nr_inodes=900:'more files, however small'; do
+        full "${full%%:*}"
+        refused "${full#*:}" "${tool[@]}" backup
+        [[ -z $(ls -A $saved | grep -v '\.lock$') ]] || fail "something is left: $(ls -A $saved)"
+        umount $saved
+    done
+    # Or while it saves the rows, here of 30 MB.
+    rows() {
+        INTERCORD_URI=$(<$etc/mongo-uri) mongosh --quiet --nodb --norc --eval '
+            const { messages } = new Mongo(process.env.INTERCORD_URI).getDB("intercord");
+            const many = { test: "a full disk" }, row = messages.findOne();
+            if (process.env.MANY) for (let i = 0; i < 30; i++)
+                messages.insertOne({ ...row, ...many, _id: { ...row._id, seq: Long.fromNumber(900000 + i) }, content: "x".repeat(1000000) });
+            else messages.deleteMany(many);' >/dev/null
+    }
+    MANY=1 rows || fail 'no large rows'
+    full 1030m
+    refused 'This needs 17 MB' "${tool[@]}" backup
+    [[ -z $(ls -A $saved | grep -v '\.lock$') ]] || fail "something is left: $(ls -A $saved)"
+    umount $saved
+    rows
+    full 1040m
+    "${tool[@]}" backup >/dev/null || fail 'there is room enough'
+    umount $saved
+    person resume
+    person post 'on a full disk'
+fi
+"${tool[@]}" daily-backups off
+if systemctl is-enabled $timer 2>/dev/null || systemctl is-active --quiet $timer; then fail 'daily backups are still on'; fi
+[[ ! -e $etc/backup.env && ! -e $stamp && $(made | wc -l) == 1 ]] || fail 'off did too little or too much'
+says 0 'Daily backups are off.'
+rm -r /etc/systemd/system/$timer.d
+systemctl daemon-reload
+"${tool[@]}" daily-backups on 3 >/dev/null
+# As after a restart of the machine, before the first run.
+systemctl restart $timer
+says 0 'Daily backups are on.'
+
 echo '== the sandboxes'
 mkdir -p /home/probe /opt/intercord-host/probe-folder
 chown intercord-host /opt/intercord-host/probe-folder
@@ -354,7 +585,7 @@ listener=$!
 sleep 1
 runuser -u intercord-host -- python3 -I /opt/intercord-host/probe.py 2>&1 | sed 's/^probe //' >"$work/outside"
 systemctl stop intercord-host intercord-db
-for unit in intercord-db intercord-host; do
+for unit in intercord-db intercord-host intercord-backup; do
     mkdir -p /etc/systemd/system/$unit.service.d
     printf '[Service]\nExecStart=\nExecStart=/usr/bin/python3 -I /opt/intercord-host/probe.py\nExecPaths=/usr/bin\nRestart=no\n' \
         >/etc/systemd/system/$unit.service.d/probe.conf
@@ -364,7 +595,7 @@ for unit in intercord-db intercord-host; do
     probed() { journalctl --no-pager -o cat "_SYSTEMD_INVOCATION_ID=$run" | sed -n 's/^probe //p' | grep .; }
     settle probed || fail "the probe in $unit did not run"
     probed >"$work/inside"
-    python3 - "$work" "$container" <<'PY' || fail "the sandbox of $unit lets it do more"
+    python3 - "$work" "$container" $unit <<'PY' || fail "the sandbox of $unit lets it do more"
 import json, sys
 outside, inside = (json.load(open(f"{sys.argv[1]}/{name}")) for name in ("outside", "inside"))
 print("outside", outside, "\ninside ", inside)
@@ -372,7 +603,9 @@ filtered = sys.argv[2] == "none"
 if filtered:
     assert len(outside["works"]) == 13
 unfiltered = [] if filtered else ["reach the internet", "reach a link-local address"]
-assert inside == {"works": [*unfiltered, "write its data"], "NoNewPrivs": "1", "Seccomp": "2", "CapBnd": "0000000000000000", "dump": 0}
+# The backup has no network at all, and may only read the data.
+works = [] if sys.argv[3] == "intercord-backup" else [*unfiltered, "write its data"]
+assert inside == {"works": works, "NoNewPrivs": "1", "Seccomp": "2", "CapBnd": "0000000000000000", "dump": 0}
 PY
     rm -r "/etc/systemd/system/${unit:?}.service.d"
 done
@@ -380,7 +613,7 @@ kill "$listener"
 ip address del 169.254.7.7/32 dev lo
 rm -r /opt/intercord-host/probe-folder /opt/intercord-host/probe.py /var/lib/intercord-host/probe-program
 systemctl daemon-reload
-systemctl reset-failed intercord-db intercord-host 2>/dev/null || true
+systemctl reset-failed intercord-db intercord-host intercord-backup 2>/dev/null || true
 systemctl start intercord-db intercord-host
 settle healthy || fail 'no answer after the probes'
 
@@ -471,7 +704,11 @@ sed -i '/^INTERCORD_COMMUNITY_SLUG=/d; /^INTERCORD_COMMUNITY_OLD_SLUGS=/d' "$etc
 secrets >"$work/secrets"
 # It has no thumbnail service either.
 systemctl stop intercord-host intercord-media.socket
-rm "$(current)"/{intercord-media,units/intercord-media*} /etc/systemd/system/intercord-media*
+rm "$(current)"/{intercord-media,units/intercord-{media,backup}*} /etc/systemd/system/intercord-media*
+# Nor daily backups, which stay wanted.
+systemctl disable --now $timer
+rm /etc/systemd/system/intercord-backup*
+wanted() { systemctl is-enabled --quiet $timer && systemctl is-active --quiet $timer; }
 rm -r /usr/local/lib/intercord /var/lib/intercord-media
 groupdel intercord
 sed -i '/intercord-media/d; /^SupplementaryGroups=/d' "$(current)/units/intercord-host.service"
@@ -488,14 +725,17 @@ before=$(readlink /opt/intercord-host/current)
 "${tool[@]}" install "$build" "$mongod"
 [[ $(readlink /opt/intercord-host/current) != "$before" ]] || fail 'no new version'
 runs_current || fail 'an old program still runs after an update'
+wanted || fail 'an update forgot the daily backups'
 assert_default retro
 thumbnail 'image/jpeg 512x256'
-"${tool[@]}" rollback
+"${tool[@]}" rollback >"$work/said" 2>&1
+grep 'makes no daily backups' "$work/said" || fail 'daily backups stop without a word'
 [[ $(current) == "$old" ]] || fail 'not the version without the thumbnail service'
-[[ -z $(find /etc/systemd/system /run -name 'intercord-media*') ]] || fail 'the older version still has the thumbnail service'
+[[ -z $(find /etc/systemd/system /run -name 'intercord-media*' -o -name 'intercord-backup*') ]] || fail 'the older version still has the thumbnail service'
 person resume
 person read 'after a crash'
 "${tool[@]}" rollback
+wanted || fail 'going forward forgot the daily backups'
 thumbnail 'image/jpeg 512x256'
 installed >"$work/installed"
 "${tool[@]}" install "$build" "$mongod"
@@ -542,6 +782,8 @@ INTERCORD_URI=$(<$etc/mongo-uri) mongosh --quiet --nodb --norc --eval '
     if (Date.now() - began < 200) throw new Error("too fast");
     if (db.slow_test.findOne().content !== "a slow message") throw new Error("not changed");
     db.slow_test.drop();
+    // Left by the test of the memory limit. A backup refuses collections that it does not know.
+    db.memory_test.drop();
 ' >/dev/null || fail 'the slow change did not work'
 journalctl --no-pager -o cat -u intercord-db -u intercord-host >"$work/journal"
 for secret in "$(<$etc/db-password)" "$(<$etc/db-keyfile)" "$code" "$(xxd -p -c 64 $etc/member-key)" 'before the restart' 'a slow message' 'a message in memory'; do
@@ -550,18 +792,40 @@ done
 
 echo '== remove, install again, then delete'
 refused 'remove first' "${tool[@]}" delete-data $origin
+chown root /var/backups/intercord-host
+refused 'is not writable for the user of the host' "${tool[@]}" remove
+systemctl is-active --quiet intercord-host || fail 'a refused remove stopped the host'
+chown intercord-host /var/backups/intercord-host
+# Another backup is running, and one was stopped before.
+unfinished() {
+    left=$saved/.partial-intercord-$community-20200101T040000000Z
+    cp -a "$saved/$(made | tail -n 1)" "$left"
+    flock "$saved/.intercord-$community.lock" sleep 4 &
+    sleep 1
+}
+unfinished
+began=$(date +%s)
 "${tool[@]}" remove
+[[ $(($(date +%s) - began)) -ge 2 ]] || fail 'remove did not wait for a backup'
+[[ ! -e $left ]] || fail 'remove left an unfinished backup'
 secrets | cmp - "$work/secrets" || fail 'remove changed a key'
+[[ -z $(find /etc/systemd/system /var/lib/systemd -name '*intercord*') ]] || fail 'remove left a unit'
 "${tool[@]}" install "$build" "$mongod"
 systemctl start intercord-host
 settle healthy || fail 'no answer after installing again'
+wanted || fail 'installing again forgot the daily backups'
+systemctl start intercord-backup || fail 'no backup after installing again'
 person resume
 person read 'before the restart'
 "${tool[@]}" remove
 refused 'another address' "${tool[@]}" delete-data https://other.unregisteredzone
 [[ -d /var/lib/intercord-host/db ]] || fail 'a refused delete removed data'
+unfinished
 "${tool[@]}" delete-data $origin
+[[ ! -e $left ]] || fail 'delete-data left an unfinished backup'
 [[ -z $(find /etc /opt /var/lib /run /usr/local -name '*intercord*' 2>/dev/null) ]] || fail 'something is left'
+[[ -n $(made) ]] || fail 'the backups are gone'
+rm -r $saved
 [[ -z $(pgrep -u intercord-host 2>/dev/null) ]] || fail 'something still runs'
 if getent passwd intercord-host >/dev/null; then fail 'the user is left'; fi
 rm -rf -- "${work:?}"
