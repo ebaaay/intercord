@@ -84,6 +84,8 @@ pub(super) struct Message {
     /// Only in a page whose reader asked for them.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(super) reactions: Vec<Reaction>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(super) pinned: bool,
 }
 
 impl Message {
@@ -100,6 +102,7 @@ impl Message {
             parent_deleted: false,
             attachments: Vec::new(),
             reactions: Vec::new(),
+            pinned: false,
         }
     }
 
@@ -575,6 +578,7 @@ impl Layout<'_> {
             parent_deleted: false,
             attachments,
             reactions: Vec::new(),
+            pinned: false,
         })
     }
 }

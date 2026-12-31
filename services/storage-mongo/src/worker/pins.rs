@@ -24,17 +24,16 @@ use super::{
     ClientSession, DateTime, Document, Failure, Layout, MongoResult, Reply, Store,
 };
 use intercord_storage::roles::{self, Action};
-use mongodb::bson::doc;
+use mongodb::bson::{doc, Bson};
 use serde::{de::Error as _, Deserialize, Deserializer, Serialize};
 use serde_json::json;
+use std::collections::BTreeSet;
 
 const PINS: &str = "message_pins";
 /// Pinned messages in one channel.
 pub(super) const MAX_PINS: usize = 250;
 /// Pins in one answer.
 const PAGE: usize = 50;
-/// The message of an entry in the audit log. Discord has it in `options`.
-const MESSAGE_ID: &str = "message_id";
 
 pub(super) const FEATURE: Feature = Feature {
     commands: &[member::<Pin>(), member::<Pins>()],
@@ -94,7 +93,7 @@ impl<'de> Deserialize<'de> for PinnedAt {
 }
 
 /// Whether the member may pin and unpin the messages of this channel.
-fn may_pin(ctx: &Context<'_>, granted: &TextGrant, channel: &str) -> MongoResult<bool> {
+pub(super) fn may_pin(ctx: &Context<'_>, granted: &TextGrant, channel: &str) -> MongoResult<bool> {
     let permissions = roles::permissions(
         &granted.config,
         Some((&ctx.actor.member, ctx.actor.revision)),
@@ -214,6 +213,22 @@ impl Store<'_> {
         Ok(pins)
     }
 
+    /// Which of these messages are pinned.
+    pub(super) fn pinned_among(
+        &self,
+        session: &mut ClientSession,
+        channel: &str,
+        sequences: &BTreeSet<i64>,
+    ) -> MongoResult<BTreeSet<i64>> {
+        if sequences.is_empty() {
+            return Ok(BTreeSet::new());
+        }
+        let keys = sequences.iter().map(|seq| self.message_key(channel, *seq));
+        let keys: Vec<_> = keys.collect();
+        let pins = self.pin_rows(session, channel, doc! {"$in":keys})?;
+        Ok(pins.into_iter().map(|pin| pin.seq).collect())
+    }
+
     /// Unpin a message that is being deleted. The log has no entry for that.
     pub(super) fn drop_pin(
         &self,
@@ -293,7 +308,7 @@ impl Store<'_> {
             channel: Some(channel),
             reason: None,
             count: None,
-            changes: vec![audit_log::Change::new(MESSAGE_ID, old, new)],
+            changes: vec![audit_log::Change::new(audit_log::MESSAGE_ID, old, new)],
         };
         self.log(session, entry)?;
         Ok(Ok(json!({"ok":true, "changed":true})))
@@ -345,6 +360,23 @@ fn pins_reply(pins: &[Shown]) -> MongoResult<serde_json::Value> {
         return Err(corrupt());
     }
     Ok(json!({"ok":true, "pins":pins[..fit], "more":fit < pins.len()}))
+}
+
+/// For `--verify`: the message that such an entry of the audit log names, and
+/// whether it was pinned or unpinned.
+pub(super) fn logged(entry: &Document) -> Option<(&str, i64, bool)> {
+    let pinned = match entry.get_i32("action").ok()? {
+        action if action == audit_log::Action::MessagePin as i32 => true,
+        action if action == audit_log::Action::MessageUnpin as i32 => false,
+        _ => return None,
+    };
+    let change = entry.get_array("changes").ok()?.first()?.as_document()?;
+    if change.get_str("key") != Ok(audit_log::MESSAGE_ID) {
+        return None;
+    }
+    let id = change.get(if pinned { "new" } else { "old" });
+    let seq = id.and_then(Bson::as_str)?.strip_prefix("msg-")?;
+    Some((entry.get_str("channel").ok()?, seq.parse().ok()?, pinned))
 }
 
 #[cfg(test)]

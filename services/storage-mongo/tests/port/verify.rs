@@ -658,7 +658,6 @@ fn each_kind_of_damage_is_found() {
             "invites",
             "member_profiles",
             "message_limits",
-            "message_pins",
             "message_search",
             "ownership_consents",
             "proofs",
@@ -1896,6 +1895,24 @@ fn changed_messages(fixture: &Fixture, db: &Database) {
     spoil(fixture, db, pins, same, |rows| {
         let at = *rows[0].get_datetime("at").unwrap();
         rows[1].insert("at", at);
+    });
+    let lost = "message_pins: pins that are missing: 2";
+    spoil(fixture, db, pins, lost, |rows| rows.clear());
+    let back = "message_pins: pins that were taken away: 1";
+    spoil(fixture, db, "audit_log", back, |rows| {
+        // The one entry of a pin that is there becomes one of its end.
+        let first = |row: &&mut Document| {
+            let change = row.get_array("changes").map(|changes| &changes[0]);
+            row.get_i32("action") == Ok(74)
+                && change
+                    .is_ok_and(|change| change.as_document().unwrap().get_str("new") == Ok("msg-1"))
+        };
+        let row = rows.iter_mut().find(first).unwrap();
+        row.insert("action", 75);
+        let change = row.get_array_mut("changes").unwrap()[0].as_document_mut();
+        let change = change.unwrap();
+        let id = change.remove("new").unwrap();
+        change.insert("old", id);
     });
     let rows = db.collection::<Document>(pins);
     let mut left = rows.find_one(doc! {}).run().checked().unwrap();

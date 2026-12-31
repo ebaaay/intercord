@@ -716,9 +716,10 @@ fn communities_sharing_a_database_stay_separate() {
     let gone = one.send(pin("ann-1", "news", "msg-1", false));
     assert_eq!(gone["changed"], true, "{gone}");
     let mut seen = json!({"op":"message_page","session":hash("ann-2"),"channel":"news"});
-    seen["with"] = json!(["reactions"]);
+    seen["with"] = json!(["reactions", "pins"]);
     let seen = two.send(seen);
     let first = &seen["messages"][0];
+    assert_eq!(first["pinned"], true);
     assert_eq!(
         first["reactions"],
         json!([{"emoji":"👍","count":1,"me":true}])

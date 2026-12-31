@@ -1,4 +1,4 @@
-//! Pinned messages: rights, limit, races and pages.
+//! Pinned messages: rights, limit, races, pages and what a page of messages says.
 use super::{
     message_actions::{
         community, delete, edit, forget_limits, ids, marker, moderators, page, page_since, reply,
@@ -29,6 +29,11 @@ fn pins(seed: &str) -> Value {
 fn before(seed: &str, time: &Value) -> Value {
     let mut request = pins(seed);
     request["before"] = time.clone();
+    request
+}
+
+fn with(mut request: Value, extras: &[&str]) -> Value {
+    request["with"] = json!(extras);
     request
 }
 
@@ -134,6 +139,10 @@ fn only_the_right_to_pin_pins_and_every_reader_sees_it() {
             assert!(may || reply["error"] == "denied", "{what}: {reply}");
         }
         port.reject(pin("ann", "msg-1", true), "denied");
+        if everyone == READ {
+            let seen = port.send(with(page("bob", "general"), &["pins"]));
+            assert_eq!(seen["canPin"], may, "{what}");
+        }
         forget_limits(&db);
     }
 
@@ -171,6 +180,8 @@ fn only_the_right_to_pin_pins_and_every_reader_sees_it() {
         port.reject(pin("bob", "msg-1", pinned), "denied");
     }
     assert_eq!(listed(&mut port, "bob"), ["msg-1"]);
+    let seen = port.send(with(page("bob", "general"), &["pins"]));
+    assert_eq!(seen["canPin"], false);
 
     for bad in [
         pin("owner", "msg-01", true),
@@ -242,11 +253,24 @@ fn a_pin_is_there_once_and_follows_its_message() {
     let next = other.send(before("bob-2", &list[2]["pinnedAt"]));
     assert_eq!(next["pins"], json!([]));
 
-    // Whoever watches the channel learns that it changed.
+    // Whoever watches the channel learns of it, and only who asks is told what.
     let since = marker(&db, "general", 1);
     let old = port.send(page_since("bob", "general", &since));
     assert_eq!(ids(&old["updated"]), ["msg-1", "msg-4"]);
-    assert!(!old.to_string().contains("inned"));
+    assert!(!old.to_string().contains("inned") && old.get("canPin").is_none());
+    let both = with(page_since("bob", "general", &since), &["pins", "reactions"]);
+    let seen = port.send(both);
+    assert_eq!(seen["canPin"], false);
+    let marked = |list: &Value| -> Vec<bool> {
+        let messages = list.as_array().unwrap().iter();
+        messages.map(|message| message["pinned"] == true).collect()
+    };
+    assert_eq!(marked(&seen["messages"]), [true, true, false, true]);
+    assert_eq!(marked(&seen["updated"]), [true, true]);
+    assert!(seen["messages"][2].get("pinned").is_none());
+    for bad in [&["pins", "pins"][..], &["pin"], &[]] {
+        port.reject(with(page("bob", "general"), bad), "invalid");
+    }
 
     // An edit leaves the pin where it is and shows in the list.
     let edited = sent(&mut port, edit("ann", "general", "msg-2", "e1", "changed"));
@@ -466,10 +490,11 @@ fn a_pin_with_a_lost_commit_answer_happens_once() {
     }
 }
 
-/// The pins of a deleted channel stay with its messages, out of reach.
+/// The pins of a deleted channel stay with its messages, out of reach, and a
+/// backup without a pin that was taken away has lost nothing.
 #[test]
 #[ignore = "supply a pinned local mongod for the private temporary server"]
-fn pins_go_with_their_channel() {
+fn pins_go_with_their_channel_and_into_a_backup() {
     let fixture = Fixture::create();
     let mut port = community(&fixture);
     let made = json!({"op":"create_channel","session":hash("owner"),"name":"news","type":"text",
@@ -484,9 +509,58 @@ fn pins_go_with_their_channel() {
     assert_eq!(port.send(gone)["ok"], true);
     port.reject(within(&news, pins("owner")), "denied");
     port.reject(within(&news, pin("owner", "msg-1", false)), "denied");
+
+    let target = super::backup::target(&fixture);
+    let (first, _) = super::backup::saved(&fixture, &target);
+    assert_eq!(super::backup::rows(&first, "message_pins").len(), 2);
+    done(&mut port, pin("owner", "msg-1", false), true);
+    let (second, _) = super::backup::saved(&fixture, &target);
+    assert_eq!(super::backup::rows(&second, "message_pins").len(), 1);
+    super::backup::judged(&[&second, &first], 0, "No problems found.");
 }
 
-/// A row that no worker writes closes the list, instead of showing something wrong.
+/// Entries of the audit log go after 45 days. If the clocks of two workers
+/// differed, a later one can go before an earlier one. What is left then says
+/// nothing about a pin.
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn entries_that_are_about_to_expire_prove_nothing() {
+    let fixture = Fixture::create();
+    fixture.skip_final_check("it changes the audit log by hand");
+    let db = fixture.database();
+    let mut port = community(&fixture);
+    sent(&mut port, say("ann", "general", "p1", "text"));
+    for pinned in [true, false, true] {
+        done(&mut port, pin("owner", "msg-1", pinned), true);
+    }
+    let log = db.collection::<Document>("audit_log");
+    // Both times that it was pinned are gone, and it is pinned.
+    log.delete_many(doc! {"action":74}).run().checked();
+    let report = |code: i32, says: &str| {
+        let output = command(&fixture).arg("--verify").output().unwrap();
+        let said = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(output.status.code(), Some(code), "{said}");
+        assert!(said.contains(says), "{says}: {said}");
+    };
+    report(1, "PROBLEM message_pins: pins that were taken away: 1");
+    // The entry that is left is from the last day of its 45.
+    let day = 86_400_000;
+    let old = DateTime::now().timestamp_millis() - 44 * day - day / 2;
+    let left = log.find_one_and_delete(doc! {"action":75}).run().checked();
+    let mut left = left.unwrap();
+    left.insert("createdAt", DateTime::from_millis(old));
+    // Its ID holds the time too, since 2015.
+    let entry = (old - 1_420_070_400_000) << 22;
+    let id = left.get_document_mut("_id").unwrap();
+    id.insert("entry", entry);
+    log.insert_one(left).run().checked();
+    done(&mut port, pin("owner", "msg-1", false), true);
+    done(&mut port, pin("owner", "msg-1", true), true);
+    report(0, "No problems found.");
+}
+
+/// A row that no worker writes closes the list and the pages that ask for
+/// pins, instead of showing something wrong.
 #[test]
 #[ignore = "supply a pinned local mongod for the private temporary server"]
 fn damaged_pins_are_not_shown() {
@@ -500,7 +574,11 @@ fn damaged_pins_are_not_shown() {
         .update_one(doc! {}, doc! {"$set":{"by":"somebody"}})
         .run()
         .checked();
-    for request in [pins("bob"), pin("owner", "msg-1", false)] {
+    for request in [
+        pins("bob"),
+        pin("owner", "msg-1", false),
+        with(page("bob", "general"), &["pins"]),
+    ] {
         port.reject(request, "unavailable");
     }
     assert_eq!(port.send(page("bob", "general"))["ok"], true);

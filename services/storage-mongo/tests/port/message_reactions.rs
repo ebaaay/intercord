@@ -284,7 +284,7 @@ fn members_see_the_same_counts_and_their_own_reactions() {
     }
     for with in [
         json!([]),
-        json!(["pins"]),
+        json!(["pin"]),
         json!(["reactions", "reactions"]),
         json!(null),
     ] {
@@ -1119,15 +1119,18 @@ fn a_popular_message_does_not_end_everyones_place() {
         });
         changed.insert_many(rows).run().checked();
     };
-    let mut since = |change: i64| {
-        port.send(with_reactions(page_since(
-            "ann",
-            "general",
-            marker(&db, "general", change),
-        )))
+    let mut asked = |change: i64, with: Value| {
+        let mut request = page_since("ann", "general", marker(&db, "general", change));
+        if !with.is_null() {
+            request["with"] = with;
+        }
+        port.send(request)
     };
     // A thousand reactions to one message in an older page are one change.
     add(2..=1_001, |_| 7);
+    assert_eq!(asked(1, json!(["pins"]))["reset"], false);
+    assert_eq!(asked(1, Value::Null)["reset"], true);
+    let mut since = |change: i64| asked(change, json!(["reactions"]));
     let one = since(1);
     assert_eq!(
         (&one["reset"], &one["deleted"]),

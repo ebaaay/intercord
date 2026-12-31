@@ -11,7 +11,7 @@ use crate::{
         attachment, audit_log as log, automod, channel_commands, chat, community_icon,
         community_settings, corrupt,
         forum::{self, Visibility, POST_CREATED, REPLY_CREATED, THREAD_UPDATED},
-        invites, message_actions, message_changes, message_reactions as reactions, pairwise,
+        invites, message_actions, message_changes, message_reactions as reactions, pairwise, pins,
         profiles::Profile,
         read_state, role_commands, search_index, upgrade, valid_id, MAX_GENERATION,
     },
@@ -349,6 +349,14 @@ pub(in crate::worker) fn audit(survey: &mut Survey<'_>, row: &Document) -> Mongo
 pub(in crate::worker) fn audit_log(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
     if !log::known(survey.layout.scope, row)? {
         survey.problem("audit_log", "actions that this version does not know");
+    }
+    let at = *row.get_datetime("createdAt").map_err(|_| corrupt())?;
+    survey.last_logged = survey.last_logged.max(Some(at));
+    if let Some((channel, seq, pinned)) = pins::logged(row) {
+        let place = (survey.name(channel), seq);
+        let (more, first) = survey.pins_logged.entry(place).or_insert((0, at));
+        *more += if pinned { 1 } else { -1 };
+        *first = at.min(*first);
     }
     Ok(())
 }

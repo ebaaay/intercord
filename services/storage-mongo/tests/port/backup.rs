@@ -110,7 +110,7 @@ fn check(backups: &[&Path]) -> Output {
 
 /// The check says this, and nothing that a row holds.
 #[track_caller]
-fn judged(backups: &[&Path], code: i32, reason: &str) {
+pub fn judged(backups: &[&Path], code: i32, reason: &str) {
     let output = check(backups);
     let said = said(&output);
     assert_eq!(output.status.code(), Some(code), "{reason}: {said}");
