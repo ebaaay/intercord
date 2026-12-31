@@ -250,7 +250,7 @@ A line that starts with `Note` is not damage:
 - `not the picture of the last change` means that the picture was removed or replaced in the database. If nobody did that, treat the note as damage. It can also appear if two machines changed the picture at almost the same time and their clocks differ. A picture that no change ever set is not a note but a problem, `changes of the picture that are missing`, until the next change replaces it.
 - `a replaced picture that no change set` is what remains after that: an earlier picture was put there or damaged in the database, or the audit row of its change is lost. This note never goes away.
 - `not the icon of the last change`, `changes of role icons that are missing` and `a replaced role icon that no change set` say the same about the icon of a role. The first one also appears if the owner removed a role with `replace_roles` and then made one with the same ID.
-- `icons that an older worker left` belong to a role that a worker from before role icons deleted. Nobody can see them, unless the owner makes a role with the same ID.
+- `icons that an older worker left` belong to a role that a worker from before role icons deleted. Nobody can see them, and a new role with the same ID starts without one.
 
 It cannot notice a loss that nothing else records:
 

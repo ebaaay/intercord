@@ -31,7 +31,7 @@ use mongodb::{
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest as _, Sha256};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 const ICONS: &str = "role_icons";
 pub(super) const EVENT: &str = "role_icon_changed";
@@ -245,18 +245,22 @@ impl Store<'_> {
         Ok(icons)
     }
 
-    /// Delete the icons of the roles that `next` no longer has. The caller has
-    /// taken the write fence, as `save_role_icon` does, so no icon can appear
-    /// for a role that is just being deleted.
+    /// Delete the icons of the roles that only one of the two has. A new one can
+    /// have the ID of a role that an older worker deleted without its icon. The
+    /// caller has taken the write fence, as `save_role_icon` does, so no icon can
+    /// appear for a role that is just being deleted.
     pub(super) fn remove_role_icons(
         &self,
         session: &mut ClientSession,
         current: &Config,
         next: &Config,
     ) -> MongoResult<()> {
-        let stays = |id: &str| next.roles.iter().any(|role| role.id == id);
-        let gone = current.roles.iter().filter(|role| !stays(&role.id));
-        let gone: Vec<_> = gone.map(|role| self.role_icon_key(&role.id)).collect();
+        let ids = |config: &Config| -> HashSet<String> {
+            config.roles.iter().map(|role| role.id.clone()).collect()
+        };
+        let (old, new) = (ids(current), ids(next));
+        let gone = old.symmetric_difference(&new);
+        let gone: Vec<_> = gone.map(|id| self.role_icon_key(id)).collect();
         if !gone.is_empty() {
             self.db
                 .collection::<Document>(ICONS)

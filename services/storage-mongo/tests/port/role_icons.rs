@@ -550,10 +550,12 @@ fn a_damaged_icon_is_found_and_can_be_replaced() {
         port.send(get("cat", "high")),
         json!({"ok":true,"icon":null})
     );
-    icons(&db)
-        .delete_one(doc! {"_id.role":"high"})
-        .run()
-        .checked();
+    // A new role with the same ID does not get it.
+    ok(&mut port, replace("ann", 2, &[], MANAGE_ROLES));
+    seen(&mut port, "cat", "high", None);
+    seen(&mut port, "cat", "low", Some("two"));
+    assert_eq!(count(&db, "role_icons", doc! {"_id.role":"high"}), 0);
+    ok(&mut port, delete("ann", "high", "5"));
 
     // A row that cannot be read does not close the community.
     let unreadable = "PROBLEM role_icons: rows that the worker cannot read: 1";
