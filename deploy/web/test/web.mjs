@@ -467,6 +467,36 @@ const steps = {
         await s.close();
     },
 
+    async automod() {
+        const s = await standIns();
+        try {
+            const path = "/v1/communities/" + id + "/automod";
+            const ids = Array.from({ length: 50 }, (_, i) => String(i).padEnd(128, "a"));
+            const common = {
+                name: "한".repeat(100), enabled: true, custom_message: "한".repeat(150),
+                exempt_roles: ids.slice(0, 20), exempt_channels: ids
+            };
+            const full = Array(100).fill("🛠".repeat(60));
+            const rules = Array.from({ length: 6 }, (_, i) => ({
+                ...common, id: String(i).padEnd(128, "w"), trigger_type: 1, keyword_filter: full, allow_list: full
+            }));
+            rules.push({ ...common, id: "m".repeat(128), trigger_type: 5, keyword_filter: [], allow_list: [], mention_total_limit: 50 });
+            const body = JSON.stringify({ revision: 1, rules, request_id: "save" });
+            const bytes = Buffer.byteLength(body);
+            assert.ok(bytes >= 347_849);
+            const atSize = size => body + " ".repeat(size - bytes);
+            const headers = { "content-type": "application/json" };
+            assert.equal((await call(community, path, { method: "PUT", headers, body })).status, 200);
+            assert.equal((await call(community, path, { method: "PUT", headers, body: atSize(512 * 1024) })).status, 200);
+            assert.equal((await call(community, path, { method: "PUT", headers, body: atSize(512 * 1024 + 1) })).status, 413);
+            assert.equal((await call(community, path + "/extra", { method: "PUT", headers, body })).status, 413);
+            assert.deepEqual(s.seen, ["community PUT " + path, "community PUT " + path]);
+            console.log("AutoMod PUT relays " + bytes + " bytes and refuses bodies over 512 KiB.");
+        } finally {
+            await s.close();
+        }
+    },
+
     async uploads() {
         const waiting = [];
         const s = await standIns(async (name, req) => {

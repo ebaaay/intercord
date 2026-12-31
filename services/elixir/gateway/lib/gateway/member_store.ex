@@ -8,6 +8,7 @@ defmodule Intercord.Gateway.MemberStore do
   require Logger
 
   alias Intercord.Gateway.WorkerLine
+  alias Intercord.Gateway.Member.AutoMod
 
   @timeout 5_000
   # The worker answers by the deadline that it was given. Giving it up ends
@@ -124,6 +125,10 @@ defmodule Intercord.Gateway.MemberStore do
         when map_size(reply) == 2 and :erlang.map_get("op", command) == "search" ->
           {:error, :search_too_many_words}
 
+        %{"ok" => false, "error" => "blocked"} = reply
+        when :erlang.map_get(:op, command) in ["post", "message_edit", "forum_post", "forum_reply"] ->
+          {:error, blocked(reply)}
+
         %{"ok" => false, "error" => error} -> {:error, Map.get(@errors, error, 503)}
         :not_sent -> {:error, :not_sent}
         {:full, wait} -> {:error, {:rate_limited, wait, false}}
@@ -188,6 +193,14 @@ defmodule Intercord.Gateway.MemberStore do
        do: {:rate_limited, wait, slowmode}
 
   defp rate_limit(_), do: 429
+
+  defp blocked(reply) when map_size(reply) == 2, do: {:automod, %{}}
+
+  defp blocked(%{"message" => message} = reply) when map_size(reply) == 3 do
+    if AutoMod.valid_message?(message), do: {:automod, %{message: message}}, else: 503
+  end
+
+  defp blocked(_), do: 503
 
   # One command is with the worker at a time (`current`). The others wait here in
   # `line`. `members` says which member a bearer or sign-in stands for, so that all
@@ -434,6 +447,9 @@ defmodule Intercord.Gateway.MemberStore do
     do: @max_attachment_request
 
   defp request_limit(%{op: "icon_set"}), do: 2 * 1024 * 1024
+
+  # With all exempt IDs and four-byte words the compact JSON can exceed 256 KiB.
+  defp request_limit(%{op: "automod_save"}), do: 512 * 1024
   defp request_limit(_), do: @max_request
 
   defp reply_limit(%{op: op}) when op in ["attachment_upload", "attachment_get"],

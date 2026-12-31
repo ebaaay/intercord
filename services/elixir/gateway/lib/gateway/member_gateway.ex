@@ -51,6 +51,7 @@ defmodule Intercord.Gateway.MemberGateway do
   alias Intercord.Gateway.Member.{
     Attachments,
     AuditLog,
+    AutoMod,
     Bans,
     ChannelChange,
     ChannelPermissions,
@@ -170,6 +171,9 @@ defmodule Intercord.Gateway.MemberGateway do
             |> put_status(422)
             |> json(%{error: "Search supports up to ten different words.", code: "search_too_many_words"})
 
+          {:error, {:automod, fields}} ->
+            conn |> put_status(422) |> json(Map.merge(%{error: "Unprocessable Entity", code: "automod"}, fields))
+
           {:error, {:rate_limited, wait, slowmode}} ->
             # The header has whole seconds, so round up. Never invite a client
             # back too early.
@@ -244,6 +248,7 @@ defmodule Intercord.Gateway.MemberGateway do
       ["", "search"] -> {:ok, Search}
       ["", "bans" | _] -> {:ok, Bans}
       ["", "audit-log" | _] -> {:ok, AuditLog}
+      ["", "automod"] -> {:ok, AutoMod}
       ["", "roles" | _] -> {:ok, Roles}
       ["", "role-settings" | _] -> {:ok, RoleChanges}
       ["", "settings", "icon"] -> {:ok, Icon}
@@ -615,6 +620,7 @@ defmodule Intercord.Gateway.MemberGateway do
 
   @doc "Whether an error means that the worker changed nothing."
   def refusal?({:rate_limited, _, _}), do: true
+  def refusal?({:automod, _}), do: true
   def refusal?(code), do: code in @refusals
 
   @doc "The digest of the session token, never the token itself."
@@ -628,8 +634,8 @@ defmodule Intercord.Gateway.MemberGateway do
   end
 
   @doc "The JSON body as a map without duplicate keys. The limit is 256 KiB."
-  def body(conn) do
-    read(conn, &RequestBody.read(&1, @max_body))
+  def body(conn, limit \\ @max_body) do
+    read(conn, &RequestBody.read(&1, limit))
   end
 
   @doc "How long the body of an upload may take."
