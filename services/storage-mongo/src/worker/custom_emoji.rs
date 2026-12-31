@@ -108,7 +108,8 @@ request!(
     example: { "session": "b".repeat(64), "request_id": "req-1", "emoji": "1585000000000000000" }
 );
 
-/// All emoji, the oldest first, without their pictures.
+/// All emoji, the oldest first, without their pictures. As in Discord, only
+/// whoever may add or change emoji sees who added each.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Emojis {
@@ -401,7 +402,7 @@ impl Policy for Expressions {
 
     fn check(&self, ctx: &mut Context<'_>) -> MongoResult<Result<bool, Failure>> {
         let (owner, owner_generation) = ctx.store.ownership_binding(ctx.session)?;
-        let config = ctx.store.roles(ctx.session)?;
+        let config = ctx.roles()?;
         let holds = |permissions| {
             roles::holds(
                 &config,
@@ -609,10 +610,15 @@ impl MemberCommand for Emojis {
     }
 
     fn run((): &(), ctx: &mut Context<'_>, (): ()) -> MongoResult<Reply> {
+        let creators = CHANGE.check(ctx)?.is_ok();
         let emojis = ctx.store.emojis(ctx.session)?;
         let shown = emojis.iter().map(|one| {
-            json!({ "id": one.id.to_string(), "name": one.name, "animated": one.animated,
-                "creator": one.creator })
+            let mut shown =
+                json!({ "id": one.id.to_string(), "name": one.name, "animated": one.animated });
+            if creators {
+                shown["creator"] = json!(one.creator);
+            }
+            shown
         });
         let shown: Vec<_> = shown.collect();
         Ok(Ok(json!({ "ok": true, "emojis": shown })))

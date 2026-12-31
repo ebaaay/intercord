@@ -149,7 +149,9 @@ fn emoji_follow_the_rights_and_survive_a_crash() {
         {"id":bobs,"name":"Arcade_1","animated":false,"creator":member("bob")},
         {"id":cats,"name":"retro","animated":true,"creator":member("cat")}
     ]);
-    assert_eq!(list(&mut port, "ann"), shown);
+    for seed in ["ann", "bob"] {
+        assert_eq!(list(&mut port, seed), shown);
+    }
     // The time is in the ID, as in Discord's.
     let time = (bobs.parse::<i64>().unwrap() >> 22) + 1_420_070_400_000;
     let age = DateTime::now().timestamp_millis() - time;
@@ -175,6 +177,9 @@ fn emoji_follow_the_rights_and_survive_a_crash() {
     port.reject(remove("cat", &cats, "c-4"), "denied");
     assert_eq!(names(&mut port, "cat"), ["games", "retro"]);
     assert_eq!(port.send(get("cat", &bobs))["ok"], true);
+    // Who added them is only for members with one of the rights, also by role.
+    assert_eq!(list(&mut port, "bob")[0]["creator"], member("bob"));
+    assert_eq!(list(&mut port, "cat")[0].get("creator"), None);
 
     // Bob's emoji stays when he is kicked, and is his own when he is back.
     assert_eq!(port.send(kick("ann", &member("bob"), 1, "k"))["ok"], true);
@@ -192,6 +197,10 @@ fn emoji_follow_the_rights_and_survive_a_crash() {
     // The owner needs no role.
     assert_eq!(port.send(everyone("ann", 4, VIEW))["ok"], true);
     port.reject(remove("bob-2", &bobs, "b-5"), "denied");
+    assert_eq!(
+        list(&mut port, "bob-2")[0],
+        json!({"id":bobs,"name":"back","animated":false})
+    );
     let gone = remove("ann", &bobs, "a-1");
     assert_eq!(port.send(gone.clone()), done(&bobs, true, false));
     port.reject(remove("ann", &bobs, "a-2"), "not_found");

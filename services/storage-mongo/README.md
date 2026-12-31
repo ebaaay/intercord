@@ -590,7 +590,7 @@ contain such an emoji. `ping` names them as `customEmoji`.
 | `emoji_add` | `request_id`, `name`, `data` (the file in base64) | `emoji` (its ID), `changed`, `retry` |
 | `emoji_rename` | `request_id`, `emoji`, `from` (the name that the member saw), `name` | the same |
 | `emoji_remove` | `request_id`, `emoji` | the same |
-| `emojis` | none | `emojis`, the oldest first, each with `id`, `name`, `animated` and `creator` |
+| `emojis` | none | `emojis`, the oldest first, each with `id`, `name`, `animated` and, for whoever may add or change emoji, `creator` |
 | `emoji_get` | `emoji` | `type` and `data` |
 
 - **Rights.** `CREATE_GUILD_EXPRESSIONS` (bit 43) adds emoji and changes one's
