@@ -9,6 +9,7 @@ on:
       - deploy/lib/**
       - deploy/web/**
       - docs/backup-and-restore.md
+      - deploy/intercord-backup.*
       - deploy/intercord-web.service
       - deploy/intercord-db.service
       - deploy/intercord-host.service
@@ -30,6 +31,7 @@ on:
       - deploy/lib/**
       - deploy/web/**
       - docs/backup-and-restore.md
+      - deploy/intercord-backup.*
       - deploy/intercord-web.service
       - deploy/intercord-db.service
       - deploy/intercord-host.service

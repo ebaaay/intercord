@@ -134,7 +134,10 @@ Now create the community and start it:
 ```sh
 deploy/host/intercord-host.sh mongo --init --name "My community" --join open
 systemctl enable --now intercord-db intercord-host
+deploy/host/intercord-host.sh daily-backups on
 ```
+
+The last line is recommended, not required. It saves the community every night and keeps the newest 7 backups, which takes about eight times the space of your files. [You can choose](backup-and-restore.md#save-every-day) another time or number, or leave it out.
 
 `--init` needs a real terminal, so do not run it from a script. It shows the owner invite once. Whoever uses it first owns the community, so keep it to yourself. Until then, nobody else can join.
 
@@ -217,7 +220,7 @@ Always run the services as these units. A sign-in service that was started by ha
 
 **An update of the community host can need [an upgrade of the database](../deploy/host/README.md#upgrade-the-database).** `install` does not do that by itself. It says that the new version does not work, and the messages of `intercord-host` say that the community needs an upgrade.
 
-**[Save the community every day](backup-and-restore.md) and keep a copy on another machine.** As root, `deploy/host/intercord-host.sh backup` does the first part while the community runs. The same page says how to restore it, here or on a new machine.
+**[Save the community every day](backup-and-restore.md) and keep a copy on another machine.** As root, `deploy/host/intercord-host.sh daily-backups on` does the first part, and `deploy/host/intercord-host.sh status` says when the last good backup was made. The same page says how to restore it, here or on a new machine.
 
 If you run the sign-in service, [back up its keys](../deploy/identity/README.md#back-up-and-restore-the-keys) too. Without its `member-key`, nobody gets back into any community.
 

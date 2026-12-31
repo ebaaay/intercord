@@ -329,13 +329,13 @@ fn only_a_complete_backup_gets_a_name() {
     upgrades.update_one(doc! {}, oldest(99)).run().checked();
     none(&target, run(&target), "A newer version has upgraded");
     upgrades.update_one(doc! {}, oldest(1)).run().checked();
-    let polls = db.collection::<Document>("polls");
-    polls
+    let unknown = db.collection::<Document>("stickers");
+    unknown
         .insert_one(doc! {"community":COMMUNITY})
         .run()
         .checked();
     none(&target, run(&target), "a collection that this version does");
-    polls.drop().run().checked();
+    unknown.drop().run().checked();
 
     // Another community's unfinished backup, whose ID begins with this one's.
     let theirs = target.join(format!(
@@ -496,7 +496,7 @@ fn a_backup_that_is_not_as_it_was_saved_is_noticed() {
         ("/format".into(), json!(0), 2, invalid),
         ("/community".into(), json!("../x"), 2, invalid),
         ("/takenAt".into(), json!("\u{1b}[2J"), 2, invalid),
-        (first("name"), json!("polls"), 2, newer),
+        (first("name"), json!("stickers"), 2, newer),
         (first("name"), json!("audit"), 2, invalid),
         (
             first("bytes"),

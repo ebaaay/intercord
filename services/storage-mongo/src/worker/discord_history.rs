@@ -316,7 +316,7 @@ fn widest_discord_page_fits_under_900_kib() {
         let message = Message {
             id:format!("msg-{seq}"), author_id:String::new(), content:"🟩".repeat(MAX_CONTENT_CHARS),
             created_at:at.into(), created:DateTime::from_millis(0), edited_at:Some(at.into()),
-            reply_to:Some(MessageId(seq - 1)), parent_deleted:true, reactions:vec![], pinned:false, mentions:None,
+            reply_to:Some(MessageId(seq - 1)), parent_deleted:true, reactions:vec![], pinned:false, mentions:None, poll:None,
             attachments:(0..attachment::MAX_REFERENCES).map(|file| attachment::Reference::from_document(&doc! {
                 "id":format!("att-{file:0>64}"), "filename":"🟩".repeat(attachment::MAX_FILENAME),
                 "contentType":"🟩".repeat(attachment::MAX_CONTENT_TYPE), "size":attachment::MAX_BYTES as i64,
