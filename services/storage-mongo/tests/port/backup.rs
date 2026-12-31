@@ -5,7 +5,7 @@ use super::{
     *,
 };
 use intercord_storage_mongo::schema::collections;
-use mongodb::bson::RawDocumentBuf;
+use mongodb::bson::{RawDocumentBuf, Timestamp};
 use std::{
     fs::{DirBuilder, File, Permissions},
     os::unix::fs::{symlink, DirBuilderExt, PermissionsExt},
@@ -543,6 +543,25 @@ fn a_backup_that_is_not_as_it_was_saved_is_noticed() {
         reseal(&bad, name, |_, rows| rows.push(rows[0].clone()));
         judged(&[&bad], 2, "a row in it is there twice");
     }
+    // MongoDB would refuse the one and change the other.
+    fresh();
+    reseal(&bad, "members", |_, rows| {
+        for row in rows.iter_mut().take(2) {
+            row.insert("discord_id", "1");
+        }
+    });
+    judged(&[&bad], 1, "members with the Discord ID of another one: 1");
+    fresh();
+    reseal(&bad, "upgrades", |_, rows| {
+        rows[0].insert(
+            "later",
+            Timestamp {
+                time: 0,
+                increment: 0,
+            },
+        );
+    });
+    judged(&[&bad], 1, "rows with an empty timestamp: 1");
     fresh();
     reseal(&bad, "nonces", |_, rows| {
         rows[0].insert("poll", "new");

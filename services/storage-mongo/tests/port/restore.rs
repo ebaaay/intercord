@@ -85,6 +85,12 @@ fn copy(from: &Path, to: &Path) {
     assert!(copied.unwrap().success());
 }
 
+fn signal(child: &Child, name: &str) {
+    let mut kill = Command::new("kill");
+    let sent = kill.args([name, &child.id().to_string()]).status();
+    assert!(sent.unwrap().success());
+}
+
 /// It says this, and nothing was written.
 #[track_caller]
 fn refused(mut cmd: Command, reason: &str) {
@@ -166,6 +172,8 @@ impl Source {
 
 /// Remove this community by hand, as only a test may.
 fn clear(place: &Fixture) {
+    // A killed run can hold the mark.
+    place.end_sessions();
     let ours = ["_id", "_id.scope", "_id.member"].map(|at| {
         doc! {format!("{at}.origin"):ORIGIN,format!("{at}.community"):COMMUNITY}
     });
@@ -410,14 +418,20 @@ struct Trial {
 }
 
 /// The last write, which opens the community. Before it come one that finds
-/// nothing, the mark and each other collection.
+/// nothing, the mark, a change of the mark and the rows for each other collection,
+/// and a change of the mark for each of two files.
 fn last() -> i32 {
-    collections().len() as i32 + 1
+    2 * collections().len() as i32 + 2
+}
+
+/// The same, if only updates count.
+fn last_update() -> i32 {
+    collections().len() as i32 + 2
 }
 
 impl Trial {
     fn create() -> Self {
-        let place = Fixture::empty(&["enableTestCommands=1"]);
+        let place = Fixture::empty(&["enableTestCommands=1", "transactionLifetimeLimitSeconds=4"]);
         assert!(place.open(OTHER, "Other"));
         let (admin, other) = (place.admin(), stored(&place.database()));
         let source = Source::create();
@@ -496,7 +510,9 @@ impl Trial {
         let said = said(output);
         assert_eq!(output.status.code(), Some(2), "{said}");
         assert!(
-            said.contains(&format!("The restore stopped: {reason}.\n{UNFINISHED}")),
+            said.contains(&format!(
+                "The restore stopped: {reason}. Correct that first."
+            )) && said.contains(&format!("\n{UNFINISHED}")),
             "{said}"
         );
         assert!(!said.contains("Nothing was restored."), "{said}");
@@ -558,7 +574,7 @@ fn stopped_by_a_fault_it_stays_closed() {
         (doc! {"closeConnection":true}, false),
         (doc! {"writeConcernError":{"code":64,"errmsg":"lost"}}, true),
     ] {
-        let output = trial.failing(&["update"], 1, fault);
+        let output = trial.failing(&["update"], last_update(), fault);
         assert_eq!(output.status.code(), Some(2), "{}", said(&output));
         assert!(
             said(&output).ends_with("If not, it says what to do.\n"),
@@ -700,11 +716,17 @@ fn a_restore_opens_only_what_it_wrote() {
     let first = first.into_inner().unwrap();
     assert!(first.contains_key("restoring"));
     // The mark of another run is there when the policy is about to replace it.
-    let output = trial.holding(&["update"], 1, 2_000, &trial.source.backup, |_| {
-        assert_ne!(marked().unwrap(), first);
-        let replaced = policies.find_one_and_replace(doc! {"_id":key()}, &first);
-        assert!(replaced.run().checked().is_some());
-    });
+    let output = trial.holding(
+        &["update"],
+        last_update(),
+        2_000,
+        &trial.source.backup,
+        |_| {
+            assert_ne!(marked().unwrap(), first);
+            let replaced = policies.find_one_and_replace(doc! {"_id":key()}, &first);
+            assert!(replaced.run().checked().is_some());
+        },
+    );
     assert_eq!(output.status.code(), Some(2), "{}", said(&output));
     assert_eq!(marked().unwrap(), first);
     locked(&trial.place);
@@ -735,8 +757,8 @@ fn more_rows_than_one_batch_come_back() {
         .map(RawDocumentBuf::into_bytes)
         .collect();
     expected.sort();
-    // One write more than usual, so they were sent in two parts.
-    let output = trial.during(&large, last() + 1, |_| {});
+    // Two writes more than usual, so they were sent in two parts.
+    let output = trial.during(&large, last() + 2, |_| {});
     assert_eq!(output.status.code(), Some(0), "{}", said(&output));
     let now = stored(&trial.place.database());
     assert_eq!(expected.len(), 10_001);
@@ -745,6 +767,80 @@ fn more_rows_than_one_batch_come_back() {
     assert!(expected
         .iter()
         .all(|row| now["audit_log"].binary_search(row).is_ok()));
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn a_restore_that_lost_its_mark_writes_nothing_more() {
+    let trial = Trial::create();
+    let db = trial.place.database();
+    let policies = db.collection::<Document>("policies");
+    let other = doc! {"_id":key(),"restoring":"another run"};
+    let objects = trial.place.dir.join("objects");
+    // Before and after rows, in the middle, and before each file.
+    for write in [2, 3, 20, 21, last() - 2, last() - 1] {
+        let then = std::cell::RefCell::new(None);
+        let output = trial.during(&trial.source.backup, write, |child| {
+            // It falls asleep with an open transaction, and MongoDB ends that.
+            let sleeps = write % 2 == 0;
+            if sleeps {
+                signal(child, "-STOP");
+                thread::sleep(Duration::from_millis(400));
+                trial.place.end_sessions();
+            }
+            // Otherwise this waits for a batch that is on its way.
+            let replaced = policies.find_one_and_replace(doc! {"_id":key()}, &other);
+            assert!(replaced.run().checked().is_some());
+            *then.borrow_mut() = Some((stored(&db), names(&objects)));
+            if sleeps {
+                signal(child, "-CONT");
+            }
+        });
+        let said = said(&output);
+        assert_eq!(output.status.code(), Some(2), "{said}");
+        assert!(
+            said.contains("Another run has taken over this restore"),
+            "{said}"
+        );
+        assert!(
+            then.into_inner().unwrap() == (stored(&db), names(&objects)),
+            "{write}"
+        );
+        clear(&trial.place);
+    }
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn the_largest_rows_come_back() {
+    const MOST: usize = 16 * 1024 * 1024;
+    let trial = Trial::create();
+    let large = trial.place.dir.join("large");
+    copy(&trial.source.backup, &large);
+    // The most that MongoDB stores, inline files of 8 MiB, which are the largest
+    // rows of today, and pictures. Only these rows may have more fields.
+    let sizes = [
+        MOST, 11_300_000, 11_300_000, 1_500_000, 1_500_000, 1_500_000,
+    ];
+    reseal(&large, "upgrades", |_, rows| {
+        for (at, size) in sizes.into_iter().enumerate() {
+            let mut id = key();
+            id.insert("upgrade", format!("later-{at}"));
+            let mut row = doc! {"_id":id,"oldestWorker":1,"appliedAt":DateTime::now(),"x":""};
+            let rest = size - RawDocumentBuf::try_from(&row).unwrap().as_bytes().len();
+            row.insert("x", "x".repeat(rest));
+            rows.push(row);
+        }
+    });
+    let output = restore(&trial.place, &large).output().unwrap();
+    assert_eq!(output.status.code(), Some(0), "{}", said(&output));
+    let now = stored(&trial.place.database());
+    let saved = rows(&large, "upgrades")
+        .into_iter()
+        .map(RawDocumentBuf::into_bytes);
+    let saved: Vec<_> = saved.collect();
+    assert!(saved.iter().any(|row| row.len() == MOST));
+    assert!(saved.iter().all(|row| now["upgrades"].contains(row)));
 }
 
 #[test]

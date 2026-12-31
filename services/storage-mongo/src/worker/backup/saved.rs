@@ -18,7 +18,7 @@ use crate::{
     },
     Layout,
 };
-use mongodb::bson::{RawBsonRef, RawDocument, RawDocumentBuf};
+use mongodb::bson::{RawBsonRef, RawDocument, RawDocumentBuf, Timestamp};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
@@ -224,6 +224,7 @@ impl Saved {
             let file = File::open(file(known.name)).map_err(unreadable)?;
             let mut file = BufReader::with_capacity(1 << 20, file);
             let (mut digest, mut keys) = (Sha256::new(), HashSet::new());
+            let mut discord_ids = HashSet::new();
             for _ in 0..rows.rows {
                 let row = next_row(&mut file).map_err(unreadable)?;
                 digest.update(row.as_bytes());
@@ -235,6 +236,20 @@ impl Saved {
                 let key = key.map(|key| <[u8; 32]>::from(Sha256::digest(key)));
                 if !key.is_ok_and(|key| keys.insert(key)) {
                     return Err(Refusal::NotABackup("a row in it is there twice"));
+                }
+                // The same for this one, and MongoDB replaces an empty timestamp.
+                let discord_id = row.get_str("discord_id");
+                if known.name == "members"
+                    && !discord_id.map_or(true, |id| discord_ids.insert(id.to_owned()))
+                {
+                    survey.problem(known.name, "members with the Discord ID of another one");
+                }
+                const EMPTY: Timestamp = Timestamp {
+                    time: 0,
+                    increment: 0,
+                };
+                if (row.iter().flatten()).any(|(_, value)| value == RawBsonRef::Timestamp(EMPTY)) {
+                    survey.problem(known.name, "rows with an empty timestamp");
                 }
                 if known.name == UPGRADES {
                     let step = row.as_ref().try_into().ok();
