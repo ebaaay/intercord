@@ -41,6 +41,7 @@ const USAGE: &str = "Usage: intercord-mongo --init --name <text> --join open|inv
        intercord-mongo --backup <directory>
        intercord-mongo --check-backup <backup> [<earlier backup>]
        intercord-mongo --restore <backup>
+       intercord-mongo --remove-unfinished-restore <backup>
 
 --join applies once the owner has joined with the invite that --init shows:
   --join open    anyone can join
@@ -126,6 +127,12 @@ pub(super) enum Refusal {
     Opening,
     /// Another run has put its mark in place of this one's.
     TakenOver,
+    /// There is no unfinished restore to remove.
+    NotUnfinished,
+    /// The mark of the unfinished restore is not one that this version writes.
+    OtherMark,
+    /// This removal stopped halfway, and why.
+    Removing(String),
 }
 
 impl fmt::Display for Refusal {
@@ -270,9 +277,9 @@ impl fmt::Display for Refusal {
             Self::Restoring => write!(
                 out,
                 "A restore of this community has not finished, and no worker serves it. If the \
-                 restore is still running, wait for it. If it was interrupted, this version can \
-                 neither continue it nor remove what it wrote. Restore the backup into an empty \
-                 place instead: a new MongoDB and a new directory for attachment files."
+                 restore is still running, wait for it. If it was interrupted, stop the gateway, \
+                 run `intercord-mongo --remove-unfinished-restore <backup>` with the backup that \
+                 you want to restore, and then --restore again."
             ),
             Self::FilesLeft => write!(
                 out,
@@ -303,6 +310,21 @@ impl fmt::Display for Refusal {
                 out,
                 "Another run has taken over this restore or finished it, so this one stopped. Run \
                  --check to see how the community is now."
+            ),
+            Self::NotUnfinished => write!(
+                out,
+                "This community has no unfinished restore, so there is nothing to remove. If it \
+                 does not exist, --restore can begin. If it does, --check says how it is."
+            ),
+            Self::OtherMark => write!(
+                out,
+                "Another version of Intercord began this restore. Use that version to remove it."
+            ),
+            Self::Removing(cause) => write!(
+                out,
+                "The removal stopped: {cause}. The community stays closed. Stop the gateway and \
+                 every worker, correct the cause and run the same command again. If it then finds \
+                 no unfinished restore, everything was removed, and --restore can begin."
             ),
         }
     }
