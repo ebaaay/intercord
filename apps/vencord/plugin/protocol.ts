@@ -72,8 +72,6 @@ const refused = /[\p{Cc}\p{Cs}\p{Bidi_Control}\p{Zl}\p{Zp}]/u;
 const hidden = /[\u{ad}\u{115f}\u{1160}\u{200b}\u{2060}-\u{206f}\u{3164}\u{feff}\u{ffa0}\u{fff0}-\u{fffb}\u{1bca0}-\u{1bca3}\u{1d173}-\u{1d17a}\u{e0000}-\u{e0fff}]/u;
 // These need a visible character beside them, as in emoji and some scripts.
 const beside = /\u{34f}|\u{200d}|[\p{Z}\u{17b4}\u{17b5}\u{180b}-\u{180f}\u{200c}\u{2800}]|[\u{fe00}-\u{fe0f}]/u;
-// No punycode: a broken name in it would be an invalid URL.
-const iconPattern = /^https:\/\/(?!(?:[^/?:]*\.)?xn--)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?(?::([1-9][0-9]{0,4}))?(?:[/?](?:[A-Za-z0-9._~!$&'()*+,;=:@/?-]|%[0-9A-Fa-f]{2})*)?$/;
 
 export type TextProblem = "empty" | "spaces" | "long" | "characters";
 
@@ -94,12 +92,6 @@ export function textProblem(value: string, max: number): TextProblem | undefined
 // this is less strict than textProblem.
 export function showable(value: unknown, max: number): value is string {
     return typeof value === "string" && Array.from(value.trim()).length <= max && !refused.test(value) && visible(value);
-}
-
-export function showableIcon(value: unknown): value is string {
-    if (typeof value !== "string" || value.length > 2048) return false;
-    const match = iconPattern.exec(value);
-    return !!match && (match[1] === undefined || Number(match[1]) <= 65_535);
 }
 
 export function parseMetadata(doc: unknown, id: string) {
@@ -150,18 +142,26 @@ export function parseSignIn(doc: unknown): { version: 1; issuer: string; } | und
     return { version: 1, issuer: httpsOrigin(service.issuer) };
 }
 
-export interface CommunityBranding { version: 1; description?: string; icon?: string; }
+export const iconHash = (value: unknown): value is string => typeof value === "string" && /^[0-9a-f]{32}$/.test(value);
 
-// The community works without a description or icon. Refusing the document over
-// one of them would sign every member out, so only that value is left out.
+export function parseCommunityIcon(doc: unknown): { version: 1; hash: string | null; change: boolean; } | undefined {
+    if (!record(doc) || !record(doc.communityIcon)) return;
+    const { version, hash, change } = doc.communityIcon;
+    if (version === 1 && (hash === null || iconHash(hash)) && typeof change === "boolean") return { version, hash, change };
+}
+
+export interface CommunityBranding { version: 1; description?: string; }
+
+// The community works without a description. Refusing the document over it would
+// sign every member out, so a bad one is left out. An operator may also name a
+// picture address here. It is dropped: loading it would show who reads it.
 export function parseBranding(doc: unknown): CommunityBranding | undefined {
     if (!record(doc) || !("branding" in doc)) return undefined;
     const { branding } = doc;
     if (!record(branding) || branding.version !== 1) return undefined;
-    const { description, icon } = branding;
+    const { description } = branding;
     return {
         version: 1,
-        ...showable(description, MAX_DESCRIPTION) && { description: description.trim() },
-        ...showableIcon(icon) && { icon }
+        ...showable(description, MAX_DESCRIPTION) && { description: description.trim() }
     };
 }

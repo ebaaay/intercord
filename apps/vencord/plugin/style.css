@@ -89,3 +89,25 @@
     border: 2px solid var(--background-base-lowest, #1e1f22);
     border-radius: 50%;
 }
+
+.ic-community-picture,
+.ic-community-initials {
+    display: inline-grid;
+    place-items: center;
+    vertical-align: middle;
+    width: 24px;
+    height: 24px;
+    border-radius: 25%;
+    object-fit: cover;
+}
+
+.ic-community-initials {
+    background: var(--background-mod-subtle);
+    font-size: 10px;
+}
+
+.ic-rail-icon .ic-community-picture {
+    width: 100%;
+    height: 100%;
+    border-radius: inherit;
+}

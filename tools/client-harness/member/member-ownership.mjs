@@ -1,5 +1,6 @@
+/* global document, MutationObserver, window -- evaluated in Vesktop */
 import assert from "node:assert/strict";
-import {randomUUID} from "node:crypto";
+import {createHash, randomUUID} from "node:crypto";
 import {acceptanceTarget} from "../../../apps/vencord/fixtures/desktopAcceptance.mjs";
 import {neighbour, startMemberOperator} from "./operator.mjs";
 import {memberPageState} from "./screen-cleanup.mjs";
@@ -7,8 +8,35 @@ import {approveSignIn, joinIfOffered, signIn} from "./sign-in.mjs";
 
 export const title = "Settings, ownership transfer and isolation in two signed-in Vesktop profiles";
 export const limit = 240_000;
-export const operator = (host, options) => startMemberOperator(host, {...options, twoCommunities: true,
-  extraPeople: [["charlie", {id: "810000000000000003", username: "charlie"}]]});
+// The member gateway still sends the real catalog notice when branding is saved.
+export async function operator(host, options) {
+  const fixture = await startMemberOperator(host, {...options, twoCommunities: true,
+    extraPeople: [["charlie", {id: "810000000000000003", username: "charlie"}]]});
+  const pictures = [
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGPQSPkAAAI0AX0gepOJAAAAAElFTkSuQmCC",
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP43y4HAAQtAaXx455sAAAAAElFTkSuQmCC"
+  ].map(data => {
+    const bytes = Buffer.from(data, "base64");
+    return {bytes, hash: createHash("sha256").update(bytes).digest("hex").slice(0, 32)};
+  });
+  let current = pictures[0];
+  const request = fixture.request;
+  fixture.useNextPicture = () => { current = pictures[1]; };
+  fixture.pictureSource = () => "data:image/png;base64," + current.bytes.toString("base64");
+  fixture.request = async (via, path, options) => {
+    if (path.startsWith(base[0] + "/icon/")) {
+      for (const header of ["authorization", "cookie", "referer"]) {
+        assert.ok(!options.raw.some(([name]) => name.toLowerCase() === header));
+      }
+      return path.endsWith("/" + current.hash)
+        ? new Response(current.bytes, {headers: {"content-type": "image/png"}}) : new Response(null, {status: 404});
+    }
+    const reply = await request(via, path, options);
+    if (path !== base[0] || !reply.ok) return reply;
+    return Response.json({...await reply.json(), communityIcon: {version: 1, hash: current.hash, change: false}});
+  };
+  return fixture;
+}
 
 const button = (scope, name) => scope.getByRole("button", {name, exact: true});
 const base = [acceptanceTarget.id, neighbour.communityId].map(id => "/v1/communities/" + id);
@@ -62,9 +90,11 @@ function screen(desktop, host, actor) {
     async branding({name, description}) {
       await page.locator(".ic-guild-header").filter({hasText: name}).and(page.getByLabel(description, {exact: true})).waitFor();
       await client.eventually(() => page.locator(".ic-rail-icon").evaluateAll(pins => pins.map(pin =>
-        [pin.getAttribute("aria-label"), pin.querySelector(".ic-rail-initials")?.getAttribute("data-initials")])), [
-        [name + " · Intercord · " + acceptanceTarget.address, "FL"], [neighbour.name + " · Intercord · " + host.peers[0].address, "FG"]
-      ], actor + " must see both server labels and their initials");
+        [pin.getAttribute("aria-label"), pin.querySelector("img.ic-community-picture")?.naturalWidth === 1
+          ? pin.querySelector("img.ic-community-picture").getAttribute("src")
+          : pin.querySelector(".ic-rail-initials")?.getAttribute("data-initials")])), [
+        [name + " · Intercord · " + acceptanceTarget.address, host.pictureSource()], [neighbour.name + " · Intercord · " + host.peers[0].address, "FG"]
+      ], actor + " must see both server labels, the current picture and the other server’s initials");
     }
   };
 }
@@ -204,6 +234,7 @@ export async function run({operators: [host, garden], openSecond, ...primary}) {
     await Promise.all(users.map(view => connect(view, 0)));
 
     stage = "settings and live branding";
+    for (const view of users) await view.client.pin(0).locator("img.ic-community-picture").waitFor();
     const current = await request(alice.auth(), "/settings");
     const settings = ({revision, ...from}, values) => ({revision, from, ...values, request_id: randomUUID()});
     await serverMenu(bob, false);
@@ -216,7 +247,30 @@ export async function run({operators: [host, garden], openSecond, ...primary}) {
     await editor.getByRole("textbox", {name: "Description", exact: true}).fill(brand.description);
     await editor.getByText("Require an invite to join", {exact: true}).click();
     await Promise.all(users.map(({page}) => page.clock.install()));
-    await live(() => button(editor, "Save changes").click(), () => Promise.all(users.map(view => view.branding(brand))), alice);
+    const oldPicture = host.pictureSource();
+    // Everything that the community's place in the sidebar shows from here on.
+    for (const {page} of users) await page.evaluate(address => {
+      const seen = window.intercordPictures = [];
+      const look = () => {
+        const pin = [...document.querySelectorAll(".ic-rail-icon")].find(icon => icon.getAttribute("aria-label").endsWith(" · " + address));
+        const shown = pin?.querySelector("img.ic-community-picture")?.getAttribute("src") ?? "no picture";
+        if (seen.at(-1) !== shown) seen.push(shown);
+      };
+      look();
+      new MutationObserver(look).observe(document.body, {subtree: true, childList: true, attributes: true, attributeFilter: ["src"]});
+    }, acceptanceTarget.address);
+    await live(() => {
+      host.useNextPicture();
+      return button(editor, "Save changes").click();
+    }, () => Promise.all(users.map(async view => {
+      await view.page.locator(".ic-guild-header").filter({hasText: brand.name}).waitFor();
+      // Each client waits up to four seconds after it read of the change, so that not all of them load at once.
+      await view.page.clock.runFor(4000);
+      await view.branding(brand);
+      const names = {[oldPicture]: "old", [host.pictureSource()]: "new"};
+      const seen = (await view.page.evaluate(() => window.intercordPictures)).map(shown => names[shown] ?? shown);
+      assert.deepEqual(seen, ["old", "new"], "The old picture must stay until the new one is there, but the sidebar showed: " + seen.join(", "));
+    })), alice);
     const updated = {revision: current.revision + 1, ...brand};
     assert.deepEqual(await request(alice.auth(), "/settings"), updated);
     await close(alice);

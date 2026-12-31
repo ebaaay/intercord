@@ -52,7 +52,7 @@ test("cancelling the sign-in screen returns focus to the selected pin", async ()
 // Run the real click, status, history and editor callbacks with synthetic IPC.
 // No network, host credentials, Discord runtime or real timers are involved.
 function fixture(overrides = {}, api = {}, accountId = "123", room = {}) {
-    const calls = [];
+    const calls = [], icons = [];
     const client = Object.fromEntries(Object.entries({
         observe: () => destination, signIn: () => inactive, join: () => active,
         status: () => active, close() {}, hide() {}, cancel() {}, signOut: () => true, ownership: () => undefined,
@@ -91,7 +91,7 @@ function fixture(overrides = {}, api = {}, accountId = "123", room = {}) {
         findExportedComponentLazy: stub, findComponentByCodeLazy: () => "editor",
         useChannelRecord: stub, classes: stub, canAttach, canPost, hasReplyTarget, record,
         createHistorySync, guardHistoryWrite, memberHistoryRefreshHasGap, refreshHistory, mergeHistoryPages, deliverDraft,
-        forgetInvite, splitInvite, waitingInvite
+        forgetInvite, splitInvite, waitingInvite, forgetIcon: (...args) => icons.push(args)
     };
     const load = createLoader({ host, modules: { "./unreadBadge": unreadBadges }, globals: {
         document: { addEventListener: stub, removeEventListener: stub, activeElement: { matches: () => false } }, crypto, URL,
@@ -136,7 +136,7 @@ function fixture(overrides = {}, api = {}, accountId = "123", room = {}) {
     }
     return {
         get screen() { return screen; },
-        calls, apiCalls, left, closed, chat, timers, states, ownershipSummary, ownershipView,
+        calls, icons, apiCalls, left, closed, chat, timers, states, ownershipSummary, ownershipView,
         close() { close(); display(undefined); cleanup.splice(0).forEach(fn => fn?.()); },
         directory: () => loadDirectory(address, screen.session),
         // The list of names and values above the text, as shown.
@@ -145,7 +145,7 @@ function fixture(overrides = {}, api = {}, accountId = "123", room = {}) {
             function walk(node) {
                 if (Array.isArray(node)) return node.forEach(walk);
                 if (node?.type === "dt") shown.push([node.children[0]]);
-                if (node?.type === "dd") shown.at(-1).push(node.children[0].children[0]);
+                if (node?.type === "dd") shown.at(-1).push(node.children.find(child => child?.type === "bdi")?.children[0]);
                 walk(node?.children ?? []);
             }
             walk(MembershipPrompt({ screen }));
@@ -852,6 +852,7 @@ test("a kicked or banned person reads that, without addresses", async t => {
     await setImmediate();
     assert.deepEqual([refused.screen.title, refused.screen.destination], ["You are banned from this server", undefined]);
     assert.doesNotMatch(refused.screen.detail, /offline|operator/);
+    assert.deepEqual(refused.icons, [[address, "123"]]);
     refused.close();
 
     for (const [reason, title, bare] of [
@@ -862,6 +863,8 @@ test("a kicked or banned person reads that, without addresses", async t => {
         await ui.screen.session.check();
         assert.equal(ui.screen.title, title);
         assert.equal(ui.screen.destination === undefined, bare);
+        // As after leaving, the picture goes. A mere disconnection keeps it.
+        assert.deepEqual(ui.icons, bare ? [[address, "123"]] : []);
         assert.equal(typeof ui.action("Check again"), "function");
         ui.close();
     }
