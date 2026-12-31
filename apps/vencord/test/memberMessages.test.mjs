@@ -49,7 +49,7 @@ async function signedIn(t, options) {
         pins: before => native.pins(event, ...room, aliceVisit, before),
         pin: (message, value) => native.pin(event, ...room, aliceVisit, message, value),
         history: (cursor, since) => native.history(event, ...room, aliceVisit, cursor, since),
-        send: (content, reply, files) => native.send(event, ...room, content, "n", reply, undefined, aliceVisit, files),
+        send: (content, reply, files, mention) => native.send(event, ...room, content, "n", reply, undefined, aliceVisit, files, mention),
         edit: (message, content, nonce = "n") => native.edit(event, ...room, message, content, undefined, aliceVisit, nonce),
         remove: (message, nonce = "n") => native.remove(event, ...room, message, undefined, aliceVisit, nonce)
     };
@@ -345,6 +345,10 @@ function conversation(t, { live = true } = {}) {
             if (channel.fail) throw new Error("lost answer");
             change(Number(args[4].slice(4)));
             return { id: args[4] };
+        },
+        async send(...args) {
+            calls.push(["send", args[4], ...args.slice(9)]);
+            throw new Error("Unexpected HTTP status 403");
         }
     };
     const notify = value => {
@@ -680,12 +684,16 @@ test("the history hook follows the host's pin permission across live pages", asy
     assert.equal((await chat.settle()).pinState?.allowed, false);
 });
 
-test("a host with mentions is asked for them, and another host is not", async t => {
-    const mentions = { everyone: false, members: [alice], roles: [] }, host = directoryHost(), queries = [];
+test("a host with mentions gets the reply's switch and is asked for mentions, and another host gets neither", async t => {
+    const reply = row(4, { content: "answer", replyTo: "msg-2" }), mentions = { everyone: false, members: [alice], roles: [] };
+    const answers = () => [[200, page([row(2, { mentions })])], [200, reply], [200, reply], [200, reply]];
+    const host = directoryHost();
     host.members = [{ id: alice, roleIds: [], discordId: "11" }];
     host.head = { ...host.head, owner: alice, roles: [{ ...everyone, discordId: "23" }] };
+    const queries = [];
+    let next = answers();
     const member = await signedIn(t, {
-        memberMentions: true, memberMessages: () => [200, page([row(2, { mentions })])],
+        memberMentions: true, memberMessages: () => next.shift(),
         directory({ path }) {
             const query = new URL(path, origin).searchParams;
             queries.push(query.get("roleIds"));
@@ -693,9 +701,35 @@ test("a host with mentions is asked for them, and another host is not", async t 
         }
     });
     assert.deepEqual((await member.history()).messages[0].mentions, mentions);
-    assert.deepEqual(member.sent().filter(([, to]) => to.startsWith("/channels")), [["GET", "/channels/general/messages?with=mentions", undefined]]);
+    for (const mention of [true, false, undefined]) await member.send("answer", "msg-2", undefined, mention);
+    const path = "/channels/general/messages", body = { content: "answer", nonce: "n", replyTo: "msg-2" };
+    assert.deepEqual(member.sent().filter(([, to]) => to.startsWith(path)), [
+        ["GET", path + "?with=mentions", undefined], ["POST", path, { ...body, mentionAuthor: true }], ["POST", path, { ...body, mentionAuthor: false }], ["POST", path, body]
+    ]);
     assert.ok(queries.length && queries.every(value => value === "true"));
-    const old = await signedIn(t, { memberMessages: () => [200, page([])] });
+
+    next = [[200, page([])], [200, reply]];
+    const old = await signedIn(t, { memberMessages: () => next.shift() });
     await old.history();
-    assert.deepEqual(old.sent(), [["GET", "/channels/general/messages", undefined]]);
+    await old.send("answer", "msg-2", undefined, true);
+    assert.deepEqual(old.sent(), [["GET", path, undefined], ["POST", path, body]]);
+});
+
+test("a post sends the IDs of the picked names and the reply's switch, also once more after a refusal", async t => {
+    const chat = conversation(t);
+    const view = await chat.settle(), own = view.messages.at(-1), other = { ...own, authorId: bob };
+    const draft = { text: "hi @Ann", picked: [{ label: "@Ann", token: "<@11>" }] };
+    const send = async more => { await assert.rejects(view.send({ ...draft, ...more }, "n")); };
+    await send();
+    await send({ reply: other });
+    assert.deepEqual(chat.calls.filter(([kind]) => kind === "send"), [["send", "hi <@11>"], ["send", "hi <@11>"]], "an older host gets no switch");
+    chat.calls.length = 0;
+    chat.room.server.memberMentions = { version: 1 };
+    // A changed row draws the view again.
+    chat.change(120, { content: "new", editedAt: later });
+    chat.notify("refresh");
+    const newer = await chat.settle();
+    for (const more of [{ reply: other }, { reply: other, quiet: true }, { reply: own }, {}]) await assert.rejects(newer.send({ ...draft, ...more }, "n"));
+    assert.deepEqual(chat.calls.filter(([kind]) => kind === "send").map(([, ...rest]) => rest),
+        [["hi <@11>", undefined, true], ["hi <@11>", undefined, false], ["hi <@11>", undefined, false], ["hi <@11>"]]);
 });

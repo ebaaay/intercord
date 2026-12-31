@@ -39,6 +39,7 @@ export const requests = [
     ["chat", "GET", scoped + "?with=reactions,pins"],
     ["chat", "GET", scoped + "?since=12.0a&with=reactions,pins,mentions"],
     ["chat", "GET", scoped + "?with=mentions"],
+    ["chat", "POST", scoped, { content: "hi", nonce: "n", replyTo: "msg-1", mentionAuthor: false }],
     ["chat", "GET", pins],
     ["chat", "GET", pins + "?before=2026-12-01T12%3A00%3A00.000Z"],
     ["chat", "PUT", pins + "/msg-1"],
@@ -160,7 +161,7 @@ export function* nearMisses([, method, path, body]) {
     for (const name of Object.keys(body)) {
         if (name === "scoped") continue;
         const { [name]: _removed, ...rest } = body;
-        yield ["missing " + name, communityId, method, path, rest, loose || name === "attachments" || name === "replyTo" || name === "reason"];
+        yield ["missing " + name, communityId, method, path, rest, loose || name === "attachments" || name === "mentionAuthor" || name === "replyTo" && !("mentionAuthor" in body) || name === "reason"];
         yield ["renamed " + name, communityId, method, path, { ...rest, [name + "_"]: body[name] },
             loose || name === "attachments" && path === messages];
     }

@@ -21,6 +21,7 @@ test("reply bar keeps native presentation with only local navigation and cancel 
     assert.match(binding, /bindReplyBar/);
     assert.match(binding, /onClick:ic\.jump/);
     assert.match(binding, /onClick:ic\.cancel/);
+    assert.match(binding, /children:\[ic\.toggle,/);
     assert.match(binding, /name:ic\.name,colorString:ic\.color,roleName:ic\.roleName/);
     assert.doesNotMatch(binding, /Discord|showThreadPromptOnReply|mention/);
     // Parse the generated binding without executing it.

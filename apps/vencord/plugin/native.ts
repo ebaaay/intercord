@@ -437,10 +437,10 @@ export async function history(event: Event, address: string, origin: string, id:
 }
 
 export async function send(event: Event, address: string, origin: string, id: string, channelId: string, content: string, nonce: string,
-    replyTo?: string, replyDiscordId?: string, visit?: string, attachmentIds?: unknown) {
+    replyTo?: string, replyDiscordId?: string, visit?: string, attachmentIds?: unknown, mentionAuthor?: boolean) {
     if (visit !== undefined && replyDiscordId !== undefined) throw new Error("Unsupported reply");
     if (visit === undefined && attachmentIds !== undefined) throw new Error("Member visit required");
-    return reportLimit(client(event, visit, address).send(address, origin, id, channelId, content, nonce, replyTo, replyDiscordId, attachmentIds));
+    return reportLimit(client(event, visit, address).send(address, origin, id, channelId, content, nonce, replyTo, replyDiscordId, attachmentIds, mentionAuthor));
 }
 
 export async function forumList(event: Event, address: string, origin: string, id: string, channelId: string, visit?: string, options?: unknown) {

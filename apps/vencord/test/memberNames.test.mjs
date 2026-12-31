@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import test from "node:test";
 
-import { createRuntime } from "./componentRuntime.mjs";
+import { createRuntime, modules } from "./componentRuntime.mjs";
 import { directoryHost, everyone } from "./memberDirectoryHost.mjs";
 
 const hooks = registerHooks({
@@ -218,4 +218,10 @@ test("a new message is read out with its author's name, also after they left", (
     };
     assert.equal(say("a"), "Ann: Hello");
     assert.equal(say("b"), neutral("b") + ": Hello");
+    const { mentionNames } = modules["./mentions"], people = [{ id: id("a"), name: "Ann", discordId: "11" }];
+    const ui = createRuntime(), view = ui.load("Announcements.tsx", "").Announcements;
+    const props = { people, own: id("c"), names: mentionNames({ members: people }) };
+    ui.render(view, { ...props, messages: [] });
+    ui.render(view, { ...props, messages: [{ id: "msg-1", authorId: id("a"), content: "Ask <@11>" }] });
+    assert.equal(ui.text(), "Ann: Ask @Ann", "a mention is read out as its name");
 });

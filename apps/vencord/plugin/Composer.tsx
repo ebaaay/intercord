@@ -10,10 +10,13 @@ import { attachmentApi } from "./api";
 import { canAttach, canPost, type Member, type Message } from "./chat";
 import { DEFAULT_ATTACHMENT_LIMITS } from "./attachment";
 import { forumMemberName } from "./memberProfile";
+import { type Editor, plainEditor, useMentionPicker } from "./MentionPicker";
+import { mentionWire, pickMention, type Suggestion } from "./mentions";
 import { authorColor } from "./nameColor";
 import { ReplyBar } from "./replyBar";
 import { escapeFirst, handleSubmitKey } from "./messageKeys";
 import { changeDraft, changeDraftAttachments, deliverDraft, richValue, type Draft, type DraftChange, type SendDraft, type Unsent } from "./draft";
+import { discordText } from "./discordText";
 import { draftAttachment } from "./imageMetadata";
 import { limitRules } from "./rateLimit";
 import { InviteWarning } from "./InviteWarning";
@@ -28,6 +31,7 @@ const TextArea = findComponentByCodeLazy("editorClassName", "CHANNEL_TEXT_AREA")
 const inputTypes = findByPropsLazy("GENERIC_RICH_TEXTAREA", "USER_PROFILE_REPLY");
 const makeChannel = findByCodeLazy(".GUILD_TEXT]", "fromServer)");
 const replyBar = findCssClassesLazy("clipContainer", "container", "replyBar", "text", "replyLabel", "actions");
+const AtIcon = findExportedComponentLazy("AtIcon");
 const CloseIcon = findExportedComponentLazy("CircleXIcon");
 const PlusIcon = findExportedComponentLazy("PlusMediumIcon");
 const input = findCssClassesLazy("channelTextArea", "scrollableContainer", "themedBackground");
@@ -38,7 +42,9 @@ const unsentTexts: Record<Unsent, string> = {
     failed: "A file couldn’t be uploaded, so this message wasn’t sent. It was kept with its files."
 };
 
-function DiscordComposer({ name, audience, draft, change, submit, attach }: {
+function DiscordComposer({ name, audience, draft, extra, change, submit, attach, editor }: {
+    // How much longer the shown text is than the one that is sent.
+    extra: number; editor: { current: Editor | null; };
     attach?: (className?: string) => ReactNode; name: string; audience: string; draft: Draft; change: (text: string) => void; submit: () => Promise<boolean>;
 }) {
     // Use Discord's form editor. Never mount a Discord channel send action, uploads or commands.
@@ -55,7 +61,7 @@ function DiscordComposer({ name, audience, draft, change, submit, attach }: {
     return <TextArea className="ic-native-editor" channel={channel} type={type}
         placeholder={`Message #${name}`} accessibilityLabel={`Message #${name} ${audience}`}
         renderAttachButton={attach && ((_replying: boolean, className?: string) => attach(className))}
-        maxCharacterCount={2000} textValue={draft.text}
+        maxCharacterCount={2000 + extra} setEditorRef={(next: Editor | null) => { editor.current = next; }} textValue={draft.text}
         richValue={typed?.text === draft.text ? typed.value : built}
         onChange={(_event: unknown, text: string, value: unknown) => {
             if (typeof text !== "string" || draft.sending) return;
@@ -72,7 +78,8 @@ export function Composer({ room, messages, people, draft, update, send, sent, cl
     const { channel, server, session } = room;
     const sender = session ? forumMemberName(people, session.memberId) : "Lab guest";
     const audience = session ? "as " + sender : "publicly as Lab guest";
-    const { text, failedNonce, refused, reply, limited } = draft;
+    const { text, failedNonce, refused, reply, limited, picked } = draft;
+    const wire = mentionWire(text, picked);
     const rules = limitRules(room);
     const waitSeconds = useSecondsLeft(limited, rules);
     const sending = !!draft.sending;
@@ -84,7 +91,8 @@ export function Composer({ room, messages, people, draft, update, send, sent, cl
     function write(next: string) {
         // The editor also reports the text that it was given.
         if (!sending && next !== text && next.trim()) typed();
-        update(changeDraft(draft, next, reply));
+        // A mention that was just picked is in the newest draft only.
+        update(current => changeDraft(current, next, current.reply));
     }
     const editor = useRef<HTMLTextAreaElement>(null);
     const footer = useRef<HTMLDivElement>(null);
@@ -112,7 +120,7 @@ export function Composer({ room, messages, people, draft, update, send, sent, cl
     const exceedsFileSize = (file: File) => file.size < 1 || (fileSizeLimit !== undefined && file.size > fileSizeLimit);
     const draftExceedsLimits = !!attachmentLimits &&
         (files.length > attachmentLimits.maxFilesPerMessage || files.some(({ file }) => exceedsFileSize(file)));
-    const remaining = 2000 - Array.from(text).length;
+    const remaining = 2000 - Array.from(wire).length;
     const ready = canSend && (files.length ? !!attachmentLimits && (!draftExceedsLimits || !!failedNonce) : !!text.trim()) &&
         remaining >= 0 && !sending && !waitSeconds;
     async function submit() {
@@ -133,6 +141,20 @@ export function Composer({ room, messages, people, draft, update, send, sent, cl
             busy.current = false;
         }
     }
+
+    const nativeEditor = useRef<Editor | null>(null);
+    const suggestions = useMentionPicker({
+        names: canSend && !sending ? room.names : undefined, all: channel.canMentionAll === true, text, box: footer, pictures: room.avatarReceipts,
+        recent: () => [...new Set(messages?.map(message => message.authorId).reverse())],
+        editor: () => draft.plain ? editor.current && plainEditor(editor.current, write) : nativeEditor.current,
+        pick(suggestion: Suggestion) {
+            if (suggestion.kind === "everyone") return "@everyone";
+            const next = [...picked ?? []];
+            const { label } = pickMention(next, suggestion.name, suggestion.token);
+            update(current => current.sending ? current : { ...current, picked: next });
+            return label;
+        }
+    });
 
     function cancelReply() {
         if (busy.current || sending) return;
@@ -162,12 +184,25 @@ export function Composer({ room, messages, people, draft, update, send, sent, cl
             requestAnimationFrame(scroll);
         }
     }
+    // Discord's switch, which every reply starts with on. Nobody mentions themselves.
+    const mentioning = !draft.quiet;
+    const toggle = room.names && reply && reply.authorId !== session?.memberId && <>
+        <Tooltip text={mentioning ? discordText("DH2o6R", "Click to disable pinging the original author.") : discordText("utGGIY", "Click to enable pinging the original author.")}>
+            {props => <Clickable {...props} className="ic-reply-mention" role="switch" aria-checked={mentioning}
+                aria-label={`Mention ${author?.name ?? "the author"}`} onMouseDown={(event: MouseEvent) => event.preventDefault()}
+                onClick={() => update(current => current.sending ? current : { ...current, quiet: mentioning })}>
+                <AtIcon size="xs" color="currentColor" aria-hidden />{mentioning ? discordText("p9jC2r", "On") : discordText("U7f3bK", "Off")}
+            </Clickable>}
+        </Tooltip>
+        <span className="ic-reply-separator" aria-hidden />
+    </>;
     const fallback = () => <div className={replyBar.clipContainer}>
         <div className={replyBar.container}>
             <div className={replyBar.replyBar}>
                 <Clickable className={classes(replyBar.text, replyBar.replyLabel)} onClick={jump}>
                     {i18n.intl.formatToPlainString(i18n.t.EpJL4E, { username: author?.name ?? "Unknown" })}
                 </Clickable>
+                {toggle}
                 <Clickable className={replyBar.actions} aria-label={label("jSnJGT")} onClick={cancelReply}>
                     <CloseIcon size="sm" color="currentColor" />
                 </Clickable>
@@ -182,16 +217,20 @@ export function Composer({ room, messages, people, draft, update, send, sent, cl
     </Clickable>);
     // Screen readers may keep quiet about a busy part, and an upload takes minutes.
     const waiting = sending && !files.length;
-    return <div className="ic-composer" ref={footer} tabIndex={-1} aria-busy={waiting} onKeyDownCapture={e => {
+    return <div className="ic-composer" ref={footer} tabIndex={-1} aria-busy={waiting} onKeyUp={suggestions.look} onClick={suggestions.look} onBlur={e => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) suggestions.close();
+    }} onKeyDownCapture={e => {
+        if (suggestions.keyDown(e)) return;
         if (e.key === "Escape" && (reply || sending) && !e.nativeEvent.isComposing) {
             e.preventDefault();
             e.stopPropagation();
             cancelReply();
         }
     }}>
+        {suggestions.list}
         {typists && <Typing members={typists} people={people} />}
         {canSend && reply && <ErrorBoundary fallback={fallback}>
-            {ReplyBar ? <ReplyBar name={author?.name ?? "Unknown"} color={color.colorString} roleName={color.colorRoleName} jump={jump} cancel={cancelReply} /> : fallback()}
+            {ReplyBar ? <ReplyBar name={author?.name ?? "Unknown"} color={color.colorString} roleName={color.colorRoleName} toggle={toggle} jump={jump} cancel={cancelReply} /> : fallback()}
         </ErrorBoundary>}
         {canSend && <RateLimitNotice limit={limited} seconds={waitSeconds} />}
         {draft.autoModNotice && <div className="ic-status" role="alert">{draft.autoModNotice}</div>}
@@ -241,7 +280,7 @@ export function Composer({ room, messages, people, draft, update, send, sent, cl
         {canSend && <InviteWarning text={text} />}
         {canSend && <ErrorBoundary key={sentCount} fallback={() => null} onError={() => update(current => ({ ...current, plain: true }))}>
             {!draft.plain && <div className="ic-native-editor" inert={sending}>
-                <DiscordComposer name={channel.name} audience={audience} draft={draft} change={write}
+                <DiscordComposer name={channel.name} audience={audience} draft={draft} editor={nativeEditor} extra={Array.from(text).length - Array.from(wire).length} change={write}
                     submit={submit} attach={attach} />
             </div>}
         </ErrorBoundary>}

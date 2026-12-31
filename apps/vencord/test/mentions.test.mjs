@@ -6,8 +6,10 @@ import { createRuntime } from "./componentRuntime.mjs";
 import { directoryHost, everyone } from "./memberDirectoryHost.mjs";
 
 const hooks = registerHooks({ resolve(name, context, next) { return next(/^\.\/\w+$/.test(name) ? name + ".ts" : name, context); } });
-const { mentionDraft, mentionNames, mentionsReader, mentionWire, namedText, parseMentions, pickMention } = await import("../plugin/mentions.ts");
+const { mentionDraft, mentionNames, mentionsReader, mentionWire, namedText, parseMentions, pickMention, suggestMentions } = await import("../plugin/mentions.ts");
 const { parseMessagePage } = await import("../plugin/chat.ts");
+const { changeDraft, deliverDraft } = await import("../plugin/draft.ts");
+const { keepDrafts, keptDrafts } = await import("../plugin/draftStore.ts");
 const { readMemberDirectory } = await import("../plugin/memberDirectory.ts");
 const { refreshHistory } = await import("../plugin/historySync.ts");
 hooks.deregister();
@@ -48,6 +50,13 @@ test("a picked name is sent as its ID, and a text that only looks like it is not
     assert.equal(mentionWire("@Ann, @Reef Guard (2) and @Reef Guard: `@Ann` @Anna @annex @Ann's @Ann好", picked),
         "<@11>, <@&22> and <@&21>: `@Ann` @Anna @annex <@11>'s <@11>好");
     assert.equal(mentionWire("@Ann"), "@Ann", "nobody picked anybody");
+    // Endings of a language that writes them without a space.
+    assert.equal(mentionWire("@민수님 @민수", [{ label: "@민수", token: "<@14>" }]), "<@14>님 <@14>");
+    // A role with the name of everyone does not take the text for everyone.
+    const reserved = [];
+    assert.equal(pickMention(reserved, "everyone", "<@&24>").label, "@everyone (2)");
+    assert.equal(pickMention(reserved, "here", "<@&25>").label, "@here (2)");
+    assert.equal(mentionWire("@everyone @everyone (2) @here", reserved), "@everyone <@&24> @here");
 });
 
 test("an edit shows names and gives back exactly the text it started with", () => {
@@ -62,6 +71,19 @@ test("an edit shows names and gives back exactly the text it started with", () =
         assert.equal(mentionWire(draft.text, draft.picked), text);
     }
     assert.deepEqual(mentionDraft("<@11>", undefined), { text: "<@11>", picked: [] });
+});
+
+test("suggestions follow the right to mention everyone, the last writers and the start of a name", () => {
+    const list = (query, all, recent) => suggestMentions(query, names, all, recent).map(({ name, token }) => token ?? name);
+    assert.deepEqual(list("", false), ["<@11>", "<@12>"]);
+    assert.deepEqual(list("", false, [bob]), ["<@12>", "<@11>"]);
+    assert.deepEqual(list("", true), ["<@11>", "<@12>", "everyone", "<@&21>", "<@&22>"]);
+    assert.deepEqual(list("reef", false), ["<@11>"], "a user name matches from its second word");
+    assert.deepEqual(list("reef", true), ["<@11>", "<@&21>", "<@&22>"]);
+    assert.deepEqual([list("BO", true), list("mar", true), list("ev", true), list("ev", false), list("guard", true)], [["<@12>"], ["<@12>"], ["everyone"], [], []]);
+    const crowd = Array.from({ length: 30 }, (_, i) => ({ ...ann, id: "m" + i, discordId: String(100 + i), name: "Crab " + i }));
+    assert.equal(suggestMentions("", mentionNames({ members: [...crowd, { ...bo, discordId: undefined }], roles }), true).length, 10);
+    assert.deepEqual(suggestMentions("b", mentionNames({ members: [{ ...bo, discordId: undefined }] }), true), [], "without an ID nobody can be mentioned");
 });
 
 test("a page carries mentions only in their exact form and only if asked for", () => {
@@ -82,17 +104,34 @@ test("the directory asks for role IDs only for a host with mentions", async () =
     const host = directoryHost(), asked = [];
     host.members = [{ id: alice, roleIds: [], discordId: "11" }];
     host.head = { ...host.head, owner: alice, roles: [{ ...everyone, discordId: "23" }, { id: "mods", name: "Mods", position: 1, color: null, hoist: false, discordId: "21" }] };
+    host.head.channels = [{ ...host.head.channels[0], canMentionAll: true }];
     const read = (held, on) => readMemberDirectory(held, query => {
         asked.push(query);
         return host.answer(new URLSearchParams(query).get("known") ?? undefined);
     }, undefined, on);
     const { state, directory } = await read(undefined, true);
     assert.equal(directory.roles[0].discordId, "21");
+    assert.equal(directory.channels[0].canMentionAll, true);
     await read(state, true);
     await read(undefined, false);
     assert.match(asked.join(" "), /^\?roleIds=true \?known=[\w-]{1056}&roleIds=true $/);
     host.head.roles[0].discordId = "21";
     await assert.rejects(read(undefined, true), /duplicate/);
+});
+
+test("a draft keeps its mentions after a refused send, a lost session and a change of channel", async () => {
+    const picked = [{ label: "@Ann", token: "<@11>" }], reply = { id: "msg-1", authorId: bob };
+    let draft = { text: "@Ann", picked, reply, quiet: true };
+    const update = change => { draft = typeof change === "function" ? change(draft) : change; };
+    assert.equal(await deliverDraft(draft, update, async () => { throw new Error("Unexpected HTTP status 403"); }), false);
+    assert.deepEqual([draft.picked, draft.quiet, draft.refused], [picked, true, true]);
+    draft = changeDraft(draft, "@Ann!", reply);
+    assert.deepEqual([draft.picked, draft.quiet], [picked, true]);
+    assert.equal(changeDraft(draft, "@Ann!", { ...reply, id: "msg-2" }).quiet, undefined, "the next reply starts with the mention on");
+    assert.equal(changeDraft(draft, "@Ann!", reply, false).quiet, undefined);
+    const place = { accountId: "1", address: "c.test", origin: "https://c.test", id: "r" };
+    keepDrafts(place, new Map([["general", { text: "@Ann", picked }]]));
+    assert.deepEqual(keptDrafts(place).get("general"), { text: "@Ann", picked });
 });
 
 // As much of Discord's parser as these rules need: code first, then one rule after another.

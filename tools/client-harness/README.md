@@ -58,6 +58,8 @@ Install the root and identity dependencies with `npm ci --ignore-scripts` and `n
 
 `member-typing` lets one member type in a second Vesktop profile. The other one sees the sentence above the text box, sees the same sentence in the accessible status, and sees it go when the message arrives.
 
+`member-mentions` lets a member and the owner mention each other in two Vesktop profiles. They choose from the suggestions with the keyboard, leave the channel with an unsent mention, mention a role and everyone, edit the message and reply with the switch off and on. It compares what each request carries with the pills and the highlighted rows on both screens, checks the names in quotes, pins and search results, and removes a third member, whose mention then has a neutral name. The picker must not ask Discord for a picture.
+
 `member-admin-catalog` uses two signed-in Vesktop profiles to check category and announcement management, announcement posting rights, category permission inheritance, and permissions when moving a channel. The owner makes changes through Server Settings and the member sees their effects live and after reconnecting.
 
 `member-roles` opens two signed-in Vesktop profiles. The owner uses Server Settings for category, channel and member overwrites and the signed-in fixture for role changes. It compares both screens with direct history and post requests, checks the owner-only role command, and exercises live revocation, missed revocation on reconnect, and member-list order and colors.

@@ -16,6 +16,10 @@ export interface Names {
     roles: Map<string, Role>;
 }
 
+export type Suggestion = { kind: "member"; id: string; name: string; token: string; member: Member; } |
+    { kind: "role"; id: string; name: string; token: string; role: Role; } |
+    { kind: "everyone"; id: string; name: string; };
+
 const UNKNOWN_MEMBER = "Unknown member", UNKNOWN_ROLE = "Unknown role";
 
 export function parseMentions(value: unknown): Mentions {
@@ -90,8 +94,8 @@ export function namedText(text: string, names: Names | undefined) {
 }
 
 // A letter or digit that goes on from a name makes it another word. Writing
-// without spaces has no such end.
-const goesOn = /^(?![\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}])[\p{L}\p{N}]/u;
+// without spaces has no such end, and Korean puts endings right after a name.
+const goesOn = /^(?![\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}])[\p{L}\p{N}]/u;
 
 // What is sent for a text that shows names.
 export function mentionWire(text: string, picked: Picked[] = []) {
@@ -129,8 +133,34 @@ export function pickMention(picked: Picked[], name: string, token: string): Pick
     for (let count = 1; ; count++) {
         const label = "@" + name.replace(/[`\\]/g, "") + (count > 1 ? ` (${count})` : "");
         const taken = picked.find(entry => entry.label === label);
-        if (taken && taken.token !== token) continue;
+        // A role can be named like the mention of all members.
+        if (label === "@everyone" || label === "@here" || taken && taken.token !== token) continue;
         if (!taken) picked.push({ label, token });
         return { label, token };
     }
+}
+
+const folded = (text: string) => text.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase();
+const LIMIT = 10;
+
+// As in Discord: at most ten, members first, and only the beginning of a role's
+// name. An empty query begins with whoever wrote last.
+export function suggestMentions(query: string, names: Names, all: boolean, recent: string[] = []): Suggestion[] {
+    const wanted = folded(query);
+    const rank = ({ name, profile }: Member) => {
+        const own = [name, profile?.global_name, profile?.username].flatMap(text => text ? [folded(text)] : []);
+        return own.some(text => text.startsWith(wanted)) ? 0 : own.some(text => text.split(/[\s._-]+/).some(word => word.startsWith(wanted))) ? 1 :
+            own.some(text => text.includes(wanted)) ? 2 : undefined;
+    };
+    const order = new Map(recent.map((id, i) => [id, i]));
+    const place = (id: string) => order.get(id) ?? recent.length;
+    const members = Array.from(names.members, ([id, member]) => ({ id, member, rank: rank(member) }))
+        .filter(entry => entry.rank !== undefined)
+        .sort((a, b) => a.rank! - b.rank! || place(a.member.id) - place(b.member.id) || a.member.name.localeCompare(b.member.name) || (a.id < b.id ? -1 : 1))
+        .map(({ id, member }): Suggestion => ({ kind: "member", id: member.id, name: member.name, token: `<@${id}>`, member }));
+    if (!all) return members.slice(0, LIMIT);
+    const everyone: Suggestion[] = "everyone".startsWith(wanted) ? [{ kind: "everyone", id: "everyone", name: "everyone" }] : [];
+    const roles = Array.from(names.roles, ([id, role]): Suggestion => ({ kind: "role", id: role.id, name: role.name, token: `<@&${id}>`, role }))
+        .filter(({ name }) => folded(name).startsWith(wanted));
+    return [...members, ...everyone, ...roles].slice(0, LIMIT);
 }

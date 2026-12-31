@@ -12,6 +12,16 @@ const post = (id, authorId = bob) => ({ id, authorId, content: "Text " + id, cre
 const same = (node, expected) => assert.ok(node === expected, `${node?.describe()} is not ${expected?.describe()}`);
 const people = [{ id: alice, name: "Alice", role: "Staff" }, { id: bob, name: "Bob", role: "Staff" }];
 
+test("a failed comparison with a node prints a line, not the whole document", () => {
+    const dom = createDom();
+    const button = key => ({ type: "button", key, props: {}, children: [] });
+    dom.commit({ type: "div", props: {}, children: [button("one"), button("two")] });
+    const [one, two] = dom.body.querySelectorAll("button");
+    assert.ok(one && two);
+    assert.throws(() => assert.equal(one, null), ({ message }) => message.length < 500);
+    assert.notDeepEqual(one, two);
+});
+
 // Real components, a real order of effects and real focus. Discord's own parts are plain elements.
 function mount(file, names, overrides = {}) {
     const dom = createDom();

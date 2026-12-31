@@ -7,6 +7,7 @@ import { refusedByHost, uploadDraftAttachments, type Draft } from "./draft";
 import { applyWishes, createWishes, grant, sameEmoji, withReactions, type Wish } from "./membershipReactions";
 import { applyHistoryChanges, createHistorySync, guardHistoryWrite, memberHistoryRefreshHasGap, mergeHistoryPages, refreshHistory } from "./historySync";
 import { AutoModBlock } from "./autoModBlock";
+import { mentionWire } from "./mentions";
 import { unlessLimited } from "./rateLimit";
 import type { Room } from "./room";
 import { refreshWhenShown } from "./shownRefresh";
@@ -341,7 +342,10 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
     function refresh() {
         pollNow.current();
     }
-    function send({ text, reply, failedNonce, attachments }: Draft, nonce: string) {
+    function send({ text: shown, reply, failedNonce, attachments, picked, quiet }: Draft, nonce: string) {
+        const text = mentionWire(shown, picked);
+        // Nobody mentions themselves with a reply.
+        const mention: [boolean?] = memberMentions && reply ? [!quiet && reply.authorId !== session?.memberId] : [];
         return sync.write(
             async () => {
                 let saved: Message;
@@ -357,9 +361,10 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
                         return uploaded.id;
                     });
                     saved = unlessLimited(await api.send(address, origin, id, channel.id, text.trim() ? text : "", nonce,
-                        reply?.id, undefined, session.visit, files));
+                        reply?.id, undefined, session.visit, files, ...mention));
                 } else {
-                    saved = unlessLimited(await Native.send(address, origin, id, channel.id, text, nonce, reply?.id, reply?.discordId, session?.visit));
+                    saved = unlessLimited(await Native.send(address, origin, id, channel.id, text, nonce, reply?.id, reply?.discordId, session?.visit,
+                        ...mention.length ? [undefined, ...mention] as const : []));
                 }
                 if (session && saved.authorId !== session.memberId) {
                     session.disconnect();

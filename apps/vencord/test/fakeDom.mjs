@@ -27,9 +27,15 @@ function selects(node, selector) {
     });
 }
 
+let serials = 0;
 class Node {
     constructor(type, document) {
-        Object.assign(this, { type, ownerDocument: document, props: {}, children: [], nodes: new Map(), listeners: [], changed: {} });
+        // A failed assertion prints every enumerable field. Through these it would
+        // print the whole document again and again, until the memory is full. The
+        // number keeps two nodes different for deepEqual.
+        const hidden = { type, ownerDocument: document, parent: undefined, props: {}, children: [], nodes: new Map(), listeners: [], changed: {}, set: {} };
+        for (const [name, value] of Object.entries(hidden)) Object.defineProperty(this, name, { value, writable: true });
+        this.serial = serials++;
     }
     describe() { return `<${this.type} ${this.getAttribute("aria-label") ?? this.className}>`; }
     get id() { return this.props.id ?? ""; }
@@ -38,9 +44,12 @@ class Node {
     get tabIndex() { return this.changed.tabIndex ?? this.props.tabIndex ?? -1; }
     set tabIndex(value) { this.changed.tabIndex = value; }
     getAttribute(name) {
+        if (name in this.set) return this.set[name];
         const value = name === "class" ? this.props.className : name === "tabindex" ? this.changed.tabIndex ?? this.props.tabIndex : this.props[name];
         return value === undefined || value === null || value === false ? null : String(value);
     }
+    setAttribute(name, value) { this.set[name] = String(value); }
+    removeAttribute(name) { this.set[name] = null; }
     hasAttribute(name) { return this.getAttribute(name) !== null; }
     matches(selector) { return selects(this, selector); }
     closest(selector) { return this.matches(selector) ? this : this.parent?.closest(selector) ?? null; }
