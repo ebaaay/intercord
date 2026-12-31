@@ -287,9 +287,12 @@ fn client_harness(public_key: &Path) {
                 });
                 println!("harness-forum-counts {}", serde_json::json!(counts));
             }
-            "restart" => {
+            command @ ("restart" | "restore") => {
                 for service in services.drain(..) {
                     service.finish();
+                }
+                if command == "restore" {
+                    put_back(&host);
                 }
                 host.stop();
                 host.start();
@@ -301,6 +304,22 @@ fn client_harness(public_key: &Path) {
     for service in services {
         service.finish();
     }
+}
+
+/// Save the first community, remove it and restore it beside the other one.
+fn put_back(host: &Fixture) {
+    use super::{backup, restore, two_communities::SECOND};
+    let db = host.database();
+    let before = [super::COMMUNITY, SECOND].map(|community| stored_state(&db, community));
+    let nothing = stored_state(&db, "none");
+    assert!(!before.contains(&nothing));
+    let (saved, _) = backup::saved(host, &backup::target(host));
+    restore::clear(host);
+    assert_eq!(stored_state(&db, super::COMMUNITY), nothing);
+    let output = restore::restore(host, &saved).output().unwrap();
+    assert_eq!(output.status.code(), Some(0), "{}", backup::said(&output));
+    let after = [super::COMMUNITY, SECOND].map(|community| stored_state(&db, community));
+    assert_eq!(after, before);
 }
 
 fn assert_restarted(previous: [u32; 3], next: [u32; 3]) {

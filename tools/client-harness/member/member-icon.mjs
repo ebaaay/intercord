@@ -12,7 +12,7 @@ export const operator = (host, options) => startMemberOperator(host, {...options
 
 const base = "/v1/communities/" + acceptanceTarget.id, route = base + "/settings/icon";
 const secret = "FIXTURE-GPS-52.0907N";
-const colors = {red: [200, 0, 0], green: [0, 160, 0], blue: [0, 0, 200]};
+export const colors = {red: [200, 0, 0], green: [0, 160, 0], blue: [0, 0, 200], yellow: [200, 200, 0], purple: [140, 0, 200]};
 
 const chunk = (type, data) => {
   const body = Buffer.concat([Buffer.from(type), data]), length = Buffer.alloc(4), sum = Buffer.alloc(4);
@@ -29,22 +29,23 @@ function png(name, [width, height], [bits, color], rows, ...extra) {
 }
 
 // Red edges around a middle square of the given color, and a text that says where it was taken.
-function photo(color, width = 640, height = 480) {
+export function photo(color, width = 640, height = 480) {
   const edge = (width - height) / 2, row = Buffer.alloc(1 + width * 3);
   for (let x = 0; x < width; x++) row.set(x < edge || x >= width - edge ? colors.red : colors[color], 1 + x * 3);
   return png(color + ".png", [width, height], [8, 2], Buffer.concat(Array(height).fill(row)), chunk("tEXt", Buffer.from("Comment\0" + secret)));
 }
 
-// "red", "green" or "blue" if the corners and the middle all have about that color, or what is there instead.
-async function colorOf(image) {
+// The name of a color above if the corners and the middle all have about that color, or what is there instead.
+export async function colorOf(image) {
   if (!await image.count()) return "no picture";
+  // The picture can go away after the count. The caller looks again, so do not wait for another one here.
   const points = await image.first().evaluate(async element => {
     await element.decode();
     const {naturalWidth: width, naturalHeight: height} = element;
     const canvas = Object.assign(document.createElement("canvas"), {width, height}), context = canvas.getContext("2d");
     context.drawImage(element, 0, 0);
     return [[1, 1], [width - 2, 1], [1, height - 2], [width - 2, height - 2], [width / 2, height / 2]].map(place => [...context.getImageData(...place, 1, 1).data.slice(0, 3)]);
-  }).catch(() => []);
+  }, undefined, {timeout: 1000}).catch(() => []);
   return Object.keys(colors).find(name => points.length && points.every(point => point.every((value, index) => Math.abs(value - colors[name][index]) < 12)))
     ?? JSON.stringify(points);
 }

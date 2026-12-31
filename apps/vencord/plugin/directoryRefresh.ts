@@ -34,7 +34,8 @@ export function withNewest(directory: Directory, news: [channel: string, message
 // Coalesce those notices, but never lose the read owed after the last one.
 export function createDirectoryRefresh(previous: Directory, read: () => Promise<Directory>,
     apply: (next: Directory | undefined, started: Directory) => void, hidden: () => boolean,
-    resume: { current: Directory | undefined; }, visible: () => Directory = () => previous) {
+    resume: { current: Directory | undefined; }, visible: () => Directory = () => previous,
+    unchanged: (same: Directory) => void = () => {}) {
     let stopped = false;
     let busy = false;
     let queued = false;
@@ -74,8 +75,9 @@ export function createDirectoryRefresh(previous: Directory, read: () => Promise<
             replacement = next;
             if (queued) resume.current = next;
             apply(next, started);
-        } else if (queued) {
-            refresh();
+        } else {
+            if (next) unchanged(next);
+            if (queued) refresh();
         }
     }
 

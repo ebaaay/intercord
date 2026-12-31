@@ -95,13 +95,15 @@ export function createIconCache(
         if (delay) entry.timer = setTimeout(() => { void queue(() => load(key, address, entry)); }, delay * (1 + Math.random()));
     }
 
-    function update(account: string, address: string, server?: IconCommunity) {
+    // `again` is false for a directory that has not changed. It can name another
+    // picture than the one here, but is no reason to try a failed load once more.
+    function update(account: string, address: string, server?: IconCommunity, again = true) {
         if (!account || !address) return;
         const key = cacheKey(account, address);
         const target = server && { origin: server.origin, id: server.id, hash: server.communityIcon?.hash ?? null };
         const previous = entries.get(key);
         if (previous && (!target || same(previous.target, target))) {
-            if (!target || previous.failedAt === undefined || Date.now() - previous.failedAt < RETRY_PAUSE_MS) return;
+            if (!target || !again || previous.failedAt === undefined || Date.now() - previous.failedAt < RETRY_PAUSE_MS) return;
             previous.failedAt = undefined;
             return queue(() => load(key, address, previous));
         }

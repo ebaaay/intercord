@@ -391,3 +391,42 @@ test("a stored picture of another type is not shown", async () => {
     assert.equal(restarted.source("1", address), undefined);
     assert.equal(store.rows.size, 0);
 });
+
+test("a picture that is put back after a 404 told of a later one is shown again", async t => {
+    const pass = clock(t);
+    const { createDirectoryRefresh } = await import("../plugin/directoryRefresh.ts");
+    const letters = new Map([[hash, "A"], [second, "B"], [third, "C"]]);
+    let now = withHash(hash);
+    const cache = createIconCache(storage(), async (_address, _origin, _id, wanted) =>
+        wanted === now.communityIcon.hash ? picture(letters.get(wanted)) : "missing", async () => now);
+    await cache.update("1", address, now);
+    // The directory says B, but C has replaced it when the client asks for B.
+    now = withHash(third);
+    const directory = { ...withHash(second), channels: [] };
+    await cache.update("1", address, directory);
+    await pass(4_000);
+    assert.equal(cache.source("1", address), shown("C"));
+    // B is put back, so the next directory is the same as the one before.
+    now = withHash(second);
+    const { refresh } = createDirectoryRefresh(directory, async () => structuredClone(directory), () => assert.fail("Nothing changed"),
+        () => false, { current: undefined }, () => directory, same => { cache.update("1", address, same, false); });
+    await refresh();
+    await setImmediate();
+    await pass(4_000);
+    assert.equal(cache.source("1", address), shown("B"));
+});
+
+test("a directory that has not changed starts no more tries for a picture that always fails", async t => {
+    const pass = clock(t);
+    let asked = 0;
+    const cache = createIconCache(storage(), async () => { asked++; return undefined; }, async () => withHash(hash));
+    await cache.update("1", address, withHash(hash));
+    for (let minute = 0; minute < 60; minute++) {
+        await pass(60_000);
+        await cache.update("1", address, withHash(hash), false);
+    }
+    assert.equal(asked, 4);
+    // Opening the community is a reason.
+    await cache.update("1", address, withHash(hash));
+    assert.equal(asked, 5);
+});
