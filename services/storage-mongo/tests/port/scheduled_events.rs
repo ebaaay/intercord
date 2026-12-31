@@ -449,6 +449,10 @@ fn times_steps_and_numbers_have_limits() {
         created(&mut port, create("ann", &party, &format!("n-{n}")));
     }
     port.reject(create("ann", &party, "n-10"), "rate_limited");
+    // A change of an event counts like a new one.
+    let latest = with(details.clone(), "name", json!("Latest"));
+    let latest = update("ann", &late, (2, "scheduled"), &latest, "l-4");
+    port.reject(latest, "rate_limited");
     for n in 10..98 {
         if n % 10 == 0 {
             forget_the_limit(&db);
@@ -789,6 +793,8 @@ fn a_change_meets_others_at_the_same_moment() {
 
     // The next ones wait to read the event, and something else is quicker.
     let none = roles(&mut other, "owner-2", &HOLDERS[1..], &[]);
+    let mut nobody = with(none.clone(), "assignments", json!([]));
+    nobody["revision"] = json!(none["revision"].as_i64().unwrap() + 1);
     let voice = ["lounge", "secret"];
     let text = retyped(&mut port, "owner", &voice, ("lounge", "text"));
     let mut during = while_reading(&fixture, "scheduled_events", (&mut port, &mut other));
@@ -799,6 +805,8 @@ fn a_change_meets_others_at_the_same_moment() {
     let lounge = create("owner-2", &inside("lounge", soon(1)), "lounge");
     assert_eq!(during(text, lounge), refused("invalid"));
     assert_eq!(during(create("ann", &party, "d"), none), refused("denied"));
+    let renamed = update("mod", &id, (3, "scheduled"), &named("Four"), "d-2");
+    assert_eq!(during(renamed, nobody), refused("denied"));
     let gone = json!({"op":"delete_channel","session":hash("owner-2"),"channel":"lounge",
         "name":"lounge","request_id":"x"});
     let talk = inside("lounge", soon(1));
