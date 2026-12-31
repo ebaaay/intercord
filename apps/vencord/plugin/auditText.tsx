@@ -185,7 +185,7 @@ export const auditLabel = (action: number) => {
 
 const more: [bigint, string][] = [
     [0n, "Create Invite"], [1n, "Kick Members"], [2n, "Ban Members"], [3n, "Administrator"], [4n, "Manage Channels"], [5n, "Manage Server"],
-    [7n, "View Audit Log"], [28n, "Manage Roles"], [40n, "Time out members"]
+    [7n, "View Audit Log"], [28n, "Manage Roles"], [30n, "Manage Expressions"], [43n, "Create Expressions"], [40n, "Time out members"]
 ];
 const permissions = new Map<bigint, string>([...more, ...channelPermissions.map(({ bit, name }): [bigint, string] => [bit, name])]);
 
