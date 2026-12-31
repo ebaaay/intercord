@@ -34,7 +34,7 @@ pub const WORKER_RIGHTS: &[&str] = &[
 
 /// Everything a community stores. The second community must have a row in each,
 /// or an unchanged snapshot would say nothing about that collection.
-const COLLECTIONS: [&str; 33] = [
+const COLLECTIONS: [&str; 34] = [
     "attachment_nonces",
     "attachments",
     "audit",
@@ -53,6 +53,7 @@ const COLLECTIONS: [&str; 33] = [
     "members",
     "message_changes",
     "message_limits",
+    "message_mentions",
     "message_pins",
     "message_reactions",
     "message_search",
@@ -573,15 +574,16 @@ fn communities_sharing_a_database_stay_separate() {
     posted(&mut one, say("ann-1", "slow", &s1, "owner"), "msg-2");
 
     // Ten quick messages use up Bob's allowance in the first community only.
+    let hello = format!("<@{cara}>");
     for n in 1..=10 {
-        let burst = say("bob-1", "news", &test_nonce(), "burst");
+        let burst = say("bob-1", "news", &test_nonce(), &hello);
         posted(&mut one, burst, &format!("msg-{n}"));
     }
     one.reject(
         say("bob-1", "news", &test_nonce(), "too many"),
         "rate_limited",
     );
-    posted(&mut two, say("bob-2", "news", &n2, "no burst"), "msg-2");
+    posted(&mut two, say("bob-2", "news", &n2, &hello), "msg-2");
 
     // The same upload gets its own file ID in each.
     let upload = |seed, nonce, data| {
@@ -724,6 +726,13 @@ fn communities_sharing_a_database_stay_separate() {
     let seen = two.send(seen);
     let first = &seen["messages"][0];
     assert_eq!(first["pinned"], true);
+    // The same Discord account is another member here.
+    let mentions = db.collection::<Document>("message_mentions");
+    for (community, cara) in [(COMMUNITY, &cara_one), (SECOND, &cara_two)] {
+        let row = mentions.find_one(doc! {"_id.community":community}).run();
+        let row = row.checked().unwrap();
+        assert_eq!(row.get_array("targets").unwrap(), &[cara.as_str().into()]);
+    }
     assert_eq!(
         first["reactions"],
         json!([{"emoji":"👍","count":1,"me":true}])

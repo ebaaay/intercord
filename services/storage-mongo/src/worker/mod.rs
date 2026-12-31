@@ -34,6 +34,7 @@ mod grants;
 mod host;
 mod init;
 mod invites;
+mod mentions;
 mod message_actions;
 mod message_changes;
 mod message_reactions;
@@ -210,6 +211,7 @@ const FEATURES: &[Feature] = &[
     message_reactions::FEATURE,
     moderation_commands::FEATURE,
     ownership::FEATURE,
+    mentions::FEATURE,
     pins::FEATURE,
     profiles::FEATURE,
     read_state::FEATURE,

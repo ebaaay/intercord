@@ -117,7 +117,8 @@ fn no_command_reads_the_rows_of_other_communities() {
     ));
     let thread = thread["thread"]["id"].as_str().unwrap().to_owned();
     ok(forum_reply("b", &thread, &test_nonce(), "Reply"));
-    let hello = ok(post("b", "Hello"))["message"]["id"].clone();
+    let ann = format!("Hello <@{}>", canonical(&id('a')));
+    let hello = ok(post("b", &ann))["message"]["id"].clone();
     let hello = hello.as_str().unwrap();
     ok(super::text_threads::start(
         "a",
@@ -150,7 +151,7 @@ fn no_command_reads_the_rows_of_other_communities() {
     let made = ok(invite("i-1"))["invite"]["id"].clone();
 
     let by = |op: &str, seed: &str| json!({"op":op,"session":hash(seed)});
-    let mut again = post("b", "Again");
+    let mut again = post("b", &format!("Again <@{}> @everyone", canonical(&id('a'))));
     again["nonce"] = json!(test_nonce());
     let mut admit = by("voice_admit", "a");
     admit["channel"] = json!("talk");

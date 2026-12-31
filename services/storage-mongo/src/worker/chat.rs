@@ -2,9 +2,9 @@
 //! together. A retry never advances the counter. `message_actions.rs` edits and
 //! deletes messages, and a deleted one keeps its sequence number for good.
 use super::{
-    attachment, changed, corrupt, message_reactions::Reaction, pairwise, rows, ClientSession,
-    DateTime, Document, Failure, Layout, Member, Membership, MongoResult, Reply, Store,
-    MAX_MEMBERS,
+    attachment, changed, corrupt, mentions, message_reactions::Reaction, pairwise, rows,
+    ClientSession, DateTime, Document, Failure, Layout, Member, Membership, MongoResult, Reply,
+    Store, MAX_MEMBERS,
 };
 use mongodb::bson::{doc, Bson};
 use serde::{de::Error as _, Deserialize, Deserializer, Serialize, Serializer};
@@ -151,7 +151,7 @@ impl<'de> Deserialize<'de> for MessageId {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub(super) struct PostRequest<'a> {
     pub(super) channel: &'a str,
     pub(super) author: &'a str,
@@ -160,6 +160,7 @@ pub(super) struct PostRequest<'a> {
     pub(super) content: &'a str,
     pub(super) attachments: &'a [String],
     pub(super) reply_to: Option<MessageId>,
+    pub(super) writer: mentions::Writer<'a>,
     pub(super) current: bool,
     pub(super) max_files: usize,
     pub(super) slowmode_seconds: u32,
@@ -740,6 +741,7 @@ impl Store<'_> {
             content,
             attachments,
             reply_to,
+            writer,
             current,
             max_files,
             slowmode_seconds,
@@ -864,6 +866,7 @@ impl Store<'_> {
             .session(&mut *session)
             .run()?;
         self.index_words(session, channel, seq, &msg)?;
+        self.mention(session, (channel, seq), &msg, writer)?;
         self.mark_attached(session, attachments)?;
         self.db
             .collection::<Document>("nonces")

@@ -8,6 +8,7 @@ export const channelPermissions = [
     { bit: 15n, name: "Attach Files", detail: "Add files to messages in text and announcement channels. This needs Send Messages too." },
     { bit: 16n, name: "Read Message History", detail: "Without this, text channels and forums stay closed." },
     { bit: 6n, name: "Add Reactions", detail: "Add an emoji that nobody has used on the message yet." },
+    { bit: 17n, name: "Mention @everyone and All Roles", detail: "Mention everyone or any role in a message. Without this, such a mention stays plain text." },
     { bit: 13n, name: "Manage Messages", detail: "Delete messages by other members. Posting in announcement channels needs this too." },
     { bit: 34n, name: "Manage Threads", detail: "Close, reopen and lock threads by other members." },
     { bit: 51n, name: "Pin Messages", detail: "Allows pinning and unpinning messages." },

@@ -339,6 +339,8 @@ pub(in crate::worker) struct Survey<'a> {
     removed_reactions: HashMap<Removal, i64>,
     /// Pinned messages of each channel, with who pinned them and when.
     pins: HashMap<Name, Vec<(i64, Name, DateTime)>>,
+    /// Whom each message mentions: the author and the members.
+    mentions: HashMap<(Name, i64), (Name, Vec<Name>)>,
     /// How many more times the audit log says pinned than unpinned.
     /// And the first entry about it.
     pins_logged: HashMap<(Name, i64), (i64, DateTime)>,
@@ -427,6 +429,7 @@ impl<'a> Survey<'a> {
             removals: HashMap::new(),
             removed_reactions: HashMap::new(),
             pins: HashMap::new(),
+            mentions: HashMap::new(),
             pins_logged: HashMap::new(),
             last_logged: None,
             reads: Vec::new(),

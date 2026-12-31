@@ -27,6 +27,7 @@ pub const SEND_MESSAGES: u64 = 1 << 11;
 pub const MANAGE_MESSAGES: u64 = 1 << 13;
 pub const ATTACH_FILES: u64 = 1 << 15;
 pub const READ_MESSAGE_HISTORY: u64 = 1 << 16;
+pub const MENTION_EVERYONE: u64 = 1 << 17;
 pub const CONNECT: u64 = 1 << 20;
 pub const SPEAK: u64 = 1 << 21;
 pub const MANAGE_ROLES: u64 = 1 << 28;
@@ -55,6 +56,7 @@ const ROLE_EDITOR_BITS: u64 = CREATE_INSTANT_INVITE
     | MANAGE_MESSAGES
     | ATTACH_FILES
     | READ_MESSAGE_HISTORY
+    | MENTION_EVERYONE
     | CONNECT
     | SPEAK
     | MANAGE_ROLES
@@ -68,7 +70,6 @@ const ROLE_EDITOR_BITS: u64 = CREATE_INSTANT_INVITE
 // Named for later features. Nothing checks these yet.
 pub const STREAM: u64 = 1 << 9;
 pub const EMBED_LINKS: u64 = 1 << 14;
-pub const MENTION_EVERYONE: u64 = 1 << 17;
 pub const MUTE_MEMBERS: u64 = 1 << 22;
 pub const MOVE_MEMBERS: u64 = 1 << 24;
 pub const MANAGE_WEBHOOKS: u64 = 1 << 29;

@@ -1045,6 +1045,21 @@ pub(in crate::worker) fn message_pins(survey: &mut Survey<'_>, row: &Document) -
     Ok(())
 }
 
+pub(in crate::worker) fn message_mentions(
+    survey: &mut Survey<'_>,
+    row: &Document,
+) -> MongoResult<()> {
+    let channel = text(id(row)?, "channel")?;
+    require(valid_id(channel))?;
+    let (seq, row) = survey.layout.mentioned(row, channel)?;
+    let members = row.targets.iter().filter(|target| pairwise(target));
+    let members = members.map(|member| survey.name(member)).collect();
+    let place = (survey.name(channel), seq);
+    let mentioned = (survey.name(&row.author), members);
+    survey.mentions.insert(place, mentioned);
+    Ok(())
+}
+
 /// The row without a member counts the emoji of all others.
 pub(in crate::worker) fn message_reactions(
     survey: &mut Survey<'_>,
