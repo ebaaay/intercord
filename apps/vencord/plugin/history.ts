@@ -6,6 +6,7 @@ import { readAttachmentFile, uploadName } from "./attachment";
 import { refusedByHost, uploadDraftAttachments, type Draft } from "./draft";
 import { applyWishes, createWishes, grant, sameEmoji, withReactions, type Wish } from "./membershipReactions";
 import { applyHistoryChanges, createHistorySync, guardHistoryWrite, memberHistoryRefreshHasGap, mergeHistoryPages, refreshHistory } from "./historySync";
+import { AutoModBlock } from "./autoModBlock";
 import { unlessLimited } from "./rateLimit";
 import type { Room } from "./room";
 import { refreshWhenShown } from "./shownRefresh";
@@ -395,15 +396,16 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
             }
             return result;
         } catch (error) {
+            if (error instanceof AutoModBlock) attempts.current.delete(key);
             session?.check();
             throw error;
         }
     }
     function edit(message: Message, content: string) {
         return sync.write(
-            () => session ? attempt(["edit", message.id, content, message.editedAt], nonce =>
-                Native.edit(address, origin, id, channel.id, message.id, content, undefined, session.visit, nonce))
-                : Native.edit(address, origin, id, channel.id, message.id, content, message.discordId),
+            () => session ? attempt(["edit", message.id, content, message.editedAt], async nonce =>
+                unlessLimited(await Native.edit(address, origin, id, channel.id, message.id, content, undefined, session.visit, nonce)))
+                : Native.edit(address, origin, id, channel.id, message.id, content, message.discordId).then(result => unlessLimited(result)),
             saved => setMessages(old => old?.map(m => m.id === saved.id ? { ...saved, discordId: m.discordId, ...m.reactions && { reactions: m.reactions } } : m)),
             refresh
         );

@@ -11,6 +11,8 @@ export const methods = ["GET", "POST", "PATCH", "PUT", "DELETE", "HEAD", "get"];
 
 // [feature, method, path, body]
 export const requests = [
+    ["autoMod", "GET", base + "/automod"],
+    ["autoMod", "PUT", base + "/automod", { revision: 0, rules: [], request_id: "n" }],
     ["chat", "GET", base + "/channels"],
     ["chat", "GET", base + "/directory"],
     ["chat", "GET", base + "/directory?known=" + "aB3_".repeat(264)],

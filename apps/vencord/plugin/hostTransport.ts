@@ -11,6 +11,7 @@ import WebSocket from "ws";
 import { BadRequestResponse, ForbiddenResponse, FullResponse, InvalidResponse, NonceConflict, NotFoundResponse, TooLargeResponse, UnauthorizedResponse, UnavailableResponse, UnreadyResponse } from "./chat";
 import type { MemberLiveHandlers, MemberLiveSocket } from "./desktopMembership";
 import { SearchWordsResponse } from "./membershipSearch";
+import { autoModTextWrite, parseAutoModBlock } from "./autoModBlock";
 import { parseRateLimit, RateLimitedResponse, UntimedLimitResponse } from "./rateLimit";
 import type { Transfer } from "./uploads";
 import { record } from "./validation";
@@ -54,13 +55,13 @@ export const publicLookup: LookupFunction = (hostname, options, callback) => {
 };
 
 // What a refusal says beyond its status. Read no more than that needs.
-async function smallAnswer(response: AsyncIterable<Buffer>): Promise<unknown> {
+async function smallAnswer(response: AsyncIterable<Buffer>, limit = 1024): Promise<unknown> {
     try {
         const chunks: Buffer[] = [];
         let size = 0;
         for await (const chunk of response) {
             size += chunk.length;
-            if (size > 1024) throw new Error();
+            if (size > limit) throw new Error();
             chunks.push(chunk);
         }
         return JSON.parse(Buffer.concat(chunks).toString());
@@ -131,6 +132,11 @@ export function requestJson(options: https.RequestOptions, signal: AbortSignal, 
             if (member && token && response.statusCode === 422 && options.path?.endsWith("/search")) {
                 void smallAnswer(response).then(doc => reject(record(doc) && doc.code === "search_too_many_words" ?
                     new SearchWordsResponse() : new InvalidResponse()));
+                return;
+            }
+            if (member && token && response.statusCode === 422 && autoModTextWrite(options.method, options.path)) {
+                void smallAnswer(response, 2048).then(doc => reject(parseAutoModBlock(response.statusCode, doc) ??
+                    new InvalidResponse("Unexpected HTTP status 422")));
                 return;
             }
             if (response.statusCode !== 200) {

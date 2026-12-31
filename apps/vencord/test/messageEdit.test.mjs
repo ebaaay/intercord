@@ -4,6 +4,8 @@ import test from "node:test";
 import { runInNewContext } from "node:vm";
 import ts from "typescript";
 
+import { AutoModBlock } from "../plugin/autoModBlock.ts";
+
 // Run only the local row. Capture the controls it gives the host without mounting Discord.
 function fixture() {
     const source = readFileSync(new URL("../plugin/DiscordMessage.tsx", import.meta.url), "utf8");
@@ -24,7 +26,7 @@ function fixture() {
     let native;
     const stub = () => {};
     const host = {
-        getUserSettingLazy: stub, findByCodeLazy: stub, findComponentByCodeLazy: stub,
+        AutoModBlock, getUserSettingLazy: stub, findByCodeLazy: stub, findComponentByCodeLazy: stub,
         findByPropsLazy: stub, findExportedComponentLazy: stub, IconUtils: { getDefaultAvatarURL: stub },
         getIntlMessage: key => key, authorColor: () => ({}), TextArea: "input", Button: "button",
         useRef(value) { return state[cursor++] ??= { current: value }; },
@@ -125,6 +127,16 @@ test("finishing an old save cannot close or steal focus from a new editor", asyn
         assert.equal(row.editor?.input.value, transition === "replace" ? "Second" : undefined);
         assert.equal(row.focuses, transition === "rename" ? 1 : 0);
     }
+});
+
+test("a refused edit keeps its text and announces the host message", async () => {
+    const actions = { edit: async () => { throw new AutoModBlock("Use different words."); } };
+    const render = fixture();
+    render(actions).menu.edit();
+    render(actions).editor.input.onChange("My draft");
+    await render(actions).editor.save.onClick();
+    assert.equal(render(actions).editor.input.value, "My draft");
+    assert.equal(render(actions).editor.input.error, "Use different words.");
 });
 
 test("members edit only their own messages, and only a manager removes the messages of others", () => {
