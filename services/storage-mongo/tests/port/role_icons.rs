@@ -218,6 +218,8 @@ fn an_icon_follows_the_rank_and_survives_a_crash() {
         ("bob", "low", Some("one"), Some("one"), "b-1"),
         ("ann", "high", None, Some("one"), "b-1"),
         ("ann", "low", None, Some("one"), "b-1"),
+        // Only the role differs.
+        ("ann", "low", None, Some("high"), "a-1"),
         ("bob", "low", None, Some("two"), "b-2"),
         ("bob", "low", None, None, "b-2"),
         ("bob", "low", Some("🛡️"), Some("two"), "b-2"),
@@ -232,6 +234,8 @@ fn an_icon_follows_the_rank_and_survives_a_crash() {
     let emoji = set("bob", "low", Some("one"), Some("🛡"), "b-3");
     assert_eq!(port.send(emoji.clone()), done(Some("🛡️"), true, false));
     assert_eq!(port.send(emoji), done(Some("🛡️"), true, true));
+    let other_emoji = set("bob", "low", Some("one"), Some("🎉"), "b-3");
+    port.reject(other_emoji, "conflict");
     seen(&mut other, "cat-2", "low", Some("🛡️"));
     let row = icons(&db).find_one(doc! {"_id.role":"low"}).run().checked();
     let row = row.unwrap();
