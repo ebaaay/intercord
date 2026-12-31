@@ -1,3 +1,4 @@
+import type { IconCommunity } from "./communityIconCache";
 import { type Connection, BadRequestResponse, createChat, ForbiddenResponse, NonceConflict, NotFoundResponse, type Removal, UnauthorizedResponse, UnavailableResponse } from "./chat";
 import { createHostSessionCoordinator } from "./hostSessionCoordinator";
 import { parseOffer, type WireFormat } from "./identityWire";
@@ -29,7 +30,7 @@ import { createUploads } from "./uploads";
 type CommunityLocation = { domain: string; origin: string; id: string; name: string; };
 // `issuer` is the sign-in service the person will use. The lab has none to name.
 // `invites` is set if members can make and manage invites here.
-type Destination = CommunityLocation & { direct: boolean; issuer?: string; invites?: true; aliases?: string[]; };
+type Destination = CommunityLocation & Pick<IconCommunity, "communityIcon"> & { direct: boolean; issuer?: string; invites?: true; aliases?: string[]; };
 export type MembershipObservation =
     | ({ state: "ready"; } & Destination)
     // Still signed in from an earlier visit.
@@ -506,7 +507,7 @@ export function createDesktopMembership(driver: Driver) {
             stopWatching = onPageEnd(sender, () => close());
             // Another Discord account never meets this one's sessions.
             endKept(sender, entry => entry.accountId !== accountId);
-            const { origin, id, name, membership, signIn, invites, aliases } = await driver.anonymous.discover(address);
+            const { origin, id, name, membership, signIn, invites, aliases, communityIcon } = await driver.anonymous.discover(address);
             controller.signal.throwIfAborted();
             const location = { domain, origin, id, name };
             // A community that moved is another one and needs a new approval.
@@ -526,7 +527,7 @@ export function createDesktopMembership(driver: Driver) {
                 return { state: "untrusted", ...location };
             }
             const destination = { ...location, direct: membership.direct, ...driver.issuer && { issuer: driver.issuer },
-                ...invites && { invites: true as const }, ...aliases && { aliases } };
+                ...communityIcon && { communityIcon }, ...invites && { invites: true as const }, ...aliases && { aliases } };
             const earlier = take(sender, key);
             const status = earlier?.session.status();
             if (earlier && status?.state === "active") {
@@ -573,7 +574,7 @@ export function createDesktopMembership(driver: Driver) {
             return [...open, ...kept.get(sender)?.entries.values() ?? []].flatMap(({ address, session }) => {
                 const status = session.status();
                 return status.state === "active"
-                    ? [{ address, memberId: status.memberId, name: session.target.name, origin: session.target.origin }] : [];
+                    ? [{ address, memberId: status.memberId, name: session.target.name, id: session.target.id, origin: session.target.origin }] : [];
             });
         },
         signOut: (sender: Sender, visit: string) => end(sender, visit, "device"),

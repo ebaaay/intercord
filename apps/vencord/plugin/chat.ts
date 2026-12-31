@@ -633,6 +633,7 @@ type MemberPin = {
 };
 
 export interface Connection {
+    icon?(hostname: string, path: string, hash: string): Promise<import("./communityIconCache").IconImage | "missing">;
     request(hostname: string, path: string, maxBytes: number, write?: Write): Promise<unknown>;
     canSend: boolean;
     member?: MemberPin;

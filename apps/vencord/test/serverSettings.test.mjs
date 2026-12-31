@@ -69,7 +69,7 @@ async function open({ read, save, sections, loaded } = {}, server = manager) {
 
 test("the settings load, and the bar appears only while something is changed", async () => {
     const screen = await open();
-    assert.match(screen.ui.text(), /Server settings Retro Games/);
+    assert.match(screen.ui.text().replace(/\s+/g, " "), /Server settings Retro Games/);
     assert.deepEqual([NAME, DESCRIPTION, INVITE].map(screen.value), ["Retro Games", "Classic games", false]);
     assert.equal(screen.bar(), undefined);
 
@@ -492,7 +492,7 @@ test("the window lists only the sections of this member, and follows a change of
     assert.deepEqual(marked(), ["Two"]);
     assert.match(screen.ui.text(), /The page Two/);
     await screen.directory({ name: "Arcade", one: true });
-    assert.match(screen.ui.text(), /Server settings Arcade.*The page One/);
+    assert.match(screen.ui.text().replace(/\s+/g, " "), /Server settings Arcade.*The page One/);
     // One section needs no list.
     assert.deepEqual(listed(), []);
     await screen.directory({ name: "Arcade" });

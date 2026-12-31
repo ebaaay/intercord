@@ -1,5 +1,5 @@
 import { parseAttachmentLimits } from "./attachment";
-import { parseAddress, parseBranding, parseDiscovery, parseMembership, parseMetadata, parseSignIn, parseVoiceChatCapability } from "./protocol";
+import { parseAddress, parseBranding, parseCommunityIcon, parseDiscovery, parseMembership, parseMetadata, parseSignIn, parseVoiceChatCapability } from "./protocol";
 import { parseSnapshotMetadata } from "./snapshot";
 import { record } from "./validation";
 
@@ -19,6 +19,7 @@ export async function resolveCommunity(address: string, getJson: GetJson) {
     const metadata = await getJson(new URL(origin).hostname, `/v1/communities/${id}`);
     const name = parseMetadata(metadata, id);
     const branding = parseBranding(metadata);
+    const communityIcon = parseCommunityIcon(metadata);
     const guildSnapshot = parseSnapshotMetadata(metadata);
     const voiceChat = parseVoiceChatCapability(metadata);
     let messageActions: { version: 1; } | undefined;
@@ -114,6 +115,7 @@ export async function resolveCommunity(address: string, getJson: GetJson) {
     }
     return {
         domain, origin, id, name, ...branding && { branding }, ...membership && { membership }, ...signIn && { signIn }, ...guildSnapshot && { guildSnapshot },
+        ...communityIcon && { communityIcon },
         ...aliases.length > 1 && { aliases },
         ...messageActions && { messageActions }, ...liveDelivery && { liveDelivery },
         ...historyPagination && { historyPagination }, ...messageAttachments && { messageAttachments },

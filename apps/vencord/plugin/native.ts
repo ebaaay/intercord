@@ -20,7 +20,8 @@ import type { RoleAction } from "./membershipRoles";
 import type { CommunitySettings, SettingsValues } from "./membershipSettings";
 import type { VoiceGrant, VoiceLease } from "./membershipVoice";
 import * as pairingBrowser from "./pairingBrowser";
-import { parseAddress } from "./protocol";
+import { httpsOrigin, iconHash, parseAddress } from "./protocol";
+import { readCommunityIcon } from "./nativeCommunityIcon";
 import { reportLimit } from "./rateLimit";
 import { signInOrigin } from "./signInOrigin";
 import { identifier, record } from "./validation";
@@ -38,15 +39,22 @@ function connect(address: string): Connection {
     if (route && (!isIPv4(route.ip) || !new X509Certificate(route.ca).ca)) throw new Error("Invalid lab route");
     const token = route?.token;
     const canSend = typeof token === "string" && /^[A-Za-z0-9_-]{32,128}$/.test(token);
+    function hostOptions(hostname: string): https.RequestOptions {
+        if (route && hostname !== LAB_HOST) throw new Error("Unexpected lab origin");
+        return {
+            port: 443, agent: false, signal, rejectUnauthorized: true,
+            ...route ? { hostname: route.ip, servername: LAB_HOST, ca: route.ca } : { hostname, lookup: publicLookup }
+        };
+    }
     return {
         canSend,
+        icon: (hostname, path, hash) => readCommunityIcon({
+            ...hostOptions(hostname), path, headers: route ? { Host: LAB_HOST } : undefined
+        }, hash),
         request(hostname, path, maxBytes, write) {
-            if (route && hostname !== LAB_HOST) throw new Error("Unexpected lab origin");
             if (write && (!route || !canSend)) throw new Error("Read-only community");
             const options: https.RequestOptions = {
-                path, port: 443, agent: false, signal, rejectUnauthorized: true,
-                method: write?.method ?? "GET",
-                ...route ? { hostname: route.ip, servername: LAB_HOST, ca: route.ca } : { hostname, lookup: publicLookup },
+                ...hostOptions(hostname), path, method: write?.method ?? "GET",
                 headers: {
                     Accept: "application/json",
                     ...route && { Host: LAB_HOST },
@@ -66,6 +74,11 @@ const route = lab ? noMemberRoute : identityLab ? identityLab.route : createMemb
 const membership = createDesktopMembership({ anonymous: chat, connect, ...route });
 
 type Event = { sender: Sender; };
+
+export async function communityIcon(_: Event, address: string, origin: string, id: string, hash: string) {
+    if (!iconHash(hash)) throw new Error("Invalid icon hash");
+    return connect(address).icon?.(new URL(httpsOrigin(origin)).hostname, `/v1/communities/${identifier(id)}/icon/${hash}`, hash);
+}
 
 export async function observe(event: Event, visit: string, accountId: string, address: string) {
     return membership.observe(event, visit, accountId, address);

@@ -26,6 +26,7 @@ import { focusView } from "./rowFocus";
 import { createDirectoryRefresh, reconcileDirectory, withNewest } from "./directoryRefresh";
 import { createDirectoryTimer } from "./directoryTimer";
 import { createSpread } from "./liveSpread";
+import { rememberIcon } from "./CommunityIcon";
 import { refreshWhenShown } from "./shownRefresh";
 import { useTimeoutEnd } from "./TimeoutNotice";
 import type { Directory, OwnershipSummary, OwnershipView } from "./room";
@@ -99,6 +100,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
     const source = view?.source;
     const server = view?.server;
     const channel = view?.channel;
+    useLayoutEffect(() => { if (source) void rememberIcon(accountId, address, source); }, [accountId, address, source]);
     const publicWeb = !session && server?.liveDelivery?.publicStream === 1 ? webLive : undefined;
     const publicHistory = publicWeb && channel && channel.type !== "forum" && channel.type !== "voice";
     const visible = useRef(server);
@@ -295,7 +297,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
     const loaded = !!server;
     useEffect(() => {
         if (!session || !visible.current) return;
-        const source = settings.current = createSettingsSource(session, visible.current, () => refreshDirectory.current());
+        const source = settings.current = createSettingsSource(session, visible.current, () => refreshDirectory.current(), address);
         const withdraw = [offerSettings(address, source), offerModeration(ids, source), offerOwnership(ids, {
             source, agreed, current: () => shownOwnership.current,
             changed() {
