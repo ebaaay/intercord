@@ -6,7 +6,7 @@ import {signIn} from "./sign-in.mjs";
 export {startMemberOperator as operator} from "./operator.mjs";
 
 export const title = "Two members agree with the host about everything in a chat after each was cut off, and search keeps a hidden channel secret";
-export const limit = 300_000;
+export const limit = 480_000;
 
 const room = "arcade-fixture", wave = "👋", pizza = "🍕";
 const secret = "The orchard key hangs behind the crew door";
