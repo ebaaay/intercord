@@ -5,7 +5,7 @@ import type { Message } from "./chat";
 import { readAttachmentFile, uploadName } from "./attachment";
 import { refusedByHost, uploadDraftAttachments, type Draft } from "./draft";
 import { applyWishes, createWishes, grant, sameEmoji, withReactions, type Wish } from "./membershipReactions";
-import { applyHistoryChanges, createHistorySync, guardHistoryWrite, memberHistoryRefreshHasGap, mergeHistoryPages, refreshHistory } from "./historySync";
+import { applyHistoryChanges, createHistorySync, guardHistoryWrite, memberHistoryRefreshHasGap, mergeHistoryPages, refreshHistory, type TouchedMessages, touchMessages } from "./historySync";
 import { AutoModBlock } from "./autoModBlock";
 import { mentionWire } from "./mentions";
 import { unlessLimited } from "./rateLimit";
@@ -34,7 +34,7 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
     const announced = useRef(false);
     const [pinState, setPinState] = useState<{ allowed: boolean; change: string; }>();
     const [canManage, setCanManage] = useState(false);
-    const [change, setChange] = useState<string>();
+    const [touched, setTouched] = useState<TouchedMessages>({ messages: {} });
     const people = useRef(members);
     people.current = members;
     const loaded = useRef<Message[] | undefined>(undefined);
@@ -155,7 +155,7 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
                 const changes = Array.isArray(result) ? undefined : result.changes;
                 if (changes) {
                     lastChange.current = changes.latest;
-                    setChange(changes.latest);
+                    setTouched(old => touchMessages(old, changes, since));
                     setCanManage(changes.canManage);
                     setPinState(changes.canPin === undefined ? undefined : { allowed: changes.canPin, change: changes.latest });
                 }
@@ -445,6 +445,7 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
             throw error;
         }
     }
+    const changeOf = (message: string) => touched.messages[message] ?? touched.any;
     async function reactors(message: Message, emoji: string, after?: string) {
         try {
             return unlessLimited(await Native.reactors(address, origin, id, channel.id, message.id, emoji, after, session?.visit));
@@ -488,7 +489,7 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
         confirmDeleted();
     }
     return {
-        messages: shown, offline, refresh, addRefused, older, loadOlder, authors: pageAuthors, canManage, pinState, change, reactors,
+        messages: shown, offline, refresh, addRefused, older, loadOlder, authors: pageAuthors, canManage, pinState, changeOf, reactors,
         send: guardHistoryWrite(viewOpen, send),
         edit: guardHistoryWrite(viewOpen, edit),
         react: guardHistoryWrite(viewOpen, react),

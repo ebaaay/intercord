@@ -122,6 +122,10 @@ export async function run({client, session, bridge, operators: [operator]}) {
   const current = emoji => choice(emoji).evaluate(node => node === node.ownerDocument.activeElement && node.getAttribute("aria-current") === "true");
   const focused = () => dialog.evaluate(({ownerDocument: {activeElement}}) => activeElement?.getAttribute("aria-label") ?? activeElement?.tagName);
   const openMenu = id => row(id).getByRole("article").click({button: "right"});
+  const after = async item => {
+    const items = await client.menuItems();
+    return items[items.indexOf(item) + 1];
+  };
   const atRow = () => row(post.id).evaluate(item => item.contains(item.ownerDocument.activeElement));
 
   await openMenu(quiet.id);
@@ -129,6 +133,7 @@ export async function run({client, session, bridge, operators: [operator]}) {
   await client.closeMenu();
   await openMenu(post.id);
   assert.ok(!(await client.menuItems()).includes("Remove All Reactions"), "A member may not remove everyone's reactions");
+  assert.equal(await after("Add Reaction"), "View Reactions", "The list must be beside the other reaction entry");
   await client.choose("View Reactions");
   await client.eventually(async () => (await people()).length, 1, "One member used the first emoji");
   await client.eventually(() => current(thumb), true, "The dialog must start at the chosen emoji");
@@ -168,6 +173,7 @@ export async function run({client, session, bridge, operators: [operator]}) {
   // The menu takes the right up as soon as the next page has it.
   await openMenu(post.id);
   await client.menu.getByRole("menuitem", {name: "Remove All Reactions", exact: true}).waitFor();
+  assert.equal(await after("Remove All Reactions"), "Delete Message", "The removal must be beside the deletion");
   await client.choose("Remove All Reactions");
   await question.waitFor();
   await page.keyboard.press("Escape");

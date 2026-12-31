@@ -18,8 +18,8 @@ interface View {
     members: Member[];
     // With MANAGE_MESSAGES, and only outside a timeout. The host decides anyway.
     managed: boolean;
-    // The host's marker of the channel's last change. The same count can stand for other members.
-    change?: string;
+    // The host's marker of the last change that may concern the message. The same count can stand for other members.
+    changeOf: (message: string) => string | undefined;
     reactors: (message: Message, emoji: string, after?: string) => Promise<ReactorsPage>;
     // One member's reaction, or without an emoji all of the message.
     remove: (message: Message, emoji?: string, member?: string) => Promise<void>;
@@ -154,11 +154,13 @@ function ReactionsDialog({ modal, store, id }: DialogProps) {
 function Reactors({ message, emoji, view, body, used }: {
     message: Message; emoji: string; view: View; body: React.RefObject<HTMLDivElement | null>; used: React.RefObject<Used>;
 }) {
-    const { managed, change } = view;
+    const { managed } = view, change = view.changeOf(message.id);
     const [page, setPage] = useState<ReactorsPage>();
     const [busy, setBusy] = useState(true);
     const [removing, setRemoving] = useState<string>();
-    const [failure, setFailure] = useState<{ text: string; retry?: "all" | "more"; }>();
+    const [failure, setFailure] = useState<{ text: string; retry: "all" | "more"; }>();
+    // Apart from the failed read, whose Retry must stay while the list is old.
+    const [refusal, setRefusal] = useState<string>();
     const work = useRef({ active: false, busy: false, stale: false, removing: false, pages: 1 }).current;
     const people = useMemo(() => new Map(view.members.map(member => [member.id, member])), [view.members]);
 
@@ -169,6 +171,7 @@ function Reactors({ message, emoji, view, body, used }: {
         work.stale = false;
         setBusy(true);
         setFailure(undefined);
+        setRefusal(undefined);
         let next = from;
         try {
             for (let i = 0; i < (from ? 1 : work.pages); i++) {
@@ -204,14 +207,14 @@ function Reactors({ message, emoji, view, body, used }: {
         if (work.removing) return;
         work.removing = true;
         setRemoving(member);
-        setFailure(undefined);
+        setRefusal(undefined);
         try {
             await view.remove(message, emoji, member);
             if (work.active) setPage(old => old && { ...old, members: old.members.filter(id => id !== member) });
         } catch (error) {
             const text = reactionError(error);
             // Nobody sees this list any more, and silence would look like success.
-            if (work.active) setFailure({ text });
+            if (work.active) setRefusal(text);
             else showToast({ text, variant: "critical" });
         } finally {
             work.removing = false;
@@ -245,9 +248,10 @@ function Reactors({ message, emoji, view, body, used }: {
         </ul>}
         <p role="status">{busy ? page ? "" : "Loading who reacted…" : page?.members.length === 0 && "Nobody has this reaction any more."}</p>
         {failure && <p role="alert">{failure.text}</p>}
-        {(failure?.retry || page?.next) && <Button size="small" variant="secondary" aria-disabled={busy}
+        {refusal && <p role="alert">{refusal}</p>}
+        {(failure || page?.next) && <Button size="small" variant="secondary" aria-disabled={busy}
             onClick={() => void load(failure?.retry === "all" ? undefined : page)}>
-            {failure?.retry ? "Retry" : busy ? "Loading…" : "Load more"}
+            {failure ? "Retry" : busy ? "Loading…" : "Load more"}
         </Button>}
     </section>;
 }
