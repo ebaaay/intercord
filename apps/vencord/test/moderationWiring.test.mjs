@@ -84,6 +84,26 @@ test("only who may ban is offered the Bans page", () => {
     assert.ok(!settingsSections.find(section => section.id === "bans").offered({ name: "Public" }));
 });
 
+test("Audit Log closes when the right is lost and requires a supporting host", async () => {
+    const ui = createRuntime();
+    const { SettingsScreen, createSettingsSource } = ui.load("SettingsScreen.tsx", "", { ScrollerAuto: "scroller" });
+    const allowed = { ...server({ viewAuditLog: true }), auditLog: { version: 1 } };
+    const calls = [];
+    const source = createSettingsSource({ async auditLog(query) { calls.push(query); return { entries: [], next: null }; } }, allowed, () => {});
+    ui.render(SettingsScreen, { modal: {}, source, onLeave() {} });
+    await ui.settle();
+    assert.equal(ui.all(({ type }) => type === "scroller").length, 1);
+    assert.equal(calls.length, 1);
+    source.update({ ...allowed, can: { viewAuditLog: false } });
+    await ui.settle();
+    assert.equal(ui.all(({ type }) => type === "scroller").length, 0);
+    assert.doesNotMatch(ui.text(), /Audit Log/);
+    source.update({ ...allowed, auditLog: undefined });
+    await ui.settle();
+    assert.doesNotMatch(ui.text(), /Audit Log/);
+    assert.equal(calls.length, 1);
+});
+
 test("an open community offers moderation with its newest directory, until it closes", async () => {
     let name = "Retro Games";
     const notices = [], offers = [];

@@ -19,10 +19,12 @@ import { forgetInvite, waitingInvite } from "./inviteCodes";
 import { pastedInvite } from "./inviteTarget";
 import { joinDisclosure, memberLabels } from "./memberProfile";
 import { failureText } from "./signInFailure";
+import { unlessLimited } from "./rateLimit";
 import { record } from "./validation";
 import type { EditableChannel, OwnerChannelSnapshot } from "./channelCatalog";
 import type { ChannelPermissions } from "./channelRules";
 import type { ChannelAction, ChannelResult, StoredChannel } from "./membershipChannelEditor";
+import type { AuditPage, AuditQuery } from "./membershipAudit";
 import type { BanPage, ModerationAction, ModerationResult } from "./membershipModeration";
 import type { CommunitySettings, SettingsResult, SettingsValues } from "./membershipSettings";
 import type { RoleAction, RoleResult } from "./membershipRoles";
@@ -107,6 +109,7 @@ export interface MemberVisit {
     timeouts: () => Promise<TimeoutState | undefined>;
     moderate: (action: ModerationAction, requestId: string) => Promise<ModerationResult>;
     bans: (after?: string) => Promise<BanPage | undefined>;
+    auditLog: (query: AuditQuery) => Promise<AuditPage | undefined>;
     // The community's name changed while this visit is open.
     renamed: (name: string) => void;
     readChannel: (id: string) => Promise<StoredChannel | undefined>;
@@ -474,6 +477,10 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
             bans(after?: string) {
                 if (current !== screen) return Promise.reject(new Error("No member session"));
                 return bridge.bans(visit, after).catch(reconcileSession);
+            },
+            auditLog(query: AuditQuery) {
+                if (current !== screen) return Promise.reject(new Error("No member session"));
+                return bridge.auditLog(visit, query).then(result => unlessLimited(result)).catch(reconcileSession);
             },
             renamed(name: string) {
                 if (current !== screen || !destination || destination.name === name) return;
