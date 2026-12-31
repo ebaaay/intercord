@@ -916,6 +916,26 @@ defmodule Intercord.Gateway.MemberGatewayTest do
     refute_received {:"$gen_call", _, _}
   end
 
+  test "a host whose clock is a little behind the sign-in service still accepts a new proof", %{
+    private: key,
+    config: config
+  } do
+    now = System.system_time(:millisecond)
+
+    for proof <- [
+          issue(key, "m_" <> random(), iat: now + 4_000),
+          issue_bound(key, "m_" <> random(), iat: now + 4_000),
+          issue_legacy(key, "m_" <> random(), iat: now + 4_000)
+        ] do
+      assert {:ok, verified} = MemberProof.verify(config, proof.token)
+      # The offer made from it keeps the same times.
+      assert {:ok, _} = MemberProof.accept(config, MemberProof.offer(config, verified, 0), 0)
+    end
+
+    late = issue(key, "m_" <> random(), iat: now + 60_000)
+    assert MemberProof.verify(config, late.token) == {:error, 401}
+  end
+
   test "invalidated and fresh grants cannot be confused or redirected", %{private: key} do
     member = "m_" <> random()
     proof = issue(key, member, intent: "resume")
