@@ -123,7 +123,7 @@ const REFUSALS: &[(&str, &str)] = &[
          [--description <text>]\n       intercord-mongo --owner-invite\n       \
          intercord-mongo --verify\n       \
          intercord-mongo --backup <directory>\n       \
-         intercord-mongo --check-backup <backup>\n\n\
+         intercord-mongo --check-backup <backup> [<earlier backup>]\n\n\
          --join applies once the owner has joined with the invite that --init shows:\n  \
          --join open    anyone can join\n  \
          --join invite  people need an invite, which the owner can create through the host",
