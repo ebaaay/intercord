@@ -211,6 +211,8 @@ fn no_command_reads_the_rows_of_other_communities() {
     );
     channels[0]["topic"] = json!("Another topic");
     add_neighbours(&db);
+    let mut everything = page("b", "general");
+    everything["with"] = json!(["reactions", "pins", "mentions"]);
     let requests = [
         json!({"op":"ping"}),
         json!({"op":"settings"}),
@@ -226,7 +228,7 @@ fn no_command_reads_the_rows_of_other_communities() {
         history("b"),
         history_page("b", None),
         again,
-        page("b", "general"),
+        everything,
         json!({"op":"search","session":hash("b"),"content":"Hello","author":id('b')}),
         discord_history::page("b", COMMUNITY, "general", 4),
         reaction,

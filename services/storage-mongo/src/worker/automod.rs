@@ -474,7 +474,7 @@ mod tests {
         author before bucket channel color contentType current cursor data digest direct discord_id \
         duration_seconds emoji expires generation give guild hoist invite known limit locked marks \
         max_age max_uses member mentionAuthor message next nonce parent permissions pinned post private profiles \
-        proof reacted replyTo request_id revision role scoped seat seats session sessions since sort \
+        proof reacted replyTo request_id revision role roleIds scoped seat seats session sessions since sort \
         tag tags target target_generation thread type visibility with";
     /// The port test `every_way_to_write_refuses_a_text_and_keeps_nothing_of_it`
     /// sends each of these.

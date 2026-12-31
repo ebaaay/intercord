@@ -20,7 +20,7 @@ use super::{
     wire::{optional_non_null, request, Digest},
     ClientSession, DateTime, Document, Failure, MongoResult, Reply, Store,
 };
-use intercord_storage::roles::{self, Action};
+use intercord_storage::roles::{self, Action, Config};
 use mongodb::bson::{doc, Bson};
 use serde::{de::Error as _, Deserialize, Deserializer, Serialize};
 use serde_json::json;
@@ -66,6 +66,7 @@ pub(super) struct MessagePage {
 pub(super) enum Extra {
     Reactions,
     Pins,
+    Mentions,
 }
 
 fn extras<'de, D: Deserializer<'de>>(input: D) -> Result<BTreeSet<Extra>, D::Error> {
@@ -82,7 +83,7 @@ request!(
     "message_page",
     optional: ["before", "since", "with"],
     example: { "session": "b".repeat(64), "channel": "general", "before": 50, "since": "0",
-        "with": ["reactions", "pins"] }
+        "with": ["reactions", "pins", "mentions"] }
 );
 
 #[derive(Deserialize)]
@@ -195,6 +196,10 @@ impl MemberCommand for MessagePage {
             manages,
             reactions: reactions.then_some(ctx.actor.member.as_str()),
             can_pin,
+            mentions: input
+                .with
+                .contains(&Extra::Mentions)
+                .then_some(&granted.config),
         };
         ctx.store.message_page(ctx.session, input, viewer)
     }
@@ -268,6 +273,8 @@ struct Viewer<'a> {
     reactions: Option<&'a str>,
     /// Whether they may pin, if the page shows what is pinned.
     can_pin: Option<bool>,
+    /// The roles that exist, if the page shows who is mentioned.
+    mentions: Option<&'a Config>,
 }
 
 /// Whether the member may delete the messages of others in this channel.
@@ -378,6 +385,12 @@ impl Store<'_> {
             for (seq, message) in &mut numbered {
                 message.pinned = pinned.contains(seq);
             }
+        }
+        if let Some(config) = viewer.mentions {
+            let shown = messages.iter_mut().chain(&mut changes.updated);
+            let numbered = shown.map(|message| Ok((message.number()?, message)));
+            let numbered = numbered.collect::<MongoResult<_>>()?;
+            self.add_mentions(session, channel, config, numbered)?;
         }
         if !request.with.is_empty() {
             changes = changes.bounded()?;
@@ -643,9 +656,9 @@ fn page_reply(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::worker::message_reactions::Reaction;
+    use crate::worker::{mentions::Mentions, message_reactions::Reaction};
 
-    /// Every message has its own author, a pin, 20 reactions, an edit and a deleted
+    /// Every message has its own author, a pin, mentions, 20 reactions, an edit and a deleted
     /// parent, so that each part of the answer counts.
     #[test]
     fn the_largest_page_ends_exactly_below_the_limit() {
@@ -657,6 +670,11 @@ mod tests {
                 parent_deleted: true,
                 reactions: Reaction::widest(),
                 pinned: true,
+                mentions: Some(Mentions {
+                    everyone: true,
+                    members: vec![format!("m_{}", "a".repeat(43)); 95],
+                    roles: vec!["r".into(); 3],
+                }),
                 ..Message::sample(i64::MAX - n, "🟩".repeat(6_000))
             })
             .collect();

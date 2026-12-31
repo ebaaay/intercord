@@ -1,8 +1,9 @@
-//! Mentions in posts, replies and edits: who may mention whom, what is stored and what it costs.
+//! Mentions in posts, replies and edits: who may mention whom, what is stored, what a page
+//! shows and what it costs.
 use super::{
     message_actions::{
-        community, delete, edit, forget_limits, moderators, page, repeated, reply, say, sent,
-        sign_in, ANN, BOB, OWNER,
+        community, delete, edit, forget_limits, marker, moderators, page, page_since, repeated,
+        reply, say, sent, sign_in, ANN, BOB, OWNER,
     },
     message_reactions::{backdate, while_reading},
     *,
@@ -45,11 +46,48 @@ fn pinging(mut request: Value, mention: impl Into<Value>) -> Value {
 }
 
 /// The ID that a mention of this role needs.
+#[track_caller]
 fn role_id(port: &mut Port, role: &str) -> String {
     let guild = port.send(super::discord_guild::request("owner", COMMUNITY));
-    let roles = guild["guild"]["roles"].as_array().expect("roles").iter();
-    let mut roles = roles.filter(|entry| entry["intercord_id"] == role);
-    roles.next().unwrap()["id"].as_str().unwrap().to_owned()
+    let mut request = json!({"op":"directory","session":hash("owner")});
+    let plain = port.send(request.clone())["head"]["roles"].clone();
+    request["roleIds"] = json!(true);
+    let mut asked = port.send(request)["head"]["roles"].clone();
+    let mut found = None;
+    for entry in asked.as_array_mut().unwrap() {
+        let id = entry.as_object_mut().unwrap().remove("discordId").unwrap();
+        // The Discord-shaped API names the same one.
+        let roles = guild["guild"]["roles"].as_array().unwrap();
+        assert!(roles
+            .iter()
+            .any(|other| other["id"] == id && other["intercord_id"] == entry["id"]));
+        if entry["id"] == role {
+            found = Some(id.as_str().unwrap().to_owned());
+        }
+    }
+    // A gateway that does not ask gets nothing new.
+    assert_eq!(asked, plain);
+    found.unwrap()
+}
+
+fn with(mut request: Value) -> Value {
+    request["with"] = json!(["mentions"]);
+    request
+}
+
+fn named(everyone: bool, members: &[&str], roles: &[&str]) -> Value {
+    json!({"everyone":everyone,"members":members,"roles":roles})
+}
+
+/// What the page says of each message, null if it mentions nobody.
+#[track_caller]
+fn seen(port: &mut Port, seed: &str) -> Vec<Value> {
+    let reply = port.send(with(page(seed, "general")));
+    assert_eq!(reply["ok"], true, "{reply}");
+    let messages = reply["messages"].as_array().unwrap().iter();
+    messages
+        .map(|message| message["mentions"].clone())
+        .collect()
 }
 
 /// `moderators` with these rights for everyone.
@@ -251,6 +289,19 @@ fn the_cost_does_not_grow_with_the_community() {
     let names: String = (0..90).map(|n| format!("<@{}>", 1_000 + n)).collect();
     let names = cost(say("owner", "general", "p3", &(names + &user(ANN))));
     assert_eq!(names, [(1, 0), (commands + 1, read + 1)]);
+    let mut shown = |request: Value| {
+        let entries = fixture.profiled(|| assert_eq!(port.send(request)["ok"], true));
+        let of = |name: &str| {
+            let ns = format!("intercord.{name}");
+            let of = entries
+                .iter()
+                .filter(|entry| entry.get_str("ns") == Ok(&ns));
+            of.count()
+        };
+        [of("message_mentions"), of("members")]
+    };
+    let [_, before] = shown(page("owner", "general"));
+    assert_eq!(shown(with(page("owner", "general"))), [1, before + 1]);
 }
 
 /// Mentions work before. A worker from before them leaves a deleted message's row.
@@ -452,6 +503,7 @@ fn an_edit_by_an_older_worker_is_noted_and_put_right() {
         let shown = old.send(page("bob-2", "general"));
         assert_eq!(shown["messages"][1], message);
         old.reject(pinging(post("owner-2"), true), "invalid");
+        old.reject(with(page("bob-2", "general")), "invalid");
         sent(&mut old, say("ann-2", "general", "p3", &text));
         sent(
             &mut old,
@@ -467,6 +519,8 @@ fn an_edit_by_an_older_worker_is_noted_and_put_right() {
     }
     assert_eq!(rows(&db), kept);
     assert!(report().contains("left when it edited their message: 1"));
+    // The names may be gone from the text. The mention of the reply stays.
+    assert_eq!(seen(&mut port, "bob")[1], named(false, &[ANN], &[]));
     sent(
         &mut port,
         edit("owner", "general", "msg-2", "e2", &user(OWNER)),
@@ -482,4 +536,66 @@ fn an_edit_by_an_older_worker_is_noted_and_put_right() {
         assert_eq!(rows(&db), kept);
         assert!(report().contains("left when it deleted their message: 1"));
     }
+}
+
+/// A page names only who is in the directory, to everyone who reads the channel.
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn a_page_shows_who_is_mentioned() {
+    let fixture = Fixture::create();
+    let db = fixture.database();
+    let mut port = community(&fixture);
+    let mut hidden = rights("owner", 1, &[], 0, 0);
+    hidden["channels"][0]["overwrites"] = json!([{"type":"member","id":ANN,"generation":1,
+        "allow":"0","deny":"1024"}]);
+    assert_eq!(port.send(hidden)["ok"], true);
+    let role = role_id(&mut port, "mod");
+    let text = format!("{} {} <@&{role}> @everyone", user(BOB), user(ANN));
+    let message = sent(&mut port, say("owner", "general", "p1", &text));
+    assert!(message.get("mentions").is_none());
+    sent(&mut port, say("bob", "general", "p2", "@everyone"));
+    // Ann cannot read the channel, which this does not tell.
+    let all = named(true, &[ANN, BOB], &["mod"]);
+    assert_eq!(seen(&mut port, "bob"), [all, Value::Null]);
+    port.reject(with(page("ann", "general")), "denied");
+
+    // What an edit added is shown like the rest, also in the list of changes.
+    sent(&mut port, edit("bob", "general", "msg-2", "e1", "one"));
+    let since = marker(&db, "general", 1);
+    let answer = sent(
+        &mut port,
+        edit("bob", "general", "msg-2", "e2", &user(OWNER)),
+    );
+    assert!(answer.get("mentions").is_none());
+    let owner = named(false, &[OWNER], &[]);
+    let changed = port.send(with(page_since("bob", "general", &since)));
+    assert_eq!(changed["updated"][0]["mentions"], owner);
+    assert_eq!(changed["messages"][1]["mentions"], owner);
+
+    // Who does not ask gets the page from before. A name twice is refused.
+    let plain = port.send(page_since("bob", "general", &since));
+    let mut asked = changed;
+    for list in ["messages", "updated"] {
+        for message in asked[list].as_array_mut().unwrap() {
+            message.as_object_mut().unwrap().remove("mentions");
+        }
+    }
+    assert_eq!(asked, plain);
+    let mut twice = page("bob", "general");
+    twice["with"] = json!(["mentions", "mentions"]);
+    port.reject(twice, "invalid");
+
+    let ban = json!({"op":"ban","session":hash("owner"),"target":BOB,"request_id":"b"});
+    let delete = json!({"op":"role_delete","session":hash("owner"),"role":"mod","request_id":"r"});
+    for (gone, left) in [
+        (kick("owner", ANN, 1, "k"), named(true, &[BOB], &["mod"])),
+        (ban, named(true, &[], &["mod"])),
+        (delete, named(true, &[], &[])),
+    ] {
+        let reply = port.send(gone);
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert_eq!(seen(&mut port, "owner")[0], left);
+    }
+    assert_eq!(port.send(proof(ANN, "ann-3", Some(2)))["ok"], true);
+    assert_eq!(seen(&mut port, "owner")[0], named(true, &[ANN], &[]));
 }
