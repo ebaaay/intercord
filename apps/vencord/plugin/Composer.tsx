@@ -21,6 +21,8 @@ import { draftAttachment } from "./imageMetadata";
 import { limitRules } from "./rateLimit";
 import { InviteWarning } from "./InviteWarning";
 import { RateLimitNotice, useSecondsLeft } from "./RateLimitNotice";
+import { AttachMenu } from "./AttachMenu";
+import { type PollMaker, usePollDialog } from "./PollDialog";
 import type { Room } from "./room";
 import { TimeoutNotice } from "./TimeoutNotice";
 import { Typing, useTyping } from "./Typing";
@@ -71,8 +73,10 @@ function DiscordComposer({ name, audience, draft, extra, change, submit, attach,
         onSubmit={async () => ({ shouldClear: await submit(), shouldRefocus: true })} />;
 }
 
-export function Composer({ room, messages, people, draft, update, send, sent, clearSearch }: {
+export function Composer({ room, polls, messages, people, draft, update, send, sent, clearSearch }: {
     clearSearch?: () => void; messages?: Message[];
+    // Only on hosts with polls.
+    polls?: PollMaker;
     people: Member[]; room: Room; draft: Draft; update: (change: DraftChange) => void; send: SendDraft; sent: () => void;
 }) {
     const { channel, server, session } = room;
@@ -210,9 +214,14 @@ export function Composer({ room, messages, people, draft, update, send, sent, cl
         </div>
     </div>;
     // Discord's place for it: inside the box, on the left.
-    const attach = attachmentLimits && ((className?: string) => <Clickable className={classes("ic-attach", className)}
-        aria-label="Attach files" aria-disabled={sending || files.length >= attachmentLimits.maxFilesPerMessage}
-        onClick={() => { if (!sending && files.length < attachmentLimits.maxFilesPerMessage) picker.current?.click(); }}>
+    const full = sending || !!attachmentLimits && files.length >= attachmentLimits.maxFilesPerMessage;
+    const pickFiles = () => { if (!full) picker.current?.click(); };
+    const createPoll = usePollDialog(room, polls && { ...polls, allowed: polls.allowed && canSend }, sent,
+        () => footer.current?.querySelector<HTMLElement>("[contenteditable=true],textarea")?.focus());
+    // With a second thing to add, the button opens a menu, as in Discord.
+    const attach = polls?.allowed && canSend && server.timedOutUntil === undefined ? (className?: string) => <AttachMenu className={className} disabled={sending} full={full}
+        upload={attachmentLimits && pickFiles} createPoll={createPoll} /> : attachmentLimits && ((className?: string) => <Clickable className={classes("ic-attach", className)}
+        aria-label="Attach files" aria-disabled={full} onClick={pickFiles}>
         <PlusIcon color="currentColor" aria-hidden />
     </Clickable>);
     // Screen readers may keep quiet about a busy part, and an upload takes minutes.
@@ -220,6 +229,8 @@ export function Composer({ room, messages, people, draft, update, send, sent, cl
     return <div className="ic-composer" ref={footer} tabIndex={-1} aria-busy={waiting} onKeyUp={suggestions.look} onClick={suggestions.look} onBlur={e => {
         if (!e.currentTarget.contains(e.relatedTarget as Node | null)) suggestions.close();
     }} onKeyDownCapture={e => {
+        // For React the menu of the plus button is in here, but not on the page.
+        if (footer.current && !footer.current.contains(e.target as Node)) return;
         if (suggestions.keyDown(e)) return;
         if (e.key === "Escape" && (reply || sending) && !e.nativeEvent.isComposing) {
             e.preventDefault();

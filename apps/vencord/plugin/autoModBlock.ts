@@ -14,6 +14,6 @@ export function autoModTextWrite(method: string | undefined, path: string | null
     const channel = "[A-Za-z0-9_-]+";
     const base = "/v1/communities/" + channel;
     return !!path && (method === "POST" && new RegExp(
-        `^(?:${base}/(?:channels/${channel}/messages|forums/${channel}/threads|threads/${channel}/messages)|/v1/channels/${channel}/messages)$`
+        `^(?:${base}/(?:channels/${channel}/(?:messages|polls)|forums/${channel}/threads|threads/${channel}/messages)|/v1/channels/${channel}/messages)$`
     ).test(path) || method === "PATCH" && new RegExp(`^${base}/channels/${channel}/messages/msg-[0-9]+$`).test(path));
 }

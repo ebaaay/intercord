@@ -375,6 +375,30 @@ test("read state is read and marked for the signed-in member only", async () => 
     assert.equal(state(), "active");
 });
 
+test("numbers of mentions are asked for by name, and an answer has all of them or none", async () => {
+    const numbered = { revision: 1, positions: [{ channel: "general", message: "msg-5", mentions: 0 }, { channel: "news", message: null, mentions: 100 }] };
+    let answer = numbered;
+    const { requests, call, state } = await signedIn(() => answer);
+    for (answer of [numbered, readState, { revision: 0, positions: [] }]) {
+        assert.deepEqual(await call("readState", true), answer);
+        assert.deepEqual(await call("markRead", 0, [mark], true), answer);
+    }
+    assert.deepEqual(requests.slice(0, 2).map(([method, path, body]) => [method, path, body]), [
+        ["GET", base + "/read-state?mentions=true", undefined], ["POST", base + "/read-state", { revision: 0, marks: [mark], mentions: true }]
+    ]);
+    const [general, news] = numbered.positions;
+    for (const positions of [
+        [general, readState.positions[1]], [readState.positions[0], news], ...[-1, 101, 0.5, "1", null].map(mentions => [{ ...general, mentions }, news])
+    ]) {
+        answer = { revision: 1, positions };
+        await assert.rejects(call("readState", true), /Invalid read state/);
+        await assert.rejects(call("markRead", 0, [mark], true), /Invalid read state/);
+    }
+    answer = numbered;
+    await assert.rejects(call("readState"), /Invalid read state/, "nobody asked for numbers");
+    assert.equal(state(), "active");
+});
+
 test("a read state that breaks the format is refused", async () => {
     const [position] = readState.positions;
     for (const doc of [
@@ -869,6 +893,31 @@ test("the live socket opens only for the session's own community", async () => {
     call("watch", live + "?epoch=boot-1&seq=4", {});
     assert.deepEqual(opened, [[origin, live, credential], [origin, live + "?epoch=boot-1&seq=4", credential]]);
     assert.equal(requests.length, 0);
+});
+
+test("the desktop bridge asks for numbers of mentions only when the view does", async t => {
+    fixture(t);
+    const event = { sender: new EventEmitter() };
+    const settle = async () => { while ((await native.status(event, aliceVisit)).state === "pending") await setImmediate(); };
+    await native.observe(event, aliceVisit, "101", address);
+    await native.signIn(event, aliceVisit, origin, id);
+    await settle();
+    await native.join(event, aliceVisit, origin, id);
+    await settle();
+    const sent = [];
+    t.mock.method(https, "request", ({ method, path }) => {
+        const request = Object.assign(new EventEmitter(), { destroy() {}, end(body) {
+            sent.push([method, path.slice(path.lastIndexOf("/")), body && JSON.parse(body).mentions]);
+            queueMicrotask(() => request.emit("error", new Error("offline")));
+        } });
+        return request;
+    });
+    for (const mentions of [undefined, true, "yes"]) {
+        await assert.rejects(native.readState(event, aliceVisit, mentions));
+        await assert.rejects(native.markRead(event, aliceVisit, 0, [{ ...mark }], mentions));
+    }
+    assert.deepEqual(sent, [["GET", "/read-state", undefined], ["POST", "/read-state", undefined], ["GET", "/read-state?mentions=true", undefined],
+        ["POST", "/read-state", true], ["GET", "/read-state", undefined], ["POST", "/read-state", undefined]]);
 });
 
 test("watchDirectory sends no bearer for a community the visit did not join", async t => {
