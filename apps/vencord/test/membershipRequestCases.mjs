@@ -43,6 +43,8 @@ export const requests = [
     ["chat", "GET", scoped + "?since=12.0a&with=reactions,pins,mentions,polls"],
     ["chat", "PUT", polls + "/msg-1/vote", { answers: [1, 10] }],
     ["chat", "PUT", polls + "/msg-1/vote", { answers: [] }],
+    ["chat", "POST", polls + "/msg-1/end"],
+    ["chat", "POST", polls, { nonce: "n", question: "Which one?", answers: [{ text: "This", emoji: "👍" }, { text: "That" }], multiple: false, hours: 24 }],
     ["chat", "POST", scoped, { content: "hi", nonce: "n", replyTo: "msg-1", mentionAuthor: false }],
     ["chat", "GET", pins],
     ["chat", "GET", pins + "?before=2026-12-01T12%3A00%3A00.000Z"],
