@@ -239,6 +239,7 @@ others=$(find /etc/intercord-host /var/lib/intercord-host /run/intercord-host /r
 echo '== only the gateway reaches the thumbnail service'
 [[ $(stat -c '%a %U %G' $media) == '660 root intercord' ]] || fail 'wrong rights on the thumbnail socket'
 thumbnail 'image/jpeg 512x256'
+[[ -z $(show intercord-db SupplementaryGroups) ]] || fail 'the database can use the thumbnail service'
 connects() { # USER GROUP [GROUPS]
     setpriv --reuid="$1" --regid="$2" "${3:---clear-groups}" \
         python3 -c "import socket; socket.socket(socket.AF_UNIX).connect('$media')"
