@@ -208,6 +208,14 @@ fn no_command_reads_the_rows_of_other_communities() {
     let asked = ok(poll())["message"]["id"].clone();
     let asked = asked.as_str().unwrap();
     ok(super::polls::vote("b", asked, &[1]));
+    let webhook = |request: &str| {
+        json!({"op":"webhook_create","session":hash("a"),"channel":"general","name":"Builds",
+            "request_id":request})
+    };
+    let hook = ok(webhook("h-1"))["webhook"].clone();
+    let on_hook = |op: &str, request: &str| json!({"op":op,"session":hash("a"),"webhook":hook,"request_id":request});
+    let mut rename_hook = on_hook("webhook_update", "h-3");
+    rename_hook["changes"] = json!({"name":{"from":"Builds","to":"Releases"}});
     let mut two_roles = role_replace("a", 2, json!([]), json!([]));
     two_roles["roles"].as_array_mut().unwrap().push(
         json!({"id":"helper","name":"Helper","position":2,"color":null,"hoist":false,
@@ -238,6 +246,11 @@ fn no_command_reads_the_rows_of_other_communities() {
         reaction,
         reactors,
         reaction_remove,
+        webhook("h-2"),
+        json!({"op":"webhooks","session":hash("a"),"channel":"general"}),
+        rename_hook,
+        on_hook("webhook_renew", "h-4"),
+        on_hook("webhook_delete", "h-5"),
         pin("a", false),
         super::polls::vote("b", asked, &[2]),
         super::polls::end("a", asked),
@@ -371,7 +384,8 @@ fn no_command_reads_the_rows_of_other_communities() {
          invite_revoke kick member_role message_delete move_channel pin remove_timeout \
          replace_channels replace_roles role_create role_delete role_move role_update \
          sync_channel_permissions transfer_ownership unban update_channel \
-         update_channel_permissions update_settings"
+         update_channel_permissions update_settings webhook_create webhook_delete webhook_renew \
+         webhook_update"
     );
     assert_eq!(
         not_logged.join(" "),

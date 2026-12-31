@@ -34,7 +34,7 @@ pub const WORKER_RIGHTS: &[&str] = &[
 
 /// Everything a community stores. The second community must have a row in each,
 /// or an unchanged snapshot would say nothing about that collection.
-const COLLECTIONS: [&str; 36] = [
+const COLLECTIONS: [&str; 37] = [
     "attachment_nonces",
     "attachments",
     "audit",
@@ -71,6 +71,7 @@ const COLLECTIONS: [&str; 36] = [
     "role_config",
     "thread_sources",
     "upgrades",
+    "webhooks",
 ];
 
 type Rows = BTreeMap<String, Vec<RawDocumentBuf>>;
@@ -292,6 +293,11 @@ fn pin(seed: &str, channel: &str, message: &str, pinned: bool) -> Value {
     json!({"op":"pin","session":hash(seed),"channel":channel,"message":message,"pinned":pinned})
 }
 
+fn webhook(seed: &str) -> Value {
+    json!({"op":"webhook_create","session":hash(seed),"channel":"news","name":"Builds",
+        "request_id":"webhook"})
+}
+
 /// The same channel IDs for both communities.
 fn catalog(slowmode: u32, extra: &[&str]) -> Value {
     let mut channels = forum_channels("Read first.", forum_tags(&[("bug", "Bug", false, false)]));
@@ -371,6 +377,8 @@ fn foreign_session(port: &mut Port, seed: &str) {
         react(seed, "general", "msg-1", true),
         pin(seed, "general", "msg-1", true),
         json!({"op":"pins","session":hash(seed),"channel":"general"}),
+        webhook(seed),
+        json!({"op":"webhooks","session":hash(seed),"channel":"news"}),
         owned("auth", seed),
         owned("channels", seed),
         owned("ownership", seed),
@@ -670,6 +678,19 @@ fn communities_sharing_a_database_stay_separate() {
         assert_eq!(reply["ok"], seed == "bob-2", "{reply}");
     }
 
+    // Ann makes the same webhook in both.
+    let [hook_one, hook_two] = [(&mut one, "ann-1"), (&mut two, "ann-2")].map(|(port, seed)| {
+        let made = port.send(webhook(seed));
+        assert_eq!(made["changed"], true, "{made}");
+        made["webhook"].clone()
+    });
+    assert_ne!(hook_one, hook_two);
+    // One of the first community's stays when the other is deleted.
+    let mut another = webhook("ann-1");
+    another["request_id"] = json!("another");
+    another["channel"] = json!("general");
+    assert_eq!(one.send(another)["changed"], true);
+
     // Both pin the message with the same number.
     for reply in [
         two.send(pin("ann-2", "news", "msg-1", true)),
@@ -732,6 +753,14 @@ fn communities_sharing_a_database_stay_separate() {
     );
     let gone = one.send(pin("ann-1", "news", "msg-1", false));
     assert_eq!(gone["changed"], true, "{gone}");
+    let unhook = |webhook: &Value| {
+        json!({"op":"webhook_delete","session":hash("ann-1"),"webhook":webhook,
+            "request_id":"unhook"})
+    };
+    one.reject(unhook(&hook_two), "not_found");
+    assert_eq!(one.send(unhook(&hook_one))["changed"], true);
+    let kept = two.send(json!({"op":"webhooks","session":hash("ann-2"),"channel":"news"}));
+    assert_eq!(kept["webhooks"][0]["id"], hook_two, "{kept}");
     let mut seen = json!({"op":"message_page","session":hash("ann-2"),"channel":"news"});
     seen["with"] = json!(["reactions", "pins", "mentions"]);
     let seen = two.send(seen);

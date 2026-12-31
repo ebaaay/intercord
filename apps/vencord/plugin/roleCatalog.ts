@@ -13,6 +13,7 @@ export const channelPermissions = [
     { bit: 13n, name: "Manage Messages", detail: "Delete messages by other members. Posting in announcement channels needs this too." },
     { bit: 34n, name: "Manage Threads", detail: "Close, reopen and lock threads by other members." },
     { bit: 51n, name: "Pin Messages", detail: "Allows pinning and unpinning messages." },
+    { bit: 29n, name: "Manage Webhooks", detail: "Make, change and delete webhooks of text and announcement channels." },
     { bit: 52n, name: "Bypass Slowmode", detail: "Post without waiting for a channel's slowmode." },
     { bit: 20n, name: "Connect", detail: "Join voice channels." },
     { bit: 21n, name: "Speak", detail: "Talk in voice channels." }

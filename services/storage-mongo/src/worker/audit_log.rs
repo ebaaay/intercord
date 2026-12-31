@@ -74,6 +74,9 @@ pub(super) enum Action {
     RoleOrder = 33,
     InviteCreate = 40,
     InviteDelete = 42,
+    WebhookCreate = 50,
+    WebhookUpdate = 51,
+    WebhookDelete = 52,
     MessageDelete = 72,
     MessagePin = 74,
     MessageUnpin = 75,
@@ -86,7 +89,7 @@ pub(super) enum Action {
 }
 
 fn known_action(number: i64) -> bool {
-    matches!(number, 1 | 10..=16 | 20 | 22..=25 | 30..=33 | 40 | 42 | 72 | 74 | 75 | 111 | 140..=143)
+    matches!(number, 1 | 10..=16 | 20 | 22..=25 | 30..=33 | 40 | 42 | 50..=52 | 72 | 74 | 75 | 111 | 140..=143)
 }
 
 /// A value in the type that Discord uses for its key.

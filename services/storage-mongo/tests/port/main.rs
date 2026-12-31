@@ -69,6 +69,7 @@ mod upgrade;
 mod upload_flood;
 mod verify;
 mod voice;
+mod webhooks;
 
 use fixture::{key, Checked, Fixture, COMMUNITY, ORIGIN};
 use mongodb::{

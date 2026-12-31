@@ -13,7 +13,9 @@ use crate::{
         forum::{self, Visibility, POST_CREATED, REPLY_CREATED, THREAD_UPDATED},
         invites, message_actions, message_changes, message_reactions as reactions, pairwise, pins,
         profiles::Profile,
-        read_state, role_commands, search_index, upgrade, valid_id, MAX_GENERATION,
+        read_state, role_commands, search_index, upgrade, valid_id,
+        webhooks::{self, Version, Webhook},
+        MAX_GENERATION,
     },
     Store,
 };
@@ -332,6 +334,7 @@ pub(in crate::worker) fn audit(survey: &mut Survey<'_>, row: &Document) -> Mongo
         community_settings::EVENT => settings_event(survey, row)?,
         automod::EVENT => automod_event(survey, row)?,
         channel_commands::EVENT => channel_event(survey, row)?,
+        webhooks::EVENT => webhook_event(survey, row)?,
         role_commands::EVENT => role_event(survey, row)?,
         role_commands::MEMBER_EVENT => member_role_event(survey, row)?,
         message_actions::DELETE_EVENT => deletion_event(survey, row)?,
@@ -611,6 +614,34 @@ fn channel_event(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
         survey.deleted_channels.push(channel);
     }
     survey.channel_edits.push((before, after));
+    Ok(())
+}
+
+fn webhook_event(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
+    let action = text(row, "action")?;
+    if !["created", "updated", "renewed", "deleted"].contains(&action) {
+        survey.problem("audit", UNKNOWN_EVENT);
+        return Ok(());
+    }
+    requested(survey, row, webhooks::EVENT)?;
+    let webhook = text(row, "target")?;
+    let before = Version::from_receipt(row, "before")?;
+    let after = Version::from_receipt(row, "after")?;
+    let fits = match (&before, &after) {
+        (None, Some(_)) => action == "created",
+        // A new token changes nothing else.
+        (Some(before), Some(after)) if before == after => action == "renewed",
+        (Some(_), Some(_)) => action == "updated",
+        (Some(_), None) => action == "deleted",
+        (None, None) => false,
+    };
+    require(
+        fits && row.len() == 10
+            && attachment::digest_text(text(row, "intent")?)
+            && webhooks::valid_webhook_id(webhook),
+    )?;
+    let edit = (webhook.to_owned(), before, after);
+    survey.webhook_edits.push(edit);
     Ok(())
 }
 
@@ -1369,5 +1400,11 @@ pub(in crate::worker) fn upgrades(survey: &mut Survey<'_>, row: &Document) -> Mo
     let (name, _) = upgrade::finished_step(row)?;
     exact(row, &survey.key(&[("upgrade", name.as_str().into())]))?;
     survey.upgrades.push(name);
+    Ok(())
+}
+
+pub(in crate::worker) fn webhooks(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
+    let webhook = Webhook::from_row(survey.layout.scope, row)?;
+    survey.webhooks.push(webhook);
     Ok(())
 }
