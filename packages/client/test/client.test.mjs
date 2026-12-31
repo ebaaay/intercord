@@ -132,6 +132,22 @@ test("a failed v10 read never falls back to v1", async t => {
     }
 });
 
+test("reads messages of a member whom the directory lists without a Discord-shaped ID", async t => {
+    const read = async members => {
+        const host = await serve(t, {
+            [paths.channels]: { ...directory, members },
+            [paths.v10]: (response, { url }) => response.end(JSON.stringify(url.includes("before") ? [] : [row(1)]))
+        });
+        return collect((await open(host, "general")).messages());
+    };
+    const listed = { id: "guest", name: "Guest" };
+    const [message] = await read([listed, { id: "other", name: "Other" }]);
+    assert.deepEqual(message.author, listed);
+    // The ID that the message has belongs to somebody else in the directory.
+    await assert.rejects(read([listed, { id: "other", name: "Other", discordId: guest.discordId }]), InvalidAnswerError);
+    await assert.rejects(read([{ ...listed, discordId: "1" }]), InvalidAnswerError);
+});
+
 test("says how a host refused, and how long to wait", async t => {
     const refused = await serve(t, { [paths.community]: status(403, { error: "secret text" }) });
     await assert.rejects((await connect(refused.origin)).community(), error =>

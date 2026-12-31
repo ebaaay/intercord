@@ -236,12 +236,14 @@ export function parseDiscordHistory(doc: unknown, channelId: string, members: Me
     return messages;
 }
 
-// Somebody may have joined since the directory was read. A listed member, though,
-// must have the same two IDs in both places.
+// Somebody may have joined since the directory was read, and a listed member may have
+// no Discord-shaped ID there. The IDs that are in both places must not contradict.
 function parseAuthor(doc: unknown, members: Member[]): Author {
     const author = fields(doc, "author");
     const id = identifier(author.username);
     const discordId = snowflake(author.id);
-    if (members.some(member => (member.id === id) !== (member.discordId === discordId))) invalid("author");
+    if (members.some(member => member.id === id
+        ? member.discordId !== undefined && member.discordId !== discordId
+        : member.discordId === discordId)) invalid("author");
     return { id, name: name(author.global_name, "author name") };
 }

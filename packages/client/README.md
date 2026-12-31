@@ -30,6 +30,8 @@ The address is a placeholder. A [test](test/client.test.mjs) runs this example a
 
 ## What it reads
 
+This is the API that hosts offer to guests. Messages come without their attachments and reactions. In a browser, the library can only read a host that allows it with CORS.
+
 - `connect` reads [discovery](../../docs/server-design.md#joining-by-name). The document can name another operator origin, and all later reads go there. Look at `host.origin` before you read on.
 - `community` takes a slug, or nothing for the default one, and checks that the host answers with the ID from discovery.
 - `channels` lists what the host shows to guests. A type that the library does not know is passed on.
