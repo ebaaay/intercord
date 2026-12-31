@@ -266,6 +266,7 @@ It cannot notice a loss that nothing else records:
 - the record of a moderator who took reactions away,
 - a whole forum thread that is lost from all its collections,
 - all reactions of a message lost at once, its counts and the rows of its members. A part of them is noticed, because the counts no longer fit,
+- a poll, because the message then looks like any other,
 - whom a message mentions, because that depended on the rights of that moment,
 - a pin whose first entry in the audit log is older than 44 days, or that was as often pinned as unpinned in the entries that are left,
 - the newest row of a channel in `message_changes`, if it was for a reaction or a pin,
@@ -769,6 +770,19 @@ A text in a text or announcement channel names a member as `<@123>` with their D
 - A worker from before mentions can run beside this one. What it posts mentions nobody, and it leaves the row as it was when it edits or deletes a message, which `--verify` notes. The next edit by a worker of this version puts it right. Its own `--verify` calls the collection damage and its `--backup` refuses, so use this version for both.
 - Forum posts and threads cannot mention anybody yet.
 
+### Polls
+
+A member who may post in a text or announcement channel and has [`SEND_POLLS`](https://docs.discord.com/developers/topics/permissions) (bit 49) starts a poll with `poll_create`. The limits and rules are those of [Discord's polls](https://docs.discord.com/developers/resources/poll). Nobody can vote yet, so `ping` does not name polls and no gateway offers them.
+
+- `--init` gives `SEND_POLLS` to `@everyone`. **On an existing community, only the owner and administrators can start a poll until a role has "Create Polls":** the owner or whoever may manage roles ticks it for `@everyone` or another role in the role settings, or allows it in single channels.
+- `poll_create` takes `question` (one line of up to 300 characters, with something to see and no marks that turn text around), 1 to 10 `answers`, each with `text` of up to 55 characters and an optional Unicode `emoji`, `multiple`, whether a member may choose several, and `hours`, from 1 to 768 (32 days). Discord uses 24 hours and one choice when a request does not say. The answer is that of `post`, with the poll in the message.
+- A poll is a message with the question as its text. So slowmode, the limits, the search and unread marks treat it like one, and automatic moderation checks the question and each answer. A question mentions nobody. The same `nonce` with the same poll returns it as it is now. With anything else, also a post of the same text, it is refused with `conflict`.
+- `message_page` with `"polls"` in `with` adds `poll` to a message: `question`, `answers` with `id`, `text`, `emoji`, `count` and `me`, `multiple`, `endsAt`, `ended` and `voters`. `canPoll` says whether the member may start one there. The other lists of messages, such as `pins` and `search`, show the question alone.
+- `message_edit` refuses a poll with `invalid`. A deletion removes the poll in the same transaction. The worker's clock ends it at `endsAt`, and nothing is written then.
+- `polls` has one row per poll with its counts. A row with counts that cannot be right makes the page `unavailable` for whoever asks for polls. MongoDB creates the collection with the first poll, so an upgrade needs no preparation.
+- A worker from before polls can run beside this one and shows the question as an ordinary message. It lets the author edit that text, but the poll keeps its question. It leaves the row when it deletes a poll, which `--verify` notes. Its own `--verify` calls the collection damage and its `--backup` refuses, so use this version for both.
+- Forum posts and threads cannot have polls yet.
+
 ### Message reply limits
 
 The complete `message_page` reply is at most 1,047,552 JSON bytes (1,023 KiB),
@@ -1072,6 +1086,7 @@ Use a complete, validated database on a replica set. `--init` creates one. The a
 | message_limits | origin, community, channel, member | changes and posts, each at most ten BSON datetimes |
 | message_mentions | origin, community, channel, seq (int64) | pairwise `author`; `targets`, sorted and different: `everyone`, member IDs, or `role:` and a role ID; optional `added` in the same form, for what an edit added; optional `reply`, the target that the reply mentions; BSON datetime `edited`, the message's editedAt, if an edit wrote the row. No row without targets. Optional index on origin, community, targets, channel and seq |
 | message_pins | origin, community, channel, seq (int64) | pairwise `by`, BSON datetime `at`, later than that of every pin already in the channel |
+| polls | origin, community, channel, seq (int64) | question, answers (1 to 10, each with int32 `id` from 1, `text` and optional `emoji`), boolean `multiple`, BSON datetime `endsAt`, optional BSON datetime `endedAt` before it, int64 `counts` for each answer, int64 `voters`. The message has the question as its content |
 | message_reactions | origin, community, channel, seq (int64), member | emojis, 1 to 20 entries that each name another emoji. A member's row has `emoji` and BSON datetime `at`, oldest first. The row with an empty member has `emoji` and int64 `count`, the number of members' rows that name it, in the order of first use. No row without entries |
 | reaction_limits | origin, community, member | BSON datetime until, when the whole allowance is back |
 | forum_threads | origin, community, thread | channel, required visibility (`public` or `private`; legacy rows without it read as public), validated title, author, unique tags (at most 20), starterSeq, pinned/locked/archived booleans, createdOrder/activityOrder, BSON datetime createdAt/activityAt, nonnegative revision |

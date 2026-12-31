@@ -4,8 +4,8 @@ use super::{
     NEWEST_MESSAGES, NO_ROW, UNREADABLE,
 };
 use crate::worker::{
-    attachment, init::Refusal, mentions::MENTIONS, pins::MAX_PINS, search_index, upgrade,
-    MAX_MEMBERS,
+    attachment, init::Refusal, mentions::MENTIONS, pins::MAX_PINS, polls::POLLS, search_index,
+    upgrade, MAX_MEMBERS,
 };
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use intercord_storage::{
@@ -69,6 +69,7 @@ impl Survey<'_> {
             self.reactions(),
             self.pins(),
             self.mentions(),
+            self.polls(),
             self.reads(),
             self.uploads(),
             self.forum(),
@@ -157,6 +158,16 @@ impl Survey<'_> {
                 None => continue,
             };
             found.push((MENTIONS, left));
+        }
+        for _ in self
+            .polls
+            .keys()
+            .filter(|place| self.deleted.contains_key(place))
+        {
+            found.push((
+                POLLS,
+                "polls that an older worker left when it deleted their message",
+            ));
         }
         // `messages` took away the rows whose message is there.
         for _ in &self.words {
@@ -1088,6 +1099,24 @@ impl Survey<'_> {
             }
             if (row.members.iter()).any(|member| !self.people.contains_key(member)) {
                 problems.push((MENTIONS, "mentions of an unknown member"));
+            }
+        }
+        problems
+    }
+
+    /// Nobody edits the question of a poll but a worker from before polls.
+    fn polls(&self) -> Vec<Problem> {
+        let mut problems = Vec::new();
+        for (place, request) in &self.polls {
+            match self.messages.get(place) {
+                Some(message) if message.edited.is_none() && message.hash != *request => {
+                    problems.push((POLLS, "polls that differ from their message"));
+                }
+                // See `older_data`.
+                None if !self.deleted.contains_key(place) => {
+                    problems.push((POLLS, "polls of a message that is gone"));
+                }
+                _ => {}
             }
         }
         problems

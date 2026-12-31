@@ -966,6 +966,7 @@ mod tests {
                 "move_channel",
                 "pin",
                 "pins",
+                "poll_create",
                 "post",
                 "react",
                 "reactions_remove",

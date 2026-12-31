@@ -2,7 +2,7 @@
 //! together. A retry never advances the counter. `message_actions.rs` edits and
 //! deletes messages, and a deleted one keeps its sequence number for good.
 use super::{
-    attachment, changed, corrupt, mentions, message_reactions::Reaction, pairwise, rows,
+    attachment, changed, corrupt, mentions, message_reactions::Reaction, pairwise, polls, rows,
     ClientSession, DateTime, Document, Failure, Layout, Member, Membership, MongoResult, Reply,
     Store, MAX_MEMBERS,
 };
@@ -88,6 +88,8 @@ pub(super) struct Message {
     pub(super) pinned: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) mentions: Option<mentions::Mentions>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) poll: Option<polls::Shown>,
 }
 
 impl Message {
@@ -106,6 +108,7 @@ impl Message {
             reactions: Vec::new(),
             pinned: false,
             mentions: None,
+            poll: None,
         }
     }
 
@@ -167,6 +170,8 @@ pub(super) struct PostRequest<'a> {
     /// an older worker could not tell, and a retry gets the first result.
     pub(super) mention_author: bool,
     pub(super) writer: mentions::Writer<'a>,
+    /// The poll whose question is the content.
+    pub(super) poll: Option<&'a polls::Asked>,
     pub(super) current: bool,
     pub(super) max_files: usize,
     pub(super) slowmode_seconds: u32,
@@ -587,6 +592,7 @@ impl Layout<'_> {
             reactions: Vec::new(),
             pinned: false,
             mentions: None,
+            poll: None,
         })
     }
 }
@@ -750,6 +756,7 @@ impl Store<'_> {
             reply_to,
             mention_author,
             writer,
+            poll,
             current,
             max_files,
             slowmode_seconds,
@@ -801,7 +808,7 @@ impl Store<'_> {
             {
                 return Err(corrupt());
             }
-            if stored != hash {
+            if stored != hash || !self.asked_again(session, channel, &mut msg, (content, poll))? {
                 return Ok(Err(Failure::Conflict));
             }
             if current {
@@ -859,7 +866,8 @@ impl Store<'_> {
             references.push(Bson::Document(reference));
         }
         // After every other refusal, so that none of them can be used to try words.
-        if let Some(refusal) = self.automod(session, (author, generation), channel, &[content])? {
+        let texts = poll.map_or(vec![content], |poll| poll.texts(content));
+        if let Some(refusal) = self.automod(session, (author, generation), channel, &texts)? {
             return Ok(Err(refusal));
         }
         let mut row = doc! {"_id":self.message_key(channel, seq),"author":author,"content":content,
@@ -870,7 +878,7 @@ impl Store<'_> {
         if let Some(parent) = reply_to {
             row.insert("replyTo", parent.0);
         }
-        let msg = self.message(&row, channel, seq)?;
+        let mut msg = self.message(&row, channel, seq)?;
         self.advance(session, seen, doc! {"next":1_i64})?;
         self.db
             .collection::<Document>("messages")
@@ -878,7 +886,11 @@ impl Store<'_> {
             .session(&mut *session)
             .run()?;
         self.index_words(session, channel, seq, &msg)?;
-        self.mention(session, (channel, seq), &msg, writer, answered)?;
+        match poll {
+            // A question is no text that notifies somebody.
+            Some(poll) => self.ask(session, channel, &mut msg, poll)?,
+            None => self.mention(session, (channel, seq), &msg, writer, answered)?,
+        }
         self.mark_attached(session, attachments)?;
         self.db
             .collection::<Document>("nonces")

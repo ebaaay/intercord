@@ -472,8 +472,8 @@ mod tests {
     /// Fields that hold an ID, a number, a choice or a file.
     const NO_TEXT: &str = "accept action actor after archived assignments attachment attachments \
         author before bucket channel color contentType current cursor data digest direct discord_id \
-        duration_seconds emoji expires generation give guild hoist invite known limit locked marks \
-        max_age max_uses member mentionAuthor mentions message messages next nonce parent permissions pinned post private profiles \
+        duration_seconds emoji expires generation give guild hoist hours invite known limit locked marks \
+        max_age max_uses member mentionAuthor mentions message messages multiple next nonce parent permissions pinned post private profiles \
         proof reacted replyTo request_id revision role roleIds scoped seat seats session sessions since sort \
         tag tags target target_generation thread type visibility with";
     /// The port test `every_way_to_write_refuses_a_text_and_keeps_nothing_of_it`
@@ -483,6 +483,8 @@ mod tests {
         "forum_post.title",
         "forum_reply.content",
         "message_edit.content",
+        "poll_create.answers",
+        "poll_create.question",
         "post.content",
     ];
     /// Discord's rules speak of the content of messages. These are something else:

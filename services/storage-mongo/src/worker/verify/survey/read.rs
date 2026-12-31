@@ -1064,6 +1064,16 @@ pub(in crate::worker) fn message_mentions(
     Ok(())
 }
 
+pub(in crate::worker) fn polls(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
+    let (channel, seq) = (text(id(row)?, "channel")?, number(id(row)?, "seq")?);
+    require(valid_id(channel) && seq > 0)?;
+    let poll = survey.layout.poll(row, channel, seq)?;
+    let request = hash(&chat::post_hash(&poll.question, &[], None)?)?;
+    let place = (survey.name(channel), seq);
+    survey.polls.insert(place, request);
+    Ok(())
+}
+
 /// The row without a member counts the emoji of all others.
 pub(in crate::worker) fn message_reactions(
     survey: &mut Survey<'_>,
