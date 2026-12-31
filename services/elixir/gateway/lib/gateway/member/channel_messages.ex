@@ -10,7 +10,7 @@ defmodule Intercord.Gateway.Member.ChannelMessages do
   @behaviour Intercord.Gateway.MemberGateway
 
   alias Intercord.Gateway.{LiveFeed, MemberGateway, MemberHistory, MemberStore, UnreadFeed}
-  alias Intercord.Gateway.Member.{Directory, Fields, Mentions, Messages, Reactions}
+  alias Intercord.Gateway.Member.{Directory, Fields, Mentions, Messages, Polls, Reactions}
   import Intercord.Gateway.Member.Fields, only: [valid_id?: 1, valid_content?: 1, strictly_increasing?: 1]
   import MemberGateway, only: [bearer: 1, body: 1]
 
@@ -71,6 +71,7 @@ defmodule Intercord.Gateway.Member.ChannelMessages do
     with {:ok, session} <- bearer(conn),
          {:ok, asked} <- query(conn.query_string, config, channel),
          :ok <- pins_available(asked[:with] || []),
+         :ok <- Polls.available("polls" in (asked[:with] || [])),
          :ok <- Mentions.available(MemberStore.message_mentions?(), "mentions" in (asked[:with] || [])),
          command = Map.merge(asked, %{op: "message_page", session: session, channel: channel}),
          {:ok, reply} <- MemberStore.request(command),
@@ -103,7 +104,7 @@ defmodule Intercord.Gateway.Member.ChannelMessages do
 
       "with=" <> value, {:ok, asked} when not is_map_key(asked, :with) ->
         extras = value |> URI.decode() |> String.split(",")
-        if Enum.all?(extras, &(&1 in ["reactions", "pins", "mentions"])) and Enum.uniq(extras) == extras,
+        if Enum.all?(extras, &(&1 in ~w(reactions pins mentions polls))) and Enum.uniq(extras) == extras,
           do: {:cont, {:ok, Map.put(asked, :with, extras)}},
           else: {:halt, {:error, :bad_request}}
 
@@ -199,11 +200,14 @@ defmodule Intercord.Gateway.Member.ChannelMessages do
   defp accepted(_, _, _, _), do: {:error, 503}
 
   defp valid_page?(reply, before, since, extras) do
-    case Map.pop(reply, "canPin", :absent) do
-      {can_pin, fields} when is_boolean(can_pin) -> "pins" in extras and valid_page_fields?(fields, before, since, extras)
-      {:absent, fields} -> "pins" not in extras and valid_page_fields?(fields, before, since, extras)
-      _ -> false
-    end
+    {capabilities, fields} = Map.split(reply, ["canPin", "canPoll"])
+
+    Enum.all?([{"canPin", "pins"}, {"canPoll", "polls"}], fn {key, name} ->
+      case Map.fetch(capabilities, key) do
+        {:ok, value} -> name in extras and is_boolean(value)
+        :error -> name not in extras
+      end
+    end) and valid_page_fields?(fields, before, since, extras)
   end
 
   defp valid_page_fields?(
@@ -249,12 +253,13 @@ defmodule Intercord.Gateway.Member.ChannelMessages do
 
   # A message carries extensions only when requested and present.
   defp valid_row?(%{} = message, extras) do
-    {extensions, message} = Map.split(message, ["reactions", "pinned", "mentions"])
+    {extensions, message} = Map.split(message, ["reactions", "pinned", "mentions", "poll"])
 
     Enum.all?(extensions, fn
       {"reactions", reactions} -> "reactions" in extras and reactions != [] and Reactions.valid_list?(reactions)
       {"pinned", pinned} -> "pins" in extras and pinned === true
       {"mentions", mentions} -> "mentions" in extras and Mentions.valid?(mentions)
+      {"poll", poll} -> "polls" in extras and Polls.valid?(poll)
     end) and valid_message?(message)
   end
 
