@@ -9,8 +9,10 @@ defmodule Intercord.Gateway.Member.Forum do
   @behaviour Intercord.Gateway.MemberGateway
 
   alias Intercord.Gateway.{MemberGateway, MemberProof, MemberStore}
-  alias Intercord.Gateway.Member.{Fields, ForumCursor}
-  import Intercord.Gateway.Member.Fields, only: [valid_id?: 1, valid_content?: 1, strictly_increasing?: 1]
+  alias Intercord.Gateway.Member.{Fields, ForumCursor, ThreadMembers}
+  import Intercord.Gateway.Member.Fields,
+    only: [valid_id?: 1, valid_thread_id?: 1, valid_content?: 1, strictly_increasing?: 1]
+
   import MemberGateway, only: [bearer: 1, body: 1]
 
   @max_sequence Fields.max_sequence()
@@ -52,6 +54,7 @@ defmodule Intercord.Gateway.Member.Forum do
                MemberStore.request(%{op: "auth", session: session}),
              {:ok, fields} <- body(conn),
              {:ok, command} <- forum_post_command(fields, session, channel),
+             :ok <- invitable_known(command),
              {:ok, response} <- MemberStore.request(command),
              true <- valid_forum_post_response?(response, command, author) do
           {:ok, Map.drop(response, ["ok", "replay"])}
@@ -85,6 +88,7 @@ defmodule Intercord.Gateway.Member.Forum do
         with {:ok, session} <- bearer(conn),
              {:ok, fields} <- body(conn),
              {:ok, command} <- forum_update_command(fields, session, thread),
+             :ok <- invitable_known(command),
              {:ok, response} <- MemberStore.request(command),
              true <- valid_forum_update_response?(response, command) do
           {:ok, Map.drop(response, ["ok", "replay"])}
@@ -272,11 +276,13 @@ defmodule Intercord.Gateway.Member.Forum do
   defp put_optional(map, key, value), do: Map.put(map, key, value)
 
   defp forum_post_command(fields, session, channel)
-       when is_map(fields) and map_size(fields) in 4..5 do
+       when is_map(fields) and map_size(fields) in 4..6 do
     with %{"nonce" => nonce, "title" => title, "tags" => tags, "content" => content} <- fields,
          true <-
-           Enum.all?(Map.keys(fields), &(&1 in ["nonce", "title", "tags", "content", "visibility"])),
+           Enum.all?(Map.keys(fields), &(&1 in ["nonce", "title", "tags", "content", "visibility", "invitable"])),
          {:ok, visibility} <- optional_visibility(fields, 422),
+         invitable = fields["invitable"],
+         true <- not Map.has_key?(fields, "invitable") or (is_boolean(invitable) and visibility == "private"),
          true <- valid_id?(nonce),
          true <- valid_forum_title?(title),
          true <- is_list(tags) and length(tags) <= 20,
@@ -285,13 +291,21 @@ defmodule Intercord.Gateway.Member.Forum do
       {:ok,
        %{op: "forum_post", session: session, channel: channel, nonce: nonce, title: title,
          tags: tags, content: content}
-       |> put_optional(:visibility, visibility)}
+       |> put_optional(:visibility, visibility)
+       |> put_optional(:invitable, invitable)}
     else
       _ -> {:error, 422}
     end
   end
 
   defp forum_post_command(_, _, _), do: {:error, 422}
+
+  # An older worker refuses the field, as this gateway did.
+  defp invitable_known(%{invitable: _}) do
+    with {:error, 404} <- ThreadMembers.available(), do: {:error, 422}
+  end
+
+  defp invitable_known(_), do: :ok
 
   defp forum_reply_command(fields, session, thread)
        when is_map(fields) and map_size(fields) == 2 do
@@ -307,12 +321,12 @@ defmodule Intercord.Gateway.Member.Forum do
   defp forum_reply_command(_, _, _), do: {:error, 422}
 
   defp forum_update_command(fields, session, thread)
-       when is_map(fields) and map_size(fields) in 2..4 do
+       when is_map(fields) and map_size(fields) in 2..5 do
     with %{"nonce" => nonce} <- fields,
          true <- valid_id?(nonce),
-         true <- Enum.all?(Map.keys(fields), &(&1 in ["nonce", "pinned", "locked", "archived"])),
-         changes = Map.take(fields, ["pinned", "locked", "archived"]),
-         true <- map_size(changes) in 1..3,
+         true <- Enum.all?(Map.keys(fields), &(&1 in ["nonce", "pinned", "locked", "archived", "invitable"])),
+         changes = Map.delete(fields, "nonce"),
+         true <- changes != %{},
          true <- Enum.all?(changes, fn {_, value} -> is_boolean(value) end) do
       {:ok, Map.merge(%{op: "forum_update", session: session, thread: thread, nonce: nonce},
                       Map.new(changes, fn {key, value} -> {String.to_atom(key), value} end))}
@@ -382,6 +396,7 @@ defmodule Intercord.Gateway.Member.Forum do
       valid_forum_thread?(thread) and valid_forum_message?(starter) and
       thread["channelId"] == command.channel and thread["authorId"] == author and
       thread["visibility"] == Map.get(command, :visibility, "public") and
+      Map.get(command, :invitable, thread["invitable"]) == thread["invitable"] and
       starter["authorId"] == author and starter["id"] == thread["starterId"] and
       starter["content"] == command.content and starter["createdAt"] == thread["createdAt"] and
       thread["title"] == command.title and Enum.sort(thread["tags"]) == Enum.sort(command.tags)
@@ -460,7 +475,7 @@ defmodule Intercord.Gateway.Member.Forum do
     map_size(response) == 2 and is_boolean(replay) and valid_forum_thread?(thread) and
       thread["id"] == command.thread and
       Enum.all?(
-        [pinned: "pinned", locked: "locked", archived: "archived"],
+        [pinned: "pinned", locked: "locked", archived: "archived", invitable: "invitable"],
         fn {key, field} ->
           not Map.has_key?(command, key) or Map.get(thread, field) == Map.get(command, key)
         end
@@ -514,6 +529,10 @@ defmodule Intercord.Gateway.Member.Forum do
 
   defp valid_forum_cursor?(_), do: false
 
+  # Only a private thread of a text channel has this.
+  defp valid_forum_thread?(%{"invitable" => invitable, "visibility" => "private"} = value) when is_boolean(invitable),
+    do: valid_forum_thread?(Map.delete(value, "invitable"))
+
   defp valid_forum_thread?(
          %{
            "id" => id,
@@ -566,13 +585,6 @@ defmodule Intercord.Gateway.Member.Forum do
       _ -> false
     end
   end
-
-  defp valid_thread_id?(value) when is_binary(value) do
-    Regex.match?(~r/\Athread-[1-9][0-9]{0,18}\z/, value) and
-      String.to_integer(String.replace_prefix(value, "thread-", "")) <= @max_sequence
-  end
-
-  defp valid_thread_id?(_), do: false
 
   defp valid_message_id?(value) when is_binary(value) do
     Regex.match?(~r/\Afmsg-[1-9][0-9]{0,18}\z/, value) and

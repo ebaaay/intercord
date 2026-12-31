@@ -262,6 +262,28 @@ that the member cannot read all return the same 404 instead of a session-revokin
 marker is consumed inside the gateway contract. Malformed query, request or
 worker data fails closed before any response is returned.
 
+A host whose metadata has `privateThreads.version` 1 also has private threads in
+text channels, on the same routes: `forums/{channel}/threads` with
+`"visibility": "private"`, `"tags": []` and optionally `"invitable": false`. Such
+a thread has `invitable`, which `PATCH` changes like `locked` and `archived`. Only
+its members and whoever has `MANAGE_THREADS` see it. For everybody else each route
+answers the 404 of a thread that does not exist. Below `threads/{thread}`:
+
+| Route | Body | Answer |
+| --- | --- | --- |
+| `GET members` | | `members` with `id` and `addedAt`, `canAdd`, `canRemove` |
+| `GET members/{member}` | | `id` and `membership`. 403 for whoever may change nobody |
+| `PUT members/{member}` | `membership`, `requestId` | `changed` |
+| `DELETE members/{member}` | `membership`, `requestId` | `changed` |
+| `DELETE members/@me` | `requestId` | `changed` |
+
+`membership` names the person's present membership of the community. Read it when
+somebody is chosen and send it with the invite: 409 means that they left and came
+back since. It is opaque, only valid for this thread and person, and different
+each time, because the number inside says how often somebody has left. After a
+lost answer, repeat the same body. The first answer comes again. 429 without a wait
+means that the thread has its 100 members.
+
 A message, forum post or reply that the write limit or slowmode refuses
 answers 429 with `{"error": "Too Many Requests", "retryAfterMs", "reason"}`.
 `retryAfterMs` is the wait in milliseconds, at most six hours. It is too short
