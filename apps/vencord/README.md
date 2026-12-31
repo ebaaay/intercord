@@ -88,6 +88,7 @@ Discord updates can break the plugin's component bindings. Run `npm run check:si
 | [history.ts](plugin/history.ts) | Loading, live updates, sending, editing and deleting messages |
 | [Transcript.tsx](plugin/Transcript.tsx) | Message list, scrolling and read tracking |
 | [Composer.tsx](plugin/Composer.tsx) | Editor, replies, attachments and ownership prompts |
+| [MessageAttachments.tsx](plugin/MessageAttachments.tsx), [picture.ts](plugin/picture.ts), [imagePreview.ts](plugin/imagePreview.ts) | Pictures and downloads in a message, loading a picture near the reader, and what may show |
 | [ForumConversation.tsx](plugin/ForumConversation.tsx) | Thread list and new threads |
 | [ForumThreadView.tsx](plugin/ForumThreadView.tsx) | One open thread |
 | [rateLimit.ts](plugin/rateLimit.ts), [RateLimitNotice.tsx](plugin/RateLimitNotice.tsx) | Reading and showing the wait after a refused message |

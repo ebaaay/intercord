@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { imagePreviewSize, isPreviewableImage } from "../plugin/imagePreview.ts";
+import { imagePreviewSize, isPreviewableImage, picturePreview } from "../plugin/imagePreview.ts";
 import { createRuntime } from "./componentRuntime.mjs";
 
 function png(width, height, animated = false) {
@@ -40,12 +40,89 @@ test("gallery preflight recognizes static raster headers and bounds dimensions",
     assert.equal(isPreviewableImage("image/svg+xml"), false);
 });
 
+const [u16, u32] = [2, 4].map(size => (...values) => Buffer.concat(values.map(value => {
+    const bytes = Buffer.alloc(size);
+    bytes.writeUIntLE(value, 0, size);
+    return bytes;
+})));
+const times = (count, part) => Array.from({ length: count }, () => part);
+const joined = parts => Buffer.concat(parts.flat());
+const gifFrame = (x, y, width, height) => joined([Buffer.of(0x2c), u16(x, y, width, height), Buffer.from("000202440100", "hex")]);
+const gif = (width, height, ...parts) => joined([Buffer.from("GIF89a"), u16(width, height), Buffer.from("800000ff00000000ff", "hex"), ...parts, Buffer.from(";")]);
+const chunk = (name, ...values) => {
+    const body = Buffer.concat(values.map(value => u32(value).swap32()));
+    return Buffer.concat([u32(body.length).swap32(), Buffer.from(name), body, Buffer.alloc(4)]);
+};
+// The last two bytes say how the frame is drawn.
+const pngFrame = (x, y, width, height) => {
+    const frame = chunk("fcTL", 0, width, height, x, y, 0, 0);
+    frame.writeUInt32BE(26);
+    return frame.subarray(0, -2);
+};
+const apng = (width, height, announced, ...parts) => joined([png(width, height).subarray(0, 33), chunk("acTL", announced, 0), ...parts, chunk("IEND")]);
+const u24 = (...values) => Buffer.concat(values.map(value => u32(value).subarray(0, 3)));
+const riff = (name, ...parts) => joined([Buffer.from(name), u32(joined(parts).length), ...parts]);
+const webpFrame = (x, y, width, height) => riff("ANMF", u24(x / 2, y / 2, width - 1, height - 1, 100), Buffer.of(0));
+const animatedWebp = (width, height, ...parts) => riff("RIFF", Buffer.from("WEBP"), riff("VP8X", Buffer.of(2, 0, 0, 0), u24(width - 1, height - 1)), ...parts);
+const animated = {
+    "image/gif": { make: gif, frame: gifFrame },
+    "image/png": { make: (width, height, ...parts) => apng(width, height, parts.flat().length, ...parts), frame: pngFrame },
+    "image/webp": { make: animatedWebp, frame: webpFrame }
+};
+
+test("an animation is measured from its structure, and one that costs too much is not shown", () => {
+    for (const [type, { make, frame }] of Object.entries(animated)) {
+        assert.equal(isPreviewableImage(type), true);
+        const read = (width, height, count, part = frame(0, 0, 1, 1)) => picturePreview(make(width, height, times(count, part)), type);
+        assert.deepEqual(read(20, 10, 3, frame(2, 4, 18, 6)), { width: 20, height: 10, animated: true }, type);
+        assert.deepEqual(read(20, 10, 1), { width: 20, height: 10, animated: false }, type);
+        assert.deepEqual(read(20, 10, 2000), { width: 20, height: 10, animated: true }, type);
+        assert.equal(read(20, 10, 2001), undefined, type);
+        // 256 Mi pixels in one round, whatever part of the canvas each frame changes.
+        assert.ok(read(1024, 1024, 256), type);
+        assert.equal(read(1024, 1024, 257), undefined, type);
+        assert.equal(read(8193, 1, 2), undefined, type);
+        assert.equal(read(8192, 4096, 2), undefined, type);
+        // The pictures of a community and of its members stay still.
+        assert.throws(() => imagePreviewSize(make(20, 10, times(2, frame(0, 0, 1, 1))), type), /Unsupported image/);
+    }
+});
+
+test("a hostile animation is refused, and quickly", () => {
+    const refused = (bytes, type, why) => assert.throws(() => picturePreview(bytes, type), /Unsupported image/, type + ": " + why);
+    for (const [type, { make, frame }] of Object.entries(animated)) {
+        const whole = make(20, 10, times(2, frame(0, 0, 20, 10)));
+        for (let length = 0; length < whole.length; length++) refused(whole.subarray(0, length), type, "cut at " + length);
+        refused(make(20, 10), type, "no frame");
+        for (const part of [[2, 0, 20, 10], [0, 2, 20, 10], [0, 0, 21, 10], [0, 0, 20, 11]]) refused(make(20, 10, times(2, frame(...part))), type, "frame " + part);
+        assert.equal(picturePreview(make(1, 1, times(200_000, frame(0, 0, 1, 1))), type), undefined);
+    }
+    for (const type of ["image/gif", "image/png"]) {
+        const { make, frame } = animated[type];
+        for (const [width, height] of [[0, 10], [20, 0], [0, 0]]) {
+            refused(make(width, height, times(2, frame(0, 0, width, height))), type, "empty canvas");
+            refused(make(20, 10, times(2, frame(0, 0, width, height))), type, "empty frame");
+        }
+    }
+    const frames = times(2, gifFrame(0, 0, 1, 1)), [first, second] = times(2, pngFrame(0, 0, 1, 1));
+    refused(Buffer.concat([gif(1, 1, frames).subarray(0, -1), Buffer.of(0x21, 0xfe), Buffer.alloc(8 * 1024 * 1024, 1)]), "image/gif", "blocks without an end");
+    refused(gif(1, 1, frames, Buffer.of(0x55)), "image/gif", "unknown block");
+    refused(Buffer.concat([Buffer.from("GIF88a"), gif(1, 1, frames).subarray(6)]), "image/gif", "unknown version");
+    refused(apng(1, 1, 1_000_000, first, second), "image/png", "more frames announced");
+    refused(apng(1, 1, 1, first, second), "image/png", "fewer frames announced");
+    refused(apng(1, 1, 2, chunk("acTL", 2, 0), first, second), "image/png", "announced twice");
+    const long = animatedWebp(1, 1, times(2, webpFrame(0, 0, 1, 1)));
+    long.writeUInt32LE(0xffffffff, 34);
+    refused(long, "image/webp", "endless frame");
+    refused(gif(1, 1, frames), "image/png", "another format");
+});
+
 function image(name, bytes = png(24, 18)) {
     return { id: name, filename: name + ".png", contentType: "image/png", size: bytes.length, sha256: "sha-" + name, data: bytes.toString("base64") };
 }
 
 // A chat with an element for every picture. scroll() says how far each one is from the reader.
-function chat({ setting = { useSetting: () => true }, load, drawable = true } = {}) {
+function chat({ setting = { useSetting: () => true }, play = setting, motion = {}, load, drawable = true } = {}) {
     const urls = [], revoked = [], opened = [], closed = [], downloads = [], asked = [], timers = [], observers = new Set(), keys = new Set(), elements = new Map();
     let focused = 0, limited = 0;
     class IntersectionObserver {
@@ -59,7 +136,11 @@ function chat({ setting = { useSetting: () => true }, load, drawable = true } = 
     const ui = createRuntime({
         globals: {
             IntersectionObserver, Blob, atob, window: { innerHeight: 500 },
-            createImageBitmap: async () => drawable ? { close() {} } : Promise.reject(new Error("InvalidStateError")), setTimeout: run => timers.push(run),
+            OffscreenCanvas: class {
+                getContext() { return { drawImage() {} }; }
+                async convertToBlob() { return new Blob(["first frame"], { type: "image/png" }); }
+            },
+            createImageBitmap: async () => await drawable ? { close() {} } : Promise.reject(new Error("InvalidStateError")), setTimeout: run => timers.push(run),
             URL: {
                 createObjectURL: blob => urls.push(blob) && "blob:" + (urls.length - 1),
                 revokeObjectURL: url => revoked.push(url)
@@ -78,7 +159,8 @@ function chat({ setting = { useSetting: () => true }, load, drawable = true } = 
         }
     });
     const { MessageAttachments } = ui.load("MessageAttachments.tsx", "", {
-        getUserSettingLazy: () => setting, openImageModal: (...args) => opened.push(args), closeModal: key => closed.push(key),
+        getUserSettingLazy: (_group, name) => name === "gifAutoPlay" ? play : setting,
+        AccessibilityStore: { get useReducedMotion() { return !!motion.reduced; } }, WindowStore: { isFocused: () => !motion.away }, openImageModal: (...args) => opened.push(args), closeModal: key => closed.push(key),
         returnToRow: () => focused++
     });
     const answer = id => {
@@ -234,4 +316,82 @@ test("Discord's setting turns pictures into downloads, and a Discord without it 
     };
     assert.equal(pictures({ useSetting: () => false }), 0);
     assert.equal(pictures({ useSetting() { throw new TypeError("undefined"); } }), 1);
+});
+
+const moving = { ...image("party", gif(24, 18, times(2, gifFrame(0, 0, 24, 18)))), filename: "party.gif", contentType: "image/gif" };
+
+test("an animation plays by itself only if Discord's setting, its motion setting and the window allow it", async () => {
+    const on = { useSetting: () => true };
+    for (const [why, options, plays] of [
+        ["on", { play: on }, true], ["off", { play: { useSetting: () => false } }, false],
+        ["reduced motion", { play: on, motion: { reduced: true } }, false], ["another window", { play: on, motion: { away: true } }, false],
+        ["no setting", { play: { useSetting() { throw new TypeError("undefined"); } } }, false]
+    ]) {
+        const page = chat({ load: async () => moving, ...options });
+        page.show([moving]);
+        await page.scroll(0);
+        assert.deepEqual(page.urls.map(blob => blob.type), ["image/gif", "image/png"]);
+        assert.deepEqual(page.shown(), [plays ? "blob:0" : "blob:1"], why);
+        assert.equal(page.ui.all(({ props }) => props.className === "ic-picture-gif").length, plays ? 0 : 1, why);
+        await page.scroll(5000);
+        assert.deepEqual(page.revoked, ["blob:0", "blob:1"]);
+    }
+});
+
+test("a stopped animation plays under the pointer and with keyboard focus, and has the label of a still picture", async () => {
+    const page = chat({ load: async () => moving, play: { useSetting: () => false } });
+    page.show([moving]);
+    await page.scroll(0);
+    const act = async (name, visible) => {
+        const [box] = page.ui.all(({ props }) => props.className === "ic-picture");
+        const { props } = name.startsWith("onMouse") ? box : page.ui.find("Open picture party.gif");
+        props[name]({ currentTarget: { matches: selector => selector === ":focus-visible" && visible } });
+        await page.ui.settle();
+        return page.shown()[0] === "blob:0";
+    };
+    assert.equal(await act("onMouseEnter"), true);
+    assert.equal(await act("onMouseLeave"), false);
+    assert.equal(await act("onFocus", true), true);
+    assert.equal(await act("onBlur"), false);
+    assert.equal(await act("onFocus", false), false, "a click is not keyboard focus");
+    const [mark] = page.ui.all(({ props }) => props.className === "ic-picture-gif");
+    assert.equal(mark.props["aria-hidden"], "true");
+    page.ui.find("Open picture party.gif").props.onClick();
+    assert.equal(page.opened[0][0].url, "blob:0", "the viewer gets the animation");
+});
+
+test("an animation above the limit stays a download and is not offered again", async () => {
+    const file = { ...moving, data: gif(1024, 1024, times(257, gifFrame(0, 0, 1, 1))).toString("base64") };
+    const page = chat({ load: async () => file });
+    page.show([file]);
+    await page.scroll(0);
+    assert.match(page.ui.text(), /party\.gif is too large to play here/);
+    assert.equal(page.ui.button("Try again"), undefined);
+    assert.ok(page.ui.button(`Download party.gif (${file.size} bytes)`));
+    assert.equal(page.urls.length, 0);
+});
+
+test("a first frame that is ready after the picture went away is not kept", async () => {
+    const { promise, resolve } = Promise.withResolvers();
+    const page = chat({ load: async () => moving, drawable: promise });
+    page.show([moving]);
+    await page.scroll(0);
+    page.show(undefined);
+    resolve(true);
+    await page.ui.settle();
+    assert.equal(page.urls.length, 0);
+});
+
+test("a picture that failed while it had keyboard focus does not play by itself after another try", async () => {
+    const page = chat({ load: async () => moving, play: { useSetting: () => false } });
+    page.show([moving]);
+    await page.scroll(0);
+    page.ui.find("Open picture party.gif").props.onFocus({ currentTarget: { matches: () => true } });
+    await page.ui.settle();
+    assert.deepEqual(page.shown(), ["blob:0"]);
+    page.ui.all(({ type }) => type === "img")[0].props.onError();
+    await page.ui.settle();
+    page.ui.button("Try again").props.onClick();
+    await page.scroll(0);
+    assert.deepEqual(page.shown(), ["blob:3"], "the first frame of the second load");
 });
