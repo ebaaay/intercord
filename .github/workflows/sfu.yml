@@ -5,11 +5,15 @@ on:
   pull_request:
     paths:
       - .github/workflows/sfu.yml
+      - services/elixir/gateway/lib/gateway/voice_*.ex
+      - services/elixir/gateway/test/voice_sfu_service_test.exs
       - services/sfu/**
   push:
     branches: [main]
     paths:
       - .github/workflows/sfu.yml
+      - services/elixir/gateway/lib/gateway/voice_*.ex
+      - services/elixir/gateway/test/voice_sfu_service_test.exs
       - services/sfu/**
 
 permissions:
@@ -33,3 +37,24 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
+  gateway:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      RUSTUP_TOOLCHAIN: '1.96.0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
+        with:
+          otp-version: '27'
+          elixir-version: '1.18'
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+      - run: cargo build --locked --manifest-path services/sfu/Cargo.toml
+      - run: mix deps.get --check-locked
+      - name: Run the gateway's side against the real program
+        env:
+          INTERCORD_TEST_SFU: ${{ github.workspace }}/services/sfu/target/debug/intercord-sfu
+        working-directory: services/elixir/gateway
+        run: mix test test/voice_sfu_service_test.exs

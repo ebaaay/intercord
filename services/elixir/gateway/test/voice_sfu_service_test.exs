@@ -1,0 +1,147 @@
+defmodule Intercord.Gateway.VoiceSfuServiceTest do
+  @moduledoc """
+  Against the real `intercord-sfu` program. Set INTERCORD_TEST_SFU to its path.
+  Only Linux runs it. No audio is sent.
+  """
+  use ExUnit.Case, async: false
+
+  alias Intercord.Gateway.{MemberProof, VoiceGrant, VoiceLeases, VoiceSfu}
+
+  @moduletag :sfu_service
+  @moduletag :capture_log
+  @scope {"https://intercord.test", "community"}
+  @config %{origin: "https://intercord.test", community: "community", key: :binary.copy(<<7>>, 32)}
+  @fixtures Path.expand("../../../sfu/tests/fixtures", __DIR__)
+
+  setup do
+    directory = Path.join(System.tmp_dir!(), "sfu-#{System.pid()}-#{System.unique_integer([:positive])}")
+    File.mkdir!(directory)
+    File.chmod!(directory, 0o750)
+    on_exit(fn -> File.rm_rf!(directory) end)
+    {uid, 0} = System.cmd("id", ["-u"])
+    {:ok, probe} = :gen_udp.open(0, ip: {127, 0, 0, 1})
+    {:ok, port} = :inet.port(probe)
+    :gen_udp.close(probe)
+    socket = Path.join(directory, "control.sock")
+
+    config = %{
+      version: 1,
+      socket: socket,
+      gateway_uid: uid |> String.trim() |> String.to_integer(),
+      media: "127.0.0.1:#{port}",
+      relay: "127.0.0.1",
+      communities: [
+        %{
+          origin: @config.origin,
+          community: @config.community,
+          public_key: Base.url_encode64(VoiceGrant.public_key(@config), padding: false)
+        }
+      ]
+    }
+
+    file = Path.join(directory, "sfu.json")
+    File.write!(file, Jason.encode!(config))
+    pid = run(file)
+    start_supervised!(VoiceLeases)
+    start_supervised!({VoiceSfu, path: socket, scope: @scope, retry_ms: 50})
+    {:ok, _} = VoiceSfu.subscribe()
+    assert VoiceSfu.settled() == :ok
+    {:ok, config: file, pid: pid}
+  end
+
+  defp run(file) do
+    program = System.fetch_env!("INTERCORD_TEST_SFU")
+    port = Port.open({:spawn_executable, program}, args: ["--same-user-for-tests", file])
+    {:os_pid, pid} = Port.info(port, :os_pid)
+    on_exit(fn -> stop(pid) end)
+    pid
+  end
+
+  defp stop(pid), do: System.cmd("kill", ["-9", "#{pid}"], stderr_to_stdout: true)
+
+  defp lease(seat) do
+    session = MemberProof.digest(MemberProof.mint())
+    {:ok, reservation} = VoiceLeases.reserve(@scope, session)
+    member = "m_" <> MemberProof.mint()
+    expires = System.system_time(:millisecond) + 900_000
+
+    {:ok, lease} =
+      VoiceLeases.admit(reservation, %{
+        member: member,
+        generation: 3,
+        channel: "voice",
+        seat: seat,
+        session_expires: expires
+      })
+
+    lease
+  end
+
+  defp grant(lease) do
+    {:ok, %{grant: grant}} = VoiceGrant.issue(@config, lease)
+    grant
+  end
+
+  # The SFU refuses a grant from the same millisecond as the last
+  # `close_community`, or an earlier one.
+  defp pass_the_millisecond, do: Process.sleep(2)
+
+  defp request(lease) do
+    sdp = File.read!(Path.join(@fixtures, "chromium_#{lease.seat}.sdp"))
+    %{seat_id: lease.seat_id, channel_id: "voice", grant: grant(lease), muted: false, deafened: false, sdp: sdp}
+  end
+
+  test "opens, changes, keeps and closes real seats", %{config: file, pid: pid} do
+    assert VoiceSfu.health() == {:ok, %{seats: 0, connected: 0, rooms: 0, max_seats: 64}}
+    pass_the_millisecond()
+    [speaker, listener] = leases = [lease("publish"), lease("listen")]
+    [first, second] = for lease <- leases, do: request(lease)
+    [speaking, listening] = for lease <- leases, do: lease.seat_id
+
+    assert {:ok, %{hears: [], heard_by: [], expires_at: expires}} = VoiceSfu.open(first)
+    assert expires == speaker.expires_at
+    assert {:ok, %{hears: [%{seat_id: ^speaking, slot: 0}], heard_by: [], sdp: "v=0" <> _}} = VoiceSfu.open(second)
+    assert VoiceSfu.open(first) == {:error, {:refused, :ended}}
+    assert VoiceSfu.set(speaking, true, false) == :ok
+    assert {:ok, ^expires} = VoiceSfu.renew(speaking, grant(speaker))
+    assert VoiceSfu.renew(speaking, grant(listener)) == {:error, {:refused, :grant}}
+    assert {:ok, "v=0" <> _} = VoiceSfu.restart(speaking, first.sdp)
+    assert VoiceSfu.restart(speaking, "v=0") == {:error, {:refused, :offer}}
+    assert {:ok, %{seats: 2, rooms: 1}} = VoiceSfu.health()
+
+    # A short interruption keeps both seats.
+    :ok = :gen_tcp.shutdown(:sys.get_state(VoiceSfu).socket, :read_write)
+    until(fn -> :sys.get_state(VoiceSfu).stage != :ready end)
+    assert VoiceSfu.settled() == :ok
+    assert {:ok, %{seats: 2}} = VoiceSfu.health()
+
+    # The end of a lease ends its seat, and the next one only the community.
+    :ok = VoiceLeases.revoke(@scope, listener.token, listener.session)
+    assert VoiceSfu.settled() == :ok
+    assert {:ok, %{seats: 1}} = VoiceSfu.health()
+    assert VoiceSfu.set(listening, false, false) == {:error, {:refused, :unknown}}
+    :ok = VoiceLeases.cancel_authority(@scope)
+    assert VoiceSfu.settled() == :ok
+    assert {:ok, %{seats: 0}} = VoiceSfu.health()
+    refute_received {:voice_sfu, _}
+
+    # A new SFU knows no seat.
+    pass_the_millisecond()
+    lease = lease("publish")
+    seat = lease.seat_id
+    assert {:ok, _} = VoiceSfu.open(request(lease))
+    stop(pid)
+    until(fn -> :sys.get_state(VoiceSfu).stage != :ready end)
+    run(file)
+    assert_receive {:voice_sfu, {:closed, ^seat, :lost}}, 15_000
+    assert VoiceSfu.settled() == :ok
+    assert {:ok, %{seats: 0}} = VoiceSfu.health()
+  end
+
+  defp until(done?) do
+    unless done?.() do
+      Process.sleep(1)
+      until(done?)
+    end
+  end
+end
