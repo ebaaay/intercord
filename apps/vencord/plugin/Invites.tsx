@@ -5,6 +5,7 @@ import { copyWithToast, getIntlMessageFromHash } from "@utils/discord";
 import type { RenderModalProps } from "@vencord/discord-types";
 import { Modal, openModal, React, Select, TextInput, useEffect, useRef, useState } from "@webpack/common";
 
+import { CommunityIcon } from "./CommunityIcon";
 import type { Invite, InviteCreated } from "./api";
 import { inviteText } from "./inviteCodes";
 import type { InviteActions } from "./inviteActions";
@@ -94,7 +95,7 @@ export function CreateInvite({ modal, pin, actions, manage }: {
     if (result?.state === "created") {
         const text = inviteText(pin.address, result.code);
         const { maxUses, expires } = result.invite;
-        return <Modal {...modal} title={getIntlMessageFromHash("Sd8Ixw")} subtitle={pin.name} actions={[
+        return <Modal {...modal} title={getIntlMessageFromHash("Sd8Ixw")} subtitle={<><CommunityIcon address={pin.address} name={pin.name} /> {pin.name}</>} actions={[
             { text: "Create another", variant: "secondary", onClick: () => setResult(undefined) },
             { text: "Copy invite", variant: "primary", onClick: () => {
                 if (performance.now() - shown.current >= 500) copyWithToast(text, "Invite copied");
@@ -123,7 +124,7 @@ export function CreateInvite({ modal, pin, actions, manage }: {
             : "Revoke one that you no longer need, or try again later."),
         unknown: "No clear answer came back, so the invite may exist. Try again to find out. This won’t make a second one."
     }[result.state];
-    return <Modal {...modal} title={getIntlMessageFromHash("Sd8Ixw")} subtitle={pin.name} actions={[
+    return <Modal {...modal} title={getIntlMessageFromHash("Sd8Ixw")} subtitle={<><CommunityIcon address={pin.address} name={pin.name} /> {pin.name}</>} actions={[
         { text: "Copy address", variant: "secondary", onClick: () => copyWithToast(pin.address) },
         { text: busy ? "Creating…" : unsure ? "Try again" : "Create invite", variant: "primary", disabled: busy, onClick: () => void create() }
     ]}>
@@ -181,7 +182,7 @@ export function InviteManager({ modal, pin, actions }: { modal: RenderModalProps
     }
     useEffect(() => { void run(() => read()); }, []);
 
-    return <Modal {...modal} title={list && !list.all ? "Invites you made" : "Invites"} subtitle={pin.name} actions={[
+    return <Modal {...modal} title={list && !list.all ? "Invites you made" : "Invites"} subtitle={<><CommunityIcon address={pin.address} name={pin.name} /> {pin.name}</>} actions={[
         { text: "Refresh", variant: "secondary", disabled: busy, onClick: () => void run(() => read()) },
         { text: "Done", variant: "primary", onClick: modal.onClose }
     ]}>

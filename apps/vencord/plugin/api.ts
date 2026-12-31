@@ -29,6 +29,7 @@ export const forum = desktop?.forumList ? desktop : undefined;
 export const attachmentApi = desktop?.attachmentUpload ? desktop : undefined;
 
 export const memberSearch = desktop?.memberSearch;
+export const desktopIcon = desktop?.communityIcon;
 export const membership = desktop?.observe ? desktop : undefined;
 export type { MembershipObservation, MembershipStatus } from "./desktopMembership";
 export type { OwnershipConsent, OwnershipState, OwnershipTransfer } from "./membershipOwnership";

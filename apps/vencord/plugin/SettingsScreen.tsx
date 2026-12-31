@@ -11,6 +11,7 @@ import { Paragraph } from "@components/Paragraph";
 import type { RenderModalProps } from "@vencord/discord-types";
 import { Modal, openModal, useEffect, useMemo, useRef, useState } from "@webpack/common";
 
+import { CommunityIcon } from "./CommunityIcon";
 import type { MemberVisit } from "./Membership";
 import type { Directory } from "./room";
 import type { SettingsTarget } from "./SettingsParts";
@@ -19,18 +20,19 @@ import { settingsSections } from "./settingsSections";
 // One open community. The window lives outside its view, so it listens here.
 export interface SettingsSource {
     session: MemberVisit;
+    address?: string;
     current: () => Directory;
     ended: () => boolean;
     subscribe: (changed: () => void) => () => void;
     refresh: () => void;
 }
 
-export function createSettingsSource(session: MemberVisit, server: Directory, refresh: () => void) {
+export function createSettingsSource(session: MemberVisit, server: Directory, refresh: () => void, address?: string) {
     const listeners = new Set<() => void>();
     let current = server;
     let ended = false;
     return {
-        session, refresh, current: () => current, ended: () => ended,
+        session, address, refresh, current: () => current, ended: () => ended,
         subscribe(changed: () => void) {
             listeners.add(changed);
             return () => { listeners.delete(changed); };
@@ -124,7 +126,7 @@ export function SettingsScreen({ modal, source, section, target, onLeave }: Scre
     onLeave(close);
 
     const Page = open?.page;
-    return <Modal {...modal} size="lg" onClose={close} title="Server settings" subtitle={<bdi>{server.name}</bdi>}>
+    return <Modal {...modal} size="lg" onClose={close} title="Server settings" subtitle={<>{source.address && <CommunityIcon address={source.address} name={server.name} host={server} />} <bdi>{server.name}</bdi></>}>
         {ended && <Paragraph role="alert" className="ic-settings-ended">
             Your session here has ended, so nothing more can be saved. Copy what you want to keep, then sign in again.
         </Paragraph>}

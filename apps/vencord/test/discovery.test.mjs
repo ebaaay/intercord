@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { selectCommunity } from "../src/discovery.ts";
 import {
-    MAX_DESCRIPTION, MAX_NAME, parseAddress, parseBranding, parseMetadata, showable, showableIcon, textProblem
+    MAX_DESCRIPTION, MAX_NAME, parseAddress, parseBranding, parseMetadata, showable, textProblem
 } from "../plugin/protocol.ts";
 import example from "../../../packages/protocol/examples/discovery.json" with { type: "json" };
 import vectors from "../../../packages/protocol/community-text-vectors.json" with { type: "json" };
@@ -74,20 +74,16 @@ test("community name limits count whole code points and reject unpaired surrogat
 
 test("branding metadata is optional, and a bad part is left out", () => {
     const icon = "https://cdn.example/icon.png";
-    assert.deepEqual(parseBranding({ branding: { version: 1, description: "  Classic games  ", icon } }),
-        { version: 1, description: "Classic games", icon });
+    assert.deepEqual(parseBranding({ branding: { version: 1, description: "  Classic games  ", icon, new: 1 } }),
+        { version: 1, description: "Classic games" }, "a picture address is never passed on");
     assert.equal(parseBranding({ id: "community", name: "Retro Games" }), undefined);
     for (const branding of [null, [], "x", { version: 2, icon }, { icon }]) assert.equal(parseBranding({ branding }), undefined);
     for (const description of [null, 1, "", " ", "a\nb", "a\u202eb", "a\ud800", "x".repeat(161)]) {
-        assert.deepEqual(parseBranding({ branding: { version: 1, description, icon } }), { version: 1, icon });
-    }
-    for (const bad of [null, 1, ...vectors.icon.refused]) {
-        assert.deepEqual(parseBranding({ branding: { version: 1, description: "Games", icon: bad, new: 1 } }),
-            { version: 1, description: "Games" });
+        assert.deepEqual(parseBranding({ branding: { version: 1, description, icon } }), { version: 1 });
     }
 });
 
-test("the worker, the gateway and the client agree on names, descriptions and icons", () => {
+test("the worker, the gateway and the client agree on names and descriptions", () => {
     for (const [field, max] of [["name", MAX_NAME], ["description", MAX_DESCRIPTION]]) {
         assert.equal(vectors[field].max, max);
         for (const list of ["accepted", "refused"]) {
@@ -100,9 +96,6 @@ test("the worker, the gateway and the client agree on names, descriptions and ic
             }
         }
     }
-    for (const icon of vectors.icon.accepted) assert.ok(showableIcon(icon), icon);
-    for (const icon of vectors.icon.refused) assert.ok(!showableIcon(icon), icon);
-    assert.ok(!showableIcon("https://intercord.test/" + "a".repeat(2048)));
     assert.equal(textProblem("a\ud800", 100), "characters");
 });
 

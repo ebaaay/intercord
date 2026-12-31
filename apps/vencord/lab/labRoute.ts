@@ -7,6 +7,7 @@ import type { Connection } from "../plugin/chat";
 import { identify } from "../plugin/desktopIdentity";
 import { memberSocket, requestJson, TIMEOUT_MS } from "../plugin/hostTransport";
 import type { IdentityLab } from "../plugin/identityLab";
+import { readCommunityIcon } from "../plugin/nativeCommunityIcon";
 import type { MemberRequest } from "../plugin/membershipFeature";
 import type { MemberRoute } from "../plugin/memberRoute";
 
@@ -58,6 +59,14 @@ function privateRequest(route: TestRoute, host: string, request: MemberRequest) 
 function connection({ gateway }: TestPins, signal: AbortSignal): Connection {
     return {
         canSend: false,
+        icon(hostname, path, hash) {
+            if (hostname !== LAB_HOST) throw new Error("Unexpected icon origin");
+            checkPins(gateway);
+            return readCommunityIcon({
+                hostname: address(gateway, LAB_HOST), port: gateway.port, path, servername: LAB_HOST,
+                ca: gateway.ca, signal, agent: false, headers: { Host: LAB_HOST }
+            }, hash);
+        },
         request(hostname, path, maxBytes, write) {
             if (hostname !== LAB_HOST || write) throw new Error("Invalid member discovery");
             return privateRequest(gateway, LAB_HOST, { method: "GET", path, signal, limit: maxBytes });

@@ -7,6 +7,7 @@ import {
     membership, type MembershipObservation, type MembershipStatus, type OwnershipConsent, type OwnershipState, type OwnershipTransfer,
     type TimeoutState
 } from "./api";
+import { CommunityIcon, forgetIcon, rememberIcon } from "./CommunityIcon";
 import { captureAdmissionFocus, type AdmissionFocus } from "./admissionFocus";
 import { cancel, discordText, leaveServer } from "./discordText";
 import { dropDrafts } from "./draftStore";
@@ -233,10 +234,16 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
         } }, false, bare);
     }
 
+    // The host ended the membership, so the picture goes as it does after leaving.
+    function removed(text: readonly [title: string, detail: string]) {
+        void forgetIcon(address, accountId);
+        ended(text, true);
+    }
+
     function disconnected(status?: MembershipStatus) {
         const reason = status?.state === "disconnected" ? status.reason : undefined;
-        if (reason === "banned") return ended(failureText.banned, true);
-        if (reason === "kicked") return ended(["You were kicked from this server", "You can join again. If it asks for an invite, you need a new one."], true);
+        if (reason === "banned") return removed(failureText.banned);
+        if (reason === "kicked") return removed(["You were kicked from this server", "You can join again. If it asks for an invite, you need a new one."]);
         ended(["Disconnected on this device", "Sign in again to check your membership."]);
     }
 
@@ -544,7 +551,7 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
             } else if (joining && status.state === "failed" && status.reason === "invite") {
                 ended(failureText.invite);
             } else if (status.state === "failed" && status.reason === "banned") {
-                ended(failureText.banned, true);
+                removed(failureText.banned);
             } else if (joining) {
                 ended(["Couldn't confirm your join", "Sign in again to check whether you joined before trying again."]);
             } else if (status.state === "failed" && status.reason) {
@@ -588,6 +595,7 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
         }
         required.current = true;
         destination = host;
+        void rememberIcon(accountId, address, host);
         const joining = host.direct ? "If you're new, you'll confirm before joining." : "If you're new, you'll need an invite code to join.";
         prompt(host.issuer ? "Sign in with Discord" : "Intercord ID test sign-in", host.issuer
             ? "You sign in with Discord in your browser and enter your password at Discord only. The sign-in service, run by the Intercord " +
@@ -602,7 +610,7 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
     return () => close(true);
 }
 
-function MembershipPrompt({ screen, bindRegion }: { screen: Prompt; bindRegion?: (node: HTMLElement | null) => void; }) {
+function MembershipPrompt({ screen, address, accountId, bindRegion }: { screen: Prompt; address: string; accountId: string; bindRegion?: (node: HTMLElement | null) => void; }) {
     const code = useRef<HTMLInputElement>(null);
     const heading = useRef<HTMLHeadingElement>(null);
     useLayoutEffect(() => {
@@ -617,7 +625,7 @@ function MembershipPrompt({ screen, bindRegion }: { screen: Prompt; bindRegion?:
         <section>
             <h2 ref={heading} tabIndex={-1}><bdi>{screen.title}</bdi></h2>
             {destination && <dl>
-                <dt>Community</dt><dd><bdi>{destination.name}</bdi></dd>
+                <dt>Community</dt><dd><CommunityIcon account={accountId} address={address} name={destination.name} host={destination} /> <bdi>{destination.name}</bdi></dd>
                 <dt>Domain</dt><dd><bdi>{destination.domain}</bdi></dd>
                 <dt>Operator</dt><dd><bdi>{destination.origin}</bdi></dd>
                 <dt>Community ID</dt><dd><bdi>{destination.id}</bdi></dd>
@@ -692,5 +700,5 @@ export function Membership({ address, accountId, onClose, onJoined, onLeft, chil
         {children(view.session)}
         {view.confirmation && <LeaveDialog question={view.confirmation} />}
     </>;
-    return view ? <MembershipPrompt screen={view} bindRegion={bindRegion} /> : null;
+    return view ? <MembershipPrompt screen={view} address={address} accountId={accountId} bindRegion={bindRegion} /> : null;
 }

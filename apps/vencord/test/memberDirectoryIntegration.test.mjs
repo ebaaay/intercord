@@ -123,11 +123,11 @@ test("an older pin mismatch cannot retire a newer verification; a current mismat
     assert.ok(!requests.slice(before).some(r => r.auth));
 });
 
-const branding = { version: 1, description: "New description", icon: "https://intercord.test/new.png" };
+const branding = { version: 1, description: "New description" };
 const edits = [
     ["name", { name: "Renamed Games" }],
     ["join policy", { membership: { version: 1, direct: false } }],
-    ["description and icon", { branding }]
+    ["description", { branding }]
 ];
 
 for (const [label, edit] of edits) {

@@ -35,6 +35,7 @@ import { bindGuildMenu, openGuildMenu } from "./GuildMenu";
 import { returnToRow } from "./rowFocus";
 import type { Reads } from "./memberReads";
 import { hasUnreadBadge, subscribeUnreadBadges } from "./unreadBadge";
+import { CommunityIcon, forgetIcon } from "./CommunityIcon";
 import { Accounts } from "./Accounts";
 import { mayLeave, settingsFor } from "./SettingsScreen";
 import { bindList, channelCurrentPatch } from "./GuildChannels";
@@ -55,7 +56,7 @@ function ManagePins() {
             <Paragraph>Open a server from your sidebar to browse its channels. Right-click to edit or remove it. Opening a server contacts its host.</Paragraph>
             {pins.map(pin => (
                 <Button key={pin.address} variant="secondary" onClick={() => edit(pin)}>
-                    {pin.name} · {pin.address}
+                    <CommunityIcon address={pin.address} name={pin.name} /> {pin.name} · {pin.address}
                 </Button>
             ))}
             <Button onClick={() => edit()}>Add a server</Button>
@@ -136,7 +137,10 @@ function Editor({ modal, pin }: { modal: RenderModalProps; pin?: Pin; }) {
         }
         if (pasted.code) rememberInvite(address, pasted.code);
         settings.store.pins = pin ? pins.map(p => p.address === pin.address ? next : p) : [...pins, next];
-        if (pin && pin.address !== address) forgetCommunity(pin.address);
+        if (pin && pin.address !== address) {
+            void forgetIcon(pin.address);
+            forgetCommunity(pin.address);
+        }
         modal.onClose();
     }
 
@@ -188,13 +192,14 @@ function Editor({ modal, pin }: { modal: RenderModalProps; pin?: Pin; }) {
 
 function unpin(pin: Pin) {
     settings.store.pins = settings.plain.pins.filter(p => p.address !== pin.address);
+    void forgetIcon(pin.address);
     forgetCommunity(pin.address);
 }
 
 function invite(pin: Pin) {
     const actions = memberVisits.get(pin.address)?.invites;
     if (actions) return openCreateInvite(pin, actions);
-    openModal(props => <Modal {...props} title={getIntlMessageFromHash("Sd8Ixw")} subtitle={pin.name}
+    openModal(props => <Modal {...props} title={getIntlMessageFromHash("Sd8Ixw")} subtitle={<><CommunityIcon address={pin.address} name={pin.name} /> {pin.name}</>}
         actions={[{ text: "Copy address", onClick: () => {
             copyWithToast(pin.address);
             props.onClose();
@@ -234,7 +239,6 @@ function serverMenu(event: MouseEvent, pin: Pin) {
 
 function Icon({ accountId, pin, active, open }: { accountId: string; pin: Pin; active: boolean; open: () => void; }) {
     const unread = React.useSyncExternalStore(subscribeUnreadBadges, () => hasUnreadBadge(accountId, pin.address));
-    const initials = pin.name.split(/\s+/).slice(0, 2).map(word => Array.from(word)[0]).join("").toUpperCase();
     const label = pin.name + " · Intercord · " + pin.address;
     // Join Discord's rail list. Its arrow keys would otherwise skip this server.
     const item = useRailItem("intercord-" + pin.address);
@@ -246,7 +250,7 @@ function Icon({ accountId, pin, active, open }: { accountId: string; pin: Pin; a
                         aria-description={unread ? "Unread messages" : undefined} data-unread={unread || undefined} onClick={open}
                         onFocus={() => { props.onFocus?.(); item.onFocus?.(); }}
                         onContextMenu={event => serverMenu(event, pin)}>
-                        <span className="ic-rail-initials" aria-hidden="true" data-initials={initials} />
+                        <CommunityIcon rail account={accountId} address={pin.address} name={pin.name} />
                         <svg aria-hidden="true" viewBox="0 0 16 16">
                             <path d="M4 12 12 4M5 4h7v7" fill="none" stroke="currentColor" strokeWidth="2" />
                         </svg>
@@ -277,6 +281,7 @@ function Rail({ entries }: { entries: ReactNode[]; }) {
     const rememberLeft = useCallback((host: { origin: string; id: string; name: string; }) => {
         const current = accountBookmarks(settings.plain.joinedCommunities, accountId);
         const timestamp = new Date().toISOString();
+        void forgetIcon(address, accountId);
         const fallback = bookmarkFromAddress(pinForAddress(pins, address), host.origin, host.id, host.name, "left", timestamp);
         settings.store.joinedCommunities = setAccountBookmarks(settings.plain.joinedCommunities, accountId,
             markCommunityLeft(current, host.origin, host.id, timestamp, fallback));
@@ -287,7 +292,7 @@ function Rail({ entries }: { entries: ReactNode[]; }) {
     return <>
         {interleave(entries, pins, pin => <Icon key={"intercord:" + pin.address} accountId={accountId} pin={pin}
             active={address === pin.address} open={() => select(pin.address)} />)}
-        {active && accountId && <ErrorBoundary key={address} onError={close}>
+        {active && accountId && <ErrorBoundary key={accountId + ":" + address} onError={close}>
             <Workspace reads={reads} pin={active} accountId={accountId} onClose={close} onMenu={event => serverMenu(event, active)} onInvite={() => invite(active)}
                 onJoined={rememberJoined} onLeft={rememberLeft} />
         </ErrorBoundary>}

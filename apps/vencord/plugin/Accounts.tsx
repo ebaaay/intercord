@@ -2,6 +2,7 @@ import { Button } from "@components/Button";
 import { Paragraph } from "@components/Paragraph";
 import { useEffect, useRef, useState } from "@webpack/common";
 
+import { CommunityIcon } from "./CommunityIcon";
 import { membership } from "./api";
 import { forgetCommunity } from "./memberLifetime";
 import { forumMemberName } from "./memberProfile";
@@ -34,7 +35,7 @@ export function Accounts() {
         <div ref={status} role="status" tabIndex={-1}>{news || rows?.length === 0 && "You aren’t signed in to a community on this device."}</div>
         {!!rows?.length && <ul>{rows.map(row => <li key={row.address}>
             <div>
-                <strong><bdi>{row.name}</bdi></strong>
+                <strong><CommunityIcon address={row.address} name={row.name} host={row} /> <bdi>{row.name}</bdi></strong>
                 <span><bdi>{forumMemberName(membersAt(row.address), row.memberId)}</bdi> · <bdi>{row.origin}</bdi></span>
             </div>
             <Button size="small" variant="secondary" aria-label={`Sign out of ${row.name}`} onClick={() => signOut(row)}>Sign out</Button>
