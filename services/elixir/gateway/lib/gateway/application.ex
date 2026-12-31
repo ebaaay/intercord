@@ -31,9 +31,12 @@ defmodule Intercord.Gateway.Application do
             LiveFrames,
             LiveFeed,
             Endpoint,
-            # Last, so that its end takes nothing else down.
+            # Last, so that their end takes nothing above down. LinkPreviews uses
+            # Thumbnails and starts again with it.
             {Intercord.Gateway.Thumbnails,
-             address: config.media_socket && {:local, config.media_socket}, port: 0}
+             address: config.media_socket && {:local, config.media_socket}, port: 0},
+            {Intercord.Gateway.LinkPreviews,
+             address: config.unfurl_socket && {:local, config.unfurl_socket}, port: 0}
           ]
       end
 

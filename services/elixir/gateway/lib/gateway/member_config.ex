@@ -13,7 +13,8 @@ defmodule Intercord.Gateway.MemberConfig do
     :public,
     :key,
     :executable,
-    :media_socket
+    :media_socket,
+    :unfurl_socket
   ]
 
   @legacy_slug "retro"
@@ -21,7 +22,7 @@ defmodule Intercord.Gateway.MemberConfig do
   @specific ~w(INTERCORD_COMMUNITY_ID INTERCORD_MEMBER_STORE INTERCORD_ID_ISSUER
     INTERCORD_MEMBER_KEY_FILE INTERCORD_ID_PUBLIC_KEY_FILE INTERCORD_MONGO_URI_FILE
     INTERCORD_COMMUNITY_SLUG INTERCORD_COMMUNITY_OLD_SLUGS
-    INTERCORD_ATTACHMENT_OBJECT_DIR INTERCORD_MEDIA_SOCKET)
+    INTERCORD_ATTACHMENT_OBJECT_DIR INTERCORD_MEDIA_SOCKET INTERCORD_UNFURL_SOCKET)
 
   # An incomplete member deployment must not quietly start the public demo.
   def load!(env \\ &System.get_env/1) do
@@ -48,6 +49,7 @@ defmodule Intercord.Gateway.MemberConfig do
     issuer = env.("INTERCORD_ID_ISSUER")
     executable = env.("INTERCORD_MEMBER_STORE")
     media_socket = env.("INTERCORD_MEDIA_SOCKET")
+    unfurl_socket = env.("INTERCORD_UNFURL_SOCKET")
 
     unless slug?(slug),
       do:
@@ -70,6 +72,7 @@ defmodule Intercord.Gateway.MemberConfig do
          true <- absolute?(executable) and File.regular?(executable),
          true <- absolute?(env.("INTERCORD_MONGO_URI_FILE")),
          true <- media_socket == nil or socket_path?(media_socket),
+         true <- unfurl_socket == nil or socket_path?(unfurl_socket),
          {:ok, <<public::binary-size(32)>>} <- key(env.("INTERCORD_ID_PUBLIC_KEY_FILE")),
          {:ok, <<key::binary-size(32)>>} <- private_key(env.("INTERCORD_MEMBER_KEY_FILE")),
          true <- key != public and key != <<0::256>> and public != <<0::256>> do
@@ -82,7 +85,8 @@ defmodule Intercord.Gateway.MemberConfig do
         public: public,
         key: key,
         executable: executable,
-        media_socket: media_socket
+        media_socket: media_socket,
+        unfurl_socket: unfurl_socket
       }
     else
       _ -> invalid!()

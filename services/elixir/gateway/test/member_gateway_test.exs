@@ -979,6 +979,10 @@ defmodule Intercord.Gateway.MemberGatewayTest do
     assert profile.media_socket == nil
     media = Map.put(env, "INTERCORD_MEDIA_SOCKET", "/run/intercord-media.sock")
     assert MemberConfig.load!(&Map.get(media, &1)).media_socket == "/run/intercord-media.sock"
+    assert profile.unfurl_socket == nil
+    unfurl = Map.put(env, "INTERCORD_UNFURL_SOCKET", "/run/intercord-unfurl.sock")
+    assert MemberConfig.load!(&Map.get(unfurl, &1)).unfurl_socket == "/run/intercord-unfurl.sock"
+    assert_raise RuntimeError, fn -> MemberConfig.load!(&Map.get(%{"INTERCORD_UNFURL_SOCKET" => "/run/x"}, &1)) end
     configured = Map.put(env, "INTERCORD_COMMUNITY_SLUG", "arcade")
     assert MemberConfig.load!(&Map.get(configured, &1)).slug == "arcade"
     renamed = configured |> Map.put("INTERCORD_COMMUNITY_OLD_SLUGS", "retro,previous")
@@ -1003,6 +1007,9 @@ defmodule Intercord.Gateway.MemberGatewayTest do
           %{"INTERCORD_MEDIA_SOCKET" => ""},
           %{"INTERCORD_MEDIA_SOCKET" => "intercord-media.sock"},
           %{"INTERCORD_MEDIA_SOCKET" => "/" <> String.duplicate("a", 107)},
+          %{"INTERCORD_UNFURL_SOCKET" => ""},
+          %{"INTERCORD_UNFURL_SOCKET" => "intercord-unfurl.sock"},
+          %{"INTERCORD_UNFURL_SOCKET" => "/" <> String.duplicate("a", 107)},
           %{"INTERCORD_COMMUNITY_ID" => nil},
           %{"INTERCORD_COMMUNITY_ID" => "different"},
           %{"INTERCORD_COMMUNITY_ID" => String.upcase(id())},
