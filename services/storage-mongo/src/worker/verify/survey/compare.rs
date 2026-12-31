@@ -1113,17 +1113,25 @@ impl Survey<'_> {
         (problems, notes)
     }
 
-    /// Which of these messages have a change with an earlier time than the change
-    /// before it. The numbers of the changes follow the order of the commits.
+    /// Which of these messages have a change whose time is about a day or more
+    /// before that of an earlier change. Less cannot make a later entry expire
+    /// first, see `settled`. The numbers of the changes follow the order of the commits.
     fn set_back(&self, places: &HashMap<(Name, i64), bool>) -> HashSet<(Name, i64)> {
         let place = |row: &Logged| (row.channel, row.seq);
         let of_these = |row: &&Logged| places.contains_key(&place(row));
         let mut rows: Vec<_> = self.logged.iter().filter(of_these).collect();
         rows.sort_unstable_by_key(|row| (place(row), row.change));
-        rows.windows(2)
-            .filter(|pair| place(pair[0]) == place(pair[1]) && pair[1].at < pair[0].at)
-            .map(|pair| place(pair[0]))
-            .collect()
+        let mut latest = HashMap::new();
+        let mut set_back = HashSet::new();
+        for row in rows {
+            let at = row.at.timestamp_millis();
+            let last = latest.entry(place(row)).or_insert(at);
+            if at + 23 * 3_600_000 < *last {
+                set_back.insert(place(row));
+            }
+            *last = at.max(*last);
+        }
+        set_back
     }
 
     /// Members of today only: whoever is mentioned was one, and no row of a

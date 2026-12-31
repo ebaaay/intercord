@@ -613,6 +613,10 @@ fn a_wrong_clock_is_told_from_a_loss() {
             assert_eq!(done.modified_count, 1);
         }
     };
+    // Less than a day cannot make a later entry expire first.
+    shift(&[1, 4], 12);
+    report(1, [problem(LOST), problem(BACK)]);
+    shift(&[1, 4], -12);
     let target = super::backup::target(&fixture);
     // It was ahead for the entries that are left, or behind for the others.
     for (numbers, hours) in [(&[1, 4][..], 48), (&[2, 3, 5][..], -48)] {
