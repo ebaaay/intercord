@@ -1003,6 +1003,16 @@ pub(in crate::worker) fn message_limits(
     Ok(())
 }
 
+pub(in crate::worker) fn message_pins(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
+    let channel = text(id(row)?, "channel")?;
+    require(valid_id(channel))?;
+    let pin = survey.layout.pinned(row, channel)?;
+    let (channel, by) = (survey.name(channel), survey.name(&pin.by));
+    let pins = survey.pins.entry(channel).or_default();
+    pins.push((pin.seq, by, pin.at));
+    Ok(())
+}
+
 /// The row without a member counts the emoji of all others.
 pub(in crate::worker) fn message_reactions(
     survey: &mut Survey<'_>,

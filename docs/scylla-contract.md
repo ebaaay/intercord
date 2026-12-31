@@ -134,6 +134,27 @@ column and the reader's own row.
 - "Who reacted" reads the partition in member order and filters by emoji.
 - The limit per member needs a conditional update on one row.
 
+## Pins
+
+```sql
+CREATE TABLE message_pins (
+    origin text,
+    community text,
+    channel text,
+    message_id text,
+    pinned int static,
+    last timestamp static,
+    member text,
+    at timestamp,
+    PRIMARY KEY ((origin, community, channel), message_id)
+);
+```
+
+One partition holds the at most 250 pins of a channel, and a page reads and sorts
+it. A conditional batch on `pinned` and `last` keeps the limit and gives each pin
+its own time. The log rows come after it, as for reactions. Readers ignore the
+pin of a deleted message, and the repair worker removes it.
+
 ## Message search
 
 MongoDB keeps one `message_search` row per live message, with its author and

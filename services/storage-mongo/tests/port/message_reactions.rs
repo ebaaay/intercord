@@ -425,6 +425,31 @@ fn a_timed_out_member_can_remove_their_own_reaction_but_not_add_one() {
     assert_eq!(shown(&mut port, "ann"), remaining);
 }
 
+/// Send a request to the first worker, which has read the rights and the message
+/// and now waits to read this collection, and meanwhile another to the second.
+pub fn while_reading<'a>(
+    fixture: &'a Fixture,
+    collection: &'a str,
+    (port, other): (&'a mut Port, &'a mut Port),
+) -> impl FnMut(Value, Value) -> Value + 'a {
+    move |request, meanwhile| {
+        fixture.fail_commands(
+            doc! {"times":1},
+            doc! {"failCommands":["find"], "namespace":format!("intercord.{collection}"),
+            "blockConnection":true, "blockTimeMS":1_500},
+        );
+        let started = std::time::Instant::now();
+        thread::scope(|scope| {
+            let held = scope.spawn(|| port.send(request));
+            thread::sleep(std::time::Duration::from_millis(500));
+            let reply = other.send(meanwhile);
+            assert_eq!(reply["ok"], true, "{reply}");
+            assert!(started.elapsed().as_millis() < 1_400, "too late to matter");
+            held.join().unwrap()
+        })
+    }
+}
+
 /// A right that is lost, or a message that goes, while a reaction waits.
 #[test]
 #[ignore = "supply a pinned local mongod for the private temporary server"]
@@ -438,27 +463,8 @@ fn a_waiting_reaction_checks_again() {
     for n in 1..=3 {
         sent(&mut port, say("ann", "general", &format!("p{n}"), "text"));
     }
-    let hold = || {
-        // The reaction has read the rights and the message. Its next read waits.
-        fixture.fail_commands(
-            doc! {"times":1},
-            doc! {"failCommands":["find"], "namespace":"intercord.message_reactions",
-            "blockConnection":true, "blockTimeMS":1_500},
-        );
-    };
-    let mut during = |request: Value, meanwhile: Value| {
-        hold();
-        let started = std::time::Instant::now();
-        thread::scope(|scope| {
-            let port = &mut port;
-            let held = scope.spawn(move || port.send(request));
-            thread::sleep(std::time::Duration::from_millis(500));
-            let reply = other.send(meanwhile);
-            assert_eq!(reply["ok"], true, "{reply}");
-            assert!(started.elapsed().as_millis() < 1_400, "too late to matter");
-            held.join().unwrap()
-        })
-    };
+    let ports = (&mut port, &mut other);
+    let mut during = while_reading(&fixture, "message_reactions", ports);
     let refused = |error: &str| json!({"ok":false,"error":error});
 
     // The author deletes the message.
@@ -685,7 +691,7 @@ fn a_deleted_message_takes_its_reactions_along() {
 }
 
 /// Move all posts out of the burst limit.
-fn backdate(db: &Database) {
+pub fn backdate(db: &Database) {
     let at = DateTime::from_millis(DateTime::now().timestamp_millis() - 60_000);
     db.collection::<Document>("messages")
         .update_many(doc! {}, doc! {"$set":{"createdAt":at}})

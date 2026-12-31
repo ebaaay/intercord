@@ -3,7 +3,9 @@ use super::{
     Asked, Change, Details, ForumWrite, Hash, Moderated, Name, State, Survey, TimeoutStep, Upload,
     NO_ROW, UNREADABLE,
 };
-use crate::worker::{attachment, init::Refusal, search_index, upgrade, MAX_MEMBERS};
+use crate::worker::{
+    attachment, init::Refusal, pins::MAX_PINS, search_index, upgrade, MAX_MEMBERS,
+};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use intercord_storage::{
     admission::Scope,
@@ -61,6 +63,7 @@ impl Survey<'_> {
             self.messages(),
             self.message_log(),
             self.reactions(),
+            self.pins(),
             self.reads(),
             self.uploads(),
             self.forum(),
@@ -110,6 +113,17 @@ impl Survey<'_> {
                 "message_reactions",
                 "reactions that an older worker left when it deleted their message",
             ));
+        }
+        for (channel, pins) in &self.pins {
+            for _ in pins
+                .iter()
+                .filter(|pin| self.deleted.contains_key(&(*channel, pin.0)))
+            {
+                found.push((
+                    "message_pins",
+                    "pins that an older worker left when it deleted their message",
+                ));
+            }
         }
         // `messages` took away the rows whose message is there.
         for _ in &self.words {
@@ -943,6 +957,35 @@ impl Survey<'_> {
         for (request, seq) in &self.removed_reactions {
             if self.removals.get(request) != Some(seq) {
                 problems.push(("nonces", "removed reactions without a receipt"));
+            }
+        }
+        problems
+    }
+
+    /// A pin has its message, and nothing else that lasts says that there was one.
+    fn pins(&self) -> Vec<Problem> {
+        const PINS: &str = "message_pins";
+        let mut problems = Vec::new();
+        for (channel, pins) in &self.pins {
+            let live = pins
+                .iter()
+                .filter(|pin| self.messages.contains_key(&(*channel, pin.0)));
+            if live.count() > MAX_PINS {
+                problems.push((PINS, "channels with more than 250 pins"));
+            }
+            let mut times = HashSet::new();
+            for (seq, by, at) in pins {
+                let place = (*channel, *seq);
+                // See `older_data` for those of a deleted message.
+                if !self.messages.contains_key(&place) && !self.deleted.contains_key(&place) {
+                    problems.push((PINS, "pins of a message that is gone"));
+                }
+                if !self.people.contains_key(by) {
+                    problems.push((PINS, "pins by an unknown member"));
+                }
+                if !times.insert(at.timestamp_millis()) {
+                    problems.push((PINS, "pins of one channel with the same time"));
+                }
             }
         }
         problems

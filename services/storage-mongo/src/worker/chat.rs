@@ -87,6 +87,22 @@ pub(super) struct Message {
 }
 
 impl Message {
+    #[cfg(test)]
+    pub(super) fn sample(seq: i64, content: String) -> Self {
+        Self {
+            id: MessageId(seq).to_string(),
+            author_id: format!("m_{seq:a>43}"),
+            content,
+            created_at: "2026-12-29T00:00:00.000Z".into(),
+            created: DateTime::from_millis(1_798_502_400_000),
+            edited_at: None,
+            reply_to: None,
+            parent_deleted: false,
+            attachments: Vec::new(),
+            reactions: Vec::new(),
+        }
+    }
+
     pub(super) fn number(&self) -> MongoResult<i64> {
         let digits = self.id.strip_prefix("msg-").ok_or_else(corrupt)?;
         digits.parse().map_err(|_| corrupt())
