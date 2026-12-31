@@ -10,6 +10,7 @@ import { findByCodeLazy, findByPropsLazy, findComponentByCodeLazy, findExportedC
 import { Avatar, closeModal, IconUtils, Modal, openModal, Popout, showToast, TextArea, useLayoutEffect, useMemo, useRef, useState } from "@webpack/common";
 import type { CSSProperties, MouseEvent, ReactNode } from "react";
 
+import { AutoModBlock } from "./autoModBlock";
 import type { ViewIds } from "./viewIds";
 import type { ChannelRecord } from "./ChannelView";
 import type { Member, Message } from "./chat";
@@ -104,7 +105,7 @@ function InlineEdit({ message, save, close }: {
     // The text that this edit started from. Another device can change it meanwhile.
     const [base, setBase] = useState(message.content);
     const [busy, setBusy] = useState(false);
-    const [failed, setFailed] = useState(false);
+    const [failed, setFailed] = useState<string>();
     const valid = (!!value.trim() || !!message.attachments && !value) && Array.from(value).length <= 2000;
     // Saving disables the field, which drops focus. Escape still belongs to this
     // edit: it waits for a running save and cancels an idle or failed one.
@@ -121,14 +122,14 @@ function InlineEdit({ message, save, close }: {
         // An untouched text never overwrites a newer one.
         if (value === message.content || value === base) return close();
         setBusy(true);
-        setFailed(false);
+        setFailed(undefined);
         try {
             await save(message, value);
             // A newer editor may now own this row and its focus.
             if (mounted.current) close();
-        } catch {
+        } catch (error) {
             setBusy(false);
-            setFailed(true);
+            setFailed(error instanceof AutoModBlock ? error.message : getIntlMessage("INLINE_NOTICE_GENERIC_ERROR"));
         }
     }
     return <div className="ic-inline-edit" onKeyDown={e => {
@@ -138,10 +139,11 @@ function InlineEdit({ message, save, close }: {
             close();
         } else if (e.target instanceof HTMLTextAreaElement) handleSubmitKey(e, submit);
     }}>
-        <TextArea aria-label={getIntlMessage("EDIT_MESSAGE")} value={value} onChange={setValue}
+        <TextArea aria-label={getIntlMessage("EDIT_MESSAGE")} value={value} onChange={next => { setValue(next); setFailed(undefined); }}
             disabled={busy} autoFocus rows={1} autosize maxRows={10}
-            error={failed ? getIntlMessage("INLINE_NOTICE_GENERIC_ERROR") : undefined} />
+            error={failed} />
         <div className="ic-edit-actions">
+            <span className="ic-announcements" role="alert">{failed}</span>
             <span role="status">{replaced && "This message was changed elsewhere. Saving replaces the new text."}</span>
             {!valid && <span role="status">{2000 - Array.from(value).length}</span>}
             <Button variant="secondary" size="small" onClick={close} disabled={busy}>{getIntlMessage("CANCEL")}</Button>

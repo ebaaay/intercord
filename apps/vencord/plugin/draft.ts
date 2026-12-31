@@ -1,3 +1,4 @@
+import { AutoModBlock } from "./autoModBlock.ts";
 import type { Channel, Message } from "./chat";
 import type { CleanedFile } from "./imageMetadata";
 import type { ActiveLimit, LimitRules, RateLimitedResponse } from "./rateLimit";
@@ -15,6 +16,7 @@ export interface Draft {
     plain?: boolean;
     sending?: { nonce: string };
     failedNonce?: string;
+    autoModNotice?: string;
     // The host refused the last attempt, and no earlier one may have been posted.
     refused?: boolean;
     // The host refused the last attempt. Editing does not shorten the wait.
@@ -145,11 +147,17 @@ export async function deliverDraft(draft: Draft, update: (change: DraftChange) =
     const pending: Draft = { ...draft, sending: attempt };
     delete pending.limited;
     delete pending.refused;
+    delete pending.autoModNotice;
     delete pending.unsent;
     update(pending);
     try {
         await send(draft, attempt.nonce);
     } catch (error) {
+        if (error instanceof AutoModBlock) {
+            update(current => current.sending === attempt
+                ? { ...current, sending: undefined, failedNonce: undefined, autoModNotice: error.message } : current);
+            return false;
+        }
         const { limited } = error as Partial<RateLimitedResponse>;
         // An earlier try with this nonce may have been posted without our knowing.
         const unclear = draft.failedNonce && !draft.unsent && !draft.refused;

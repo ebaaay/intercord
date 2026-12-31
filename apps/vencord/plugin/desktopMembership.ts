@@ -5,6 +5,7 @@ import { parseOffer, type WireFormat } from "./identityWire";
 import type { Profile } from "./memberProfile";
 import type { MemberRoute, SignedProfile } from "./memberRoute";
 import { parseAddress } from "./protocol";
+import { AutoModBlock } from "./autoModBlock";
 import { RateLimitedResponse } from "./rateLimit";
 import { record, snowflake } from "./validation";
 import type { EditableChannel } from "./channelCatalog";
@@ -17,6 +18,7 @@ import { createIcon } from "./membershipIcon";
 import { createInvites } from "./membershipInvites";
 import { createModeration, type ModerationAction } from "./membershipModeration";
 import { createOwnership } from "./membershipOwnership";
+import { createAutoMod, type AutoModSave } from "./membershipAutoMod";
 import { type AuditQuery, createAudit } from "./membershipAudit";
 import { createSearch, type SearchQuery } from "./membershipSearch";
 import { createReadState, READ_FLUSH_MS, type ReadMark } from "./membershipReadState";
@@ -205,7 +207,7 @@ function session(route: Driver, owner: Owner, target: Destination) {
                             stop("disconnected");
                             throw new ForbiddenResponse("Member access revoked");
                         }
-                        if (error instanceof NonceConflict || error instanceof BadRequestResponse ||
+                        if (error instanceof AutoModBlock || error instanceof NonceConflict || error instanceof BadRequestResponse ||
                             error instanceof RateLimitedResponse) throw error;
                         // The open thread closes, and nothing else does.
                         if (error instanceof NotFoundResponse && !write && parseMemberForumRequest(id, "GET", path) === "forum-thread") throw error;
@@ -386,6 +388,7 @@ function session(route: Driver, owner: Owner, target: Destination) {
 
     return {
         ...createAudit(feature("audit")),
+        autoMod: createAutoMod(feature("autoMod")),
         ...createChannelEditor(feature("channelEditor")),
         ...createChannels(feature("channels")),
         ...createIcon(feature("icon")),
@@ -645,6 +648,12 @@ export function createDesktopMembership(driver: Driver) {
             const status = session?.status();
             if (!session || status?.state !== "active") return Promise.reject(new Error("No member session"));
             return session.bans(status.memberId, after);
+        },
+        autoMod(sender: Sender, visit: string, change?: AutoModSave) {
+            const session = find(sender, visit)?.session;
+            const status = session?.status();
+            if (!session || status?.state !== "active") return Promise.reject(new Error("No member session"));
+            return session.autoMod(status.memberId, change);
         },
         auditLog(sender: Sender, visit: string, query?: AuditQuery) {
             const session = find(sender, visit)?.session;

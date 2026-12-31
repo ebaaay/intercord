@@ -9,6 +9,7 @@ import { forum as ForumApi } from "./api";
 import type { ForumThread, ForumVisibility } from "./forum";
 import { UnauthorizedResponse } from "./chat";
 import { Header, TextIcon, MembersIcon, chat, search } from "./discordParts";
+import { AutoModBlock } from "./autoModBlock";
 import { limitRules, RateLimitedResponse, unlessLimited, type ActiveLimit } from "./rateLimit";
 import { InviteWarning } from "./InviteWarning";
 import { RateLimitNotice, useSecondsLeft } from "./RateLimitNotice";
@@ -122,6 +123,7 @@ export function ForumConversation({ room: given, expanded, toggle, restoreAdmiss
             else reloadRef.current.current();
             setOpenThread(result.thread);
         } catch (err) {
+            if (err instanceof AutoModBlock) { postAttempt.current = undefined; setError(err.message); return; }
             if (err instanceof UnauthorizedResponse) return room.revoked();
             if (err instanceof RateLimitedResponse) { setLimited({ ...err.limited, rules }); return; }
             session?.check();

@@ -1,3 +1,4 @@
+import { AutoModBlock } from "./autoModBlock";
 import { record } from "./validation";
 
 // The longest slowmode, six hours. No host may lock the composer for longer.
@@ -74,17 +75,21 @@ export function parseRateLimit(doc: unknown, header?: string): RateLimit | undef
 
 // Electron keeps only the text of an error that crosses from the main process,
 // so a refusal crosses as a value and becomes an error again in the view.
-export async function reportLimit<T>(request: Promise<T>): Promise<T | RateLimited> {
+type WriteRefusal = RateLimited | { autoModMessage: string; };
+
+export async function reportLimit<T>(request: Promise<T>): Promise<T | WriteRefusal> {
     try {
         return await request;
     } catch (error) {
+        if (error instanceof AutoModBlock) return { autoModMessage: error.message };
         if (!(error instanceof RateLimitedResponse)) throw error;
         const { retryAfterMs, slowmode } = error.limited;
         return { rateLimited: { retryAfterMs, slowmode } };
     }
 }
 
-export function unlessLimited<T>(result: T | RateLimited, uploading?: boolean): T {
+export function unlessLimited<T>(result: T | WriteRefusal, uploading?: boolean): T {
+    if (typeof result === "object" && result !== null && "autoModMessage" in result) throw new AutoModBlock(result.autoModMessage);
     if (typeof result === "object" && result !== null && "rateLimited" in result) throw new RateLimitedResponse(result.rateLimited, uploading);
     return result as T;
 }
