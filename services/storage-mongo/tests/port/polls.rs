@@ -1,5 +1,6 @@
 //! Polls: who may start, vote and end, what is counted, races and old workers.
 use super::{
+    automod::{save, words},
     message_actions::{
         community, delete, edit, forget_limits, ids, marker, moderators, named, page, page_since,
         repeated, row, say, sent, sign_in, ANN, BOB, OWNER,
@@ -858,4 +859,68 @@ fn a_deleted_poll_takes_only_its_own_votes() {
         ("other", 1),
     ];
     assert_eq!(left, kept.map(|(channel, seq)| (channel.to_owned(), seq)));
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn member_polls_over_http() {
+    let fixture = Fixture::create();
+    let [owner, reader] =
+        ["poll-owner", "poll-reader"].map(|name| format!("m_{}A", &hash(name)[..42]));
+    let mut port = Port::start(&fixture);
+    for (member, seed) in [(&owner, "owner"), (&reader, "bob")] {
+        assert_eq!(port.send(proof(member, seed, Some(0)))["revision"], 1);
+    }
+    let channels = ["general", "open", "staff"];
+    let listed = channels
+        .iter()
+        .enumerate()
+        .map(|(n, id)| json!({"id":id,"name":id,"type":"text","position":n}));
+    assert_eq!(
+        port.send(replace_channels("owner", 0, listed.collect()))["ok"],
+        true
+    );
+    // Everyone may start polls in "open", and only the owner sees "staff".
+    let rules = [(0, 0), (POLL, 0), (0, 1 << 10)];
+    let mut roles = moderators("owner", 1, &[], 0, json!([]));
+    let channels = channels.iter().zip(rules).map(|(id, (allow, deny))| {
+        json!({"id":id,"overwrites":[{"type":"role","id":"everyone","generation":null,
+            "allow":allow.to_string(),"deny":deny.to_string()}]})
+    });
+    roles["channels"] = channels.collect();
+    assert_eq!(port.send(roles)["ok"], true);
+    let rule = with(words(&["forbidden"]), "custom_message", json!("Not here."));
+    assert_eq!(
+        port.send(save("owner", 0, "rule", json!([rule])))["ok"],
+        true
+    );
+
+    let tokens =
+        ["gateway-poll-owner", "gateway-poll-bob"].map(|name| format!("{}A", &hash(name)[..42]));
+    let requests = json!({
+        "resume": [proof(&owner, &tokens[0], None), proof(&reader, &tokens[1], None)],
+        "tokens": tokens,
+    });
+    let file = fixture.dir.join("polls.json");
+    fs::write(&file, serde_json::to_vec(&requests).unwrap()).unwrap();
+    let mut mix = std::process::Command::new("mix");
+    fixture.configure(&mut mix);
+    let output = mix
+        .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../elixir/gateway"))
+        .env("MIX_ENV", "test")
+        .args([
+            "run",
+            "--no-start",
+            concat!(env!("CARGO_MANIFEST_DIR"), "/tests/port/polls.exs"),
+        ])
+        .arg(env!("CARGO_BIN_EXE_intercord-mongo"))
+        .arg(&file)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
