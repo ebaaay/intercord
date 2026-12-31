@@ -583,3 +583,78 @@ fn damaged_pins_are_not_shown() {
     }
     assert_eq!(port.send(page("bob", "general"))["ok"], true);
 }
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn member_pins_over_http() {
+    let fixture = Fixture::create();
+    let member = |name: &str| format!("m_{}A", &hash(name)[..42]);
+    let writer = member("pins-writer");
+    let reader = member("pins-reader");
+    let mut port = Port::start(&fixture);
+    for (id, seed) in [
+        (member("pins-owner").as_str(), "owner"),
+        (&writer, "bob"),
+        (&reader, "ann"),
+    ] {
+        assert_eq!(port.send(proof(id, seed, Some(0)))["revision"], 1);
+    }
+    let channels = json!([
+        {"id":"general","name":"general","type":"text","position":0},
+        {"id":"other","name":"other","type":"text","position":1},
+        {"id":"slow","name":"slow","type":"text","position":2}
+    ]);
+    assert_eq!(
+        port.send(replace_channels("owner", 0, channels))["ok"],
+        true
+    );
+    let db = fixture.database();
+    for n in 1..=51 {
+        if n % 10 == 1 {
+            backdate(&db);
+        }
+        sent(
+            &mut port,
+            say(
+                "ann",
+                "general",
+                &format!("pin-{n}"),
+                "Pinned fixture message",
+            ),
+        );
+    }
+    pin_all(&mut port, &db, 1..=50);
+    assert_eq!(
+        port.send(moderators("owner", 1, &[&writer], PIN, json!([])))["ok"],
+        true
+    );
+
+    let tokens = ["gateway-bob", "gateway-ann"].map(|name| format!("{}A", &hash(name)[..42]));
+    let requests = json!({
+        "resume": [proof(&writer, &tokens[0], None), proof(&reader, &tokens[1], None)],
+        "tokens": tokens,
+    });
+    let file = fixture.dir.join("pins.json");
+    fs::write(&file, serde_json::to_vec(&requests).unwrap()).unwrap();
+    let mut mix = std::process::Command::new("mix");
+    fixture.configure(&mut mix);
+    let output = mix
+        .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../elixir/gateway"))
+        .env("MIX_ENV", "test")
+        .args([
+            "run",
+            "--no-start",
+            concat!(env!("CARGO_MANIFEST_DIR"), "/tests/port/pins.exs"),
+        ])
+        .arg(env!("CARGO_BIN_EXE_intercord-mongo"))
+        .arg(&file)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(logged(&db), (51, 1));
+}

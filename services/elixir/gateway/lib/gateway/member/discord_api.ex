@@ -95,7 +95,7 @@ defmodule Intercord.Gateway.Member.DiscordApi do
            "tts" => false,
            "type" => type,
            "flags" => 0,
-           "pinned" => false,
+           "pinned" => pinned,
            "mentions" => [],
            "mention_roles" => [],
            "mention_everyone" => false,
@@ -107,7 +107,7 @@ defmodule Intercord.Gateway.Member.DiscordApi do
          channel,
          config
        ) do
-    snowflake?(id) and person?(author) and valid_time?(time) and
+    snowflake?(id) and is_boolean(pinned) and person?(author) and valid_time?(time) and
       (is_nil(edited) or (valid_time?(edited) and edited >= time)) and
       attachments?(files, config) and
       (Fields.valid_content?(content) or (content == "" and files != [])) and

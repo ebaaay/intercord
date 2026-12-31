@@ -10,7 +10,7 @@ defmodule Intercord.Gateway.Member.ChannelMessages do
   @behaviour Intercord.Gateway.MemberGateway
 
   alias Intercord.Gateway.{LiveFeed, MemberGateway, MemberHistory, MemberStore, UnreadFeed}
-  alias Intercord.Gateway.Member.{Fields, Messages, Reactions}
+  alias Intercord.Gateway.Member.{Directory, Fields, Messages, Reactions}
   import Intercord.Gateway.Member.Fields, only: [valid_id?: 1, valid_content?: 1, strictly_increasing?: 1]
   import MemberGateway, only: [bearer: 1, body: 1]
 
@@ -70,6 +70,7 @@ defmodule Intercord.Gateway.Member.ChannelMessages do
   defp page(conn, config, channel) do
     with {:ok, session} <- bearer(conn),
          {:ok, asked} <- query(conn.query_string, config, channel),
+         :ok <- pins_available(asked[:with] || []),
          command = Map.merge(asked, %{op: "message_page", session: session, channel: channel}),
          {:ok, reply} <- MemberStore.request(command),
          true <- valid_page?(reply, asked[:before], asked[:since], asked[:with] || []) do
@@ -99,8 +100,11 @@ defmodule Intercord.Gateway.Member.ChannelMessages do
           do: {:cont, {:ok, Map.put(asked, :since, marker)}},
           else: {:halt, {:error, :bad_request}}
 
-      "with=reactions", {:ok, asked} when not is_map_key(asked, :with) ->
-        {:cont, {:ok, Map.put(asked, :with, ["reactions"])}}
+      "with=" <> value, {:ok, asked} when not is_map_key(asked, :with) ->
+        extras = value |> URI.decode() |> String.split(",")
+        if Enum.all?(extras, &(&1 in ["reactions", "pins"])) and Enum.uniq(extras) == extras,
+          do: {:cont, {:ok, Map.put(asked, :with, extras)}},
+          else: {:halt, {:error, :bad_request}}
 
       _, _ ->
         {:halt, {:error, :bad_request}}
@@ -108,6 +112,10 @@ defmodule Intercord.Gateway.Member.ChannelMessages do
   end
 
   defp query(_, _, _), do: {:error, :bad_request}
+
+  defp pins_available(extras) do
+    if "pins" in extras, do: Directory.pins_available(), else: :ok
+  end
 
   # The worker checks session, permission and author again in its transaction.
   # Asking who is signed in first keeps the content of a stranger unread.
@@ -184,7 +192,15 @@ defmodule Intercord.Gateway.Member.ChannelMessages do
   defp accepted({:error, _} = error, _, _, _), do: error
   defp accepted(_, _, _, _), do: {:error, 503}
 
-  defp valid_page?(
+  defp valid_page?(reply, before, since, extras) do
+    case Map.pop(reply, "canPin", :absent) do
+      {can_pin, fields} when is_boolean(can_pin) -> "pins" in extras and valid_page_fields?(fields, before, since, extras)
+      {:absent, fields} -> "pins" not in extras and valid_page_fields?(fields, before, since, extras)
+      _ -> false
+    end
+  end
+
+  defp valid_page_fields?(
          %{
            "authors" => authors,
            "messages" => messages,
@@ -194,12 +210,12 @@ defmodule Intercord.Gateway.Member.ChannelMessages do
            "updated" => updated,
            "deleted" => deleted,
            "reset" => reset
-         } = reply,
+         } = fields,
          before,
          since,
          extras
        )
-       when map_size(reply) == 8 and is_boolean(manages) and is_list(authors) and is_list(messages) and length(messages) <= @page and
+       when map_size(fields) == 8 and is_boolean(manages) and is_list(authors) and is_list(messages) and length(messages) <= @page and
               is_list(updated) and length(updated) <= @max_changes and is_list(deleted) and
               length(deleted) <= @max_changes and is_binary(change) and
               is_boolean(reset) do
@@ -223,13 +239,19 @@ defmodule Intercord.Gateway.Member.ChannelMessages do
     end
   end
 
-  defp valid_page?(_, _, _, _), do: false
+  defp valid_page_fields?(_, _, _, _), do: false
 
-  # A message without reactions does not mention them.
-  defp valid_row?(%{"reactions" => reactions} = message, ["reactions"]),
-    do: reactions != [] and Reactions.valid_list?(reactions) and valid_message?(Map.delete(message, "reactions"))
+  # A message only mentions reactions and pins when requested and present.
+  defp valid_row?(%{} = message, extras) do
+    {extensions, message} = Map.split(message, ["reactions", "pinned"])
 
-  defp valid_row?(message, _), do: valid_message?(message)
+    Enum.all?(extensions, fn
+      {"reactions", reactions} -> "reactions" in extras and reactions != [] and Reactions.valid_list?(reactions)
+      {"pinned", pinned} -> "pins" in extras and pinned === true
+    end) and valid_message?(message)
+  end
+
+  defp valid_row?(_, _), do: false
 
   @doc "A message with the optional fields for replies and edits."
   def valid_message?(%{} = message) do

@@ -2,7 +2,7 @@ defmodule Intercord.Gateway.Member.MessageWatchTest do
   use ExUnit.Case, async: false, parameterize: Intercord.Gateway.MemberCase.communities()
   use Intercord.Gateway.MemberCase
 
-  alias Intercord.Gateway.{ChannelLiveSocket, LiveFeed, NoticeTurns}
+  alias Intercord.Gateway.{ChannelLiveSocket, LiveFeed, MemberStore, NoticeTurns}
 
   @origin "https://intercord.test"
 
@@ -86,6 +86,31 @@ defmodule Intercord.Gateway.Member.MessageWatchTest do
     LiveFeed.publish_message("https://other.test", id(), "general", :create)
     refute_receive {:"$gen_call", _, _}, 700
     refute_received {:frames, _, _}
+  end
+
+  test "a pin reaches a watcher only after the worker confirms channel access" do
+    :persistent_term.put({MemberStore, :pins}, true)
+    on_exit(fn -> :persistent_term.erase({MemberStore, :pins}) end)
+    reader = sha(random())
+    hidden = sha(random())
+    reader_pid = watching(reader)
+    hidden_pid = watching(hidden)
+    token = random()
+    task = Task.async(fn -> put(auth(token), community() <> "/channels/general/pins/msg-1") end)
+
+    answer(%{"op" => "pin", "channel" => "general", "session" => sha(token), "message" => "msg-1", "pinned" => true},
+      %{changed: true})
+    assert response(Task.await(task), 204) == ""
+
+    for _ <- 1..2 do
+      {from, %{"op" => "channel_read", "channel" => "general", "session" => session}} = command()
+      assert session in [sign_in(reader), sign_in(hidden)]
+      respond(from, if(session == sign_in(reader), do: %{}, else: %{ok: false, error: "denied"}))
+    end
+
+    assert_receive {:frames, ^reader_pid, [%{"op" => "message", "channel" => "general", "kind" => "update"}]}, 10_000
+    assert_receive {:frames, ^hidden_pid, [%{"op" => "unwatched", "channel" => "general"}]}, 10_000
+    refute_received {:frames, ^hidden_pid, _}
   end
 
   test "a burst becomes one check and one frame for each kind" do

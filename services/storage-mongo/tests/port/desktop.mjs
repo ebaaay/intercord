@@ -144,6 +144,7 @@ async function ready(route, name) {
         messageAttachments: { version: 1 },
         memberMessageActions: { version: 1 },
         memberMessageReactions: { version: 1 },
+        memberPins: { version: 1 },
         forumPagination: { version: 1 },
         memberDirectory: { version: 1 },
         memberRoles: { version: 1 },

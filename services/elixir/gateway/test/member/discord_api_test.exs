@@ -78,7 +78,7 @@ defmodule Intercord.Gateway.Member.DiscordApiTest do
   test "returns a JSON array with the worker's full row and recognizes either query order",
        context do
     deleted = row()
-    live = Map.delete(deleted, "referenced_message")
+    live = deleted |> Map.delete("referenced_message") |> Map.put("pinned", true)
 
     plain =
       Map.drop(deleted, ["referenced_message", "message_reference"])
