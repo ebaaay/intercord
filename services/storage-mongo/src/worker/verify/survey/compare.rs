@@ -1,7 +1,7 @@
 //! Compare the rows with each other, once all have been read.
 use super::{
-    Asked, Change, Details, ForumWrite, Hash, Logged, Moderated, Name, State, Survey, TimeoutStep, Upload,
-    Votes, NEWEST_MESSAGES, NO_ROW, UNREADABLE,
+    Asked, Change, Details, ForumWrite, Hash, Logged, Moderated, Name, State, Survey, TimeoutStep,
+    Upload, Votes, NEWEST_MESSAGES, NO_ROW, UNREADABLE,
 };
 use crate::worker::{
     attachment,
