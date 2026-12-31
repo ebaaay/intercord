@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
 import {acceptanceTarget} from "../../../apps/vencord/fixtures/desktopAcceptance.mjs";
+import {compareLog} from "./audit-log.mjs";
 import {startMemberOperator} from "./operator.mjs";
 import {memberPageState} from "./screen-cleanup.mjs";
 import {approveSignIn, joinIfOffered, signIn} from "./sign-in.mjs";
@@ -180,13 +181,14 @@ export async function run({operators: [host], openSecond, ...desktop}) {
   const plain = role("fixture-plain", "Fixture regular", 1, "0");
   const mod = role("fixture-mod", "Fixture moderator", 2, String(2 ** 40 + 6));
   const senior = role("fixture-senior", "Fixture senior", 3, "0");
+  const kicker = role("fixture-kicker", "Fixture kicker", 4, "2");
   async function setRanks(held, peerRole) {
     const {revision} = await (await direct(ownerAuth, "/roles")).json();
     const assignments = await Promise.all([[target, held], [peer.memberId, peerRole]].filter(([, role]) => role)
       .map(async ([member, role]) => ({member, generation: await generation(member), roleIds: [role.id]})));
     const after = host.received.length;
     await status(await direct(ownerAuth, "/roles", "PUT", {
-      revision, roles: [common, plain, mod, senior], channels: initialRoles.channels, assignments
+      revision, roles: [common, plain, mod, senior, kicker], channels: initialRoles.channels, assignments
     }), 200, "The fixture must set the ranks through the host");
     await client.eventually(() => !!bearer(bridge.via, after), true, "Vesktop must refresh after a rank change");
     for (const named of new Set([held, peerRole].filter(Boolean))) {
@@ -218,7 +220,16 @@ export async function run({operators: [host], openSecond, ...desktop}) {
   await denied(peer.memberId, "A moderator acting on an equal rank");
   await setRanks(mod, senior);
   await denied(peer.memberId, "A moderator acting on a higher rank");
+  await setRanks(kicker);
+  for (const kind of ["timeout", "endTimeout", "ban"]) {
+    const body = await bodyFor(kind, peer.memberId, "Fixture refused moderation", uiSeconds);
+    await status(await direct(auth(), actions[kind][0], "POST", body), 403, "The right to kick must not include " + kind);
+  }
   await setRanks();
+  await fixtureAction("ban", peer.memberId, "Fixture ban that only a moderator may lift");
+  await status(await direct(auth(), actions.unban[0], "POST", await bodyFor("unban", peer.memberId, "Fixture refused moderation")), 403,
+    "An ordinary member must not lift a ban");
+  await fixtureAction("unban", peer.memberId, "Fixture ban lifted by the owner");
 
   const {until: shortEnd} = await fixtureAction("timeout", target, "Fixture minimum host timeout", minimum);
   await client.eventually(() => Date.now() >= shortEnd, true, "The one-second host timeout must reach its deadline", 3000);
@@ -227,11 +238,16 @@ export async function run({operators: [host], openSecond, ...desktop}) {
   const socket = () => host.desktopSockets(bridge.via).find(wire => wire.readyState === wire.OPEN);
   const live = after => host.events.slice(after).some(event => event.via === bridge.via && event.op === "ready");
   const ready = (after, old) => client.eventually(() => !!socket() && socket() !== old && live(after), true, "The affected member needs a live socket");
+  const own = await (await direct(auth(), general, "POST", {content: "Fixture message to edit", nonce: randomUUID()})).json();
+  const edit = async (wanted, label) => status(await direct(auth(), general + "/" + own.id, "PATCH",
+    {content: "Fixture edited message " + label, nonce: randomUUID()}), wanted, label);
+  await edit(200, "A member may edit before the timeout");
   const checkTimeout = async (until, label) => {
     await see(notice, label + " must show a timeout notice");
     assert.equal(Date.parse(await notice.locator("time").getAttribute("datetime")), until, label + " must show the host deadline");
     assert.equal(await client.composer.count(), 0, label + " must hide the composer");
     await send(auth(), 403, label + " must refuse a direct post");
+    await edit(403, label + " must refuse an edit");
     await see(client.row(readable), label + " must leave existing messages readable");
   };
   await ready(0);
@@ -320,4 +336,22 @@ export async function run({operators: [host], openSecond, ...desktop}) {
   assert.equal(await button(page, "Join community").count(), 0, "A banned account must have no join action");
   await fixtureAction("unban", target, "Fixture member pass unban");
   await rejoin("The unbanned member must regain access after joining");
+
+  // The log has each accepted action of this whole run once and in order, and nothing for a refused one.
+  const numbers = {timeout: 24, endTimeout: 24, kick: 20, ban: 22, unban: 23};
+  const accepted = host.received.flatMap(row => {
+    const kind = row.method === "POST" && row.status === 200 && Object.keys(actions).find(name => row.path === base + actions[name][0]);
+    if (!kind) return [];
+    const {target, reason} = JSON.parse(row.body);
+    return [[numbers[kind], owner.memberId, target, reason]];
+  });
+  const {rows, page: entries} = await compareLog(host, desktop.client, desktop.bridge.via);
+  const kept = rows.map((row, index) => [row, entries[index]]).filter(([row]) => row.action >= 20 && row.action <= 24);
+  assert.equal(accepted.length, 14, "This run must have made fourteen moderation actions");
+  assert.deepEqual(kept.map(([row]) => [row.action, row.actor, row.target, row.reason]), accepted, "The audit log must have exactly the accepted actions");
+  const ownerName = (await owner.directory()).members.find(({id}) => id === owner.memberId).name;
+  for (const [row, entry] of kept) {
+    assert.ok(entry.text.startsWith(ownerName + " ") && entry.text.includes(memberName(row.target)) &&
+      entry.lines.includes("With reason " + row.reason), `The page must say who did it, to whom and why, not ${entry.text}: ${entry.lines.join(" / ")}`);
+  }
 }

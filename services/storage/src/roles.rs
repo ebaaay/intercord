@@ -21,6 +21,7 @@ pub const ADMINISTRATOR: u64 = 1 << 3;
 pub const MANAGE_CHANNELS: u64 = 1 << 4;
 pub const MANAGE_GUILD: u64 = 1 << 5;
 pub const ADD_REACTIONS: u64 = 1 << 6;
+pub const VIEW_AUDIT_LOG: u64 = 1 << 7;
 pub const VIEW_CHANNEL: u64 = 1 << 10;
 pub const SEND_MESSAGES: u64 = 1 << 11;
 pub const MANAGE_MESSAGES: u64 = 1 << 13;
@@ -43,6 +44,7 @@ const ROLE_EDITOR_BITS: u64 = CREATE_INSTANT_INVITE
     | MANAGE_CHANNELS
     | MANAGE_GUILD
     | ADD_REACTIONS
+    | VIEW_AUDIT_LOG
     | VIEW_CHANNEL
     | SEND_MESSAGES
     | MANAGE_MESSAGES
@@ -55,7 +57,6 @@ const ROLE_EDITOR_BITS: u64 = CREATE_INSTANT_INVITE
     | BYPASS_SLOWMODE;
 
 // Named for later features. Nothing checks these yet.
-pub const VIEW_AUDIT_LOG: u64 = 1 << 7;
 pub const STREAM: u64 = 1 << 9;
 pub const EMBED_LINKS: u64 = 1 << 14;
 pub const MENTION_EVERYONE: u64 = 1 << 17;
@@ -819,6 +820,23 @@ mod tests {
                 forum: None,
             }],
         }
+    }
+
+    #[test]
+    fn the_right_to_the_audit_log_can_be_given_by_whoever_has_it() {
+        let mut config = config();
+        let (member, owner) = ((MEMBER, 1), ("m_owner", 1));
+        let may = |config: &Config, actor, bits| {
+            RoleEditor::new(config, actor, owner)
+                .unwrap()
+                .can_change_bits(0, bits)
+        };
+        assert!(may(&config, owner, VIEW_AUDIT_LOG));
+        assert!(!may(&config, owner, MANAGE_WEBHOOKS));
+        config.roles[1].permissions |= MANAGE_ROLES;
+        assert!(!may(&config, member, VIEW_AUDIT_LOG));
+        config.roles[1].permissions |= VIEW_AUDIT_LOG;
+        assert!(may(&config, member, VIEW_AUDIT_LOG));
     }
 
     #[test]

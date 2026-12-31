@@ -1,17 +1,25 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import test from "node:test";
 
 // Its resolver hooks find the plugin's files.
 import "./desktopFixture.mjs";
 const { createRuntime } = await import("./componentRuntime.mjs");
 const { inherits, mergeRules, rulesAfterLost, validRuleChanges, withSetting, settingOf } = await import("../plugin/channelRules.ts");
-const { channelPermissions } = await import("../plugin/roleCatalog.ts");
+const { channelPermissions, knownRoleBits } = await import("../plugin/roleCatalog.ts");
 
 const VIEW = 1n << 10n, SEND = 1n << 11n, HISTORY = 1n << 16n, CONNECT = 1n << 20n, STRANGE = 1n | 1n << 53n | 1n << 63n;
 const text = (...bits) => String(bits.reduce((all, bit) => all | bit, 0n));
 const rule = (id, allow = [], deny = [], type = "role") => ({ type, id, allow: text(...allow), deny: text(...deny) });
 const alice = "m_" + "a".repeat(43), bob = "m_" + "b".repeat(43);
 const everything = String((1n << 64n) - 1n);
+
+test("the Roles page offers exactly the permissions that the host lets a role editor change", async () => {
+    const source = await readFile(new URL("../../../services/storage/src/roles.rs", import.meta.url), "utf8");
+    const names = /const ROLE_EDITOR_BITS: u64 = ([^;]+);/.exec(source)[1].split("|").map(name => name.trim());
+    const bits = names.map(name => BigInt(new RegExp(`const ${name}: u64 = 1 << ([0-9]+);`).exec(source)[1]));
+    assert.equal(knownRoleBits, bits.reduce((mask, bit) => mask | 1n << bit, 0n));
+});
 const plain = value => JSON.parse(JSON.stringify(value));
 
 test("each switch changes the permission that Discord gives that number", () => {
