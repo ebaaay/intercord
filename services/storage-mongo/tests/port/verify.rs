@@ -103,6 +103,10 @@ pub fn populate(fixture: &Fixture) -> Port {
     let mut join = proof(&cara, "cara", Some(0));
     join["invite"] = json!(hash("an invite"));
     send(join);
+    // A private thread of a text channel, while everybody may start one.
+    let mut hidden = forum_post("bob", "general", &test_nonce(), "Private", &[], CONTENT);
+    hidden["visibility"] = json!("private");
+    let hidden = send(hidden)["thread"]["id"].clone();
     // Eve leaves, joins again and leaves.
     send(json!({"op":"leave","session":hash("eve")}));
     send(proof(&eve, "eve-2", Some(2)));
@@ -224,6 +228,18 @@ pub fn populate(fixture: &Fixture) -> Port {
         CONTENT,
         "private",
     ));
+
+    // The owner brings a guest into the private thread and closes invitations.
+    send(
+        json!({"op":"thread_member","session":hash("ann"),"thread":hidden,"member":cara,
+        "generation":1,"present":true,"request_id":"guest"}),
+    );
+    send(
+        json!({"op":"forum_update","session":hash("ann"),"thread":hidden,"invitable":false,
+        "nonce":test_nonce()}),
+    );
+    let hidden = hidden.as_str().unwrap();
+    send(forum_reply("ann", hidden, &test_nonce(), CONTENT));
 
     // One channel is deleted. In the other one, messages are answered, edited
     // and deleted, by their author and by the owner.
@@ -509,7 +525,7 @@ fn a_community_in_use_is_sound() {
     unchecked(verify(&fixture), "This community does not exist.");
     assert!(fixture.open(COMMUNITY, "Retro Games"));
     // Nobody has joined yet.
-    assert!(sound(&fixture).starts_with("Checked 8 rows and 0 attachment files."));
+    assert!(sound(&fixture).starts_with("Checked 9 rows and 0 attachment files."));
     let mut port = populate(&fixture);
     let db = fixture.database();
     for collection in collections() {
@@ -693,6 +709,7 @@ fn each_kind_of_damage_is_found() {
             "message_mentions",
             "message_search",
             "ownership_consents",
+            "private_audit_log",
             "proofs",
             "reaction_limits",
             "read_states",
@@ -1297,7 +1314,7 @@ fn changed_details_are_found() {
     for (name, problem, lost) in [
         (
             "forum_messages",
-            "forum_messages: first messages that are missing: 3",
+            "forum_messages: first messages that are missing: 4",
             &starter as &dyn Fn(&Document) -> bool,
         ),
         (
@@ -1314,7 +1331,7 @@ fn changed_details_are_found() {
         ),
         (
             "members",
-            "forum_threads: threads of an unknown member: 1",
+            "forum_threads: threads of an unknown member: 2",
             &bobs,
         ),
         (

@@ -1,7 +1,8 @@
 import { createLive, type LiveConnect } from "./live";
 
-// `unread` has the newest message of each channel that got one.
-export type Unread = { unread: [channel: string, message: string][]; };
+// `unread` has the newest message of each channel that got one, and how many
+// messages since the last notice mention the member, if any do.
+export type Unread = { unread: [channel: string, message: string, mentions?: number][]; };
 type Notice = Unread | "refresh" | "resync" | "offline" | "reads" | "idle" | "closed" | "revoked";
 // "refresh": read the messages now, and the next change will be announced.
 // "offline": no change will be announced, so keep polling.
@@ -12,16 +13,16 @@ const MAX_TYPISTS = 50;
 
 // Vencord native helpers use request/response IPC. Hold one request until
 // something changes and coalesce bursts while the renderer fetches history.
-export function liveBridge(connect: LiveConnect, follow: { reads?: boolean; unread?: boolean; typing?: boolean; } = {}) {
+export function liveBridge(connect: LiveConnect, follow: { reads?: boolean; unread?: boolean; mentions?: boolean; typing?: boolean; } = {}) {
     let pending: Notice | undefined;
     let waiting: ((value: Notice) => void) | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let ready = false;
     let reconnecting = false;
     let readsPending = false;
-    const news = new Map<string, string>();
+    const news = new Map<string, [message: string, mentions?: number]>();
     function takeNews(): Unread {
-        const unread = [...news];
+        const unread = Array.from(news, ([name, rest]): Unread["unread"][number] => [name, ...rest]);
         news.clear();
         return { unread };
     }
@@ -133,9 +134,14 @@ export function liveBridge(connect: LiveConnect, follow: { reads?: boolean; unre
             if (waiting) notify("reads");
             else readsPending = true;
         } : undefined,
-        unread: follow.unread ? (name, message) => {
+        mentions: follow.mentions,
+        unread: follow.unread ? (name, message, mentions = 0) => {
             // No community has more channels than this.
-            if (news.size < MAX_CHANNELS || news.has(name)) news.set(name, message);
+            if (news.size < MAX_CHANNELS || news.has(name)) {
+                const [last, before = 0] = news.get(name) ?? [];
+                const count = before + (message === last ? 0 : mentions);
+                news.set(name, count ? [message, count] : [message]);
+            }
             if (waiting) notify(takeNews());
         } : undefined,
         typing: follow.typing ? members => {

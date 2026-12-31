@@ -9,6 +9,7 @@ const cache = createIconCache(DataStore, async (...args) => desktopIcon?.(...arg
 export const rememberIcon = cache.update;
 export const forgetIcon = cache.forget;
 export const loadIconNow = cache.loadNow;
+export const iconSource = cache.source;
 export const keepIconsOf = cache.keepOnly;
 
 // The hash of the picture that is on the screen for this community.
