@@ -69,7 +69,10 @@ function device(t, host, latest = { general: 5, news: 3 }, overrides = {}) {
 
 // The waits have a random part. Most tests are about their shortest form.
 function clock(t, still = true) {
-    t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+    // As in a real client, the two clocks are far apart, so a mix of them fails.
+    const now = 1_800_000_000_000;
+    t.mock.timers.enable({ apis: ["setTimeout", "Date"], now });
+    t.mock.method(performance, "now", () => new Date().getTime() - now);
     if (still) t.mock.method(Math, "random", () => 0);
     return async ms => {
         t.mock.timers.tick(ms);
@@ -954,4 +957,36 @@ test("mark unread counts from the newest message that this device has shown", as
     assert.deepEqual(laptop.unread(), ["general"], "although the directory has not named it yet");
     laptop.show({ general: 5 });
     assert.deepEqual(laptop.unread(), [], "the directory knows whether it was deleted");
+});
+
+test("setting the clock back does not hold up the next mark", async t => {
+    const tick = clock(t), host = createHost();
+    const reads = device(t, host);
+    reads.start();
+    await tick(0);
+    reads.see("general", 5);
+    await tick(1000);
+    assert.equal(host.read("general"), 5);
+    // Date.now() goes back an hour. The time that has passed does not.
+    t.mock.method(Date, "now", () => new Date().getTime() - 3_600_000);
+    reads.see("news", 3);
+    await tick(60_000);
+    assert.equal(host.read("news"), 3);
+});
+
+test("setting the clock back does not hold up a retry", async t => {
+    const tick = clock(t), host = createHost();
+    let limited = true;
+    const reads = device(t, host, undefined, { save: async (revision, marks) =>
+        limited ? { retryAfterMs: 30_000 } : host.apply(revision, marks) });
+    reads.start();
+    await tick(0);
+    reads.see("general", 5);
+    await tick(1000);
+    limited = false;
+    t.mock.method(Date, "now", () => new Date().getTime() - 3_600_000);
+    await tick(29_999);
+    assert.equal(host.read("general"), undefined);
+    await tick(1);
+    assert.equal(host.read("general"), 5);
 });
