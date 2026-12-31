@@ -103,10 +103,6 @@ pub fn populate(fixture: &Fixture) -> Port {
     let mut join = proof(&cara, "cara", Some(0));
     join["invite"] = json!(hash("an invite"));
     send(join);
-    // A private thread of a text channel, while everybody may start one.
-    let mut hidden = forum_post("bob", "general", &test_nonce(), "Private", &[], CONTENT);
-    hidden["visibility"] = json!("private");
-    let hidden = send(hidden)["thread"]["id"].clone();
     // Eve leaves, joins again and leaves.
     send(json!({"op":"leave","session":hash("eve")}));
     send(proof(&eve, "eve-2", Some(2)));
@@ -229,9 +225,12 @@ pub fn populate(fixture: &Fixture) -> Port {
         "private",
     ));
 
-    // The owner brings a guest into the private thread and closes invitations.
+    // A private thread of a text channel, with a guest and closed invitations.
+    let mut hidden = forum_post("ann", "general", &test_nonce(), "Private", &[], CONTENT);
+    hidden["visibility"] = json!("private");
+    let hidden = send(hidden)["thread"]["id"].clone();
     send(
-        json!({"op":"thread_member","session":hash("ann"),"thread":hidden,"member":cara,
+        json!({"op":"thread_member","session":hash("ann"),"thread":hidden,"member":bob,
         "generation":1,"present":true,"request_id":"guest"}),
     );
     send(
@@ -709,7 +708,6 @@ fn each_kind_of_damage_is_found() {
             "message_mentions",
             "message_search",
             "ownership_consents",
-            "private_audit_log",
             "proofs",
             "reaction_limits",
             "read_states",
@@ -1331,7 +1329,7 @@ fn changed_details_are_found() {
         ),
         (
             "members",
-            "forum_threads: threads of an unknown member: 2",
+            "forum_threads: threads of an unknown member: 1",
             &bobs,
         ),
         (

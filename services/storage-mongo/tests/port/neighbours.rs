@@ -10,10 +10,11 @@ const MOST: i64 = 50;
 const DESCRIPTION: &str = "A community for classic games, hardware and high scores.";
 
 /// What members do for themselves. `reactions_remove` is a moderator's, but
-/// Discord's audit log has no entry for it either.
+/// Discord's audit log has no entry for it either. An entry about a private
+/// thread would tell everyone who reads the log that there is one.
 const NOT_LOGGED: &str = "\
     attachment_upload consent_ownership forum_post forum_reply join leave mark_read \
-    message_edit poll_create poll_end poll_vote post react reactions_remove resume thread_leave";
+    message_edit poll_create poll_end poll_vote post react reactions_remove resume thread_leave thread_member";
 
 fn id(ch: char) -> String {
     format!("m_{}", ch.to_string().repeat(43))
@@ -128,18 +129,8 @@ fn no_command_reads_the_rows_of_other_communities() {
     let mut private = forum_post("b", "general", &test_nonce(), "Private", &[], "Text");
     private["visibility"] = json!("private");
     let private = ok(private)["thread"]["id"].clone();
-    let id_of = private.as_str().unwrap();
-    ok(forum_update(
-        "a",
-        id_of,
-        &test_nonce(),
-        None,
-        None,
-        Some(true),
-    ));
     let in_thread = |op: &str| json!({"op":op,"session":hash("b"),"thread":private});
     let mut add = in_thread("thread_member");
-    add["session"] = json!(hash("a"));
     add["member"] = json!(id('c'));
     add["generation"] = json!(1);
     add["present"] = json!(true);
@@ -377,10 +368,7 @@ fn no_command_reads_the_rows_of_other_communities() {
         };
         let mut written = entries.iter().filter(writes).peekable();
         if written.peek().is_some() {
-            let log = |entry: &Document| {
-                let ns = entry.get_str("ns").unwrap();
-                ["intercord.audit_log", "intercord.private_audit_log"].contains(&ns)
-            };
+            let log = |entry: &Document| entry.get_str("ns") == Ok("intercord.audit_log");
             let list = if written.any(log) {
                 &mut logged
             } else {
@@ -397,7 +385,7 @@ fn no_command_reads_the_rows_of_other_communities() {
         "apply_timeout automod_save ban create_channel delete_channel forum_update icon_set invite_create \
          invite_revoke kick member_role message_delete move_channel pin remove_timeout \
          replace_channels replace_roles role_create role_delete role_move role_update \
-         sync_channel_permissions thread_member transfer_ownership unban update_channel \
+         sync_channel_permissions transfer_ownership unban update_channel \
          update_channel_permissions update_settings"
     );
     assert_eq!(

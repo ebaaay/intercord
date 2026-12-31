@@ -31,7 +31,7 @@ const SEEDED: [&str; 5] = [
 /// Every collection and index that a community needs, by the server's names.
 /// Written out by hand on purpose. The table in schema.rs drives `--init`, the
 /// checks and the other tests, so an entry lost there would go unnoticed.
-const EXPECTED: [(&str, &[&str]); 39] = [
+const EXPECTED: [(&str, &[&str]); 38] = [
     ("attachment_nonces", &[]),
     ("attachments", &[]),
     (
@@ -92,7 +92,6 @@ const EXPECTED: [(&str, &[&str]); 39] = [
     ("policies", &[]),
     ("poll_votes", &[]),
     ("polls", &[]),
-    ("private_audit_log", &[]),
     ("proofs", &["expires_1 expiry"]),
     ("reaction_limits", &[]),
     ("read_states", &[]),
@@ -424,7 +423,6 @@ fn the_worker_requires_all_but_five_entries() {
             "ownership",
             "poll_votes",
             "polls",
-            "private_audit_log",
             "reaction_limits",
             "read_states",
             "thread_members",

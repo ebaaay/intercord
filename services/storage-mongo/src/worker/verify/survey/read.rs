@@ -437,19 +437,6 @@ pub(in crate::worker) fn audit_log(survey: &mut Survey<'_>, row: &Document) -> M
     Ok(())
 }
 
-pub(in crate::worker) fn private_audit_log(
-    survey: &mut Survey<'_>,
-    row: &Document,
-) -> MongoResult<()> {
-    if !log::known(survey.layout.scope, row)? {
-        let problem = "actions that this version does not know";
-        survey.problem(log::PRIVATE_LOG, problem);
-    }
-    // Nobody could be shown an entry without its channel and thread.
-    text(row, "channel")?;
-    local(text(row, "target")?, "thread-").map(|_| ())
-}
-
 fn automod_event(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
     requested(survey, row, automod::EVENT)?;
     let revision = number(row, "revision")?;

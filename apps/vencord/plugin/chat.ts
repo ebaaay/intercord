@@ -7,7 +7,7 @@ import { resolveCommunity } from "./discover";
 import { type Category, DIRECTORY_LIMIT, type DirectoryRights, type DirectoryState, readMemberDirectory } from "./memberDirectory";
 import { type Mentions, parseMentions } from "./mentions";
 import { parsePins, pinTime } from "./membershipPins";
-import { ownChoice, parsePoll, parsePollChange, type Poll, pollChoice } from "./membershipPolls";
+import { type NewPoll, newPoll, ownChoice, parsePoll, parsePollChange, type Poll, pollChoice, samePoll } from "./membershipPolls";
 import { parseReactions, reactionPath, type Reaction } from "./membershipReactions";
 import { parseAddress } from "./protocol";
 import { RateLimitedResponse, UntimedLimitResponse } from "./rateLimit";
@@ -628,6 +628,8 @@ export type Write =
     // A reaction or pin. Its path says everything.
     | { method: "PUT" | "DELETE"; messageId?: undefined; body?: undefined; }
     | { method: "PUT"; messageId?: undefined; body: { answers: number[]; }; }
+    | { method: "POST"; body?: undefined; }
+    | { method: "POST"; body: NewPoll & { nonce: string; }; }
     | { method: "POST"; body: { nonce: string; title: string; tags: string[]; content: string; visibility?: ForumVisibility; } |
         { nonce: string; content: string; attachments: string[]; replyTo?: string; mentionAuthor?: boolean; } | { nonce: string; content: string; } |
         { channel: string; nonce: string; filename: string; contentType: string; data: string; scoped?: true; } };
@@ -964,6 +966,29 @@ export function createChat(connect: (address: string) => Connection) {
                     throw error;
                 }
             },
+            async createPoll(value: unknown, nonce: string) {
+                const asked = newPoll(value);
+                if (!memberPolls || connection.canSend !== true || !canPost(channel)) throw new Error("Unsupported member polls");
+                try {
+                    const doc = await connection.request(host, base + "/polls", 16 * 1024, { method: "POST", body: { nonce: identifier(nonce), ...asked } });
+                    if (!record(doc)) throw new Error("Invalid poll acknowledgement");
+                    const { poll: posted, ...plain } = doc;
+                    const message = parseMemberMessage(plain), poll = parsePoll(posted);
+                    if (message.authorId !== connection.member?.memberId || !samePoll(poll, asked)) throw new Error("Unexpected poll acknowledgement");
+                    return { ...message, poll };
+                } catch (error) {
+                    // This nonce posted another poll.
+                    if (error instanceof NonceConflict) return "posted" as const;
+                    throw error;
+                }
+            },
+            async endPoll(id: string) {
+                memberMessageSequence(id);
+                if (!memberPolls || connection.canSend !== true || !readable) throw new Error("Unsupported member polls");
+                const poll = parsePollChange(await connection.request(host, `${base}/polls/${id}/end`, 16 * 1024, { method: "POST" }));
+                if (!poll.ended) throw new Error("Unexpected poll acknowledgement");
+                return poll;
+            },
             // The whole choice, so a repeated request never votes twice.
             async vote(id: string, answers: unknown) {
                 const choice = pollChoice(answers);
@@ -991,7 +1016,7 @@ export function createChat(connect: (address: string) => Connection) {
                 if (!record(doc) || Object.keys(doc).length !== 1) throw new Error("Invalid reactions");
                 return parseReactions(doc.reactions);
             },
-            write(write: Write) {
+            write(write: Exclude<Write, { method: "POST"; body?: undefined; }>) {
                 if (connection.member && !memberActions && (write.method !== "POST" || "replyTo" in write.body)) {
                     throw new Error("Unsupported member action");
                 }
@@ -1261,6 +1286,12 @@ export function createChat(connect: (address: string) => Connection) {
         },
         async pin(address: string, origin: string, id: string, channelId: string, messageId: string, pinned: boolean) {
             return (await messages(address, origin, id, channelId)).pin(messageId, pinned);
+        },
+        async pollCreate(address: string, origin: string, id: string, channelId: string, poll: unknown, nonce: string) {
+            return (await messages(address, origin, id, channelId)).createPoll(poll, nonce);
+        },
+        async pollEnd(address: string, origin: string, id: string, channelId: string, messageId: string) {
+            return (await messages(address, origin, id, channelId)).endPoll(messageId);
         },
         async pollVote(address: string, origin: string, id: string, channelId: string, messageId: string, answers: unknown) {
             return (await messages(address, origin, id, channelId)).vote(messageId, answers);

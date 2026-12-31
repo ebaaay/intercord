@@ -99,7 +99,7 @@ export const chatRequests = requestTable(
     ...(["GET", "PUT", "DELETE"] as const).map(method => ({
         method, allows: (id: string, path: string, body: unknown) => allowedPinRequest(id, method, path, body)
     })),
-    { method: "PUT", allows: (id, path, body) => allowedPollRequest(id, "PUT", path, body) },
+    ...(["PUT", "POST"] as const).map(method => ({ method, allows: (id: string, path: string, body: unknown) => allowedPollRequest(id, method, path, body) })),
     route("GET", "/channels", noBody),
     { method: "GET", allows: (communityId, path, body) => body === undefined && allowedDirectoryPath(communityId, path) },
     { method: "GET", allows: (_communityId, path, body) => body === undefined && historyPath(path) },

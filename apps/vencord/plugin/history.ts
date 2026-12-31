@@ -4,7 +4,7 @@ import { api as Native, attachmentApi, live, memberPolls as pollApi, messageLive
 import type { Message } from "./chat";
 import { readAttachmentFile, uploadName } from "./attachment";
 import { refusedByHost, uploadDraftAttachments, type Draft } from "./draft";
-import { PollClosed } from "./membershipPolls";
+import { type NewPoll, type Poll, PollClosed, PollPosted } from "./membershipPolls";
 import { applyWishes, createWishes, grant, sameEmoji, withReactions, type Wish } from "./membershipReactions";
 import { applyHistoryChanges, createHistorySync, guardHistoryWrite, memberHistoryRefreshHasGap, mergeHistoryPages, refreshHistory } from "./historySync";
 import { AutoModBlock } from "./autoModBlock";
@@ -37,6 +37,7 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
     const lastChange = useRef<string | undefined>(undefined);
     const announced = useRef(false);
     const [pinState, setPinState] = useState<{ allowed: boolean; change: string; }>();
+    const [canPoll, setCanPoll] = useState(false);
     const [canManage, setCanManage] = useState(false);
     const people = useRef(members);
     people.current = members;
@@ -159,6 +160,7 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
                 if (changes) {
                     lastChange.current = changes.latest;
                     setCanManage(changes.canManage);
+                    setCanPoll(changes.canPoll === true);
                     setPinState(changes.canPin === undefined ? undefined : { allowed: changes.canPin, change: changes.latest });
                 }
                 wishes.dropDone();
@@ -377,6 +379,12 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
     function refresh() {
         pollNow.current();
     }
+    function append(saved: Message) {
+        // The member cursor resumes below the first row of the last page.
+        // Dropping that row here would leave a gap after loading more.
+        const keepOlder = expanded.current || memberMode.current;
+        setMessages((old = []) => old.some(m => m.id === saved.id) ? old : [...old, saved].slice(keepOlder ? 0 : -50));
+    }
     function send({ text: shown, reply, failedNonce, attachments, picked, quiet }: Draft, nonce: string) {
         const text = mentionWire(shown, picked);
         // Nobody mentions themselves with a reply.
@@ -407,12 +415,7 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
                 }
                 return saved;
             },
-            saved => {
-                // The member cursor resumes below the first row of the last page.
-                // Dropping that row here would leave a gap after loading more.
-                const keepOlder = expanded.current || memberMode.current;
-                setMessages((old = []) => old.some(m => m.id === saved.id) ? old : [...old, saved].slice(keepOlder ? 0 : -50));
-            },
+            append,
             refresh, !!failedNonce
         ).catch(error => {
             session?.check();
@@ -479,14 +482,12 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
         }
     }
     // Nothing is shown before the host has it. After an unclear answer the next page tells.
-    async function vote(message: Message, answers: number[]) {
+    async function changePoll<T>(run: (api: NonNullable<typeof pollApi>, visit: string) => Promise<T>, apply: (saved: T) => void, again?: boolean) {
         try {
             await sync.write(async () => {
                 if (!session || !pollApi) throw new Error("Member visit required");
-                const poll = unlessLimited(await pollApi.pollVote(address, origin, id, channel.id, session.visit, message.id, answers));
-                if (poll === "closed") throw new PollClosed("Poll closed");
-                return poll;
-            }, poll => setMessages(old => old?.map(m => m.id === message.id ? { ...m, poll } : m)), refresh);
+                return run(pollApi, session.visit);
+            }, apply, refresh, again);
         } catch (error) {
             if (viewOpen.current) {
                 session?.check();
@@ -495,6 +496,25 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
             }
             throw error;
         }
+    }
+    const showPoll = (message: Message) => (poll: Poll) => setMessages(old => old?.map(m => m.id === message.id ? { ...m, poll } : m));
+    function vote(message: Message, answers: number[]) {
+        return changePoll(async (api, visit) => {
+            const poll = unlessLimited(await api.pollVote(address, origin, id, channel.id, visit, message.id, answers));
+            if (poll === "closed") throw new PollClosed("Poll closed");
+            return poll;
+        }, showPoll(message));
+    }
+    function endPoll(message: Message) {
+        return changePoll(async (api, visit) => unlessLimited(await api.pollEnd(address, origin, id, channel.id, visit, message.id)), showPoll(message));
+    }
+    // With the nonce of an attempt without an answer, the host posts the same poll only once.
+    function createPoll(asked: NewPoll, nonce: string, again: boolean) {
+        return changePoll(async (api, visit) => {
+            const saved = unlessLimited(await api.pollCreate(address, origin, id, channel.id, visit, asked, nonce));
+            if (saved === "posted") throw new PollPosted("Poll posted before");
+            return saved;
+        }, append, again);
     }
     async function remove(message: Message) {
         const confirmDeleted = beginDelete(channel.id, message.id);
@@ -510,11 +530,13 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
         confirmDeleted();
     }
     return {
-        messages: shown, offline, refresh, addRefused, older, loadOlder, authors: pageAuthors, canManage, pinState,
+        messages: shown, offline, refresh, addRefused, older, loadOlder, authors: pageAuthors, canManage, pinState, canPoll,
         send: guardHistoryWrite(viewOpen, send),
         edit: guardHistoryWrite(viewOpen, edit),
         react: guardHistoryWrite(viewOpen, react),
         vote: guardHistoryWrite(viewOpen, vote),
+        endPoll: guardHistoryWrite(viewOpen, endPoll),
+        createPoll: guardHistoryWrite(viewOpen, createPoll),
         remove: guardHistoryWrite(viewOpen, remove)
     };
 }

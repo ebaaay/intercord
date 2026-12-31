@@ -34,7 +34,7 @@ pub const WORKER_RIGHTS: &[&str] = &[
 
 /// Everything a community stores. The second community must have a row in each,
 /// or an unchanged snapshot would say nothing about that collection.
-const COLLECTIONS: [&str; 38] = [
+const COLLECTIONS: [&str; 37] = [
     "attachment_nonces",
     "attachments",
     "audit",
@@ -65,7 +65,6 @@ const COLLECTIONS: [&str; 38] = [
     "policies",
     "poll_votes",
     "polls",
-    "private_audit_log",
     "proofs",
     "reaction_limits",
     "read_states",
@@ -547,15 +546,10 @@ fn communities_sharing_a_database_stay_separate() {
     let source = |seed| super::text_threads::start(seed, "general", &n1, Some("msg-1"));
     assert_eq!(one.send(source("ann-1"))["thread"]["sourceId"], "msg-1");
     assert_eq!(two.send(source("ann-2"))["thread"]["sourceId"], "msg-1");
-    // Bob's private thread, and what the owner does there.
-    for (port, bob, owner) in [(&mut one, "bob-1", "ann-1"), (&mut two, "bob-2", "ann-2")] {
-        let mut private = super::text_threads::start(bob, "general", &n2, None);
+    for (port, seed) in [(&mut one, "ann-1"), (&mut two, "ann-2")] {
+        let mut private = super::text_threads::start(seed, "general", &n2, None);
         private["visibility"] = json!("private");
-        let private = port.send(private);
-        assert_eq!(private["ok"], true, "{private}");
-        let add = json!({"op":"thread_member","session":hash(owner),"request_id":"request",
-            "thread":private["thread"]["id"],"member":ann,"generation":1,"present":true});
-        assert_eq!(port.send(add), json!({"ok":true,"changed":true}));
+        assert_eq!(port.send(private)["ok"], true);
     }
     posted(&mut one, say("ann-1", "general", &n3, "one d"), "msg-4");
     posted(&mut two, say("bob-2", "general", &n1, "two b"), "msg-2");
