@@ -308,6 +308,8 @@ pub(in crate::worker) struct Survey<'a> {
     webhooks: Vec<Webhook>,
     /// A webhook before and after each request to change it, by its ID.
     webhook_edits: Vec<(String, Option<Version>, Option<Version>)>,
+    /// Who made each webhook, by its ID.
+    webhook_makers: HashMap<String, String>,
     /// The finished upgrades.
     upgrades: Vec<String>,
     /// Channels that a member made, changed or moved.
@@ -431,6 +433,7 @@ impl<'a> Survey<'a> {
             automod_saves: Vec::new(),
             webhooks: Vec::new(),
             webhook_edits: Vec::new(),
+            webhook_makers: HashMap::new(),
             upgrades: Vec::new(),
             kept_channels: Vec::new(),
             deleted_channels: Vec::new(),

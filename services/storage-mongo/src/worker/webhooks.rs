@@ -263,6 +263,12 @@ pub(super) fn valid_webhook_id(id: &str) -> bool {
     })
 }
 
+/// A new name. As in Discord, it cannot pass for Discord itself.
+fn valid_name(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    displayable(name, MAX_NAME) && !["clyde", "discord"].iter().any(|word| lower.contains(word))
+}
+
 /// Made from the request, so that nobody chooses or guesses an ID, and long
 /// enough that two never meet.
 fn requested_id(scope: Scope, member: &str, request: &str) -> String {
@@ -477,10 +483,7 @@ impl MemberCommand for WebhookCreate {
     const MAY_TAKE_RIGHTS: bool = false;
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {
-        if !valid_id(&self.channel)
-            || !displayable(&self.name, MAX_NAME)
-            || !valid_id(&self.request_id)
-        {
+        if !valid_id(&self.channel) || !valid_name(&self.name) || !valid_id(&self.request_id) {
             return Err(Failure::Invalid);
         }
         Ok((self.session, self))
@@ -542,9 +545,7 @@ impl MemberCommand for WebhookUpdate {
         let Edits { name, channel } = &self.changes;
         if !valid_webhook_id(&self.webhook)
             || name.is_none() && channel.is_none()
-            || name
-                .as_ref()
-                .is_some_and(|name| !displayable(&name.to, MAX_NAME))
+            || name.as_ref().is_some_and(|name| !valid_name(&name.to))
             || channel
                 .as_ref()
                 .is_some_and(|channel| !valid_id(&channel.from) || !valid_id(&channel.to))

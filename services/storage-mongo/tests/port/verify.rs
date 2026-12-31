@@ -1663,6 +1663,13 @@ fn changed_details_are_found() {
         let differs = "webhooks: webhooks that differ from the audit history: 1";
         each("webhooks", differs, &all, &set("name", "Other".into()));
         each("webhooks", differs, &all, &set("channel", "help".into()));
+        // The list would send people to the tokens of the wrong member.
+        each(
+            "webhooks",
+            differs,
+            &all,
+            &set("creator", member('b').into()),
+        );
         // An old row came back, with a name and channel that it once had.
         let renamed = |row: &Document| row.get_str("name") == Ok("Alarms");
         each("webhooks", differs, &renamed, &|row| {
@@ -1681,10 +1688,26 @@ fn changed_details_are_found() {
             ("name", Bson::from(" ")),
             ("creator", "x".into()),
             ("digest", "x".into()),
+            (
+                "digest",
+                Binary {
+                    subtype: BinarySubtype::Generic,
+                    bytes: vec![7; 31],
+                }
+                .into(),
+            ),
             ("createdAt", 1.into()),
         ] {
             each("webhooks", unreadable_hook, &all, &set(field, value));
         }
+        let full = "webhooks: channels with more than 15 webhooks: 1";
+        spoil(&fixture, &db, "webhooks", full, |rows| {
+            for n in 0..15 {
+                let mut another = rows[0].clone();
+                set_key("webhook", &format!("webhook-{n:032x}"))(&mut another);
+                rows.push(another);
+            }
+        });
         let missing = "webhooks: webhooks that are missing: 2";
         spoil(&fixture, &db, "webhooks", missing, |rows| rows.clear());
         let hooks = db.collection::<Document>("audit");

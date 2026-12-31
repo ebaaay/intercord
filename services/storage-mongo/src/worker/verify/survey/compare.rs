@@ -717,7 +717,10 @@ impl Survey<'_> {
                 } else {
                     LOST
                 });
-            } else if known.get(&named(&webhook.version)) != Some(&1) {
+            } else if known.get(&named(&webhook.version)) != Some(&1)
+                || (self.webhook_makers.get(&webhook.id))
+                    .is_some_and(|maker| *maker != webhook.creator)
+            {
                 problems.push((WEBHOOKS, "webhooks that differ from the audit history"));
             }
         }

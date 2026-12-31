@@ -332,6 +332,8 @@ fn only_the_right_in_the_channel_manages_its_webhooks() {
         create("owner", "general", " Builds"),
         create("owner", "general", "a\nb"),
         create("owner", "general", &long),
+        create("owner", "general", "Discord news"),
+        rename("owner", &general, "General", "Ask CLYDE"),
         create("owner", "gen eral", "Builds"),
         rename("owner", &general, "General", &long),
         update("owner", &general, json!({})),
@@ -352,12 +354,20 @@ fn a_channel_has_fifteen_webhooks_and_changes_are_limited() {
     let fixture = Fixture::create();
     let db = fixture.database();
     let (mut one, mut two) = two_workers(&fixture);
+    let mut id = String::new();
     for n in 0..10 {
-        made(&mut one, create("owner", "general", &format!("w{n}")));
+        (id, _) = made(&mut one, create("owner", "general", &format!("w{n}")));
     }
     // Ten changes in ten seconds, whichever they are and on every worker.
     let (wait, slowmode) = two.limited(create("owner-2", "other", "fast"));
     assert!((1..=10_000).contains(&wait) && !slowmode, "{wait}");
+    for request in [
+        rename("owner-2", &id, "w9", "fast"),
+        on("webhook_renew", "owner-2", &id),
+        on("webhook_delete", "owner-2", &id),
+    ] {
+        two.limited(request);
+    }
     forget_the_limit(&db);
     for n in 10..14 {
         made(&mut one, create("owner", "general", &format!("w{n}")));
@@ -553,4 +563,52 @@ fn a_change_meets_others_at_the_same_moment() {
         .run()
         .checked();
     one.reject(list("owner", "general"), "unavailable");
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn a_right_that_ends_at_the_same_moment_gives_no_token() {
+    let fixture = Fixture::create();
+    let db = fixture.database();
+    let (mut one, mut two) = two_workers(&fixture);
+    let (id, _) = made(&mut one, create("owner", "general", "Builds"));
+    let before = digest(&db, &id);
+    let revision = || {
+        let config = db.collection::<Document>("role_config");
+        let config = config.find_one(doc! {}).run().checked().unwrap();
+        config.get_i64("revision").unwrap()
+    };
+    let role = |given: u64| moderators("owner", revision(), &[BOB], given, json!([]));
+    let mut meet = |change: &dyn Fn() -> Value, request: Value| {
+        assert_eq!(one.send(role(WEBHOOKS))["ok"], true);
+        let admin = server_admin(&fixture);
+        let (taken, late, met) =
+            while_committing(&admin, (&mut one, change()), (&mut two, request.clone()));
+        assert_eq!((&taken["ok"], met), (&json!(true), true), "{taken}");
+        assert_eq!(late, json!({"ok":false,"error":"denied"}), "{request}");
+    };
+
+    for request in [
+        create("bob-2", "general", "Late"),
+        on("webhook_renew", "bob-2", &id),
+        shift("bob-2", &id, "general", "slow"),
+        on("webhook_delete", "bob-2", &id),
+    ] {
+        meet(&|| role(0), request);
+    }
+    // Only the target of the move takes the right.
+    let closed = || {
+        let mut closed = role(WEBHOOKS);
+        closed["channels"][2]["overwrites"] = json!([{"type":"role","id":"mod",
+            "generation":null,"allow":"0","deny":WEBHOOKS.to_string()}]);
+        closed
+    };
+    meet(&closed, shift("bob-2", &id, "general", "slow"));
+    let timeout = || apply_timeout("owner", BOB, 1, 600, "t");
+    meet(&timeout, on("webhook_renew", "bob-2", &id));
+
+    assert_eq!(digest(&db, &id), before);
+    assert_eq!(names(&mut one, "owner", "general"), ["Builds"]);
+    let rows = db.collection::<Document>("webhooks");
+    assert_eq!(rows.count_documents(doc! {}).run().checked(), 1);
 }

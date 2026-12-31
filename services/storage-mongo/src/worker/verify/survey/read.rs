@@ -640,6 +640,10 @@ fn webhook_event(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
             && attachment::digest_text(text(row, "intent")?)
             && webhooks::valid_webhook_id(webhook),
     )?;
+    if before.is_none() {
+        let maker = text(row, "actor")?.to_owned();
+        survey.webhook_makers.insert(webhook.to_owned(), maker);
+    }
     let edit = (webhook.to_owned(), before, after);
     survey.webhook_edits.push(edit);
     Ok(())
