@@ -22,7 +22,9 @@ export interface LiveEvents {
     // Opt in only when the host advertises read state.
     reads?(): void;
     // Another channel than the watched one has a new message. Also opt-in.
-    unread?(channel: string, message: string): void;
+    // With `mentions`, also how many of its messages mention this member.
+    unread?(channel: string, message: string, mentions?: number): void;
+    mentions?: boolean;
     // These members are typing in the watched channel. Also opt-in.
     typing?(members: string[]): void;
 }
@@ -51,13 +53,13 @@ function parseNotice(text: string): { op: "watching" | "unwatched" | "message"; 
     }
 }
 
-function parseUnread(text: string): { channel: string; message: string; } | undefined {
+function parseUnread(text: string, counted: boolean): { channel: string; message: string; mentions?: number; } | undefined {
     if (typeof text !== "string" || text.length > 1024) return;
     try {
-        const { op, channel, message, ...rest } = JSON.parse(text);
-        if (op !== "unread" || Object.keys(rest).length || !/^[A-Za-z0-9_-]{1,128}$/.test(channel) ||
+        const { op, channel, message, mentions, ...rest } = JSON.parse(text);
+        if (op !== "unread" || Object.keys(rest).length || mentions !== undefined && !(counted && Number.isInteger(mentions) && mentions >= 1 && mentions <= 100) || !/^[A-Za-z0-9_-]{1,128}$/.test(channel) ||
             typeof message !== "string" || !/^msg-[1-9][0-9]{0,18}$/.test(message)) return;
-        return { channel, message };
+        return { channel, message, ...mentions !== undefined && { mentions } };
     } catch {
         return;
     }
@@ -95,7 +97,7 @@ export function parseLiveFrame(text: string): (Cursor & { op: "ready" | "reset" 
 
 // One subscription per channel. The socket only signals that the authoritative
 // history may have changed. No message content or credentials pass through it.
-export function createLive(connect: LiveConnect, { invalidate, status, revoked, messages, reads, unread, typing }: LiveEvents) {
+export function createLive(connect: LiveConnect, { invalidate, status, revoked, messages, reads, unread, mentions, typing }: LiveEvents) {
     let cursor: Cursor | undefined;
     let retry = 1000;
     let timer: ReturnType<typeof setTimeout>;
@@ -189,8 +191,8 @@ export function createLive(connect: LiveConnect, { invalidate, status, revoked, 
         function message(text: string) {
             if (closed || stopped) return;
             if (reads && ready && text === '{"op":"reads"}') return reads();
-            const news = unread && ready ? parseUnread(text) : undefined;
-            if (news) return unread?.(news.channel, news.message);
+            const news = unread && ready ? parseUnread(text, !!mentions) : undefined;
+            if (news) return unread?.(news.channel, news.message, ...news.mentions ? [news.mentions] : []);
             const mark = typing && ready ? parseTyping(text) : undefined;
             if (mark) {
                 if (!refused && mark.channel === watched) typing?.(mark.members);
@@ -229,7 +231,7 @@ export function createLive(connect: LiveConnect, { invalidate, status, revoked, 
                 if (reads || unread) {
                     try {
                         if (reads) socket?.send('{"op":"reads"}');
-                        if (unread) socket?.send('{"op":"unread"}');
+                        if (unread) socket?.send(mentions ? '{"op":"unread","mentions":true}' : '{"op":"unread"}');
                     } catch {
                         return close();
                     }

@@ -276,7 +276,7 @@ pub(super) fn edit_hash(seq: i64, content: &str) -> MongoResult<String> {
 /// Who reads a page.
 struct Viewer<'a> {
     manages: bool,
-    /// The member whose own reactions to mark.
+    /// The member whose own reactions and votes to mark.
     member: &'a str,
     reactions: bool,
     /// Whether they may start a poll, if the page shows polls.
@@ -389,7 +389,7 @@ impl Store<'_> {
             let shown = messages.iter_mut().chain(&mut changes.updated);
             let numbered = shown.map(|message| Ok((message.number()?, message)));
             let numbered = numbered.collect::<MongoResult<_>>()?;
-            self.add_polls(session, channel, numbered)?;
+            self.add_polls(session, channel, viewer.member, numbered)?;
         }
         if viewer.can_pin.is_some() {
             let shown = messages.iter_mut().chain(&mut changes.updated);

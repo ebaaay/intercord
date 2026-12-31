@@ -232,7 +232,7 @@ defmodule Intercord.Gateway.MemberCase do
     # Long enough for a busy machine.
     assert_receive {:"$gen_call", from, {{:from, _, _, deadline}, bytes, _max_reply}}, 5000
     deadline = case deadline do
-      {:voice, deadline} -> deadline
+      {kind, deadline} when kind in [:voice, :polls] -> deadline
       {:authority, deadline, _} -> deadline
       deadline -> deadline
     end

@@ -12,7 +12,7 @@ async function openReader(client) {
   return client.rows.last();
 }
 
-const writing = /^(Reply|Edit Message|Delete Message|Attach files|Send message|Server Settings|Create Channel)$/i;
+const writing = /^(Reply|Edit Message|Delete Message|Attach files|More message options|Send message|Server Settings|Create Channel)$/i;
 
 async function hover({client}) {
   const row = await openReader(client);

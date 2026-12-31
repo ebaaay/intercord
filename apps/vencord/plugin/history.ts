@@ -1,9 +1,10 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "@webpack/common";
 
-import { api as Native, attachmentApi, live, messageLive, webLive } from "./api";
+import { api as Native, attachmentApi, live, memberPolls as pollApi, messageLive, webLive } from "./api";
 import type { Message } from "./chat";
 import { readAttachmentFile, uploadName } from "./attachment";
 import { refusedByHost, uploadDraftAttachments, type Draft } from "./draft";
+import { type NewPoll, type Poll, PollClosed, PollPosted } from "./membershipPolls";
 import { applyWishes, createWishes, grant, sameEmoji, withReactions, type Wish } from "./membershipReactions";
 import { applyHistoryChanges, createHistorySync, guardHistoryWrite, memberHistoryRefreshHasGap, mergeHistoryPages, refreshHistory } from "./historySync";
 import { AutoModBlock } from "./autoModBlock";
@@ -12,8 +13,11 @@ import { unlessLimited } from "./rateLimit";
 import type { Room } from "./room";
 import { refreshWhenShown } from "./shownRefresh";
 
-export function useHistory({ address, server: { origin, id, liveDelivery, memberMessageActions, memberPins, memberMentions, members }, session, channel, revoked, refreshDirectory,
-    attachmentReceipts, beginDelete, liveKey, messageRefresh, publicDirectory }: Room) {
+// So many times a view may watch its channel again at once.
+const WATCH_BURST = 3, WATCH_BURST_MS = 10_000;
+
+export function useHistory({ address, server: { origin, id, liveDelivery, memberMessageActions, memberPins, memberMentions, memberPolls, members }, session, channel, revoked, refreshDirectory,
+    attachmentReceipts, beginDelete, liveKey, messageRefresh, publicDirectory, alerts }: Room) {
     const [messages, setMessages] = useState<Message[]>();
     const [offline, setOffline] = useState(false);
     const [older, setOlder] = useState<"idle" | "loading" | "failed" | "restarted" | "end">("idle");
@@ -34,6 +38,7 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
     const lastChange = useRef<string | undefined>(undefined);
     const announced = useRef(false);
     const [pinState, setPinState] = useState<{ allowed: boolean; change: string; }>();
+    const [canPoll, setCanPoll] = useState(false);
     const [canManage, setCanManage] = useState(false);
     const people = useRef(members);
     people.current = members;
@@ -160,6 +165,7 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
                 if (changes) {
                     lastChange.current = changes.latest;
                     setCanManage(changes.canManage);
+                    setCanPoll(changes.canPoll === true);
                     setPinState(changes.canPin === undefined ? undefined : { allowed: changes.canPin, change: changes.latest });
                 }
                 wishes.dropDone();
@@ -167,6 +173,7 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
                 restart = false;
                 setOffline(false);
                 success = true;
+                if (!Array.isArray(result)) alerts?.page(channel.id, page);
             } catch {
                 if (!stopped) {
                     session?.check();
@@ -286,7 +293,7 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
             stopShown?.();
         };
     }, [address, origin, id, channel.id, sync, liveDelivery?.version, liveDelivery?.publicStream,
-        refreshDirectory, session, publicDirectory, memberPins?.version, memberMentions?.version]);
+        refreshDirectory, session, publicDirectory, memberPins?.version, memberMentions?.version, memberPolls?.version]);
 
     // A member's live socket belongs to the directory. While it announces this
     // channel's changes, one read a minute is enough. Otherwise the four-second
@@ -294,13 +301,34 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
     useEffect(() => {
         const watch = messageLive;
         if (!watch || !session || !memberMessageActions || !liveKey) return;
-        let stopped = false;
+        let stopped = false, following = false, left = false;
+        // A window can come and go many times a second, and the host checks each watch.
+        let started: number[] = [];
+        let again: ReturnType<typeof setTimeout>;
+        // A hidden view reads nothing. For a channel that nobody watches, the host
+        // announces how many messages mention this member, so stop watching.
+        const away = () => !!alerts && document.hidden;
+        function shown() {
+            clearTimeout(again);
+            if (away()) {
+                if (!following) return;
+                left = true;
+                watch!.unwatchMessages(liveKey!, channel.id).catch(() => {});
+            } else if (!following) {
+                const wait = started.length < WATCH_BURST ? 0 : started[0] + WATCH_BURST_MS - performance.now();
+                if (wait > 0) again = setTimeout(() => { void follow(); }, wait);
+                else void follow();
+            }
+        }
         function set(value: boolean) {
             if (announced.current === value) return;
             announced.current = value;
             pollNow.current();
         }
         async function follow() {
+            if (stopped || following || away()) return;
+            following = true;
+            started = [...started, performance.now()].slice(-WATCH_BURST);
             try {
                 let notice = await watch!.watchMessages(liveKey!, channel.id);
                 while (!stopped && notice !== "closed") {
@@ -313,15 +341,24 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
             } catch {
                 // Polling goes on without the native bridge.
             }
-            if (!stopped) set(false);
+            following = false;
+            if (stopped) return;
+            set(false);
+            if (left) {
+                left = false;
+                shown();
+            }
         }
         void follow();
+        if (alerts) document.addEventListener("visibilitychange", shown);
         return () => {
             stopped = true;
+            clearTimeout(again);
+            if (alerts) document.removeEventListener("visibilitychange", shown);
             set(false);
             watch.unwatchMessages(liveKey, channel.id).catch(() => {});
         };
-    }, [liveKey, channel.id, session, memberMessageActions?.version]);
+    }, [liveKey, channel.id, session, memberMessageActions?.version, !!alerts]);
 
     // A role change can add or remove the controls without any new message.
     useEffect(() => {
@@ -348,6 +385,12 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
     // Reuse the current poll queue and live subscription for reconciliation.
     function refresh() {
         pollNow.current();
+    }
+    function append(saved: Message) {
+        // The member cursor resumes below the first row of the last page.
+        // Dropping that row here would leave a gap after loading more.
+        const keepOlder = expanded.current || memberMode.current;
+        setMessages((old = []) => old.some(m => m.id === saved.id) ? old : [...old, saved].slice(keepOlder ? 0 : -50));
     }
     function send({ text: shown, reply, failedNonce, attachments, picked, quiet }: Draft, nonce: string) {
         const text = mentionWire(shown, picked);
@@ -379,12 +422,7 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
                 }
                 return saved;
             },
-            saved => {
-                // The member cursor resumes below the first row of the last page.
-                // Dropping that row here would leave a gap after loading more.
-                const keepOlder = expanded.current || memberMode.current;
-                setMessages((old = []) => old.some(m => m.id === saved.id) ? old : [...old, saved].slice(keepOlder ? 0 : -50));
-            },
+            append,
             refresh, !!failedNonce
         ).catch(error => {
             session?.check();
@@ -427,7 +465,7 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
             () => session ? attempt(["edit", message.id, content, message.editedAt], async nonce =>
                 unlessLimited(await Native.edit(address, origin, id, channel.id, message.id, content, undefined, session.visit, nonce)))
                 : Native.edit(address, origin, id, channel.id, message.id, content, message.discordId).then(result => unlessLimited(result)),
-            saved => setMessages(old => old?.map(m => m.id === saved.id ? { ...saved, discordId: m.discordId, ...m.reactions && { reactions: m.reactions }, ...m.mentions && { mentions: m.mentions } } : m)),
+            saved => setMessages(old => old?.map(m => m.id === saved.id ? { ...saved, discordId: m.discordId, ...m.pinned && { pinned: m.pinned }, ...m.reactions && { reactions: m.reactions }, ...m.mentions && { mentions: m.mentions } } : m)),
             refresh
         );
     }
@@ -456,6 +494,41 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
             throw error;
         }
     }
+    // Nothing is shown before the host has it. After an unclear answer the next page tells.
+    async function changePoll<T>(run: (api: NonNullable<typeof pollApi>, visit: string) => Promise<T>, apply: (saved: T) => void, again?: boolean) {
+        try {
+            await sync.write(async () => {
+                if (!session || !pollApi) throw new Error("Member visit required");
+                return run(pollApi, session.visit);
+            }, apply, refresh, again);
+        } catch (error) {
+            if (viewOpen.current) {
+                session?.check();
+                if (refusedByHost(error)) refreshDirectory.current();
+                refresh();
+            }
+            throw error;
+        }
+    }
+    const showPoll = (message: Message) => (poll: Poll) => setMessages(old => old?.map(m => m.id === message.id ? { ...m, poll } : m));
+    function vote(message: Message, answers: number[]) {
+        return changePoll(async (api, visit) => {
+            const poll = unlessLimited(await api.pollVote(address, origin, id, channel.id, visit, message.id, answers));
+            if (poll === "closed") throw new PollClosed("Poll closed");
+            return poll;
+        }, showPoll(message));
+    }
+    function endPoll(message: Message) {
+        return changePoll(async (api, visit) => unlessLimited(await api.pollEnd(address, origin, id, channel.id, visit, message.id)), showPoll(message));
+    }
+    // With the nonce of an attempt without an answer, the host posts the same poll only once.
+    function createPoll(asked: NewPoll, nonce: string, again: boolean) {
+        return changePoll(async (api, visit) => {
+            const saved = unlessLimited(await api.pollCreate(address, origin, id, channel.id, visit, asked, nonce));
+            if (saved === "posted") throw new PollPosted("Poll posted before");
+            return saved;
+        }, append, again);
+    }
     async function remove(message: Message) {
         const confirmDeleted = beginDelete(channel.id, message.id);
         await sync.write(
@@ -470,10 +543,13 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
         confirmDeleted();
     }
     return {
-        messages: shown, offline, refresh, addRefused, older, loadOlder, holdRows, authors: pageAuthors, canManage, pinState,
+        messages: shown, offline, refresh, addRefused, older, loadOlder, holdRows, authors: pageAuthors, canManage, pinState, canPoll,
         send: guardHistoryWrite(viewOpen, send),
         edit: guardHistoryWrite(viewOpen, edit),
         react: guardHistoryWrite(viewOpen, react),
+        vote: guardHistoryWrite(viewOpen, vote),
+        endPoll: guardHistoryWrite(viewOpen, endPoll),
+        createPoll: guardHistoryWrite(viewOpen, createPoll),
         remove: guardHistoryWrite(viewOpen, remove)
     };
 }

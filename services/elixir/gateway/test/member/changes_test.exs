@@ -46,6 +46,9 @@ defmodule Intercord.Gateway.Member.ChangesTest do
     {"POST", {:community, "/threads/:id/messages"}, :keeps_voice},
     {"PATCH", {:community, "/threads/:id"}, :keeps_voice},
     {"POST", "/v1/channels/:id/messages", :keeps_voice},
+    {"POST", {:community, "/channels/:id/polls"}, :keeps_voice},
+    {"PUT", {:community, "/channels/:id/polls/:id/vote"}, :keeps_voice},
+    {"POST", {:community, "/channels/:id/polls/:id/end"}, :keeps_voice},
     {"POST", {:community, "/channels/:id/messages"}, :keeps_voice},
     {"PATCH", {:community, "/channels/:id/messages/:id"}, :keeps_voice},
     {"DELETE", {:community, "/channels/:id/messages/:id"}, :keeps_voice},
@@ -80,6 +83,7 @@ defmodule Intercord.Gateway.Member.ChangesTest do
     for {part, id} <- [
           {"/messages/:id", "/messages/msg-1"},
           {"/pins/:id", "/pins/msg-1"},
+          {"/polls/:id", "/polls/msg-1"},
           {"/reactions/:id/:id", "/reactions/:id/m_" <> String.duplicate("A", 43)},
           {"/reactions/:id", "/reactions/%F0%9F%91%8D"},
           {"/role-settings/members/:id", "/role-settings/members/m_" <> String.duplicate("A", 43)},
@@ -208,6 +212,8 @@ defmodule Intercord.Gateway.Member.ChangesTest do
     reacted = %{changed: true, reactions: [%{emoji: "👍", count: 1, me: true}]}
     reactions = "/channels/:id/messages/:id/reactions"
     pin_replies = [%{changed: true}]
+    poll = %{question: "Hi", answers: [%{id: 1, text: "Yes", count: 0, me: false}],
+             multiple: false, endsAt: "2026-01-03T03:04:05.000Z", ended: false, voters: 0}
 
     [
       {"POST", {:community, "/membership/resume"}, %{proof: issue(key, me).token}, asked, :not_told},
@@ -255,6 +261,12 @@ defmodule Intercord.Gateway.Member.ChangesTest do
        asked ++ [%{message: Map.put(text, :editedAt, time), replay: false}], :not_told},
       {"DELETE", {:community, "/channels/:id/messages/:id"}, %{nonce: "n"}, asked ++ [%{id: "msg-1", replay: false}],
        :not_told},
+      {"POST", {:community, "/channels/:id/polls"}, %{nonce: "n", question: "Hi", answers: [%{text: "Yes"}]},
+       asked ++ [%{message: Map.put(text, :poll, poll), replay: false}], :not_told},
+      {"PUT", {:community, "/channels/:id/polls/:id/vote"}, %{answers: []},
+       [%{changed: false, poll: poll}], :not_told},
+      {"POST", {:community, "/channels/:id/polls/:id/end"}, nil,
+       [%{changed: false, poll: %{poll | ended: true}}], :not_told},
       {"PUT", @pin_route, nil, pin_replies, :not_told},
       {"DELETE", @pin_route, nil, pin_replies, :not_told},
       {"PUT", {:community, reactions <> "/:id/@me"}, nil, [reacted], :not_told},
@@ -517,9 +529,11 @@ defmodule Intercord.Gateway.Member.ChangesTest do
     {:ok, _, _} = LiveFeed.subscribe_catalog("https://intercord.test", id(), nil)
     :persistent_term.put({MemberStore, :community_icon}, true)
     :persistent_term.put({MemberStore, :pins}, true)
+    :persistent_term.put({MemberStore, :polls}, true)
     on_exit(fn ->
       :persistent_term.erase({MemberStore, :community_icon})
       :persistent_term.erase({MemberStore, :pins})
+      :persistent_term.erase({MemberStore, :polls})
     end)
     start_supervised!(CommunityIcon)
     samples = keeping(context)

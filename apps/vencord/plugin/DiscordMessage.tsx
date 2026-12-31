@@ -17,7 +17,7 @@ import type { Member, Message } from "./chat";
 import { type FindMessages, MemberRoles, openMemberMenu } from "./MemberRoles";
 import { pictureAddress } from "./memberProfile";
 import { mentionContent } from "./MentionText";
-import { mentionDraft, mentionsReader, mentionWire, type Names, namedText } from "./mentions";
+import { mentionDraft, mentionsReader, mentionWire, messageText, type Names } from "./mentions";
 import { authorColor } from "./nameColor";
 import { openMessageMenu } from "./MessageMenu";
 import { escapeFirst, handleSubmitKey, messageAction, quickDelete } from "./messageKeys";
@@ -25,6 +25,8 @@ import { plainMarkup, webLink } from "./links";
 import { ChatMessage } from "./nativeMessage";
 import { addReaction, ReactionIcon, ReactionPicker, setReaction, type Reacting } from "./Reactions";
 import type { PinActions } from "./PinsPopout";
+import type { Polling } from "./PollCard";
+import { useEndPoll } from "./EndPoll";
 import { hasRoom } from "./membershipReactions";
 
 const ChannelMessage = findComponentByCodeLazy("childrenExecutedCommand:", ".hideAccessories");
@@ -91,6 +93,7 @@ interface Props {
         removeOthers?: boolean;
         react?: Reacting;
         pins?: PinActions;
+        polls?: Polling;
     };
 }
 
@@ -179,11 +182,13 @@ function useRecord(ids: ViewIds, channel: ChannelRecord, message?: Message, memb
         const record = makeMessage({
             id, channel_id: channel.id, type: 0, flags: 0, pinned: !preview && !!message.pinned,
             author: { id: ids.member(message.authorId), username: name, global_name: name, avatar: null, discriminator: "0" },
-            content: plainMarkup(as === "quote" ? namedText(message.content, names) : message.content, as === "row"),
+            // The card below the row asks a poll's question.
+            content: message.poll && as === "row" ? "" : plainMarkup(as === "quote" ? messageText(message, names) : message.content, as === "row"),
             timestamp: message.createdAt, edited_timestamp: message.editedAt ?? null,
             mentions: [], mention_roles: [], attachments: [], embeds: []
         });
-        if (names && as !== "quote") {
+        if (message.poll && as === "preview") record.customRenderedContent = { content: [message.content], hasSpoilerEmbeds: false, hasBailedAst: false };
+        else if (names && as !== "quote" && !message.poll) {
             if (/<@[!&]?\d+>|@(?:everyone|here)/.test(message.content)) record.customRenderedContent = {
                 content: mentionContent(plainMarkup(message.content, as === "row", true), message.content, names, message.mentions, { channelId: channel.id, messageId: id }),
                 hasSpoilerEmbeds: false, hasBailedAst: false
@@ -218,7 +223,7 @@ function NativeMessage({ ids, channel, message, member, parent, parentMember, gr
         }
     }
     const fallback = <div className="ic-reference">{parent
-        ? <><strong>{parentMember?.name}</strong> {namedText(parent.content, names)}</> : "Original message unavailable"}</div>;
+        ? <><strong>{parentMember?.name}</strong> {messageText(parent, names)}</> : "Original message unavailable"}</div>;
     // Never supply NOT_LOADED. Discord plugins can try to fetch that ID on hover.
     const reply = message.replyTo && (quoted || message.parentDeleted ? <ErrorBoundary fallback={() => fallback}>
         <div className="ic-quote" ref={quote} style={parent && messageStyle(parent, parentMember)}>
@@ -299,7 +304,8 @@ function authorTarget(target: EventTarget) {
 export function DiscordMessage(props: Props) {
     const { message, member, actions, find } = props;
     const own = actions && message.authorId === (actions.self ?? "guest");
-    const edit = own ? actions.edit : undefined;
+    // As in Discord, nobody edits a poll.
+    const edit = own && !message.poll ? actions.edit : undefined;
     const removable = own || actions?.removeOthers;
     const [editRequested, setEditRequested] = useState(false);
     const editing = editRequested && !!edit;
@@ -349,11 +355,13 @@ export function DiscordMessage(props: Props) {
             }
         });
     }
+    const endPoll = useEndPoll(message, own ? actions.polls : undefined, props.restoreFocus);
     const handlers: MenuActions = {
         edit: edit ? () => setEditRequested(true) : undefined,
         remove: removable ? remove : undefined,
         react: react && (() => setPicking(true)),
         pin: actions?.pins && { actions: actions.pins, message },
+        endPoll,
         reply: actions?.reply && ((event?: { shiftKey?: boolean; }) => actions.reply?.(message, event)),
         copy: () => copy(message.content),
         copyId: () => copy(message.id)
@@ -408,7 +416,7 @@ export function DiscordMessage(props: Props) {
                 <PinIcon size="xs" color="currentColor" aria-hidden />
             </span>}
             <ErrorBoundary fallback={() => <div className="ic-message-fallback">
-                <strong>{props.member?.name}</strong> {namedText(props.message.content, props.names)}
+                <strong>{props.member?.name}</strong> {messageText(props.message, props.names)}
             </div>}>
                 <NativeMessage {...props} buttons={editing ? null : <MessageActions handlers={handlers} menu={menu} limitTabs={props.limitTabs} />}
                     editor={editing ? <InlineEdit message={message} names={props.names} save={edit}
