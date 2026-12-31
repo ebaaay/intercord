@@ -647,6 +647,7 @@ fn a_loss_since_an_earlier_backup_is_noticed() {
 const LASTING: &[(&str, &str)] = &[
     ("attachments", ""),
     ("audit", ""),
+    ("automod_rules", "revision"),
     ("channel_tombstones", ""),
     ("chat_counters", "next"),
     ("community_settings", "revision"),

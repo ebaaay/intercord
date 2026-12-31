@@ -50,6 +50,7 @@ impl Survey<'_> {
             self.single_rows(),
             self.settings(),
             self.icon(),
+            self.automod(),
             self.roles(),
             self.people(),
             self.owner(),
@@ -231,6 +232,18 @@ impl Survey<'_> {
             ));
         }
         found
+    }
+
+    /// Every save has its receipt. Rules that are lost would let everything pass.
+    fn automod(&self) -> Vec<Problem> {
+        let mut saves = self.automod_saves.clone();
+        saves.sort_unstable();
+        let problem = (
+            "automod_rules",
+            "rules other than those that were last saved",
+        );
+        let missing = !saves.into_iter().eq(1..=self.automod_revision);
+        missing.then_some(problem).into_iter().collect()
     }
 
     fn roles(&self) -> Vec<Problem> {
