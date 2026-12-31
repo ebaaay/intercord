@@ -22,7 +22,8 @@ function answer(text) {
             origin: "https://intercord.test",
             communityId: mode === "other" ? "d" : "c",
             direct: true,
-            ...(mode === "deadlines" && { deadlines: 1 })
+            ...(mode === "deadlines" && { deadlines: 1 }),
+            ...(mode === "icon" && { communityIcon: 1 })
         });
     if (op === "exit") process.exit();
     if (["echo", "voice_admit", "post", "history", "directory", "roles", "read_state", "ownership"].includes(op)) reply({ ok: true, received: text, turn: ++turns });
@@ -31,7 +32,8 @@ function answer(text) {
         const { member, sign_in, active = true } = frame.command ?? frame;
         reply({ ok: true, active, member, ...(sign_in && { sign_in }) });
     }
-    if (op === "size") {
+    if (op === "icon_set") reply({ ok: true, length: text.length });
+    if (op === "size" || op === "icon_get") {
         const empty = JSON.stringify({ ok: true, fill: "" }).length;
         reply({ ok: true, fill: "x".repeat((frame.command ?? frame).bytes - empty) });
     }

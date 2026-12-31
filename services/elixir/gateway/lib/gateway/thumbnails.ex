@@ -7,7 +7,7 @@ defmodule Intercord.Gateway.Thumbnails do
   place at most, so callers take turns, however many images one of them has. The
   call runs in the caller's process. Its place ends with that process.
 
-  A call can take a minute. Never make one while something else waits for it.
+  A call can take a minute. If something waits for it, give shorter `limits`.
   """
 
   use GenServer
@@ -63,15 +63,20 @@ defmodule Intercord.Gateway.Thumbnails do
     * `:busy`: too many wait, or this caller has a place already. Nothing was
       sent. Try later.
     * `:unavailable`: no service, or it accepted nobody. Try later.
+
+  `limits` can replace `turn_ms`, `accept_ms` and `result_ms` for this call. The
+  answer says which of them ran out: `:busy`, `:unavailable` or `:no_result`.
   """
-  @spec make(binary(), term()) ::
+  @spec make(binary(), term(), map()) ::
           {:ok, thumbnail()}
           | {:error, {:refused, atom()} | :no_result | :busy | :unavailable}
-  def make(bytes, _) when byte_size(bytes) not in 1..@max_input,
+  def make(bytes, caller, limits \\ %{})
+
+  def make(bytes, _, _) when byte_size(bytes) not in 1..@max_input,
     do: {:error, {:refused, :invalid_size}}
 
-  def make(bytes, caller) do
-    case GenServer.call(__MODULE__, {:turn, caller}, :infinity) do
+  def make(bytes, caller, limits) do
+    case GenServer.call(__MODULE__, {:turn, caller, limits}, :infinity) do
       {:ok, config} ->
         result = ask(bytes, config)
         GenServer.cast(__MODULE__, {:done, self(), result == {:error, :unavailable}})
@@ -93,19 +98,29 @@ defmodule Intercord.Gateway.Thumbnails do
   end
 
   @impl true
-  def handle_call({:turn, _}, _from, %{config: config} = state)
+  def handle_call({:turn, _, _}, _from, %{config: config} = state)
       when not is_map_key(config, :address) or config.address == nil,
       do: {:reply, {:error, :unavailable}, state}
 
-  def handle_call({:turn, caller}, {pid, _} = from, state) do
+  def handle_call({:turn, caller, limits}, {pid, _} = from, state) do
     places = List.wrap(state.running) ++ state.waiting
 
     if length(state.waiting) >= @waiting or Enum.any?(places, &(&1.caller == caller)) do
       {:reply, {:error, :busy}, state}
     else
       monitor = Process.monitor(pid)
-      timer = Process.send_after(self(), {:too_late, monitor}, state.config.turn_ms)
-      place = %{caller: caller, pid: pid, from: from, monitor: monitor, timer: timer}
+      config = Map.merge(state.config, limits)
+      timer = Process.send_after(self(), {:too_late, monitor}, config.turn_ms)
+
+      place = %{
+        caller: caller,
+        pid: pid,
+        from: from,
+        monitor: monitor,
+        timer: timer,
+        config: config
+      }
+
       {:noreply, next(%{state | waiting: state.waiting ++ [place]})}
     end
   end
@@ -145,7 +160,7 @@ defmodule Intercord.Gateway.Thumbnails do
 
   defp next(%{running: nil, waiting: [place | waiting]} = state) do
     Process.cancel_timer(place.timer)
-    GenServer.reply(place.from, {:ok, state.config})
+    GenServer.reply(place.from, {:ok, place.config})
     %{state | running: place, waiting: waiting}
   end
 
@@ -179,9 +194,11 @@ defmodule Intercord.Gateway.Thumbnails do
       send_timeout_close: true
     ]
 
-    case :gen_tcp.connect(config.address, config.port, options, config.ready_ms) do
+    ready_ms = min(config.ready_ms, remaining(deadline))
+
+    case :gen_tcp.connect(config.address, config.port, options, ready_ms) do
       {:ok, socket} ->
-        with {:ok, frame} <- :gen_tcp.recv(socket, 0, config.ready_ms),
+        with {:ok, frame} <- :gen_tcp.recv(socket, 0, min(ready_ms, remaining(deadline))),
              {:ok, %{"version" => 1, "status" => "ready"} = ready} when map_size(ready) == 2 <-
                Jason.decode(frame) do
           {:ok, socket}

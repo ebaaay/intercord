@@ -125,6 +125,7 @@ step lockout
 step people
 step community
 step uploads
+step icon
 step strangers
 step certificate
 step reload
