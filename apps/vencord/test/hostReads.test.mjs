@@ -990,3 +990,37 @@ test("setting the clock back does not hold up a retry", async t => {
     await tick(1);
     assert.equal(host.read("general"), 5);
 });
+
+test("a timer that fires just before the retry time does not leave the marks unloaded", async t => {
+    const tick = clock(t), host = createHost();
+    const reads = device(t, host, undefined, { load: async () =>
+        ++host.loads === 1 ? { retryAfterMs: 30_000 } : host.state() });
+    reads.start();
+    await tick(0);
+    // From here on the clock stands a little before the time of the timers.
+    const { now } = performance;
+    t.mock.method(performance, "now", () => now() - 0.4);
+    await tick(30_000);
+    assert.equal(host.loads, 1, "not before the host's wait has ended");
+    await tick(1);
+    assert.equal(host.loads, 2);
+    assert.deepEqual(reads.unread(), ["general", "news"]);
+});
+
+test("the first load waits a whole millisecond for a fraction of one", async t => {
+    const tick = clock(t), host = createHost(), waits = [];
+    const reads = device(t, host, undefined, { load: async () =>
+        ++host.loads === 1 ? { retryAfterMs: 30_000.4 } : host.state() });
+    const { setTimeout } = globalThis;
+    t.after(() => { globalThis.setTimeout = setTimeout; });
+    // As in a browser, the fraction is dropped.
+    globalThis.setTimeout = (run, ms) => {
+        waits.push(ms);
+        return setTimeout(run, Math.trunc(ms));
+    };
+    reads.start();
+    await tick(0);
+    assert.deepEqual(waits, [30_001]);
+    await tick(30_001);
+    assert.equal(host.loads, 2);
+});

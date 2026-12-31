@@ -120,8 +120,18 @@ export function createHostReads(host: ReadsHost, notify: () => void, behind = ()
         if (missed) behind();
     }
 
+    // Rounded up, because setTimeout drops the fraction of a millisecond.
+    function loadLater() {
+        clearTimeout(loadTimer);
+        loadTimer = setTimeout(load, Math.ceil(retryAt - performance.now()));
+    }
+
     function load() {
-        if (phase !== "open" || performance.now() < retryAt) return;
+        if (phase !== "open") return;
+        if (performance.now() < retryAt) {
+            if (!loaded) loadLater();
+            return;
+        }
         if (loading) {
             loadAgain = true;
             return;
@@ -145,7 +155,7 @@ export function createHostReads(host: ReadsHost, notify: () => void, behind = ()
             if (phase === "stopped") return;
             if ("retryAfterMs" in next) {
                 backoff(next.retryAfterMs);
-                if (phase === "open" && !loaded) loadTimer = setTimeout(load, retryAt - performance.now());
+                if (phase === "open" && !loaded) loadLater();
                 return;
             }
             adopt(next);
