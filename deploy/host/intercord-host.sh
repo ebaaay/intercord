@@ -13,7 +13,9 @@ units=(intercord-host.service intercord-db.service)
 # The thumbnail service. intercord-host.service wants its socket, so it needs no
 # command to start. Its unit names these two places: the first leads to the
 # program of the current version, the second is the empty folder that it sees as "/".
-extras=(intercord-media.socket intercord-media@.service)
+# The daily backup is off until somebody turns it on. The timer goes first, so
+# that nothing starts the service while it is removed.
+extras=(intercord-media.socket intercord-media@.service intercord-backup.timer intercord-backup.service)
 media_folder=/usr/local/lib/intercord
 media_root=/var/lib/intercord-media
 # shellcheck source=../lib/releases.sh
@@ -29,6 +31,11 @@ usage() {
   mongo ARGUMENTS                   run intercord-mongo with the settings of this host,
                                     such as: mongo --init --name "Retro Games" --join open
   backup                            save the community into /var/backups/intercord-host
+  daily-backups on [KEEP [WHEN]]    do that every night and keep the newest 7, or KEEP.
+                                    WHEN is a time for systemd, such as "Sun 05:00",
+                                    at least six hours apart
+  daily-backups off                 stop that, and keep what is there
+  status                            say what runs, and when the last good backup was made
   set-aside                         move the data away and start an empty database
   rollback                          switch back to the last version that worked
   remove                            remove the programs and units, keep data, keys and settings
@@ -166,6 +173,10 @@ setup() {
     printf 'INTERCORD_ORIGIN=%s\nINTERCORD_ID_ISSUER=%s\nINTERCORD_COMMUNITY_ID=%s\nINTERCORD_COMMUNITY_SLUG=%s\nINTERCORD_COMMUNITY_OLD_SLUGS=%s\n' \
         "$origin" "$issuer" "${community:-$(</proc/sys/kernel/random/uuid)}" "$slug" "$old_slugs" >"$etc/.host.env"
     mv "$etc/.host.env" "$etc/host.env"
+    # Not a question: it would swallow the next line of pasted commands.
+    echo "Recommended, once the community exists: ${0##*/} daily-backups on
+It saves the community every night and keeps the newest 7 backups. Each one needs
+the space for all files again. You can change or stop it at any time."
     if [[ -n $community ]]; then
         echo "Set up $etc. Now restore the community with: ${0##*/} mongo --restore"
     else
@@ -183,10 +194,180 @@ setup_from() {
     setup "$(field origin "$1")" "${@:2}"
 }
 
-backup() {
+backup_folder() {
     [[ -e $etc/host.env ]] || fail 'Run intercord-host.sh setup first.'
     install -d -o intercord-host -g intercord-host -m 700 "$backups"
+}
+backup() {
+    backup_folder
     mongo --backup "$backups"
+}
+
+# What --backup made for this community, the newest first. The user of the host
+# can write to the folder, so root does not read it with its own rights.
+saved_backups() {
+    local id
+    id=$(sed -n 's/^INTERCORD_COMMUNITY_ID=//p' "$etc/host.env")
+    { as_host find "$backups" -mindepth 1 -maxdepth 1 -type d 2>/dev/null || true; } |
+        { grep -xE "$backups/intercord-$id-[0-9]{8}T[0-9]{9}Z" || true; } | sort -r
+}
+free_space() { df -Pm "$backups" | awk 'NR == 2 { print $4 }'; }
+used_space() { as_host du -sm "$backups" | cut -f1; }
+
+timer=intercord-backup.timer
+timer_settings=$unit_folder/$timer.d/when.conf
+stamp=/var/lib/systemd/timers/stamp-$timer
+# backup.env is there as long as the daily backup is wanted. So it goes on after
+# an older version without it, and after remove and install.
+switched() {
+    [[ -e $etc/backup.env ]] || return 0
+    if [[ -e $unit_folder/$timer ]]; then
+        systemctl enable --now "$timer"
+    else
+        echo 'This version makes no daily backups. They go on with the next version that does.' >&2
+    fi
+}
+# Everything that is running ends or has ended, and nothing unfinished stays. It
+# would hold messages, and nobody would look for it.
+end_backups() {
+    local id
+    [[ -e $etc/host.env && -d $backups ]] && getent passwd intercord-host >/dev/null || return 0
+    # Otherwise it could not look whether one is running, and says so before it stops anything.
+    (cd / && as_host test -w "$backups") ||
+        fail "$backups is not writable for the user of the host. Nothing was removed. Give it back with: chown intercord-host:intercord-host $backups"
+    systemctl stop "$timer" intercord-backup.service 2>/dev/null || true
+    id=$(sed -n 's/^INTERCORD_COMMUNITY_ID=//p' "$etc/host.env")
+    # shellcheck disable=SC2016 # For the inner shell. Only what --backup made goes.
+    (cd / && as_host bash -c '
+        exec 9>>"$1/.intercord-$2.lock"
+        flock -n 9 || { echo "Waiting for a backup that is running."; flock -w 3600 9; } || exit 1
+        shopt -s dotglob nullglob
+        for partial in "$1/.partial-intercord-$2-"*; do
+            [[ ${partial#"$1/.partial-intercord-$2-"} =~ ^[0-9]{8}T[0-9]{9}Z$ ]] || continue
+            if [[ -d $partial && ! -L $partial ]] && ! grep -qF " $partial" /proc/self/mountinfo; then
+                find "$partial" -xdev -regextype posix-extended -type f \
+                    -regex ".*/(rows/[a-z_]+\.bson|files/[0-9a-f]{64}|manifest\.(json|sha256))" -delete 2>/dev/null
+                rmdir "$partial"/{rows,files} "$partial" 2>/dev/null
+            fi
+            [[ ! -e $partial && ! -L $partial ]] || echo "This unfinished backup could not be removed: $partial" >&2
+        done
+        exit 0' - "$backups" "$id") || fail 'A backup is still running. Nothing was removed.'
+}
+# When a time for systemd comes, in seconds, without the changes of the clock in
+# summer and winter.
+elapses() {
+    TZ=UTC systemd-analyze --iterations=50 calendar -- "$1" 2>/dev/null |
+        sed -nE 's/^ *(Next elapse|Iteration #[0-9]+): (.* UTC)$/\2/p' | date -f - +%s | grep .
+}
+daily_backups_on() {
+    local keep=${1-7} when=${2:-} times newest size all free
+    installed
+    [[ -e $unit_folder/$timer ]] || fail 'This version makes no daily backups. Install a newer one first.'
+    [[ $keep =~ ^[1-9][0-9]{0,2}$|^1000$ ]] || fail 'KEEP is a number from 1 to 1000.'
+    if [[ -n $when ]]; then
+        [[ $when != *[$'\n%']* ]] && times=$(elapses "$when") ||
+            fail "systemd does not know this time, or it never comes: $when. Examples: 03:30, or 'Sun 05:00'. See: man systemd.time"
+        awk 'NR > 1 && $1 - last < 6 * 3600 { exit 1 } { last = $1 }' <<<"$times" ||
+            fail "That is too often: $when. Leave at least six hours between two backups."
+    fi
+    backup_folder
+    # The user of the host may not enter the folder that this was called from.
+    cd /
+    umask 022
+    lock "$etc"
+    rm -f -- "$timer_settings"
+    if [[ -n $when ]]; then
+        mkdir -p "$unit_folder/$timer.d"
+        printf '[Timer]\nOnCalendar=\nOnCalendar=%s\nRandomizedDelaySec=0\n' "$when" >"$timer_settings"
+    fi
+    printf 'INTERCORD_BACKUP_KEEP=%s\n' "$keep" >"$etc/.backup.env"
+    mv "$etc/.backup.env" "$etc/backup.env"
+    systemctl daemon-reload
+    systemctl enable "$timer"
+    systemctl restart "$timer"
+    # What the last one took, or all files if there is none.
+    newest=$(saved_backups | sed -n 1p)
+    size=$(as_host du -sm "${newest:-$data/objects}" 2>/dev/null | cut -f1) || true
+    all=$((${size:-0} * (keep + 1)))
+    free=$(($(free_space) + $(used_space)))
+    echo "Daily backups are on. The next one: $(state "$timer" NextElapseUSecRealtime).
+The newest $keep without problems stay in $backups. Older ones are deleted, but only
+after a new one was made, read again and found to have all that they have.
+Now that takes about $all MB, and it grows with the community. There is room for $free MB.
+Without enough room no backup is made, so that the community can go on writing.
+They do not survive this disk. Copy them to another machine too."
+    (( all + 1024 < free )) || echo 'That may not fit. Keep fewer, or mount a larger disk there.' >&2
+}
+daily_backups_off() {
+    [[ -e $etc/host.env ]] || fail 'Run intercord-host.sh setup first.'
+    rm -f -- "$etc/backup.env" "$timer_settings"
+    if [[ -e $unit_folder/$timer ]]; then systemctl disable --now "$timer"; fi
+    systemctl daemon-reload
+    rm -f -- "$stamp"
+    echo "Daily backups are off. What is in $backups stays."
+}
+
+# Exit code 1 if something needs a look, also for a script.
+status() {
+    local unit backup time='' last='' newest='' later=0 now trigger result good=1
+    installed
+    [[ -e $etc/host.env ]] || fail 'Run intercord-host.sh setup first.'
+    cd /
+    for unit in "${units[@]}"; do
+        echo "$unit: $(state "$unit" ActiveState)"
+        [[ $(state "$unit" ActiveState) == active ]] || good=
+    done
+    if works; then echo 'The community answers.'; else echo 'The community does not answer.'; good=; fi
+
+    now=$(date -u +%Y%m%dT%H%M%S999Z)
+    while read -r backup; do
+        # Made while the clock was wrong. Nobody knows how old it is.
+        if [[ ${backup##*-} > $now ]]; then
+            later=$((later + 1))
+            continue
+        fi
+        newest=${newest:-$backup}
+        # shellcheck disable=SC2016 # For the inner shell.
+        if as_host sh -c 'cd -- "$1" 2>/dev/null && sha256sum --status --check manifest.sha256 2>/dev/null &&
+            grep -qx "  \"sound\": true," manifest.json' - "$backup"; then
+            last=$backup
+            break
+        fi
+    done < <(saved_backups)
+    if [[ -n $last ]]; then
+        time=$(sed -E 's/.*-(....)(..)(..)T(..)(..)(..)...Z$/\1-\2-\3 \4:\5:\6 UTC/' <<<"$last")
+        echo "Last backup without problems: $time, $(( ($(date +%s) - $(date -d "$time" +%s)) / 3600 )) hours ago, $last"
+        [[ $newest == "$last" ]] || { echo "A newer one has problems: $newest"; good=; }
+    else
+        echo 'There is no backup without problems.'
+    fi
+    ((later == 0)) || echo "Backups with a time in the future, which count for nothing here: $later"
+    [[ ! -d $backups ]] || echo "Backups take $(used_space) MB. $(free_space) MB are free there."
+
+    if ! systemctl is-enabled --quiet "$timer" 2>/dev/null || ! systemctl is-active --quiet "$timer"; then
+        echo "Daily backups are off. Turn them on with: ${0##*/} daily-backups on"
+        [[ ! -e $etc/backup.env ]] || good=
+    else
+        echo "Daily backups are on. The next one: $(state "$timer" NextElapseUSecRealtime)"
+        trigger=$(TZ=UTC state "$timer" LastTriggerUSec)
+        result=$(state intercord-backup Result)
+        if [[ $(state intercord-backup SubState) == auto-restart* ]]; then
+            echo 'The last attempt made no backup. Another one follows soon. See: journalctl -u intercord-backup'
+            good=
+        elif [[ $(state intercord-backup ActiveState) == activating ]]; then
+            echo 'A backup is being made.'
+        elif [[ $result != success ]]; then
+            echo "The last daily backup FAILED or found problems ($result). See: journalctl -u intercord-backup"
+            good=
+        # The result is lost when the machine restarts. The first time that systemd
+        # stores is that of turning it on, not of a run.
+        elif [[ $trigger == *UTC ]] && (( $(date -d "$trigger" +%s) > $(stat -c %Y "$etc/backup.env") + 60 )) &&
+            [[ -z $last || $(date -d "$time" +%s) -lt $(date -d "$trigger" +%s) ]]; then
+            echo 'The last daily backup is not there or has problems. See: journalctl -u intercord-backup'
+            good=
+        fi
+    fi
+    [[ -n $good ]]
 }
 
 # For a restore on the same machine, also after one that was interrupted.
@@ -232,8 +413,10 @@ delete_data() {
     if [[ -e $etc/host.env ]]; then
         grep -xF "INTERCORD_ORIGIN=$1" "$etc/host.env" >/dev/null || fail 'This host serves another address. Nothing was deleted.'
     fi
+    end_backups
     rm -rf -- /var/lib/intercord-host /var/lib/intercord-host.old-* /etc/intercord-host
     remove_overrides
+    rm -f -- "$stamp"
     if getent passwd intercord-host >/dev/null; then userdel intercord-host; fi
     echo "Deleted the community of $1, its files, its keys and the settings."
     [[ ! -e $backups ]] || echo "Its backups are still in $backups."
@@ -248,10 +431,20 @@ setup-from\ [456]) setup_from "${@:2}" ;;
 'mongo 1') usage ;;
 mongo\ *) mongo "${@:2}" ;;
 'backup 1') backup ;;
+daily-backups\ [234])
+    case "$2 $#" in
+    on\ *) daily_backups_on "${@:3}" ;;
+    'off 2') daily_backups_off ;;
+    *) usage ;;
+    esac
+    ;;
+'status 1') status ;;
 'set-aside 1') set_aside ;;
 'rollback 1') rollback ;;
 'remove 1')
+    end_backups
     remove_releases
+    rm -f -- "$stamp"
     rm -f -- "${media_folder:?}/intercord-media"
     [[ ! -d $media_folder ]] || rmdir --ignore-fail-on-non-empty "$media_folder"
     rm -rf --one-file-system -- "${media_root:?}"

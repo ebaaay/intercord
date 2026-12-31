@@ -139,13 +139,13 @@ export async function memberSearch({ sender }: Event, visit: string, fields: Sea
     return membership.search(sender, visit, fields);
 }
 
-export async function readState({ sender }: Event, visit: string) {
-    return membership.readState(sender, visit);
+export async function readState({ sender }: Event, visit: string, mentions?: boolean) {
+    return membership.readState(sender, visit, mentions === true);
 }
 
 // The core checks the revision and every mark before it sends them.
-export async function markRead({ sender }: Event, visit: string, revision: number, marks: unknown) {
-    return membership.markRead(sender, visit, revision, marks as ReadMark[]);
+export async function markRead({ sender }: Event, visit: string, revision: number, marks: unknown, mentions?: boolean) {
+    return membership.markRead(sender, visit, revision, marks as ReadMark[], mentions === true);
 }
 
 export async function ownerChannels({ sender }: Event, visit: string) {
@@ -359,7 +359,7 @@ export function unwatch({ sender }: { sender: Sender; }, key: string) {
 }
 
 export function watchDirectory({ sender }: { sender: Sender; }, key: string, visit: string,
-    origin: string, id: string, follow: { reads?: boolean; unread?: boolean; typing?: boolean; } = {}) {
+    origin: string, id: string, follow: { reads?: boolean; unread?: boolean; mentions?: boolean; typing?: boolean; } = {}) {
     if (typeof key !== "string" || !/^[a-f0-9-]{36}$/.test(key) || typeof visit !== "string" ||
         !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(visit) ||
         typeof origin !== "string" || typeof id !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(id) || !record(follow)) {
@@ -368,7 +368,7 @@ export function watchDirectory({ sender }: { sender: Sender; }, key: string, vis
     if (new URL(origin).protocol !== "https:") throw new Error("Invalid directory origin");
     const bridge = liveBridge((query, handlers) => membership.watch(sender, visit,
         `/v1/communities/${id}/channels/live${query}`, handlers), {
-        reads: follow.reads === true, unread: follow.unread === true, typing: follow.typing === true
+        reads: follow.reads === true, unread: follow.unread === true, mentions: follow.mentions === true, typing: follow.typing === true
     });
     let lease: ReturnType<typeof setTimeout>;
     function stop() {

@@ -81,7 +81,7 @@ fn roles(revision: i64, holders: &[&str]) -> Value {
     // The moderator has every right that comes near.
     let near = 1 << 1 | 1 << 2 | 1 << 4 | 1 << 7 | 1 << 13 | 1 << 28 | 1 << 40;
     let roles = [
-        ("everyone", 101_440),
+        ("everyone", 101_440 | 1 << 49),
         ("friend", 0),
         ("mod", near),
         ("manager", 1 << 5),
@@ -322,6 +322,14 @@ fn every_way_to_write_refuses_a_text_and_keeps_nothing_of_it() {
         (say("bob", "general", "again", bad), "general"),
         (reply("bob", "general", "r", bad, "msg-2"), "general"),
         (edit("bob", "general", "msg-2", "e", bad), "general"),
+        (
+            super::polls::poll_of("bob", "general", "q", bad, &["Yes"]),
+            "general",
+        ),
+        (
+            super::polls::poll_of("bob", "general", "q", "Which?", &["Yes", bad]),
+            "general",
+        ),
         (open(bad, "Text"), "help"),
         (open("Title", bad), "help"),
         (forum_reply("bob", &thread, &nonce, bad), "help"),
@@ -356,8 +364,8 @@ fn every_way_to_write_refuses_a_text_and_keeps_nothing_of_it() {
     accepted(&mut port, edit("bob", "general", "msg-2", "e", "Better"));
     accepted(&mut port, forum_reply("bob", &thread, &nonce, "Better"));
 
-    // Four changes so far. Attempts share their limit, so the log stays small.
-    for _ in 0..6 {
+    // Six changes so far. Attempts share their limit, so the log stays small.
+    for _ in 0..4 {
         let reply = port.send(say("bob", "general", &test_nonce(), bad));
         assert_eq!(reply["error"], "blocked", "{reply}");
     }

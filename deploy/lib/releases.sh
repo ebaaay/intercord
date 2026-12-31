@@ -8,6 +8,7 @@
 #   stopped   whether the service was stopped on purpose
 #   works     whether the running service works
 #   restart   restart everything and say whether it works then
+#   switched  optional: what to do once the unit files of a version are in place
 #
 #   $opt/releases/NAME          one version: programs and unit files
 #   $opt/releases/NAME/.works   this version has worked here
@@ -86,6 +87,7 @@ use_release() {
     done
     point current "$1"
     systemctl daemon-reload
+    if declare -F switched >/dev/null; then switched; fi
 }
 
 start_release() {

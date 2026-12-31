@@ -56,6 +56,22 @@ BACKUP=$(sed -n 's/^Saved \(.*\)\.$/\1/p' "$work/said")
 guide you 'mkdir -p -m 700 ~/backups'
 guide you '~/intercord-build/intercord-mongo --check-backup'
 said 'No problems found.'
+# From a wrong clock. It is not the newest one.
+later=${BACKUP%-*}-20990101T000000000Z
+cp -a "$BACKUP" "$later"
+guide you 'newest=$(ssh'
+kept=$BACKUP BACKUP=$later
+guide root 'rm -r BACKUP'
+[[ ! -e $later ]] || fail 'it is still there'
+BACKUP=$kept
+[[ $(find /home/you/backups -mindepth 1 -maxdepth 1 | wc -l) == 1 ]] || fail 'another backup was copied'
+guide root 'deploy/host/intercord-host.sh daily-backups on
+deploy'
+said 'Daily backups are on.'
+said 'Last backup without problems: '
+guide root "deploy/host/intercord-host.sh daily-backups on 14 'Sun 05:00'"
+said 'The newest 14 without problems'
+guide root 'deploy/host/intercord-host.sh daily-backups off'
 person post 'after the backup'
 community=$(grep COMMUNITY_ID /etc/intercord-host/host.env)
 old_key=$(sha256sum </etc/intercord-host/member-key)

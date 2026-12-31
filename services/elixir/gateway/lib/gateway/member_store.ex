@@ -69,6 +69,8 @@ defmodule Intercord.Gateway.MemberStore do
   @doc "Whether the worker keeps pins. `:unknown` until a worker has said so, also while it restarts."
   def pins?, do: :persistent_term.get({__MODULE__, :pins}, :unknown)
 
+  def polls?, do: :persistent_term.get({__MODULE__, :polls}, :unknown)
+
   def message_mentions?, do: :persistent_term.get({__MODULE__, :message_mentions}, :unknown)
   def mention_counts?, do: :persistent_term.get({__MODULE__, :mention_counts}, :unknown)
 
@@ -132,11 +134,12 @@ defmodule Intercord.Gateway.MemberStore do
           {:error, :search_too_many_words}
 
         %{"ok" => false, "error" => "blocked"} = reply
-        when :erlang.map_get(:op, command) in ["post", "message_edit", "forum_post", "forum_reply"] ->
+        when :erlang.map_get(:op, command) in ["post", "message_edit", "forum_post", "forum_reply", "poll_create"] ->
           {:error, blocked(reply)}
 
         %{"ok" => false, "error" => error} -> {:error, Map.get(@errors, error, 503)}
         :not_sent -> {:error, :not_sent}
+        :polls_unsupported -> {:error, 404}
         {:full, wait} -> {:error, {:rate_limited, wait, false}}
         _ -> {:error, 503}
       end
@@ -163,6 +166,11 @@ defmodule Intercord.Gateway.MemberStore do
   defp unwrap(reply, _, _), do: reply
 
   defp timing(%{op: op}, deadline) when op in ["voice_admit", "voice_review"], do: {:voice, deadline}
+
+  defp timing(%{op: op}, deadline) when op in ["poll_create", "poll_vote", "poll_end"], do: {:polls, deadline}
+  defp timing(%{op: "message_page", with: extras}, deadline) when is_list(extras) do
+    if "polls" in extras, do: {:polls, deadline}, else: deadline
+  end
 
   defp timing(_, deadline) do
     case Process.get(:voice_authority) do
@@ -217,6 +225,7 @@ defmodule Intercord.Gateway.MemberStore do
   def init(config) do
     :persistent_term.erase({__MODULE__, :community_icon})
     :persistent_term.erase({__MODULE__, :pins})
+    :persistent_term.erase({__MODULE__, :polls})
     :persistent_term.erase({__MODULE__, :message_mentions})
     :persistent_term.erase({__MODULE__, :mention_counts})
     Process.flag(:trap_exit, true)
@@ -315,6 +324,16 @@ defmodule Intercord.Gateway.MemberStore do
     end
   end
 
+  # Repeat the route's check in the process that owns the worker connection.
+  # A request can reach it after the capability it observed has changed.
+  def handle_call({{:from, place, names, {:polls, deadline}}, bytes, max_reply}, from, state) do
+    case polls?() do
+      true -> handle_call({{:from, place, names, deadline}, bytes, max_reply}, from, state)
+      false -> {:reply, :polls_unsupported, state}
+      :unknown -> {:reply, :not_sent, state}
+    end
+  end
+
   def handle_call({{:from, place, names, timing}, bytes, max_reply}, from, state) do
     if state.port == nil or remaining(deadline(timing)) <= 0 do
       {:reply, :not_sent, state}
@@ -381,6 +400,7 @@ defmodule Intercord.Gateway.MemberStore do
         :persistent_term.put({__MODULE__, :profiles}, ping["profiles"] == 1)
         :persistent_term.put({__MODULE__, :community_icon}, ping["communityIcon"] === 1)
         :persistent_term.put({__MODULE__, :pins}, ping["messagePins"] === 1 and ping["messageActions"] === 1)
+        :persistent_term.put({__MODULE__, :polls}, ping["messagePolls"] === 1 and ping["messageActions"] === 1)
         :persistent_term.put({__MODULE__, :message_mentions}, ping["messageMentions"] === 1)
         :persistent_term.put({__MODULE__, :mention_counts}, ping["mentionCounts"] === 1)
         {:noreply, next(%{state | deadlines: ping["deadlines"] == 1, told: nil})}
@@ -475,6 +495,7 @@ defmodule Intercord.Gateway.MemberStore do
   defp disconnect(state, retry \\ @retry) do
     :persistent_term.erase({__MODULE__, :community_icon})
     :persistent_term.erase({__MODULE__, :pins})
+    :persistent_term.erase({__MODULE__, :polls})
     :persistent_term.erase({__MODULE__, :message_mentions})
     :persistent_term.erase({__MODULE__, :mention_counts})
     if state.port && Port.info(state.port), do: Port.close(state.port)
