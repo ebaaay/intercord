@@ -52,6 +52,8 @@ export interface Channel {
     canAttach?: boolean;
     // Only from newer hosts: whether this member may add an emoji of their own choice.
     canReact?: boolean;
+    // Only from hosts with mentions: whether posts here may mention roles and everyone.
+    canMentionAll?: boolean;
     canModerate?: boolean;
     canConnect?: boolean;
     canSpeak?: boolean;
@@ -617,7 +619,7 @@ export type Write =
     // A reaction or pin. Its path says everything.
     | { method: "PUT" | "DELETE"; messageId?: undefined; body?: undefined; }
     | { method: "POST"; body: { nonce: string; title: string; tags: string[]; content: string; visibility?: ForumVisibility; } |
-        { nonce: string; content: string; attachments: string[]; replyTo?: string; } | { nonce: string; content: string; } |
+        { nonce: string; content: string; attachments: string[]; replyTo?: string; mentionAuthor?: boolean; } | { nonce: string; content: string; } |
         { channel: string; nonce: string; filename: string; contentType: string; data: string; scoped?: true; } };
 
 // Keep the transport signal distinct from response JSON and network error text.
@@ -873,7 +875,7 @@ export function createChat(connect: (address: string) => Connection) {
             return base + "/pins";
         }
         return {
-            wire, memberAttachments, memberActions,
+            wire, memberAttachments, memberActions, memberMentions,
             async history(cursor?: string, since?: string) {
                 if (since !== undefined && (!memberActions || !changeMarker(since))) throw new Error("Invalid message change");
                 if (memberPagination) {
@@ -1182,7 +1184,7 @@ export function createChat(connect: (address: string) => Connection) {
             return memberAttachment(address, origin, id).get(attachment);
         },
         async send(address: string, origin: string, id: string, channelId: string, content: string, nonce: string,
-            replyTo?: string, replyDiscordId?: string, attachmentIds?: unknown) {
+            replyTo?: string, replyDiscordId?: string, attachmentIds?: unknown, mentionAuthor?: boolean) {
             const attachments = attachmentIds === undefined ? undefined : parseAttachmentIds(attachmentIds);
             const local = attachments ? {
                 content: content === "" ? "" : messageContent(content), nonce: identifier(nonce), attachments,
@@ -1197,7 +1199,7 @@ export function createChat(connect: (address: string) => Connection) {
             const body = room.wire ? {
                 content, nonce, enforce_nonce: true as const,
                 ...replyTo && { message_reference: { channel_id: room.wire, message_id: room.target(replyTo, replyDiscordId) } }
-            } : local;
+            } : room.memberMentions && replyTo !== undefined && mentionAuthor !== undefined ? { ...local, mentionAuthor: mentionAuthor === true } : local;
             const doc = await room.write({ method: "POST", body });
             const message = room.acknowledgement(doc);
             const received = message.attachments ?? [];

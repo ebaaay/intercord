@@ -73,7 +73,8 @@ function writeBody(required: string[], optional: string[] = []) {
         if (!record(body) || !validRequestId(body.nonce) || !required.every(name => Object.hasOwn(body, name)) ||
             !Object.keys(body).every(name => required.includes(name) || optional.includes(name)) ||
             "content" in body && typeof body.content !== "string" ||
-            "replyTo" in body && !(typeof body.replyTo === "string" && messageId.test(body.replyTo))) return false;
+            "replyTo" in body && !(typeof body.replyTo === "string" && messageId.test(body.replyTo)) ||
+            "mentionAuthor" in body && !(typeof body.mentionAuthor === "boolean" && "replyTo" in body)) return false;
         try {
             if ("attachments" in body) parseAttachmentIds(body.attachments);
             return true;
@@ -89,7 +90,7 @@ function ownReaction(body: unknown, rest = "") {
 
 export const chatRequests = requestTable(
     messageRoute("GET", /^(?:\?(.+))?$/, pageQuery),
-    messageRoute("POST", /^$/, writeBody(["content", "nonce"], ["attachments", "replyTo"])),
+    messageRoute("POST", /^$/, writeBody(["content", "nonce"], ["attachments", "replyTo", "mentionAuthor"])),
     messageRoute("PATCH", /^\/msg-[1-9][0-9]{0,18}$/, writeBody(["content", "nonce"])),
     messageRoute("DELETE", /^\/msg-[1-9][0-9]{0,18}$/, writeBody(["nonce"])),
     messageRoute("PUT", /^(\/.+\/@me)$/s, ownReaction),

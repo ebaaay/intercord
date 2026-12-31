@@ -1222,3 +1222,51 @@
 .ic-mention[style] {
     --ic-mention-strength: 10%;
 }
+
+.ic-composer {
+    position: relative;
+}
+
+.ic-mention-picker {
+    position: absolute;
+    inset-inline: 0;
+    bottom: calc(100% + 4px);
+    max-height: min(480px, 50vh);
+    padding-inline: 8px;
+    overflow-y: auto;
+    border: 1px solid var(--border-subtle);
+    border-radius: 8px;
+    box-shadow: var(--shadow-high);
+}
+
+.ic-mention-picker .ic-pin-avatar {
+    display: grid;
+    width: 32px;
+    height: 32px;
+    place-items: center;
+}
+
+.ic-mention-current {
+    background: var(--interactive-background-hover);
+}
+
+.ic-reply-mention {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    color: var(--text-muted);
+    font-size: 14px;
+    font-weight: 600;
+    text-transform: uppercase;
+}
+
+.ic-reply-mention[aria-checked="true"] {
+    color: var(--text-link);
+}
+
+.ic-reply-separator {
+    width: 1px;
+    height: 16px;
+    margin-inline: 8px;
+    background: var(--border-subtle);
+}

@@ -76,9 +76,9 @@ export function Conversation({ markRead, arrived, newAfter, room: visited, draft
         if (!restore || offline || !messages || !title || document.activeElement !== document.body) return;
         focusHeading(title);
     }, [scope, offline, messages]);
-    const reply = server.canSend && canPost(channel) ? (message: Message) => {
-        // A context menu can stay open while delivery settles.
-        update(current => changeDraft(current, current.text, message));
+    const reply = server.canSend && canPost(channel) ? (message: Message, event?: { shiftKey?: boolean; }) => {
+        // A context menu can stay open while delivery settles. With Shift, the author is not mentioned, as in Discord.
+        update(current => changeDraft(current, current.text, message, event?.shiftKey === true));
     } : undefined;
     // Members may correct and remove their messages where they may no longer post.
     // Someone who is timed out may only remove them, as in Discord.
@@ -139,7 +139,7 @@ export function Conversation({ markRead, arrived, newAfter, room: visited, draft
                 {messages ? <Transcript ids={ids} names={names} markRead={markRead} arrived={arrived}
                     newAfter={newAfter?.channel === channel.id ? newAfter.number : undefined} record={record} find={find} actions={actions} messages={messages} channel={channel}
                     people={people} filter={hostSearch.enabled ? "" : filter} authorId={hostSearch.enabled || typeof query === "string" ? undefined : query.authorId}
-                    older={older} loadOlder={loadOlder} loadAttachment={loadAttachment} avatarReceipts={server.memberPins && room.avatarReceipts} />
+                    older={older} loadOlder={loadOlder} loadAttachment={loadAttachment} avatarReceipts={server.memberPins || names ? room.avatarReceipts : undefined} />
                     : <div className="ic-loading" role="status">{!offline && "Loading messages…"}</div>}
                 <Composer room={room} messages={messages} people={people} draft={draft} update={update} send={send}
                     clearSearch={hasReplyTarget(draft, messages) ? () => setFilter("") : undefined}

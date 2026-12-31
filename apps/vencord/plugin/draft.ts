@@ -1,6 +1,7 @@
 import { AutoModBlock } from "./autoModBlock.ts";
 import type { Channel, Message } from "./chat";
 import type { CleanedFile } from "./imageMetadata";
+import type { Picked } from "./mentions";
 import type { ActiveLimit, LimitRules, RateLimitedResponse } from "./rateLimit";
 
 // Made by `draftAttachment` only, so that no file skips the cleaning.
@@ -13,6 +14,10 @@ export type Unsent = "stopped" | "left" | "failed";
 export interface Draft {
     text: string;
     reply?: Message;
+    // The reply doesn't mention the author it answers.
+    quiet?: boolean;
+    // Whom the names in the text stand for.
+    picked?: Picked[];
     plain?: boolean;
     sending?: { nonce: string };
     failedNonce?: string;
@@ -67,11 +72,13 @@ export function updateChannelDraft(drafts: Map<string, Draft>, channel: string, 
 
 // Retries of an unconfirmed write must keep their nonce until the operator
 // would see a different payload, even if the editor repeats its change event.
-export function changeDraft(draft: Draft, text: string, reply?: Message): Draft {
+export function changeDraft(draft: Draft, text: string, reply?: Message, quiet?: boolean): Draft {
     if (draft.sending || (text === draft.text && draft.reply?.id === reply?.id &&
-        draft.reply?.discordId === reply?.discordId)) return draft;
+        draft.reply?.discordId === reply?.discordId && (quiet === undefined || quiet === !!draft.quiet))) return draft;
+    const silent = quiet ?? (draft.reply?.id === reply?.id && draft.quiet);
     return {
-        text, reply, plain: draft.plain, ...draft.attachments && { attachments: draft.attachments },
+        text, reply, plain: draft.plain, ...reply && silent && { quiet: true }, ...text && draft.picked && { picked: draft.picked },
+        ...draft.attachments && { attachments: draft.attachments },
         ...draft.limited && { limited: draft.limited }
     };
 }

@@ -158,7 +158,8 @@ function parseChannel(doc: Record<string, unknown>, categories: Map<string, stri
             return {
                 ...base, type: doc.type, canSend: flag(doc.canSend),
                 ...doc.canAttach !== undefined && { canAttach: flag(doc.canAttach) },
-                ...doc.canReact !== undefined && { canReact: flag(doc.canReact) }
+                ...doc.canReact !== undefined && { canReact: flag(doc.canReact) },
+                ...doc.canMentionAll !== undefined && { canMentionAll: flag(doc.canMentionAll) }
             };
         case "forum":
             return {

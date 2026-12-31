@@ -55,7 +55,11 @@ async function open({ general, older, forum } = {}) {
             state.actions = props.actions;
             return null;
         },
-        Composer: () => null, Announcements: () => null, focusView() {}, refreshWhenShown: () => () => {}
+        Composer(props) {
+            state.draft = props.draft;
+            return null;
+        },
+        Announcements: () => null, focusView() {}, refreshWhenShown: () => () => {}
     });
     ui.render(Session, { reads: new Map(), address: "host.test", accountId: "1", session, sidebar: {} });
     await ui.settle();
@@ -163,7 +167,13 @@ test("a member who may not post keeps edit and delete, without reply", async () 
     const { state } = await open({ general: { canSend: false } });
     assert.equal(state.actions.reply, undefined);
     assert.deepEqual([typeof state.actions.edit, typeof state.actions.remove], ["function", "function"]);
-    assert.equal(typeof (await open()).state.actions.reply, "function");
+    const { state: may, settle } = await open(), message = { id: "msg-2", authorId: bob };
+    // Shift leaves the author unmentioned, for this reply only.
+    for (const [event, quiet] of [[{ shiftKey: true }, true], [{ shiftKey: false }, false], [undefined, false]]) {
+        may.actions.reply(message, event);
+        await settle();
+        assert.deepEqual([may.draft.reply.id, !!may.draft.quiet], ["msg-2", quiet]);
+    }
 });
 
 test("an older host gets no controls and no request to watch", async () => {

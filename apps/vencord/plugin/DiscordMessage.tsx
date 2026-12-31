@@ -83,7 +83,7 @@ interface Props {
     actions?: {
         edit?: (message: Message, content: string) => Promise<void>;
         remove: (message: Message) => Promise<void>;
-        reply?: (message: Message) => void;
+        reply?: (message: Message, event?: { shiftKey?: boolean; }) => void;
         // Whose messages these controls edit and remove. The lab has one guest.
         self?: string;
         removeOthers?: boolean;
@@ -351,7 +351,7 @@ export function DiscordMessage(props: Props) {
         remove: removable ? remove : undefined,
         react: react && (() => setPicking(true)),
         pin: actions?.pins && { actions: actions.pins, message },
-        reply: actions?.reply && (() => actions.reply?.(message)),
+        reply: actions?.reply && ((event?: { shiftKey?: boolean; }) => actions.reply?.(message, event)),
         copy: () => copy(message.content),
         copyId: () => copy(message.id)
     };
