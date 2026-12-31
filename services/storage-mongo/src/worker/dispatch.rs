@@ -9,6 +9,7 @@ use super::{
     access::{Access, Policy},
     attachment_objects::AttachmentObjects,
     chat::RateLimit,
+    community_icon::Icon,
     config::AttachmentLimits,
     denied, directory,
     grants::{Grant, Grants, Key, Presented, Renewal},
@@ -306,6 +307,14 @@ impl Host<'_> {
         self.store.settings()
     }
 
+    pub(super) fn icon(&self) -> Result<Option<Icon>, StoreError> {
+        self.store.icon()
+    }
+
+    pub(super) fn icon_hash(&self) -> Result<Option<String>, StoreError> {
+        self.store.icon_hash()
+    }
+
     pub(super) fn scope(&self) -> Scope<'_> {
         self.store.scope
     }
@@ -402,6 +411,10 @@ impl<'a> Worker<'a> {
 impl Worker<'_> {
     pub(super) fn ready(&self) -> bool {
         self.store.ready().is_ok()
+    }
+
+    pub(super) fn restoring(&self) -> bool {
+        self.store.unfinished()
     }
 
     pub(super) fn upgrade_mismatch(&self) -> Option<Mismatch> {
@@ -856,7 +869,7 @@ mod tests {
             names.sort_unstable();
             names
         };
-        assert_eq!(open(Access::Public), ["ping", "settings"]);
+        assert_eq!(open(Access::Public), ["icon_get", "ping", "settings"]);
         assert_eq!(open(Access::Gateway), ["channel_readers", "voice_review"]);
         assert_eq!(open(Access::Proof), ["join", "resume"]);
         assert_eq!(open(Access::SignOut), ["revoke"]);
@@ -910,6 +923,7 @@ mod tests {
                 "forum_update",
                 "history",
                 "history_page",
+                "icon_set",
                 "invite_create",
                 "invite_revoke",
                 "invites",

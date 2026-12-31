@@ -44,7 +44,7 @@ export function handleSearchKey(e: SearchKeyEvent, filter: string, setFilter: (v
     }
 }
 
-type EscapeStep = { kind: "edit" | "reply"; run: () => void; };
+type EscapeStep = { kind: "edit" | "reply" | "search"; run: () => void; };
 const escapeSteps: EscapeStep[] = [];
 
 // Work that Escape must finish before it may leave the community. Focus can be

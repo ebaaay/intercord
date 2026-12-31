@@ -8,7 +8,8 @@ use super::{
 use crate::{
     rows::{self, ActionEvent, ActionReceipt},
     worker::{
-        attachment, audit_log as log, channel_commands, chat, community_settings, corrupt,
+        attachment, audit_log as log, channel_commands, chat, community_icon, community_settings,
+        corrupt,
         forum::{self, Visibility, POST_CREATED, REPLY_CREATED, THREAD_UPDATED},
         invites, message_actions, message_changes, message_reactions as reactions, pairwise,
         profiles::Profile,
@@ -327,6 +328,7 @@ pub(in crate::worker) fn audit(survey: &mut Survey<'_>, row: &Document) -> Mongo
             survey.unban_receipts.push(receipt);
         }
         event @ (invites::CREATED | invites::REVOKED) => invite_event(survey, row, event)?,
+        community_icon::EVENT => icon_event(survey, row)?,
         community_settings::EVENT => settings_event(survey, row)?,
         channel_commands::EVENT => channel_event(survey, row)?,
         role_commands::EVENT => role_event(survey, row)?,
@@ -453,6 +455,14 @@ fn role_event(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
                 .all(|role| valid_id(&role.id)),
     )?;
     survey.role_edits.push((before, after));
+    Ok(())
+}
+
+fn icon_event(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
+    requested(survey, row, community_icon::EVENT)?;
+    require(attachment::digest_text(text(row, "intent")?))?;
+    let sides = community_icon::receipt(row)?.map(|side| side.map(str::to_owned));
+    survey.icon_changes.push((time(row, "createdAt")?, sides));
     Ok(())
 }
 
@@ -723,6 +733,19 @@ pub(in crate::worker) fn channel_tombstones(
 pub(in crate::worker) fn chat_counters(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
     exact(row, &rows::key(survey.layout.scope))?;
     survey.counter = Some(chat::counter_values(row)?.0);
+    Ok(())
+}
+
+pub(in crate::worker) fn community_icons(
+    survey: &mut Survey<'_>,
+    row: &Document,
+) -> MongoResult<()> {
+    exact(row, &rows::key(survey.layout.scope))?;
+    let (hash, icon) = community_icon::stored(row)?;
+    if icon.is_none() {
+        survey.problem("community_icons", "a picture whose content changed");
+    }
+    survey.icon = Some(hash.to_owned());
     Ok(())
 }
 

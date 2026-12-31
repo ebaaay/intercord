@@ -10,6 +10,7 @@ import WebSocket from "ws";
 
 import { BadRequestResponse, ForbiddenResponse, FullResponse, InvalidResponse, NonceConflict, NotFoundResponse, TooLargeResponse, UnauthorizedResponse, UnavailableResponse } from "./chat";
 import type { MemberLiveHandlers, MemberLiveSocket } from "./desktopMembership";
+import { SearchWordsResponse } from "./membershipSearch";
 import { parseRateLimit, RateLimitedResponse, UntimedLimitResponse } from "./rateLimit";
 import type { Transfer } from "./uploads";
 import { record } from "./validation";
@@ -125,6 +126,11 @@ export function requestJson(options: https.RequestOptions, signal: AbortSignal, 
             // After the bearer or the proof of this person.
             if (member && (response.statusCode === 401 && token || response.statusCode === 403)) {
                 void refusedResponse(response).then(reject);
+                return;
+            }
+            if (member && token && response.statusCode === 422 && options.path?.endsWith("/search")) {
+                void smallAnswer(response).then(doc => reject(record(doc) && doc.code === "search_too_many_words" ?
+                    new SearchWordsResponse() : new InvalidResponse()));
                 return;
             }
             if (response.statusCode !== 200) {

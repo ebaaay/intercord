@@ -9,7 +9,7 @@ mod worker;
 
 pub use worker::{
     commands, explain_usage, run_backup, run_check_backup, run_init, run_owner_invite, run_port,
-    run_upgrade, run_verify, schema, Access, Command, Ended, Mismatch, Verdict,
+    run_restore, run_upgrade, run_verify, schema, Access, Command, Ended, Mismatch, Verdict,
 };
 
 use attempt::Attempt;

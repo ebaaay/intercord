@@ -11,6 +11,7 @@ import { identityLab } from "./identityLab";
 import { lab } from "./lab";
 import { liveBridge } from "./liveBridge";
 import type { AuditQuery } from "./membershipAudit";
+import type { SearchQuery } from "./membershipSearch";
 import type { ReadMark } from "./membershipReadState";
 import { createMemberRoute, noMemberRoute } from "./memberRoute";
 import type { ChannelAction } from "./membershipChannelEditor";
@@ -118,6 +119,10 @@ export async function signedIn({ sender }: Event) {
 
 export async function ownership({ sender }: Event, visit: string) {
     return membership.ownership(sender, visit);
+}
+
+export async function memberSearch({ sender }: Event, visit: string, fields: SearchQuery) {
+    return membership.search(sender, visit, fields);
 }
 
 export async function readState({ sender }: Event, visit: string) {
