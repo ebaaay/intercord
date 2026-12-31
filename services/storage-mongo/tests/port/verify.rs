@@ -165,12 +165,18 @@ pub fn populate(fixture: &Fixture) -> Port {
         send(with_file);
     }
 
-    send(super::polls::poll(
-        "ann",
-        "general",
-        &test_nonce(),
-        &["a", "b"],
-    ));
+    // Two polls: bob and cara vote in both, once for two answers, and one ends.
+    for (multiple, choices) in [(false, [&[1][..], &[2]]), (true, [&[1, 3], &[3]])] {
+        let mut asked = super::polls::poll("ann", "general", &test_nonce(), &["a", "b", "c"]);
+        asked["multiple"] = json!(multiple);
+        let message = send(asked)["message"]["id"].as_str().unwrap().to_owned();
+        for (seed, answers) in ["bob", "cara"].into_iter().zip(choices) {
+            send(super::polls::vote(seed, &message, answers));
+        }
+        if multiple {
+            send(super::polls::end("ann", &message));
+        }
+    }
 
     // The last change in this channel is one that left a receipt.
     let last = send(say("ann", "general", "v9", "A draft"))["message"]["id"].clone();
@@ -687,7 +693,6 @@ fn each_kind_of_damage_is_found() {
             "message_mentions",
             "message_search",
             "ownership_consents",
-            "polls",
             "proofs",
             "reaction_limits",
             "read_states",
@@ -1222,6 +1227,7 @@ fn changed_details_are_found() {
         "messages",
         "nonces",
         "outbox",
+        "poll_votes",
         "polls",
     ] {
         let problem = format!("{collection}: rows that the worker cannot read: 1");
@@ -2011,21 +2017,60 @@ fn changed_messages(fixture: &Fixture, db: &Database) {
     };
     spoil_each(fixture, db, mentions, gone, |_| true, change);
 
-    // Polls: each is asked by its message.
-    let polls = "polls";
-    let differ = "polls: polls that differ from their message: 1";
-    spoil(fixture, db, polls, differ, |rows| {
-        rows[0].insert("question", "Another one?");
+    // Polls: the counts, the votes and the message with the question.
+    let (polls, votes) = ("polls", "poll_votes");
+    let each = |name: &str, problem: &str, change: &dyn Fn(&mut Document)| {
+        spoil_each(fixture, db, name, problem, |_| true, change);
+    };
+    each(
+        polls,
+        "polls: counts that differ from the votes: 1",
+        &|row| {
+            let counts = row.get_array_mut("counts").unwrap();
+            counts.rotate_left(1);
+        },
+    );
+    each(
+        polls,
+        "polls: polls that differ from their message: 1",
+        &|row| {
+            row.insert("question", "Another one?");
+        },
+    );
+    let renumber = |row: &mut Document| {
+        row.get_document_mut("_id").unwrap().insert("seq", 40_i64);
+    };
+    each(
+        polls,
+        "polls: polls of a message that is gone: 1",
+        &renumber,
+    );
+    each(polls, "poll_votes: votes without their poll: 1", &renumber);
+    each(votes, "poll_votes: votes without their poll: 1", &renumber);
+    each(
+        votes,
+        "poll_votes: votes that the poll does not allow: 1",
+        &|row| {
+            row.insert("answers", vec![1, 4]);
+        },
+    );
+    each(votes, "poll_votes: votes of an unknown member: 1", &|row| {
+        row.get_document_mut("_id")
+            .unwrap()
+            .insert("member", member('z'));
     });
-    let gone = "polls: polls of a message that is gone: 1";
-    spoil(fixture, db, polls, gone, |rows| {
-        let key = rows[0].get_document_mut("_id").unwrap();
-        key.insert("seq", 40_i64);
-    });
-    let bad = format!("{polls}: {unreadable}: 1");
-    spoil(fixture, db, polls, &bad, |rows| {
-        rows[0].insert("voters", 9_i64);
-    });
+    for (name, field, value) in [
+        (polls, "voters", Bson::from(9_i64)),
+        (polls, "endedAt", 1.into()),
+        (votes, "answers", Vec::<i32>::new().into()),
+        (votes, "at", 1.into()),
+        (votes, "more", 1.into()),
+    ] {
+        let problem = format!("{name}: {unreadable}: 1");
+        each(name, &problem, &|row| {
+            row.insert(field, value.clone());
+        });
+    }
 
     // Files that a deletion withdrew, and who may open the others.
     let withdrawn = |row: &Document| row.get_bool("revoked") == Ok(true);

@@ -504,8 +504,8 @@ impl Store<'_> {
         i64::try_from(gone.deleted_count).map_err(|_| corrupt())
     }
 
-    /// Take one from the member's allowance.
-    fn spend_reaction(
+    /// Take one from the member's allowance, which votes share.
+    pub(super) fn spend_reaction(
         &self,
         session: &mut ClientSession,
         member: &str,

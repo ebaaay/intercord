@@ -1,11 +1,15 @@
 //! Compare the rows with each other, once all have been read.
 use super::{
     Asked, Change, Details, ForumWrite, Hash, Moderated, Name, State, Survey, TimeoutStep, Upload,
-    NEWEST_MESSAGES, NO_ROW, UNREADABLE,
+    Votes, NEWEST_MESSAGES, NO_ROW, UNREADABLE,
 };
 use crate::worker::{
-    attachment, init::Refusal, mentions::MENTIONS, pins::MAX_PINS, polls::POLLS, search_index,
-    upgrade, MAX_MEMBERS,
+    attachment,
+    init::Refusal,
+    mentions::MENTIONS,
+    pins::MAX_PINS,
+    polls::{POLLS, VOTES},
+    search_index, upgrade, MAX_MEMBERS,
 };
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use intercord_storage::{
@@ -1104,12 +1108,14 @@ impl Survey<'_> {
         problems
     }
 
-    /// Nobody edits the question of a poll but a worker from before polls.
+    /// The counts of a poll are those of its votes, and nobody edits its question
+    /// but a worker from before polls. A vote stays when its member leaves.
     fn polls(&self) -> Vec<Problem> {
         let mut problems = Vec::new();
-        for (place, request) in &self.polls {
+        let none = Votes::default();
+        for (place, poll) in &self.polls {
             match self.messages.get(place) {
-                Some(message) if message.edited.is_none() && message.hash != *request => {
+                Some(message) if message.edited.is_none() && message.hash != poll.request => {
                     problems.push((POLLS, "polls that differ from their message"));
                 }
                 // See `older_data`.
@@ -1118,6 +1124,22 @@ impl Survey<'_> {
                 }
                 _ => {}
             }
+            let votes = self.votes.get(place).unwrap_or(&none);
+            let mut counts = votes.counts.clone();
+            if counts.len() > poll.counts.len() || (votes.several && !poll.multiple) {
+                problems.push((VOTES, "votes that the poll does not allow"));
+                continue;
+            }
+            counts.resize(poll.counts.len(), 0);
+            if (&counts, votes.voters) != (&poll.counts, poll.voters) {
+                problems.push((POLLS, "counts that differ from the votes"));
+            }
+        }
+        for _ in (self.votes.keys()).filter(|place| !self.polls.contains_key(place)) {
+            problems.push((VOTES, "votes without their poll"));
+        }
+        for _ in (self.poll_voters.iter()).filter(|member| !self.people.contains_key(member)) {
+            problems.push((VOTES, "votes of an unknown member"));
         }
         problems
     }

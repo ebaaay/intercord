@@ -2,7 +2,7 @@
 
 `services/sfu` forwards voice audio between the members of a room. The private gateway tells it which seats exist. This document defines that connection and what the SFU guarantees. [Voice chat](voice-chat.md) defines the rest: admission, leases, the grant format and the signaling with clients. Slots, room sizes and the SDP limit come from that signaling. The SFU keeps its copy of those numbers in `services/sfu/src/contract.rs`.
 
-Nothing in the gateway uses this protocol yet.
+`Intercord.Gateway.VoiceSfu` is the gateway's side. It runs only if the operator sets `INTERCORD_SFU_SOCKET` to the path of the socket. It keeps the connection, confirms the valid seats after each connect and closes a seat when its lease ends. No client can reach it yet, because the [voice socket](voice-chat.md#signaling) does not exist.
 
 ## Trust
 
@@ -112,6 +112,10 @@ These match the events of `Intercord.Gateway.VoiceLeases`: `:seats` needs a `clo
 
 If the connection breaks before the reply, the outcome is unknown. Before it reports success, the gateway must reconnect and close again, or stay disconnected for more than 10 seconds.
 
+The second is no proof if the SFU process itself hung. Its 10 seconds start when it notices the lost connection, so a seat can still be open there until the next connect closes it or its grant expires.
+
+`Intercord.Gateway.VoiceSfu.settled/1` waits for one of the two. The kick, timeout and role routes do not call it yet.
+
 ## Events
 
 | `type` | Fields | Meaning |
@@ -146,9 +150,9 @@ Only `keep` confirms a seat. Renewing it or changing its flags does not. A grant
 
 ## When the connection is lost
 
-No seat opens without it. Live seats keep their audio for up to 10 seconds, so a short interruption drops nobody. Then the SFU closes every seat that a new connection has not confirmed. A seat whose grant expires earlier ends at that time. Losing the connection again does not extend the 10 seconds of a seat that is still unconfirmed.
+No seat opens without it. Live seats keep their audio for up to 10 seconds, so a short interruption drops nobody. Then the SFU closes every seat that a new connection has not confirmed. The gateway tries again after 0.25 seconds and doubles the wait up to 5 seconds. A seat whose grant expires earlier ends at that time. Losing the connection again does not extend the 10 seconds of a seat that is still unconfirmed.
 
-The SFU notices when the connection closes, not when the gateway hangs with the connection open. In that case the seats end when their grants expire, within a minute.
+The SFU notices when the connection closes, not when the gateway hangs with the connection open. In that case the seats end when their grants expire, within a minute. The gateway closes the connection when the SFU has not answered a request within 5 seconds.
 
 If the SFU stops, all seats have ended. It keeps nothing on disk and does not remember ended seats.
 

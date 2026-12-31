@@ -967,6 +967,8 @@ mod tests {
                 "pin",
                 "pins",
                 "poll_create",
+                "poll_end",
+                "poll_vote",
                 "post",
                 "react",
                 "reactions_remove",

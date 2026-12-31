@@ -30,7 +30,8 @@ defmodule Intercord.Gateway.Application do
             UnreadFeed,
             LiveFrames,
             LiveFeed,
-            Endpoint,
+            Endpoint
+          ] ++ voice_sfu(config) ++ [
             # Last, so that their end takes nothing above down. LinkPreviews uses
             # Thumbnails and starts again with it.
             {Intercord.Gateway.Thumbnails,
@@ -56,6 +57,13 @@ defmodule Intercord.Gateway.Application do
       {:ok, pid}
     end
   end
+
+  # Its end takes down the thumbnails and link previews only. If they came first,
+  # their end would cost every seat in a call.
+  defp voice_sfu(%{sfu_socket: nil}), do: []
+
+  defp voice_sfu(config),
+    do: [{Intercord.Gateway.VoiceSfu, path: config.sfu_socket, scope: {config.origin, config.community}}]
 
   defp demo_children do
     directory = Retro.load!(Application.get_env(:gateway, :retro_roles_path))

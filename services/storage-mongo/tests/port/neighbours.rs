@@ -13,7 +13,7 @@ const DESCRIPTION: &str = "A community for classic games, hardware and high scor
 /// Discord's audit log has no entry for it either.
 const NOT_LOGGED: &str = "\
     attachment_upload consent_ownership forum_post forum_reply join leave mark_read \
-    message_edit poll_create post react reactions_remove resume";
+    message_edit poll_create poll_end poll_vote post react reactions_remove resume";
 
 fn id(ch: char) -> String {
     format!("m_{}", ch.to_string().repeat(43))
@@ -205,7 +205,9 @@ fn no_command_reads_the_rows_of_other_communities() {
     };
     ok(pin("a", true));
     let poll = || super::polls::poll("a", "general", &test_nonce(), &["Yes", "No"]);
-    ok(poll());
+    let asked = ok(poll())["message"]["id"].clone();
+    let asked = asked.as_str().unwrap();
+    ok(super::polls::vote("b", asked, &[1]));
     let mut two_roles = role_replace("a", 2, json!([]), json!([]));
     two_roles["roles"].as_array_mut().unwrap().push(
         json!({"id":"helper","name":"Helper","position":2,"color":null,"hoist":false,
@@ -237,6 +239,8 @@ fn no_command_reads_the_rows_of_other_communities() {
         reactors,
         reaction_remove,
         pin("a", false),
+        super::polls::vote("b", asked, &[2]),
+        super::polls::end("a", asked),
         poll(),
         json!({"op":"pins","session":hash("b"),"channel":"general"}),
         json!({"op":"channel_read","session":hash("b"),"channel":"general"}),

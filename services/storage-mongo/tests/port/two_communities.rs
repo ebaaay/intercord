@@ -34,7 +34,7 @@ pub const WORKER_RIGHTS: &[&str] = &[
 
 /// Everything a community stores. The second community must have a row in each,
 /// or an unchanged snapshot would say nothing about that collection.
-const COLLECTIONS: [&str; 35] = [
+const COLLECTIONS: [&str; 36] = [
     "attachment_nonces",
     "attachments",
     "audit",
@@ -63,6 +63,7 @@ const COLLECTIONS: [&str; 35] = [
     "ownership",
     "ownership_consents",
     "policies",
+    "poll_votes",
     "polls",
     "proofs",
     "reaction_limits",
@@ -678,10 +679,13 @@ fn communities_sharing_a_database_stay_separate() {
         assert_eq!(reply["changed"], true, "{reply}");
     }
 
-    // Both have a poll with the same number.
+    // Both have a poll with the same number, and one vote in each.
     for (port, seed) in [(&mut two, "ann-2"), (&mut one, "ann-1")] {
         let asked = port.send(polls::poll(seed, "general", &test_nonce(), &["Yes", "No"]));
         assert_eq!(asked["ok"], true, "{asked}");
+        let message = asked["message"]["id"].as_str().unwrap();
+        let voted = port.send(polls::vote(seed, message, &[1]));
+        assert_eq!(voted["poll"]["voters"], 1, "{voted}");
     }
 
     keep_proofs(&db);
