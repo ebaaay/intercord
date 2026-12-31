@@ -1,6 +1,10 @@
 //! Attachments: access, retries and limits.
 use super::attachment_permission::file_id;
+use super::message_actions::{
+    community, delete, edit, forget_limits, page, page_since, say, sent, ANN,
+};
 use super::*;
+use std::thread;
 
 #[test]
 #[ignore = "supply a pinned local mongod for the private temporary server"]
@@ -327,5 +331,174 @@ fn attachment_limits_apply_to_new_writes_after_restart() {
             ("messages", 2),
             ("nonces", 2),
         ],
+    );
+}
+
+fn picture(seed: &str, content_type: &str, data: &str) -> Value {
+    attachment_upload(seed, "general", &test_nonce(), "a", content_type, data)
+}
+
+fn with(mut request: Value, extras: &[&str]) -> Value {
+    request["with"] = json!(extras);
+    request
+}
+
+/// Width and height of each file in a message, if the answer has them.
+fn sides(message: &Value) -> Vec<Option<(u64, u64)>> {
+    let files = message["attachments"].as_array().unwrap().iter();
+    let sides = files.map(|file| {
+        let side = |name: &str| file.get(name).map(|side| side.as_u64().unwrap());
+        let sides = side("width").zip(side("height"));
+        let fields = file.as_object().unwrap().len();
+        assert_eq!(fields, if sides.is_some() { 7 } else { 5 }, "{file}");
+        sides
+    });
+    sides.collect()
+}
+
+fn measured(db: &Database) -> Vec<Document> {
+    let rows = db.collection::<Document>("attachment_dimensions");
+    let rows = rows.find(doc! {}).run().checked();
+    rows.map(Checked::checked).collect()
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn pages_give_the_dimensions_of_pictures_only_to_who_asks() {
+    let fixture = Fixture::create();
+    let db = fixture.database();
+    let mut port = community(&fixture);
+    // One that is no picture, two that cannot be measured, and one of no size.
+    let files = [
+        ("image/png", png(640, 480)),
+        ("image/png", "aGVsbG8=".into()),
+        ("text/plain", png(640, 480)),
+        ("image/png", png(0, 0)),
+    ];
+    let files = files.map(|(kind, data)| {
+        let reply = port.send(picture("ann", kind, &data));
+        assert_eq!(reply["attachment"].as_object().unwrap().len(), 8, "{reply}");
+        reply["attachment"]["id"].clone()
+    });
+    assert_eq!(measured(&db).len(), 1);
+    let mut request = say("ann", "general", "p1", "");
+    request["attachments"] = json!(files);
+    let known = vec![Some((640, 480)), None, None, None];
+    // The answers to a post, a repeat and an edit have none.
+    assert_eq!(sides(&sent(&mut port, request.clone())), [None; 4]);
+    request["current"] = json!(true);
+    assert_eq!(sides(&port.send(request)["message"]), [None; 4]);
+
+    let asked = with(page("bob", "general"), &["dimensions"]);
+    assert_eq!(sides(&port.send(asked.clone())["messages"][0]), known);
+    for other in [
+        page("bob", "general"),
+        with(page("bob", "general"), &["reactions", "pins", "mentions"]),
+        history_page("bob", None),
+        history("bob"),
+    ] {
+        assert_eq!(sides(&port.send(other)["messages"][0]), [None; 4]);
+    }
+    let edited = sent(&mut port, edit("ann", "general", "msg-1", "e1", "text"));
+    assert_eq!(sides(&edited), [None; 4]);
+    let changed = page_since("bob", "general", "0");
+    assert_eq!(sides(&port.send(changed.clone())["updated"][0]), [None; 4]);
+    let changed = port.send(with(changed, &["dimensions"]));
+    assert_eq!(sides(&changed["updated"][0]), known);
+    port.reject(with(page("bob", "general"), &["dimensions"; 2]), "invalid");
+    port.reject(
+        with(page("nobody", "general"), &["dimensions"]),
+        "unauthorized",
+    );
+
+    // What an older worker stored has no row.
+    let rows = db.collection::<Document>("attachment_dimensions");
+    let row = rows.find_one_and_delete(doc! {}).run().checked().unwrap();
+    assert_eq!(sides(&port.send(asked.clone())["messages"][0]), [None; 4]);
+    rows.insert_one(&row).run().checked();
+
+    // They go with the message, unless an older worker deletes it.
+    forget_limits(&db);
+    let gone = port.send(delete("ann", "general", "msg-1", "d1"));
+    assert_eq!(gone["ok"], true, "{gone}");
+    assert!(measured(&db).is_empty());
+    rows.insert_one(&row).run().checked();
+    let output = command(&fixture).arg("--verify").output().unwrap();
+    let said = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(output.status.code(), Some(0), "{said}");
+    let note = "Note attachment_dimensions: dimensions that an older worker left";
+    assert!(said.contains(note), "{said}");
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn a_repeated_or_refused_upload_adds_no_dimensions() {
+    let fixture = Fixture::create();
+    let db = fixture.database();
+    let mut port = community(&fixture);
+    let mut other = Port::start(&fixture);
+    let joined = other.send(proof(ANN, "ann-2", None));
+    assert_eq!(joined["active"], true, "{joined}");
+
+    // At the same time through two workers, and once more afterwards.
+    let request = picture("ann", "image/png", &png(640, 480));
+    let mut same = request.clone();
+    same["session"] = json!(hash("ann-2"));
+    let [first, second] = thread::scope(|scope| {
+        let first = scope.spawn(|| port.send(request.clone()));
+        let second = other.send(same);
+        [first.join().unwrap(), second]
+    });
+    assert_eq!(first["ok"], true, "{first}");
+    assert_eq!(first["attachment"], second["attachment"]);
+    assert_ne!(first["replay"], second["replay"]);
+    assert_eq!(port.send(request.clone())["replay"], true);
+    let mut changed = request;
+    changed["data"] = json!(png(641, 480));
+    port.reject(changed, "conflict");
+    port.reject(picture("nobody", "image/png", &png(1, 1)), "unauthorized");
+    let timeout = apply_timeout("owner", ANN, 1, 60, "timeout");
+    assert_eq!(port.send(timeout)["ok"], true);
+    port.reject(picture("ann", "image/png", &png(1, 1)), "denied");
+    let rows = measured(&db);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].get_i32("width"), Ok(640));
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn dimensions_come_back_with_a_backup() {
+    let fixture = Fixture::create();
+    let mut port = community(&fixture);
+    let files = [png(640, 480), "aGVsbG8=".into()]
+        .map(|data| port.send(picture("ann", "image/png", &data))["attachment"]["id"].clone());
+    let mut request = say("ann", "general", "p1", "");
+    request["attachments"] = json!(files);
+    sent(&mut port, request);
+    let (backup, _) = super::backup::saved(&fixture, &super::backup::target(&fixture));
+    assert_eq!(
+        super::backup::rows(&backup, "attachment_dimensions").len(),
+        1
+    );
+
+    let place = Fixture::empty(&[]);
+    let output = super::restore::restore(&place, &backup).output().unwrap();
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let mut port = Port::start(&place);
+    assert_eq!(port.send(proof(ANN, "ann-2", None))["active"], true);
+    let asked = with(page("ann-2", "general"), &["dimensions"]);
+    let page = port.send(asked.clone());
+    assert_eq!(sides(&page["messages"][0]), [Some((640, 480)), None]);
+
+    // A row that no worker writes closes only the pages that ask for it.
+    place.skip_final_check("it damages a row by hand");
+    let rows = place.database();
+    let rows = rows.collection::<Document>("attachment_dimensions");
+    let damage = rows.update_one(doc! {}, doc! {"$set":{"width":0}});
+    assert_eq!(damage.run().checked().modified_count, 1);
+    port.reject(asked, "unavailable");
+    assert_eq!(
+        port.send(super::message_actions::page("ann-2", "general"))["ok"],
+        true
     );
 }

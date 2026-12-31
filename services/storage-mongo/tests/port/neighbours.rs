@@ -106,7 +106,15 @@ fn no_command_reads_the_rows_of_other_communities() {
     let upload = |nonce: &str, data: &str| {
         attachment_upload("b", "general", nonce, "a.txt", "text/plain", data)
     };
-    let file = ok(upload(&test_nonce(), "YQ=="))["attachment"]["id"].clone();
+    let picture = attachment_upload(
+        "b",
+        "general",
+        &test_nonce(),
+        "a.png",
+        "image/png",
+        &png(640, 480),
+    );
+    let file = ok(picture)["attachment"]["id"].clone();
     let thread = ok(forum_post(
         "b",
         "help",
@@ -210,9 +218,12 @@ fn no_command_reads_the_rows_of_other_communities() {
             "permissions":"0"}),
     );
     channels[0]["topic"] = json!("Another topic");
+    let mut shown = say("b", "general", "shown", "");
+    shown["attachments"] = json!([file]);
+    ok(shown);
     add_neighbours(&db);
     let mut everything = page("b", "general");
-    everything["with"] = json!(["reactions", "pins", "mentions"]);
+    everything["with"] = json!(["reactions", "pins", "mentions", "dimensions"]);
     let requests = [
         json!({"op":"ping"}),
         json!({"op":"settings"}),

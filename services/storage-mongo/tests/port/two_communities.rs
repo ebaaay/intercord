@@ -3,9 +3,9 @@
 use super::{
     apply_timeout, attachment_get, attachment_upload, automod, canonical, check, command,
     community_icon, forum_channels, forum_list, forum_post, forum_reply, forum_tags, forum_thread,
-    forum_thread_page, forum_update, hash, init, kick, number, post, proof, proof_with_discord,
-    renumber, replace_channels, role_replace, set_counter, test_nonce, Checked, Fixture, Port,
-    COMMUNITY, ORIGIN,
+    forum_thread_page, forum_update, hash, init, kick, number, png, post, proof,
+    proof_with_discord, renumber, replace_channels, role_replace, set_counter, test_nonce, Checked,
+    Fixture, Port, COMMUNITY, ORIGIN,
 };
 use mongodb::{
     bson::{doc, spec::BinarySubtype, Binary, DateTime, Document, RawDocumentBuf},
@@ -34,7 +34,8 @@ pub const WORKER_RIGHTS: &[&str] = &[
 
 /// Everything a community stores. The second community must have a row in each,
 /// or an unchanged snapshot would say nothing about that collection.
-const COLLECTIONS: [&str; 34] = [
+const COLLECTIONS: [&str; 35] = [
+    "attachment_dimensions",
     "attachment_nonces",
     "attachments",
     "audit",
@@ -599,6 +600,18 @@ fn communities_sharing_a_database_stay_separate() {
         other_file["attachment"]["id"],
         shared_file["attachment"]["id"]
     );
+    // The same request about another picture. Each keeps the size of its own.
+    let picture = test_nonce();
+    for (port, seed, width) in [(&mut one, "ann-1", 640), (&mut two, "ann-2", 641)] {
+        let data = png(width, 480);
+        let request = attachment_upload(seed, "general", &picture, "p.png", "image/png", &data);
+        assert_eq!(port.send(request)["ok"], true);
+    }
+    for (community, width) in [(COMMUNITY, 640), (SECOND, 641)] {
+        let rows = db.collection::<Document>("attachment_dimensions");
+        let row = rows.find_one(doc! {"_id.community":community}).run();
+        assert_eq!(row.checked().unwrap().get_i32("width"), Ok(width));
+    }
     let only_one = one.send(upload("ann-1", &f2, "b25lIG9ubHk="))["attachment"]["id"]
         .as_str()
         .unwrap()

@@ -8,8 +8,10 @@ use super::{
 use crate::{
     rows::{self, ActionEvent, ActionReceipt},
     worker::{
-        attachment, audit_log as log, automod, channel_commands, chat, community_icon,
-        community_settings, corrupt,
+        attachment,
+        attachment_dimensions::Dimensions,
+        audit_log as log, automod, channel_commands, chat, community_icon, community_settings,
+        corrupt,
         forum::{self, Visibility, POST_CREATED, REPLY_CREATED, THREAD_UPDATED},
         invites, message_actions, message_changes, message_reactions as reactions, pairwise, pins,
         profiles::Profile,
@@ -120,6 +122,17 @@ fn local(value: &str, prefix: &str) -> MongoResult<i64> {
         .ok_or_else(corrupt)?;
     require(number > 0 && value == format!("{prefix}{number}"))?;
     Ok(number)
+}
+
+pub(in crate::worker) fn attachment_dimensions(
+    survey: &mut Survey<'_>,
+    row: &Document,
+) -> MongoResult<()> {
+    let file = text(id(row)?, "attachment")?;
+    exact(row, &survey.key(&[("attachment", file.into())]))?;
+    Dimensions::from_row(row)?;
+    survey.measured.push(file.to_owned());
+    Ok(())
 }
 
 pub(in crate::worker) fn attachment_nonces(

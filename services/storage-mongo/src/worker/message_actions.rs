@@ -67,6 +67,7 @@ pub(super) enum Extra {
     Reactions,
     Pins,
     Mentions,
+    Dimensions,
 }
 
 fn extras<'de, D: Deserializer<'de>>(input: D) -> Result<BTreeSet<Extra>, D::Error> {
@@ -83,7 +84,7 @@ request!(
     "message_page",
     optional: ["before", "since", "with"],
     example: { "session": "b".repeat(64), "channel": "general", "before": 50, "since": "0",
-        "with": ["reactions", "pins", "mentions"] }
+        "with": ["reactions", "pins", "mentions", "dimensions"] }
 );
 
 #[derive(Deserialize)]
@@ -391,6 +392,10 @@ impl Store<'_> {
             let numbered = shown.map(|message| Ok((message.number()?, message)));
             let numbered = numbered.collect::<MongoResult<_>>()?;
             self.add_mentions(session, channel, config, numbered)?;
+        }
+        if request.with.contains(&Extra::Dimensions) {
+            let shown = messages.iter_mut().chain(&mut changes.updated);
+            self.add_dimensions(session, shown)?;
         }
         if !request.with.is_empty() {
             changes = changes.bounded()?;

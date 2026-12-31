@@ -4,8 +4,8 @@ use super::{
     NEWEST_MESSAGES, NO_ROW, UNREADABLE,
 };
 use crate::worker::{
-    attachment, init::Refusal, mentions::MENTIONS, pins::MAX_PINS, search_index, upgrade,
-    MAX_MEMBERS,
+    attachment, attachment_dimensions::DIMENSIONS, init::Refusal, mentions::MENTIONS,
+    pins::MAX_PINS, search_index, upgrade, MAX_MEMBERS,
 };
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use intercord_storage::{
@@ -146,6 +146,13 @@ impl Survey<'_> {
                     "pins that an older worker left when it deleted their message",
                 ));
             }
+        }
+        let measured = self.measured.iter();
+        for _ in measured.filter(|file| self.withdrawn.contains_key(*file)) {
+            found.push((
+                DIMENSIONS,
+                "dimensions that an older worker left when it deleted their message",
+            ));
         }
         for (place, row) in &self.mentions {
             let left = match self.messages.get(place) {
@@ -1166,6 +1173,11 @@ impl Survey<'_> {
             let channel = self.names.get(&upload.channel);
             if !channel.is_some_and(|channel| channels.contains(channel)) {
                 problems.push(("attachments", "uploads in an unknown channel"));
+            }
+        }
+        for file in &self.measured {
+            if !self.uploads.contains_key(file) && !self.withdrawn.contains_key(file) {
+                problems.push((DIMENSIONS, "dimensions of a file that is gone"));
             }
         }
         for receipt in &self.upload_receipts {

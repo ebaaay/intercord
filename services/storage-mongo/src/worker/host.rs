@@ -31,7 +31,7 @@ impl PublicCommand for Ping {
         let direct = host.ready().map_err(|_| Failure::Unavailable)?;
         let mut reply = json!({"ok":true, "origin":host.scope().origin,
                     "communityId":host.scope().community_id, "direct":direct,
-                    "historyPagination":1, "deadlines":1, "profiles":1, "invites":1, "messageAttachments":1,
+                    "historyPagination":1, "deadlines":1, "profiles":1, "invites":1, "messageAttachments":1, "attachmentDimensions":1,
                     "forumPagination":1, "memberDirectory":1, "messageActions":1, "messageReactions":1,
                     "messagePins":1, "messageMentions":1, "mentionCounts":1,
                     "readState":1, "textThreads":{"version":1}, "auditLog":1, "autoModeration":1, "typing":1, "communityIcon":1, "memberRoles":{"version":1},

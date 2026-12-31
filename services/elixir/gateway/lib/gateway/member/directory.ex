@@ -73,6 +73,11 @@ defmodule Intercord.Gateway.Member.Directory do
       metadata = if policy.message_pins, do: Map.put(metadata, :memberPins, %{version: 1}), else: metadata
 
       metadata =
+        if policy.attachment_dimensions,
+          do: Map.put(metadata, :attachmentDimensions, %{version: 1}),
+          else: metadata
+
+      metadata =
         if policy.message_reactions,
           do: Map.put(metadata, :memberMessageReactions, %{version: 1}),
           else: metadata
@@ -203,6 +208,10 @@ defmodule Intercord.Gateway.Member.Directory do
              true <- Map.get(reply, "messageSearch", 1) === 1,
              true <- Map.get(reply, "messageMentions", 1) === 1,
              true <- Map.get(reply, "mentionCounts", 1) === 1,
+             # Dimensions are in those pages too, beside each attachment.
+             true <- not Map.has_key?(reply, "attachmentDimensions") or
+                       (reply["attachmentDimensions"] === 1 and attachments === 1 and
+                          Map.has_key?(reply, "messageActions")),
              true <- not Map.has_key?(reply, "messagePins") or
                        (reply["messagePins"] === 1 and Map.has_key?(reply, "messageActions")),
              # Reactions are part of the pages that came with message actions.
@@ -224,6 +233,7 @@ defmodule Intercord.Gateway.Member.Directory do
              history_pagination: pagination === 1,
              message_attachments: attachments === 1,
              message_search: Map.has_key?(reply, "messageSearch"),
+             attachment_dimensions: reply["attachmentDimensions"] === 1,
              message_pins: reply["messagePins"] === 1,
              message_mentions: reply["messageMentions"] === 1,
              mention_counts: reply["mentionCounts"] === 1,

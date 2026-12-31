@@ -86,6 +86,14 @@ pub fn populate(fixture: &Fixture) -> Port {
     );
     let inline = send(inline)["attachment"]["id"].clone();
     let inline = name_by_content(&db, &inline);
+    send(attachment_upload(
+        "early",
+        "general",
+        &test_nonce(),
+        "p.png",
+        "image/png",
+        &png(640, 480),
+    ));
     drop(port);
     // An upload in a channel where nobody has posted yet.
     sound(fixture);
@@ -662,6 +670,7 @@ fn each_kind_of_damage_is_found() {
             rows[0].insert("extra", 1);
         });
         let unrecorded = [
+            "attachment_dimensions",
             "audit_log",
             "community_icons",
             "invites",
@@ -1396,7 +1405,9 @@ fn changed_details_are_found() {
 
     // Uploads: two in files, one of them with an ID of its own.
     let whole = |row: &Document| row.contains_key("filename");
-    let posted = |row: &Document| whole(row) && row.get_str("filename") != Ok("c.txt");
+    let waiting = ["c.txt", "p.png"];
+    let posted =
+        |row: &Document| whole(row) && !waiting.contains(&row.get_str("filename").unwrap());
     let shown = "attachments: uploads that differ from their message";
     each("attachments", shown, &posted, &set("filename", "x".into()));
     each(
@@ -1991,6 +2002,12 @@ fn changed_messages(fixture: &Fixture, db: &Database) {
         row.get_document_mut("_id").unwrap().insert("seq", 40_i64);
     };
     spoil_each(fixture, db, mentions, gone, |_| true, change);
+
+    let gone = "attachment_dimensions: dimensions of a file that is gone: 1";
+    spoil(fixture, db, "attachment_dimensions", gone, |rows| {
+        let id = rows[0].get_document_mut("_id").unwrap();
+        id.insert("attachment", format!("att-{}", hash("x")));
+    });
 
     // Files that a deletion withdrew, and who may open the others.
     let withdrawn = |row: &Document| row.get_bool("revoked") == Ok(true);

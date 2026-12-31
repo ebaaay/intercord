@@ -521,22 +521,26 @@ defmodule Intercord.Gateway.MemberStoreTest do
       :persistent_term.erase({MemberStore, :pins})
       :persistent_term.erase({MemberStore, :message_mentions})
       :persistent_term.erase({MemberStore, :mention_counts})
+      :persistent_term.erase({MemberStore, :attachment_dimensions})
     end)
     started("icon")
     assert eventually(fn -> MemberStore.community_icon?() == true and MemberStore.pins?() == true end, 500)
 
     assert MemberStore.message_mentions?() == true
     assert MemberStore.mention_counts?() == true
+    assert MemberStore.attachment_dimensions?() == true
 
     executable("older")
     assert MemberStore.request(%{op: "exit"}) == {:error, 503}
     assert MemberStore.message_mentions?() == :unknown
     assert MemberStore.mention_counts?() == :unknown
+    assert MemberStore.attachment_dimensions?() == :unknown
     assert MemberStore.community_icon?() == :unknown
     assert MemberStore.pins?() == :unknown
     assert eventually(fn -> MemberStore.community_icon?() == false and MemberStore.pins?() == false end, 500)
     assert MemberStore.message_mentions?() == false
     assert MemberStore.mention_counts?() == false
+    assert MemberStore.attachment_dimensions?() == false
   end
 
   @tag skip: @unix_only
