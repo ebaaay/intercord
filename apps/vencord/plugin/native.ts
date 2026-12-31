@@ -521,6 +521,14 @@ export async function pin(event: Event, address: string, origin: string, id: str
     return reportLimit(client(event, visit, address).pin(address, origin, id, channelId, messageId, pinned));
 }
 
+export async function pollCreate(event: Event, address: string, origin: string, id: string, channelId: string, visit: string, poll: unknown, nonce: string) {
+    return reportLimit(client(event, visit, address).pollCreate(address, origin, id, channelId, poll, nonce));
+}
+
+export async function pollEnd(event: Event, address: string, origin: string, id: string, channelId: string, visit: string, messageId: string) {
+    return reportLimit(client(event, visit, address).pollEnd(address, origin, id, channelId, messageId));
+}
+
 export async function pollVote(event: Event, address: string, origin: string, id: string, channelId: string, visit: string, messageId: string, answers: unknown) {
     return reportLimit(client(event, visit, address).pollVote(address, origin, id, channelId, messageId, answers));
 }

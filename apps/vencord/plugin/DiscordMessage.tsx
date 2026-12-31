@@ -25,6 +25,8 @@ import { plainMarkup, webLink } from "./links";
 import { ChatMessage } from "./nativeMessage";
 import { addReaction, ReactionIcon, ReactionPicker, setReaction, type Reacting } from "./Reactions";
 import type { PinActions } from "./PinsPopout";
+import type { Polling } from "./PollCard";
+import { useEndPoll } from "./EndPoll";
 import { hasRoom } from "./membershipReactions";
 
 const ChannelMessage = findComponentByCodeLazy("childrenExecutedCommand:", ".hideAccessories");
@@ -89,6 +91,7 @@ interface Props {
         removeOthers?: boolean;
         react?: Reacting;
         pins?: PinActions;
+        polls?: Polling;
     };
 }
 
@@ -349,11 +352,13 @@ export function DiscordMessage(props: Props) {
             }
         });
     }
+    const endPoll = useEndPoll(message, own ? actions.polls : undefined, props.restoreFocus);
     const handlers: MenuActions = {
         edit: edit ? () => setEditRequested(true) : undefined,
         remove: removable ? remove : undefined,
         react: react && (() => setPicking(true)),
         pin: actions?.pins && { actions: actions.pins, message },
+        endPoll,
         reply: actions?.reply && ((event?: { shiftKey?: boolean; }) => actions.reply?.(message, event)),
         copy: () => copy(message.content),
         copyId: () => copy(message.id)

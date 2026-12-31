@@ -16,6 +16,7 @@ const Check = findExportedComponentLazy("CircleCheckIcon");
 // Votes go to the community only. Discord's own card would send them to Discord.
 export interface Polling {
     vote: (message: Message, answers: number[]) => Promise<void>;
+    end: (message: Message) => Promise<void>;
     // Not while the member is timed out.
     allowed: boolean;
 }
