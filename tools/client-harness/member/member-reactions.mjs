@@ -173,13 +173,13 @@ export async function run({client, session, bridge, operators: [operator]}) {
   // The menu takes the right up as soon as the next page has it.
   await openMenu(post.id);
   await client.menu.getByRole("menuitem", {name: "Remove All Reactions", exact: true}).waitFor();
-  assert.equal(await after("Remove All Reactions"), "Delete Message", "The removal must be beside the deletion");
   await client.choose("Remove All Reactions");
   await question.waitFor();
   await page.keyboard.press("Escape");
   await question.waitFor({state: "hidden"});
   await shows([[thumb, 1, true], [heart, 1, true]], "Escape must remove nothing");
   await openMenu(post.id);
+  assert.equal(await after("Remove All Reactions"), "Delete Message", "The removal must be beside the deletion");
   await client.choose("Remove All Reactions");
   await question.getByRole("button", {name: "Remove All Reactions", exact: true}).click();
   await question.waitFor({state: "hidden"});
