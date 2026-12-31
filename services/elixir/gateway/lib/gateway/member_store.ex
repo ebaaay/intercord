@@ -28,6 +28,8 @@ defmodule Intercord.Gateway.MemberStore do
   @max_wait 21_600_000
   # The largest roles and channels that the worker stores, with a page of members.
   @max_directory_reply 5 * 1024 * 1024
+  # 50 messages that each mention as many members as their text can name.
+  @max_discord_page 5 * 1024 * 1024
   # The worker's exit codes when it and the community do not match. Only an
   # operator can change that, so say what to do and look again less often.
   @mismatches %{
@@ -73,6 +75,9 @@ defmodule Intercord.Gateway.MemberStore do
 
   def message_mentions?, do: :persistent_term.get({__MODULE__, :message_mentions}, :unknown)
   def mention_counts?, do: :persistent_term.get({__MODULE__, :mention_counts}, :unknown)
+
+  @doc "Whether the worker says in Discord-shaped pages whom a message mentions. One from before refuses the field."
+  def discord_mentions?, do: :persistent_term.get({__MODULE__, :discord_mentions}, :unknown)
 
   def with_voice_authority(effect, fun) do
     Process.put(:voice_authority, {:pending, effect})
@@ -228,6 +233,7 @@ defmodule Intercord.Gateway.MemberStore do
     :persistent_term.erase({__MODULE__, :polls})
     :persistent_term.erase({__MODULE__, :message_mentions})
     :persistent_term.erase({__MODULE__, :mention_counts})
+    :persistent_term.erase({__MODULE__, :discord_mentions})
     Process.flag(:trap_exit, true)
     send(self(), :connect)
 
@@ -403,6 +409,7 @@ defmodule Intercord.Gateway.MemberStore do
         :persistent_term.put({__MODULE__, :polls}, ping["messagePolls"] === 1 and ping["messageActions"] === 1)
         :persistent_term.put({__MODULE__, :message_mentions}, ping["messageMentions"] === 1)
         :persistent_term.put({__MODULE__, :mention_counts}, ping["mentionCounts"] === 1)
+        :persistent_term.put({__MODULE__, :discord_mentions}, ping["discordMentions"] === 1)
         {:noreply, next(%{state | deadlines: ping["deadlines"] == 1, told: nil})}
 
       _ ->
@@ -488,6 +495,7 @@ defmodule Intercord.Gateway.MemberStore do
     do: @max_attachment_reply
 
   defp reply_limit(%{op: op}) when op in ["directory", "discord_guild"], do: @max_directory_reply
+  defp reply_limit(%{op: "discord_messages"}), do: @max_discord_page
   defp reply_limit(%{op: "icon_get"}), do: 2 * 1024 * 1024
   defp reply_limit(_), do: @max_reply
 
@@ -498,6 +506,7 @@ defmodule Intercord.Gateway.MemberStore do
     :persistent_term.erase({__MODULE__, :polls})
     :persistent_term.erase({__MODULE__, :message_mentions})
     :persistent_term.erase({__MODULE__, :mention_counts})
+    :persistent_term.erase({__MODULE__, :discord_mentions})
     if state.port && Port.info(state.port), do: Port.close(state.port)
 
     state =
