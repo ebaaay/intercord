@@ -4,6 +4,8 @@ defmodule Intercord.Gateway.Member.ChangesTest do
 
   alias Intercord.Gateway.{CommunityIcon, LiveFeed, MemberGateway, MemberProof, MemberStore, SearchLimit, VoiceLeases}
 
+  @pin_route {:community, "/channels/:id/pins/:id"}
+
   # Whether voice seats end when the route changed something or may have. Use
   # :ends_voice for a route that can take rights from a member.
   @expected [
@@ -47,6 +49,8 @@ defmodule Intercord.Gateway.Member.ChangesTest do
     {"POST", {:community, "/channels/:id/messages"}, :keeps_voice},
     {"PATCH", {:community, "/channels/:id/messages/:id"}, :keeps_voice},
     {"DELETE", {:community, "/channels/:id/messages/:id"}, :keeps_voice},
+    {"PUT", @pin_route, :keeps_voice},
+    {"DELETE", @pin_route, :keeps_voice},
     {"PUT", {:community, "/channels/:id/messages/:id/reactions/:id/@me"}, :keeps_voice},
     {"DELETE", {:community, "/channels/:id/messages/:id/reactions/:id/@me"}, :keeps_voice},
     {"DELETE", {:community, "/channels/:id/messages/:id/reactions/:id/:id"}, :keeps_voice},
@@ -75,6 +79,7 @@ defmodule Intercord.Gateway.Member.ChangesTest do
   defp url(path) do
     for {part, id} <- [
           {"/messages/:id", "/messages/msg-1"},
+          {"/pins/:id", "/pins/msg-1"},
           {"/reactions/:id/:id", "/reactions/:id/m_" <> String.duplicate("A", 43)},
           {"/reactions/:id", "/reactions/%F0%9F%91%8D"},
           {"/role-settings/members/:id", "/role-settings/members/m_" <> String.duplicate("A", 43)},
@@ -202,6 +207,7 @@ defmodule Intercord.Gateway.Member.ChangesTest do
     asked = [active(me)]
     reacted = %{changed: true, reactions: [%{emoji: "👍", count: 1, me: true}]}
     reactions = "/channels/:id/messages/:id/reactions"
+    pin_replies = [%{changed: true}]
 
     [
       {"POST", {:community, "/membership/resume"}, %{proof: issue(key, me).token}, asked, :not_told},
@@ -249,6 +255,8 @@ defmodule Intercord.Gateway.Member.ChangesTest do
        asked ++ [%{message: Map.put(text, :editedAt, time), replay: false}], :not_told},
       {"DELETE", {:community, "/channels/:id/messages/:id"}, %{nonce: "n"}, asked ++ [%{id: "msg-1", replay: false}],
        :not_told},
+      {"PUT", @pin_route, nil, pin_replies, :not_told},
+      {"DELETE", @pin_route, nil, pin_replies, :not_told},
       {"PUT", {:community, reactions <> "/:id/@me"}, nil, [reacted], :not_told},
       {"DELETE", {:community, reactions <> "/:id/@me"}, nil, [reacted], :not_told},
       {"DELETE", {:community, reactions <> "/:id/:id"}, %{nonce: "n"}, [reacted], :not_told},
@@ -508,7 +516,11 @@ defmodule Intercord.Gateway.Member.ChangesTest do
     start_supervised!({SearchLimit, []})
     {:ok, _, _} = LiveFeed.subscribe_catalog("https://intercord.test", id(), nil)
     :persistent_term.put({MemberStore, :community_icon}, true)
-    on_exit(fn -> :persistent_term.erase({MemberStore, :community_icon}) end)
+    :persistent_term.put({MemberStore, :pins}, true)
+    on_exit(fn ->
+      :persistent_term.erase({MemberStore, :community_icon})
+      :persistent_term.erase({MemberStore, :pins})
+    end)
     start_supervised!(CommunityIcon)
     samples = keeping(context)
     keeps = for {method, route, :keeps_voice} <- listed(), do: {method, route}
@@ -517,7 +529,7 @@ defmodule Intercord.Gateway.Member.ChangesTest do
 
     for {method, route, body, replies, told} <- samples do
       # Without a reaction, the answer still names the others.
-      status = if method == "DELETE" and not (inspect(route) =~ "/reactions"), do: 204, else: 200
+      status = if route == @pin_route or (method == "DELETE" and not (inspect(route) =~ "/reactions")), do: 204, else: 200
       assert outcome(method, route, body, replies) == {status, 1, told}, "#{method} #{inspect(route)}"
     end
   end

@@ -676,7 +676,23 @@ Members react to messages with `react`, which says whether their own reaction wi
 - `message_reactions` has one row for each member who reacted to a message and one row with the counts, which change together. Deleting the message deletes them in the same transaction. **A worker from before reactions leaves these rows behind when it deletes a message.** Nobody can read them, and they stay until someone removes them by hand.
 - `reaction_limits` has one row per member. Twenty writes are allowed at once and then two a second, in all channels together and apart from posts and edits.
 
-Members pin messages of text and announcement channels with `pin`, which says whether the message should be pinned, and read the list with `pins`. The rules are Discord's for [pinning](https://docs.discord.com/developers/resources/message#pin-message). `ping` has `"messagePins": 1`. The gateway has no routes for them yet.
+### Message pins
+
+Members pin messages of text and announcement channels with `pin`, which says whether the message should be pinned, and read the list with `pins`. The rules are Discord's for [pinning](https://docs.discord.com/developers/resources/message#pin-message). `ping` has `"messagePins": 1`. The gateway advertises `memberPins.version` 1 when the worker supports pins.
+
+The member routes use a bearer and start at `/v1/communities/{community}/channels/{channel}`.
+
+| Request | Success |
+| --- | --- |
+| `GET /pins[?before={pinnedAt}]` | 200 with `{pins, more}`, with `{pinnedAt, by, message}` in each entry. Use the last entry's UTC timestamp with three fractional digits as the next cursor. |
+| `PUT /pins/{message}` | 204 with an empty response. The request has no body or query. |
+| `DELETE /pins/{message}` | 204 with an empty response. The request has no body or query. |
+
+Malformed cursors, write queries and write bodies return 400. A missing or expired session returns 401. A hidden or missing channel or insufficient permission returns 403. A missing message on a write to a readable channel, an invalid route ID or an older worker returns 404. The 250-pin limit returns 409, rate limits return 429 with the usual member retry response, and untrusted or unavailable worker answers return 503.
+
+On `GET /messages`, `with` takes a comma-separated list of distinct values, `pins` and `reactions`, in either order. The existing one-value form still works. The page has `canPin` when pins were requested and adds `pinned: true` to pinned rows in both `messages` and `updated`. Pin and unpin use the existing channel message `update` notice, after the socket rechecks read access.
+
+Discord's [Get Channel Pins](https://docs.discord.com/developers/resources/message#get-channel-pins) uses `/messages/pins`, `limit` and a response with `items` and `has_more`. [Pin Message and Unpin Message](https://docs.discord.com/developers/resources/message#pin-message) use that path with a message snowflake and send a [Channel Pins Update](https://docs.discord.com/developers/events/gateway-events#channel-pins-update). Intercord uses host-local IDs, fixed pages of up to 50, and omits the system message and audit-log reason. Intercord's read-only `/api/v10` has no Discord-shaped pin projection, so its pin routes return 404.
 
 - `pin` needs [`PIN_MESSAGES`](https://docs.discord.com/developers/topics/permissions) (bit 51) and the right to read the channel and its history, and nothing else. `MANAGE_MESSAGES` [does not give it](https://docs.discord.com/developers/change-log). **Only the owner and administrators can pin until the owner gives it to a role.** The answer is `changed`. Pinning shares the allowance of edits and deletions.
 - A channel has at most [250 pins](https://docs.discord.com/developers/topics/opcodes-and-status-codes). The next one is refused with `conflict`.
@@ -685,7 +701,9 @@ Members pin messages of text and announcement channels with `pin`, which says wh
 - `message_page` with `"pins"` in `with` says `"pinned": true` of each pinned message, also in `updated`, and in `canPin` whether the member may pin there. The answers to a post or an edit never say what is pinned.
 - An edited message stays pinned. A deleted one loses its pin in the same transaction, without an entry in the audit log. The pins of a deleted channel stay with its messages, and nobody can read either.
 - `message_pins` has one row for each pinned message. MongoDB creates it with the first pin, so an upgrade needs no preparation. A worker from before pins can run beside this one. It leaves the row when it deletes a pinned message. Its `--verify` calls the collection and the new log entries damage, and its `--backup` refuses, so use this version for both. After a rollback, it shows pins in the audit log as entries of an unknown kind.
-- Unlike Discord, no message in the channel says that something was pinned. Posts and threads of forums cannot be pinned this way.
+- Forum posts and threads cannot be pinned this way.
+
+### Message reply limits
 
 The complete `message_page` reply is at most 1,047,552 JSON bytes (1,023 KiB),
 including the authors, the change list and every reaction. That leaves 1 KiB

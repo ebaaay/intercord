@@ -67,6 +67,7 @@ defmodule Intercord.Gateway.MemberGateway do
     Messages,
     Moderation,
     Ownership,
+    Pins,
     Profile,
     Reactions,
     ReadState,
@@ -267,6 +268,7 @@ defmodule Intercord.Gateway.MemberGateway do
 
   defp channel_feature(path) do
     cond do
+      Pins.path?(path) -> Pins
       Reactions.path?(path) -> Reactions
       path =~ "/" -> ChannelMessages
       true -> Directory

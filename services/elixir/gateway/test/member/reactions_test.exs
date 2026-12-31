@@ -227,7 +227,7 @@ defmodule Intercord.Gateway.Member.ReactionsTest do
     # Nobody asked, so an older client would refuse the page.
     assert page.("", %{}, reply).status == 503
 
-    for query <- ~w(?with= ?with=pins ?with=reactions,pins ?with=reactions&with=reactions) do
+    for query <- ~w(?with= ?with=unknown ?with=reactions&with=reactions) do
       assert get(auth(token), community() <> "/channels/general/messages" <> query).status == 400, query
     end
 

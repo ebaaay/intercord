@@ -23,7 +23,8 @@ function answer(text) {
             communityId: mode === "other" ? "d" : "c",
             direct: true,
             ...(mode === "deadlines" && { deadlines: 1 }),
-            ...(mode === "icon" && { communityIcon: 1 })
+            ...(["icon", "older"].includes(mode) && { messageActions: 1 }),
+            ...(mode === "icon" && { communityIcon: 1, messagePins: 1 })
         });
     if (op === "exit") process.exit();
     if (["echo", "voice_admit", "post", "history", "directory", "roles", "read_state", "ownership"].includes(op)) reply({ ok: true, received: text, turn: ++turns });
