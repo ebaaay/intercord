@@ -12,22 +12,23 @@ import { createDiscordIdentity } from "../../src/discordIdentity.mjs";
 import { ephemeralTls } from "../../test/ephemeralTls.mjs";
 import { browser, callback, discord, provider, recordRequest } from "../../test/productPeer.mjs";
 
-const host = "id.intercord.test";
-const issuer = "https://" + host;
 const clientId = "111222333444555666";
 const beginCookie = "__Host-IntercordBegin";
 const identityCookie = "__Host-IntercordIdentity";
-const destination = Object.freeze({
+const labDestination = Object.freeze({
     name: "Retro Games", domain: "intercord.test",
     origin: "https://intercord.test", communityId: "0194ad36-298f-7b7a-aee5-a860e50fef23"
 });
 
-export async function startDiscordIssuer({ received, discordRequests, bobId, usernames, extraPeople, neighbours = [] } = {}) {
+// `keys` keeps the same members when the fixture starts again.
+export async function startDiscordIssuer({ received, discordRequests, bobId, usernames, extraPeople, neighbours = [],
+    host = "id.intercord.test", destination = labDestination, keys } = {}) {
+    const issuer = "https://" + host;
     const cleanup = [];
     const peer = await provider({ mock, after: run => cleanup.push(run) }, clientId, issuer, { received: discordRequests, bobId, usernames, extraPeople });
     const app = createDiscordIdentity({
         issuer, destinations: [destination, ...neighbours], clientId, clock: Date.now,
-        signingSeed: randomBytes(32), memberKey: randomBytes(32), sessionKey: randomBytes(32)
+        signingSeed: randomBytes(32), memberKey: randomBytes(32), sessionKey: randomBytes(32), ...keys
     });
     const { ca, cert, key } = ephemeralTls(host);
     const server = createServer({

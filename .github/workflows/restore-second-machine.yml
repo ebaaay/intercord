@@ -1,0 +1,112 @@
+name: Restore on a second machine
+
+# The acceptance check of backups. The two jobs run on two machines. The second
+# one gets the folder with the backup, and the members' old sessions, which it
+# must refuse. Everything in them is invented.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '41 4 * * 1'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: restore-second-machine-${{ github.ref }}
+
+jobs:
+  first:
+    name: Use and save a community
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - &node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      # The members' sign-in service is part of the test, not of the host.
+      - &packages
+        run: npm ci --prefix services/identity --ignore-scripts
+      - name: Follow the guides on a clean Debian 13
+        run: |
+          mkdir "$RUNNER_TEMP/shared"
+          CONTAINER_FOLDERS=$RUNNER_TEMP/shared deploy/lib/test/container.sh \
+            deploy/host/test/second-machine.sh first "$RUNNER_TEMP/shared"
+      - &collect
+        name: Take the results out of the container
+        run: |
+          sudo cp -r "/var/lib/lxc/intercord/rootfs$RUNNER_TEMP/shared" "$RUNNER_TEMP/out"
+          sudo chown -R "$USER" "$RUNNER_TEMP/out"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: backup
+          path: ${{ runner.temp }}/out/backup.tar
+          retention-days: 1
+          if-no-files-found: error
+      # What the members' own apps would still have: their old sessions.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: clients
+          path: ${{ runner.temp }}/out/clients.json
+          retention-days: 1
+          if-no-files-found: error
+      # Only the last job gets this.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: first
+          path: |
+            ${{ runner.temp }}/out/seen.json
+            ${{ runner.temp }}/out/verify
+          retention-days: 1
+          if-no-files-found: error
+
+  second:
+    name: Restore it on a new machine
+    needs: first
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - *checkout
+      - *node
+      - *packages
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: '{backup,clients}'
+          merge-multiple: true
+          path: ${{ runner.temp }}/shared
+      - name: Follow the guides on a clean Debian 13
+        run: >-
+          CONTAINER_FOLDERS=$RUNNER_TEMP/shared deploy/lib/test/container.sh
+          deploy/host/test/second-machine.sh second "$RUNNER_TEMP/shared"
+      - *collect
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: second
+          path: |
+            ${{ runner.temp }}/out/*.json
+            ${{ runner.temp }}/out/verify
+            !${{ runner.temp }}/out/clients.json
+          retention-days: 1
+          if-no-files-found: error
+
+  compare:
+    name: Compare what the members see
+    needs: [first, second]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - *checkout
+      - *node
+      - *packages
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: '{first,second}'
+          path: ${{ runner.temp }}/seen
+      - run: |
+          node deploy/host/test/second-machine.mjs compare "$RUNNER_TEMP/seen"
+          diff "$RUNNER_TEMP/seen/first/verify" "$RUNNER_TEMP/seen/second/verify"

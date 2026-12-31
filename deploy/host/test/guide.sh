@@ -25,42 +25,18 @@ host=/home/you/intercord/deploy/host/intercord-host.sh
 data=/var/lib/intercord-host
 saved=/var/backups/intercord-host
 person() { "$node" "$root/deploy/host/test/people.mjs" "$work/id-key" /etc/intercord-host/host.env "$work/person" "$@"; }
-said() { grep -F -- "$1" "$work/said" >/dev/null || fail "it does not say: $1"; }
-BACKUP='' CODE=''
-# The block with these commands, found by its first words, as this user.
-guide() { # USER FIRST-WORDS
-    local block
-    block=$(FIRST=$2 python3 - "$root/docs/backup-and-restore.md" <<'PY'
-import os, re, sys, textwrap
-blocks = re.findall(r"^( *)```sh\n(.*?)^ *```$", open(sys.argv[1]).read(), re.M | re.S)
-found = [text for text in (textwrap.dedent(body) for _, body in blocks) if text.startswith(os.environ["FIRST"])]
-assert len(found) == 1, found
-print(found[0], end="")
-PY
-    ) || fail "no single block: $2"
-    printf '%s\n' "${2//$'\n'/ }" >>"$work/used"
-    block=${block//BACKUP/$BACKUP}
-    block=${block//CODE/$CODE}
-    echo "== $block"
-    # Like somebody who goes on only if each command succeeds.
-    (cd /home/you/intercord && runuser -u "$1" -- env "HOME=$(getent passwd "$1" | cut -d: -f6)" "PATH=$PATH" bash -ec "$block") >"$work/said" 2>&1
-}
+here=/home/you/intercord
+# shellcheck source=guide-lib.sh
+. "$root/deploy/host/test/guide-lib.sh"
 
 # The places that the guide names, on one machine that plays all of them.
-useradd --create-home --shell /bin/bash you
+add_you
 cp -r "$build" /home/you/intercord-build
-mkdir -p /home/you/intercord /root/programs/mongodb-linux-x86_64-debian12-8.0.40/bin /path/to /root/.ssh
+mkdir -p /home/you/intercord /root/programs/mongodb-linux-x86_64-debian12-8.0.40/bin
 cp -r "$root/deploy" /home/you/intercord/
 cp "$mongod" /root/programs/mongodb-linux-x86_64-debian12-8.0.40/bin/mongod
 openssl genpkey -algorithm ed25519 -out "$work/id-key"
 openssl pkey -in "$work/id-key" -pubout -outform DER | tail -c 32 >/path/to/signing-public-key
-chmod 755 /home/you
-runuser -u you -- sh -c 'mkdir -m 700 ~/.ssh && ssh-keygen -q -t ed25519 -N "" -f ~/.ssh/id_ed25519 && chmod 600 ~/.ssh/id_ed25519 && echo "StrictHostKeyChecking accept-new" >~/.ssh/config'
-cat /home/you/.ssh/id_ed25519.pub >>/root/.ssh/authorized_keys
-chmod 700 /root /root/.ssh
-chmod 600 /root/.ssh/authorized_keys
-echo '127.0.0.1 community.example' >>/etc/hosts
-systemctl start ssh
 
 echo '== a community in use'
 "$host" install /home/you/intercord-build "$mongod" >/dev/null
@@ -69,7 +45,6 @@ script -qec "'$host' mongo --init --name 'Retro Games' --join open" /dev/null | 
 code=$(sed -nE 's/^    ([A-Za-z0-9_-]{43})$/\1/p' "$work/said")
 rm "$work/said"
 systemctl start intercord-host
-answers() { curl -fsS --retry 30 --retry-delay 1 --retry-all-errors -o /dev/null --unix-socket /run/intercord-gateway/web.sock http://localhost/health 2>/dev/null; }
 answers || fail 'the host does not answer'
 person join "$code"
 person post 'before the backup'
