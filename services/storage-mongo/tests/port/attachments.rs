@@ -4,6 +4,7 @@ use super::message_actions::{
     community, delete, edit, forget_limits, page, page_since, say, sent, ANN,
 };
 use super::*;
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use std::thread;
 
 #[test]
@@ -463,6 +464,33 @@ fn a_repeated_or_refused_upload_adds_no_dimensions() {
     let rows = measured(&db);
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].get_i32("width"), Ok(640));
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn a_picture_that_is_shown_turned_has_the_sides_of_the_turned_one() {
+    let fixture = Fixture::create();
+    let db = fixture.database();
+    let mut port = community(&fixture);
+    // The part that the client keeps, with an orientation of 6.
+    let exif =
+        b"\0\0\0\x1aeXIfMM\0\x2a\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\x06\0\0\0\0\0\0\0\0\0\0";
+    let upright = STANDARD.decode(png(23, 41)).unwrap();
+    let turned = STANDARD.encode([&upright[..], exif].concat());
+    let reply = port.send(picture("ann", "image/png", &turned));
+    let mut request = say("ann", "general", "p1", "");
+    request["attachments"] = json!([reply["attachment"]["id"]]);
+    sent(&mut port, request);
+
+    let [row] = &measured(&db)[..] else {
+        panic!("one picture has one row");
+    };
+    assert_eq!(
+        (row.get_i32("width"), row.get_i32("height")),
+        (Ok(41), Ok(23))
+    );
+    let page = port.send(with(page("bob", "general"), &["dimensions"]));
+    assert_eq!(sides(&page["messages"][0]), [Some((41, 23))]);
 }
 
 #[test]

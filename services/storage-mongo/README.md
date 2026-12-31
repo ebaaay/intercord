@@ -314,7 +314,7 @@ A backup that is removed loses its name first. So a run that is stopped leaves o
 
 It also makes the checks of `--verify`. Exit code 0 means saved, no problems found. With 1 it is saved, but with the problems that stdout names, so keep the older backups. It can then lack attachment files that are lost, damaged or closed to this user, even all of them if their volume is not mounted. Correct the cause and run it again. Exit code 1 also means that the backup is good but an older one could not be removed. With 2 no backup was made, and stderr says why.
 
-A community that still needs `--upgrade` can be saved. The backup keeps it as it is, without the missing steps. One that a newer version has upgraded is refused, and so is a database with a collection that this version does not know, if a row in it can be of this community.
+A community that still needs `--upgrade` can be saved. The backup keeps it as it is, without the missing steps. One that a newer version has upgraded is refused, and so is a database with a collection that this version does not know, if a row in it can be of this community. So if you make daily backups with your own copy of the program, update it together with the worker: one from before [picture dimensions](#running-the-private-port) makes no backup once a picture has them. The [host scripts](../../deploy/host/README.md) use one program for both.
 
 **A backup on the same disk does not survive that disk.** Copy it to another machine, and check the copy there:
 
@@ -424,7 +424,7 @@ Set `INTERCORD_ATTACHMENT_OBJECT_DIR` to an absolute owner-only directory (0700)
 When a PNG, JPEG or WebP is uploaded, the worker reads its width and height from the header, without decoding it. Pages give them to a gateway that asks:
 
 - `message_page` with `"dimensions"` in `with` adds `width` and `height` to each attachment whose dimensions are known, also in `updated`. No other answer has them, because older gateways and clients refuse a field that they do not know. `ping` has `"attachmentDimensions": 1`.
-- They are the sides that the file's header names. The orientation in the EXIF data is not applied. A side can have 16,384 pixels and a picture 40 million, as in the [thumbnail service](../media/README.md). A picture that is larger or cannot be read is stored without dimensions, and its upload is not refused for that. Uploads from before this version have none either.
+- They are the sides of the picture as it is shown. The header names them, and an EXIF orientation from 5 to 8 swaps them. Without a valid orientation the picture counts as not turned. A side can have 16,384 pixels and a picture 40 million, as in the [thumbnail service](../media/README.md). A picture that is larger or cannot be read is stored without dimensions, and its upload is not refused for that. Uploads from before this version have none either.
 - `attachment_dimensions` has one row for each picture, because the rows of `attachments` can hold whole files. MongoDB creates it with the first picture, so an upgrade needs no preparation. The row goes when a deletion withdraws the file. A worker from before dimensions can run beside this one. It leaves the row, which `--verify` notes. Its own `--verify` calls the collection damage and its `--backup` refuses, so use this version for both.
 
 Operators can lower either attachment write limit by adding the corresponding

@@ -240,8 +240,8 @@ retrieval route. The wire contract does not expose object-store credentials.
 
 A host with `"attachmentDimensions": {"version": 1}` in the community metadata
 accepts `dimensions` in the `with` list of `GET /messages`. An attachment whose
-dimensions are known then also has `width` and `height`, in pixels as the file's
-header names them, before any EXIF orientation. Without `with`, nothing mentions
+dimensions are known then also has `width` and `height`, in pixels as the
+picture is shown, after its EXIF orientation. Without `with`, nothing mentions
 them. Pictures from before this, and those that the host could not measure, have
 none, so a client must do without them. Dimensions do not say that a client can
 show the picture: animated ones and ones above the client's own limits have them
