@@ -4,7 +4,7 @@ defmodule Intercord.Gateway.Member.Directory do
   @behaviour Intercord.Gateway.MemberGateway
 
   alias Intercord.Gateway
-  alias Intercord.Gateway.{LiveSocket, MemberGateway, MemberProof, MemberStore}
+  alias Intercord.Gateway.{CommunityIcon, LiveSocket, MemberGateway, MemberProof, MemberStore}
   alias Intercord.Gateway.Member.{CommunityText, Fields, Messages}
   import Intercord.Gateway.Member.Fields, only: [valid_id?: 1]
   import MemberGateway, only: [bearer: 1, body: 1]
@@ -102,6 +102,13 @@ defmodule Intercord.Gateway.Member.Directory do
       metadata =
         if policy.forum_pagination,
           do: Map.put(metadata, :forumPagination, %{version: 1}),
+          else: metadata
+
+      hash = settings["icon"]
+
+      metadata =
+        if policy.community_icon and (is_nil(hash) or CommunityIcon.hash?(hash)),
+          do: Map.put(metadata, :communityIcon, %{version: 1, hash: hash, change: Map.get(config, :media_socket) != nil}),
           else: metadata
 
       {:ok, if(policy.discord_api, do: Map.put(metadata, :memberDiscordApi, policy.discord_api), else: metadata)}
@@ -203,6 +210,7 @@ defmodule Intercord.Gateway.Member.Directory do
              read_state: Map.has_key?(reply, "readState"),
              audit_log: Map.has_key?(reply, "auditLog"),
              typing: Map.has_key?(reply, "typing"),
+             community_icon: reply["communityIcon"] === 1,
              member_directory: directory === 1,
              member_roles: Map.has_key?(reply, "memberRoles"),
              attachment_limits: limits,
@@ -234,9 +242,9 @@ defmodule Intercord.Gateway.Member.Directory do
 
   defp settings(_config) do
     case MemberStore.request(%{op: "settings"}) do
-      {:ok, %{"name" => name, "branding" => %{"version" => 1} = branding}} ->
+      {:ok, %{"name" => name, "branding" => %{"version" => 1} = branding} = reply} ->
         if CommunityText.showable?(name, CommunityText.max_name()),
-          do: {:ok, %{"name" => name, "branding" => showable_branding(branding)}},
+          do: {:ok, %{"name" => name, "branding" => showable_branding(branding), "icon" => Map.get(reply, "icon", false)}},
           else: {:error, 503}
 
       _ ->
@@ -244,20 +252,12 @@ defmodule Intercord.Gateway.Member.Directory do
     end
   end
 
-  # A community works without a description or icon, so a stored one that clients
-  # refuse is left out instead of closing the community to everyone.
+  # Legacy external picture URLs are private configuration, not public metadata.
   defp showable_branding(branding) do
     description = Map.get(branding, "description")
-    icon = Map.get(branding, "icon")
-
-    shown = %{"version" => 1}
-
-    shown =
-      if CommunityText.showable?(description, CommunityText.max_description()),
-        do: Map.put(shown, "description", description),
-        else: shown
-
-    if CommunityText.icon?(icon), do: Map.put(shown, "icon", icon), else: shown
+    if CommunityText.showable?(description, CommunityText.max_description()),
+      do: %{"version" => 1, "description" => description},
+      else: %{"version" => 1}
   end
 
   defp channels_command(%{"revision" => revision, "channels" => channels} = fields, session)
