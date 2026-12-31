@@ -1,9 +1,10 @@
 //! One function for each collection, in alphabetical order. Each is named in
 //! the table in schema.rs.
 use super::{
-    Answer, Asked, Change, Consent, Details, ForumMessage, ForumWrite, Hash, Invited, Logged,
-    Mentioned, Message, MessageReceipt, Moderated, Origin, Owner, Person, Polled, Reads, Settings,
-    Shown, State, Survey, Thread, TimeoutStep, Transfer, Upload, UploadReceipt,
+    Answer, Asked, Change, Consent, Details, EventChange, ForumMessage, ForumWrite, Hash, Invited,
+    Logged, Mentioned, Message, MessageReceipt, Moderated, Origin, Owner, Person, Polled, Reads,
+    ScheduledEvent, Settings, Shown, State, Survey, Thread, TimeoutStep, Transfer, Upload,
+    UploadReceipt,
 };
 use crate::{
     rows::{self, ActionEvent, ActionReceipt},
@@ -13,7 +14,8 @@ use crate::{
         forum::{self, Visibility, POST_CREATED, REPLY_CREATED, THREAD_UPDATED},
         invites, message_actions, message_changes, message_reactions as reactions, pairwise, pins,
         profiles::Profile,
-        read_state, role_commands, search_index, upgrade, valid_id, MAX_GENERATION,
+        read_state, role_commands, scheduled_events, search_index, upgrade, valid_id,
+        MAX_GENERATION,
     },
     Store,
 };
@@ -333,6 +335,7 @@ pub(in crate::worker) fn audit(survey: &mut Survey<'_>, row: &Document) -> Mongo
         automod::EVENT => automod_event(survey, row)?,
         channel_commands::EVENT => channel_event(survey, row)?,
         role_commands::EVENT => role_event(survey, row)?,
+        scheduled_events::EVENT => scheduled_event(survey, row)?,
         role_commands::MEMBER_EVENT => member_role_event(survey, row)?,
         message_actions::DELETE_EVENT => deletion_event(survey, row)?,
         reactions::REMOVE_EVENT => removal_event(survey, row)?,
@@ -376,6 +379,38 @@ fn automod_event(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
 
 pub(in crate::worker) fn automod_rules(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
     survey.automod_revision = automod::stored(survey.layout.scope, row)?.revision;
+    Ok(())
+}
+
+fn scheduled_event(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
+    requested(survey, row, scheduled_events::EVENT)?;
+    let receipt = scheduled_events::receipt(row)?;
+    let intent = text(row, "intent")?;
+    require(attachment::digest_text(intent))?;
+    let change = EventChange {
+        intent: intent.to_owned(),
+        live: receipt.live,
+        channel: receipt.channel.map(|channel| survey.name(&channel)),
+    };
+    let changes = survey.event_changes.entry(receipt.event).or_default();
+    changes.insert(receipt.revision, change);
+    Ok(())
+}
+
+pub(in crate::worker) fn scheduled_events(
+    survey: &mut Survey<'_>,
+    row: &Document,
+) -> MongoResult<()> {
+    let event = scheduled_events::stored(survey.layout.scope, row)?;
+    let interested = event.interested.iter();
+    let found = ScheduledEvent {
+        revision: event.revision,
+        intent: event.intent(),
+        creator: survey.name(&event.creator),
+        channel: event.channel().map(|channel| survey.name(channel)),
+        interested: interested.map(|member| survey.name(member)).collect(),
+    };
+    survey.events.insert(event.id().to_owned(), found);
     Ok(())
 }
 

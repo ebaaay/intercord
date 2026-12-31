@@ -324,6 +324,23 @@ pub fn populate(fixture: &Fixture) -> Port {
         send(super::automod::save("ann", revision, word, rules));
     }
 
+    // An event that somebody changed and two look forward to, and one that was cancelled.
+    let party = scheduled_events::outside("Party", DateTime::now().timestamp_millis() + 86_400_000);
+    let event = send(scheduled_events::create("ann", &party, "event-1"))["event"].clone();
+    let event = event.as_str().unwrap();
+    let gone = send(scheduled_events::create("ann", &party, "event-2"))["event"].clone();
+    let gone = gone.as_str().unwrap();
+    let mut later = party.clone();
+    later["end"] = json!(party["end"].as_i64().unwrap() + 1);
+    for request in [
+        scheduled_events::update("ann", event, (1, "scheduled"), &later, "event-3"),
+        scheduled_events::interest("bob", event, true),
+        scheduled_events::interest("cara", event, true),
+        scheduled_events::update("ann", gone, (1, "cancelled"), &party, "event-4"),
+    ] {
+        send(request);
+    }
+
     // One invite that works, and one that was revoked.
     for request in ["keep", "drop"] {
         send(
@@ -1504,6 +1521,7 @@ fn changed_details_are_found() {
     });
     changed_messages(&fixture, &db);
     changed_settings(&fixture, &db);
+    changed_events(&fixture, &db);
     let role = event("role_changed");
     let unreadable = "audit: rows that the worker cannot read: 1";
     for (field, value) in [
@@ -2150,6 +2168,64 @@ fn changed_messages(fixture: &Fixture, db: &Database) {
     let others = |row: &Document| !bob(row);
     spoil_each(fixture, db, "read_states", left, others, |row| {
         row.insert("revision", 1_i64);
+    });
+}
+
+/// Events, compared with their receipts, the members and the channels.
+fn changed_events(fixture: &Fixture, db: &Database) {
+    let events = "scheduled_events";
+    let unreadable = "rows that the worker cannot read";
+    let zoe = || Bson::from(vec![member('z')]);
+    for (problem, field, value) in [
+        (
+            "events that name an unknown member",
+            "creator",
+            member('z').into(),
+        ),
+        ("events that name an unknown member", "interested", zoe()),
+        (
+            "events that differ from their last change",
+            "revision",
+            1_i64.into(),
+        ),
+        (
+            "events that differ from their last change",
+            "status",
+            "active".into(),
+        ),
+        (unreadable, "status", "completed".into()),
+        (unreadable, "creator", "x".into()),
+        (unreadable, "revision", 2.into()),
+        (
+            unreadable,
+            "interested",
+            vec![member('c'), member('b')].into(),
+        ),
+    ] {
+        let problem = format!("{events}: {problem}: 1");
+        spoil(fixture, db, events, &problem, |rows| {
+            rows[0].insert(field, value.clone());
+        });
+    }
+    let detail = |problem: &str, changes: &[(&str, Bson)]| {
+        let problem = format!("{events}: {problem}: 1");
+        spoil(fixture, db, events, &problem, |rows| {
+            let details = rows[0].get_document_mut("details").unwrap();
+            for (field, value) in changes {
+                details.insert(*field, value.clone());
+            }
+        });
+    };
+    let differ = "events that differ from their last change";
+    detail(differ, &[("name", "Another party".into())]);
+    detail(unreadable, &[("channel", "nowhere".into())]);
+    let elsewhere = [("channel", "nowhere".into()), ("location", Bson::Null)];
+    detail("events in an unknown channel", &elsewhere);
+    let missing = "scheduled_events: events that are missing: 1";
+    spoil(fixture, db, events, missing, Vec::clear);
+    let gap = "audit: changes of events that are missing: 1";
+    spoil(fixture, db, "audit", gap, |rows| {
+        rows.retain(|row| row.get_document("_id").unwrap().get_str("request") != Ok("event-1"));
     });
 }
 

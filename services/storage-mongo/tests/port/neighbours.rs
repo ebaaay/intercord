@@ -12,7 +12,7 @@ const DESCRIPTION: &str = "A community for classic games, hardware and high scor
 /// What members do for themselves. `reactions_remove` is a moderator's, but
 /// Discord's audit log has no entry for it either.
 const NOT_LOGGED: &str = "\
-    attachment_upload consent_ownership forum_post forum_reply join leave mark_read \
+    attachment_upload consent_ownership event_interest forum_post forum_reply join leave mark_read \
     message_edit poll_create poll_end poll_vote post react reactions_remove resume";
 
 fn id(ch: char) -> String {
@@ -208,6 +208,10 @@ fn no_command_reads_the_rows_of_other_communities() {
     let asked = ok(poll())["message"]["id"].clone();
     let asked = asked.as_str().unwrap();
     ok(super::polls::vote("b", asked, &[1]));
+    let soon = DateTime::now().timestamp_millis() + 3_600_000;
+    let party = scheduled_events::outside("Party", soon);
+    let event = ok(scheduled_events::create("a", &party, "e-1"))["event"].clone();
+    let event = event.as_str().unwrap();
     let mut two_roles = role_replace("a", 2, json!([]), json!([]));
     two_roles["roles"].as_array_mut().unwrap().push(
         json!({"id":"helper","name":"Helper","position":2,"color":null,"hoist":false,
@@ -243,6 +247,11 @@ fn no_command_reads_the_rows_of_other_communities() {
         super::polls::end("a", asked),
         poll(),
         json!({"op":"pins","session":hash("b"),"channel":"general"}),
+        scheduled_events::events("b"),
+        scheduled_events::interest("b", event, true),
+        scheduled_events::interested("b", event),
+        scheduled_events::update("a", event, (1, "active"), &party, "e-2"),
+        scheduled_events::create("a", &party, "e-3"),
         json!({"op":"channel_read","session":hash("b"),"channel":"general"}),
         json!({"op":"channel_readers","channel":"general","sessions":[hash("a"),hash("b"),hash("c")]}),
         edit(
@@ -367,7 +376,8 @@ fn no_command_reads_the_rows_of_other_communities() {
     not_logged.sort_unstable();
     assert_eq!(
         logged.join(" "),
-        "apply_timeout automod_save ban create_channel delete_channel forum_update icon_set invite_create \
+        "apply_timeout automod_save ban create_channel delete_channel event_create event_update \
+         forum_update icon_set invite_create \
          invite_revoke kick member_role message_delete move_channel pin remove_timeout \
          replace_channels replace_roles role_create role_delete role_move role_update \
          sync_channel_permissions transfer_ownership unban update_channel \

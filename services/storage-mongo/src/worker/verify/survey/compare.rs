@@ -1,7 +1,7 @@
 //! Compare the rows with each other, once all have been read.
 use super::{
-    Asked, Change, Details, ForumWrite, Hash, Moderated, Name, State, Survey, TimeoutStep, Upload,
-    Votes, NEWEST_MESSAGES, NO_ROW, UNREADABLE,
+    Asked, Change, Details, EventChange, ForumWrite, Hash, Moderated, Name, State, Survey,
+    TimeoutStep, Upload, Votes, NEWEST_MESSAGES, NO_ROW, UNREADABLE,
 };
 use crate::worker::{
     attachment,
@@ -9,6 +9,7 @@ use crate::worker::{
     mentions::MENTIONS,
     pins::MAX_PINS,
     polls::{POLLS, VOTES},
+    scheduled_events::MAX_EVENTS,
     search_index, upgrade, MAX_MEMBERS,
 };
 use base64::{engine::general_purpose::STANDARD, Engine as _};
@@ -61,6 +62,7 @@ impl Survey<'_> {
             self.settings(),
             self.icon(),
             self.automod(),
+            self.events(),
             self.roles(),
             self.people(),
             self.owner(),
@@ -149,6 +151,33 @@ impl Survey<'_> {
                 found.push((
                     "message_pins",
                     "pins that an older worker left when it deleted their message",
+                ));
+            }
+        }
+        let channels = self.config.iter().flat_map(|config| &config.channels);
+        let other = channels.filter(|channel| channel.kind != "voice");
+        let other: HashSet<_> = other.filter_map(|one| self.names.get(&one.id)).collect();
+        for event in self.events.values() {
+            if event
+                .channel
+                .is_some_and(|channel| other.contains(&channel))
+            {
+                found.push((
+                    "scheduled_events",
+                    "events that nobody sees, because an older worker changed the type of their channel",
+                ));
+            }
+            if (event.channel).is_some_and(|channel| self.removed.contains_key(&channel)) {
+                found.push((
+                    "scheduled_events",
+                    "events that an older worker left when it deleted their channel",
+                ));
+            }
+            let gone = |member: &Name| self.people.get(member).is_some_and(|one| !one.active);
+            if event.interested.iter().any(gone) {
+                found.push((
+                    "scheduled_events",
+                    "interest of former members, which an older worker left",
                 ));
             }
         }
@@ -305,6 +334,52 @@ impl Survey<'_> {
         );
         let missing = !saves.into_iter().eq(1..=self.automod_revision);
         missing.then_some(problem).into_iter().collect()
+    }
+
+    /// Every change of an event has its receipt, and an event is there until it
+    /// ends or its channel goes.
+    fn events(&self) -> Vec<Problem> {
+        const EVENTS: &str = "scheduled_events";
+        let mut problems = Vec::new();
+        let removed = |channel: Option<Name>| {
+            channel.is_some_and(|channel| self.removed.contains_key(&channel))
+        };
+        let channels = self.config.iter().flat_map(|config| &config.channels);
+        let there: HashSet<_> = channels.filter_map(|one| self.names.get(&one.id)).collect();
+        for (id, event) in &self.events {
+            let changes = self.event_changes.get(id);
+            let last = changes.and_then(BTreeMap::last_key_value);
+            let same = |(revision, change): (&i64, &EventChange)| {
+                *revision == event.revision && change.intent == event.intent
+            };
+            if !last.is_some_and(same) {
+                problems.push((EVENTS, "events that differ from their last change"));
+            }
+            let mut members = event.interested.iter().chain([&event.creator]);
+            if members.any(|member| !self.people.contains_key(member)) {
+                problems.push((EVENTS, "events that name an unknown member"));
+            }
+            let known = |channel: Name| there.contains(&channel) || removed(Some(channel));
+            if self.config.is_some() && !event.channel.is_none_or(known) {
+                problems.push((EVENTS, "events in an unknown channel"));
+            }
+        }
+        let live = self.events.values().filter(|event| !removed(event.channel));
+        if live.count() > MAX_EVENTS {
+            problems.push((EVENTS, "more than 100 events"));
+        }
+        for (id, changes) in &self.event_changes {
+            let Some((last, change)) = changes.last_key_value() else {
+                continue;
+            };
+            if !changes.keys().copied().eq(1..=*last) {
+                problems.push(("audit", "changes of events that are missing"));
+            }
+            if change.live && !removed(change.channel) && !self.events.contains_key(id) {
+                problems.push((EVENTS, "events that are missing"));
+            }
+        }
+        problems
     }
 
     fn roles(&self) -> Vec<Problem> {

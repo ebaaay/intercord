@@ -44,7 +44,7 @@ The names are those of [Discord's audit log](https://docs.discord.com/developers
 | `id` | always | Decimal string. The upper bits are milliseconds since 2015, as in Discord's IDs |
 | `action_type` | always | Discord's number. A client shows a type it does not know as "other" |
 | `user_id` | always | The member who did it, or null for the host itself |
-| `target_id` | always | The member, role, channel, invite or thread, or null |
+| `target_id` | always | The member, role, channel, invite, event or thread, or null |
 | `options` | if it has one | `channel_id`, and `count` as a decimal string |
 | `reason` | if given | One line of 1 to 512 characters |
 | `changes` | if any | 1 to 25 changes |
@@ -62,6 +62,7 @@ The names are those of [Discord's audit log](https://docs.discord.com/developers
 | 40, 42 | Invite made, revoked |
 | 72 | Author of a message that someone else deleted |
 | 74, 75 | Author of a message that was pinned, unpinned. The one change has the key `message_id`, which Discord has in `options` |
+| 100, 101 | Scheduled event made, changed. Starting, ending and cancelling it are changes of `status` |
 | 111 | Thread that was pinned, locked or archived, or not any more |
 | 140, 141, 142 | Rule of automatic moderation made, changed, deleted. Its lists are in keys such as `$add_keyword_filter` and `$remove_keyword_filter` |
 | 143 | Author of a text that automatic moderation refused. `user_id` is null, `reason` is the rule's name, and the text is not kept |

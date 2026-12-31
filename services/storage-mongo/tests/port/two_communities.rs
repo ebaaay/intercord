@@ -4,8 +4,8 @@ use super::{
     apply_timeout, attachment_get, attachment_upload, automod, canonical, check, command,
     community_icon, forum_channels, forum_list, forum_post, forum_reply, forum_tags, forum_thread,
     forum_thread_page, forum_update, hash, init, kick, number, polls, post, proof,
-    proof_with_discord, renumber, replace_channels, role_replace, set_counter, test_nonce, Checked,
-    Fixture, Port, COMMUNITY, ORIGIN,
+    proof_with_discord, renumber, replace_channels, role_replace, scheduled_events, set_counter,
+    test_nonce, Checked, Fixture, Port, COMMUNITY, ORIGIN,
 };
 use mongodb::{
     bson::{doc, spec::BinarySubtype, Binary, DateTime, Document, RawDocumentBuf},
@@ -34,7 +34,7 @@ pub const WORKER_RIGHTS: &[&str] = &[
 
 /// Everything a community stores. The second community must have a row in each,
 /// or an unchanged snapshot would say nothing about that collection.
-const COLLECTIONS: [&str; 36] = [
+const COLLECTIONS: [&str; 37] = [
     "attachment_nonces",
     "attachments",
     "audit",
@@ -69,6 +69,7 @@ const COLLECTIONS: [&str; 36] = [
     "reaction_limits",
     "read_states",
     "role_config",
+    "scheduled_events",
     "thread_sources",
     "upgrades",
 ];
@@ -371,6 +372,8 @@ fn foreign_session(port: &mut Port, seed: &str) {
         react(seed, "general", "msg-1", true),
         pin(seed, "general", "msg-1", true),
         json!({"op":"pins","session":hash(seed),"channel":"general"}),
+        owned("events", seed),
+        scheduled_events::interest(seed, "e-1", true),
         owned("auth", seed),
         owned("channels", seed),
         owned("ownership", seed),
@@ -688,6 +691,21 @@ fn communities_sharing_a_database_stay_separate() {
         assert_eq!(voted["poll"]["voters"], 1, "{voted}");
     }
 
+    // The same request makes another event in each, and Bob looks forward to both.
+    let party = scheduled_events::outside("Party", DateTime::now().timestamp_millis() + 3_600_000);
+    let [event_one, event_two] = [(&mut one, "1"), (&mut two, "2")].map(|(port, n)| {
+        let request = scheduled_events::create(&format!("ann-{n}"), &party, "party");
+        let event = scheduled_events::created(port, request);
+        let interest = scheduled_events::interest(&format!("bob-{n}"), &event, true);
+        assert_eq!(port.send(interest)["changed"], true);
+        event
+    });
+    assert_ne!(event_one, event_two);
+    one.reject(
+        scheduled_events::interested("ann-1", &event_two),
+        "not_found",
+    );
+
     keep_proofs(&db);
     let second = snapshot(&fixture, &db, SECOND);
     for name in COLLECTIONS {
@@ -732,6 +750,13 @@ fn communities_sharing_a_database_stay_separate() {
     );
     let gone = one.send(pin("ann-1", "news", "msg-1", false));
     assert_eq!(gone["changed"], true, "{gone}");
+    let uninterested = scheduled_events::interest("bob-1", &event_one, false);
+    assert_eq!(one.send(uninterested)["changed"], true);
+    let cancel = (1, "cancelled");
+    let cancel = scheduled_events::update("ann-1", &event_one, cancel, &party, "cancel");
+    assert_eq!(one.send(cancel)["revision"], 2);
+    // Its row went with the end, so another event takes its place.
+    scheduled_events::created(&mut one, scheduled_events::create("ann-1", &party, "next"));
     let mut seen = json!({"op":"message_page","session":hash("ann-2"),"channel":"news"});
     seen["with"] = json!(["reactions", "pins", "mentions"]);
     let seen = two.send(seen);
