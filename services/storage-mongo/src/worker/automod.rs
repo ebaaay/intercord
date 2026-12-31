@@ -489,7 +489,7 @@ mod tests {
     /// and the names that a person has at Discord.
     const NOT_CHECKED: &str =
         "apply_timeout.reason attachment_upload.filename automod_save.rules ban.reason \
-        create_channel.forum create_channel.name delete_channel.name icon_set.from icon_set.image icon_set.source join.profile kick.reason \
+        create_channel.forum create_channel.name delete_channel.name forum_post.source icon_set.from icon_set.image icon_set.source join.profile kick.reason \
         move_channel.from move_channel.to remove_timeout.reason replace_channels.channels \
         replace_roles.channels replace_roles.roles resume.profile role_create.name role_move.from \
         role_move.to role_update.from role_update.to search.content \

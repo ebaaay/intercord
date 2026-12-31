@@ -360,7 +360,11 @@ fn forum_listing_filters_sorts_and_binds_cursors() {
         forum_list_archived("forum-owner", "help", true, Some(1), Some(&legacy_open)),
         "invalid",
     );
-    port.reject(forum_list("forum-member", "general"), "denied");
+    assert_eq!(
+        port.send(forum_list("forum-member", "general")),
+        json!({"ok":true, "threads":[], "nextCursor":null, "replay":false}),
+    );
+    port.reject(forum_list("forum-member", "missing"), "denied");
     port.reject(forum_thread("forum-member", "thread-0"), "invalid");
     port.reject(forum_thread("forum-member", "thread-999"), "not_found");
     assert_eq!(counter_next(&fixture.database()), last);

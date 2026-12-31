@@ -119,6 +119,12 @@ fn no_command_reads_the_rows_of_other_communities() {
     ok(forum_reply("b", &thread, &test_nonce(), "Reply"));
     let hello = ok(post("b", "Hello"))["message"]["id"].clone();
     let hello = hello.as_str().unwrap();
+    ok(super::text_threads::start(
+        "a",
+        "general",
+        &test_nonce(),
+        Some(hello),
+    ));
     // The first edit, deletion and ban each create a collection.
     let slip = ok(say("b", "general", "slip", "Slip"))["message"]["id"].clone();
     ok(edit("b", "general", hello, "e-1", "Hello all"));

@@ -1221,7 +1221,16 @@ impl Survey<'_> {
                 problems.push(("forum_messages", "first messages that are missing"));
                 post.insert(None);
             }
-            if states.get(id).map_or(State::default(), |last| last.1) != thread.state {
+            let mut state = states.get(id).map_or(State::default(), |last| last.1);
+            if thread.text
+                && self
+                    .thread_updates
+                    .get(id)
+                    .is_some_and(|last| last.1 < thread.activity_order)
+            {
+                state.archived = false;
+            }
+            if state != thread.state {
                 problems.push((
                     "forum_threads",
                     "threads that differ from their last update",
@@ -1233,7 +1242,28 @@ impl Survey<'_> {
             {
                 problems.push(("forum_threads", "threads with replies or updates missing"));
             }
+            if thread
+                .source
+                .is_some_and(|seq| self.thread_sources.get(&(thread.channel, seq)) != Some(id))
+            {
+                problems.push(("thread_sources", "source links that are missing"));
+            }
             order = order.max(thread.activity_order).max(thread.created_order);
+        }
+
+        for ((channel, seq), id) in &self.thread_sources {
+            let key = (*channel, *seq);
+            if self
+                .threads
+                .get(id)
+                .is_none_or(|thread| (thread.channel, thread.source) != (*channel, Some(*seq)))
+                || !(self.messages.contains_key(&key) || self.deleted.contains_key(&key))
+            {
+                problems.push((
+                    "thread_sources",
+                    "source links without their thread or message",
+                ));
+            }
         }
 
         for (write, message) in &writes {

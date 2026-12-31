@@ -50,6 +50,7 @@ pub mod schema;
 mod search;
 mod search_index;
 mod session;
+mod text_threads;
 mod upgrade;
 mod verify;
 mod voice;

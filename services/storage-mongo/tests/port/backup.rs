@@ -210,7 +210,7 @@ fn a_community_in_use_can_be_saved() {
     assert_eq!(manifest["worker"], 1);
     assert_eq!(
         manifest["upgrades"],
-        json!(["attach-files", "message-search"])
+        json!(["attach-files", "message-search", "text-threads"])
     );
     assert_eq!(manifest["origin"], ORIGIN);
     assert_eq!(manifest["community"], COMMUNITY);
@@ -264,8 +264,11 @@ fn a_community_in_use_can_be_saved() {
         upgrades.find_one_and_delete(doc! {"_id.community":COMMUNITY,"_id.upgrade":"attach-files"});
     let finished = own.run().checked().unwrap();
     let (path, manifest) = saved(&fixture, &target);
-    assert_eq!(manifest["upgrades"], json!(["message-search"]));
-    assert_eq!(rows(&path, "upgrades").len(), 1);
+    assert_eq!(
+        manifest["upgrades"],
+        json!(["message-search", "text-threads"])
+    );
+    assert_eq!(rows(&path, "upgrades").len(), 2);
     upgrades.insert_one(finished).run().checked();
 }
 
@@ -663,6 +666,7 @@ const LASTING: &[(&str, &str)] = &[
     ("ownership", "revision"),
     ("policies", "joins"),
     ("role_config", "revision"),
+    ("thread_sources", ""),
 ];
 
 #[test]

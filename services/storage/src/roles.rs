@@ -30,6 +30,9 @@ pub const READ_MESSAGE_HISTORY: u64 = 1 << 16;
 pub const CONNECT: u64 = 1 << 20;
 pub const SPEAK: u64 = 1 << 21;
 pub const MANAGE_ROLES: u64 = 1 << 28;
+pub const MANAGE_THREADS: u64 = 1 << 34;
+pub const CREATE_PUBLIC_THREADS: u64 = 1 << 35;
+pub const SEND_MESSAGES_IN_THREADS: u64 = 1 << 38;
 pub const MODERATE_MEMBERS: u64 = 1 << 40;
 /// Needed to pin since 23 February 2026, when Discord took it out of `MANAGE_MESSAGES`.
 pub const PIN_MESSAGES: u64 = 1 << 51;
@@ -55,6 +58,9 @@ const ROLE_EDITOR_BITS: u64 = CREATE_INSTANT_INVITE
     | CONNECT
     | SPEAK
     | MANAGE_ROLES
+    | MANAGE_THREADS
+    | CREATE_PUBLIC_THREADS
+    | SEND_MESSAGES_IN_THREADS
     | MODERATE_MEMBERS
     | PIN_MESSAGES
     | BYPASS_SLOWMODE;
@@ -70,9 +76,7 @@ pub const MANAGE_GUILD_EXPRESSIONS: u64 = 1 << 30;
 pub const USE_APPLICATION_COMMANDS: u64 = 1 << 31;
 pub const REQUEST_TO_SPEAK: u64 = 1 << 32;
 pub const MANAGE_EVENTS: u64 = 1 << 33;
-pub const CREATE_PUBLIC_THREADS: u64 = 1 << 35;
 pub const CREATE_PRIVATE_THREADS: u64 = 1 << 36;
-pub const SEND_MESSAGES_IN_THREADS: u64 = 1 << 38;
 pub const CREATE_GUILD_EXPRESSIONS: u64 = 1 << 43;
 pub const CREATE_EVENTS: u64 = 1 << 44;
 

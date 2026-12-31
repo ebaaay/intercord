@@ -13,6 +13,7 @@ use super::{
     rows,
     schema::{collection, collections, IndexState},
     search_index::{SEARCH, STEP as MESSAGE_SEARCH},
+    text_threads::SOURCES,
     verify::survey::read,
 };
 use crate::{Store, StoreError};
@@ -79,6 +80,14 @@ const STEPS: &[Step] = &[
         oldest_worker: 1,
         collections: &[SEARCH],
         repeat: |store| store.fill_search(),
+        once: |_, _| Ok(()),
+    },
+    Step {
+        name: "text-threads",
+        required: false,
+        oldest_worker: 1,
+        collections: &[SOURCES, "forum_threads"],
+        repeat: |_| Ok(()),
         once: |_, _| Ok(()),
     },
 ];

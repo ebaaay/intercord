@@ -31,7 +31,7 @@ const SEEDED: [&str; 5] = [
 /// Every collection and index that a community needs, by the server's names.
 /// Written out by hand on purpose. The table in schema.rs drives `--init`, the
 /// checks and the other tests, so an entry lost there would go unnoticed.
-const EXPECTED: [(&str, &[&str]); 33] = [
+const EXPECTED: [(&str, &[&str]); 34] = [
     ("attachment_nonces", &[]),
     ("attachments", &[]),
     (
@@ -50,7 +50,10 @@ const EXPECTED: [(&str, &[&str]); 33] = [
     ("community_settings", &[]),
     ("forum_messages", &[]),
     ("forum_nonces", &[]),
-    ("forum_threads", &[]),
+    ("forum_threads", &[
+        "_id.origin_1__id.community_1_channel_1_archived_1_pinned_-1_activityOrder_-1__id.thread_-1",
+        "_id.origin_1__id.community_1_channel_1_archived_1_pinned_-1_createdOrder_-1__id.thread_-1",
+    ]),
     ("invites", &[]),
     ("member_profiles", &[]),
     ("member_timeouts", &[]),
@@ -87,6 +90,7 @@ const EXPECTED: [(&str, &[&str]); 33] = [
     ("reaction_limits", &[]),
     ("read_states", &[]),
     ("role_config", &[]),
+    ("thread_sources", &[]),
     ("upgrades", &[]),
 ];
 
@@ -337,7 +341,7 @@ fn creates_what_the_worker_needs() {
         // The first entry describes the collection, then its index on _id.
         let rows = found[name].len() - 2 - indexes.len();
         // One for each step of `--upgrade`.
-        let steps = usize::from(name == "upgrades");
+        let steps = 2 * usize::from(name == "upgrades");
         assert_eq!(rows, usize::from(SEEDED.contains(&name)) + steps, "{name}");
     }
 
@@ -407,6 +411,7 @@ fn the_worker_requires_all_but_five_entries() {
             "ownership",
             "reaction_limits",
             "read_states",
+            "thread_sources",
         ];
         fixture.rename(name, "elsewhere");
         if name == "message_search" {
@@ -427,7 +432,7 @@ fn the_worker_requires_all_but_five_entries() {
                 .find(|found| found.options.as_ref().unwrap().name.as_deref() == Some(index))
                 .unwrap();
             rows.drop_index(index).run().checked();
-            if ["messages", "nonces", "bans"].contains(&name) {
+            if ["messages", "nonces", "bans", "forum_threads"].contains(&name) {
                 let advice = advice(&fixture);
                 assert_eq!(advice.lines().count(), 1, "{advice}");
                 // The printed command makes the index that was missing.
@@ -700,7 +705,7 @@ fn two_runs_at_once() {
         for name in SEEDED {
             let rows = db.collection::<Document>(name);
             // One for each step of `--upgrade`.
-            let steps = u64::from(name == "upgrades") + 1;
+            let steps = 2 * u64::from(name == "upgrades") + 1;
             assert_eq!(rows.count_documents(doc! {}).run().checked(), 2 * steps);
         }
         release(&admin);
