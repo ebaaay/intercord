@@ -574,7 +574,8 @@ pub fn release(admin: &Database) {
 
 /// Wait until a command is held. False if the process ended first.
 pub fn held(admin: &Database, child: &mut Child, count: i64) -> bool {
-    let deadline = Instant::now() + Duration::from_secs(30);
+    // A restore of many rows takes a while on a slow machine.
+    let deadline = Instant::now() + Duration::from_secs(120);
     while Instant::now() < deadline {
         if child.try_wait().unwrap().is_some() {
             return false;
@@ -588,7 +589,7 @@ pub fn held(admin: &Database, child: &mut Child, count: i64) -> bool {
             return true;
         }
     }
-    panic!("init neither ended nor reached the next step");
+    panic!("the command neither ended nor reached the next step");
 }
 
 #[test]

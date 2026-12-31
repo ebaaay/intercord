@@ -1,7 +1,7 @@
 //! `intercord-mongo --restore` against a real server.
 use super::{
     backup::{names, reseal, rows, said, saved, target},
-    init::contents,
+    init::{contents, held, hold, release},
     verify::populate,
     *,
 };
@@ -12,7 +12,9 @@ use std::{
     fs::{DirBuilder, File},
     os::unix::fs::{DirBuilderExt, PermissionsExt},
     path::{Path, PathBuf},
-    process::Command,
+    process::{Child, Command, Output},
+    thread,
+    time::Duration,
 };
 
 const OTHER: &str = "0194ad36-298f-7b7a-aee5-a860e50fef99";
@@ -117,6 +119,25 @@ impl Source {
         }
     }
 
+    /// Nobody can use a restore that stopped, and it stays as it is. True if it
+    /// never began.
+    #[track_caller]
+    fn closed(&self, place: &Fixture, other: &Rows) -> bool {
+        let db = place.database();
+        let now = stored(&db);
+        for (name, rows) in other {
+            assert!(rows.iter().all(|row| now[name].contains(row)), "{name}");
+        }
+        if now == *other {
+            assert!(names(&place.dir.join("objects")).is_empty());
+            return true;
+        }
+        locked(place);
+        refused(restore(place, &self.backup), UNFINISHED);
+        assert!(stored(&db) == now);
+        false
+    }
+
     /// All of it is there, byte for byte, beside what was there before.
     #[track_caller]
     fn complete(&self, place: &Fixture, other: &Rows) {
@@ -140,6 +161,22 @@ impl Source {
         let output = command(place).arg("--verify").output().unwrap();
         assert_eq!(output.status.code(), Some(0), "{}", said(&output));
         check(place, true);
+    }
+}
+
+/// Remove this community by hand, as only a test may.
+fn clear(place: &Fixture) {
+    let ours = ["_id", "_id.scope", "_id.member"].map(|at| {
+        doc! {format!("{at}.origin"):ORIGIN,format!("{at}.community"):COMMUNITY}
+    });
+    let db = place.database();
+    for collection in collections() {
+        let rows = db.collection::<Document>(collection.name);
+        rows.delete_many(doc! {"$or":ours.to_vec()}).run().checked();
+    }
+    let objects = place.dir.join("objects");
+    for name in names(&objects) {
+        fs::remove_file(objects.join(name)).unwrap();
     }
 }
 
@@ -362,6 +399,352 @@ fn a_refused_restore_changes_nothing() {
     fs::remove_file(objects.join(name)).unwrap();
 
     assert!(contents(&db) == before && names(&objects).is_empty());
+}
+
+/// A place with another community, where the server can fail on purpose.
+struct Trial {
+    source: Source,
+    place: Fixture,
+    admin: Database,
+    other: Rows,
+}
+
+/// The last write, which opens the community. Before it come one that finds
+/// nothing, the mark and each other collection.
+fn last() -> i32 {
+    collections().len() as i32 + 1
+}
+
+impl Trial {
+    fn create() -> Self {
+        let place = Fixture::empty(&["enableTestCommands=1"]);
+        assert!(place.open(OTHER, "Other"));
+        let (admin, other) = (place.admin(), stored(&place.database()));
+        let source = Source::create();
+        Self {
+            source,
+            place,
+            admin,
+            other,
+        }
+    }
+
+    /// Restore, and do something while the server holds this write.
+    fn during(&self, backup: &Path, write: i32, act: impl Fn(&mut Child)) -> Output {
+        self.holding(&["insert", "update"], write, 250, backup, act)
+    }
+
+    fn holding(
+        &self,
+        commands: &[&str],
+        first: i32,
+        milliseconds: i32,
+        backup: &Path,
+        act: impl Fn(&mut Child),
+    ) -> Output {
+        let count = hold(&self.admin, commands, first, milliseconds);
+        let mut cmd = restore(&self.place, backup);
+        let mut child = cmd
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        assert!(held(&self.admin, &mut child, count), "too few writes");
+        act(&mut child);
+        release(&self.admin);
+        child.wait_with_output().unwrap()
+    }
+
+    /// Kill a restore after this time. If it is open then, all of it is there.
+    /// The process can end a moment after its last write. Returns whether it was
+    /// killed and open.
+    fn killed_after(&self, wait: Duration) -> bool {
+        let mut cmd = restore(&self.place, &self.source.backup);
+        let cmd = cmd.stdout(Stdio::null()).stderr(Stdio::null());
+        let mut child = cmd.spawn().unwrap();
+        thread::sleep(wait);
+        child.kill().unwrap();
+        let ended = child.wait().unwrap().success();
+        // The server still carries out what it has received.
+        thread::sleep(Duration::from_millis(200));
+        let policies = self.place.database().collection::<Document>("policies");
+        let policy = policies.find_one(doc! {"_id":key()}).run().checked();
+        let open = policy.is_some_and(|row| !row.contains_key("restoring"));
+        assert!(open || !ended);
+        if open {
+            self.complete();
+        } else {
+            self.source.closed(&self.place, &self.other);
+            clear(&self.place);
+        }
+        open && !ended
+    }
+
+    /// Restore while each of these commands fails after the first ones.
+    fn failing(&self, commands: &[&str], first: i32, fault: Document) -> Output {
+        let mut data = doc! {"failCommands":commands};
+        data.extend(fault);
+        self.place.fail_commands(doc! {"skip":first}, data);
+        let output = restore(&self.place, &self.source.backup).output().unwrap();
+        release(&self.admin);
+        output
+    }
+
+    /// It stopped halfway for this reason, says what to do and is closed.
+    #[track_caller]
+    fn stopped(&self, output: &Output, reason: &str) {
+        let said = said(output);
+        assert_eq!(output.status.code(), Some(2), "{said}");
+        assert!(
+            said.contains(&format!("The restore stopped: {reason}.\n{UNFINISHED}")),
+            "{said}"
+        );
+        assert!(!said.contains("Nothing was restored."), "{said}");
+        self.source.closed(&self.place, &self.other);
+        clear(&self.place);
+    }
+
+    #[track_caller]
+    fn complete(&self) {
+        self.source.complete(&self.place, &self.other);
+        clear(&self.place);
+    }
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn killed_at_every_write_it_stays_closed() {
+    let trial = Trial::create();
+    for write in 0..=last() {
+        trial.during(&trial.source.backup, write, |child| child.kill().unwrap());
+        // The server still carries out what it was holding.
+        thread::sleep(Duration::from_millis(400));
+        if write == last() {
+            trial.complete();
+        } else {
+            let nothing = trial.source.closed(&trial.place, &trial.other);
+            assert_eq!(nothing, write == 0);
+            clear(&trial.place);
+        }
+    }
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn stopped_by_a_fault_it_stays_closed() {
+    let mut trial = Trial::create();
+    // Killed at any moment, also between two files.
+    for wait in (0..600).step_by(60) {
+        trial.killed_after(Duration::from_millis(wait));
+    }
+    // The connection is gone from this write on, or the server's disk is full.
+    let reason = "MongoDB is not available, has no space left or refused a request";
+    for write in [1, 2, last() - 1] {
+        for fault in [doc! {"closeConnection":true}, doc! {"errorCode":14031}] {
+            if write == 1 {
+                // The mark itself: nothing has begun, so nothing is unfinished.
+                let output = trial.failing(&["insert", "update"], write, fault);
+                let said = said(&output);
+                assert!(!said.contains(UNFINISHED), "{said}");
+                assert!(said.ends_with("\nNothing was restored.\n"), "{said}");
+                assert!(trial.source.closed(&trial.place, &trial.other));
+                continue;
+            }
+            trial.stopped(&trial.failing(&["insert", "update"], write, fault), reason);
+        }
+    }
+    // The last write is lost, or only the answer to it.
+    for (fault, arrives) in [
+        (doc! {"closeConnection":true}, false),
+        (doc! {"writeConcernError":{"code":64,"errmsg":"lost"}}, true),
+    ] {
+        let output = trial.failing(&["update"], 1, fault);
+        assert_eq!(output.status.code(), Some(2), "{}", said(&output));
+        assert!(
+            said(&output).ends_with("If not, it says what to do.\n"),
+            "{}",
+            said(&output)
+        );
+        if arrives {
+            trial.complete();
+        } else {
+            assert!(!trial.source.closed(&trial.place, &trial.other));
+            clear(&trial.place);
+        }
+    }
+    // No space for the longer file.
+    let real = restore(&trial.place, &trial.source.backup);
+    let mut full = Command::new("bash");
+    full.env_clear()
+        .envs(real.get_envs().filter_map(|(k, v)| Some((k, v?))))
+        .args(["-c", "trap '' XFSZ; ulimit -f 1; exec \"$@\"", "-"])
+        .arg(real.get_program())
+        .args(real.get_args());
+    let full = full.output().unwrap();
+    trial.stopped(
+        &full,
+        "an attachment file could not be written: file too large",
+    );
+    // The server is gone before the mark is written.
+    let count = hold(&trial.admin, &["insert"], 0, 2_000);
+    let mut cmd = restore(&trial.place, &trial.source.backup);
+    let cmd = cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = cmd.spawn().unwrap();
+    assert!(held(&trial.admin, &mut child, count));
+    trial.place.stop();
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(2), "{}", said(&output));
+    let reason = "if it names no unfinished restore, run this again.";
+    assert!(said(&output).contains(reason), "{}", said(&output));
+    trial.place.start();
+    assert!(trial.source.closed(&trial.place, &trial.other));
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn a_change_during_a_restore_is_noticed() {
+    let trial = Trial::create();
+    // The backup, after it was proven: before and while it is written.
+    let bad = trial.place.dir.join("bad");
+    for write in [1, 2] {
+        copy(&trial.source.backup, &bad);
+        let output = trial.during(&bad, write, |_| {
+            // A time by a millisecond, which no other check notices.
+            let path = bad.join("rows/proofs.bson");
+            let mut bytes = fs::read(&path).unwrap();
+            let at = bytes.windows(8).position(|name| name == b"expires\0");
+            bytes[at.unwrap() + 8] ^= 1;
+            fs::write(path, bytes).unwrap();
+        });
+        trial.stopped(
+            &output,
+            "the backup could not be read, or changed meanwhile",
+        );
+    }
+    // Something removes a row that nothing else refers to.
+    let output = trial.during(&trial.source.backup, last() - 1, |_| {
+        let reads = trial.place.database().collection::<Document>("read_states");
+        let gone = reads.delete_one(doc! {}).run().checked();
+        assert_eq!(gone.deleted_count, 1);
+    });
+    trial.stopped(
+        &output,
+        "MongoDB does not hold what the backup holds in read_states",
+    );
+    let output = restore(&trial.place, &trial.source.backup)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0), "{}", said(&output));
+    trial.complete();
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn all_of_it_is_compared() {
+    let trial = Trial::create();
+    let db = trial.place.database();
+    // One more row in every collection. Those that expire are not compared, and
+    // the join policy is not there yet.
+    let compared = collections().into_iter().map(|collection| collection.name);
+    let compared: Vec<_> = compared
+        .filter(|name| !["policies", "proofs"].contains(name))
+        .collect();
+    let mut id = key();
+    id.insert("extra", "x");
+    // The server holds each write that follows too, but not this kind.
+    let writes = ["insert", "update"];
+    let output = trial.holding(&writes, last() - 1, 3_000, &trial.source.backup, |_| {
+        for name in &compared {
+            let rows = db.collection::<Document>(name);
+            let row = rows.find_one_and_update(doc! {"_id":&id}, doc! {"$set":{"x":1}});
+            row.upsert(true).run().checked();
+        }
+    });
+    let every = compared.join(", ");
+    let reason = format!("MongoDB does not hold what the backup holds in {every}");
+    trial.stopped(&output, &reason);
+
+    // A file goes away once all are written.
+    let objects = trial.place.dir.join("objects");
+    let gone = std::cell::Cell::new(false);
+    for step in 0.. {
+        let lists = ["listCollections"];
+        let output = trial.holding(&lists, step, 250, &trial.source.backup, |_| {
+            if let [name, _] = &names(&objects)[..] {
+                fs::remove_file(objects.join(name)).unwrap();
+                gone.set(true);
+            }
+        });
+        if gone.get() {
+            assert!(said(&output).contains("PROBLEM attachments: files that are missing: 1"));
+            trial.stopped(&output, "what was written has the problems above");
+            break;
+        }
+        assert_eq!(output.status.code(), Some(0), "{}", said(&output));
+        trial.complete();
+    }
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn a_restore_opens_only_what_it_wrote() {
+    let trial = Trial::create();
+    let db = trial.place.database();
+    let policies = db.collection::<Document>("policies");
+    let marked = || policies.find_one(doc! {"_id":key()}).run().checked();
+    let first = std::cell::RefCell::new(None);
+    trial.during(&trial.source.backup, last(), |_| {
+        *first.borrow_mut() = marked();
+    });
+    clear(&trial.place);
+    let first = first.into_inner().unwrap();
+    assert!(first.contains_key("restoring"));
+    // The mark of another run is there when the policy is about to replace it.
+    let output = trial.holding(&["update"], 1, 2_000, &trial.source.backup, |_| {
+        assert_ne!(marked().unwrap(), first);
+        let replaced = policies.find_one_and_replace(doc! {"_id":key()}, &first);
+        assert!(replaced.run().checked().is_some());
+    });
+    assert_eq!(output.status.code(), Some(2), "{}", said(&output));
+    assert_eq!(marked().unwrap(), first);
+    locked(&trial.place);
+    clear(&trial.place);
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn more_rows_than_one_batch_come_back() {
+    let trial = Trial::create();
+    let large = trial.place.dir.join("large");
+    copy(&trial.source.backup, &large);
+    reseal(&large, "audit_log", |_, rows| {
+        // Its number is the time and then 22 bits of chance.
+        let row = rows[0].clone();
+        let time = row.get_document("_id").unwrap().get_i64("entry").unwrap() >> 22 << 22;
+        *rows = (1..=10_001)
+            .map(|chance| {
+                let mut row = row.clone();
+                let id = row.get_document_mut("_id").unwrap();
+                id.insert("entry", time | chance);
+                row
+            })
+            .collect();
+    });
+    let mut expected: Vec<_> = rows(&large, "audit_log")
+        .into_iter()
+        .map(RawDocumentBuf::into_bytes)
+        .collect();
+    expected.sort();
+    // One write more than usual, so they were sent in two parts.
+    let output = trial.during(&large, last() + 1, |_| {});
+    assert_eq!(output.status.code(), Some(0), "{}", said(&output));
+    let now = stored(&trial.place.database());
+    assert_eq!(expected.len(), 10_001);
+    let others = trial.other.get("audit_log").map_or(0, Vec::len);
+    assert_eq!(now["audit_log"].len(), expected.len() + others);
+    assert!(expected
+        .iter()
+        .all(|row| now["audit_log"].binary_search(row).is_ok()));
 }
 
 #[test]
