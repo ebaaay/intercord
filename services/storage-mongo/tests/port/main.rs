@@ -8,6 +8,7 @@ mod attachments;
 mod audit_log;
 mod automod;
 mod backup;
+mod backup_keep;
 mod bans;
 mod catalog;
 mod channel_commands;

@@ -298,9 +298,20 @@ It creates `intercord-<community>-<UTC time>` in that directory:
 | `manifest.json` | The community, the time, the version that made the backup, the problems that it found, the finished [upgrade steps](#upgrading-an-existing-community), and the size and SHA-256 of every file |
 | `manifest.sha256` | The checksum of the manifest |
 
-A backup gets its name only once everything that could be read is on disk. A run that is interrupted leaves at most a directory that begins with `.partial-`, and the next run removes it. Every backup needs the space for all files again. The command never deletes a finished one. Do not use a directory inside another backup or inside the attachment directory.
+A backup gets its name only once everything that could be read is on disk. A run that is interrupted leaves at most a directory that begins with `.partial-`, and the next run removes it. Every backup needs the space for all files again. Without `--keep`, the command never deletes a finished one. Do not use a directory inside another backup or inside the attachment directory.
 
-It also makes the checks of `--verify`. Exit code 0 means saved, no problems found. With 1 it is saved, but with the problems that stdout names, so keep the older backups. It can then lack attachment files that are lost, damaged or closed to this user, even all of them if their volume is not mounted. Correct the cause and run it again. With 2 no backup was made, and stderr says why.
+**It leaves 1 GiB and 1,000 files (inodes) free on that disk**, because the database often lies on the same one. It looks at the free space before it starts, while it saves the rows and before it copies the files, and otherwise makes no backup. Quotas are not looked at.
+
+`--backup --keep 7 <directory>` also removes older backups. It first reads the new one again, with the checks of `--check-backup`, and gives it its name only if that finds no problem. Then the newest seven without problems stay, with the new one, and everything between them. **Nothing is removed if the community has a problem or no backup was made.** Before one goes, it is compared with the new one, as `--check-backup <new> <old>` does. If the new one lacks anything of it, or it cannot be read, it stays. Then the exit code is 1, stderr names it, and this repeats with every run until someone moves it away or deletes it. Older means by the time in the name. These always stay, and the answer counts those whose name looks like a backup of this community:
+
+- a link, a file, or a directory with another name, of another system user or of another community,
+- a backup in which a file was added, is missing or has another size, whose manifest was changed, or that a newer version made. A change that keeps the size of a file is not noticed here,
+- a backup from a later time than the new one, which a wrong clock can leave behind,
+- a backup that is write-protected or immutable, or that is a mount or has one in it.
+
+A backup that is removed loses its name first. So a run that is stopped leaves only whole ones, and the next run removes the rest. Only files with the names that `--backup` gives are ever deleted. An unfinished one that cannot be removed is named on stderr, and stops nothing. With `--keep` the exit code is then 1.
+
+It also makes the checks of `--verify`. Exit code 0 means saved, no problems found. With 1 it is saved, but with the problems that stdout names, so keep the older backups. It can then lack attachment files that are lost, damaged or closed to this user, even all of them if their volume is not mounted. Correct the cause and run it again. Exit code 1 also means that the backup is good but an older one could not be removed. With 2 no backup was made, and stderr says why.
 
 A community that still needs `--upgrade` can be saved. The backup keeps it as it is, without the missing steps. One that a newer version has upgraded is refused, and so is a database with a collection that this version does not know, if a row in it can be of this community.
 

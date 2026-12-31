@@ -177,14 +177,19 @@ impl Survey<'_> {
     /// Nobody writes older data any more. If there is more of it than in an
     /// earlier backup, a row beside it was lost since. Returns whether that is so.
     pub(in crate::worker) fn compare_older(&mut self, earlier: &Self) -> bool {
-        let older = self.notes.iter().filter(|((place, what), count)| {
-            what.starts_with("older data") && earlier.notes.get(&(place, what)) < Some(count)
-        });
-        let older = older.map(|(key, _)| *key).collect::<Vec<_>>();
+        let older = self.more_older(earlier);
         for (place, _) in &older {
             self.problem(place, "more older data than in the earlier backup");
         }
         !older.is_empty()
+    }
+
+    /// The kinds of older data of which this has more.
+    pub(in crate::worker) fn more_older(&self, earlier: &Self) -> Vec<Problem> {
+        let older = self.notes.iter().filter(|((place, what), count)| {
+            what.starts_with("older data") && earlier.notes.get(&(place, what)) < Some(count)
+        });
+        older.map(|(key, _)| *key).collect()
     }
 
     fn add(&mut self, problems: impl IntoIterator<Item = Problem>) {
@@ -1419,6 +1424,17 @@ impl Survey<'_> {
             }
         }
         files
+    }
+
+    /// What all of them take on a disk, in blocks of 4 KiB, and how many there
+    /// are. A size that no file can have is damage, and that file is not read.
+    pub(in crate::worker) fn files_on_disk(&self) -> (u64, u64) {
+        let sizes = self.files().into_keys();
+        let sizes = sizes.filter_map(|(_, size)| usize::try_from(size).ok());
+        let sizes = sizes.filter(|size| *size <= attachment::MAX_BYTES);
+        sizes.fold((0, 0), |(bytes, count), size| {
+            (bytes + size.next_multiple_of(4096) as u64, count + 1)
+        })
     }
 
     /// Read every attachment file, and compare the content of all uploads with
