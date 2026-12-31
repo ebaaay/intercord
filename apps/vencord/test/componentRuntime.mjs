@@ -115,6 +115,11 @@ export function createRuntime({ commit = () => {}, globals: extra } = {}) {
         text, all, element: createElement,
         find: name => all(({ props }) => props["aria-label"] === name)[0],
         button: label => all(({ type }) => type === "button").find(node => text(node).trim() === label),
+        // The forum as the community mounts it, which keeps its unsent text.
+        drafted: View => function Drafted(props) {
+            const [draft, update] = useState({ text: "" });
+            return createElement(View, { ...props, draft, update });
+        },
         render(type, props) {
             root = createElement(type, props);
             dirty = true;

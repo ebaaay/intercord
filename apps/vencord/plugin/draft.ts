@@ -1,5 +1,6 @@
 import { AutoModBlock } from "./autoModBlock.ts";
 import type { Channel, Message } from "./chat";
+import type { ForumVisibility } from "./forum";
 import type { CleanedFile } from "./imageMetadata";
 import type { Picked } from "./mentions";
 import type { ActiveLimit, LimitRules, RateLimitedResponse } from "./rateLimit";
@@ -11,7 +12,24 @@ export interface DraftAttachment extends CleanedFile {
 
 export type Unsent = "stopped" | "left" | "failed";
 
+export interface ReplyDraft {
+    text: string;
+    // An attempt that may be retried with the same nonce while the text is the same.
+    attempt?: { key: string; nonce: string; };
+}
+
+// The unsent post of a forum, and the unsent replies by thread.
+export interface ForumDraft {
+    title: string;
+    tags: string[];
+    content: string;
+    visibility: ForumVisibility;
+    attempt?: { key: string; nonce: string; };
+    replies: Record<string, ReplyDraft>;
+}
+
 export interface Draft {
+    forum?: ForumDraft;
     text: string;
     reply?: Message;
     // The reply doesn't mention the author it answers.

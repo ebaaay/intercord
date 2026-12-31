@@ -171,12 +171,12 @@ async function openForum(t, answers) {
         const answer = answers.shift();
         return answer ? answer() : make(input);
     };
-    const { ForumConversation } = ui.load("ForumConversation.tsx", "ForumConversation", { forum: {
+    const ForumConversation = ui.drafted(ui.load("ForumConversation.tsx", "ForumConversation", { forum: {
         forumList: async () => ({ threads: [1, 2].map(number => ({ thread: thread(number), starter: starter(number) })), nextCursor: null }),
         forumThread: async (...args) => ({ thread: thread(args[4].slice(7)), messages: [starter(args[4].slice(7))] }),
         forumReply: write(({ content }) => ({ thread: thread(1), message: { id: "fmsg-11", authorId: alice, content, createdAt: at } })),
         forumPost: write(({ title, content }) => ({ thread: { ...thread(3), title }, starter: { ...starter(3), content } }))
-    } });
+    } }).ForumConversation);
     const channel = { id: "help", name: "Help", type: "forum", canPost: true, canModerate: false, forum: { guidelines: "Hi.", tags: [] } };
     const ended = [];
     const show = room => ui.render(ForumConversation, { room: { ids: {}, address: "host.test", server, channel, session,

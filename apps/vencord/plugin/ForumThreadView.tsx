@@ -6,6 +6,7 @@ import { forum as ForumApi } from "./api";
 import { type ForumMessage, type ForumTag, type ForumThread } from "./forum";
 import { isThreadPage, prependReplies, refreshThread, type LoadedThread } from "./forumThreadPages";
 import { ForbiddenResponse, UnauthorizedResponse } from "./chat";
+import type { ReplyDraft } from "./draft";
 import { LoadOlder } from "./LoadOlder";
 import { AutoModBlock } from "./autoModBlock";
 import { RateLimitedResponse, unlessLimited, type ActiveLimit } from "./rateLimit";
@@ -28,12 +29,6 @@ function ThreadMessage({ message, author, rowRef }: { message: ForumMessage; aut
             <p id={id + "-text"}>{message.content}</p>
         </div>
     </li>;
-}
-
-export interface ReplyDraft {
-    text: string;
-    // An attempt that may be retried with the same nonce while the text is the same.
-    attempt?: { key: string; nonce: string; };
 }
 
 export function ForumThreadView({ room, thread, tags, onBack, onMissing, onUpdated, threadReload, limited, waitSeconds, setLimited, draft, update }: {
