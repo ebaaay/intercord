@@ -35,7 +35,7 @@ An operator can instead run the gateway for one community with individual member
 
 This is not ready for general use. The project has not chosen the sign-in service's address, so ordinary desktop builds cannot sign in. The [hosting guide](docs/self-hosting.md) goes from an empty Debian machine to the first message, but you need a desktop build with your sign-in service's [address set](apps/vencord/README.md#member-sign-in). Member sign-in is desktop only.
 
-Voice does not work yet: the plugin lists voice channels but cannot connect to them. The [audio server](services/sfu) and [link preview fetcher](services/unfurl) are separate programs that are not part of a working feature. The [thumbnail maker](services/media) is installed with a [community host](deploy/host/README.md), for the picture of the community. See the [roadmap](docs/compatibility-roadmap.md) for the remaining work.
+Voice does not work yet: the plugin lists voice channels but cannot connect to them. The [audio server](services/sfu) and [link preview fetcher](services/unfurl) are separate programs that are not part of a working feature. The [thumbnail maker](services/media) is installed with a [community host](deploy/host/README.md), for the picture of the community and thumbnails of attachments, which no client shows yet. See the [roadmap](docs/compatibility-roadmap.md) for the remaining work.
 
 ## Try the sample community
 

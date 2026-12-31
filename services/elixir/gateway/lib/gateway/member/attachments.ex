@@ -1,18 +1,51 @@
 defmodule Intercord.Gateway.Member.Attachments do
-  @moduledoc "Uploading and downloading private attachments."
+  @moduledoc "Uploading and downloading private attachments, and their thumbnails."
 
   @behaviour Intercord.Gateway.MemberGateway
 
-  alias Intercord.Gateway.{MemberGateway, MemberStore, UploadSlots}
+  import Plug.Conn, only: [put_resp_header: 3, send_resp: 3]
+  alias Intercord.Gateway.{AttachmentThumbnails, MemberGateway, MemberStore, UploadSlots}
   alias Intercord.Gateway.Member.Fields
   import Intercord.Gateway.Member.Fields, only: [valid_id?: 1]
   import MemberGateway, only: [attachment_body: 1, bearer: 1]
 
   @max_attachment_bytes Fields.max_attachment_bytes()
 
+  # Both questions to the worker. The thumbnail can take eight seconds more, and
+  # nginx waits for 15.
+  @thumbnail_access_ms 6_000
+
   @impl true
+  def dispatch(conn, config, "GET", {:community, <<"/attachments/", attachment::binary-size(68), "/thumbnail">>}) do
+    deadline = System.monotonic_time(:millisecond) + @thumbnail_access_ms
+
+    # The same check as for a download, every time and before anything else. The
+    # file is read for the sign-in, because the client may replace its bearer
+    # between the two questions.
+    with {:ok, session} <- bearer(conn),
+         true <- valid_attachment_id?(attachment) and Map.get(config, :media_socket) != nil,
+         {:ok, %{"active" => true, "member" => member, "sign_in" => sign_in}}
+         when is_binary(member) and is_binary(sign_in) <-
+           MemberStore.request(%{op: "auth", session: session}, deadline),
+         {:ok, response} <-
+           MemberStore.request(%{op: "attachment_get", session: sign_in, attachment: attachment}, deadline),
+         true <- valid_attachment_response?(response),
+         {:ok, {type, bytes}} <- AttachmentThumbnails.get(response["attachment"], member) do
+      {:reply,
+       conn
+       |> put_resp_header("content-type", type)
+       |> put_resp_header("x-content-type-options", "nosniff")
+       |> put_resp_header("content-security-policy", "default-src 'none'; sandbox")
+       |> send_resp(200, bytes)}
+    else
+      {:error, _} = error -> error
+      false -> {:error, 404}
+      _ -> {:error, 503}
+    end
+  end
+
   def dispatch(conn, _, "GET", {:community, "/attachments/" <> attachment}) do
-    with true <- Regex.match?(~r/\Aatt-[0-9a-f]{64}\z/, attachment),
+    with true <- valid_attachment_id?(attachment),
          {:ok, session} <- bearer(conn),
          {:ok, response} <- MemberStore.request(%{op: "attachment_get", session: session, attachment: attachment}),
          true <- valid_attachment_response?(response) do
@@ -72,9 +105,11 @@ defmodule Intercord.Gateway.Member.Attachments do
 
   defp attachment_upload_command(_, _), do: {:error, 422}
 
+  defp valid_attachment_id?(id), do: Regex.match?(~r/\Aatt-[0-9a-f]{64}\z/, id)
+
   defp valid_attachment_response?(%{"attachment" => attachment} = response) do
     map_size(response) in [1, 2] and is_map(attachment) and
-      is_binary(attachment["id"]) and Regex.match?(~r/\Aatt-[0-9a-f]{64}\z/, attachment["id"]) and
+      is_binary(attachment["id"]) and valid_attachment_id?(attachment["id"]) and
       valid_id?(attachment["channelId"]) and is_binary(attachment["filename"]) and
       is_binary(attachment["contentType"]) and is_integer(attachment["size"]) and
       attachment["size"] in 1..@max_attachment_bytes and is_binary(attachment["sha256"]) and

@@ -64,6 +64,11 @@ defmodule Intercord.Gateway.Member.Directory do
           else: metadata
 
       metadata =
+        if policy.message_attachments and Map.get(config, :media_socket) != nil,
+          do: Map.put(metadata, :attachmentThumbnails, %{version: 1}),
+          else: metadata
+
+      metadata =
         if policy.message_actions,
           do: Map.put(metadata, :memberMessageActions, %{version: 1}),
           else: metadata

@@ -31,9 +31,10 @@ defmodule Intercord.Gateway.Application do
             LiveFrames,
             LiveFeed,
             Endpoint,
-            # Last, so that its end takes nothing else down.
+            # These two last, so that their end takes nothing else down.
             {Intercord.Gateway.Thumbnails,
-             address: config.media_socket && {:local, config.media_socket}, port: 0}
+             address: config.media_socket && {:local, config.media_socket}, port: 0},
+            {Intercord.Gateway.AttachmentThumbnails, []}
           ]
       end
 

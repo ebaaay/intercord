@@ -2,7 +2,7 @@
 
 `intercord-media` turns one image into a small one. It is a separate process because image files from strangers are a common way to attack a program. It has no network, database or secrets, and it never learns who sent the image.
 
-**The [community host](../../deploy/host/README.md) installs it and connects the gateway to it.** The gateway [asks it for a thumbnail](../elixir/gateway/lib/gateway/thumbnails.ex) when a member changes the picture of the community. Without it, that picture can still be shown and removed, and everything else works. Thumbnails of attachments come in later changes.
+**The [community host](../../deploy/host/README.md) installs it and connects the gateway to it.** The gateway [asks it for a thumbnail](../elixir/gateway/lib/gateway/thumbnails.ex) when a member changes the picture of the community, and when one asks for the [thumbnail of an attachment](../elixir/gateway/lib/gateway/attachment_thumbnails.ex). Without it, the picture of the community can still be shown and removed, attachments have no thumbnails, and everything else works.
 
 ## What it does
 

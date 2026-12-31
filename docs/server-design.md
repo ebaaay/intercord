@@ -238,6 +238,25 @@ messages. Uploads are bounded to 8 MiB, stored with scoped metadata and an
 `att-` identifier of their own, and returned only through an authenticated
 retrieval route. The wire contract does not expose object-store credentials.
 
+A host whose metadata has `attachmentThumbnails.version` 1 also answers
+`GET /v1/communities/{community}/attachments/{attachment}/thumbnail` with a PNG
+or JPEG of at most 512 by 512 pixels, made by the
+[thumbnail service](../services/media/README.md). Every request first passes the
+same checks as a download of that file, and a refusal is the same. The answer has
+`no-store`, and its type comes from the service, not from the upload. The gateway
+keeps up to 16 MiB of thumbnails in memory by the SHA-256 of the file, and none
+on disk. One can stay there after its message is deleted, until others need the
+room or the gateway restarts, but nobody can get it. Without a thumbnail a client
+shows the original:
+
+| Status | Meaning |
+| --- | --- |
+| 404 | This host makes no thumbnails, or the ID is malformed |
+| 415 | The upload does not say PNG, JPEG or WebP |
+| 422 | The service refused this image or came to no result. An image without a result gets one more try, five minutes later |
+| 429 | Too many wait, or this member waits for another thumbnail. It has `burst` and two seconds, as for an upload. Ask for one at a time |
+| 503 | The service or the storage worker does not answer |
+
 The authenticated member API exposes forum threads through
 `/v1/communities/{community}/forums/{channel}/threads` for listing and creating
 posts, `/v1/communities/{community}/threads/{thread}` for a thread detail or
