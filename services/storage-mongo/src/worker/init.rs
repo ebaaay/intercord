@@ -40,6 +40,7 @@ const USAGE: &str = "Usage: intercord-mongo --init --name <text> --join open|inv
        intercord-mongo --verify
        intercord-mongo --backup <directory>
        intercord-mongo --check-backup <backup> [<earlier backup>]
+       intercord-mongo --restore <backup>
 
 --join applies once the owner has joined with the invite that --init shows:
   --join open    anyone can join
@@ -50,7 +51,7 @@ const UNAUTHORIZED: i32 = 13;
 const NAMESPACE_EXISTS: i32 = 48;
 const INDEX_OPTIONS_CONFLICT: i32 = 85;
 const INDEX_KEY_SPECS_CONFLICT: i32 = 86;
-const DUPLICATE_KEY: i32 = 11000;
+pub(super) const DUPLICATE_KEY: i32 = 11000;
 
 /// Why a collection cannot be used.
 const NOT_A_COLLECTION: &str = "it is a view or another special kind";
@@ -107,8 +108,22 @@ pub(super) enum Refusal {
     Read(io::ErrorKind),
     /// Why the backup to compare with cannot be used.
     Earlier(Box<Refusal>),
+    /// The backup is of this community and origin, not of the configured one.
+    OtherBackup(String),
+    /// The backup has problems.
+    Problems,
+    /// The directory for attachment files belongs to someone else.
+    OtherOwner,
     /// A restore of this community is running or was interrupted.
     Restoring,
+    /// The place for a restore still has attachment files.
+    FilesLeft,
+    /// Nobody can say whether the first write of a restore arrived.
+    Beginning,
+    /// This restore stopped halfway, and why.
+    Interrupted(String),
+    /// The answer to the last write of a restore was lost.
+    Opening,
 }
 
 impl fmt::Display for Refusal {
@@ -234,12 +249,48 @@ impl fmt::Display for Refusal {
             ),
             Self::Read(kind) => write!(out, "The backup could not be read: {kind}."),
             Self::Earlier(refusal) => write!(out, "The earlier backup cannot be used. {refusal}"),
+            Self::OtherBackup(which) => write!(
+                out,
+                "This is a backup of {which}. INTERCORD_ORIGIN and INTERCORD_COMMUNITY_ID must \
+                 name the same community."
+            ),
+            Self::Problems => write!(
+                out,
+                "The backup has the problems above, and this version restores only one without \
+                 any. Use another backup. A later version will also restore one that was made \
+                 with problems, if you accept them."
+            ),
+            Self::OtherOwner => write!(
+                out,
+                "INTERCORD_ATTACHMENT_OBJECT_DIR belongs to another system user, who could not \
+                 read the restored files. Run this command as the user of the worker."
+            ),
             Self::Restoring => write!(
                 out,
                 "A restore of this community has not finished, and no worker serves it. If the \
                  restore is still running, wait for it. If it was interrupted, this version can \
                  neither continue it nor remove what it wrote. Restore the backup into an empty \
                  place instead: a new MongoDB and a new directory for attachment files."
+            ),
+            Self::FilesLeft => write!(
+                out,
+                "INTERCORD_ATTACHMENT_OBJECT_DIR already holds files of this community. If they \
+                 are left from before its database was lost, set it to a new, empty directory, \
+                 here and for the worker. The backup has every file that it needs. Keep the old \
+                 directory until --verify passes."
+            ),
+            Self::Beginning => write!(
+                out,
+                "MongoDB did not answer the first write. Run --check once it is back: if it names \
+                 no unfinished restore, run this again."
+            ),
+            Self::Interrupted(cause) => {
+                write!(out, "The restore stopped: {cause}.\n{}", Self::Restoring)
+            }
+            Self::Opening => write!(
+                out,
+                "Everything was restored, but the answer to the last step was lost. Run --check: \
+                 if it passes, the community is restored and open. If not, it says what to do."
             ),
         }
     }
@@ -404,7 +455,9 @@ pub(super) fn owned_by(scope: Scope) -> Document {
 }
 
 impl Store<'_> {
-    fn create_community(&self, community: &Community, invite: OwnerInvite) -> Result<(), Refusal> {
+    /// Create the collections and indexes that are missing, if this community has
+    /// no data.
+    pub(super) fn prepare(&self) -> Result<(), Refusal> {
         self.check_primary()?;
         let mut session = self.client.start_session().run()?;
         if self.restoring(&mut session)? {
@@ -455,7 +508,12 @@ impl Store<'_> {
         if let Some(name) = self.unfit()? {
             return Err(Refusal::Unfit(name, WRONG_INDEX));
         }
+        Ok(())
+    }
 
+    fn create_community(&self, community: &Community, invite: OwnerInvite) -> Result<(), Refusal> {
+        self.prepare()?;
+        let mut session = self.client.start_session().run()?;
         session
             .start_transaction()
             .selection_criteria(SelectionCriteria::ReadPreference(ReadPreference::Primary))
@@ -518,7 +576,7 @@ impl Store<'_> {
         }
     }
 
-    fn check_vacant(
+    pub(super) fn check_vacant(
         &self,
         session: &mut ClientSession,
         collection: &Collection,
