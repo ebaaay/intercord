@@ -62,6 +62,8 @@ The head also has `"timedOutUntil": 1800000000000`, in Unix milliseconds, while 
 
 `canReact` of a text or announcement channel says whether this member may add an emoji that nobody has used on the message yet (`ADD_REACTIONS`). Joining an existing one needs only access to the history. A worker from before this field leaves it out. A gateway from before it refuses the directory, so update the gateway before or together with the worker.
 
+`canMentionAll` of a text or announcement channel says whether this member's posts there may mention roles and `@everyone` (`MENTION_EVERYONE` and the right to post). Only an answer to `roleIds=true` has it, beside each role's `discordId`. A worker from before this field leaves it out, and then a client offers neither. A gateway from before it refuses such an answer, so update the gateway before or together with the worker.
+
 `can` says what the host accepts from this member today. It helps a client decide which controls to show. The host checks every change again.
 
 `editChannels` allows changing single channels, and `manageChannels` replacing the whole list, which only the owner may do. A client from before `editChannels` expects a `revision` with `manageChannels` and refuses the directory without it, so the two stay apart.
