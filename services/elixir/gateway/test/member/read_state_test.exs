@@ -28,6 +28,53 @@ defmodule Intercord.Gateway.Member.ReadStateTest do
     assert Task.await(task) |> json_response(200) == %{"revision" => 3, "positions" => positions}
   end
 
+  test "mention counts are opt-in and every position has a valid count" do
+    key = {Intercord.Gateway.MemberStore, :mention_counts}
+    :persistent_term.put(key, false)
+    on_exit(fn -> :persistent_term.erase(key) end)
+    token = random()
+    path = path() <> "?mentions=true"
+    assert get(auth(token), path).status == 404
+    :persistent_term.put(key, true)
+
+    row = %{"channel" => "news", "message" => nil, "mentions" => 100}
+    command = %{"op" => "read_state", "session" => sha(token), "mentions" => true}
+
+    for {revision, positions, status} <- [
+          {0, [], 200}, {0, [row], 503}, {1, [row], 200}, {1, [row, row], 503},
+          {1, [%{row | "mentions" => 101}], 503}, {1, [%{row | "mentions" => 0.0}], 503},
+          {1, [Map.delete(row, "mentions")], 200},
+          {1, [row, %{"channel" => "general", "message" => "msg-1"}], 503}
+        ] do
+      task = Task.async(fn -> get(auth(token), path) end)
+      answer(command, %{revision: revision, positions: positions})
+      response = Task.await(task)
+      assert response.status == status
+      if status == 200, do: assert(Jason.decode!(response.resp_body) == %{"positions" => positions, "revision" => revision})
+    end
+
+    task = Task.async(fn -> get(auth(token), path()) end)
+    answer(Map.delete(command, "mentions"), %{revision: 1, positions: [row]})
+    assert Task.await(task).status == 503
+
+    marks = [mark()]
+    command = %{command | "op" => "mark_read"} |> Map.merge(%{"revision" => 1, "marks" => marks})
+    fields = %{revision: 1, marks: marks, mentions: true}
+    task = Task.async(fn -> send_marks(token, fields) end)
+    answer(command, %{member: "m_" <> random(), sign_in: sha("other"), changed: true, revision: 2, positions: [row]})
+    assert json_response(Task.await(task), 200) == %{"revision" => 2, "positions" => [row]}
+
+    bare = Map.delete(row, "mentions")
+    task = Task.async(fn -> send_marks(token, fields) end)
+    answer(command, %{member: "m_" <> random(), sign_in: sha("other"), changed: true, revision: 2, positions: [bare]})
+    assert json_response(Task.await(task), 200) == %{"revision" => 2, "positions" => [bare]}
+
+    task = Task.async(fn -> send_marks(token, fields) end)
+    answer(command, %{member: "m_" <> random(), sign_in: "bad", changed: true, revision: 2, positions: [row]})
+    assert Task.await(task).status == 503
+    refute_received {:"$gen_call", _, _}
+  end
+
   test "marks reach the worker as sent, and only the state comes back" do
     token = random()
     member = "m_" <> random()
@@ -126,14 +173,17 @@ defmodule Intercord.Gateway.Member.ReadStateTest do
   end
 
   test "an unclear mark tells the member's other devices to reread" do
+    key = {Intercord.Gateway.MemberStore, :mention_counts}
+    :persistent_term.put(key, true)
+    on_exit(fn -> :persistent_term.erase(key) end)
     member = "m_" <> random()
     token = random()
     socket = sha("other")
     changer = sha("changer")
     other = device(member, sha(random()), socket)
 
-    task = Task.async(fn -> send_marks(token, %{revision: 0, marks: [mark()]}) end)
-    {from, %{"op" => "mark_read"}} = command()
+    task = Task.async(fn -> send_marks(token, %{revision: 0, marks: [mark()], mentions: true}) end)
+    {from, %{"op" => "mark_read", "mentions" => true}} = command()
     respond(from, %{ok: false, error: "unknown"})
     {from, %{"op" => "auth", "session" => session}} = command()
     assert session == sha(token)
@@ -221,6 +271,9 @@ defmodule Intercord.Gateway.Member.ReadStateTest do
   end
 
   test "only the member's other devices hear of a change, without its content" do
+    key = {Intercord.Gateway.MemberStore, :mention_counts}
+    :persistent_term.put(key, true)
+    on_exit(fn -> :persistent_term.erase(key) end)
     {me, token} = {"m_" <> random(), random()}
     # This device has renewed its session since its socket opened, so the mark
     # comes with another bearer than the socket did.
@@ -230,9 +283,9 @@ defmodule Intercord.Gateway.Member.ReadStateTest do
     elsewhere = device(me, sha(random()), sha("elsewhere"), {@origin, "another-community"})
 
     marking = fn changed ->
-      task = Task.async(fn -> send_marks(token, %{revision: 0, marks: [mark()]}) end)
-      {from, %{"op" => "mark_read"}} = command()
-      respond(from, %{member: me, sign_in: sha("mine"), changed: changed, revision: 1, positions: []})
+      task = Task.async(fn -> send_marks(token, %{revision: 0, marks: [mark()], mentions: true}) end)
+      {from, %{"op" => "mark_read", "mentions" => true}} = command()
+      respond(from, %{member: me, sign_in: sha("mine"), changed: changed, revision: 1, positions: [%{channel: "general", message: "msg-5"}]})
       assert Task.await(task).status == 200
     end
 

@@ -104,6 +104,32 @@ defmodule Intercord.Gateway.Member.MemberDirectoryTest do
     Task.await(task)
   end
 
+  test "role snowflakes require an explicit request and are validated" do
+    key = {Intercord.Gateway.MemberStore, :message_mentions}
+    :persistent_term.put(key, false)
+    on_exit(fn -> :persistent_term.erase(key) end)
+    token = random()
+    query = path() <> "?roleIds=true"
+    assert get(auth(token), query).status == 404
+    :persistent_term.put(key, true)
+
+    reply = full(member())
+    roles = Enum.zip_with(reply["head"]["roles"], ["1", "18446744073709551615"], &Map.put(&1, "discordId", &2))
+    extended = put_in(reply, ["head", "roles"], roles)
+    ask = fn reply ->
+      task = Task.async(fn -> get(auth(token), query) end)
+      answer(%{"op" => "directory", "session" => sha(token), "roleIds" => true}, reply)
+      Task.await(task)
+    end
+
+    assert json_response(ask.(extended), 200) == extended
+    assert read(token, nil, extended).status == 503
+    assert ask.(reply).status == 503
+    for id <- ["01", "18446744073709551616", 1, "1"] do
+      assert ask.(put_in(extended, ["head", "roles"], [hd(roles), %{List.last(roles) | "discordId" => id}])).status == 503
+    end
+  end
+
   test "sends what the worker sent, once it is complete and valid" do
     token = random()
     owner = member()

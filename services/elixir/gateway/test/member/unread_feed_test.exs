@@ -12,12 +12,13 @@ defmodule Intercord.Gateway.Member.UnreadFeedTest do
   end
 
   # A socket process that passes on what the feed sends it.
-  defp follower(sign_in, member \\ "m_" <> random(), scope \\ {@origin, id()}) do
+  defp follower(sign_in, member \\ "m_" <> random(), scope \\ {@origin, id()}, mentions \\ false) do
     parent = self()
 
     pid =
       spawn_link(fn ->
-        UnreadFeed.follow(scope, sign_in, member)
+        if mentions, do: UnreadFeed.follow_mentions(scope, sign_in, member), else: UnreadFeed.follow(scope, sign_in, member)
+        :sys.get_state(UnreadFeed)
         send(parent, {:follows, self()})
         for message <- Stream.repeatedly(fn -> receive do: (message -> message) end), do: send(parent, {:heard, self(), message})
       end)
@@ -26,8 +27,10 @@ defmodule Intercord.Gateway.Member.UnreadFeedTest do
     pid
   end
 
-  defp publish(channel, message, author \\ "m_author", scope \\ {@origin, id()}),
-    do: UnreadFeed.publish(scope, channel, message, author)
+  defp publish(channel, message, author \\ "m_author", scope \\ {@origin, id()}, age \\ 0) do
+    created_at = DateTime.utc_now(:millisecond) |> DateTime.add(-age, :millisecond) |> DateTime.to_iso8601()
+    UnreadFeed.publish(scope, channel, message, author, created_at)
+  end
 
   defp asked(channel) do
     {from, %{"op" => "channel_readers", "channel" => ^channel, "sessions" => sessions} = command} = command()
@@ -69,6 +72,137 @@ defmodule Intercord.Gateway.Member.UnreadFeedTest do
     for {channel, message} <- [{"general", "msg-1"}, {"news", "msg-4"}, {"general", "msg-60"}],
         do: assert_receive({:heard, ^pid, {:unread, ^channel, ^message}})
     refute_receive {:"$gen_call", _, _}, 1_200
+  end
+
+  test "a burst includes both mentions even when its newest post is the reader's own" do
+    key = {Intercord.Gateway.MemberStore, :mention_counts}
+    :persistent_term.put(key, false)
+    on_exit(fn -> :persistent_term.erase(key) end)
+    :persistent_term.put(key, true)
+    scope = {@origin, id()}
+    mentioned = follower("reader", "m_reader", scope, true)
+    legacy = follower("reader", "m_reader")
+    other = follower("other")
+    hidden = follower("hidden", "m_hidden", scope, true)
+
+    publish("general", "msg-1", "m_reader")
+    {first, %{"sessions" => sessions, "messages" => %{"from" => "msg-1", "to" => "msg-1"}}} = command()
+    publish("general", "msg-7")
+    publish("general", "msg-8")
+    publish("general", "msg-9", "m_reader")
+    respond(first, %{allowed: Enum.map(sessions, &(&1 == "other")), mentions: [0, 0]})
+    assert_receive {:heard, ^other, {:unread, "general", "msg-1"}}
+
+    {from, command} = command()
+    assert command["messages"] == %{"from" => "msg-7", "to" => "msg-9"}
+    sessions = command["sessions"]
+    respond(from, %{allowed: Enum.map(sessions, &(&1 != "hidden")), mentions: Enum.map(sessions, &if(&1 == "reader", do: 2, else: 0))})
+    assert_receive {:heard, ^mentioned, {:unread, "general", "msg-9", 2}}
+    assert_receive {:heard, ^other, {:unread, "general", "msg-9"}}
+    refute_received {:heard, ^legacy, _}
+    refute_received {:heard, ^hidden, _}
+
+    for {bad, n} <- Enum.with_index([:length, :hidden, :limit, :span, :float, :unclear]) do
+      channel = "bad#{n}"
+      publish(channel, "msg-1")
+      {from, %{"channel" => ^channel, "sessions" => sessions}} = command()
+      counts =
+        case bad do
+          :length -> [0]
+          :hidden -> Enum.map(sessions, &if(&1 == "hidden", do: 1, else: 0))
+          :limit -> Enum.map(sessions, &if(&1 == "reader", do: 101, else: 0))
+          :span -> Enum.map(sessions, &if(&1 == "reader", do: 2, else: 0))
+          :float -> Enum.map(sessions, &if(&1 == "reader", do: 0.0, else: 0))
+          :unclear -> nil
+        end
+
+      reply =
+        if bad == :unclear,
+          do: %{ok: false, error: "unknown"},
+          else: %{allowed: Enum.map(sessions, &(&1 != "hidden")), mentions: counts}
+
+      respond(from, reply)
+    end
+
+    refute_receive {:heard, _, _}, 100
+  end
+
+  test "an opted-in socket falls back to bare notices with an older worker" do
+    key = {Intercord.Gateway.MemberStore, :mention_counts}
+    :persistent_term.put(key, false)
+    on_exit(fn -> :persistent_term.erase(key) end)
+    pid = follower("reader", "m_reader", {@origin, id()}, true)
+    publish("general", "msg-1")
+    {from, ["reader"]} = asked("general")
+    respond(from, %{allowed: [true]})
+    assert_receive {:heard, ^pid, {:unread, "general", "msg-1"}}
+  end
+
+  test "a later replay cannot extend a new range or repeat a counted notice" do
+    key = {Intercord.Gateway.MemberStore, :mention_counts}
+    :persistent_term.put(key, true)
+    on_exit(fn -> :persistent_term.erase(key) end)
+    pid = follower("reader", "m_reader", {@origin, id()}, true)
+    publish("general", "msg-5")
+    {first, %{"messages" => %{"from" => "msg-5", "to" => "msg-5"}}} = command()
+    publish("general", "msg-5")
+    publish("general", "msg-6")
+    publish("general", "msg-7", "m_reader")
+    respond(first, %{allowed: [true], mentions: [1]})
+    assert_receive {:heard, ^pid, {:unread, "general", "msg-5", 1}}
+
+    {second, %{"messages" => %{"from" => "msg-6", "to" => "msg-7"}}} = command()
+    respond(second, %{allowed: [true], mentions: [0]})
+    publish("general", "msg-5")
+    {from, ["reader"]} = asked("general")
+    respond(from, %{allowed: [true]})
+    assert_receive {:heard, ^pid, {:unread, "general", "msg-5"}}
+  end
+
+  test "watermarks advance without listeners and evict the oldest channel" do
+    key = {Intercord.Gateway.MemberStore, :mention_counts}
+    :persistent_term.put(key, true)
+    on_exit(fn -> :persistent_term.erase(key) end)
+    scope = {@origin, id()}
+
+    :sys.replace_state(UnreadFeed, fn state ->
+      watermarks = Map.new(0..399, fn n -> {{scope, "c#{n}"}, {5, n}} end)
+      %{state | watermarks: watermarks, number: 400}
+    end)
+
+    publish("general", "msg-6")
+    assert %{watermarks: watermarks} = :sys.get_state(UnreadFeed)
+    assert map_size(watermarks) == 400
+    assert watermarks[{scope, "general"}] |> elem(0) == 6
+    refute Map.has_key?(watermarks, {scope, "c0"})
+
+    modern = follower("new", "m_reader", scope, true)
+    legacy = follower("old", "m_reader")
+
+    for {channel, age} <- [{"general", 0}, {"c0", 61_000}] do
+      publish(channel, "msg-5", "m_author", scope, age)
+      {from, sessions} = asked(channel)
+      assert Enum.sort(sessions) == ["new", "old"]
+      respond(from, %{allowed: [true, true]})
+      for pid <- [modern, legacy], do: assert_receive({:heard, ^pid, {:unread, ^channel, "msg-5"}})
+    end
+  end
+
+  test "an old replay cannot extend a fresh range and a slightly fast clock still counts" do
+    key = {Intercord.Gateway.MemberStore, :mention_counts}
+    :persistent_term.put(key, true)
+    on_exit(fn -> :persistent_term.erase(key) end)
+    scope = {@origin, id()}
+    pid = follower("reader", "m_reader", scope, true)
+
+    publish("other", "msg-1")
+    {first, _} = command()
+    publish("general", "msg-5", "m_author", scope, 61_000)
+    publish("general", "msg-7", "m_author", scope, -2_000)
+    respond(first, %{allowed: [true], mentions: [0]})
+    {from, %{"channel" => "general", "messages" => %{"from" => "msg-7", "to" => "msg-7"}}} = command()
+    respond(from, %{allowed: [true], mentions: [1]})
+    assert_receive {:heard, ^pid, {:unread, "general", "msg-7", 1}}
   end
 
   test "a question without a clear answer sends nothing and blocks nothing" do
@@ -132,17 +266,26 @@ defmodule Intercord.Gateway.Member.UnreadFeedTest do
 
   test "a stored post is announced and a refused one is not" do
     {token, member} = {random(), "m_" <> random()}
-    follower("reader")
+    key = {Intercord.Gateway.MemberStore, :mention_counts}
+    :persistent_term.put(key, true)
+    on_exit(fn -> :persistent_term.erase(key) end)
+    pid = follower("reader", "m_reader", {@origin, id()}, true)
     path = community() <> "/channels/general/messages"
 
-    for {reply, told} <- [{%{ok: false, error: "denied"}, false}, {:stored, true}] do
+    for reply <- [%{ok: false, error: "denied"}, %{ok: false, error: "unknown"}, :replayed] do
       task = Task.async(fn -> post(auth(token), path, Jason.encode!(%{content: "Hi", nonce: "n-1"})) end)
       answer(%{"op" => "auth", "session" => sha(token)}, active(member))
       {from, %{"op" => "post"}} = command()
-      message = %{id: "msg-9", authorId: member, content: "Hi", createdAt: "2026-01-02T03:04:05.000Z"}
-      respond(from, if(told, do: %{message: message, replay: false}, else: reply))
+      message = %{id: "msg-9", authorId: member, content: "Hi", createdAt: DateTime.utc_now(:millisecond) |> DateTime.to_iso8601()}
+      respond(from, if(reply == :replayed, do: %{message: message, replay: true}, else: reply))
       Task.await(task)
-      if told, do: assert({_, ["reader"]} = asked("general")), else: refute_receive({:"$gen_call", _, _}, 100)
+      if reply == :replayed do
+        {from, %{"sessions" => ["reader"], "messages" => %{"from" => "msg-9", "to" => "msg-9"}}} = command()
+        respond(from, %{allowed: [true], mentions: [1]})
+        assert_receive {:heard, ^pid, {:unread, "general", "msg-9", 1}}
+      else
+        refute_receive {:"$gen_call", _, _}, 100
+      end
     end
   end
 
@@ -187,6 +330,17 @@ defmodule Intercord.Gateway.Member.UnreadFeedTest do
     # The first history read may be older than this message.
     asking = %{state | watch: %{state.watch | channel: "general", answer: true}}
     assert {:push, _, _} = ChannelLiveSocket.handle_info(notice, asking)
+
+    assert {:ok, mentions} = ChannelLiveSocket.handle_in({~s({"op":"unread","mentions":true}), opcode: :text}, state)
+    assert {:push, [{:text, counted}], ^mentions} = ChannelLiveSocket.handle_info({:unread, "general", "msg-7", 2}, mentions)
+    assert Jason.decode!(counted) == Map.put(Jason.decode!(frame), "mentions", 2)
+    assert {:push, [{:text, ^frame}], ^state} = ChannelLiveSocket.handle_info({:unread, "general", "msg-7", 2}, state)
+    asking = Map.put(asking, :unread_mentions, true)
+    assert {:ok, ^asking} = ChannelLiveSocket.handle_info({:unread, "general", "msg-7", 2}, asking)
+    assert {:ok, ^asking} = ChannelLiveSocket.handle_info(notice, asking)
+
+    assert {:ok, ^state} = ChannelLiveSocket.handle_in({~s({"op":"unread"}), opcode: :text}, mentions)
+    assert :sys.get_state(UnreadFeed).sockets == %{self() => {{@origin, id()}, "reader", member}}
 
     assert {:stop, :normal, 1008, _} = ChannelLiveSocket.handle_in({~s({"op":"unread","channel":"general"}), opcode: :text}, state)
   end

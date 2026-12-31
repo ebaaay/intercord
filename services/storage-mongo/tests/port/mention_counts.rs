@@ -624,3 +624,67 @@ fn two_hundred_channels_are_one_query_along_the_index() {
         port.reject(readers("c199", &["ann"], from, to), "invalid");
     }
 }
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn gateway_mentions_over_http_and_live() {
+    let fixture = Fixture::create();
+    let member = |name: &str| format!("m_{}A", &hash(name)[..42]);
+    let people = ["rv-owner", "rv-ann", "rv-bob"].map(member);
+    let mut port = Port::start(&fixture);
+    for (id, seed) in people.iter().zip(["owner", "ann", "bob"]) {
+        assert_eq!(port.send(proof(id, seed, Some(0)))["revision"], 1);
+    }
+    let channels = json!([
+        {"id":"general","name":"general","type":"text","position":0},
+        {"id":"other","name":"other","type":"text","position":1},
+        {"id":"slow","name":"slow","type":"text","position":2}
+    ]);
+    assert_eq!(
+        port.send(replace_channels("owner", 0, channels))["ok"],
+        true
+    );
+    let deny = json!([{"type":"role","id":"everyone","generation":null,"allow":"0","deny":HIDDEN}]);
+    let mut first = rights("owner", 1, &[], 0, 0);
+    first["channels"][1]["overwrites"] = deny.clone();
+    let reply = port.send(first.clone());
+    assert_eq!(reply["ok"], true, "{reply}");
+    let tokens = ["gw-owner", "gw-ann", "gw-bob"].map(|name| format!("{}A", &hash(name)[..42]));
+    let mut revoke = first;
+    revoke["revision"] = json!(2);
+    revoke["session"] = json!(hash(&tokens[0]));
+    revoke["channels"][0]["overwrites"] = deny;
+    let resume: Vec<_> = people
+        .iter()
+        .zip(&tokens)
+        .map(|(id, token)| proof(id, token, None))
+        .collect();
+    let bob = user(&people[2]);
+    let requests = json!({"resume":resume,"tokens":tokens,"revoke":revoke,"bob_member":people[2],
+        "bob":bob.trim_matches(|c| "<@>".contains(c))});
+    let file = fixture.dir.join("mentions.json");
+    std::fs::write(&file, serde_json::to_vec(&requests).unwrap()).unwrap();
+    let mut mix = std::process::Command::new("mix");
+    fixture.configure(&mut mix);
+    let output = mix
+        .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../elixir/gateway"))
+        .env("MIX_ENV", "test")
+        .args([
+            "run",
+            "--no-start",
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/port/mentions_gateway.exs"
+            ),
+        ])
+        .arg(env!("CARGO_BIN_EXE_intercord-mongo"))
+        .arg(&file)
+        .output()
+        .unwrap();
+    println!(
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.status.success());
+}

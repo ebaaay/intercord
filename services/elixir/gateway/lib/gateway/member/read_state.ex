@@ -7,7 +7,7 @@ defmodule Intercord.Gateway.Member.ReadState do
   @behaviour Intercord.Gateway.MemberGateway
 
   alias Intercord.Gateway.{MemberProof, MemberStore, ReadFeed}
-  alias Intercord.Gateway.Member.Fields
+  alias Intercord.Gateway.Member.{Fields, Mentions}
   import Intercord.Gateway.Member.Fields, only: [valid_id?: 1]
   import Intercord.Gateway.MemberGateway, only: [bearer: 1, body: 1]
 
@@ -19,8 +19,11 @@ defmodule Intercord.Gateway.Member.ReadState do
   @impl true
   def dispatch(conn, _, "GET", @route) do
     with {:ok, session} <- bearer(conn),
-         {:ok, reply} <- MemberStore.request(%{op: "read_state", session: session}),
-         true <- map_size(reply) == 2 and valid_state?(reply) do
+         {:ok, mentions} <- mentions_query(conn.query_string),
+         :ok <- Mentions.available(MemberStore.mention_counts?(), mentions),
+         command = include_mentions(%{op: "read_state", session: session}, mentions),
+         {:ok, reply} <- MemberStore.request(command),
+         true <- map_size(reply) == 2 and valid_state?(reply, mentions) do
       {:ok, reply}
     else
       {:error, _} = error -> error
@@ -31,13 +34,16 @@ defmodule Intercord.Gateway.Member.ReadState do
   def dispatch(conn, config, "POST", @route) do
     with {:ok, session} <- bearer(conn),
          {:ok, fields} <- body(conn),
-         {:ok, command} <- command(fields, session) do
+         {:ok, command} <- command(fields, session),
+         mentions = command[:mentions] == true,
+         :ok <- Mentions.available(MemberStore.mention_counts?(), mentions) do
       case MemberStore.request(command) do
         {:ok, reply} ->
           with {%{"member" => member, "sign_in" => sign_in, "changed" => changed}, state}
                  when is_binary(sign_in) and is_boolean(changed) <-
                  Map.split(reply, ["member", "sign_in", "changed"]),
-               true <- MemberProof.member?(member) and map_size(state) == 2 and valid_state?(state) do
+               true <- not mentions or sign_in =~ ~r/\A[0-9a-f]{64}\z/,
+               true <- MemberProof.member?(member) and map_size(state) == 2 and valid_state?(state, mentions) do
             if changed, do: ReadFeed.publish({config.origin, config.community}, member, sign_in)
             {:ok, state}
           else
@@ -56,6 +62,7 @@ defmodule Intercord.Gateway.Member.ReadState do
   def dispatch(_, _, _, _), do: {:error, 404}
 
   @impl true
+  def query?("GET", @route), do: true
   def query?(_, _), do: false
 
   @impl true
@@ -66,6 +73,18 @@ defmodule Intercord.Gateway.Member.ReadState do
            MemberStore.request(%{op: "auth", session: session}) do
       ReadFeed.publish({config.origin, config.community}, member, sign_in)
     end
+  end
+
+  defp mentions_query(""), do: {:ok, false}
+  defp mentions_query("mentions=true"), do: {:ok, true}
+  defp mentions_query(_), do: {:error, 400}
+
+  defp include_mentions(command, true), do: Map.put(command, :mentions, true)
+  defp include_mentions(command, false), do: command
+
+  defp command(%{"mentions" => true} = fields, session) do
+    with {:ok, command} <- command(Map.delete(fields, "mentions"), session),
+      do: {:ok, include_mentions(command, true)}
   end
 
   defp command(%{"revision" => revision, "marks" => marks} = fields, session)
@@ -84,18 +103,28 @@ defmodule Intercord.Gateway.Member.ReadState do
   defp valid_mark?(_), do: false
 
   # `message` is the newest one that was read, or nil when none was.
-  defp valid_state?(%{"revision" => revision, "positions" => positions}) do
+  defp valid_state?(%{"revision" => revision, "positions" => positions}, mentions) do
     is_integer(revision) and revision in 0..@max_revision and
       is_list(positions) and length(positions) <= @max_channels and
-      Enum.all?(positions, &valid_position?/1) and unique_channels?(positions)
+      (not mentions or revision != 0 or positions == []) and
+      valid_positions?(positions, mentions) and unique_channels?(positions)
   end
 
-  defp valid_state?(_), do: false
+  defp valid_state?(_, _), do: false
 
-  defp valid_position?(%{"channel" => channel, "message" => message} = position),
+  # Counting may run out of time. A whole bare reply is valid even on opt-in.
+  defp valid_positions?(positions, mentions) do
+    Enum.all?(positions, &valid_position?(&1, false)) or
+      (mentions and Enum.all?(positions, &valid_position?(&1, true)))
+  end
+
+  defp valid_position?(%{"mentions" => count} = position, true),
+    do: Mentions.count?(count) and valid_position?(Map.delete(position, "mentions"), false)
+
+  defp valid_position?(%{"channel" => channel, "message" => message} = position, false),
     do: map_size(position) == 2 and valid_id?(channel) and (is_nil(message) or message?(message))
 
-  defp valid_position?(_), do: false
+  defp valid_position?(_, _), do: false
 
   defp unique_channels?(entries) do
     channels = Enum.map(entries, & &1["channel"])

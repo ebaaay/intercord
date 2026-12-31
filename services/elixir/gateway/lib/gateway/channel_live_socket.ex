@@ -87,7 +87,11 @@ defmodule Intercord.Gateway.ChannelLiveSocket do
 
       {:ok, %{"op" => "unread"} = ask} when map_size(ask) == 1 ->
         UnreadFeed.follow({state.origin, state.community}, state.sign_in, state.member)
-        {:ok, state}
+        {:ok, Map.delete(state, :unread_mentions)}
+
+      {:ok, %{"op" => "unread", "mentions" => true} = ask} when map_size(ask) == 2 ->
+        UnreadFeed.follow_mentions({state.origin, state.community}, state.sign_in, state.member)
+        {:ok, Map.put(state, :unread_mentions, true)}
 
       _ ->
         {:stop, :normal, 1008, state}
@@ -168,8 +172,20 @@ defmodule Intercord.Gateway.ChannelLiveSocket do
       else: {:ok, state}
   end
 
+  # An opted-in client gets mentions for its watched channel from the page.
+  def handle_info({:unread, channel, _}, %{watch: %{channel: channel}, unread_mentions: true} = state),
+    do: {:ok, state}
+
+  def handle_info({:unread, channel, _, _}, %{watch: %{channel: channel}, unread_mentions: true} = state),
+    do: {:ok, state}
+
   # The client follows the messages of this channel already.
   def handle_info({:unread, channel, _}, %{watch: %{channel: channel, answer: false}} = state), do: {:ok, state}
+
+  def handle_info({:unread, channel, message, count}, %{unread_mentions: true} = state),
+    do: {:push, [encode(%{op: "unread", channel: channel, message: message, mentions: count})], state}
+
+  def handle_info({:unread, channel, message, _}, state), do: handle_info({:unread, channel, message}, state)
 
   # `UnreadFeed` has just asked the worker about this sign-in and the channel.
   def handle_info({:unread, channel, message}, state),
