@@ -48,6 +48,7 @@ mod polls;
 mod profiles;
 mod read_state;
 mod role_commands;
+mod role_icon;
 mod roles_ops;
 pub mod schema;
 mod search;
@@ -219,6 +220,7 @@ const FEATURES: &[Feature] = &[
     profiles::FEATURE,
     read_state::FEATURE,
     role_commands::FEATURE,
+    role_icon::FEATURE,
     roles_ops::FEATURE,
     search::FEATURE,
     search_index::FEATURE,

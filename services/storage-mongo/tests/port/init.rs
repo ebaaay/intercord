@@ -31,7 +31,7 @@ const SEEDED: [&str; 5] = [
 /// Every collection and index that a community needs, by the server's names.
 /// Written out by hand on purpose. The table in schema.rs drives `--init`, the
 /// checks and the other tests, so an entry lost there would go unnoticed.
-const EXPECTED: [(&str, &[&str]); 37] = [
+const EXPECTED: [(&str, &[&str]); 38] = [
     ("attachment_nonces", &[]),
     ("attachments", &[]),
     (
@@ -96,6 +96,7 @@ const EXPECTED: [(&str, &[&str]); 37] = [
     ("reaction_limits", &[]),
     ("read_states", &[]),
     ("role_config", &[]),
+    ("role_icons", &[]),
     ("thread_sources", &[]),
     ("upgrades", &[]),
 ];
@@ -403,7 +404,7 @@ fn the_worker_requires_all_but_five_entries() {
         // the first edit or deletion the two about messages, the first reaction
         // its two, the first mention, pin, poll and vote their own, the first mark or departure the one for read state, and the
         // first name the one for profiles. The first moderation creates the audit log,
-        // the first picture its own, and the first rule the one for automatic moderation.
+        // the first picture and the first role icon their own, and the first rule the one for automatic moderation.
         let later = [
             "audit_log",
             "automod_rules",
@@ -421,6 +422,7 @@ fn the_worker_requires_all_but_five_entries() {
             "polls",
             "reaction_limits",
             "read_states",
+            "role_icons",
             "thread_sources",
         ];
         fixture.rename(name, "elsewhere");

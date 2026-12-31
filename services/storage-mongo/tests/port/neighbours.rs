@@ -153,6 +153,8 @@ fn no_command_reads_the_rows_of_other_communities() {
         "max_uses":1,"request_id":code})
     };
     ok(community_icon::set("a", None, Some("one"), "p-1"));
+    role_icons::add_writer(&db);
+    ok(role_icons::set("a", "writer", None, Some("one"), "o-1"));
     let made = ok(invite("i-1"))["invite"]["id"].clone();
 
     let by = |op: &str, seed: &str| json!({"op":op,"session":hash(seed)});
@@ -215,6 +217,10 @@ fn no_command_reads_the_rows_of_other_communities() {
     );
     channels[0]["topic"] = json!("Another topic");
     add_neighbours(&db);
+    let with_icons = |mut request: Value| {
+        request["roleIcons"] = json!(true);
+        request
+    };
     let mut everything = page("b", "general");
     everything["with"] = json!(["reactions", "pins", "mentions", "polls"]);
     let requests = [
@@ -222,8 +228,8 @@ fn no_command_reads_the_rows_of_other_communities() {
         json!({"op":"settings"}),
         by("auth", "b"),
         by("channels", "b"),
-        by("directory", "b"),
-        discord_guild::request("b", COMMUNITY),
+        with_icons(by("directory", "b")),
+        with_icons(discord_guild::request("b", COMMUNITY)),
         by("ownership", "a"),
         by("roles", "a"),
         json!({"op":"read_state","session":hash("b")}),
@@ -280,6 +286,8 @@ fn no_command_reads_the_rows_of_other_communities() {
             "from":{"name":"Writer"},"to":{"name":"Author"}}),
         json!({"op":"member_role","session":hash("a"),"member":id('b'),"generation":1,
             "role":"writer","give":true,"request_id":"r-1"}),
+        json!({"op":"role_icon_get","session":hash("b"),"role":"writer"}),
+        role_icons::set("a", "writer", Some("one"), Some("🎉"), "o-2"),
         json!({"op":"role_delete","session":hash("a"),"role":"writer","request_id":"r-3"}),
         read("channel_settings"),
         read("channel_permissions"),
@@ -369,7 +377,7 @@ fn no_command_reads_the_rows_of_other_communities() {
         logged.join(" "),
         "apply_timeout automod_save ban create_channel delete_channel forum_update icon_set invite_create \
          invite_revoke kick member_role message_delete move_channel pin remove_timeout \
-         replace_channels replace_roles role_create role_delete role_move role_update \
+         replace_channels replace_roles role_create role_delete role_icon_set role_move role_update \
          sync_channel_permissions transfer_ownership unban update_channel \
          update_channel_permissions update_settings"
     );

@@ -43,6 +43,9 @@ pub(in crate::worker) type Problems = BTreeMap<(&'static str, &'static str), u64
 type Name = u32;
 type Hash = [u8; 32];
 
+/// When a picture or a role's icon changed, and what it was before and after.
+type IconChange = (DateTime, [Option<String>; 2]);
+
 struct Person {
     active: bool,
     generation: i64,
@@ -297,7 +300,11 @@ pub(in crate::worker) struct Survey<'a> {
     /// The SHA-256 of the community's picture.
     icon: Option<String>,
     /// The pictures before and after each change of it.
-    icon_changes: Vec<(DateTime, [Option<String>; 2])>,
+    icon_changes: Vec<IconChange>,
+    /// The icon of each role, by its SHA-256 or as an emoji, and those before
+    /// and after each change.
+    role_icons: HashMap<String, String>,
+    role_icon_changes: HashMap<String, Vec<IconChange>>,
     /// The revision of the rules of automatic moderation, and of each save.
     automod_revision: i64,
     automod_saves: Vec<i64>,
@@ -420,6 +427,8 @@ impl<'a> Survey<'a> {
             saves: BTreeMap::new(),
             icon: None,
             icon_changes: Vec::new(),
+            role_icons: HashMap::new(),
+            role_icon_changes: HashMap::new(),
             automod_revision: 0,
             automod_saves: Vec::new(),
             upgrades: Vec::new(),
