@@ -15,6 +15,8 @@ import { validInviteCode } from "./inviteCodes";
 import { createInvites } from "./membershipInvites";
 import { createModeration, type ModerationAction } from "./membershipModeration";
 import { createOwnership } from "./membershipOwnership";
+import { type AuditQuery, createAudit } from "./membershipAudit";
+import { createSearch, type SearchQuery } from "./membershipSearch";
 import { createReadState, READ_FLUSH_MS, type ReadMark } from "./membershipReadState";
 import { createRenewal } from "./membershipRenewal";
 import { allowedLivePath, allowedMemberRequest, allowedRequest, memberRequests } from "./membershipRequests";
@@ -374,12 +376,14 @@ function session(route: Driver, owner: Owner, target: Destination) {
     }
 
     return {
+        ...createAudit(feature("audit")),
         ...createChannelEditor(feature("channelEditor")),
         ...createChannels(feature("channels")),
         ...createInvites(feature("invites")),
         ...createModeration(feature("moderation")),
         ...createOwnership(feature("ownership")),
         ...createReadState(feature("readState")),
+        ...createSearch(feature("search")),
         roleSettings: createRoles(feature("roles")),
         ...createSettings(feature("settings")),
         ...createVoice(feature("voice")),
@@ -632,6 +636,12 @@ export function createDesktopMembership(driver: Driver) {
             if (!session || status?.state !== "active") return Promise.reject(new Error("No member session"));
             return session.bans(status.memberId, after);
         },
+        auditLog(sender: Sender, visit: string, query?: AuditQuery) {
+            const session = find(sender, visit)?.session;
+            const status = session?.status();
+            if (!session || status?.state !== "active") return Promise.reject(new Error("No member session"));
+            return session.auditLog(status.memberId, query);
+        },
         voiceAdmit(sender: Sender, visit: string, channelId: string, seat: "listen" | "publish") {
             const owner = find(sender, visit);
             const session = owner?.session;
@@ -659,6 +669,12 @@ export function createDesktopMembership(driver: Driver) {
             const status = session?.status();
             if (!session || status?.state !== "active") return Promise.reject(new Error("No member session"));
             return session.voiceLeave(status.memberId, lease);
+        },
+        search(sender: Sender, visit: string, fields: SearchQuery) {
+            const session = find(sender, visit)?.session;
+            const status = session?.status();
+            if (!session || status?.state !== "active") throw new Error("No member session");
+            return session.search(status.memberId, fields);
         },
         readState(sender: Sender, visit: string) {
             const session = find(sender, visit)?.session;

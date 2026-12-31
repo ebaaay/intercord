@@ -35,6 +35,7 @@ export interface DirectoryRights {
     moderate: boolean;
     kick: boolean;
     ban: boolean;
+    viewAuditLog: boolean;
 }
 
 interface Head {
@@ -183,7 +184,8 @@ function parseHead(value: unknown): Head {
         ...rights.editRoles !== undefined && { editRoles: flag(rights.editRoles) },
         moderate: flag(rights.moderate), kick: flag(rights.kick),
         // Missing from a host that is older than bans.
-        ban: rights.ban !== undefined && flag(rights.ban)
+        ban: rights.ban !== undefined && flag(rights.ban),
+        viewAuditLog: rights.viewAuditLog !== undefined && flag(rights.viewAuditLog)
     };
     const roles = rows(doc.roles, 250).map(role => parseRole(role, can.manageRoles)).sort((a, b) => b.position - a.position);
     unique(roles, role => role.id);

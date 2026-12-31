@@ -66,6 +66,10 @@ export async function resolveCommunity(address: string, getJson: GetJson) {
         metadata.memberMessageReactions.version === 1 && Object.keys(metadata.memberMessageReactions).length === 1) {
         memberMessageReactions = { version: 1 };
     }
+    let auditLog: { version: 1; } | undefined;
+    if (record(metadata) && record(metadata.auditLog) && metadata.auditLog.version === 1 && Object.keys(metadata.auditLog).length === 1 && membership) {
+        auditLog = { version: 1 };
+    }
     // A version this client does not know means the older directory, which the
     // host still has. Failing instead would sign every member out. Departed
     // authors come only with history pages, so both are needed.
@@ -116,8 +120,10 @@ export async function resolveCommunity(address: string, getJson: GetJson) {
         ...memberMessageActions && { memberMessageActions }, ...forumPagination && { forumPagination },
         ...memberMessageReactions && { memberMessageReactions },
         ...invites && { invites },
+        ...membership && record(metadata) && record(metadata.memberSearch) && metadata.memberSearch.version === 1 &&
+            Object.keys(metadata.memberSearch).length === 1 && { memberSearch: { version: 1 as const } },
         ...readState && { readState }, ...unreadNotices && { unreadNotices }, ...memberTyping && { memberTyping },
-        ...memberDirectory && { memberDirectory }, ...voiceChat && { voiceChat },
+        ...auditLog && { auditLog }, ...memberDirectory && { memberDirectory }, ...voiceChat && { voiceChat },
         ...memberDirectory && record(metadata) && record(metadata.memberRoles) && metadata.memberRoles.version === 1 && Object.keys(metadata.memberRoles).length === 1 && { memberRoles: { version: 1 as const } },
         ...attachmentLimits && { attachmentLimits }
     };

@@ -278,7 +278,7 @@ Every collection that a feature lists must name its check in [read.rs](src/worke
 
 ## Back up a community
 
-**There is no command yet that checks or restores a backup, so do not rely on one alone.** `intercord-mongo --backup` saves one community while it is in use, with the same settings and system user as the worker. It needs the same rights as [`--verify`](#check-a-communitys-data) and never writes to the database. Make a directory that only this user can open, here the user `intercord-host`:
+`intercord-mongo --backup` saves one community while it is in use, with the same settings and system user as the worker. It needs the same rights as [`--verify`](#check-a-communitys-data) and never writes to the database. Make a directory that only this user can open, here the user `intercord-host`:
 
 ```sh
 sudo install -d -m 0700 -o intercord-host /var/backups/intercord
@@ -300,9 +300,59 @@ It also makes the checks of `--verify`. Exit code 0 means saved, no problems fou
 
 A community that still needs `--upgrade` can be saved. The backup keeps it as it is, without the missing steps. One that a newer version has upgraded is refused, and so is a database with a collection that this version does not know, if a row in it can be of this community.
 
+**A backup on the same disk does not survive that disk.** Copy it to another machine, and check the copy there:
+
+```sh
+intercord-mongo --check-backup <backup> [<earlier backup>]
+```
+
+This needs no settings and no database. It compares every file with the manifest, and says which kind of files are missing, changed, extra or replaced by links. Only if all are as they were saved does it read the rows, and make the checks of `--verify`. Run it as the user that owns the backup.
+
+| Exit code and message | What to do |
+| --- | --- |
+| 0 | No problems were found. Keep it |
+| 1, `This backup is damaged` | Its files changed, or some cannot be read. Copy it again or use another copy. If there is none, use an earlier backup |
+| 1, `the community had problems then` | The backup is as it was made, with the problems that `--backup` named, such as missing attachment files. Keep it and the earlier ones, correct the cause and make a new one |
+| 1, `This backup lacks data that the earlier one has` | The community itself lost data between the two backups. Keep the earlier one and delete no older ones. Run `--verify`, and find out who or what changed the database before you make more changes. After an older backup was put back, this is expected |
+| 1 or 2, `A newer version` | Check it with that version. The backup can be good |
+| 2, `could not be read` | The path is wrong or this user may not open it. This says nothing about the backup |
+| 2, `not a complete backup` | It lacks its manifest or a directory, or the manifest was changed, or someone put its rows together by hand. Use another copy |
+| 2, `The earlier backup cannot be used` | This is only about the second backup. Check the first one without it |
+
+With an earlier backup of the same community it also finds what `--verify` cannot notice alone: rows that never go away in normal use but are gone, such as a row of `audit`, and rows that are older than before. It cannot tell a lost row from one that may go, such as an entry of `audit_log`, a reaction, a ban or an invite.
+
 **It is not encrypted.** Whoever can read a backup can read all messages, Discord IDs and files of the community, including private threads. Directories have mode 0700 and files 0600. Encrypt every copy that leaves the machine. The checksums find damage, not a deliberate change.
 
+A finished backup can be [restored](#restore-a-community).
+
 **It does not hold any key or password.** Save these separately: the member key and signing key of the ID service, the gateway's keys and settings, and the MongoDB password. Without the ID service's member key every member gets another host-local ID and is locked out of the restored community.
+
+## Restore a community
+
+`intercord-mongo --restore <backup>` puts a backup into a place that has nothing of its community: neither a row in the database nor a file in the attachment directory. It uses the settings and the system user of the worker. The database user needs the [rights](#database-rights) of `--init` and of the worker, which `readWrite` covers. `INTERCORD_ORIGIN` and `INTERCORD_COMMUNITY_ID` must be those of the backup, which `--check-backup` prints.
+
+**Stop the gateway and every worker of this community first, and start them only at the end.** A worker that was running keeps its sign-ins in memory. After the restore they would go on, and new messages would get the IDs of messages that were lost, which clients may still show. Someone who signs in while the place is empty also leaves a row there: the restore then refuses with `already has data in the collection proofs`, for up to two minutes.
+
+```sh
+intercord-mongo --restore <backup> && intercord-mongo --check && intercord-mongo --verify
+```
+
+If attachment files survived, for example because only the database disk was lost, the restore refuses. Set `INTERCORD_ATTACHMENT_OBJECT_DIR` to a new, empty directory for this command **and for the worker**. The backup has every file that it needs. Keep the old directory until `--verify` passes. `--check` does not look at files. Only `--verify`, with the worker's settings, notices that the worker still uses the old directory or none.
+
+1. It makes all checks of `--check-backup`. Only a backup without any problem is restored. A later version will also take one that was made with problems.
+2. It creates missing collections and indexes and writes every row as it was saved, and the attachment files. Other communities in the same database are not touched.
+3. It reads everything back, compares it with the backup and makes the checks of `--verify`.
+4. Only then, with one last write, it opens the community.
+
+Exit code 0 means restored. With 2 the community is not open, and stderr says why and whether anything was written. In one case, if the answer to the last write was lost, it can be open, and stderr says so. `--check` then gives the answer.
+
+**If it is interrupted, the community stays closed.** This also holds after a crash, a full disk or a lost connection. Until the last write, its row in `policies` holds a mark that no worker accepts. `--check` names the unfinished restore, and `--init`, `--upgrade`, `--verify`, `--backup` and another `--restore` refuse. This version can neither continue such a restore nor remove what it wrote. Restore the backup into a new MongoDB with a new attachment directory instead.
+
+**Upgrade steps that the community lacked are still missing.** `--check` then asks for [`--upgrade`](#upgrading-an-existing-community). A backup of a newer version is refused.
+
+Use only this version until the community is open. Older ones do not know an unfinished restore, and their `--upgrade` can write into it.
+
+Everything comes back as it was at the time of the backup, also invites and roles that were taken away since. Messages deleted since can be read again, people kicked or banned since are members again, and bans lifted since apply again. The keys and passwords [come from elsewhere](#back-up-a-community), because the backup does not hold them.
 
 ## Running the private port
 
@@ -662,7 +712,7 @@ A kick shares the departure transaction with `leave`. It strips role assignments
 
 `message_search` has one row per live message in a text or announcement channel, with the author, the time and the different words of the text. The words are sorted, so the row does not hold the text itself, but whoever can read the database can read them. The transaction that posts, edits or deletes a message also writes, replaces or deletes its row.
 
-- **Words** are runs of letters and digits. Case, accents and the width of letters make no difference, and only the first 40 characters count. Chinese, Japanese, Thai, Lao, Burmese and Khmer are written without spaces, so there each pair of neighbouring characters counts as a word. A single such character is a word only where it stands alone, so **a search for one Chinese or Japanese character finds only messages where it stands alone.** Mentions leave no word.
+- **Words** are runs of letters and digits. Case, accents and the width of letters make no difference, and only the first 40 characters count. Chinese, Japanese, Thai, Lao, Burmese and Khmer are written without spaces, so there each pair of neighbouring characters counts as a word. A single such character is a word only where it stands alone, so **a search for one Chinese or Japanese character finds only messages where it stands alone.** For example, `2026年` does not match `今日は2026年に…` because the query has a lone 年 and the message indexes 年に. Mentions leave no word.
 - **A community from before the index works without it.** The worker keeps the rows of everything written from now on. Older messages and the index over the rows come with `--upgrade`. Until then `--check` and `--verify` recommend it and still pass. Only after that does `ping` say `messageSearch`. `Store::search_complete` decides it.
 - **An older worker beside a newer one** does not know the rows. What it posts is missing, what it edits keeps the old words, and **what it deletes leaves its words behind until the next `--upgrade`.** So stop it, and then run `--upgrade` again. `--check` does not notice such rows, `--verify` does.
 
@@ -672,9 +722,18 @@ A kick shares the departure transaction with `leave`. It strips role assignments
 
 - **Only what the member may read now.** Their readable channels are found in the search's transaction, and only those go into the query. MongoDB then walks one exact range of the index for each channel, so it reads no key of a hidden one. A hidden channel changes no byte of an answer, and asking for one is refused like asking for a channel that does not exist. The next page checks the rights again.
 - **The message itself decides.** The index says only where to look. Each message found is read and its words are worked out again, so words that an older worker left of a changed or deleted text match nothing and count nowhere.
-- **`total` and `atLeast`.** `total` counts from this page on. One request looks at no more than 2,000 rows of its rarest word. If there may be more, `atLeast` is `true`, and `total` is only what it saw.
+- **`total` and `atLeast`.** `total` counts from this page on. One request looks at no more than 2,000 rows of its rarest word and loads at most 400,000 characters of message text, in batches of 100 messages. It stops when the longest possible batch would no longer fit. If there may be more, `atLeast` is `true`, and `total` is only what it saw.
 - **`next`** goes into `before` for the next page, until it is `null`. A page can be short or empty and still have a next one. It is only a place in time and gives nobody a right.
 - The search asks for its index by name. If the index or the upgrade is missing, it answers `unavailable` and does not read everything.
+
+The review measured these page times on MongoDB 8.0.40 with an optimized
+worker before the text budget. Each run had 2,000 messages of 2,000 characters.
+
+| Text and query | Median | Worst |
+| --- | ---: | ---: |
+| Latin, ten words | 776 ms | 813 ms |
+| Chinese, ten words | 2,107 ms | 2,236 ms |
+| Chinese, author only | 2,073 ms | 2,351 ms |
 
 ### Upgrading an existing community
 

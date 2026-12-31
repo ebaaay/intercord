@@ -55,7 +55,7 @@ mod wire;
 mod wire_ids;
 
 pub use access::Access;
-pub use backup::run_backup;
+pub use backup::{run_backup, run_check_backup, run_restore};
 pub use dispatch::{commands, Command};
 use dispatch::{Feature, Runner, Worker};
 pub use init::{explain_usage, run_init};
@@ -96,6 +96,7 @@ enum Failure {
     RateLimited(chat::RateLimit),
     /// A limit on how many may exist. Waiting alone does not help.
     TooMany,
+    SearchTooManyWords,
     Invalid,
     Unavailable,
     Unknown,
@@ -231,6 +232,10 @@ pub fn run_port(
         let cleanup = host.store.during(&deadline);
         let worker = Worker::new(host.store, host.attachment_limits, host.attachment_objects);
         if !worker.ready() {
+            // Not for the gateway, which tries again every second.
+            if check && worker.restoring() {
+                let _ = writeln!(errors, "{}", init::Refusal::Restoring);
+            }
             return match worker.upgrade_mismatch() {
                 Some(mismatch) => {
                     let _ = writeln!(errors, "{mismatch}");

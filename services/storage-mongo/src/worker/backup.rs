@@ -12,8 +12,14 @@
 //!     rows/<collection>.bson      BSON documents, one after another
 //!     files/<sha256>              attachment files
 //! ```
+pub(super) mod restore;
+mod saved;
+
+pub use restore::run_restore;
+pub use saved::run_check_backup;
+
 use super::{
-    attachment_objects::{create_staging, private_directory, AttachmentObjects},
+    attachment_objects::{create_staging, own, private_directory, AttachmentObjects},
     chat, configured,
     init::Refusal,
     schema::collections,
@@ -22,7 +28,7 @@ use super::{
 };
 use crate::Store;
 use mongodb::bson::{DateTime, RawDocument};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
@@ -41,18 +47,18 @@ does not hold any password or key. Save the settings and keys of the gateway and
 service separately.";
 
 /// `manifest.json`: what a backup holds, and the checksum of every file in it.
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Manifest<'a> {
+struct Manifest {
     format: u32,
     /// The program that made it, and the number that `oldestWorker` in
     /// `upgrades` is compared with.
-    program: &'static str,
+    program: String,
     worker: i32,
     /// The upgrade steps that the community has been through. It may lack some.
     upgrades: Vec<String>,
-    origin: &'a str,
-    community: &'a str,
+    origin: String,
+    community: String,
     /// When the backup began, by the clock of this machine.
     taken_at: String,
     /// Whether the check found no problems.
@@ -62,9 +68,9 @@ struct Manifest<'a> {
     attachments: BTreeMap<String, usize>,
 }
 
-#[derive(Default, Serialize)]
+#[derive(Default, Deserialize, Serialize)]
 struct Rows {
-    name: &'static str,
+    name: String,
     rows: u64,
     bytes: usize,
     sha256: String,
@@ -74,6 +80,11 @@ impl From<io::Error> for Refusal {
     fn from(error: io::Error) -> Self {
         Self::Write(error.kind())
     }
+}
+
+/// The content of `manifest.sha256`, as `sha256sum --check` reads it.
+fn checksum(manifest: &[u8]) -> String {
+    format!("{}  manifest.json\n", hex::encode(Sha256::digest(manifest)))
 }
 
 fn create_directory(path: &Path) -> io::Result<()> {
@@ -109,12 +120,8 @@ fn lock(root: &Path, community: &str) -> Result<File, Refusal> {
     }
     // An administrator can write here too, but then the owner could not read it.
     // Compared first, because a lock file of theirs would stop the owner's runs.
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if !fs::metadata("/proc/self").is_ok_and(|me| me.uid() == meta.uid()) {
-            return Err(Refusal::Backups("belongs to another system user"));
-        }
+    if !own(&meta) {
+        return Err(Refusal::Backups("belongs to another system user"));
     }
     let path = root.join(format!(".intercord-{community}.lock"));
     let lock = match create_staging(&path) {
@@ -169,9 +176,11 @@ impl Partial {
     /// Write the manifest, make everything durable and give the backup its name.
     fn finish(self, manifest: &Manifest) -> io::Result<PathBuf> {
         let text = serde_json::to_vec_pretty(manifest)?;
-        let sum = format!("{}  manifest.json\n", hex::encode(Sha256::digest(&text)));
         write_file(&self.path.join("manifest.json"), &text)?;
-        write_file(&self.path.join("manifest.sha256"), sum.as_bytes())?;
+        write_file(
+            &self.path.join("manifest.sha256"),
+            checksum(&text).as_bytes(),
+        )?;
         for directory in ["rows", "files", ""] {
             sync(&self.path.join(directory))?;
         }
@@ -200,13 +209,13 @@ struct RowFile {
 }
 
 impl RowFile {
-    fn create(partial: &Path, name: &'static str) -> io::Result<Self> {
+    fn create(partial: &Path, name: &str) -> io::Result<Self> {
         let file = create_staging(&partial.join(format!("rows/{name}.bson")))?;
         Ok(Self {
             file: BufWriter::with_capacity(1 << 17, file),
             digest: Sha256::new(),
             saved: Rows {
-                name,
+                name: name.to_owned(),
                 ..Rows::default()
             },
         })
@@ -233,6 +242,11 @@ impl Store<'_> {
         target: &Path,
         objects: Option<&AttachmentObjects>,
     ) -> Result<(Survey<'_>, PathBuf), Refusal> {
+        if objects.is_some_and(|objects| objects.holds(target)) {
+            return Err(Refusal::Backups(
+                "must not be inside INTERCORD_ATTACHMENT_OBJECT_DIR",
+            ));
+        }
         let taken_at = chat::timestamp(DateTime::now())?;
         let partial = Partial::start(target, self.scope.community_id, &taken_at)?;
 
@@ -243,7 +257,7 @@ impl Store<'_> {
             files.insert(collection.name, file);
         }
         let mut upgrades = Vec::new();
-        let mut survey = self.survey(|collection, row| {
+        let mut survey = self.survey(None, |collection, row| {
             if collection.name == UPGRADES {
                 let row = row.try_into().ok();
                 upgrades.extend(row.and_then(|row| Some(upgrade::finished_step(&row).ok()?.0)));
@@ -272,11 +286,11 @@ impl Store<'_> {
 
         let path = partial.finish(&Manifest {
             format: FORMAT,
-            program: env!("CARGO_PKG_VERSION"),
+            program: env!("CARGO_PKG_VERSION").to_owned(),
             worker: upgrade::WORKER,
             upgrades,
-            origin: self.scope.origin,
-            community: self.scope.community_id,
+            origin: self.scope.origin.to_owned(),
+            community: self.scope.community_id.to_owned(),
             taken_at,
             sound: survey.sound(),
             collections,

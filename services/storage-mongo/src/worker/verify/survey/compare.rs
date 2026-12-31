@@ -126,6 +126,19 @@ impl Survey<'_> {
         found
     }
 
+    /// Nobody writes older data any more. If there is more of it than in an
+    /// earlier backup, a row beside it was lost since. Returns whether that is so.
+    pub(in crate::worker) fn compare_older(&mut self, earlier: &Self) -> bool {
+        let older = self.notes.iter().filter(|((place, what), count)| {
+            what.starts_with("older data") && earlier.notes.get(&(place, what)) < Some(count)
+        });
+        let older = older.map(|(key, _)| *key).collect::<Vec<_>>();
+        for (place, _) in &older {
+            self.problem(place, "more older data than in the earlier backup");
+        }
+        !older.is_empty()
+    }
+
     fn add(&mut self, problems: impl IntoIterator<Item = Problem>) {
         for (collection, what) in problems {
             self.problem(collection, what);

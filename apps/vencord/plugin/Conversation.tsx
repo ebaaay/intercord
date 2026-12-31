@@ -20,6 +20,7 @@ import { useHistory } from "./history";
 import { Announcements } from "./Announcements";
 import { focusHeading } from "./rowFocus";
 import { Transcript } from "./Transcript";
+import { useMemberSearch } from "./SearchPanel";
 import { Composer } from "./Composer";
 
 const AnnouncementsIcon = findExportedComponentLazy("AnnouncementsIcon");
@@ -84,6 +85,12 @@ export function Conversation({ markRead, arrived, newAfter, room, draft, update,
         }
     } : reply && { edit, remove, reply };
     const [query, setFilter] = useState<MessageQuery>("");
+    const hostSearch = useMemberSearch(room, messages);
+    const find = (next: MessageQuery) => {
+        if (!hostSearch.enabled || typeof next === "string") return setFilter(next);
+        hostSearch.setInput(`from:"${forumMemberName(people, next.authorId)}"`);
+        hostSearch.submit({ author: next.authorId });
+    };
     // A member action selects an identity. Only typing starts a free-text search.
     const filter = typeof query === "string" ? query : forumMemberName(people, query.authorId);
     const searchName = discordText("LDZtFO", `Search #${channel.name}`, { name: "#" + channel.name });
@@ -95,8 +102,21 @@ export function Conversation({ markRead, arrived, newAfter, room, draft, update,
             </span>
             <label className={classes(search.searchBar, "ic-search")}>
                 <input type="search" aria-label={searchName} placeholder={searchName}
-                    value={filter} onChange={e => setFilter(e.target.value)}
-                    onKeyDown={e => handleSearchKey(e, filter, setFilter)} />
+                    ref={hostSearch.field}
+                    value={hostSearch.enabled ? hostSearch.input : filter}
+                    onChange={e => hostSearch.enabled ? hostSearch.setInput(e.target.value) : setFilter(e.target.value)}
+                    onKeyDown={e => {
+                        if (hostSearch.enabled && e.key === "Enter" && !e.nativeEvent.isComposing) {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            hostSearch.submit();
+                        } else if (hostSearch.enabled && e.key === "Escape" && hostSearch.panel) {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            hostSearch.close();
+                        } else handleSearchKey(e, hostSearch.enabled ? hostSearch.input : filter,
+                            hostSearch.enabled ? hostSearch.setInput : setFilter);
+                    }} />
                 <SearchIcon size="custom" width={16} height={16} color="currentColor" aria-hidden />
             </label>
         </>}>
@@ -104,14 +124,14 @@ export function Conversation({ markRead, arrived, newAfter, room, draft, update,
             <Header.Title wrapperClassName="ic-channel-title"><bdi ref={titleText} className="ic-ellipsis">{channel.name}</bdi></Header.Title>
             {channel.topic && <bdi className="ic-topic ic-ellipsis" title={channel.topic}>{channel.topic}</bdi>}
         </Header>;
-    return <ChannelView record={record} header={header} members={expanded && <MemberList channel={record} ids={ids} find={setFilter} people={server.members} />}
+    return <ChannelView record={record} header={header} members={hostSearch.panel || expanded && <MemberList channel={record} ids={ids} find={find} people={server.members} />}
         chat={<div className={chat.chatContent} role="region" aria-label={channel.name + " (channel)"}>
                 {offline && <div ref={bindHistoryAlert} className="ic-status" role="alert">
                     Can’t refresh messages. <Button size="small" onClick={refresh}>Retry</Button>
                 </div>}
                 {messages ? <Transcript ids={ids} markRead={markRead} arrived={arrived}
-                    newAfter={newAfter?.channel === channel.id ? newAfter.number : undefined} record={record} find={setFilter} actions={actions} messages={messages} channel={channel}
-                    people={people} filter={filter} authorId={typeof query === "string" ? undefined : query.authorId}
+                    newAfter={newAfter?.channel === channel.id ? newAfter.number : undefined} record={record} find={find} actions={actions} messages={messages} channel={channel}
+                    people={people} filter={hostSearch.enabled ? "" : filter} authorId={hostSearch.enabled || typeof query === "string" ? undefined : query.authorId}
                     older={older} loadOlder={loadOlder} loadAttachment={loadAttachment} />
                     : <div className="ic-loading" role="status">{!offline && "Loading messages…"}</div>}
                 <Composer room={room} messages={messages} people={people} draft={draft} update={update} send={send}

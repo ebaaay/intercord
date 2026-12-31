@@ -10,6 +10,8 @@ import { publicLookup, requestJson, TIMEOUT_MS } from "./hostTransport";
 import { identityLab } from "./identityLab";
 import { lab } from "./lab";
 import { liveBridge } from "./liveBridge";
+import type { AuditQuery } from "./membershipAudit";
+import type { SearchQuery } from "./membershipSearch";
 import type { ReadMark } from "./membershipReadState";
 import { createMemberRoute, noMemberRoute } from "./memberRoute";
 import type { ChannelAction } from "./membershipChannelEditor";
@@ -119,6 +121,10 @@ export async function ownership({ sender }: Event, visit: string) {
     return membership.ownership(sender, visit);
 }
 
+export async function memberSearch({ sender }: Event, visit: string, fields: SearchQuery) {
+    return membership.search(sender, visit, fields);
+}
+
 export async function readState({ sender }: Event, visit: string) {
     return membership.readState(sender, visit);
 }
@@ -210,6 +216,10 @@ export async function revokeInvite(event: Event, visit: string, id: string, requ
 
 export async function bans({ sender }: Event, visit: string, after?: string) {
     return membership.bans(sender, visit, after);
+}
+
+export async function auditLog({ sender }: Event, visit: string, query?: AuditQuery) {
+    return reportLimit(membership.auditLog(sender, visit, query));
 }
 
 export async function voiceAdmit(event: Event, visit: string, channelId: string, seat: "listen" | "publish") {

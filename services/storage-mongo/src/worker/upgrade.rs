@@ -6,6 +6,7 @@
 //! that lacks such a row, so a skipped upgrade cannot go unnoticed, and reading
 //! never changes anything. Running the command again is safe.
 use super::{
+    backup::restore::RESTORING,
     configured, corrupt,
     dispatch::Feature,
     init::{report, Refusal},
@@ -145,6 +146,7 @@ impl fmt::Display for Mismatch {
 enum Stop {
     Mismatch(Mismatch),
     NoCommunity,
+    Restoring,
     /// The community exists, but its roles and channels do not.
     NoRoles,
     /// The named collection is missing or lacks an index.
@@ -167,6 +169,7 @@ impl fmt::Display for Stop {
                 "This database has no such community. Check INTERCORD_ORIGIN and \
                  INTERCORD_COMMUNITY_ID. Nothing was changed."
             ),
+            Self::Restoring => Refusal::Restoring.fmt(out),
             Self::NoRoles => write!(
                 out,
                 "The row of this community in the collection role_config is missing. It holds the \
@@ -281,7 +284,8 @@ impl Store<'_> {
 
     fn exists(&self, session: &mut ClientSession) -> MongoResult<bool> {
         let row = self.read(session, "policies", rows::key(self.scope))?;
-        Ok(row.is_some())
+        // What a restore has not finished cannot be upgraded.
+        Ok(row.is_some_and(|row| !row.contains_key(RESTORING)))
     }
 
     pub(super) fn has_step(&self, session: &mut ClientSession, step: &str) -> MongoResult<bool> {
@@ -303,6 +307,9 @@ impl Store<'_> {
     fn upgrade(&self, output: &mut impl Write) -> Result<(), Stop> {
         self.check_primary()?;
         let mut session = self.client.start_session().run()?;
+        if self.restoring(&mut session)? {
+            return Err(Stop::Restoring);
+        }
         if !self.exists(&mut session)? {
             return Err(Stop::NoCommunity);
         }

@@ -2,7 +2,7 @@ defmodule Intercord.Gateway.Member.ChangesTest do
   use ExUnit.Case, async: false, parameterize: Intercord.Gateway.MemberCase.communities()
   use Intercord.Gateway.MemberCase
 
-  alias Intercord.Gateway.{LiveFeed, MemberGateway, MemberProof, VoiceLeases}
+  alias Intercord.Gateway.{LiveFeed, MemberGateway, MemberProof, SearchLimit, VoiceLeases}
 
   # Whether voice seats end when the route changed something or may have. Use
   # :ends_voice for a route that can take rights from a member.
@@ -34,6 +34,7 @@ defmodule Intercord.Gateway.Member.ChangesTest do
     {"POST", {:community, "/ownership/transfer"}, :transfers},
     {"POST", {:community, "/ownership/consent"}, :keeps_voice},
     {"POST", {:community, "/read-state"}, :keeps_voice},
+    {"POST", {:community, "/search"}, :keeps_voice},
     {"POST", {:community, "/invites"}, :keeps_voice},
     {"POST", {:community, "/invites/revoke"}, :keeps_voice},
     {"POST", {:community, "/attachments"}, :keeps_voice},
@@ -211,6 +212,9 @@ defmodule Intercord.Gateway.Member.ChangesTest do
        %{revision: 0, marks: [%{channel: "general", message: "msg-1", unread: false}]},
        [%{member: me, sign_in: "s", changed: true, revision: 1,
          positions: [%{channel: "general", message: "msg-1"}]}], :not_told},
+      {"POST", {:community, "/search"}, %{content: "Hi"},
+       asked ++ [%{origin: config.origin, communityId: config.community, messageSearch: 1},
+                 %{messages: [], total: 0, atLeast: false, next: nil}], :not_told},
       {"PUT", {:community, "/settings"},
        %{
          revision: 1,
@@ -495,6 +499,7 @@ defmodule Intercord.Gateway.Member.ChangesTest do
   end
 
   test "a join, a forum post and every other route that takes no rights keeps calls alive", context do
+    start_supervised!({SearchLimit, []})
     {:ok, _, _} = LiveFeed.subscribe_catalog("https://intercord.test", id(), nil)
     samples = keeping(context)
     keeps = for {method, route, :keeps_voice} <- listed(), do: {method, route}
