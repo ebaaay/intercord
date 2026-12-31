@@ -296,7 +296,14 @@ defmodule Intercord.Gateway.Member.MessageWatchTest do
     socket(sha(random()))
     send(first, {:client, "bye"})
     assert_receive {:closed, ^first, 1008}, 5_000
-    :sys.get_state(LiveFeed)
+    # The feed hears of it a moment later.
+    listens? = fn {_, stream} -> Enum.any?(stream.listeners, fn {_, {pid, _}} -> pid == first end) end
+
+    assert Enum.any?(1..100, fn _ ->
+             Process.sleep(10)
+             not Enum.any?(:sys.get_state(LiveFeed), listens?)
+           end)
+
     socket(refused, member)
   end
 

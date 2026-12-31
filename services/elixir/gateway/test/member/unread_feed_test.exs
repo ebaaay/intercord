@@ -118,6 +118,13 @@ defmodule Intercord.Gateway.Member.UnreadFeedTest do
     pid = follower("gone")
     Process.unlink(pid)
     Process.exit(pid, :kill)
+    # The feed hears of it a moment later, and a message before that is allowed to
+    # ask once more.
+    assert Enum.any?(1..100, fn _ ->
+             Process.sleep(10)
+             not is_map_key(:sys.get_state(UnreadFeed).sockets, pid)
+           end)
+
     follower("reader")
     publish("general", "msg-1")
     assert {_, ["reader"]} = asked("general")
