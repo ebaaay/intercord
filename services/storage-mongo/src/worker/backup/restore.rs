@@ -5,6 +5,10 @@
 //! in place of the join policy, which every worker reads and none accepts like
 //! that. The policy itself takes its place as the very last step, once all that
 //! was written has been read back and compared.
+//!
+//! A run that was killed or fell asleep can have a write on its way that arrives
+//! at any time later. So every write is one transaction with a change of the run's
+//! own mark, and fails once that mark is gone.
 use super::saved::{check, Saved};
 use crate::{
     changed, rows,
@@ -15,11 +19,11 @@ use crate::{
         schema::{collections, Collection, Kind},
         verify::Verdict,
     },
-    Store,
+    CompareMiss, Store,
 };
 use mongodb::{
     bson::{doc, oid::ObjectId, Document, RawDocument, RawDocumentBuf},
-    error::Result as MongoResult,
+    error::{Error, ErrorKind, Result as MongoResult},
     sync::ClientSession,
 };
 use sha2::{Digest, Sha256};
@@ -35,6 +39,11 @@ pub(in crate::worker) const RESTORING: &str = "restoring";
 /// How much one insert sends. MongoDB accepts 48 MB and 100,000 rows.
 const BATCH_BYTES: usize = 8 * 1024 * 1024;
 const BATCH_ROWS: usize = 10_000;
+/// Counts in the mark what its run has written, because only a real change keeps
+/// other writers away.
+const WRITES: &str = "writes";
+/// The driver repeats a transaction for two minutes, also if the server is gone.
+const TRIES: u32 = 5;
 
 /// A checksum of the rows of each collection, in any order.
 type Sums = BTreeMap<&'static str, [u8; 32]>;
@@ -53,6 +62,7 @@ fn add(sums: &mut Sums, collection: &Collection, row: &RawDocument) {
 /// Rows of one collection on their way to MongoDB.
 struct Batch<'a> {
     store: &'a Store<'a>,
+    mark: &'a Document,
     collection: &'static str,
     rows: Vec<RawDocumentBuf>,
     bytes: usize,
@@ -76,17 +86,33 @@ impl Batch<'_> {
     fn send(&mut self) -> MongoResult<()> {
         self.bytes = 0;
         let rows = std::mem::take(&mut self.rows);
-        if !rows.is_empty() {
-            let collection = self.store.db.collection::<RawDocumentBuf>(self.collection);
-            collection.insert_many(rows).run()?;
+        if rows.is_empty() {
+            return Ok(());
         }
-        Ok(())
+        let collection = self.store.db.collection::<RawDocumentBuf>(self.collection);
+        self.store.fenced(self.mark, |session| {
+            let sent = collection.insert_many(&rows).session(session).run();
+            sent.map(|_| ()).map_err(|error| match error.kind.as_ref() {
+                ErrorKind::InsertMany(many)
+                    if (many.write_errors.iter().flatten())
+                        .any(|row| row.code == DUPLICATE_KEY) =>
+                {
+                    Error::custom(Refusal::Interrupted(format!(
+                        "something else has written to {}, or two rows of the backup exclude each \
+                         other",
+                        self.collection
+                    )))
+                }
+                _ => error,
+            })
+        })
     }
 }
 
 /// Why a restore stopped after its first write.
 fn stopped(refusal: Refusal) -> Refusal {
     Refusal::Interrupted(match refusal {
+        Refusal::TakenOver => return refusal,
         Refusal::Interrupted(cause) => cause,
         Refusal::Read(_) | Refusal::NotABackup(_) => {
             "the backup could not be read, or changed meanwhile".into()
@@ -100,6 +126,35 @@ impl Store<'_> {
     pub(in crate::worker) fn restoring(&self, session: &mut ClientSession) -> MongoResult<bool> {
         let row = self.read(session, POLICIES, rows::key(self.scope))?;
         Ok(row.is_some_and(|row| row.contains_key(RESTORING)))
+    }
+
+    /// Different in each run, so that a run can only open what it wrote itself.
+    fn new_mark(&self) -> Document {
+        doc! { "_id": rows::key(self.scope), RESTORING: ObjectId::new() }
+    }
+
+    /// Do this in one transaction, and only while the mark of this run is there.
+    fn fenced<T>(
+        &self,
+        mark: &Document,
+        mut act: impl FnMut(&mut ClientSession) -> MongoResult<T>,
+    ) -> MongoResult<T> {
+        let policies = self.db.collection::<Document>(POLICIES);
+        let mut tries = 0;
+        let mut session = self.client.start_session().run()?;
+        self.in_transaction(&mut session, |session| {
+            tries += 1;
+            let more = policies.update_one(mark.clone(), doc! { "$inc": { WRITES: 1_i64 } });
+            let done = match more.session(&mut *session).run() {
+                Ok(found) if found.matched_count == 0 => Err(Error::custom(Refusal::TakenOver)),
+                Ok(_) => act(session),
+                Err(error) => Err(error),
+            };
+            done.map_err(|error| match tries {
+                ..TRIES => error,
+                _ => Error::custom(Refusal::from(error)),
+            })
+        })
     }
 
     /// The same for `--check`, which knows already that something is wrong.
@@ -135,8 +190,7 @@ impl Store<'_> {
         out: &mut impl Write,
     ) -> Result<(), Refusal> {
         self.prepare()?;
-        // Different in each run, so that a run can only open what it wrote itself.
-        let mark = doc! { "_id": rows::key(self.scope), RESTORING: ObjectId::new() };
+        let mark = self.new_mark();
         let policies = self.db.collection::<Document>(POLICIES);
         // Finds nothing, but fails without the right that the last step needs.
         policies.replace_one(mark.clone(), &mark).run()?;
@@ -155,16 +209,25 @@ impl Store<'_> {
                 },
             });
         }
-        let policy = self.fill(backup, objects, out).map_err(stopped)?;
+        let policy = self.fill(&mark, backup, objects, out);
+        // Rows that are missing can have been removed by another run.
+        let policy = policy.map_err(|refusal| match self.fenced(&mark, |_| Ok(())) {
+            Err(error) if Refusal::from(error.clone()) == Refusal::TakenOver => Refusal::TakenOver,
+            _ => stopped(refusal),
+        })?;
         let policies = self.db.collection::<RawDocumentBuf>(POLICIES);
         let opened = policies.replace_one(mark, policy).run().and_then(changed);
-        opened.map_err(|_| Refusal::Opening)
+        opened.map_err(|error| match error.get_custom::<CompareMiss>() {
+            Some(_) => Refusal::TakenOver,
+            None => Refusal::Opening,
+        })
     }
 
     /// Write everything except the policy, compare it with the backup and return
     /// the policy.
     fn fill(
         &self,
+        mark: &Document,
         backup: &Saved,
         objects: Option<&AttachmentObjects>,
         out: &mut impl Write,
@@ -172,6 +235,7 @@ impl Store<'_> {
         let (mut policy, mut sent, mut stored) = (None, Sums::new(), Sums::new());
         let mut batch = Batch {
             store: self,
+            mark,
             collection: POLICIES,
             rows: Vec::new(),
             bytes: 0,
@@ -188,6 +252,7 @@ impl Store<'_> {
         batch.send()?;
         let intact = backup.read_files(&mut survey, |sha256, content| {
             let objects = objects.ok_or(Refusal::Config("INTERCORD_ATTACHMENT_OBJECT_DIR"))?;
+            self.fenced(mark, |_| Ok(()))?;
             let kept = objects.put(sha256, content).map_err(|error| error.kind());
             kept.map_err(|kind| {
                 Refusal::Interrupted(format!("an attachment file could not be written: {kind}"))
@@ -273,7 +338,10 @@ pub fn run_restore(
         return Verdict::Sound;
     };
     let _ = writeln!(errors, "{refusal}");
-    if !matches!(refusal, Refusal::Interrupted(_) | Refusal::Opening) {
+    if !matches!(
+        refusal,
+        Refusal::Interrupted(_) | Refusal::Opening | Refusal::TakenOver
+    ) {
         let _ = writeln!(errors, "Nothing was restored.");
     }
     Verdict::Unchecked

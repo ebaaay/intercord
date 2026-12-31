@@ -390,6 +390,14 @@ impl Fixture {
         self.fail_point("failCommand", mode, data);
     }
 
+    /// End what killed processes left open, which the server does by itself only
+    /// after a while.
+    pub fn end_sessions(&self) {
+        let admin = client(&self.faults).database("admin");
+        let ended = admin.run_command(doc! {"killAllSessions":[]});
+        ended.run().checked();
+    }
+
     pub fn fail_point(&self, name: &str, mode: impl Into<Bson>, data: Document) {
         client(&self.faults)
             .database("admin")

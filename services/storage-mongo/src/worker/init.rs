@@ -124,6 +124,8 @@ pub(super) enum Refusal {
     Interrupted(String),
     /// The answer to the last write of a restore was lost.
     Opening,
+    /// Another run has put its mark in place of this one's.
+    TakenOver,
 }
 
 impl fmt::Display for Refusal {
@@ -285,12 +287,22 @@ impl fmt::Display for Refusal {
                  no unfinished restore, run this again."
             ),
             Self::Interrupted(cause) => {
-                write!(out, "The restore stopped: {cause}.\n{}", Self::Restoring)
+                write!(
+                    out,
+                    "The restore stopped: {cause}. Correct that first. If it stops there again, \
+                     use another backup.\n{}",
+                    Self::Restoring
+                )
             }
             Self::Opening => write!(
                 out,
                 "Everything was restored, but the answer to the last step was lost. Run --check: \
                  if it passes, the community is restored and open. If not, it says what to do."
+            ),
+            Self::TakenOver => write!(
+                out,
+                "Another run has taken over this restore or finished it, so this one stopped. Run \
+                 --check to see how the community is now."
             ),
         }
     }
