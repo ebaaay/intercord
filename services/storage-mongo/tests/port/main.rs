@@ -61,6 +61,7 @@ mod sessions;
 mod slowmode;
 mod support;
 mod text_threads;
+mod thread_members;
 mod timeout_removal;
 mod timeout_rights;
 mod transfers;
