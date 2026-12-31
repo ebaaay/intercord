@@ -27,7 +27,10 @@ deploy/host/intercord-host.sh install /home/you/intercord-build /path/to/mongod
 deploy/host/intercord-host.sh setup https://community.example https://id.example sign-in.pub community
 deploy/host/intercord-host.sh mongo --init --name "Retro Games" --join open
 systemctl enable --now intercord-db intercord-host
+deploy/host/intercord-host.sh daily-backups on
 ```
+
+The last line is recommended, not required. [Below](#back-up-and-restore) is what it does.
 
 `setup` makes every key and password itself, starts the database and chooses the ID of the community. The optional final argument is the lowercase address slug, from 1 to 64 ASCII letters, numbers or hyphens. It defaults to `community`. A fifth argument is a comma-separated list of up to five old slugs to retain.
 
@@ -45,6 +48,7 @@ Give the ID to the people who run the sign-in service: it is `INTERCORD_COMMUNIT
 | `/etc/intercord-host` | Settings, keys and passwords |
 | `/opt/intercord-host` | The programs, this version and the one before |
 | `/usr/local/lib/intercord/intercord-media` | A link to the thumbnail service of this version |
+| `/var/backups/intercord-host` | Backups |
 | `/var/lib/intercord-media` | A folder without data, all that the thumbnail service sees of the disk |
 
 The database and the gateway run as the same system user, `intercord-host`. The worker accepts only a database socket that no other user can open, so a MongoDB that runs as `mongodb` does not work with it.
@@ -61,6 +65,7 @@ Any user of a machine can take a free port and wait there for what was meant for
 | --- | --- |
 | Update | Update the checkout, build into a new folder, then `deploy/host/intercord-host.sh install` again. It restarts a running host and says whether it works. If it does not, the new version may need [an upgrade of the database](#upgrade-the-database). |
 | Go back to the last version that worked | `deploy/host/intercord-host.sh rollback`. This changes the programs, not the data. After an update that also upgraded the database, restore a backup instead. A version from before the thumbnail service runs without it. Use the script of the newer checkout. An older script leaves the units of the thumbnail service behind, which does no harm. Once you go forward with an older script, no picture can be uploaded until you run `install` of the newer checkout again. |
+| See whether everything runs, and when the last good backup was made | `deploy/host/intercord-host.sh status`. It ends with an error if something needs a look |
 | See messages | `journalctl -u intercord-host -u intercord-db` |
 | Ask for its health | `curl --unix-socket /run/intercord-gateway/web.sock http://localhost/health` |
 
@@ -85,7 +90,9 @@ To stay on the old version instead, run `rollback` before `--upgrade`. If you we
 
 ### Back up and restore
 
-`deploy/host/intercord-host.sh backup` saves the community into `/var/backups/intercord-host` while it runs. [The guide](../../docs/backup-and-restore.md) says where to keep copies, how to check them, and how to restore one on this or a new machine.
+`deploy/host/intercord-host.sh backup` saves the community into `/var/backups/intercord-host` while it runs. `daily-backups on` does that every night with `intercord-backup.timer`, and keeps the newest 7 without problems. `daily-backups on 14 'Sun 05:00'` keeps another number and uses another time, and `daily-backups off` stops it. The choice lies in `/etc/intercord-host/backup.env` and outlives updates. A version from before daily backups makes none, and says so when you go back to it.
+
+Each backup takes the space for all files again. None is made if less than 1 GB would stay free, so a full disk of backups does not stop the database. [The guide](../../docs/backup-and-restore.md) says where to keep copies, how to check them, and how to restore one on this or a new machine.
 
 ## Remove it
 

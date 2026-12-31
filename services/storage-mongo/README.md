@@ -334,7 +334,7 @@ This needs no settings and no database. It compares every file with the manifest
 | 2, `not a complete backup` | It lacks its manifest or a directory, or the manifest was changed, or someone put its rows together by hand. Use another copy |
 | 2, `The earlier backup cannot be used` | This is only about the second backup. Check the first one without it |
 
-With an earlier backup of the same community it also finds what `--verify` cannot notice alone: rows that never go away in normal use but are gone, such as a row of `audit`, and rows that are older than before. It cannot tell a lost row from one that may go, such as an entry of `audit_log`, a reaction, a ban or an invite.
+With an earlier backup of the same community it also finds what `--verify` cannot notice alone: rows that never go away in normal use but are gone, such as a row of `audit`, and rows that are older than before. It cannot tell a lost row from one that may go, such as an entry of `audit_log`, a reaction or an invite. `--verify` itself notices a lost ban by the audit history.
 
 **It is not encrypted.** Whoever can read a backup can read all messages, Discord IDs and files of the community, including private threads. Directories have mode 0700 and files 0600. Encrypt every copy that leaves the machine. The checksums find damage, not a deliberate change.
 

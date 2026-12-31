@@ -1,0 +1,85 @@
+[Unit]
+Description=Save the Intercord community
+Documentation=https://github.com/ebaaay/intercord/blob/main/docs/backup-and-restore.md
+# It does not start a database that somebody has stopped.
+After=intercord-db.service
+# Three attempts, then it counts as failed until the next planned time. Those
+# are at least six hours apart, so the attempts of one never stop the next.
+StartLimitIntervalSec=4h
+StartLimitBurst=3
+
+[Service]
+Type=oneshot
+User=intercord-host
+Group=intercord-host
+Environment=INTERCORD_BACKUP_KEEP=7
+EnvironmentFile=/etc/intercord-host/host.env
+# SETTING. From intercord-host.sh daily-backups on.
+EnvironmentFile=-/etc/intercord-host/backup.env
+Environment=INTERCORD_MONGO_URI_FILE=/etc/intercord-host/mongo-uri
+Environment=INTERCORD_ATTACHMENT_OBJECT_DIR=/var/lib/intercord-host/objects
+# Exit code 1: saved, but the community has problems. 2: nothing was saved. Both
+# count as failed. Only the second is worth another attempt, for example when the
+# database is still starting. Whoever is killed, also for its memory, may have
+# made its backup already, and more attempts would only make more of them.
+ExecStart=/opt/intercord-host/current/intercord-mongo --backup --keep ${INTERCORD_BACKUP_KEEP} /var/backups/intercord-host
+Restart=on-failure
+RestartPreventExitStatus=1 SIGKILL
+RestartSec=5min
+TimeoutStartSec=6h
+
+# People use the community meanwhile.
+Nice=10
+CPUWeight=20
+IOWeight=20
+IOSchedulingPriority=7
+# If memory runs out, this ends before the database.
+MemoryMax=1G
+OOMScoreAdjust=900
+# A crash must not write messages and keys to disk.
+# With exactly 1 the kernel makes no dump of a crash. With 0 it still hands one
+# to a program such as Ubuntu's apport. If one was made anyway, the filter
+# leaves the memory out.
+LimitCORE=1
+CoredumpFilter=0
+
+# It writes only to the folder of the backups, and never to the community's own
+# files. It reaches the database through its socket.
+ReadWritePaths=/var/backups/intercord-host
+InaccessiblePaths=-/var/lib/intercord-host/db
+# "/" leaves out every folder that this unit can write to, so name them.
+NoExecPaths=/ /tmp /var/tmp /dev/shm /var/backups/intercord-host
+ExecPaths=/opt/intercord-host /usr/lib -/usr/lib64
+# ExecPaths alone would make these writable again, in spite of ProtectSystem.
+# With ReadOnlyPaths instead, systemd 255 would forget ExecPaths.
+BindReadOnlyPaths=/opt/intercord-host /usr/lib -/usr/lib64
+UMask=0077
+CapabilityBoundingSet=
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectProc=invisible
+ProtectClock=true
+ProtectControlGroups=true
+ProtectHostname=true
+ProtectKernelLogs=true
+ProtectKernelModules=true
+ProtectKernelTunables=true
+PrivateDevices=true
+PrivateNetwork=true
+PrivateTmp=true
+PrivateIPC=true
+PrivateUsers=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any
+InaccessiblePaths=-/run/dbus -/var/log -/etc/ssh -/etc/intercord -/etc/intercord-id/keys
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+# io_uring opens sockets without the calls that RestrictAddressFamilies checks.
+SystemCallFilter=~@privileged @resources io_uring_setup io_uring_enter io_uring_register
+SystemCallErrorNumber=EPERM
