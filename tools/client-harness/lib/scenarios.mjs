@@ -89,7 +89,8 @@ export async function runScenario(scenario, {assets, build, transport, desktop: 
       });
     })(), scenario.limit);
   } catch (error) {
-    if (scenario.operator) problems.push(error.message.split("\n")[0]);
+    // A wait that ran out does not say which one it was. Its lines do, without any of the page's text.
+    if (scenario.operator) problems.push([error.message.split("\n")[0], ...new Set(error.stack?.match(/\bmember\/[\w-]+\.mjs:\d+/g))].join(" "));
     else {
       problems.push(stripVTControlCharacters(error.message), ...client?.errors().map(line => "  logged " + line) ?? []);
       await mkdir(results, {recursive: true});
