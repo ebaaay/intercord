@@ -52,6 +52,8 @@ export function createIconCache(
     const listeners = new Set<() => void>();
     const changed = () => listeners.forEach(listener => listener());
     let tail = Promise.resolve();
+    // The picture that this member waits for, after their own change or a conflict.
+    let wanted: string | undefined;
     function queue(job: () => Promise<void>) {
         tail = tail.then(job).catch(() => {});
         return tail;
@@ -123,7 +125,7 @@ export function createIconCache(
                 } else if (stored) await store.del(key).catch(() => {});
             }
             if (entries.get(key) !== entry || !target?.hash || entry.image?.hash === target.hash) return;
-            if (!notified) return load(key, address, entry);
+            if (!notified || target.hash === wanted) return load(key, address, entry);
             entry.timer = setTimeout(() => { void queue(() => load(key, address, entry)); }, Math.random() * SPREAD_MS);
         });
     }
@@ -133,6 +135,26 @@ export function createIconCache(
         source(account: string, address: string, host?: Pick<IconTarget, "origin" | "id">) {
             const entry = entries.get(cacheKey(account, address));
             if (!host || entry?.image && sameCommunity(entry.image, host)) return entry?.src;
+        },
+        loaded: (account: string, address: string) => entries.get(cacheKey(account, address))?.image?.hash,
+        // Without the random wait that spreads the load of a change.
+        loadNow(hash: string) {
+            wanted = hash;
+            for (const [key, entry] of entries) if (entry.timer && entry.target?.hash === hash && entry.image?.hash !== hash) {
+                clearTimeout(entry.timer);
+                void queue(async () => {
+                    if (entry.image?.hash !== hash) await load(key, key.slice(key.indexOf(":", prefix.length) + 1), entry);
+                });
+            }
+        },
+        // Ends every try and wait for other accounts, or for all of them. What is
+        // stored stays, and opening the community starts again from it.
+        keepOnly(account?: string) {
+            for (const [key, entry] of entries) if (entry.target && (account === undefined || !key.startsWith(prefix + account + ":"))) {
+                clearTimeout(entry.timer);
+                entries.delete(key);
+            }
+            changed();
         },
         forget(address: string, account?: string) {
             const matches = (key: unknown): key is string => typeof key === "string" &&

@@ -27,6 +27,7 @@ import type { ChannelPermissions } from "./channelRules";
 import type { ChannelAction, ChannelResult, StoredChannel } from "./membershipChannelEditor";
 import type { AuditPage, AuditQuery } from "./membershipAudit";
 import type { BanPage, ModerationAction, ModerationResult } from "./membershipModeration";
+import type { IconResult } from "./membershipIcon";
 import type { CommunitySettings, SettingsResult, SettingsValues } from "./membershipSettings";
 import type { RoleAction, RoleResult } from "./membershipRoles";
 
@@ -119,6 +120,7 @@ export interface MemberVisit {
     readSettings: () => Promise<CommunitySettings | undefined>;
     roleSettings: (action?: RoleAction, requestId?: string) => Promise<RoleResult>;
     saveSettings: (before: CommunitySettings, values: SettingsValues, requestId: string) => Promise<SettingsResult>;
+    changeIcon: (from: string | null, data: string | null, requestId: string) => Promise<IconResult>;
     // Unset if the host has no invites that members can manage.
     invites?: InviteActions;
     ownerChannels: () => Promise<OwnerChannelSnapshot | undefined>;
@@ -522,6 +524,12 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
                 if (current !== screen) return { state: "unauthorized" } as const;
                 const result = await bridge.saveSettings(visit, before, values, requestId);
                 // The host may have ended the session. Show that now.
+                if (result.state === "unauthorized") check();
+                return result;
+            },
+            async changeIcon(from: string | null, data: string | null, requestId: string) {
+                if (current !== screen) return { state: "unauthorized" } as const;
+                const result = await bridge.changeIcon(visit, from, data, requestId);
                 if (result.state === "unauthorized") check();
                 return result;
             },

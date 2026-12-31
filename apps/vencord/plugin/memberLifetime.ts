@@ -1,5 +1,6 @@
 // When a community that stayed signed in is over although no view is open.
 import { membership } from "./api";
+import { keepIconsOf } from "./CommunityIcon";
 import { dropDrafts } from "./draftStore";
 import { forgetInvite, keepInvitesOf } from "./inviteCodes";
 import { forgetUnreadBadges, keepUnreadBadgesOf } from "./unreadBadge";
@@ -8,6 +9,7 @@ import { forgetUnreadBadges, keepUnreadBadgesOf } from "./unreadBadge";
 export function keepOnlyAccount(accountId?: string) {
     membership?.account(accountId).catch(() => {});
     dropDrafts(place => place.accountId !== accountId);
+    keepIconsOf(accountId);
     keepInvitesOf(accountId);
     keepUnreadBadgesOf(accountId);
 }

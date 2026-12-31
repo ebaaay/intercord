@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
+import {spawn} from "node:child_process";
 import {once} from "node:events";
 import {mkdtemp, readFile, rm, writeFile} from "node:fs/promises";
 import {request as httpsRequest} from "node:https";
+import {createServer} from "node:net";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {createInterface} from "node:readline";
@@ -11,7 +13,7 @@ import {acceptanceTarget, client, loadDesktop} from "../../../apps/vencord/fixtu
 import {memberMessages} from "../../../apps/vencord/fixtures/messageAcceptance.mjs";
 import {callback} from "../../../services/identity/test/productPeer.mjs";
 import {repository} from "../lib/config.mjs";
-import {start} from "../lib/exec.mjs";
+import {run, start} from "../lib/exec.mjs";
 import {openFront} from "../lib/front.mjs";
 import {findLeaks} from "../lib/leaks.mjs";
 import {openLine, proxyRequest} from "../lib/operator.mjs";
@@ -34,13 +36,28 @@ function oauthTraffic([method, path, headers, tails, body]) {
     route === "/api/oauth2/token" ? removeRedirect(body) : body];
 }
 
-async function gateway(directory, publicKey, cleanup, twoCommunities) {
+// The real picture service, one process for each connection as systemd starts it. Its sandbox is not part of this.
+async function mediaService(directory, cleanup) {
+  const target = join(directory, "media"), path = join(directory, "media.sock");
+  await run("cargo", ["build", "--locked", "--quiet", "--manifest-path", "services/media/Cargo.toml", "--target-dir", target], {cwd: repository});
+  const server = createServer({allowHalfOpen: true}, socket => {
+    const child = spawn(join(target, "debug", "intercord-media"), {env: {}, stdio: ["pipe", "pipe", "ignore"]});
+    for (const stream of [socket, child.stdin]) stream.on("error", () => {});
+    socket.pipe(child.stdin);
+    child.stdout.pipe(socket);
+  });
+  await once(server.listen(path), "listening");
+  cleanup.push(() => server.close());
+  return path;
+}
+
+async function gateway(directory, publicKey, cleanup, twoCommunities, media) {
   const key = join(directory, "public");
   await writeFile(key, publicKey, {mode: 0o400});
   const child = start("cargo", ["test", "--locked", "--manifest-path", "services/storage-mongo/Cargo.toml", "--test", "port", "--",
     "--ignored", "--exact", "desktop::supervisor::gateway", "--nocapture"], {
     cwd: repository, env: {...process.env, INTERCORD_TEST_RUNNER: "client-harness", INTERCORD_HARNESS_ID_KEY: key,
-      ...twoCommunities && {INTERCORD_HARNESS_TWO_COMMUNITIES: "1"}}, stdio: ["pipe", "pipe", "inherit"]
+      ...twoCommunities && {INTERCORD_HARNESS_TWO_COMMUNITIES: "1"}, ...media && {INTERCORD_HARNESS_MEDIA_SOCKET: media}}, stdio: ["pipe", "pipe", "inherit"]
   });
   const closed = once(child, "close");
   cleanup.push(async () => {
@@ -89,7 +106,7 @@ function issuerLine(peer) {
   }};
 }
 
-export async function startMemberOperator(_host, {assets, build, extraPeople, twoCommunities}) {
+export async function startMemberOperator(_host, {assets, build, extraPeople, twoCommunities, pictures}) {
   assert.ok(process.env.INTERCORD_TEST_MONGOD, "Set INTERCORD_TEST_MONGOD to the pinned MongoDB executable");
   const directory = await mkdtemp(join(tmpdir(), "ic-member-harness-"));
   const cleanup = [() => rm(directory, {recursive: true, force: true})];
@@ -110,7 +127,8 @@ export async function startMemberOperator(_host, {assets, build, extraPeople, tw
     }
     const [peer] = await once(worker, "message", {signal: AbortSignal.timeout(20_000)});
     cleanup.push(() => call("close"));
-    const backend = await gateway(directory, peer.publicKey, cleanup, twoCommunities);
+    const mediaSocket = pictures && await mediaService(directory, cleanup);
+    const backend = await gateway(directory, peer.publicKey, cleanup, twoCommunities, mediaSocket);
     const line = openLine(backend.ports[0], host);
     const peers = twoCommunities ? [{...openLine(backend.ports[1], neighbour.domain), host: neighbour.domain,
       address: neighbour.domain + "/retro", pinName: neighbour.name}] : [];
@@ -138,7 +156,7 @@ export async function startMemberOperator(_host, {assets, build, extraPeople, tw
     }, assets, operators: [operator], via: "fixture owner", faults: {}, activity() {}, violation() {}});
     cleanup.push(() => front.close());
     const native = await loadDesktop({gateway: {ca, port: front.port}, issuer: peer, pair: code => call("pair", {code, actor: "alice"})});
-    let owner = await client(native, 0);
+    let owner = await client(native, 0, undefined, undefined, undefined, undefined, pictures);
     cleanup.push(owner.close);
     const directoryData = new Set();
     const rememberDirectory = directory => {
@@ -149,7 +167,7 @@ export async function startMemberOperator(_host, {assets, build, extraPeople, tw
     };
     const openMember = async (actor = "bob", expectedMember, inactive = false) => {
       const native = await loadDesktop({gateway: {ca, port: front.port}, issuer: peer, pair: code => call("pair", {code, actor})});
-      const member = await client(native, actor === "bob" ? 1 : 2, expectedMember, undefined, undefined, inactive);
+      const member = await client(native, actor === "bob" ? 1 : 2, expectedMember, undefined, undefined, inactive, pictures);
       cleanup.push(member.close);
       return member;
     };
@@ -202,7 +220,7 @@ export async function startMemberOperator(_host, {assets, build, extraPeople, tw
         }
         const member = owner.memberId;
         owner.close();
-        owner = await client(native, 0, member, name, direct);
+        owner = await client(native, 0, member, name, direct, undefined, pictures);
         cleanup.push(owner.close);
       },
       pair: (code, actor = "bob", index) => call("pair", {code, actor, index}),

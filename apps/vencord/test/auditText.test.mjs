@@ -28,6 +28,13 @@ test("deleted objects report their recorded values", () => {
     }
 });
 
+test("a changed picture is told without its hashes", () => {
+    const [one, two] = ["a", "b"].map(digit => digit.repeat(32));
+    assert.deepEqual(details(1, [{ key: "icon_hash", new: one }]), ["Changed the server icon"]);
+    assert.deepEqual(details(1, [{ key: "icon_hash", old: one, new: two }]), ["Changed the server icon"]);
+    assert.deepEqual(details(1, [{ key: "icon_hash", old: two }]), ["Removed the server icon"]);
+});
+
 test("replacing roles shows whose channel override changed and reports moved bits once", () => {
     const rule = { targetId: "general", aboutId: "mods" };
     assert.deepEqual(details(31, [
