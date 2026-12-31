@@ -578,3 +578,54 @@ fn a_save_and_a_message_at_the_same_moment_follow_one_another() {
     left.reject(say("owner", "general", "e", "Fine"), "unavailable");
     left.reject(save("owner", 2, "s-2", json!([])), "unavailable");
 }
+
+#[test]
+#[ignore = "requires pinned MongoDB"]
+fn text_threads_check_title_starter_and_reply() {
+    let fixture = Fixture::create();
+    let mut port = Port::start(&fixture);
+    for name in ["owner", "bob"] {
+        accepted(&mut port, proof(&member(name), name, Some(0)));
+    }
+    let source = accepted(
+        &mut port,
+        say("owner", "general", "thread-source", "Original"),
+    );
+    let source = source["message"]["id"].as_str();
+    let request = super::text_threads::start("bob", "general", &test_nonce(), source);
+    accepted(
+        &mut port,
+        save("owner", 0, "thread-rules", json!([words(&[SECRET])])),
+    );
+    for field in ["title", "content"] {
+        let mut blocked = request.clone();
+        blocked[field] = json!(SECRET);
+        assert_eq!(port.send(blocked)["error"], "blocked");
+    }
+    let thread = accepted(&mut port, request);
+    let id = thread["thread"]["id"].as_str().unwrap();
+    accepted(
+        &mut port,
+        forum_update("bob", id, &test_nonce(), None, None, Some(true)),
+    );
+    assert_eq!(
+        port.send(forum_reply("bob", id, &test_nonce(), SECRET))["error"],
+        "blocked"
+    );
+    assert_eq!(
+        port.send(forum_thread("bob", id))["thread"]["archived"],
+        true
+    );
+    assert_eq!(
+        accepted(&mut port, forum_reply("bob", id, &test_nonce(), "Fine"))["thread"]["archived"],
+        false
+    );
+    assert_counts(
+        &fixture.database(),
+        &[
+            ("thread_sources", 1),
+            ("forum_threads", 1),
+            ("forum_messages", 2),
+        ],
+    );
+}

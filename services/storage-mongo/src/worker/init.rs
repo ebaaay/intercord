@@ -425,7 +425,9 @@ impl Community {
                     | roles::VIEW_CHANNEL
                     | roles::SEND_MESSAGES
                     | roles::READ_MESSAGE_HISTORY
-                    | roles::ATTACH_FILES,
+                    | roles::ATTACH_FILES
+                    | roles::CREATE_PUBLIC_THREADS
+                    | roles::SEND_MESSAGES_IN_THREADS,
             }],
             assignments: vec![],
             channels: vec![Channel {

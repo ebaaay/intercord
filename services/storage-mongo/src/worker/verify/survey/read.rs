@@ -833,7 +833,14 @@ pub(in crate::worker) fn forum_nonces(survey: &mut Survey<'_>, row: &Document) -
             let tags = &response["thread"]["tags"];
             let tags: Vec<String> = serde_json::from_value(tags.clone()).map_err(|_| corrupt())?;
             let (content, title) = (answer("starter", "content")?, answer("thread", "title")?);
-            let hashed = |visibility| forum::post_hash(target, content, &tags, title, visibility);
+            let source = response["thread"]
+                .get("sourceId")
+                .cloned()
+                .map(serde_json::from_value)
+                .transpose()
+                .map_err(|_| corrupt())?;
+            let hashed =
+                |visibility| forum::post_hash(target, content, &tags, title, visibility, source);
             answered(survey, ForumWrite::Post { thread }, &response["starter"])?;
             match response["thread"]["visibility"].as_str() {
                 Some("private") => vec![hashed(Some(Visibility::Private))?],
@@ -898,11 +905,28 @@ pub(in crate::worker) fn forum_threads(survey: &mut Survey<'_>, row: &Document) 
         created_at: row.created_at,
         activity_at: row.activity_at,
         revision: row.revision,
+        source: row.source.map(|source| source.0),
+        text: row.text,
         private: row.visibility == Visibility::Private,
         state,
         facts,
     };
     survey.threads.insert(number, thread);
+    Ok(())
+}
+
+pub(in crate::worker) fn thread_sources(
+    survey: &mut Survey<'_>,
+    row: &Document,
+) -> MongoResult<()> {
+    let key = id(row)?;
+    let channel = text(key, "channel")?;
+    let seq = number(key, "seq")?;
+    exact(row, &survey.layout.message_key(channel, seq))?;
+    require(row.len() == 2 && seq > 0 && valid_id(channel))?;
+    let thread = local(text(row, "thread")?, "thread-")?;
+    let name = survey.name(channel);
+    survey.thread_sources.insert((name, seq), thread);
     Ok(())
 }
 
@@ -1189,6 +1213,12 @@ pub(in crate::worker) fn outbox(survey: &mut Survey<'_>, row: &Document) -> Mong
             let order = number(row, "order")?;
             require(order > 0)?;
             let (write, origin) = forum_write(survey, row, event, Some(order))?;
+            if let ForumWrite::Update { thread, revision } = write {
+                let last = survey.thread_updates.entry(thread).or_default();
+                if revision > last.0 {
+                    *last = (revision, order);
+                }
+            }
             survey.queued.insert(write, origin);
             survey.queued_order = survey.queued_order.max(order);
         }

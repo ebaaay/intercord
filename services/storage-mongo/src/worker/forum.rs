@@ -1,7 +1,8 @@
 //! Durable public and private forum threads. A post, its starter message,
 //! nonce receipt, audit event and outbox event commit together. Exact retries
 //! never advance the scope counter. All forum IDs are host-local strings.
-use super::chat::{self, valid_content};
+use super::chat::{self, valid_content, MessageId};
+use super::text_threads;
 use super::{
     audit_log, changed, corrupt, forum_numbers, pairwise, rows, Channel, ClientSession, Config,
     DateTime, Document, Failure, Layout, MongoResult, Reply, Store,
@@ -10,7 +11,7 @@ use intercord_storage::roles::{self, Action};
 use mongodb::bson::{doc, Bson};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 mod page;
 
@@ -123,6 +124,7 @@ pub(super) struct PostRequest<'a> {
     pub(super) tags: &'a [String],
     pub(super) content: &'a str,
     pub(super) visibility: Visibility,
+    pub(super) source: Option<MessageId>,
 }
 
 pub(super) struct ListRequest<'a> {
@@ -234,6 +236,8 @@ pub(super) struct ThreadRow {
     id: String,
     pub(super) channel: String,
     pub(super) visibility: Visibility,
+    pub(super) text: bool,
+    pub(super) source: Option<MessageId>,
     title: String,
     pub(super) author: String,
     tags: Vec<String>,
@@ -331,6 +335,7 @@ pub(super) fn post_hash(
     tags: &[String],
     title: &str,
     visibility: Option<Visibility>,
+    source: Option<MessageId>,
 ) -> MongoResult<String> {
     let mut request = json!({
         "channel": channel,
@@ -340,6 +345,9 @@ pub(super) fn post_hash(
     });
     if let Some(visibility) = visibility {
         request["visibility"] = json!(visibility.as_str());
+    }
+    if let Some(source) = source {
+        request["source"] = json!(source);
     }
     request_hash(&request)
 }
@@ -387,6 +395,9 @@ fn normalize_replayed_thread(
         .get_mut("thread")
         .and_then(Value::as_object_mut)
         .ok_or_else(corrupt)?;
+    if object.get("sourceId") != thread.source.map(|source| json!(source)).as_ref() {
+        return Err(corrupt());
+    }
     let expected = thread.visibility.as_str();
     match object.get("visibility") {
         Some(value) if value.as_str() == Some(expected) => Ok(()),
@@ -650,10 +661,19 @@ impl Layout<'_> {
         if !valid_thread_id(thread) {
             return Err(corrupt());
         }
+        let text = row.contains_key("source");
+        let source = match row.get("source") {
+            None | Some(Bson::Null) => None,
+            Some(Bson::Int64(seq)) if *seq > 0 => Some(MessageId(*seq)),
+            _ => return Err(corrupt()),
+        };
         let visibility = match row.len() {
-            14 => Visibility::Public,
-            15 => Visibility::parse_exact(row.get_str("visibility").map_err(|_| corrupt())?)
-                .ok_or_else(corrupt)?,
+            16 if text && row.get_str("visibility") == Ok("public") => Visibility::Public,
+            14 if !text => Visibility::Public,
+            15 if !text => {
+                Visibility::parse_exact(row.get_str("visibility").map_err(|_| corrupt())?)
+                    .ok_or_else(corrupt)?
+            }
             _ => return Err(corrupt()),
         };
         let channel = string_field(row, "channel")?.to_owned();
@@ -687,6 +707,7 @@ impl Layout<'_> {
             || tags.len() > 20
             || unique.len() != tags.len()
             || !valid_message_id(&format!("fmsg-{starter_seq}"))
+            || (text && (pinned || !tags.is_empty()))
             || created_order < 1
             || starter_seq != created_order.checked_add(1).unwrap_or(i64::MIN)
             || activity_order < starter_seq
@@ -700,6 +721,8 @@ impl Layout<'_> {
             id: thread.to_owned(),
             channel,
             visibility,
+            text,
+            source,
             title,
             author,
             tags,
@@ -755,7 +778,7 @@ impl Layout<'_> {
     }
 
     pub(super) fn thread_value(&self, thread: &ThreadRow) -> MongoResult<Value> {
-        Ok(json!({
+        let mut value = json!({
             "id": thread.id,
             "channelId": thread.channel,
             "visibility": thread.visibility.as_str(),
@@ -768,7 +791,11 @@ impl Layout<'_> {
             "archived": thread.archived,
             "createdAt": timestamp(thread.created_at)?,
             "activityAt": timestamp(thread.activity_at)?
-        }))
+        });
+        if let Some(source) = thread.source {
+            value["sourceId"] = json!(source);
+        }
+        Ok(value)
     }
 }
 
@@ -801,7 +828,7 @@ impl Store<'_> {
             && !access.is_moderator();
         // Nor does a thread exist for someone who cannot read its channel.
         let readable = self.found_channel(access.config, &thread.channel, access, false)?;
-        if private || readable.is_err() {
+        if private || !readable.is_ok_and(|entry| text_threads::parent(entry) == thread.text) {
             return Ok(Err(Failure::NotFound));
         }
         Ok(Ok(thread))
@@ -835,14 +862,28 @@ impl Store<'_> {
         Ok(starter)
     }
 
-    fn list_starter(&self, session: &mut ClientSession, thread: &ThreadRow) -> MongoResult<Value> {
-        let starter = self.starter(session, thread)?;
-        Ok(json!({
-            "id": starter.id,
-            "authorId": starter.author,
-            "content": starter.content,
-            "createdAt": timestamp(starter.created_at)?
-        }))
+    fn list_starters(
+        &self,
+        session: &mut ClientSession,
+        threads: &[ThreadRow],
+    ) -> MongoResult<HashMap<String, Document>> {
+        let keys = threads
+            .iter()
+            .map(|thread| self.forum_message_key(&thread.id, thread.starter_seq))
+            .collect::<Vec<_>>();
+        let mut cursor = self
+            .db
+            .collection::<Document>("forum_messages")
+            .find(doc! {"_id": {"$in": keys}})
+            .session(&mut *session)
+            .run()?;
+        let mut starters = HashMap::new();
+        while let Some(row) = cursor.next(session) {
+            let row = row?;
+            let id = string_field(row.get_document("_id").map_err(|_| corrupt())?, "thread")?;
+            starters.insert(id.to_owned(), row);
+        }
+        Ok(starters)
     }
 
     pub(super) fn found_channel<'a>(
@@ -855,10 +896,12 @@ impl Store<'_> {
         let Some(entry) = channel_entry(config, channel) else {
             return Ok(Err(Failure::Denied));
         };
-        if entry.kind != "forum" || entry.forum.is_none() {
-            return Ok(Err(Failure::Denied));
-        }
-        let permitted = if send {
+        let permitted = if text_threads::parent(entry) {
+            can_read(config, access, entry)?
+                && (!send || text_threads::holds(access, entry, roles::SEND_MESSAGES_IN_THREADS)?)
+        } else if entry.forum.is_none() || entry.kind != "forum" {
+            false
+        } else if send {
             can_send(config, access, entry)?
         } else {
             can_read(config, access, entry)?
@@ -1024,7 +1067,7 @@ impl Store<'_> {
     }
 
     fn thread_doc(&self, thread: &ThreadRow) -> Document {
-        doc! {
+        let mut row = doc! {
             "_id": self.thread_key(&thread.id),
             "channel": &thread.channel,
             "visibility": thread.visibility.as_str(),
@@ -1040,7 +1083,16 @@ impl Store<'_> {
             "createdAt": thread.created_at,
             "activityAt": thread.activity_at,
             "revision": thread.revision
+        };
+        if thread.text {
+            row.insert(
+                "source",
+                thread
+                    .source
+                    .map_or(Bson::Null, |source| Bson::Int64(source.0)),
+            );
         }
+        row
     }
 
     pub(super) fn forum_post(
@@ -1057,6 +1109,17 @@ impl Store<'_> {
         {
             return Ok(Err(Failure::Invalid));
         }
+        let text = text_threads::parent(entry);
+        if text {
+            if request.visibility != Visibility::Public || !request.tags.is_empty() {
+                return Ok(Err(Failure::Invalid));
+            }
+            if !text_threads::holds(access, entry, roles::CREATE_PUBLIC_THREADS)? {
+                return Ok(Err(Failure::Denied));
+            }
+        } else if request.source.is_some() {
+            return Ok(Err(Failure::Invalid));
+        }
         let hashed = |visibility| {
             post_hash(
                 request.channel,
@@ -1064,6 +1127,7 @@ impl Store<'_> {
                 request.tags,
                 request.title,
                 visibility,
+                request.source,
             )
         };
         let hash = hashed(Some(request.visibility))?;
@@ -1096,7 +1160,11 @@ impl Store<'_> {
                 .map(String::as_str)
                 .collect::<HashSet<_>>();
             normalize_replayed_thread(&mut response, &thread, legacy_receipt)?;
-            if thread.channel != request.channel
+            if thread.text != text {
+                return Ok(Err(Failure::Conflict));
+            }
+            if thread.source != request.source
+                || thread.channel != request.channel
                 || thread.author != access.member
                 || thread.title != request.title
                 || thread.visibility != request.visibility
@@ -1114,7 +1182,24 @@ impl Store<'_> {
             }
             return Ok(Ok(with_replay(response, true)?));
         }
-        let tags = match self.normalize_tags(entry, request.tags, access.is_moderator()) {
+        if entry.kind == "announcement" && request.source.is_none() {
+            return Ok(Err(Failure::Invalid));
+        }
+        let source_key = match request.source {
+            Some(source) => match self.available_source(session, &entry.id, source)? {
+                Ok(key) => Some(key),
+                Err(error) => return Ok(Err(error)),
+            },
+            None => None,
+        };
+        let tags = match if text {
+            if !self.thread_has_room(session, &entry.id)? {
+                return Ok(Err(Failure::TooMany));
+            }
+            Ok(Vec::new())
+        } else {
+            self.normalize_tags(entry, request.tags, access.is_moderator())
+        } {
             Ok(tags) => tags,
             Err(error) => return Ok(Err(error)),
         };
@@ -1145,6 +1230,8 @@ impl Store<'_> {
             id: thread_id.clone(),
             channel: entry.id.clone(),
             visibility: request.visibility,
+            text,
+            source: request.source,
             title: request.title.to_owned(),
             author: access.member.to_owned(),
             tags,
@@ -1162,6 +1249,13 @@ impl Store<'_> {
         let starter_value = self.message_value(&starter)?;
         let core = json!({"ok": true, "thread": summary, "starter": starter_value});
         self.advance(session, seen, doc! {"next": starter_seq - seen})?;
+        if let Some(key) = source_key {
+            self.db
+                .collection::<Document>(text_threads::SOURCES)
+                .insert_one(doc! {"_id": key, "thread": &thread_id})
+                .session(&mut *session)
+                .run()?;
+        }
         self.db
             .collection::<Document>("forum_threads")
             .insert_one(self.thread_doc(&thread))
@@ -1210,6 +1304,10 @@ impl Store<'_> {
         {
             return Ok(Err(Failure::Invalid));
         }
+        let text = text_threads::parent(entry);
+        if text && request.visibility == Visibility::Private {
+            return Ok(Err(Failure::Invalid));
+        }
         if let Some(tag) = request.tag {
             if !entry
                 .forum
@@ -1246,10 +1344,11 @@ impl Store<'_> {
         };
         let _ = self.counter(session)?;
         let mut conditions = vec![
-            rows::of_community(self.scope),
+            self.scope_filter(),
             doc! {
                 "channel": request.channel,
-                "archived": request.archived
+                "archived": request.archived,
+                "source": {"$exists": text}
             },
             visibility,
         ];
@@ -1275,7 +1374,6 @@ impl Store<'_> {
             .limit(i64::try_from(request.limit + 1).map_err(|_| corrupt())?)
             .session(&mut *session)
             .run()?;
-        let mut threads = Vec::new();
         let mut thread_rows = Vec::new();
         while let Some(row) = cursor.next(session) {
             let row = row?;
@@ -1285,22 +1383,28 @@ impl Store<'_> {
                 .get_str("thread")
                 .map_err(|_| corrupt())?
                 .to_owned();
-            let thread = self.load_thread(session, &key)?.ok_or_else(corrupt)?;
-            if thread.archived != request.archived
+            let thread = self.parse_thread(&row, &key)?;
+            if thread.text != text
+                || thread.archived != request.archived
                 || thread.channel != request.channel
                 || thread.visibility != request.visibility
                 || private_author_only && thread.author != access.member
             {
                 return Err(corrupt());
             }
-            let starter = self.list_starter(session, &thread)?;
-            let item = json!({"thread": self.thread_value(&thread)?, "starter": starter});
             thread_rows.push(thread);
-            threads.push(item);
         }
-        let has_more = threads.len() > request.limit;
-        threads.truncate(request.limit);
+        let has_more = thread_rows.len() > request.limit;
         thread_rows.truncate(request.limit);
+        let mut starters = self.list_starters(session, &thread_rows)?;
+        let threads = thread_rows.iter().map(|thread| {
+            let row = starters.remove(&thread.id).ok_or_else(corrupt)?;
+            let starter = self.parse_message(&row, &thread.id, thread.starter_seq, true)?;
+            if starter.author != thread.author || starter.created_at != thread.created_at {
+                return Err(corrupt());
+            }
+            Ok(json!({"thread": self.thread_value(thread)?, "starter": self.message_value(&starter)?}))
+        }).collect::<MongoResult<Vec<_>>>()?;
         let next_cursor = if has_more {
             let last = thread_rows.pop().ok_or_else(corrupt)?;
             let value = Cursor {
@@ -1430,8 +1534,14 @@ impl Store<'_> {
             }
             return Ok(Ok(with_replay(response, true)?));
         }
-        if thread.locked || thread.archived {
+        if thread.locked || thread.archived && !thread.text {
             return Ok(Err(Failure::Denied));
+        }
+        if thread.archived {
+            if !self.thread_has_room(session, &entry.id)? {
+                return Ok(Err(Failure::TooMany));
+            }
+            thread.archived = false;
         }
         // Compare against the real clock. `activity_at` can be ahead of it, and
         // would make this member's earlier writes look older than they are.
@@ -1523,6 +1633,16 @@ impl Store<'_> {
         {
             return Ok(Err(Failure::Invalid));
         }
+        let mut manages = false;
+        if thread.text {
+            if request.pinned.is_some() {
+                return Ok(Err(Failure::Invalid));
+            }
+            manages = text_threads::holds(access, entry, roles::MANAGE_THREADS)?;
+            if !manages && (request.locked.is_some() || thread.author != access.member) {
+                return Ok(Err(Failure::Denied));
+            }
+        }
         let hash = update_hash(
             request.thread,
             request.pinned,
@@ -1563,6 +1683,23 @@ impl Store<'_> {
         }
 
         let previous_revision = thread.revision;
+        if thread.text && thread.locked && !manages {
+            return Ok(Err(Failure::Denied));
+        }
+        if thread.text
+            && thread.archived
+            && request.archived == Some(false)
+            && !self.thread_has_room(session, &entry.id)?
+        {
+            return Ok(Err(Failure::TooMany));
+        }
+        if thread.text && !manages {
+            let now = DateTime::now();
+            if let Some(limit) = self.changes_limited(session, &entry.id, access.member, now)? {
+                return Ok(Err(Failure::RateLimited(limit)));
+            }
+            self.count_change(session, &entry.id, access.member, now)?;
+        }
         let before = [thread.pinned, thread.locked, thread.archived];
         if let Some(pinned) = request.pinned {
             thread.pinned = pinned;

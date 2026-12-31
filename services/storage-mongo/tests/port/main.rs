@@ -55,6 +55,7 @@ mod search_index;
 mod sessions;
 mod slowmode;
 mod support;
+mod text_threads;
 mod timeout_removal;
 mod timeout_rights;
 mod transfers;

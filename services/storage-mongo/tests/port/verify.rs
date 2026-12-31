@@ -151,7 +151,13 @@ pub fn populate(fixture: &Fixture) -> Port {
     );
     scoped["scoped"] = json!(true);
     send(scoped);
-    send(post("ann", CONTENT));
+    let source = send(post("ann", CONTENT))["message"]["id"].clone();
+    send(super::text_threads::start(
+        "ann",
+        "general",
+        &test_nonce(),
+        source.as_str(),
+    ));
     for (seed, file) in [("bob", file), ("ann", inline)] {
         let mut with_file = post(seed, "");
         with_file["nonce"] = json!(test_nonce());
@@ -477,7 +483,7 @@ fn a_community_in_use_is_sound() {
     unchecked(verify(&fixture), "This community does not exist.");
     assert!(fixture.open(COMMUNITY, "Retro Games"));
     // Nobody has joined yet.
-    assert!(sound(&fixture).starts_with("Checked 6 rows and 0 attachment files."));
+    assert!(sound(&fixture).starts_with("Checked 7 rows and 0 attachment files."));
     let mut port = populate(&fixture);
     let db = fixture.database();
     for collection in collections() {
@@ -1204,25 +1210,43 @@ fn changed_details_are_found() {
         });
     }
 
+    let source = db
+        .collection::<Document>("thread_sources")
+        .find_one(doc! {})
+        .run()
+        .checked()
+        .unwrap();
+    let key = source.get_document("_id").unwrap();
+    spoil(
+        &fixture,
+        &db,
+        "messages",
+        "thread_sources: source links without their thread or message",
+        |rows| {
+            rows.retain(|row| row.get_document("_id") != Ok(key));
+        },
+    );
+
     // Forum text, and threads. Bob's thread is private.
     let text = "forum_messages: messages that differ from their receipt";
     each("forum_messages", text, &all, &set("content", "x".into()));
     each("forum_messages", text, &all, &later("createdAt"));
     let thread = "forum_threads: threads that differ from their receipts";
+    let forum = |row: &Document| !row.contains_key("source");
     each("forum_threads", thread, &all, &set("title", "x".into()));
     each(
         "forum_threads",
         thread,
-        &all,
+        &forum,
         &set("tags", Bson::Array(vec![])),
     );
-    each("forum_threads", thread, &all, &|row| {
+    each("forum_threads", thread, &forum, &|row| {
         let private = row.get_str("visibility") == Ok("private");
         row.insert("visibility", if private { "public" } else { "private" });
     });
     for field in ["pinned", "locked", "archived"] {
         let problem = "forum_threads: threads that differ from their last update";
-        each("forum_threads", problem, &all, &flip(field));
+        each("forum_threads", problem, &forum, &flip(field));
         let updated = event("forum_thread_updated");
         for name in ["audit", "outbox"] {
             let problem = "outbox: forum writes that differ from the audit history";
@@ -1243,7 +1267,7 @@ fn changed_details_are_found() {
     for (name, problem, lost) in [
         (
             "forum_messages",
-            "forum_messages: first messages that are missing: 2",
+            "forum_messages: first messages that are missing: 3",
             &starter as &dyn Fn(&Document) -> bool,
         ),
         (
@@ -1335,7 +1359,7 @@ fn changed_details_are_found() {
             event("forum_thread_updated"),
         ] {
             let problem = format!("{name}: forum writes that differ from their thread");
-            each(name, &problem, &event, &set("channel", "general".into()));
+            each(name, &problem, &event, &set("channel", "gone".into()));
             each(name, &problem, &event, &|row| {
                 let private = row.get_str("visibility") == Ok("private");
                 row.insert("visibility", if private { "public" } else { "private" });

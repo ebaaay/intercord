@@ -5,8 +5,8 @@ use super::{
     chat_commands::history_before,
     dispatch::{member, Context, Feature, MemberCommand},
     forum,
-    schema::collection,
-    valid_id,
+    schema::{collection, indexed, optional},
+    text_threads, valid_id,
     verify::survey::read,
     wire::{optional_non_null, request, Digest},
     Failure, Reply,
@@ -26,14 +26,16 @@ pub(super) struct ForumPost {
     pub nonce: String,
     #[serde(default, deserialize_with = "optional_non_null")]
     pub visibility: Option<String>,
+    #[serde(default, deserialize_with = "optional_non_null")]
+    pub source: Option<chat::MessageId>,
 }
 
 request!(
     ForumPost,
     "forum_post",
-    optional: ["visibility"],
+    optional: ["visibility", "source"],
     example: { "session": "b".repeat(64), "channel": "help", "title": "Need help", "tags": ["bug"],
-        "content": "Details", "nonce": "n1", "visibility": "public" }
+        "content": "Details", "nonce": "n1", "visibility": "public", "source": "msg-1" }
 );
 
 #[derive(Deserialize)]
@@ -150,10 +152,10 @@ pub(super) const FEATURE: Feature = Feature {
         member::<ForumUpdate>(),
     ],
     collections: &[
-        // Threads are read as a range of whole keys, which the `_id` index serves.
         collection("forum_messages", read::forum_messages),
         collection("forum_nonces", read::forum_nonces),
-        collection("forum_threads", read::forum_threads),
+        indexed("forum_threads", read::forum_threads, text_threads::INDEXES),
+        optional(text_threads::SOURCES, read::thread_sources),
         collection("outbox", read::outbox),
     ],
 };
@@ -213,7 +215,7 @@ impl Policy for ForumChannel {
             Ok(channel) => channel.clone(),
             Err(error) => return Ok(Err(error)),
         };
-        if self.archived && !access.is_moderator() {
+        if self.archived && !text_threads::parent(&channel) && !access.is_moderator() {
             return Ok(Err(Failure::Denied));
         }
         Ok(Ok(ForumGrant {
@@ -257,7 +259,7 @@ impl Policy for ForumPostAccess {
                 Ok(channel) => channel.clone(),
                 Err(error) => return Ok(Err(error)),
             };
-        if self.moderate && !access.is_moderator() {
+        if self.moderate && !text_threads::parent(&channel) && !access.is_moderator() {
             return Ok(Err(Failure::Denied));
         }
         Ok(Ok((
@@ -317,6 +319,7 @@ impl MemberCommand for ForumPost {
                 tags: &input.tags,
                 content: &input.content,
                 visibility: *visibility,
+                source: input.source,
             },
         )
     }
@@ -578,6 +581,8 @@ mod tests {
             ("tags", json!([1])),
             ("tags", Value::Null),
             ("title", json!(1)),
+            ("source", Value::Null),
+            ("source", json!("msg-01")),
             ("nonce", Value::Null),
             ("visibility", Value::Null),
             ("visibility", json!(1)),

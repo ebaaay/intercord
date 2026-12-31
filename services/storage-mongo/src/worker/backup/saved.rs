@@ -69,6 +69,7 @@ const LASTING: &[(&str, &str)] = &[
     ("ownership", "revision"),
     ("policies", "joins"),
     ("role_config", "revision"),
+    ("thread_sources", ""),
 ];
 
 /// A row that must also be in every later backup, by its key.
