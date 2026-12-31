@@ -24,7 +24,7 @@ const plain = value => JSON.parse(JSON.stringify(value));
 
 test("each switch changes the permission that Discord gives that number", () => {
     assert.deepEqual(Object.fromEntries(channelPermissions.map(({ name, bit }) => [name, Number(bit)])), {
-        "View Channels": 10, "Send Messages": 11, "Send Messages in Threads": 38, "Create Public Threads": 35, "Attach Files": 15, "Read Message History": 16, "Add Reactions": 6, "Mention @everyone and All Roles": 17, "Manage Messages": 13, "Manage Threads": 34, "Pin Messages": 51, "Bypass Slowmode": 52, Connect: 20, Speak: 21
+        "View Channels": 10, "Send Messages": 11, "Send Messages in Threads": 38, "Create Public Threads": 35, "Attach Files": 15, "Read Message History": 16, "Add Reactions": 6, "Mention @everyone and All Roles": 17, "Create Polls": 49, "Manage Messages": 13, "Manage Threads": 34, "Pin Messages": 51, "Bypass Slowmode": 52, Connect: 20, Speak: 21
     });
 });
 
@@ -453,7 +453,7 @@ test("a voice channel and a category offer what they can use", async () => {
     const names = page => page.ui.all(({ type }) => type === "legend").map(node => page.ui.text(node));
     assert.deepEqual(names(await open({ channel: { type: "voice" } })), ["View Channels", "Connect", "Speak"]);
     assert.deepEqual(names(await open({ channel: { type: "category", parent: null, synced: false } })),
-        ["View Channels", "Send Messages", "Send Messages in Threads", "Create Public Threads", "Attach Files", "Read Message History", "Add Reactions", "Mention @everyone and All Roles", "Manage Messages", "Manage Threads", "Pin Messages", "Bypass Slowmode", "Connect", "Speak"]);
+        ["View Channels", "Send Messages", "Send Messages in Threads", "Create Public Threads", "Attach Files", "Read Message History", "Add Reactions", "Mention @everyone and All Roles", "Create Polls", "Manage Messages", "Manage Threads", "Pin Messages", "Bypass Slowmode", "Connect", "Speak"]);
     // Forums have no messages that this permission lets somebody delete.
     assert.deepEqual(names(await open({ channel: { type: "forum" } })),
         ["View Channels", "Send Messages", "Read Message History", "Bypass Slowmode"]);

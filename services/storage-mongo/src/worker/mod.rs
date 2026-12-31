@@ -45,6 +45,7 @@ mod moderation_commands;
 mod owner_invite;
 mod ownership;
 mod pins;
+mod polls;
 mod profiles;
 mod read_state;
 mod role_commands;
@@ -215,6 +216,7 @@ const FEATURES: &[Feature] = &[
     ownership::FEATURE,
     mentions::FEATURE,
     pins::FEATURE,
+    polls::FEATURE,
     profiles::FEATURE,
     read_state::FEATURE,
     role_commands::FEATURE,

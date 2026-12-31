@@ -196,6 +196,23 @@ struct Upload {
     request: Option<String>,
 }
 
+struct Polled {
+    counts: Vec<i64>,
+    voters: i64,
+    multiple: bool,
+    /// The hash of the post that asked the question.
+    request: Hash,
+}
+
+#[derive(Default)]
+struct Votes {
+    /// For each answer up to the last that somebody chose.
+    counts: Vec<i64>,
+    voters: i64,
+    /// Whether somebody chose more than one.
+    several: bool,
+}
+
 struct UploadReceipt {
     author: String,
     nonce: String,
@@ -354,6 +371,10 @@ pub(in crate::worker) struct Survey<'a> {
     pins: HashMap<Name, Vec<(i64, Name, DateTime)>>,
     /// Whom each message mentions: the author, the members and the edit.
     mentions: HashMap<(Name, i64), Mentioned>,
+    /// The poll of each message, and what the rows of its voters add up to.
+    polls: HashMap<(Name, i64), Polled>,
+    votes: HashMap<(Name, i64), Votes>,
+    poll_voters: HashSet<Name>,
     /// How many more times the audit log says pinned than unpinned.
     /// And the first entry about it.
     pins_logged: HashMap<(Name, i64), (i64, DateTime)>,
@@ -445,6 +466,9 @@ impl<'a> Survey<'a> {
             removed_reactions: HashMap::new(),
             pins: HashMap::new(),
             mentions: HashMap::new(),
+            polls: HashMap::new(),
+            votes: HashMap::new(),
+            poll_voters: HashSet::new(),
             pins_logged: HashMap::new(),
             last_logged: None,
             reads: Vec::new(),
