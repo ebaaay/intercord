@@ -1,4 +1,4 @@
-# Off by default. Nothing calls it yet.
+# The community host installs this and starts it. See deploy/host/README.md.
 [Unit]
 Description=Intercord thumbnail requests
 

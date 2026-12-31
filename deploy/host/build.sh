@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Build the gateway and the storage worker from this checkout. Run it as a
-# normal user, not as root: building runs code of the dependencies.
+# Build the gateway, the storage worker and the thumbnail service from this
+# checkout. Run it as a normal user, not as root: building runs code of the
+# dependencies.
 #   deploy/host/build.sh OUTPUT-DIRECTORY
 set -euo pipefail
 [[ $EUID != 0 ]] || { echo 'Do not build as root.' >&2; exit 1; }
@@ -14,6 +15,8 @@ mix deps.get --check-locked
 MIX_ENV=prod mix release intercord_host --overwrite --path "$output/gateway"
 cargo build --locked --release --manifest-path services/storage-mongo/Cargo.toml --bin intercord-mongo \
     --target-dir "$output/.cargo"
-install -m 755 "$output/.cargo/release/intercord-mongo" "$output/"
+cargo build --locked --release --manifest-path services/media/Cargo.toml --bin intercord-media \
+    --target-dir "$output/.cargo"
+install -m 755 "$output/.cargo/release/intercord-mongo" "$output/.cargo/release/intercord-media" "$output/"
 rm -rf -- "${output:?}/.cargo"
 echo "Built $output."

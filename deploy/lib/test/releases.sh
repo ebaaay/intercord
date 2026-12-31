@@ -19,6 +19,7 @@ set -euo pipefail
 opt=$work/opt
 unit_folder=$work/units
 units=(one.service two.service)
+extras=(more@.service)
 . "$here/../releases.sh"
 stopped() { [[ \$(<$work/state) == stopped ]]; }
 works() { [[ -e $work/running/good ]]; }
@@ -68,11 +69,11 @@ run() { # ARGUMENTS: run the tool with these commands
 build() { # NAME good|bad
     mkdir -p "$work/$1/units"
     echo "$1" >"$work/$1/program"
-    for unit in one two; do echo "$unit of $1" >"$work/$1/units/$unit.service"; done
+    for unit in one two more@; do echo "$unit of $1" >"$work/$1/units/$unit.service"; done
     [[ $2 != good ]] || touch "$work/$1/good"
 }
 current() { cat "$work/opt/current/program"; }
-units() { cat "$work/units/one.service" "$work/units/two.service" | tr '\n' ' '; }
+units() { (cd "$work/units" && shopt -s nullglob && cat one.service two.service more*) | tr '\n' ' '; }
 empty() {
     rm -rf -- "${work:?}/opt" "${work:?}/units" "${work:?}/running"
     mkdir "$work/units"
@@ -81,6 +82,8 @@ fresh() {
     empty
     echo stopped >"$work/state"
     run install "$work/first" || fail "the first install: $(cat "$work/said")"
+    # A version from before the extra unit.
+    rm "$work/opt/current/units/more@.service" "$work/units/more@.service"
     # Somebody starts it by hand.
     echo running >"$work/state"
     ln -sfn "$(readlink -f "$work/opt/current")" "$work/running"
@@ -109,7 +112,7 @@ stop_everywhere() { # HOW WHEN ACTION
         [[ -s $work/opt/current/program ]] || fail "$how $when step $step of $3: there is no version"
         [[ -e $work/opt/current/good ]] || fail "$how $when step $step of $3: no version that works"
         run install "$work/third" || fail "$how $when step $step of $3, then: $(cat "$work/said")"
-        [[ $(current) == third && $(units) == 'one of third two of third ' ]] || fail "$how $when step $step of $3: not repaired"
+        [[ $(current) == third && $(units) == 'one of third two of third more@ of third ' ]] || fail "$how $when step $step of $3: not repaired"
         [[ $(find "$work/opt/releases" -mindepth 1 -maxdepth 1 | wc -l) -le 2 ]] || fail "$how $when step $step of $3: old versions are left"
         [[ -z $(find "$work/opt" "$work/units" -name '.new-*' -o -name '.link' -o -name '*.new') ]] ||
             fail "$how $when step $step of $3: leftovers"
@@ -140,7 +143,7 @@ for version in second third; do run install "$work/$version" || fail "$version: 
 [[ $(find "$work/opt/releases" -mindepth 1 -maxdepth 1 | wc -l) == 2 ]] || fail 'old versions pile up'
 for version in second third second; do
     run rollback || fail "$(cat "$work/said")"
-    [[ $(current) == "$version" && $(units) == "one of $version two of $version " ]] || fail "not back to $version"
+    [[ $(current) == "$version" && $(units) == "one of $version two of $version more@ of $version " ]] || fail "not back to $version"
 done
 
 # A folder that somebody else can change is refused.

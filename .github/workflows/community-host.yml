@@ -11,10 +11,13 @@ on:
       - deploy/intercord-web.service
       - deploy/intercord-db.service
       - deploy/intercord-host.service
+      - deploy/intercord-media*
       - config/**
       - mix.exs
       - mix.lock
       - services/elixir/gateway/lib/**
+      - services/media/Cargo.lock
+      - services/media/src/**
       - services/storage-mongo/Cargo.lock
       - services/storage-mongo/src/**
       - services/storage/src/**
@@ -28,10 +31,13 @@ on:
       - deploy/intercord-web.service
       - deploy/intercord-db.service
       - deploy/intercord-host.service
+      - deploy/intercord-media*
       - config/**
       - mix.exs
       - mix.lock
       - services/elixir/gateway/lib/**
+      - services/media/Cargo.lock
+      - services/media/src/**
       - services/storage-mongo/Cargo.lock
       - services/storage-mongo/src/**
       - services/storage/src/**

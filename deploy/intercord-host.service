@@ -4,12 +4,19 @@ Documentation=https://github.com/ebaaay/intercord/blob/main/deploy/host/README.m
 # Not Requires: the gateway stays up and reconnects when the database restarts.
 Wants=intercord-db.service
 After=intercord-db.service
+# Without the thumbnail service the host works too, but takes no new picture for
+# the community.
+Wants=intercord-media.socket
+After=intercord-media.socket
 StartLimitIntervalSec=0
 
 [Service]
 Type=exec
 User=intercord-host
 Group=intercord-host
+# Only for the socket of the thumbnail service. The web server's user is in the
+# group above and must not reach that socket.
+SupplementaryGroups=intercord
 EnvironmentFile=/etc/intercord-host/host.env
 # No remote control of the running system, and nothing to write for a release.
 Environment=RELEASE_DISTRIBUTION=none RELEASE_MODE=embedded LANG=C.UTF-8 HOME=/var/lib/intercord-host
@@ -19,6 +26,7 @@ Environment=INTERCORD_MONGO_URI_FILE=/etc/intercord-host/mongo-uri
 Environment=INTERCORD_MEMBER_KEY_FILE=/etc/intercord-host/member-key
 Environment=INTERCORD_ID_PUBLIC_KEY_FILE=/etc/intercord-host/signing-public-key
 Environment=INTERCORD_ATTACHMENT_OBJECT_DIR=/var/lib/intercord-host/objects
+Environment=INTERCORD_MEDIA_SOCKET=/run/intercord-media.sock
 # The gateway's socket is in here. Only this service can write to the folder, so
 # nobody can take its place. The web server's user is in this group and may enter.
 Environment=INTERCORD_GATEWAY_SOCKET=/run/intercord-gateway/web.sock
