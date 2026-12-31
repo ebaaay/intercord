@@ -33,7 +33,7 @@ if (!["stable", "ptb", "canary"].includes(values.channel)) throw new Error("--ch
 const member = values.client === "member";
 const inVesktop = values.client !== "web";
 const memberScenarios = ["member-channels", "member-actions", "member-reactions", "member-admin", "member-reads", "member-typing", "member-search", "keyboard-only", "member-moderation",
-  "member-admin-catalog", "member-roles", "member-role-management", "member-forum", "member-ownership", "member-media", "discord-return", "accessibility"];
+  "member-admin-catalog", "member-roles", "member-role-management", "member-forum", "member-ownership", "member-icon", "member-media", "discord-return", "accessibility"];
 const only = values.only?.split(",");
 const regular = member ? memberScenarios : inVesktop ? ["vesktop-fence", ...sharedWithVesktop, ...own] : ["patch-drift", "network-guard", ...required];
 const extra = member ? [] : diagnostics;

@@ -21,8 +21,10 @@ const hooks = registerHooks({
 });
 const { createDesktopMembership } = await import("../plugin/desktopMembership.ts");
 const { createDesktopMembership: createCaptured } = await import("../plugin/desktopMembership.ts?capture");
-const { ForbiddenResponse, FullResponse, InvalidResponse, NonceConflict, NotFoundResponse, TooLargeResponse, UnauthorizedResponse, UnavailableResponse } = await import("../plugin/chat.ts");
+const { ForbiddenResponse, FullResponse, InvalidResponse, NonceConflict, NotFoundResponse, TooLargeResponse, UnauthorizedResponse, UnavailableResponse, UnreadyResponse } = await import("../plugin/chat.ts");
 const { RateLimitedResponse, UntimedLimitResponse } = await import("../plugin/rateLimit.ts");
+const { createIcon } = await import("../plugin/membershipIcon.ts");
+const { requestJson } = await import("../plugin/hostTransport.ts");
 hooks.deregister();
 
 const origin = "https://intercord.test", id = "retro", base = "/v1/communities/" + id;
@@ -237,6 +239,80 @@ test("settings failures map to one result and only a revoked session signs out",
         const { call, state } = await signedIn(() => reply);
         await assert.rejects(call("readSettings"), /Invalid community settings/);
         assert.equal(state(), "active");
+    }
+});
+
+// The header of a PNG, which is all that the native process reads.
+function picture(width = 512, height = width, { size = 0, animated = false } = {}) {
+    const chunk = (type, data) => Buffer.concat([Buffer.from([0, 0, 0, 0].map((_, index) => data.length >>> 24 - index * 8)), Buffer.from(type), data, Buffer.alloc(4)]);
+    const header = Buffer.alloc(13);
+    header.writeUInt32BE(width);
+    header.writeUInt32BE(height, 4);
+    return Buffer.concat([Buffer.from("89504e470d0a1a0a", "hex"), chunk("IHDR", header), ...animated ? [chunk("acTL", Buffer.alloc(8))] : [],
+        chunk("IDAT", Buffer.alloc(size)), chunk("IEND", Buffer.alloc(0))]).toString("base64");
+}
+const oldIcon = "a".repeat(32), newIcon = "b".repeat(32);
+
+test("a community picture is sent as an upload, and only a small still square PNG", async t => {
+    const uploads = [];
+    const { requests, call, state } = await signedIn(({ body, upload }) => {
+        uploads.push(upload);
+        return { icon: body.data && newIcon, changed: true, retry: false };
+    });
+    // An ordinary request ends after five seconds. A picture may take the host longer.
+    const timeout = t.mock.method(AbortSignal, "timeout");
+    const data = picture();
+    assert.deepEqual(await call("changeIcon", oldIcon, data, "r-1"), { state: "saved", icon: newIcon });
+    assert.deepEqual(await call("changeIcon", newIcon, null, "r-2"), { state: "saved", icon: null });
+    assert.deepEqual(requests, [
+        ["PUT", base + "/settings/icon", { from: oldIcon, request_id: "r-1", data }, 16_384],
+        ["PUT", base + "/settings/icon", { from: newIcon, request_id: "r-2", data: null }, 16_384]
+    ]);
+    assert.ok(uploads.every(upload => typeof upload.moved === "function"));
+    assert.equal(timeout.mock.callCount(), 0);
+
+    const jpeg = Buffer.from("ffd8ffc0000b080010001001011100ffd9", "hex").toString("base64");
+    for (const bad of [
+        [oldIcon, picture(513), "r"], [oldIcon, picture(200, 100), "r"], [oldIcon, picture(512, 512, { animated: true }), "r"],
+        [oldIcon, picture(512, 512, { size: 1_100_000 }), "r"], [oldIcon, jpeg, "r"], [oldIcon, Buffer.from("<svg/>").toString("base64"), "r"],
+        [oldIcon, "data:image/png;base64," + data, "r"], [oldIcon, "", "r"], [oldIcon, undefined, "r"], [oldIcon, { data }, "r"],
+        [undefined, data, "r"], ["A".repeat(32), data, "r"], ["a".repeat(64), data, "r"], [oldIcon, data, "a b"], [oldIcon, data, undefined]
+    ]) assert.deepEqual(await call("changeIcon", ...bad), { state: "invalid" });
+    assert.equal(requests.length, 2);
+    assert.equal(state(), "active");
+});
+
+test("a picture is never sent for another member than the one signed in", async () => {
+    const asked = [];
+    const { changeIcon } = createIcon({ base, stop: assert.fail, send: assert.fail, currentMember: member => { asked.push(member); return false; } });
+    assert.deepEqual(await changeIcon(bob, null, picture(), "r"), { state: "unauthorized" });
+    assert.deepEqual(asked, [bob]);
+});
+
+test("every refusal of a picture has its own result, and only a revoked session signs out", async () => {
+    for (const [write, result, after = "active"] of [
+        [fail(new ForbiddenResponse()), "denied"], [fail(new NonceConflict()), "conflict"], [fail(new TooLargeResponse()), "large"],
+        [fail(new InvalidResponse()), "invalid"], [fail(new FullResponse()), "busy"], [fail(new UntimedLimitResponse()), "busy"],
+        [fail(new UnreadyResponse()), "unavailable"], [fail(new NotFoundResponse()), "unavailable"],
+        [fail(new UnavailableResponse()), "indeterminate"], [fail(new Error("offline")), "indeterminate"],
+        [() => ({ icon: "x", changed: true, retry: false }), "indeterminate"], [() => ({ icon: null, changed: true, retry: false }), "indeterminate"],
+        [() => ({ icon: newIcon, changed: true }), "indeterminate"], [fail(new UnauthorizedResponse()), "unauthorized", "disconnected"]
+    ]) {
+        const { call, state } = await signedIn(write);
+        assert.deepEqual(await call("changeIcon", null, picture(), "r"), { state: result });
+        assert.equal(state(), after);
+    }
+    const limited = await signedIn(fail(new RateLimitedResponse({ retryAfterMs: 1500, slowmode: false })));
+    assert.deepEqual(await limited.call("changeIcon", null, picture(), "r"), { state: "limited", seconds: 2 });
+});
+
+test("a host that says it is not ready differs from one that does not answer", async t => {
+    for (const [statusCode, kind] of [[503, UnreadyResponse], [502, UnavailableResponse], [413, TooLargeResponse], [422, InvalidResponse]]) {
+        t.mock.method(https, "request", (_options, reply) => {
+            const request = Object.assign(new EventEmitter(), { end: () => reply(Object.assign(new EventEmitter(), { statusCode, headers: {}, destroy() {} })) });
+            return request;
+        });
+        await assert.rejects(requestJson({ method: "PUT" }, new AbortController().signal, 1024, "{}", credential, true), error => error.constructor === kind);
     }
 });
 

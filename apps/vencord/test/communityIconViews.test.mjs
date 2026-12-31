@@ -34,6 +34,29 @@ test("a picture belongs to the named account, and initials replace one that cann
     assert.equal(ui.text(), "RG");
 });
 
+test("after a 404 the picture named by the community's metadata is loaded", async () => {
+    const ui = createRuntime(), asked = [], next = "b".repeat(32);
+    const { CommunityIcon, rememberIcon } = ui.load("CommunityIcon.tsx", "", {
+        get: async () => undefined, set: async () => {}, UserStore: { getCurrentUser: () => ({ id: "1" }) },
+        desktopIcon: async (...request) => { asked.push(request); return request[3] === next ? { type: "image/png", data: "ABAB" } : "missing"; },
+        api: { async discover(...place) { asked.push(place); return { ...host, communityIcon: { ...communityIcon, hash: next } }; } }
+    });
+    await rememberIcon("1", address, { ...host, communityIcon });
+    ui.render(CommunityIcon, { address, name: "Retro Games" });
+    assert.deepEqual(asked, [[address, origin, "retro", communityIcon.hash], [address], [address, origin, "retro", next]]);
+    assert.equal(ui.all(({ type }) => type === "img")[0].props.src, "data:image/png;base64,ABAB");
+});
+
+test("an account switch, a logout and switching the plugin off reach the pictures", () => {
+    const kept = [], ui = createRuntime();
+    const { keepOnlyAccount } = ui.load("memberLifetime.ts", "", {
+        membership: undefined, dropDrafts: stub, keepInvitesOf: stub, keepUnreadBadgesOf: stub, keepIconsOf: account => kept.push(account)
+    });
+    keepOnlyAccount("2");
+    keepOnlyAccount();
+    assert.deepEqual(kept, ["2", undefined]);
+});
+
 test("the join prompt loads the picture before anyone joins", async () => {
     const ui = createRuntime({ globals: { document: { body: {}, activeElement: null, querySelector: () => null } } }), loads = [];
     const destination = { state: "ready", ...host, domain: "games.example", direct: true, communityIcon };

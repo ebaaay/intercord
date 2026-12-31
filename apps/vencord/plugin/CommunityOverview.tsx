@@ -2,6 +2,7 @@ import { Button } from "@components/Button";
 import { FormSwitch } from "@components/FormSwitch";
 import { TextInput, useEffect, useRef, useState } from "@webpack/common";
 
+import { IconField, type Said, useIconDraft } from "./IconField";
 import type { CommunitySettings, SettingsValues } from "./membershipSettings";
 import { MAX_DESCRIPTION, MAX_NAME, textProblem } from "./protocol";
 import { SettingsForm, type SettingsPageProps, useSettingsStatus } from "./SettingsParts";
@@ -86,7 +87,7 @@ interface Attempt { id: string; revision: number; values: SettingsValues; }
 
 const same = (one: SettingsValues, other: SettingsValues) => fields.every(field => one[field] === other[field]);
 
-export function CommunityOverview({ session, guard, onSaved }: SettingsPageProps) {
+export function CommunityOverview({ session, source, server, guard, onSaved, onRevoked }: SettingsPageProps) {
     const [base, setBase] = useState<CommunitySettings>();
     const [draft, setDraft] = useState<Draft>({ name: "", description: "", direct: false });
     // The last conflict: what this member had seen, and what the host has.
@@ -100,13 +101,17 @@ export function CommunityOverview({ session, guard, onSaved }: SettingsPageProps
     // What is in the fields now. A save must not undo what was typed meanwhile.
     const current = useRef(draft);
     current.current = draft;
+    const stored = useRef(base);
+    stored.current = base;
+    const icon = useIconDraft({ session, server, onSaved });
 
     const values = valuesOf(draft);
     const nameProblem = problemText(draft.name, MAX_NAME, true);
     const descriptionProblem = problemText(draft.description, MAX_DESCRIPTION, false);
     // While a lost answer is open, the host may have other values than the fields,
     // even if the old ones are back in them.
-    const dirty = !!base && !refused && (!same(values, base) || !!attempt.current);
+    const textDirty = !!base && !refused && (!same(values, base) || !!attempt.current);
+    const dirty = textDirty || !!base && !refused && icon.dirty;
 
     // Undefined if this member may not, null if the host did not answer.
     const read = () => session.readSettings().catch(() => null);
@@ -139,13 +144,13 @@ export function CommunityOverview({ session, guard, onSaved }: SettingsPageProps
         setDraft(before => ({ ...before, ...change }));
     }
 
-    function takeOver(before: CommunitySettings, latest: CommunitySettings) {
+    function takeOver(before: CommunitySettings, latest: CommunitySettings): Said {
         const [old, after] = [draftOf(before), draftOf(latest)];
         setBase(latest);
         setDraft(mergeDraft(current.current, old, after));
         setConflict({ before: old, after });
-        tell(conflictText(current.current, old, after), true);
         onSaved();
+        return { text: conflictText(current.current, old, after) };
     }
 
     async function reset(before: CommunitySettings) {
@@ -163,16 +168,33 @@ export function CommunityOverview({ session, guard, onSaved }: SettingsPageProps
         setBase(latest);
         setDraft(draftOf(latest));
         setConflict(undefined);
+        if (icon.reset()) return tell("The new server icon may have been saved. This page shows what the community has.");
         tell(latest.revision === before.revision ? "Your changes were undone." : "These are the settings that the community has now.");
     }
 
+    // The text first, then the picture. If one fails, only that stays unsaved.
     async function save(before: CommunitySettings) {
         setBusy("saving");
-        await send(before);
-        if (!closed.current) setBusy(undefined);
+        const text = textDirty ? await send(before) : undefined;
+        if (closed.current) return;
+        const picture = icon.dirty && !text?.ended ? await icon.save() : undefined;
+        if (closed.current) return;
+        setBusy(undefined);
+        // Nothing is left to be copied.
+        if (picture?.ended === "denied" && same(valuesOf(current.current), stored.current!)) {
+            icon.reset();
+            guard.report(false);
+            return onRevoked?.();
+        }
+        if (text?.ended || picture?.ended) setRefused(true);
+        const said = [text, picture].filter(part => part !== undefined);
+        const [good, bad] = [said.filter(part => part.saved), said.filter(part => !part.saved)];
+        if (!bad.length) return tell(good[0]?.text ?? "Saved.");
+        const rest = !good.length ? "" : picture?.saved ? " The new server icon was saved." : " Your other changes were saved.";
+        tell(bad.map(part => part.text).join(" ") + rest, true);
     }
 
-    async function send(before: CommunitySettings) {
+    async function send(before: CommunitySettings): Promise<Said | undefined> {
         let from = before;
         const sending = current.current;
         const sent = valuesOf(sending);
@@ -181,56 +203,62 @@ export function CommunityOverview({ session, guard, onSaved }: SettingsPageProps
             // saved, it is where these changes start, and not somebody else's.
             const latest = await read();
             if (closed.current) return;
-            if (latest === null) return tell("Couldn’t reach the community. Your changes are still here.", true);
-            if (!latest) return refuse("You can no longer change these settings.");
+            if (latest === null) return { text: "Couldn’t reach the community. Your changes are still here." };
+            if (!latest) return { text: "You can no longer change these settings.", ended: "denied" };
             const mine = latest.revision === attempt.current.revision + 1 && same(latest, attempt.current.values);
             attempt.current = undefined;
             if (!mine && (latest.revision !== before.revision || !same(latest, before))) return takeOver(before, latest);
             from = latest;
             setBase(latest);
-            if (same(latest, sent)) return tell("These are the settings that the community has now.");
+            if (same(latest, sent)) return { text: "These are the settings that the community has now.", saved: true };
         }
         attempt.current ??= { id: crypto.randomUUID(), revision: from.revision, values: sent };
         const result = await session.saveSettings(from, sent, attempt.current.id)
             .catch(() => ({ state: "indeterminate" as const }));
         if (closed.current) return;
         if (result.state === "indeterminate") {
-            return tell("Couldn’t confirm whether your changes were saved. Save again to check. Nothing is saved twice.", true);
+            return { text: "Couldn’t confirm whether your changes were saved. Save again to check. Nothing is saved twice." };
         }
         attempt.current = undefined;
         if (result.state === "saved") {
             setBase({ ...sent, revision: result.revision });
             setDraft(afterSave(current.current, sending, draftOf(sent)));
             setConflict(undefined);
-            tell("Saved.");
             onSaved();
-        } else if (result.state === "conflict") {
+            return { text: "Saved.", saved: true };
+        }
+        if (result.state === "conflict") {
             const latest = await read();
             if (closed.current) return;
-            if (latest === undefined) return refuse("You can no longer change these settings.");
+            if (latest === undefined) return { text: "You can no longer change these settings.", ended: "denied" };
             if (latest) return takeOver(from, latest);
-            tell("Someone else changed the settings first, and the new ones couldn’t be loaded. " +
-                "Your changes were not saved and are still here.", true);
-        } else if (result.state === "limited") {
-            tell(`You are saving too often. Your changes are still here. Try again in ${result.seconds} seconds.`, true);
-        } else if (result.state === "denied") {
-            refuse("You can no longer change these settings, so this was not saved.");
-        } else if (result.state === "unauthorized") {
-            refuse("Your session has ended, so this was not saved.");
-        } else {
-            tell("The community refused these values. Change them and try again.", true);
+            return { text: "Someone else changed the settings first, and the new ones couldn’t be loaded. " +
+                "Your changes were not saved and are still here." };
         }
+        if (result.state === "limited") {
+            return { text: `You are saving too often. Your changes are still here. Try again in ${result.seconds} seconds.` };
+        }
+        if (result.state === "denied") {
+            return { text: "You can no longer change these settings, so this was not saved.", ended: "denied" };
+        }
+        if (result.state === "unauthorized") {
+            return { text: "Your session has ended, so this was not saved.", ended: "unauthorized" };
+        }
+        return { text: "The community refused these values. Change them and try again." };
     }
 
     const theirs = (field: "name" | "description") => conflict && differs(field, conflict.before, conflict.after) &&
         differs(field, draft, conflict.after) ? conflict.after[field] : undefined;
     const readOnly = refused || guard.ended || guard.revoked;
     return <SettingsForm guard={guard} status={status} dirty={dirty} saving={busy === "saving"} stay={refused && !!base}
-        blocked={busy !== undefined || !!nameProblem || !!descriptionProblem}
+        // A picture is still on this computer, so only text waits to be copied.
+        closes={!textDirty}
+        blocked={busy !== undefined || textDirty && (!!nameProblem || !!descriptionProblem)}
         onSave={() => base && void save(base)} onReset={() => base && void reset(base)}>
         {!base && !busy && !readOnly && <Button type="button" variant="secondary" onClick={() => void open()}>Try again</Button>}
         {base && <>
             <h2>Overview</h2>
+            {server.communityIcon && <IconField icon={icon} source={source} server={server} readOnly={readOnly} tell={tell} note={note} />}
             <TextField id="ic-settings-name" label="Server name" value={draft.name} max={MAX_NAME} readOnly={readOnly}
                 problem={nameProblem} theirs={theirs("name")} onChange={name => edit({ name })} />
             <TextField id="ic-settings-description" label="Description" value={draft.description} max={MAX_DESCRIPTION} readOnly={readOnly}

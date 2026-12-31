@@ -68,6 +68,8 @@ Install the root and identity dependencies with `npm ci --ignore-scripts` and `n
 
 `member-moderation` uses the member menu and server settings as the owner, then opens a fresh profile as the affected member. It checks timeout expiry, removal and reconnects, kick and ban notices, sign-in and rejoining after removal, and rank checks in the menu and at the host. It reads the moderation receipts directly from the fixture's MongoDB and checks them against the successful requests.
 
+`member-icon` uses the real gateway route, storage worker and `intercord-media` program, without the program's systemd sandbox. The owner uploads a picture with the keyboard on the Overview page, and both open windows show the version that the host made. It checks that nothing is sent before Save, that the metadata and the edges of the file stay on the computer, a conflict with a newer picture, removal, the audit log, and refusals for a member without the right and one who loses it with a picture chosen.
+
 `member-ownership` puts both signed-in profiles in two communities, with one gateway and worker per community and a shared MongoDB database. It compares the second community's complete responses and stored rows across a transfer and restart. The fixture extends the original proof receipts' expiry for comparison, then allows new receipts when the profiles sign in again. The real issuer scopes member IDs to each community. The [two-community worker test](../../services/storage-mongo/tests/port/two_communities.rs) also checks consent for the identical recipient ID and generation in both communities.
 
 ## Network rules

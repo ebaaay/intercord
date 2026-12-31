@@ -8,7 +8,7 @@ import { pipeline } from "node:stream";
 import { createGunzip } from "node:zlib";
 import WebSocket from "ws";
 
-import { BadRequestResponse, ForbiddenResponse, FullResponse, InvalidResponse, NonceConflict, NotFoundResponse, TooLargeResponse, UnauthorizedResponse, UnavailableResponse } from "./chat";
+import { BadRequestResponse, ForbiddenResponse, FullResponse, InvalidResponse, NonceConflict, NotFoundResponse, TooLargeResponse, UnauthorizedResponse, UnavailableResponse, UnreadyResponse } from "./chat";
 import type { MemberLiveHandlers, MemberLiveSocket } from "./desktopMembership";
 import { SearchWordsResponse } from "./membershipSearch";
 import { parseRateLimit, RateLimitedResponse, UntimedLimitResponse } from "./rateLimit";
@@ -141,7 +141,8 @@ export function requestJson(options: https.RequestOptions, signal: AbortSignal, 
                                 member && response.statusCode === 409 ? NonceConflict :
                                     member && response.statusCode === 400 ? BadRequestResponse :
                                         member && response.statusCode === 404 ? NotFoundResponse :
-                                            response.statusCode === 429 || (response.statusCode ?? 0) >= 500 ? UnavailableResponse : Error;
+                                            response.statusCode === 503 ? UnreadyResponse :
+                                                response.statusCode === 429 || (response.statusCode ?? 0) >= 500 ? UnavailableResponse : Error;
                 reject(new Failure(`Unexpected HTTP status ${response.statusCode}`));
                 return response.destroy();
             }

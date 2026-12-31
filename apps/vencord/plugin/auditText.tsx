@@ -66,6 +66,9 @@ const lines: Partial<Record<Kind, Record<string, Line>>> = {
             set: ["QAVj1Y", "Set the server description to {newValue}"], changed: ["QAVj1Y", "Set the server description to {newValue}"],
             cleared: ["RP3Ey3", "Cleared the server description"]
         },
+        icon_hash: {
+            set: ["", "Changed the server icon"], changed: ["", "Changed the server icon"], cleared: ["", "Removed the server icon"]
+        },
         owner_id: { changed: ["8ltsLT", "Passed ownership to {newValue}"] }
     },
     channel: {

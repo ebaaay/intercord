@@ -972,6 +972,7 @@ test("a new name reaches the leave dialog and the screen after signing out", asy
     session.renamed("Late");
     assert.equal(ui.screen.destination.name, "Arcade");
     assert.equal((await session.saveSettings(0, {}, "r")).state, "unauthorized");
+    assert.equal((await session.changeIcon(null, null, "r")).state, "unauthorized");
     await assert.rejects(session.readSettings(), /No member session/);
 });
 
@@ -1671,6 +1672,12 @@ test("an ended session is shown after a refused read or save of the settings", a
         await setImmediate();
         assert.equal(saving.screen.title, title);
         saving.close();
+
+        const picture = await activeVisit(t, { changeIcon: () => ({ state: "unauthorized" }), status: () => status });
+        assert.equal((await picture.screen.session.changeIcon(null, null, "r")).state, "unauthorized");
+        await setImmediate();
+        assert.equal(picture.screen.title, title);
+        picture.close();
     }
     const offline = await activeVisit(t, { readSettings: () => { throw new Error("offline"); } });
     await assert.rejects(offline.screen.session.readSettings(), /offline/);

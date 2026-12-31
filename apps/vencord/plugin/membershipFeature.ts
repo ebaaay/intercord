@@ -30,6 +30,8 @@ export type MemberRequest = {
 export type FeatureRequest = Omit<MemberRequest, "credential" | "signal" | "upload" | "profile"> & {
     // A feature can shorten the native request lifetime.
     signal?: AbortSignal;
+    // An upload may take minutes. It has this name instead of the usual time limit.
+    upload?: string;
 };
 
 export type RequestRule = {
