@@ -297,7 +297,18 @@ export async function run({operators: [host], openSecond, ...desktop}) {
     assert.ok(request(bridge.via, "/membership/join", before, "POST"), "Vesktop must submit a new join to the host");
     await see(client.row(readable), label);
   }
+  await status(await direct(auth(), "/audit-log"), 403, "An ordinary member must be refused the audit log");
+  await desktop.client.pin().click({button: "right"});
+  await desktop.client.choose("Server Settings");
+  await click(button(settings, "Audit Log"), "The owner must be able to open the audit log");
+  const kicks = settings.getByRole("list", {name: "Audit Log"}).getByRole("listitem").filter({hasText: "kicked " + memberName(target)});
+  await see(kicks.first(), "The audit log must show the earlier kick");
+  const earlier = await kicks.count();
   await remove("kick", "kicked", page.getByText("You were kicked from this server", {exact: true}));
+  await desktop.client.eventually(() => kicks.count(), earlier + 1, "A kick must appear in the open audit log");
+  await click(kicks.first().getByRole("button"), "The new entry must unfold");
+  await see(kicks.first().getByText("Fixture member pass kick", {exact: false}), "The unfolded entry must show the reason");
+  await desktop.client.page.keyboard.press("Escape");
   await rejoin("The kicked member must regain access after joining");
   const banned = page.getByText("You are banned from this server", {exact: true});
   await remove("ban", "banned", banned);

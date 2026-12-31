@@ -1,8 +1,8 @@
 //! `intercord-mongo --remove-unfinished-restore` against a real server.
 use super::{
-    backup::{names, reseal, said},
+    backup::{names, reseal, said, saved, target},
     init::contents,
-    restore::{copy, last, restore, stored, Rows, Trial, OTHER, UNFINISHED},
+    restore::{clear, copy, last, restore, signal, stored, Rows, Trial, OTHER, UNFINISHED},
     *,
 };
 use mongodb::bson::{oid::ObjectId, RawDocumentBuf};
@@ -10,11 +10,12 @@ use std::{
     fs::DirBuilder,
     os::unix::fs::DirBuilderExt,
     path::Path,
-    process::{Child, Command, Output},
+    process::{Child, Command, Output, Stdio},
     thread,
     time::Duration,
 };
 
+const TAKEN: &str = "Another run has taken over this restore or finished it";
 const NONE: &str = "This community has no unfinished restore";
 const WRITES: [&str; 3] = ["update", "delete", "commitTransaction"];
 /// One batch and one row more.
@@ -153,6 +154,16 @@ impl Half {
             assert_eq!(names(&trial.place.dir.join("objects")).len(), 1);
             self.again();
         }
+    }
+
+    /// Restore into a new directory, as the messages say.
+    fn restore(&self) {
+        let objects = self.trial.place.dir.join("objects");
+        for name in names(&objects) {
+            fs::remove_file(objects.join(name)).unwrap();
+        }
+        let output = restore(&self.trial.place, &self.trial.source.backup).output();
+        ended(&output.unwrap(), 0, "Restored the community");
     }
 
     fn complete(&self) {
@@ -305,4 +316,182 @@ fn a_removal_leaves_only_what_is_not_its_own() {
     // It is open now, and nothing removes it.
     refused(&mut half.remove(), NONE);
     half.complete();
+}
+
+/// A run stops at this write, as a sleeping machine does. Another one removes the
+/// half and restores all of it. Then the first one goes on.
+#[track_caller]
+fn asleep(half: &Half, cmd: Command, write: i32) {
+    let trial = &half.trial;
+    let (held, output) =
+        trial.holding_any(cmd, &["insert", "update", "delete"], write, 200, |child| {
+            signal(child, "-STOP");
+            init::release(&trial.admin);
+            thread::sleep(Duration::from_millis(300));
+            let output = half.remove().output().unwrap();
+            // Or the first one had removed the mark before it fell asleep.
+            assert!(output.status.success() || said(&output).contains(NONE));
+            assert!(half.gone(), "{write}: {}", said(&output));
+            half.restore();
+            signal(child, "-CONT");
+        });
+    assert!(held);
+    ended(&output, 2, TAKEN);
+    half.complete();
+    clear(&trial.place);
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn a_restore_that_slept_changes_nothing() {
+    let half = Half::create();
+    let trial = &half.trial;
+    // Before and after rows, in the middle, and before and after a file.
+    for write in [2, 3, 20, 21, last() - 2, last() - 1] {
+        clear(&trial.place);
+        asleep(&half, restore(&trial.place, &trial.source.backup), write);
+    }
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn a_removal_that_slept_changes_nothing() {
+    let half = Half::create();
+    clear(&half.trial.place);
+    // At 0 it has read the mark, but not replaced it: it wakes up beside an open
+    // community.
+    for write in [0, 1, 2, 3, 20, 21] {
+        half.again();
+        asleep(&half, half.remove(), write);
+    }
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn a_late_last_write_opens_nothing() {
+    let half = Half::create();
+    let trial = &half.trial;
+    clear(&trial.place);
+    let uri = fs::read_to_string(trial.place.dir.join("uri")).unwrap();
+    let client = mongodb::sync::Client::with_uri_str(uri).checked();
+    let rows = client
+        .database("intercord")
+        .collection::<Document>("upgrades");
+    let backup = &trial.source.backup;
+    for halfway in [true, false] {
+        // The very last write is on its way for a long time. Only that one is held.
+        let writes = ["insert", "update"];
+        let output = trial.holding(&writes, last() - 1, 2_000, backup, |child| {
+            signal(child, "-STOP");
+            let once = init::hold_mode(&trial.admin, &["update"], doc! {"times":1}, 20_000);
+            signal(child, "-CONT");
+            assert!(init::held(&trial.admin, child, once) && half.marked());
+            if halfway {
+                // Someone else changes a row, so the removal stops there.
+                let mut session = client.start_session().run().checked();
+                session.start_transaction().run().checked();
+                let change = rows.update_many(doc! {}, doc! {"$set":{"x":1}});
+                change.session(&mut session).run().checked();
+                ended(&half.remove().output().unwrap(), 2, "The removal stopped");
+                session.abort_transaction().run().checked();
+            } else {
+                ended(&half.remove().output().unwrap(), 0, "Next, run --restore.");
+            }
+            assert_eq!(half.marked(), halfway);
+        });
+        ended(&output, 2, TAKEN);
+        assert_eq!(half.marked(), halfway);
+        clear(&trial.place);
+        assert!(half.gone());
+    }
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn of_many_removals_at_once_one_finishes() {
+    let half = Half::create();
+    for _ in 0..8 {
+        let run = |_| {
+            let mut cmd = half.remove();
+            cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+            cmd.spawn().unwrap()
+        };
+        let runs = [0; 3].map(run).map(|run| run.wait_with_output().unwrap());
+        let done = runs.iter().filter(|output| output.status.success());
+        assert_eq!(done.count(), 1);
+        for output in runs.iter().filter(|output| !output.status.success()) {
+            let said = said(output);
+            assert!(said.contains(TAKEN) || said.contains(NONE), "{said}");
+        }
+        assert!(half.gone());
+        half.again();
+    }
+    ended(&half.remove().output().unwrap(), 0, "Next, run --restore.");
+    half.restore();
+    half.complete();
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn more_than_the_cache_holds_goes_too() {
+    let place = Fixture::empty(&[]);
+    let source = Fixture::create();
+    let backup = saved(&source, &target(&source)).0;
+    let db = place.database();
+    let policies = db.collection::<Document>("policies");
+    let mark = doc! {"_id":key(),"restoring":ObjectId::new(),"writes":1_i64};
+    policies.insert_one(mark).run().checked();
+    // Files of 8 MiB, as a community without a directory for them keeps them.
+    // The server has a cache of 256 MB, as on a host, and cannot compress these.
+    // On a fast machine it still managed 40 of them in one transaction.
+    let files = db.collection::<Document>("attachments");
+    let mut random = vec![0; 5_500_000];
+    let mut source = fs::File::open("/dev/urandom").unwrap();
+    std::io::Read::read_exact(&mut source, &mut random).unwrap();
+    let data = hex::encode(random);
+    for n in 0..100 {
+        let mut id = key();
+        id.insert("attachment", format!("att-{n}"));
+        let row = doc! {"_id":id,"data":format!("{n}{data}")};
+        files.insert_one(row).run().checked();
+    }
+    let output = remove(&place, &backup).output().unwrap();
+    ended(&output, 0, "Next, run --restore.");
+    assert_eq!(files.count_documents(doc! {}).run().checked(), 0);
+    assert_eq!(policies.count_documents(doc! {}).run().checked(), 0);
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn a_key_that_matches_nothing_ends_the_removal() {
+    let place = Fixture::empty(&[]);
+    place.skip_final_check("it leaves a row that nothing can delete by its key");
+    let source = Fixture::create();
+    let backup = saved(&source, &target(&source)).0;
+    let db = place.database();
+    let mark = doc! {"_id":key(),"restoring":ObjectId::new(),"writes":1_i64};
+    let policies = db.collection::<Document>("policies");
+    policies.insert_one(mark).run().checked();
+    // Only a backup changed by hand has a field twice.
+    let mut id = RawDocumentBuf::try_from(&key()).unwrap();
+    id.append("proof", 1);
+    id.append("proof", 1);
+    let mut row = RawDocumentBuf::new();
+    row.append("_id", id);
+    let proofs = db.collection::<RawDocumentBuf>("proofs");
+    proofs.insert_one(row).run().checked();
+    let mut child = remove(&place, &backup)
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    for _ in 0..150 {
+        thread::sleep(Duration::from_millis(100));
+        if child.try_wait().unwrap().is_some() {
+            break;
+        }
+    }
+    let _ = child.kill();
+    let output = child.wait_with_output().unwrap();
+    ended(&output, 2, "The community stays closed.");
+    assert_eq!(policies.count_documents(doc! {}).run().checked(), 1);
 }

@@ -1,0 +1,107 @@
+.ic-audit-filters {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px;
+    margin-bottom: 16px;
+}
+
+.ic-audit,
+.ic-audit-changes {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.ic-audit > li {
+    margin-bottom: 8px;
+    border: 1px solid var(--border-subtle, #ffffff1f);
+    border-radius: var(--radius-sm, 8px);
+    background: var(--background-surface-higher, #34363c);
+}
+
+.ic-audit-head {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    box-sizing: border-box;
+    width: 100%;
+    padding: 12px;
+    border: 0;
+    background: none;
+    color: var(--text-default);
+    font: inherit;
+    text-align: start;
+}
+
+.ic-audit-head[aria-expanded] {
+    cursor: pointer;
+}
+
+.ic-audit-head:focus-visible {
+    outline: 2px solid var(--focus-primary, #7acaff);
+    outline-offset: -2px;
+}
+
+.ic-audit-icon {
+    flex-shrink: 0;
+    color: var(--text-feedback-warning, #f0b232);
+}
+
+.ic-audit-icon[data-tone=create] {
+    color: var(--text-feedback-positive, #23a55a);
+}
+
+.ic-audit-icon[data-tone=delete] {
+    color: var(--text-feedback-critical, #fa777c);
+}
+
+.ic-audit-text {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+    line-height: 1.3;
+    overflow-wrap: anywhere;
+}
+
+.ic-audit-text strong,
+.ic-audit-changes strong {
+    color: var(--text-strong);
+}
+
+.ic-audit-text time {
+    color: var(--text-muted);
+    font-size: 12px;
+}
+
+.ic-audit-head[aria-expanded=true] .ic-audit-chevron {
+    transform: rotate(90deg);
+}
+
+.ic-audit-changes {
+    padding: 12px 12px 12px 44px;
+    border-top: 1px solid var(--border-subtle, #ffffff1f);
+    color: var(--text-default);
+    font-size: 14px;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
+}
+
+.ic-audit-empty {
+    padding: 40px 16px;
+    color: var(--text-muted);
+    text-align: center;
+}
+
+.ic-audit-scroll {
+    padding-inline-end: 12px;
+}
+
+.ic-audit-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}

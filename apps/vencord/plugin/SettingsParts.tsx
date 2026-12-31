@@ -33,6 +33,7 @@ export interface SettingsPageProps {
     guard: SettingsGuard;
     // Ask the host for the directory now instead of waiting for its notice.
     onSaved: () => void;
+    onRevoked?: () => void;
     // What the window was opened for, if a menu asked for something specific.
     target?: SettingsTarget;
 }
