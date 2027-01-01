@@ -25,7 +25,7 @@ function answer(text) {
             ...(mode === "deadlines" && { deadlines: 1 }),
             ...(["icon", "older"].includes(mode) && { messageActions: 1 }),
             ...(mode === "older" && { textThreads: { version: 1 } }),
-            ...(mode === "icon" && { communityIcon: 1, messagePins: 1, messagePolls: 1, textThreads: { version: 1, private: 1 }, messageMentions: 1, mentionCounts: 1, attachmentDimensions: 1 })
+            ...(mode === "icon" && { communityIcon: 1, messagePins: 1, messagePolls: 1, textThreads: { version: 1, private: 1 }, messageMentions: 1, mentionCounts: 1, attachmentDimensions: 1, discordMentions: 1 })
         });
     if (op === "exit") process.exit();
     if (["echo", "voice_admit", "post", "history", "directory", "roles", "read_state", "ownership"].includes(op)) reply({ ok: true, received: text, turn: ++turns });
@@ -35,7 +35,7 @@ function answer(text) {
         reply({ ok: true, active, member, ...(sign_in && { sign_in }) });
     }
     if (op === "icon_set") reply({ ok: true, length: text.length });
-    if (op === "size" || op === "icon_get") {
+    if (["size", "icon_get", "discord_messages"].includes(op)) {
         const empty = JSON.stringify({ ok: true, fill: "" }).length;
         reply({ ok: true, fill: "x".repeat((frame.command ?? frame).bytes - empty) });
     }

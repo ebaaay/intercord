@@ -9,20 +9,37 @@ defmodule Intercord.Gateway.Member.DiscordApiTest do
 
   setup do
     token = random()
+    key = {Intercord.Gateway.MemberStore, :discord_mentions}
+    :persistent_term.put(key, true)
+    on_exit(fn -> :persistent_term.erase(key) end)
 
     %{
+      key: key,
       token: token,
       command: %{
         "op" => "discord_messages",
         "session" => sha(token),
         "channel" => "123",
-        "limit" => 50
+        "limit" => 50,
+        "mentions" => true
       }
     }
   end
 
+  defp person(letter, id \\ "7") do
+    member = "m_" <> String.duplicate(letter, 43)
+
+    %{
+      "id" => id,
+      "username" => member,
+      "global_name" => nil,
+      "avatar" => nil,
+      "discriminator" => "0",
+      "intercord_id" => member
+    }
+  end
+
   defp row do
-    member = "m_" <> String.duplicate("a", 43)
     file = "att-" <> String.duplicate("f", 64)
 
     %{
@@ -36,19 +53,12 @@ defmodule Intercord.Gateway.Member.DiscordApiTest do
       "tts" => false,
       "flags" => 0,
       "pinned" => false,
-      "mention_everyone" => false,
-      "mentions" => [],
-      "mention_roles" => [],
+      "mention_everyone" => true,
+      "mentions" => [person("b")],
+      "mention_roles" => ["88"],
       "embeds" => [],
       "referenced_message" => nil,
-      "author" => %{
-        "id" => @max,
-        "username" => member,
-        "global_name" => nil,
-        "avatar" => nil,
-        "discriminator" => "0",
-        "intercord_id" => member
-      },
+      "author" => %{person("a") | "id" => @max},
       "attachments" => [
         %{
           "id" => "54",
@@ -82,7 +92,8 @@ defmodule Intercord.Gateway.Member.DiscordApiTest do
 
     plain =
       Map.drop(deleted, ["referenced_message", "message_reference"])
-      |> Map.merge(%{"type" => 0, "edited_timestamp" => nil, "attachments" => []})
+      |> Map.merge(%{"type" => 0, "edited_timestamp" => nil, "attachments" => [],
+                   "mentions" => [], "mention_roles" => [], "mention_everyone" => false})
 
     for {query, command, message} <- [
           {"", %{}, deleted},
@@ -97,6 +108,31 @@ defmodule Intercord.Gateway.Member.DiscordApiTest do
     end
 
     assert context |> read(%{messages: []}) |> json_response(200) == []
+  end
+
+  test "asks for mentions only a worker that offers them", context do
+    bare = Map.merge(row(), %{"mentions" => [], "mention_roles" => [], "mention_everyone" => false})
+    :persistent_term.put(context.key, false)
+    older = %{context | command: Map.delete(context.command, "mentions")}
+    assert older |> read(%{messages: [bare]}) |> json_response(200) == [bare]
+
+    # Between two workers nobody knows, and an empty list would be wrong.
+    :persistent_term.erase(context.key)
+    # Another process asks, because this one stands in for the worker.
+    task = Task.async(fn -> get(auth(context.token), @path) end)
+    refute_receive {:"$gen_call", _, _}
+    assert Task.await(task) |> json_response(503) == @unavailable
+  end
+
+  test "limits the people and roles that a message mentions", context do
+    people = for n <- 1..502, do: person("b", "#{n}")
+    roles = for n <- 1..502, do: "#{n}"
+
+    for {count, status} <- [{501, 200}, {502, 503}],
+        {key, named} <- [{"mentions", people}, {"mention_roles", roles}] do
+      message = Map.put(row(), key, Enum.take(named, count))
+      assert read(context, %{messages: [message]}).status == status, "#{count} #{key}"
+    end
   end
 
   test "accepts complete and partial author profiles", context do
@@ -202,7 +238,7 @@ defmodule Intercord.Gateway.Member.DiscordApiTest do
       assert context |> read(%{messages: rows}) |> json_response(503) == @unavailable
     end
 
-    for path <- [[], ["author"], ["attachments", Access.at(0)], ["message_reference"]] do
+    for path <- [[], ["author"], ["mentions", Access.at(0)], ["attachments", Access.at(0)], ["message_reference"]] do
       fields = if path == [], do: good, else: get_in(good, path)
 
       variants =
@@ -223,6 +259,9 @@ defmodule Intercord.Gateway.Member.DiscordApiTest do
           Map.put(good, "type", 1),
           Map.put(good, "id", "01"),
           Map.put(good, "intercord_id", "msg-9223372036854775808"),
+          Map.put(good, "mentions", [person("b"), person("b")]),
+          Map.put(good, "mention_roles", ["88", "88"]),
+          Map.put(good, "mention_roles", ["everyone"]),
           put_in(good, ["message_reference", "intercord_id"], "msg-2"),
           put_in(good, ["attachments", Access.at(0), "url"], "https://elsewhere.test/file")
         ] do
