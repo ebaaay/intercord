@@ -7,12 +7,12 @@ use super::{
 };
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 
-fn member(name: &str) -> String {
+pub fn member(name: &str) -> String {
     format!("m_{name:_<43}")
 }
 
 /// The header of a PNG and then these words, which nobody decodes.
-fn bytes(words: &str) -> Vec<u8> {
+pub fn bytes(words: &str) -> Vec<u8> {
     let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x02\0\0\0\x03".to_vec();
     png.extend(words.as_bytes());
     png
@@ -22,7 +22,7 @@ fn sha256(words: &str) -> String {
     hex::encode(Sha256::digest(bytes(words)))
 }
 
-fn shown(words: &str) -> String {
+pub fn shown(words: &str) -> String {
     sha256(words)[..32].to_owned()
 }
 
@@ -66,7 +66,7 @@ fn written(db: &Database) -> [u64; 2] {
 }
 
 /// Ann owns the community, and `bits` are everybody's permissions.
-fn start(fixture: &Fixture, members: &[&str], bits: u64) -> Port {
+pub fn start(fixture: &Fixture, members: &[&str], bits: u64) -> Port {
     let mut port = Port::start(fixture);
     for name in members {
         assert_eq!(
@@ -320,7 +320,7 @@ fn a_picture_belongs_to_one_community() {
 
 /// The exit code and the lines of `--verify` about pictures and their receipts.
 #[track_caller]
-fn verified(fixture: &Fixture, code: i32, line: &str) {
+pub fn verified(fixture: &Fixture, code: i32, line: &str) {
     let output = command(fixture).arg("--verify").output().unwrap();
     let report = String::from_utf8(output.stdout).unwrap();
     assert_eq!(output.status.code(), Some(code), "{report}");

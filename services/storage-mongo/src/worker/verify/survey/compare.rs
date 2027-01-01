@@ -1,11 +1,13 @@
 //! Compare the rows with each other, once all have been read.
 use super::{
-    Asked, Change, Details, EventChange, ForumWrite, Hash, Logged, MemberStep, Moderated, Name,
-    Person, State, Survey, TimeoutStep, Upload, Votes, NEWEST_MESSAGES, NO_ROW, UNREADABLE,
+    Asked, Change, Details, EventChange, ForumWrite, Hash, IconChange, Logged, MemberStep,
+    Moderated, Name, Person, State, Survey, TimeoutStep, Upload, Votes, NEWEST_MESSAGES, NO_ROW,
+    UNREADABLE,
 };
 use crate::worker::{
     attachment,
     attachment_dimensions::DIMENSIONS,
+    community_icon::{BANNER, ICON},
     custom_emoji::MAX_OF_A_KIND,
     init::Refusal,
     mentions::MENTIONS,
@@ -48,6 +50,12 @@ const NOT_DESCRIBED: &str = "changes that the audit history does not describe, s
     channels were not compared with it";
 const NO_TOMBSTONE: &str = "older data, removed channels without a record of it";
 const OTHER_ICON: &str = "a replaced picture that no change set";
+const OTHER_BANNER: &str = "a replaced banner that no change set";
+
+fn icons_set(changes: &[IconChange]) -> HashSet<&Option<String>> {
+    changes.iter().map(|(_, [_, to])| to).collect()
+}
+
 impl Survey<'_> {
     pub(in crate::worker) fn compare(&mut self) {
         for (collection, what) in self.older_data() {
@@ -116,9 +124,11 @@ impl Survey<'_> {
     /// another cause, so that it is a note at most. A restore cannot accept it.
     pub(in crate::worker) fn holes(&self) -> Vec<Problem> {
         const HOLES: &[Problem] = &[
+            ("audit", OTHER_BANNER),
             ("audit", OTHER_ICON),
             ("audit", OTHER_ROLE_ICON),
-            ("community_icons", LAST_ICON),
+            (BANNER.rows, LAST_ICON),
+            (ICON.rows, LAST_ICON),
             ("community_settings", LAST_SAVE),
             ("messages", NO_TOMBSTONE),
             ("role_config", NOT_DESCRIBED),
@@ -368,29 +378,52 @@ impl Survey<'_> {
         found.then_some(problem).into_iter().collect()
     }
 
-    /// The picture that is there has the record of the change that set it.
+    /// The picture and the banner that are there have the record of the change that
+    /// set them.
     fn icon(&self) -> Vec<Problem> {
-        let problem = ("audit", "changes of the picture that are missing");
-        let unknown = self.icon.is_some() && !self.icons_set().contains(&self.icon);
-        unknown.then_some(problem).into_iter().collect()
-    }
-
-    fn icons_set(&self) -> HashSet<&Option<String>> {
-        self.icon_changes.iter().map(|(_, [_, to])| to).collect()
+        let mut found = Vec::new();
+        for (icon, changes, problem) in [
+            (
+                &self.icon,
+                &self.icon_changes,
+                "changes of the picture that are missing",
+            ),
+            (
+                &self.banner,
+                &self.banner_changes,
+                "changes of the banner that are missing",
+            ),
+        ] {
+            if icon.is_some() && !icons_set(changes).contains(icon) {
+                found.push(("audit", problem));
+            }
+        }
+        found
     }
 
     /// An operator may delete the row or put a picture there. A change after
     /// that names it as the one before, and receipts stay for ever.
     fn other_icon(&self) -> Vec<Problem> {
-        let (mut found, set) = (Vec::new(), self.icons_set());
-        let mut replaced = self.icon_changes.iter().map(|(_, [from, _])| from);
-        if replaced.any(|icon| icon.is_some() && !set.contains(icon)) {
-            found.push(("audit", OTHER_ICON));
-        }
-        let last = self.icon_changes.iter().max_by_key(|(at, _)| at);
-        let differs = last.is_some_and(|(_, [_, to])| *to != self.icon);
-        if differs && !self.unread("community_icons") {
-            found.push(("community_icons", LAST_ICON));
+        let mut found = Vec::new();
+        for (icon, changes, other, name) in [
+            (&self.icon, &self.icon_changes, OTHER_ICON, ICON.rows),
+            (
+                &self.banner,
+                &self.banner_changes,
+                OTHER_BANNER,
+                BANNER.rows,
+            ),
+        ] {
+            let set = icons_set(changes);
+            let mut replaced = changes.iter().map(|(_, [from, _])| from);
+            if replaced.any(|icon| icon.is_some() && !set.contains(icon)) {
+                found.push(("audit", other));
+            }
+            let last = changes.iter().max_by_key(|(at, _)| at);
+            let differs = last.is_some_and(|(_, [_, to])| to != icon);
+            if differs && !self.unread(name) {
+                found.push((name, LAST_ICON));
+            }
         }
         found
     }

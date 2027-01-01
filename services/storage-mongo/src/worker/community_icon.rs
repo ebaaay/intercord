@@ -1,10 +1,12 @@
-//! The community's picture: one row, which anyone may read, and which whoever
-//! may change the settings can replace or remove.
+//! The community's picture and its banner: one row for each, which whoever may
+//! change the settings can replace or remove. Anyone may read the picture, and
+//! only members the banner.
 //!
 //! The gateway sends only what its thumbnail service made. This process never
 //! decodes a picture. It checks that the first bytes, the type and the sides
 //! agree, and takes the hash of the content itself.
 use super::{
+    access::AnyMember,
     audit_changes::field,
     audit_log::Action,
     change_request::Request,
@@ -29,8 +31,27 @@ use serde::Deserialize;
 use serde_json::json;
 use sha2::{Digest as _, Sha256};
 
-const ICONS: &str = "community_icons";
-pub(super) const EVENT: &str = "icon_changed";
+/// One of the two pictures. They have the same form and rules for changes, but only
+/// the one beside the name is public.
+#[derive(Clone, Copy)]
+pub(super) struct Place {
+    pub(super) rows: &'static str,
+    pub(super) event: &'static str,
+    /// Its name in answers, and with `_hash` in the audit log.
+    name: &'static str,
+}
+
+pub(super) const ICON: Place = Place {
+    rows: "community_icons",
+    event: "icon_changed",
+    name: "icon",
+};
+/// The wide one above the channels.
+pub(super) const BANNER: Place = Place {
+    rows: "community_banners",
+    event: "banner_changed",
+    name: "banner",
+};
 pub(super) const ACTION: &str = "changed";
 /// What the thumbnail service writes at most.
 const MAX_BYTES: usize = 1_100_000;
@@ -39,8 +60,16 @@ pub(super) const MAX_SIDE: u32 = 512;
 const HASH: usize = 32;
 
 pub(super) const FEATURE: Feature = Feature {
-    commands: &[member::<IconSet>(), public::<IconGet>()],
-    collections: &[optional(ICONS, read::community_icons)],
+    commands: &[
+        member::<IconSet>(),
+        public::<IconGet>(),
+        member::<BannerSet>(),
+        member::<BannerGet>(),
+    ],
+    collections: &[
+        optional(ICON.rows, read::community_icons),
+        optional(BANNER.rows, read::community_banners),
+    ],
 };
 
 #[derive(Deserialize)]
@@ -80,12 +109,34 @@ request!(
             "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg==" } }
 );
 
+/// As `icon_set`, for the banner.
+#[derive(Deserialize)]
+#[serde(transparent)]
+pub(super) struct BannerSet(IconSet);
+
+request!(
+    BannerSet,
+    "banner_set",
+    optional: [],
+    example: { "session": "b".repeat(64), "request_id": "req-1", "from": null,
+        "source": null, "image": null }
+);
+
 /// Takes no hash, so that a stranger cannot make the worker search.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct IconGet {}
 
 request!(IconGet, "icon_get", optional: [], example: {});
+
+/// Only for members.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct BannerGet {
+    session: Digest,
+}
+
+request!(BannerGet, "banner_get", optional: [], example: { "session": "b".repeat(64) });
 
 pub(super) struct Icon {
     pub(super) sha256: String,
@@ -96,6 +147,7 @@ pub(super) struct Icon {
 }
 
 pub(super) struct Change {
+    place: Place,
     request_id: String,
     from: Option<String>,
     source: Option<String>,
@@ -157,6 +209,11 @@ impl Icon {
         })
     }
 
+    fn shown(&self) -> serde_json::Value {
+        json!({ "hash": public_hash(&self.sha256), "type": self.kind, "width": self.width,
+            "height": self.height, "data": STANDARD.encode(&self.data) })
+    }
+
     fn row(&self, key: Document) -> Document {
         let data = Binary {
             subtype: BinarySubtype::Generic,
@@ -212,10 +269,14 @@ pub(super) fn receipt(row: &Document) -> MongoResult<[Option<&str>; 2]> {
 
 impl Store<'_> {
     /// The row without its data.
-    fn icon_details(&self, session: &mut ClientSession) -> MongoResult<Option<Document>> {
+    fn picture_details(
+        &self,
+        session: &mut ClientSession,
+        place: Place,
+    ) -> MongoResult<Option<Document>> {
         self.still_wanted()?;
         self.db
-            .collection::<Document>(ICONS)
+            .collection::<Document>(place.rows)
             .find_one(doc! { "_id": rows::key(self.scope) })
             .projection(doc! { "data": 0 })
             .session(session)
@@ -226,14 +287,22 @@ impl Store<'_> {
     /// not close the community, and the next picture replaces it.
     pub(super) fn icon_hash(&self) -> Result<Option<String>, StoreError> {
         let mut session = self.client.start_session().run().map_err(classify)?;
-        let row = self.icon_details(&mut session).map_err(classify)?;
+        self.picture_hash(&mut session, ICON).map_err(classify)
+    }
+
+    pub(super) fn picture_hash(
+        &self,
+        session: &mut ClientSession,
+        place: Place,
+    ) -> MongoResult<Option<String>> {
+        let row = self.picture_details(session, place)?;
         let hash = row.as_ref().and_then(|row| named(row).ok());
         Ok(hash.map(|hash| public_hash(hash).to_owned()))
     }
 
     pub(super) fn icon(&self) -> Result<Option<Icon>, StoreError> {
         let mut session = self.client.start_session().run().map_err(classify)?;
-        let row = self.read(&mut session, ICONS, rows::key(self.scope));
+        let row = self.read(&mut session, ICON.rows, rows::key(self.scope));
         let Some(row) = row.map_err(classify)? else {
             return Ok(None);
         };
@@ -241,12 +310,20 @@ impl Store<'_> {
         icon.map(Some).ok_or(StoreError::Corrupt)
     }
 
-    fn save_icon(&self, session: &mut ClientSession, icon: Option<&Icon>) -> MongoResult<()> {
+    fn save_picture(
+        &self,
+        session: &mut ClientSession,
+        place: Place,
+        icon: Option<&Icon>,
+    ) -> MongoResult<()> {
         // A transfer, kick, timeout or role change writes the same row. Without
         // it, this could commit from a snapshot in which the member still had
         // the right. It also puts two changes at once in order.
         self.departure_fence(session)?;
-        let (icons, key) = (self.db.collection::<Document>(ICONS), rows::key(self.scope));
+        let (icons, key) = (
+            self.db.collection::<Document>(place.rows),
+            rows::key(self.scope),
+        );
         if let Some(icon) = icon {
             let row = icon.row(key.clone());
             let replaced = icons.replace_one(doc! { "_id": key }, row).upsert(true);
@@ -263,21 +340,13 @@ impl Store<'_> {
 
 impl PublicCommand for IconGet {
     fn run(self, host: &Host<'_>) -> Reply {
-        let icon = host.icon()?.map(|icon| {
-            json!({ "hash": public_hash(&icon.sha256), "type": icon.kind, "width": icon.width,
-                "height": icon.height, "data": STANDARD.encode(&icon.data) })
-        });
-        Ok(json!({ "ok": true, "icon": icon }))
+        let icon = host.icon()?;
+        Ok(json!({ "ok": true, "icon": icon.as_ref().map(Icon::shown) }))
     }
 }
 
-impl MemberCommand for IconSet {
-    type Input = Change;
-    type Policy = ManageCommunity;
-    const NEEDS_SETTLED: bool = false;
-    const MAY_TAKE_RIGHTS: bool = false;
-
-    fn prepare(self) -> Result<(Digest, Change), Failure> {
+impl IconSet {
+    fn change(self, place: Place) -> Result<(Digest, Change), Failure> {
         if !valid_id(&self.request_id)
             || !self.from.as_ref().is_none_or(|from| is_hash(from))
             || self.source.is_some() != self.image.is_some()
@@ -289,6 +358,7 @@ impl MemberCommand for IconSet {
             Icon::new(&image.kind, image.width, image.height, data)
         });
         let change = Change {
+            place,
             request_id: self.request_id,
             from: self.from,
             source: self.source.map(|source| hex::encode(source.0)),
@@ -299,18 +369,17 @@ impl MemberCommand for IconSet {
         };
         Ok((self.session, change))
     }
+}
 
-    fn policy(_: &Change) -> ManageCommunity {
-        ManageCommunity
-    }
-
-    fn run(change: &Change, ctx: &mut Context<'_>, (): ()) -> MongoResult<Reply> {
+impl Change {
+    fn save(&self, ctx: &mut Context<'_>) -> MongoResult<Reply> {
+        let place = self.place;
         let answer = |icon: Option<&str>, changed: bool, retry: bool| {
-            json!({ "ok": true, "icon": icon.map(public_hash), "changed": changed,
+            json!({ "ok": true, place.name: icon.map(public_hash), "changed": changed,
                 "retry": retry })
         };
-        let intent = json!({ "from": change.from, "source": change.source });
-        let request = Request::new(&change.request_id, EVENT, ACTION, &intent);
+        let intent = json!({ "from": self.from, "source": self.source });
+        let request = Request::new(&self.request_id, place.event, ACTION, &intent);
         // Before the current picture, which the first attempt has replaced.
         let earlier = request.completed(ctx, |row| {
             let [_, after] = receipt(row)?;
@@ -319,12 +388,12 @@ impl MemberCommand for IconSet {
         if let Some(reply) = earlier {
             return Ok(reply);
         }
-        let row = ctx.store.icon_details(ctx.session)?;
+        let row = ctx.store.picture_details(ctx.session, place)?;
         let before = row.as_ref().and_then(|row| named(row).ok());
-        if before.map(public_hash) != change.from.as_deref() {
+        if before.map(public_hash) != self.from.as_deref() {
             return Ok(Err(Failure::Conflict));
         }
-        let after = change.icon.as_ref().map(|icon| icon.sha256.as_str());
+        let after = self.icon.as_ref().map(|icon| icon.sha256.as_str());
         // A row that cannot be read is replaced or removed.
         if before == after && before.is_some() == row.is_some() {
             return Ok(Ok(answer(after, false, false)));
@@ -332,14 +401,79 @@ impl MemberCommand for IconSet {
         if let Err(limited) = request.check_limit(ctx)? {
             return Ok(Err(limited));
         }
-        ctx.store.save_icon(ctx.session, change.icon.as_ref())?;
+        ctx.store
+            .save_picture(ctx.session, place, self.icon.as_ref())?;
         request.record(ctx, doc! { "before": before, "after": after })?;
         let hash = |icon: &&str| Some(public_hash(icon).to_owned());
-        let changes = field("icon_hash", (before.as_ref(), after.as_ref()), hash);
+        let key = format!("{}_hash", place.name);
+        let changes = field(&key, (before.as_ref(), after.as_ref()), hash);
         let found = (Action::Community, None, changes.into_iter().collect());
         ctx.store
             .log_changes(ctx.session, &ctx.actor.member, found)?;
         Ok(Ok(answer(after, true, false)))
+    }
+}
+
+impl MemberCommand for IconSet {
+    type Input = Change;
+    type Policy = ManageCommunity;
+    const NEEDS_SETTLED: bool = false;
+    const MAY_TAKE_RIGHTS: bool = false;
+
+    fn prepare(self) -> Result<(Digest, Change), Failure> {
+        self.change(ICON)
+    }
+
+    fn policy(_: &Change) -> ManageCommunity {
+        ManageCommunity
+    }
+
+    fn run(change: &Change, ctx: &mut Context<'_>, (): ()) -> MongoResult<Reply> {
+        change.save(ctx)
+    }
+}
+
+impl MemberCommand for BannerSet {
+    type Input = Change;
+    type Policy = ManageCommunity;
+    const NEEDS_SETTLED: bool = false;
+    const MAY_TAKE_RIGHTS: bool = false;
+
+    fn prepare(self) -> Result<(Digest, Change), Failure> {
+        self.0.change(BANNER)
+    }
+
+    fn policy(_: &Change) -> ManageCommunity {
+        ManageCommunity
+    }
+
+    fn run(change: &Change, ctx: &mut Context<'_>, (): ()) -> MongoResult<Reply> {
+        change.save(ctx)
+    }
+}
+
+impl MemberCommand for BannerGet {
+    type Input = ();
+    type Policy = AnyMember;
+    const NEEDS_SETTLED: bool = false;
+    const MAY_TAKE_RIGHTS: bool = false;
+    const DURING_TIMEOUT: bool = true;
+
+    fn prepare(self) -> Result<(Digest, ()), Failure> {
+        Ok((self.session, ()))
+    }
+
+    fn policy((): &()) -> AnyMember {
+        AnyMember
+    }
+
+    fn run((): &(), ctx: &mut Context<'_>, (): ()) -> MongoResult<Reply> {
+        let key = rows::key(ctx.store.scope);
+        let Some(row) = ctx.store.read(ctx.session, BANNER.rows, key)? else {
+            return Ok(Ok(json!({ "ok": true, "banner": null })));
+        };
+        let banner = stored(&row)?.1.ok_or_else(corrupt)?;
+        Ok(Ok(json!({ "ok": true, "banner": banner.shown() })))
     }
 }
 

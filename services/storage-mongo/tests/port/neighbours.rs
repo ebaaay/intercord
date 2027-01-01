@@ -183,6 +183,7 @@ fn no_command_reads_the_rows_of_other_communities() {
         "max_uses":1,"request_id":code})
     };
     ok(community_icon::set("a", None, Some("one"), "p-1"));
+    ok(community_banner::set("a", None, Some("one"), "p-1"));
     role_icons::add_writer(&db);
     ok(role_icons::set("a", "writer", None, Some("one"), "o-1"));
     let made = ok(invite("i-1"))["invite"]["id"].clone();
@@ -383,6 +384,8 @@ fn no_command_reads_the_rows_of_other_communities() {
         by("editable_settings", "a"),
         json!({"op":"icon_get"}),
         community_icon::set("a", Some("one"), Some("two"), "p-2"),
+        by("banner_get", "b"),
+        community_banner::set("a", Some("one"), Some("two"), "p-2"),
         by("emojis", "b"),
         custom_emoji::get("b", old),
         emoji("new"),
@@ -474,7 +477,7 @@ fn no_command_reads_the_rows_of_other_communities() {
     not_logged.sort_unstable();
     assert_eq!(
         logged.join(" "),
-        "apply_timeout automod_save ban create_channel delete_channel emoji_add emoji_remove \
+        "apply_timeout automod_save ban banner_set create_channel delete_channel emoji_add emoji_remove \
          emoji_rename event_create event_update forum_update icon_set invite_create \
          invite_revoke kick member_role message_delete move_channel onboarding_set pin remove_timeout \
          replace_channels replace_roles role_create role_delete role_icon_set role_move role_update \

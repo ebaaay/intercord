@@ -2,11 +2,11 @@
 //! row and every credential must stay on its side.
 use super::{
     apply_timeout, attachment_get, attachment_upload, automod, canonical, check, command,
-    community_icon, custom_emoji, forum_channels, forum_list, forum_post, forum_reply, forum_tags,
-    forum_thread, forum_thread_page, forum_update, hash, init, kick, number, onboarding,
-    onboarding_answers, png, polls, post, proof, proof_with_discord, renumber, replace_channels,
-    role_icons, role_replace, scheduled_events, set_counter, stickers, test_nonce, Checked,
-    Fixture, Port, COMMUNITY, ORIGIN,
+    community_banner, community_icon, custom_emoji, forum_channels, forum_list, forum_post,
+    forum_reply, forum_tags, forum_thread, forum_thread_page, forum_update, hash, init, kick,
+    number, onboarding, onboarding_answers, png, polls, post, proof, proof_with_discord, renumber,
+    replace_channels, role_icons, role_replace, scheduled_events, set_counter, stickers,
+    test_nonce, Checked, Fixture, Port, COMMUNITY, ORIGIN,
 };
 use mongodb::{
     bson::{doc, spec::BinarySubtype, Binary, DateTime, Document, RawDocumentBuf},
@@ -35,7 +35,7 @@ pub const WORKER_RIGHTS: &[&str] = &[
 
 /// Everything a community stores. The second community must have a row in each,
 /// or an unchanged snapshot would say nothing about that collection.
-const COLLECTIONS: [&str; 48] = [
+const COLLECTIONS: [&str; 49] = [
     "attachment_dimensions",
     "attachment_nonces",
     "attachments",
@@ -45,6 +45,7 @@ const COLLECTIONS: [&str; 48] = [
     "bans",
     "channel_tombstones",
     "chat_counters",
+    "community_banners",
     "community_emoji",
     "community_icons",
     "community_settings",
@@ -394,6 +395,8 @@ fn foreign_session(port: &mut Port, seed: &str) {
         owned("emojis", seed),
         custom_emoji::add(seed, "retro", &custom_emoji::still("x"), "foreign"),
         stickers::list(seed, COMMUNITY),
+        owned("banner_get", seed),
+        community_banner::set(seed, Some("same"), None, "foreign"),
         stickers::add(seed, stickers::cat(), &custom_emoji::still("x"), "foreign"),
         owned("events", seed),
         scheduled_events::interest(seed, "e-1", true),
@@ -688,6 +691,8 @@ fn communities_sharing_a_database_stay_separate() {
     for (port, seed) in [(&mut one, "ann-1"), (&mut two, "ann-2")] {
         let picture = community_icon::set(seed, None, Some("same"), "picture");
         assert_eq!(port.send(picture)["changed"], true);
+        let banner = community_banner::set(seed, None, Some("same"), "banner");
+        assert_eq!(port.send(banner)["changed"], true);
         let icon = role_icons::set(seed, "writer", None, Some("same"), "icon");
         assert_eq!(port.send(icon)["changed"], true);
     }
@@ -974,6 +979,7 @@ fn communities_sharing_a_database_stay_separate() {
         restored("bob-1", "First", "Retro Games"),
         community_icon::set("bob-1", Some("same"), None, "picture-2"),
         community_icon::set("bob-1", None, Some("other"), "picture-3"),
+        community_banner::set("bob-1", Some("same"), Some("other"), "banner-2"),
         custom_emoji::remove("bob-1", &emoji_one, "emoji-2"),
         custom_emoji::add("bob-1", "other", &picture, "emoji-3"),
         stickers::remove("bob-1", &sticker_one, "s-2"),
@@ -1064,6 +1070,7 @@ fn communities_sharing_a_database_stay_separate() {
         restored("ann-4", "Second again", "Second"),
         community_icon::set("ann-4", Some("same"), None, "picture-2"),
         community_icon::set("ann-4", None, Some("same"), "picture-3"),
+        community_banner::set("ann-4", Some("same"), Some("other"), "banner-2"),
         custom_emoji::rename("ann-4", &emoji_two, "retro", "arcade", "emoji-2"),
         stickers::update("ann-4", &sticker_two, stickers::cat(), dog, "s-2"),
         role_icons::set("ann-4", "writer", Some("same"), None, "icon-2"),

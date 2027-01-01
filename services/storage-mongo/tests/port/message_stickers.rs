@@ -328,6 +328,8 @@ fn a_worker_from_before_stickers_serves_the_channel() {
     for name in ["p1", "p2"] {
         sent(&mut port, send("bob", name, "", &[&one]));
     }
+    let banner = community_banner::set("owner", None, Some("one"), "banner");
+    assert_eq!(port.send(banner)["changed"], true);
     let binary = std::env::var_os("INTERCORD_TEST_WORKER_BEFORE_STICKERS");
     println!("older worker: {}", binary.is_some());
     let Some(binary) = binary else { return };

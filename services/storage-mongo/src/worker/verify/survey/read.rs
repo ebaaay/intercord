@@ -11,8 +11,9 @@ use crate::{
     worker::{
         attachment,
         attachment_dimensions::Dimensions,
-        audit_log as log, automod, channel_commands, chat, community_icon, community_settings,
-        corrupt, custom_emoji as emoji,
+        audit_log as log, automod, channel_commands, chat,
+        community_icon::{self, BANNER, ICON},
+        community_settings, corrupt, custom_emoji as emoji,
         forum::{self, Visibility, POST_CREATED, REPLY_CREATED, THREAD_UPDATED},
         grants::stored as sign_ins,
         invites, message_actions, message_changes, message_reactions as reactions, onboarding,
@@ -365,7 +366,7 @@ pub(in crate::worker) fn audit(survey: &mut Survey<'_>, row: &Document) -> Mongo
             survey.unban_receipts.push(receipt);
         }
         event @ (invites::CREATED | invites::REVOKED) => invite_event(survey, row, event)?,
-        community_icon::EVENT => icon_event(survey, row)?,
+        event if [ICON.event, BANNER.event].contains(&event) => icon_event(survey, row, event)?,
         community_settings::EVENT => settings_event(survey, row)?,
         emoji::EVENT => emoji_event(survey, row)?,
         stickers::EVENT => sticker_event(survey, row)?,
@@ -659,11 +660,15 @@ fn role_event(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
     Ok(())
 }
 
-fn icon_event(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
-    requested(survey, row, community_icon::EVENT)?;
+fn icon_event(survey: &mut Survey<'_>, row: &Document, event: &str) -> MongoResult<()> {
+    requested(survey, row, event)?;
     require(attachment::digest_text(text(row, "intent")?))?;
     let sides = community_icon::receipt(row)?.map(|side| side.map(str::to_owned));
-    survey.icon_changes.push((time(row, "createdAt")?, sides));
+    let changes = match event == ICON.event {
+        true => &mut survey.icon_changes,
+        false => &mut survey.banner_changes,
+    };
+    changes.push((time(row, "createdAt")?, sides));
     Ok(())
 }
 
@@ -1060,6 +1065,19 @@ pub(in crate::worker) fn community_stickers(
     survey.stickers.push((found.id, creator));
     let count = survey.sticker_words.entry((found.id, found.words));
     *count.or_default() -= 1;
+    Ok(())
+}
+
+pub(in crate::worker) fn community_banners(
+    survey: &mut Survey<'_>,
+    row: &Document,
+) -> MongoResult<()> {
+    exact(row, &rows::key(survey.layout.scope))?;
+    let (hash, banner) = community_icon::stored(row)?;
+    if banner.is_none() {
+        survey.problem(BANNER.rows, "a banner whose content changed");
+    }
+    survey.banner = Some(hash.to_owned());
     Ok(())
 }
 

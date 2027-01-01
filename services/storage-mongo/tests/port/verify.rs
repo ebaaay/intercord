@@ -325,6 +325,7 @@ pub fn populate(fixture: &Fixture) -> Port {
 
     for (from, to) in [(None, "first"), (Some("first"), "second")] {
         send(super::community_icon::set("ann", from, Some(to), to));
+        send(super::community_banner::set("ann", from, Some(to), to));
     }
 
     // One emoji is renamed, and another one is removed.
@@ -790,6 +791,7 @@ fn each_kind_of_damage_is_found() {
         let unrecorded = [
             "attachment_dimensions",
             "audit_log",
+            "community_banners",
             "community_icons",
             "invites",
             "member_profiles",
@@ -845,6 +847,7 @@ fn each_kind_of_damage_is_found() {
                 || found.get_str("event") == Ok("member_role_changed")
                 // A picture that was replaced since. Losing its row is a note.
                 || found.get_str("event") == Ok("icon_changed") && found.is_null("before")
+                || found.get_str("event") == Ok("banner_changed") && found.is_null("before")
                 || found.get_str("event") == Ok("role_icon_changed") && found.is_null("before")
                 // Only the message counter showed these, before forum numbers
                 // followed the clock.

@@ -472,7 +472,7 @@ mod tests {
     /// Fields that hold an ID, a number, a choice or a file.
     const NO_TEXT: &str = "added_channel_ids default_channel_ids enabled mode onboarding_responses onboarding_revision removed_channel_ids show_all_channels \
         accept action actor after archived assignments attachment attachments auto_archive \
-        author before bucket channel color contentType current cursor data digest direct discord_id \
+        author banner before bucket channel color contentType current cursor data digest direct discord_id \
         duration_seconds emoji event expires generation generations give guild hoist hours interested invitable invite known limit locked marks \
         max_age max_uses member mentionAuthor mentions message messages multiple next nonce parent permissions pinned post present private profiles \
         proof reacted replyTo request_id revision role roleIcons roleIds scoped seat seats session sessions since sort status sticker stickers \
@@ -492,7 +492,7 @@ mod tests {
     /// names of files, numbers of answers, what moderators and organizers of events name and write, what a search looks for,
     /// and the names that a person has at Discord.
     const NOT_CHECKED: &str =
-        "apply_timeout.reason attachment_upload.filename automod_save.rules ban.reason \
+        "apply_timeout.reason attachment_upload.filename automod_save.rules ban.reason banner_set.from banner_set.image banner_set.source \
         create_channel.forum create_channel.name delete_channel.name emoji_add.name emoji_rename.from emoji_rename.name event_create.details event_update.details forum_post.source icon_set.from icon_set.image icon_set.source join.profile kick.reason \
         message_window.from move_channel.from move_channel.to onboarding_set.prompts poll_vote.answers remove_timeout.reason replace_channels.channels \
         replace_roles.channels replace_roles.roles resume.profile role_create.name role_icon_set.from role_icon_set.image role_icon_set.source role_move.from \

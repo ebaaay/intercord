@@ -847,6 +847,7 @@ mod tests {
             [
                 "attachment_get",
                 "auth",
+                "banner_get",
                 "channel_read",
                 "channels",
                 "directory",
@@ -905,6 +906,7 @@ mod tests {
             open(Access::Member),
             [
                 "auth",
+                "banner_get",
                 "channels",
                 "consent_ownership",
                 "directory",
@@ -948,6 +950,7 @@ mod tests {
                 "automod_rules",
                 "automod_save",
                 "ban",
+                "banner_set",
                 "bans",
                 "channel_permissions",
                 "channel_read",

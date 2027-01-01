@@ -8,17 +8,19 @@ use super::{
     access::{Access, Policy},
     audit_changes::field,
     audit_log::{self, Action},
+    community_icon::BANNER,
     corrupt,
+    discord_guild::guild_id,
     dispatch::{member, Context, Feature, MemberCommand},
     moderation::duplicate_key,
     rows, valid_id,
-    wire::{request, Digest},
+    wire::{optional_non_null, request, Digest},
     Failure, Reply, MAX_GENERATION,
 };
 use crate::{
     changed,
     display::{displayable, MAX_DESCRIPTION, MAX_NAME},
-    CompareMiss, Store,
+    valid_discord_id, CompareMiss, Store,
 };
 use intercord_storage::roles;
 use mongodb::{
@@ -35,13 +37,17 @@ pub(super) const EVENT: &str = "settings_changed";
 #[serde(deny_unknown_fields)]
 pub(super) struct EditableSettings {
     pub session: Digest,
+    /// The community's ID in Discord's form, from a gateway that changes the
+    /// banner. It gets the hash of the present one as well.
+    #[serde(default, deserialize_with = "optional_non_null")]
+    pub guild: Option<String>,
 }
 
 request!(
     EditableSettings,
     "editable_settings",
-    optional: [],
-    example: { "session": "b".repeat(64) }
+    optional: ["guild"],
+    example: { "session": "b".repeat(64), "guild": "1" }
 );
 
 #[derive(Deserialize)]
@@ -269,6 +275,9 @@ impl MemberCommand for EditableSettings {
     const MAY_TAKE_RIGHTS: bool = false;
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {
+        if (self.guild.as_deref()).is_some_and(|id| !valid_discord_id(id)) {
+            return Err(Failure::Invalid);
+        }
         Ok((self.session, self))
     }
 
@@ -276,17 +285,24 @@ impl MemberCommand for EditableSettings {
         ManageCommunity
     }
 
-    fn run(_: &Self, ctx: &mut Context<'_>, (): ()) -> MongoResult<Reply> {
+    fn run(input: &Self, ctx: &mut Context<'_>, (): ()) -> MongoResult<Reply> {
+        if (input.guild.as_ref()).is_some_and(|id| *id != guild_id(ctx.store.scope)) {
+            return Ok(Err(Failure::NotFound));
+        }
         let Stored {
             settings, revision, ..
         } = ctx.store.stored_settings(ctx.session)?;
-        Ok(Ok(json!({
+        let mut reply = json!({
             "ok": true,
             "revision": revision,
             "name": settings.name,
             "description": settings.description,
             "direct": settings.direct
-        })))
+        });
+        if input.guild.is_some() {
+            reply["banner"] = json!(ctx.store.picture_hash(ctx.session, BANNER)?);
+        }
+        Ok(Ok(reply))
     }
 }
 

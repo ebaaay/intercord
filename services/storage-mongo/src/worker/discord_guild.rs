@@ -1,6 +1,7 @@
 //! A viewer's Discord-shaped guild from one member transaction.
 use super::{
     access::AnyMember,
+    community_icon::BANNER,
     corrupt, directory,
     dispatch::{member, After, Context, Feature, MemberCommand},
     profiles::Profile,
@@ -33,10 +34,13 @@ pub(super) struct DiscordGuild {
     /// A gateway from before the icons of roles refuses a role with them.
     #[serde(default, rename = "roleIcons")]
     role_icons: bool,
+    /// The same for one from before the banner.
+    #[serde(default)]
+    banner: bool,
 }
 
-request!(DiscordGuild, "discord_guild", optional: ["roleIcons"],
-    example: {"session":"b".repeat(64), "guild":"1", "roleIcons":true});
+request!(DiscordGuild, "discord_guild", optional: ["roleIcons", "banner"],
+    example: {"session":"b".repeat(64), "guild":"1", "roleIcons":true, "banner":true});
 
 pub(super) const FEATURE: Feature = Feature {
     commands: &[member::<DiscordGuild>()],
@@ -140,6 +144,9 @@ impl MemberCommand for DiscordGuild {
         let mut guild = json!({"id":input.guild,"name":name,"icon":null,"owner_id":owner_id,
             "intercord_id":scope.community_id,"intercord_version":1,"roles":role_rows(scope, &config, icons.as_ref())?,
             "members":members,"channels":channels,"intercord_overwrites":"all"});
+        if input.banner {
+            guild["banner"] = json!(store.picture_hash(ctx.session, BANNER)?);
+        }
         if !fill_overwrites(
             &mut guild,
             scope,

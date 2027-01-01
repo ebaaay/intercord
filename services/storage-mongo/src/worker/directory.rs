@@ -8,6 +8,7 @@ use super::{
     access::AnyMember,
     catalog::{attaches, can_post_forum, forum_value, listed, posts, voice_seats},
     chat::exact_key,
+    community_icon::BANNER,
     corrupt,
     dispatch::{member, After, Context, Feature, MemberCommand},
     forum::Access,
@@ -77,6 +78,9 @@ pub(super) struct Directory {
     /// The same for the icons of roles.
     #[serde(default, rename = "roleIcons")]
     pub role_icons: bool,
+    /// And for the community's banner.
+    #[serde(default)]
+    pub banner: bool,
     /// What the member may do with threads in text and announcement channels, for
     /// the same reason. `ping` says that this worker knows it.
     #[serde(default, rename = "threadRights")]
@@ -91,9 +95,9 @@ pub(super) struct Directory {
 request!(
     Directory,
     "directory",
-    optional: ["known", "profiles", "roleIds", "roleIcons", "threadRights", "generations"],
+    optional: ["known", "profiles", "roleIds", "roleIcons", "banner", "threadRights", "generations"],
     example: { "session": "b".repeat(64), "known": NOTHING.repeat(SECTIONS), "profiles": true,
-        "roleIds": true, "roleIcons": true, "threadRights": true, "generations": true }
+        "roleIds": true, "roleIcons": true, "banner": true, "threadRights": true, "generations": true }
 );
 
 fn known<'de, D: Deserializer<'de>>(input: D) -> Result<Option<String>, D::Error> {
@@ -486,6 +490,7 @@ fn directory_response(
         role_ids,
         thread_rights,
         role_icons,
+        banner,
         generations,
         ..
     }: &Directory,
@@ -579,6 +584,9 @@ fn directory_response(
         let free = ctx.timed_out_until.is_none();
         head["can"]["createExpressions"] = json!(free && holds(roles::CREATE_GUILD_EXPRESSIONS));
         head["can"]["manageExpressions"] = json!(free && holds(roles::MANAGE_GUILD_EXPRESSIONS));
+    }
+    if banner {
+        head["banner"] = json!(store.picture_hash(session, BANNER)?);
     }
     // Only for the member themselves, and only while it runs. A gateway from
     // before this field refuses this one member's directory until it is updated.

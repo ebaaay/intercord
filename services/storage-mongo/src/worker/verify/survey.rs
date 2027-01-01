@@ -352,6 +352,9 @@ pub(in crate::worker) struct Survey<'a> {
     icon: Option<String>,
     /// The pictures before and after each change of it.
     icon_changes: Vec<IconChange>,
+    /// The same for the banner.
+    banner: Option<String>,
+    banner_changes: Vec<IconChange>,
     /// The icon of each role, by its SHA-256 or as an emoji, and those before
     /// and after each change.
     role_icons: HashMap<String, String>,
@@ -511,6 +514,8 @@ impl<'a> Survey<'a> {
             saves: BTreeMap::new(),
             icon: None,
             icon_changes: Vec::new(),
+            banner: None,
+            banner_changes: Vec::new(),
             emoji_names: HashMap::new(),
             emoji_added: HashMap::new(),
             emojis: Vec::new(),
