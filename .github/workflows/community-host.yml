@@ -8,18 +8,24 @@ on:
       - deploy/host/**
       - deploy/lib/**
       - deploy/web/**
+      - deploy/sfu/**
+      - deploy/coturn/intercord-turn.sh
       - docs/backup-and-restore.md
       - deploy/intercord-backup.*
       - deploy/intercord-web.service
       - deploy/intercord-db.service
       - deploy/intercord-host.service
       - deploy/intercord-media*
+      - deploy/intercord-sfu.service
+      - deploy/intercord-turn-link.service
       - config/**
       - mix.exs
       - mix.lock
       - services/elixir/gateway/lib/**
       - services/media/Cargo.lock
       - services/media/src/**
+      - services/sfu/Cargo.lock
+      - services/sfu/src/**
       - services/storage-mongo/Cargo.lock
       - services/storage-mongo/src/**
       - services/storage/src/**
@@ -30,18 +36,24 @@ on:
       - deploy/host/**
       - deploy/lib/**
       - deploy/web/**
+      - deploy/sfu/**
+      - deploy/coturn/intercord-turn.sh
       - docs/backup-and-restore.md
       - deploy/intercord-backup.*
       - deploy/intercord-web.service
       - deploy/intercord-db.service
       - deploy/intercord-host.service
       - deploy/intercord-media*
+      - deploy/intercord-sfu.service
+      - deploy/intercord-turn-link.service
       - config/**
       - mix.exs
       - mix.lock
       - services/elixir/gateway/lib/**
       - services/media/Cargo.lock
       - services/media/src/**
+      - services/sfu/Cargo.lock
+      - services/sfu/src/**
       - services/storage-mongo/Cargo.lock
       - services/storage-mongo/src/**
       - services/storage/src/**
@@ -121,3 +133,11 @@ jobs:
           sudo systemctl disable --now nginx
           sudo env "RUNNER_ENVIRONMENT=$RUNNER_ENVIRONMENT" "PATH=$RUNNER_TEMP/mongosh:$PATH" \
             deploy/web/test/host.sh "$RUNNER_TEMP/build" "$RUNNER_TEMP/mongod/mongod" "$(command -v node)"
+      # It needs a real host, whose gateway gives it the key and connects to it.
+      - name: The voice service beside it
+        if: matrix.half != 'host'
+        run: |
+          cargo build --quiet --release --locked --manifest-path services/sfu/Cargo.toml
+          sudo apt-get install -qq --no-install-recommends nftables iproute2
+          sudo env "RUNNER_ENVIRONMENT=$RUNNER_ENVIRONMENT" "PATH=$RUNNER_TEMP/mongosh:$PATH" \
+            deploy/sfu/test/units.sh "$RUNNER_TEMP/build" "$RUNNER_TEMP/mongod/mongod" "$PWD/services/sfu/target/release/intercord-sfu"
