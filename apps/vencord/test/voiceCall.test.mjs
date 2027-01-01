@@ -4,7 +4,7 @@ import test, { mock } from "node:test";
 import { setImmediate } from "node:timers/promises";
 
 import { createVoiceLine } from "../plugin/voiceBridge.ts";
-import { createVoiceCall } from "../plugin/voiceCall.ts";
+import { createVoiceCall, duringCalls } from "../plugin/voiceCall.ts";
 import { parseVoiceSignalJson } from "../plugin/voiceSignal.ts";
 import { Peer, resumeToken, Track, turn } from "./voiceEngineFixture.mjs";
 
@@ -119,6 +119,20 @@ test("a call that ends for a call in Discord closes the microphone and says so",
     assert.equal(w.names().at(-1), "voiceStop");
     const { phase, ended, place: left } = w.voice.snapshot();
     assert.deepEqual([phase, ended, left], ["idle", "discord", place]);
+});
+
+test("what runs during a call starts once and stops with it", async t => {
+    const w = setup(t), log = [];
+    duringCalls(w.voice, () => { log.push("start"); return () => log.push("stop"); });
+    w.voice.setMuted(true);
+    assert.deepEqual(log, []);
+    await w.connect();
+    w.voice.setMuted(false);
+    assert.deepEqual(log, ["start"]);
+    w.voice.leave();
+    assert.deepEqual(log, ["start", "stop"]);
+    await w.connect();
+    assert.deepEqual(log, ["start", "stop", "start"]);
 });
 
 test("only the view, community or account of the call ends it", async t => {

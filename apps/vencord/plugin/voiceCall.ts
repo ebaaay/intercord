@@ -147,3 +147,16 @@ export function createVoiceCall({ native, newKey, clicked, ...devices }: Parts) 
 }
 
 export type VoiceCall = ReturnType<typeof createVoiceCall>;
+
+/** Runs `watch` when a call starts, and what it returns when the call is over. */
+export function duringCalls(call: Pick<VoiceCall, "subscribe" | "snapshot">, watch: () => () => void) {
+    let stop: (() => void) | undefined;
+    return call.subscribe(() => {
+        const running = call.snapshot().phase !== "idle";
+        if (running) stop ??= watch();
+        else if (stop) {
+            stop();
+            stop = undefined;
+        }
+    });
+}

@@ -26,7 +26,7 @@
     "apps/vencord/plugin/threadView.ts",
     "apps/vencord/plugin/threadClosing.ts",
     "apps/vencord/plugin/voice.ts",
-    "apps/vencord/plugin/voiceJoin.ts",
+    "apps/vencord/plugin/voiceDevices.ts", "apps/vencord/plugin/voiceJoin.ts",
     "apps/vencord/plugin/settingsSections.ts", "apps/vencord/plugin/channelActions.ts"
   ]
 }

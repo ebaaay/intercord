@@ -3,7 +3,7 @@
 import { React, SelectedChannelStore, showToast } from "@webpack/common";
 
 import { voice } from "./voice";
-import type { VoiceCallState, VoicePlace } from "./voiceCall";
+import { duringCalls, type VoiceCallState, type VoicePlace } from "./voiceCall";
 import { inDiscordCall } from "./voiceScreen";
 import type { VoiceSeat } from "./voiceSignal";
 
@@ -11,20 +11,13 @@ import type { VoiceSeat } from "./voiceSignal";
 export const canCall = !!voice;
 export const discordCallRunning = () => !!SelectedChannelStore.getVoiceChannelId();
 
-let watching = false;
 function endForDiscord() {
     if (discordCallRunning()) voice?.leave("discord");
 }
-if (voice) {
-    const call = voice;
-    call.subscribe(() => {
-        const running = call.snapshot().phase !== "idle";
-        if (running === watching) return;
-        watching = running;
-        if (running) SelectedChannelStore.addChangeListener(endForDiscord);
-        else SelectedChannelStore.removeChangeListener(endForDiscord);
-    });
-}
+if (voice) duringCalls(voice, () => {
+    SelectedChannelStore.addChangeListener(endForDiscord);
+    return () => SelectedChannelStore.removeChangeListener(endForDiscord);
+});
 
 /** Call from a click only. It opens the microphone. */
 export function joinVoice(place: VoicePlace, seat: VoiceSeat) {

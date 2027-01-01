@@ -1,8 +1,8 @@
 // The voice call of this window, with the real devices. Undefined without the
 // desktop app, because only its main process can open the socket.
 import { voiceNative } from "./api";
-import { captureVoice, playVoice } from "./voiceAudio";
-import { createVoiceCall } from "./voiceCall";
+import { createVoiceCall, duringCalls } from "./voiceCall";
+import { captureChosen, followChoices, playChosen } from "./voiceDevices";
 import { parseVoiceSignalJson } from "./voiceSignal";
 
 export const voice = voiceNative && createVoiceCall({
@@ -10,12 +10,15 @@ export const voice = voiceNative && createVoiceCall({
     newKey: () => crypto.randomUUID(),
     clicked: () => navigator.userActivation.isActive,
     decode: (text, seq) => parseVoiceSignalJson(text, "gateway", seq),
-    capture: () => captureVoice({ echoCancellation: true, noiseSuppression: true, autoGainControl: true }),
-    play: playVoice,
+    capture: captureChosen,
+    play: playChosen,
     peer: configuration => new RTCPeerConnection(configuration),
     now: () => performance.now(),
     random: () => Math.random()
 });
 
-// Without waiting for the old connection to fail.
-if (voice) window.addEventListener("online", () => voice.networkChanged());
+if (voice) {
+    // Without waiting for the old connection to fail.
+    window.addEventListener("online", () => voice.networkChanged());
+    duringCalls(voice, () => followChoices(voice.changeMicrophone));
+}
