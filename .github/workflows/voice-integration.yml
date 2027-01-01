@@ -107,6 +107,10 @@ jobs:
           echo "edaa3ca6b02ee9f48b980fbd435b463701dc24a881bd071739241d4aadafa9fa  mongo.tgz" | sha256sum --check
           tar -xzf mongo.tgz --strip-components=2 "$name/bin/mongod"
           echo "INTERCORD_TEST_MONGOD=$PWD/mongod" >> "$GITHUB_ENV"
+      - name: Install the tools of the relay
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -qq --no-install-recommends nftables
       # Ubuntu blocks unprivileged user namespaces by default. This runner is thrown away afterwards.
       - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Run the plugin's client code against the real host. This does NOT accept milestone 15

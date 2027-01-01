@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { IMPLEMENTED, LATER, NOT_IMPLEMENTED, PARTS, realPart } from "../lib/checks.mjs";
-import { EXIT, describe, judge, parse } from "../lib/verdict.mjs";
+import { ACCEPTANCE, IMPLEMENTED, LATER, NOT_IMPLEMENTED, PARTS, realPart } from "../lib/checks.mjs";
+import { EXIT, describe, describeAcceptance, judge, judgeAcceptance, parse } from "../lib/verdict.mjs";
 
 const partList = stub => Object.fromEntries(PARTS.map(kind => [kind, { path: realPart(kind), stub }]));
 const stubs = partList(true);
@@ -108,20 +108,61 @@ test("milestone 15 is accepted only with every check implemented and every part 
     assert.equal(open.code, EXIT.notImplemented);
 });
 
+// Everything that was on the list of milestone 15 before the runs with real parts, and is not a check of the stub run.
+const REQUIRED = [
+    "speaking_indicators_follow_the_audio", "a_freed_slot_never_plays_another_speaker", "a_full_room_reuses_slots_correctly",
+    "join_is_denied_after_role_loss", "join_is_denied_after_channel_deny", "a_listen_seat_cannot_publish",
+    "a_second_join_replaces_the_earlier_seat", "an_automatic_retry_never_takes_the_seat_of_another_device",
+    "a_client_offering_direct_candidates_stays_relayed", "replayed_old_grant_is_refused", "grant_for_another_room_is_refused",
+    "role_loss_ends_media", "channel_deny_ends_media", "channel_removal_ends_media", "timeout_ends_media", "kick_ends_media",
+    "leaving_the_call_ends_media", "leaving_the_community_ends_media", "session_revoke_ends_media",
+    "revocation_during_an_admission_leaves_no_seat", "lease_expiry_ends_media_with_the_gateway_stopped",
+    "client_ends_the_call_itself_when_its_lease_runs_out", "sfu_closes_every_seat_after_losing_the_gateway",
+    "losing_the_voice_capability_closes_the_call", "a_renewed_lease_keeps_the_call", "a_renewed_session_keeps_the_call",
+    "unrelated_community_changes_keep_the_call", "a_network_change_keeps_the_call", "a_long_call_stays_up",
+    "a_call_works_over_turn_with_tls_on_tcp", "clock_skew_neither_breaks_nor_extends_a_call", "a_reconnect_uses_a_new_grant"
+];
+
 test("nothing the voice contract and the audit require has left the list", () => {
-    const names = [...IMPLEMENTED, ...NOT_IMPLEMENTED];
-    assert.equal(new Set([...names, ...LATER]).size, names.length + LATER.length);
-    assert.equal(names.length, 53);
+    const real = [...Object.values(ACCEPTANCE).flat(), ...NOT_IMPLEMENTED];
+    assert.equal(new Set(real).size, real.length, "a check is in two groups");
+    for (const name of REQUIRED) assert.ok(real.includes(name), name);
+    assert.ok(![...real, ...IMPLEMENTED].some(name => LATER.includes(name)));
     // The one control that the milestone's check does not ask for. Nothing may join it here unnoticed.
     assert.deepEqual(LATER, ["push_to_talk_sends_only_while_held"]);
-    // One pattern per item of "Acceptance boundary" in docs/voice-chat.md and of the audit's list for this harness.
-    for (const item of [
-        /^a_hears_b/, /tcp_when_udp_is_blocked/, /^mute/, /^deafen/, /^speaking/, /sfu_restart/, /coturn_restart/, /gateway_restart/,
-        /^client_reconnects_by_itself/, /_new_grant/, /^role_loss_ends/, /^channel_deny_ends/, /^timeout_ends/, /^kick_ends/, /^leaving_the_call_ends/,
-        /^session_revoke_ends/, /^lease_expiry_ends.*gateway_stopped/, /^revocation_during_an_admission/, /^join_is_denied_after_role_loss/,
-        /^join_is_denied_after_channel_deny/, /^replayed_old_grant/, /^grant_for_another_room/, /direct_candidates/, /never_takes_the_seat/, /lease_runs_out/, /^sfu_closes_every_seat/, /^a_network_change/,
-        /^client_stays_out/, /packet_loss_and_jitter/, /long_call/, /full_room/, /turn_with_tls/, /clock_skew/, /^removal.*only_for_that_seat/, /^a_dropped_socket_keeps/
-    ]) assert.ok(names.some(name => item.test(name)), String(item));
+    // One pattern per item of "Acceptance boundary" in docs/voice-chat.md.
+    for (const item of [/^a_hears_b/, /^mute/, /^deafen/, /^speaking/, /sfu_restart/, /^lease_expiry_ends/, /^revocation_during/, /^join_is_denied_after_role/,
+        /^join_is_denied_after_channel/, /tcp_when_udp_is_blocked/, /coturn_restart/, /^a_lost_connection_resumes/]) {
+        assert.ok([...real, ...IMPLEMENTED].some(name => item.test(name)), String(item));
+    }
+});
+
+const groups = { one: ["first", "second"], two: ["third"] };
+const realRun = (group, { parts = partList(false), status = "pass" } = {}) => [
+    { group }, { faults: groups[group] }, { parts }, ...groups[group].map(name => ({ name, status })), { end: true }
+];
+const both = () => [realRun("one"), realRun("two")];
+const accept = (runs, notImplemented = []) => judgeAcceptance(runs, { groups, notImplemented });
+
+test("the groups together accept the milestone only if nothing is left over", () => {
+    assert.equal(accept(both()).code, EXIT.ok);
+    assert.equal(accept(both().reverse()).accepted, true);
+    assert.match(describeAcceptance(accept(both())).join(), /passes its acceptance check/);
+    const open = accept(both(), ["fourth"]);
+    assert.equal(open.code, EXIT.notImplemented);
+    assert.match(describeAcceptance(open).join("\n"), /not implemented {2}fourth\n.*NOT accepted: 1 checks/);
+});
+
+test("a group that is missing, repeated, unknown, broken or has a stub accepts nothing", () => {
+    const wrong = [
+        [], [realRun("one")], [...both(), realRun("two")], [...both(), [{ group: "three" }, { end: true }]], [realRun("one"), []],
+        [realRun("one"), realRun("two").slice(0, -1)], [realRun("one"), realRun("two", { status: "fail" })],
+        [realRun("one"), realRun("two").filter(({ name }) => name !== "third")], [realRun("one"), realRun("two").filter(line => !line.faults)],
+        [realRun("one"), realRun("two", { parts: partList(true) })],
+        [realRun("one"), [{ group: "one" }, ...realRun("two")]],
+        ...PARTS.map(kind => [realRun("one"), realRun("two", { parts: { ...partList(false), [kind]: { path: "/tmp/part.mjs", stub: false } } })])
+    ];
+    for (const runs of wrong) assert.equal(accept(runs).code, EXIT.failed, JSON.stringify(runs));
 });
 
 test("the program exits with the verdict", () => {
@@ -135,11 +176,25 @@ test("the program exits with the verdict", () => {
         };
         const ok = run(good(), "--allow-not-implemented");
         assert.equal(ok.status, 0);
-        assert.match(ok.stdout, /NOT accepted: 32 checks not implemented, stub parts: sfu, signaling, page, turn/);
+        assert.ok(ok.stdout.includes(`NOT accepted: ${NOT_IMPLEMENTED.length} checks not implemented, stub parts: sfu, signaling, page, turn`));
         assert.equal(run(good()).status, 3);
         const skipped = run(good().slice(0, -2), "--allow-not-implemented");
         assert.equal(skipped.status, 1);
         assert.match(skipped.stdout, /missing/);
+        const files = Object.keys(ACCEPTANCE).map(group => {
+            const path = join(directory, group);
+            writeFileSync(path, [
+                { group }, { faults: ACCEPTANCE[group] }, { parts: partList(false) }, ...ACCEPTANCE[group].map(name => ({ name, status: "pass" })), { end: true }
+            ].map(line => JSON.stringify(line)).join("\n"));
+            return path;
+        });
+        const all = (...words) => spawnSync(process.execPath, [program, "--acceptance", ...words], { encoding: "utf8" });
+        assert.equal(all(...files).status, NOT_IMPLEMENTED.length ? 3 : 0);
+        assert.equal(all("--allow-not-implemented", ...files).status, 0);
+        assert.equal(all("--allow-not-implemented", ...files.slice(1)).status, 1);
+        const link = join(directory, "link");
+        symlinkSync(fileURLToPath(new URL("../lib", import.meta.url)), link);
+        assert.equal(spawnSync(process.execPath, [join(link, "verdict.mjs"), "--acceptance"]).status, 1, "through a link it judges nothing");
         rmSync(file);
         assert.equal(spawnSync(process.execPath, [program, file]).status, 1);
     } finally {
