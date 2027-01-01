@@ -393,4 +393,89 @@ mod tests {
             r#"{"version":1,"type":"seat_closed","seat_id":"s","reason":"expired"}"#
         );
     }
+
+    #[test]
+    fn agrees_with_the_gateway_about_every_message() {
+        use serde_json::Value;
+
+        // The gateway's voice_sfu_test.exs writes the requests and reads the rest.
+        let shared: Value =
+            serde_json::from_str(include_str!("../tests/fixtures/gateway_messages.json")).unwrap();
+        for message in shared["requests"].as_array().unwrap() {
+            let (id, _) = decode(message.to_string().as_bytes()).expect("a readable request");
+            assert_eq!(message["id"], id);
+        }
+
+        let (seat, other) = ("CQkJCQkJCQkJCQkJCQkJCQ", "AAAAAAAAAAAAAAAAAAAAAA");
+        let place = |seat: &str, slot| Place {
+            seat_id: seat.into(),
+            slot,
+        };
+        let expires_at = 1_800_000_060_000;
+        let replies = [
+            Reply::Answer {
+                seat_id: seat.into(),
+                expires_at,
+                sdp: "v=0\r\n".into(),
+                hears: vec![place(other, Some(15))],
+                heard_by: vec![place(other, Some(0)), place("_____________________w", None)],
+            },
+            Reply::Restarted {
+                sdp: "v=0\r\n".into(),
+            },
+            Reply::Renewed { expires_at },
+            Reply::Done,
+            Reply::Done,
+            Reply::Health {
+                seats: 3,
+                connected: 2,
+                rooms: 1,
+                max_seats: 64,
+            },
+            Reply::Refused {
+                code: Refusal::Unknown,
+            },
+        ];
+        let ids = [0, 1, 2, 3, 4, 5, 9_007_199_254_740_991];
+        let json = |frame: Vec<u8>| serde_json::from_slice::<Value>(&frame[4..]).unwrap();
+        let replies = ids.iter().zip(&replies);
+        let replies: Vec<_> = replies.map(|(id, r)| json(encode_reply(*id, r))).collect();
+        assert_eq!(shared["replies"], Value::from(replies));
+
+        let refusals = [
+            Refusal::Grant,
+            Refusal::Ended,
+            Refusal::Offer,
+            Refusal::Limit,
+            Refusal::Unsynced,
+            Refusal::Unknown,
+        ];
+        assert_eq!(shared["refusals"], serde_json::to_value(refusals).unwrap());
+
+        let seat_id = || seat.to_owned();
+        let closed = |reason| Event::SeatClosed {
+            seat_id: seat_id(),
+            reason,
+        };
+        let events = [
+            Event::Hello {
+                seats: vec![seat_id()],
+            },
+            Event::Connected { seat_id: seat_id() },
+            Event::Speaking {
+                seat_id: seat_id(),
+                speaking: true,
+            },
+            Event::Slot {
+                seat_id: seat_id(),
+                speaker_id: other.into(),
+                slot: 15,
+            },
+            closed(Reason::Expired),
+            closed(Reason::Media),
+            closed(Reason::Unconfirmed),
+        ];
+        let events: Vec<_> = events.iter().map(|e| json(encode_event(e))).collect();
+        assert_eq!(shared["events"], Value::from(events));
+    }
 }

@@ -15,6 +15,9 @@ defmodule Intercord.Gateway.VoiceSfuTest do
 
   @moduletag :capture_log
 
+  # services/sfu/src/wire.rs reads the requests and writes the rest in its own test.
+  @shared Path.expand("../../../sfu/tests/fixtures/gateway_messages.json", __DIR__)
+
   setup do
     path = Path.join(System.tmp_dir!(), "sfu-#{System.pid()}-#{System.unique_integer([:positive])}.sock")
     {:ok, listener} = :gen_tcp.listen(0, [:binary, packet: 4, active: false, ifaddr: {:local, path}])
@@ -310,6 +313,7 @@ defmodule Intercord.Gateway.VoiceSfuTest do
       {0, "id", nil},
       {0, "version", 1.0},
       {0, "seat_id", "short"},
+      {0, "seat_id", seat <> "\n"},
       {0, "expires_at", "9"},
       {0, "sdp", ""},
       {0, "sdp", "\u00E9"},
@@ -324,6 +328,7 @@ defmodule Intercord.Gateway.VoiceSfuTest do
       {0, "heard_by", for(n <- 10..73, do: %{seat_id: seat(n), slot: 0})},
       {4, "seats", -1},
       {5, "code", "other"},
+      {7, "id", 1},
       {6, "seats", [seat, seat]},
       {6, "seats", for(n <- 1..1_025, do: seat(n))},
       {8, "speaking", 1},
@@ -339,6 +344,101 @@ defmodule Intercord.Gateway.VoiceSfuTest do
 
     for body <- ["", "[]", "not json", ~s(["done",1]), String.duplicate(" ", 76_801)],
         do: assert(VoiceSfuWire.decode(body) == :error)
+  end
+
+  test "agrees with the SFU about every message" do
+    shared = @shared |> File.read!() |> Jason.decode!()
+    [seat, other, third] = ~w(CQkJCQkJCQkJCQkJCQkJCQ AAAAAAAAAAAAAAAAAAAAAA _____________________w)
+    grant = "icvg2.e30." <> String.duplicate("A", 86)
+    sdp = "v=0\r\n"
+
+    open = %{
+      seat_id: seat,
+      channel_id: "voice",
+      grant: grant,
+      muted: true,
+      deafened: false,
+      sdp: sdp <> "s=\"\\/~\r\n"
+    }
+
+    requests = [
+      {0, {:open, open}},
+      {1, {:restart, seat, sdp}},
+      {2, {:renew, seat, grant}},
+      {3, {:set, seat, false, true}},
+      {4, {:close, seat}},
+      {5, {:health}},
+      {9_007_199_254_740_991, {:close_community, 1_800_000_000_000, [seat, other]}}
+    ]
+
+    written =
+      for {id, request} <- requests do
+        {:ok, body} = VoiceSfuWire.encode(id, {@origin, "one"}, request)
+        Jason.decode!(body)
+      end
+
+    assert written == shared["requests"]
+    read = fn messages -> for message <- messages, do: VoiceSfuWire.decode(Jason.encode!(message)) end
+
+    answer = %{
+      seat_id: seat,
+      expires_at: 1_800_000_060_000,
+      sdp: sdp,
+      hears: [%{seat_id: other, slot: 15}],
+      heard_by: [%{seat_id: other, slot: 0}, %{seat_id: third, slot: nil}]
+    }
+
+    assert read.(shared["replies"]) == [
+             {:reply, 0, {:answer, answer}},
+             {:reply, 1, {:restarted, sdp}},
+             {:reply, 2, {:renewed, 1_800_000_060_000}},
+             {:reply, 3, :done},
+             {:reply, 4, :done},
+             {:reply, 5, {:health, %{seats: 3, connected: 2, rooms: 1, max_seats: 64}}},
+             {:reply, 9_007_199_254_740_991, {:refused, :unknown}}
+           ]
+
+    refused = for code <- shared["refusals"], do: %{version: 1, id: 1, type: "refused", code: code}
+    codes = [:grant, :ended, :offer, :limit, :unsynced, :unknown]
+    assert read.(refused) == for(code <- codes, do: {:reply, 1, {:refused, code}})
+
+    assert read.(shared["events"]) == [
+             {:event, {:hello, [seat]}},
+             {:event, {:connected, seat}},
+             {:event, {:speaking, seat, true}},
+             {:event, {:slot, seat, other, 15}},
+             {:event, {:closed, seat, :expired}},
+             {:event, {:closed, seat, :media}},
+             {:event, {:closed, seat, :unconfirmed}}
+           ]
+  end
+
+  test "takes the largest messages and nothing larger" do
+    seats = for n <- 1..1_024, do: seat(n)
+    hello = Jason.encode!(%{version: 1, type: "hello", seats: seats})
+    assert VoiceSfuWire.decode(hello) == {:event, {:hello, seats}}
+
+    "{" <> rest = hello
+    padded = fn size -> "{" <> String.duplicate(" ", size - byte_size(hello)) <> rest end
+    assert {:event, _} = VoiceSfuWire.decode(padded.(76_800))
+    assert VoiceSfuWire.decode(padded.(76_801)) == :error
+
+    heard_by = for n <- 10..72, do: %{seat_id: seat(n), slot: nil}
+    full = 1 |> answer(seat(1), %{heard_by: heard_by}) |> Map.put(:version, 1) |> Jason.encode!()
+    assert {:reply, 1, {:answer, %{heard_by: ^heard_by}}} = VoiceSfuWire.decode(full)
+
+    grant = &("icvg2." <> String.duplicate("a", &1 - 93) <> "." <> String.duplicate("a", 86))
+    assert {:ok, _} = VoiceSfuWire.encode(1, @scope, {:renew, seat(1), grant.(8_192)})
+    assert VoiceSfuWire.encode(1, @scope, {:renew, seat(1), grant.(8_193)}) == :error
+  end
+
+  test "an SFU that stops reading does not hold up the gateway", context do
+    context |> start(answer_ms: 60_000) |> sync()
+    open = request(lease(), %{sdp: String.duplicate("\"", @most)})
+    # More than the socket holds. One send waits, and its limit ends the connection.
+    tasks = for _ <- 1..50, do: Task.async(fn -> VoiceSfu.open(open) end)
+    assert Enum.uniq(Task.await_many(tasks, 10_000)) == [@unavailable]
+    context |> accept() |> sync()
   end
 
   test "ends the connection over anything outside the protocol", context do
@@ -383,6 +483,13 @@ defmodule Intercord.Gateway.VoiceSfuTest do
     [_, {second, _}] = for _ <- 1..2, do: take(socket)
     done(socket, second)
     for task <- tasks, do: assert(Task.await(task) == @unavailable)
+
+    # A renewal needs its new expiry.
+    socket = context |> accept() |> sync()
+    task = Task.async(fn -> VoiceSfu.renew(seat(1), grant(lease())) end)
+    {id, _} = take(socket)
+    done(socket, id)
+    assert Task.await(task) == @unavailable
 
     # A close cannot be refused.
     socket = context |> accept() |> sync()
@@ -628,8 +735,17 @@ defmodule Intercord.Gateway.VoiceSfuTest do
     socket = context |> start(silent_ms: 400) |> sync()
     open(socket, lease())
     :gen_tcp.close(socket)
+    # Until it notices the loss, `settled` has nothing to wait for.
+    until_down()
     settled = Task.async(fn -> VoiceSfu.settled(3_000) end)
     assert hang_up(context, settled) == :ok
+  end
+
+  defp until_down do
+    if :sys.get_state(VoiceSfu).stage == :ready do
+      Process.sleep(1)
+      until_down()
+    end
   end
 
   # Drops every connection before the greeting until the task has a result.
