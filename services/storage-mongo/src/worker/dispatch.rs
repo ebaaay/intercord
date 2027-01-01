@@ -991,7 +991,12 @@ mod tests {
                 "update_channel",
                 "update_channel_permissions",
                 "update_settings",
-                "voice_admit"
+                "voice_admit",
+                "webhook_create",
+                "webhook_delete",
+                "webhook_renew",
+                "webhook_update",
+                "webhooks"
             ]
         );
     }
