@@ -70,6 +70,7 @@ SystemCallFilter=@system-service
 SystemCallFilter=~@privileged @resources @aio bind listen accept accept4
 SystemCallErrorNumber=EPERM
 UMask=0777
-InaccessiblePaths=-/etc/intercord -/etc/ssh -/run/dbus -/var/lib -/var/log
+InaccessiblePaths=-/etc/intercord -/etc/intercord-host -/etc/ssh -/run/dbus -/var/lib -/var/log -/var/backups
 NoExecPaths=/
-ExecPaths=/usr/local/lib/intercord /usr/lib -/usr/lib64
+# The first may hold a link to the version of a community host.
+ExecPaths=/usr/local/lib/intercord -/opt/intercord-host /usr/lib -/usr/lib64

@@ -14,10 +14,12 @@ StartLimitIntervalSec=0
 Type=exec
 User=intercord-host
 Group=intercord-host
-# Only for the socket of the thumbnail service. The web server's user is in the
-# group above and must not reach that socket.
+# Only for the sockets of the thumbnail and link preview services. The web server's user is in the
+# group above and must not reach those.
 SupplementaryGroups=intercord
 EnvironmentFile=/etc/intercord-host/host.env
+# Only there while link previews are on, see `intercord-host.sh link-previews`.
+EnvironmentFile=-/etc/intercord-host/link-previews.env
 # No remote control of the running system, and nothing to write for a release.
 Environment=RELEASE_DISTRIBUTION=none RELEASE_MODE=embedded LANG=C.UTF-8 HOME=/var/lib/intercord-host
 Environment=RELEASE_TMP=/run/intercord-gateway ERL_CRASH_DUMP=/dev/null

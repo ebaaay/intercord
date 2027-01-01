@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Build the gateway, the storage worker and the thumbnail service from this
-# checkout. Run it as a normal user, not as root: building runs code of the
+# Build the gateway, the storage worker, the thumbnail service and the link
+# preview fetcher from this checkout. Run it as a normal user, not as root: building runs code of the
 # dependencies.
 #   deploy/host/build.sh OUTPUT-DIRECTORY
 set -euo pipefail
@@ -17,6 +17,8 @@ cargo build --locked --release --manifest-path services/storage-mongo/Cargo.toml
     --target-dir "$output/.cargo"
 cargo build --locked --release --manifest-path services/media/Cargo.toml --bin intercord-media \
     --target-dir "$output/.cargo"
-install -m 755 "$output/.cargo/release/intercord-mongo" "$output/.cargo/release/intercord-media" "$output/"
+cargo build --locked --release --manifest-path services/unfurl/Cargo.toml --bin intercord-unfurl \
+    --target-dir "$output/.cargo"
+install -m 755 "$output"/.cargo/release/intercord-{mongo,media,unfurl} "$output/"
 rm -rf -- "${output:?}/.cargo"
 echo "Built $output."

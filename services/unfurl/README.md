@@ -2,7 +2,7 @@
 
 `intercord-unfurl` turns one link into a title, a description, a site name and the bytes of a preview image. It is a separate process because it connects to sites that strangers choose. It has no database, secrets or member data. It learns the link and nothing about who posted it.
 
-**It is off, and no message uses it yet.** The gateway can ask it for a preview, and messages will do so in a later change. With previews on, the host contacts every linked site and shows it the host's IP address.
+**It is off until the operator turns it on.** Then the gateway asks it once for the first link of a new or edited message, and the [storage worker](../storage-mongo/README.md#link-cards) keeps the card. With previews on, the host contacts every linked site and shows it the host's IP address.
 
 ## What it refuses
 
@@ -51,7 +51,9 @@ The caller must treat everything under `untrusted` and the image as hostile.
 
 ## Install
 
-Build with `cargo build --locked --release` in this directory. aws-lc-rs needs a C compiler. Then run as root from the repository root:
+A [community host](../../deploy/host/README.md) brings this program along. `intercord-host.sh link-previews on <DNS server>` does all of the following there.
+
+Anywhere else, build with `cargo build --locked --release` in this directory. aws-lc-rs needs a C compiler. Then run as root from the repository root:
 
 ```sh
 groupadd --system --force intercord

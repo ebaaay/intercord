@@ -48,6 +48,8 @@ Give the ID to the people who run the sign-in service: it is `INTERCORD_COMMUNIT
 | `/etc/intercord-host` | Settings, keys and passwords |
 | `/opt/intercord-host` | The programs, this version and the one before |
 | `/usr/local/lib/intercord/intercord-media` | A link to the thumbnail service of this version |
+| `/usr/local/lib/intercord/intercord-unfurl` | A link to the link preview fetcher of this version |
+| `/etc/intercord-unfurl` | The DNS server of link previews, only after you turned them on |
 | `/var/backups/intercord-host` | Backups |
 | `/var/lib/intercord-media` | A folder without data, all that the thumbnail service sees of the disk |
 
@@ -56,6 +58,16 @@ The database and the gateway run as the same system user, `intercord-host`. The 
 Any user of a machine can take a free port and wait there for what was meant for a service. So the gateway has no port, and the worker reaches the database only through the socket. MongoDB cannot run without a port, but nothing here connects to it, and the unit lets nobody else connect either. In an unprivileged container that rule has no effect, so a user of the container could fill the connections of the database. Give nobody else an account there. If somebody else has taken it, the database does not start.
 
 **Pictures.** The thumbnail service makes a small, safe copy of a picture that somebody uploads for the community, and thumbnails of picture attachments. `install` sets it up and `intercord-host` starts its socket, so you have nothing to do for it. It has no network and sees neither the database nor the keys. Only the system group `intercord` can use it, and the installer gives that group to the gateway alone. A user who is in it already keeps that right. Do not delete the group: the host does not start without it, and `install` makes it again. If it is missing or fails, the host works on, but takes no new picture for the community and makes no thumbnails. See `systemctl status intercord-media.socket`. If you once installed it by hand, `install` replaces it, and going back to a version without it takes it away.
+
+**Link previews** are off. With them, a message with a link gets a card with the title, a description, the name and a small picture of the site, as in Discord. Turn them on with a public DNS server that you trust:
+
+```sh
+deploy/host/intercord-host.sh link-previews on 192.0.2.53
+```
+
+**From then on this machine contacts every site that a member links to, also in private channels, and each of these sites sees the IP address of this machine.** The DNS server learns their names. Leave previews off if nobody should know that address, for example because the community is behind a tunnel. The computers of the members never contact a site for a card, and the sites are not told who posted or read the link. But each of them learns that and when its link was posted, and a link that was made for one person gives that person away. `link-previews off` stops it at once, and the app no longer shows the cards. The database keeps them. Members need the permission "Embed Links". A community from before this version gets it with [`mongo --upgrade`](#upgrade-the-database). Until then only the owner and administrators get cards.
+
+The [fetcher](../../services/unfurl/README.md) starts anew for each link, under a user of its own, and cannot reach private addresses. Devices in your network with public IPv6 addresses are not private: [add your prefix](../../services/unfurl/README.md#install) to what it may not reach. In an unprivileged container neither that rule nor the rest of the sandbox's address filter has an effect: only the checks in the program itself keep it away from the addresses of this machine and its network. So do not turn previews on there. `link-previews on` says this too, and turns them on.
 
 **Memory.** The thumbnail service may use 512 MB for some seconds, one picture at a time. `intercord-db` may use 1 GB, with 0.25 GB of it as MongoDB's cache. With 256 members, the most that one community takes today, 100,000 messages, eight people reading and four uploading at once, MongoDB used 240 MB. For much more, raise both together: change the cache in `/etc/intercord-host/db.env` and the limit (`MemoryMax`) with `systemctl edit intercord-db`. A database that goes over its limit is ended and starts again by itself, and the gateway reconnects.
 

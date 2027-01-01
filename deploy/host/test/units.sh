@@ -296,6 +296,82 @@ kill "$listener"
 rm -r "$probe_unit" /opt/intercord-host/media-probe.py
 systemctl daemon-reload
 
+echo '== link previews are off until somebody turns them on'
+preview_socket=/run/intercord-unfurl.sock
+asks() { # What the gateway was told when it started.
+    tr '\0' '\n' <"/proc/$(show intercord-host MainPID)/environ" | sed -n 's/^INTERCORD_UNFURL_SOCKET=//p'
+}
+previews_are_off() {
+    [[ -z $(asks) && ! -e $preview_socket && ! -e $etc/link-previews.env ]] &&
+        ! systemctl is-enabled --quiet intercord-unfurl.socket
+}
+previews_are_on() { [[ $(asks) == "$preview_socket" && -S $preview_socket ]] && systemctl is-enabled --quiet intercord-unfurl.socket; }
+unfurls() { # The answer to one link, as the gateway's user.
+    setpriv --reuid=intercord-host --regid=intercord-host --groups="$(getent group intercord | cut -d: -f3)" \
+        python3 -I -c '
+import json, socket, struct, sys
+with socket.socket(socket.AF_UNIX) as client:
+    client.settimeout(15)
+    client.connect("/run/intercord-unfurl.sock")
+    frame = json.dumps({"version": 1, "url": sys.argv[1]}).encode()
+    client.sendall(struct.pack(">I", len(frame)) + frame)
+    with client.makefile("rb") as answer:
+        print(answer.read(struct.unpack(">I", answer.read(4))[0]).decode())' "$1"
+}
+previews_are_off || fail 'link previews are on without being asked for'
+for wrong in 192.168.1.1 127.0.0.53 192.0.2.53 1.1.1.256 fd00::1 2001:::1 dns.example '' '1.1.1.1 8.8.8.8'; do refused 'not the IP address of a public DNS server' "${tool[@]}" link-previews on "$wrong"; done
+refused Usage "${tool[@]}" link-previews on
+refused Usage "${tool[@]}" link-previews maybe
+previews_are_off || fail 'a refused command turned link previews on'
+"${tool[@]}" link-previews on 1.1.1.1 >"$work/said" 2>"$work/warned"
+# Where the sandbox cannot close the addresses of this machine, the operator hears it.
+if [[ $container == none ]]; then
+    if grep -q 'unprivileged container' "$work/warned"; then fail 'a machine is taken for a container'; fi
+else
+    grep -q 'unprivileged container' "$work/warned" && grep -q 'Only the checks in the' "$work/warned" ||
+        fail 'nothing says that the sandbox leaves addresses open here'
+fi
+grep -q 'each of them sees the IP address of this host' "$work/said" || fail 'nothing says what the sites see'
+previews_are_on || fail 'link previews are not on'
+[[ $(stat -c '%a %U %G' $preview_socket) == '660 root intercord' ]] || fail 'wrong rights on the link preview socket'
+# The program of this version runs in its sandbox and refuses an address inside.
+[[ $(unfurls https://127.0.0.1/) == '{"version":1,"status":"refused","reason":"url_refused"}' ]] || fail 'the link preview fetcher does not run'
+echo '== the link preview fetcher sees nothing of the community'
+cat >/opt/intercord-host/unfurl-probe.py <<'PYTHON'
+import json, os, socket
+works = []
+def attempt(name, action):
+    try:
+        action()
+        works.append(name)
+    except OSError:
+        pass
+def reach(path):
+    with socket.socket(socket.AF_UNIX) as client:
+        client.connect(path)
+for file in ("/etc/intercord-host/host.env", "/etc/intercord-host/mongo-uri"):
+    attempt(file, lambda: open(file).read())
+for folder in ("/etc/intercord-host", "/var/lib/intercord-host", "/var/backups", "/run/intercord-host"):
+    attempt(folder, lambda: os.listdir(folder))
+attempt("database", lambda: reach("/run/intercord-host/mongodb-27018.sock"))
+attempt("gateway", lambda: reach("/run/intercord-gateway/web.sock"))
+print(json.dumps(works), flush=True)
+PYTHON
+[[ $(python3 -I /opt/intercord-host/unfurl-probe.py | tr -cd , | wc -c) == 7 ]] || fail 'the probe does not work without the sandbox either'
+probe_unit=/etc/systemd/system/intercord-unfurl@.service.d
+mkdir "$probe_unit"
+printf '[Service]\nExecPaths=/usr/bin\nExecStart=\nExecStart=/usr/bin/python3 -I /opt/intercord-host/unfurl-probe.py\n' >"$probe_unit/probe.conf"
+systemctl daemon-reload
+unfurl_probed() {
+    python3 -c "import socket; s = socket.socket(socket.AF_UNIX); s.connect('$preview_socket'); print(s.makefile().read(), end='')" >"$work/unfurl" && [[ -s $work/unfurl ]]
+}
+settle unfurl_probed || fail 'the probe in the link preview fetcher did not run'
+[[ $(<"$work/unfurl") == '[]' ]] || fail "the link preview fetcher can use: $(<"$work/unfurl")"
+rm -r "$probe_unit" /opt/intercord-host/unfurl-probe.py
+systemctl daemon-reload
+person resume
+"${tool[@]}" status | grep -F 'Linked sites see the address of this host' >/dev/null || fail 'status does not name link previews'
+
 echo '== the host works without the thumbnail service'
 systemctl stop intercord-media.socket
 mkdir "$work/media-units"
@@ -704,18 +780,20 @@ sed -i '/^INTERCORD_COMMUNITY_SLUG=/d; /^INTERCORD_COMMUNITY_OLD_SLUGS=/d' "$etc
 secrets >"$work/secrets"
 # It has no thumbnail service either.
 systemctl stop intercord-host intercord-media.socket
-rm "$(current)"/{intercord-media,units/intercord-{media,backup}*} /etc/systemd/system/intercord-media*
+systemctl disable --now intercord-unfurl.socket
+rm "$(current)"/{intercord-{media,unfurl},units/intercord-{media,unfurl,backup}*} /etc/systemd/system/intercord-{media,unfurl}*
 # Nor daily backups, which stay wanted.
 systemctl disable --now $timer
 rm /etc/systemd/system/intercord-backup*
 wanted() { systemctl is-enabled --quiet $timer && systemctl is-active --quiet $timer; }
 rm -r /usr/local/lib/intercord /var/lib/intercord-media
 groupdel intercord
-sed -i '/intercord-media/d; /^SupplementaryGroups=/d' "$(current)/units/intercord-host.service"
+sed -i '/intercord-media/d; /link-previews/d; /^SupplementaryGroups=/d' "$(current)/units/intercord-host.service"
 cp "$(current)/units/intercord-host.service" /etc/systemd/system/
 systemctl daemon-reload
 systemctl start intercord-host
 settle healthy || fail 'the old host does not answer'
+[[ -z $(asks) ]] || fail 'the old host knows link previews'
 old=$(current) pid=$(show intercord-host MainPID)
 cp -a "$build" "$work/unfinished"
 rm "$work/unfinished/intercord-media"
@@ -726,16 +804,19 @@ before=$(readlink /opt/intercord-host/current)
 [[ $(readlink /opt/intercord-host/current) != "$before" ]] || fail 'no new version'
 runs_current || fail 'an old program still runs after an update'
 wanted || fail 'an update forgot the daily backups'
+previews_are_on || fail 'an update forgot the link previews'
 assert_default retro
 thumbnail 'image/jpeg 512x256'
 "${tool[@]}" rollback >"$work/said" 2>&1
+grep 'makes no link previews' "$work/said" || fail 'link previews stop without a word'
 grep 'makes no daily backups' "$work/said" || fail 'daily backups stop without a word'
 [[ $(current) == "$old" ]] || fail 'not the version without the thumbnail service'
-[[ -z $(find /etc/systemd/system /run -name 'intercord-media*' -o -name 'intercord-backup*') ]] || fail 'the older version still has the thumbnail service'
+[[ -z $(find /etc/systemd/system /run -name 'intercord-media*' -o -name 'intercord-unfurl*' -o -name 'intercord-backup*') ]] || fail 'the older version still has the thumbnail service'
 person resume
 person read 'after a crash'
 "${tool[@]}" rollback
 wanted || fail 'going forward forgot the daily backups'
+previews_are_on || fail 'going forward forgot the link previews'
 thumbnail 'image/jpeg 512x256'
 installed >"$work/installed"
 "${tool[@]}" install "$build" "$mongod"
@@ -814,6 +895,10 @@ secrets | cmp - "$work/secrets" || fail 'remove changed a key'
 systemctl start intercord-host
 settle healthy || fail 'no answer after installing again'
 wanted || fail 'installing again forgot the daily backups'
+previews_are_on || fail 'installing again forgot the link previews'
+"${tool[@]}" link-previews off
+previews_are_off || fail 'link previews are still on'
+"${tool[@]}" link-previews on 1.1.1.1 >/dev/null
 systemctl start intercord-backup || fail 'no backup after installing again'
 person resume
 person read 'before the restart'

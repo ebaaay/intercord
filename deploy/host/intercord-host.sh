@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Install, set up, update, go back or remove one community host: MongoDB, the
-# storage worker, the gateway and the thumbnail service. Run as root. See
-# README.md in this folder.
+# storage worker, the gateway, the thumbnail service and, if wanted, the link
+# preview fetcher. Run as root. See README.md in this folder.
 set -euo pipefail
 
 here=$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")
@@ -15,9 +15,12 @@ units=(intercord-host.service intercord-db.service)
 # program of the current version, the second is the empty folder that it sees as "/".
 # The daily backup is off until somebody turns it on. The timer goes first, so
 # that nothing starts the service while it is removed.
-extras=(intercord-media.socket intercord-media@.service intercord-backup.timer intercord-backup.service)
+# So are link previews, because the host contacts other sites for them.
+extras=(intercord-media.socket intercord-media@.service intercord-unfurl.socket intercord-unfurl@.service intercord-backup.timer intercord-backup.service)
 media_folder=/usr/local/lib/intercord
 media_root=/var/lib/intercord-media
+previews=intercord-unfurl.socket
+preview_folder=/etc/intercord-unfurl
 # shellcheck source=../lib/releases.sh
 . "$here/../lib/releases.sh"
 
@@ -35,6 +38,10 @@ usage() {
                                     WHEN is a time for systemd, such as "Sun 05:00",
                                     at least six hours apart
   daily-backups off                 stop that, and keep what is there
+  link-previews on DNS-SERVER       show a card below messages with a link. The host then
+                                    contacts the linked sites, and each of them sees its
+                                    address. DNS-SERVER is the IP address of a public one
+  link-previews off                 stop that
   status                            say what runs, and when the last good backup was made
   set-aside                         move the data away and start an empty database
   rollback                          switch back to the last version that worked
@@ -72,22 +79,23 @@ restart() {
 
 install_release() {
     local build=$1 mongod=$2
-    [[ -x $build/gateway/bin/intercord_host && -x $build/intercord-mongo && -x $build/intercord-media ]] || fail "$build is not a finished build. Run build.sh first."
+    [[ -x $build/gateway/bin/intercord_host && -x $build/intercord-mongo && -x $build/intercord-media && -x $build/intercord-unfurl ]] || fail "$build is not a finished build. Run build.sh first."
     [[ $("$mongod" --version 2>/dev/null) == 'db version v8.0.'* ]] || fail 'MongoDB 8.0 is needed. Give the path of its mongod.'
     getent passwd intercord-host >/dev/null ||
         useradd --system --no-create-home --home-dir "$data" --shell /usr/sbin/nologin intercord-host
-    # Only this group may use the thumbnail service.
+    # Only this group may use the thumbnail service and the link preview fetcher.
     groupadd --system --force intercord
     begin_release
     own_folder "$media_folder"
     own_folder "$media_root"
     cp -r "$build/gateway" "$staging/gateway"
     install -m 755 "$build/intercord-mongo" "$staging/intercord-mongo"
-    install -m 755 "$build/intercord-media" "$staging/intercord-media"
+    install -m 755 "$build/intercord-media" "$build/intercord-unfurl" "$staging/"
     install -m 755 "$mongod" "$staging/mongod"
     chown -R root:root "$staging"
     chmod -R u=rwX,go=rX "$staging"
     ln -sfn "$opt/current/intercord-media" "$media_folder/intercord-media"
+    ln -sfn "$opt/current/intercord-unfurl" "$media_folder/intercord-unfurl"
     finish_release "$here/.."
 }
 
@@ -220,6 +228,14 @@ stamp=/var/lib/systemd/timers/stamp-$timer
 # backup.env is there as long as the daily backup is wanted. So it goes on after
 # an older version without it, and after remove and install.
 switched() {
+    # The same for link previews.
+    if [[ -e $etc/link-previews.env ]]; then
+        if [[ -e $unit_folder/$previews ]]; then
+            systemctl enable --now "$previews"
+        else
+            echo 'This version makes no link previews. They go on with the next version that does.' >&2
+        fi
+    fi
     [[ -e $etc/backup.env ]] || return 0
     if [[ -e $unit_folder/$timer ]]; then
         systemctl enable --now "$timer"
@@ -307,6 +323,59 @@ daily_backups_off() {
     echo "Daily backups are off. What is in $backups stays."
 }
 
+# The gateway reads its settings only when it starts.
+apply_previews() {
+    if stopped; then return; fi
+    restart || fail 'The host does not answer. See: journalctl -u intercord-host'
+}
+# Good enough for a slip. The unit of the fetcher has the whole list.
+public_address() {
+    local part='(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])'
+    if [[ $1 =~ ^$part\.$part\.$part\.$part$ ]]; then
+        [[ ! $1 =~ ^(0|10|127|169\.254|172\.(1[6-9]|2[0-9]|3[01])|192\.168|192\.0\.2|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])|22[4-9]|2[3-5][0-9])\. ]]
+    else
+        [[ $1 =~ ^[23][0-9a-f]{3}:[0-9a-f:]+$ && $1 != 2001:db8:* ]] && getent ahostsv6 "$1" >/dev/null
+    fi
+}
+# There systemd cannot filter addresses, and starts a service without the filter.
+unprivileged_container() {
+    systemd-detect-virt --quiet --container && ! grep -q '4294967295$' /proc/self/uid_map
+}
+
+previews_on() {
+    local server=$1
+    installed
+    [[ -e $etc/host.env ]] || fail 'Run intercord-host.sh setup first.'
+    [[ -e $unit_folder/$previews ]] || fail 'This version makes no link previews. Install a newer one first.'
+    # The fetcher cannot reach a private one, so every link would fail without a word.
+    public_address "$server" ||
+        fail "$server is not the IP address of a public DNS server."
+    umask 022
+    lock "$etc"
+    own_folder "$preview_folder"
+    printf 'nameserver %s\n' "$server" >"$preview_folder/.resolv.conf"
+    mv "$preview_folder/.resolv.conf" "$preview_folder/resolv.conf"
+    printf 'INTERCORD_UNFURL_SOCKET=/run/intercord-unfurl.sock\n' >"$etc/.link-previews.env"
+    mv "$etc/.link-previews.env" "$etc/link-previews.env"
+    systemctl enable --now "$previews"
+    apply_previews
+    echo "Link previews are on. This host now contacts every site that members link to, also in
+private channels, and each of them sees the IP address of this host. $server learns
+the names of these sites. Turn them off with: ${0##*/} link-previews off"
+    if unprivileged_container; then
+        echo "This is an unprivileged container. Here the sandbox of the link preview fetcher does
+not close this host's own addresses or those of its network. Only the checks in the
+program itself keep it away from them." >&2
+    fi
+}
+previews_off() {
+    [[ -e $etc/host.env ]] || fail 'Run intercord-host.sh setup first.'
+    rm -f -- "$etc/link-previews.env"
+    if [[ -e $unit_folder/$previews ]]; then systemctl disable --now "$previews"; fi
+    apply_previews
+    echo 'Link previews are off. This host contacts no linked site.'
+}
+
 # Exit code 1 if something needs a look, also for a script.
 status() {
     local unit backup time='' last='' newest='' later=0 now trigger result good=1
@@ -318,6 +387,15 @@ status() {
         [[ $(state "$unit" ActiveState) == active ]] || good=
     done
     if works; then echo 'The community answers.'; else echo 'The community does not answer.'; good=; fi
+
+    if [[ ! -e $etc/link-previews.env ]]; then
+        echo 'Link previews are off.'
+    elif systemctl is-active --quiet "$previews"; then
+        echo 'Link previews are on. Linked sites see the address of this host.'
+    else
+        echo "Link previews are on, but $previews does not run."
+        good=
+    fi
 
     now=$(date -u +%Y%m%dT%H%M%S999Z)
     while read -r backup; do
@@ -414,7 +492,7 @@ delete_data() {
         grep -xF "INTERCORD_ORIGIN=$1" "$etc/host.env" >/dev/null || fail 'This host serves another address. Nothing was deleted.'
     fi
     end_backups
-    rm -rf -- /var/lib/intercord-host /var/lib/intercord-host.old-* /etc/intercord-host
+    rm -rf -- /var/lib/intercord-host /var/lib/intercord-host.old-* /etc/intercord-host "${preview_folder:?}"
     remove_overrides
     rm -f -- "$stamp"
     if getent passwd intercord-host >/dev/null; then userdel intercord-host; fi
@@ -438,6 +516,14 @@ daily-backups\ [234])
     *) usage ;;
     esac
     ;;
+'link-previews 3')
+    [[ $2 == on ]] || usage
+    previews_on "$3"
+    ;;
+'link-previews 2')
+    [[ $2 == off ]] || usage
+    previews_off
+    ;;
 'status 1') status ;;
 'set-aside 1') set_aside ;;
 'rollback 1') rollback ;;
@@ -445,7 +531,7 @@ daily-backups\ [234])
     end_backups
     remove_releases
     rm -f -- "$stamp"
-    rm -f -- "${media_folder:?}/intercord-media"
+    rm -f -- "${media_folder:?}"/intercord-{media,unfurl}
     [[ ! -d $media_folder ]] || rmdir --ignore-fail-on-non-empty "$media_folder"
     rm -rf --one-file-system -- "${media_root:?}"
     echo "Removed the programs. The community is still in $data and its keys are in $etc."

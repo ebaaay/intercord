@@ -17,6 +17,7 @@ on:
       - deploy/intercord-db.service
       - deploy/intercord-host.service
       - deploy/intercord-media*
+      - deploy/intercord-unfurl*
       - deploy/intercord-sfu.service
       - deploy/intercord-turn*
       - config/**
@@ -25,6 +26,8 @@ on:
       - services/elixir/gateway/lib/**
       - services/media/Cargo.lock
       - services/media/src/**
+      - services/unfurl/Cargo.lock
+      - services/unfurl/src/**
       - services/sfu/Cargo.lock
       - services/sfu/src/**
       - services/storage-mongo/Cargo.lock
@@ -46,6 +49,7 @@ on:
       - deploy/intercord-db.service
       - deploy/intercord-host.service
       - deploy/intercord-media*
+      - deploy/intercord-unfurl*
       - deploy/intercord-sfu.service
       - deploy/intercord-turn*
       - config/**
@@ -54,6 +58,8 @@ on:
       - services/elixir/gateway/lib/**
       - services/media/Cargo.lock
       - services/media/src/**
+      - services/unfurl/Cargo.lock
+      - services/unfurl/src/**
       - services/sfu/Cargo.lock
       - services/sfu/src/**
       - services/storage-mongo/Cargo.lock
