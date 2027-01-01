@@ -303,6 +303,21 @@ each time, because the number inside says how often somebody has left. After a
 lost answer, repeat the same body. The first answer comes again. 429 without a wait
 means that the thread has its 100 members.
 
+With `threadAutoArchive.version` 1, which a host has after its operator's `--upgrade`,
+threads of text and announcement channels close after a time without activity:
+
+- `autoArchive` in the body of a start or a `PATCH` is that time in minutes, one of
+  60, 1440, 4320 and 10080. A start without it gets 1440. The author and whoever has
+  `MANAGE_THREADS` change it, in a locked thread only the latter. Another number, and
+  any in a forum, answers 422.
+- `?autoArchive=true` on any route that answers with threads (list, detail, start,
+  reply and `PATCH`) adds `autoArchive` to each thread that has such a time. Without
+  the parameter nobody gets it, because older clients refuse unknown fields. Threads
+  from before the upgrade have none.
+
+A thread that closes by itself sends no notice, and is `archived` in the next answer.
+Messages, opening it again and another duration start the time again.
+
 With `privateThreadNotices.version` 1 the live socket at `channels/live` tells the
 members of a private thread about it, and nobody else:
 

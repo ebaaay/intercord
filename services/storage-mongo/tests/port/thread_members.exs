@@ -155,3 +155,34 @@ assert_receive {:heard, "ann", {:thread, ^thread, "general", _}}, 5_000
 assert request.("ann", "DELETE", members <> "/@me", %{requestId: "leave"}, 200) == %{"changed" => true}
 assert view.("ann", thread) == view.("ann", "thread-999")
 refute_receive {:heard, _, _}, 1_500
+
+# Whoever starts a thread says when it closes, and only clients that ask hear it.
+assert %{"threadAutoArchive" => %{"version" => 1}} = request.("ann", "GET", "", nil, 200)
+asked = "?autoArchive=true"
+short = %{nonce: "short", title: "Short", tags: [], content: "Hi", autoArchive: 60}
+assert %{"thread" => %{"id" => short_id, "autoArchive" => 60} = told} = request.("ann", "POST", list <> asked, short, 200)
+assert %{"thread" => plain} = request.("ann", "POST", list, short, 200)
+assert plain == Map.delete(told, "autoArchive")
+request.("ann", "POST", list, %{short | autoArchive: 1_440}, 409)
+path = "/threads/#{short_id}"
+longer = %{nonce: "longer", autoArchive: 10_080}
+request.("bob", "PATCH", path <> asked, longer, 403)
+assert %{"thread" => %{"autoArchive" => 10_080}} = request.("ann", "PATCH", path <> asked, longer, 200)
+# A repeat gets its first answer, also after the duration has changed.
+assert %{"thread" => ^told} = request.("ann", "POST", list <> asked, short, 200)
+assert %{"thread" => %{"autoArchive" => 10_080}} = request.("ann", "PATCH", path <> asked, longer, 200)
+request.("ann", "PATCH", path, %{longer | autoArchive: 60}, 409)
+reply = %{nonce: "reply", content: "Hi"}
+assert %{"thread" => %{"autoArchive" => 10_080}} = request.("bob", "POST", path <> "/messages" <> asked, reply, 200)
+
+for {path, found} <- [{path <> asked, &[&1]}, {path <> asked <> "&limit=50", &[&1]}, {list <> asked, & &1["threads"]}] do
+  assert [%{"thread" => %{"autoArchive" => 10_080}}] = found.(request.("bob", "GET", path, nil, 200))
+  assert [%{"thread" => bare}] = found.(request.("bob", "GET", path |> String.replace("autoArchive=true&", "") |> String.replace(asked, ""), nil, 200))
+  refute is_map_key(bare, "autoArchive")
+end
+
+# One day if nobody says it. Forums have their own rules.
+assert %{"thread" => %{"autoArchive" => 1_440}} =
+         request.("ann", "POST", list <> asked, short |> Map.delete(:autoArchive) |> Map.put(:nonce, "day"), 200)
+
+request.("ann", "POST", "/forums/help/threads", %{short | nonce: "forum"}, 422)

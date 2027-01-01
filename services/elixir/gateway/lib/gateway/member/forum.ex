@@ -20,8 +20,25 @@ defmodule Intercord.Gateway.Member.Forum do
 
   @page 50
 
+  # Discord's choices for how long a quiet thread stays open.
+  @minutes [60, 1_440, 4_320, 10_080]
+
+  # A thread of a text channel says after how many minutes without activity it
+  # closes. Older clients refuse a field that they do not know, so only requests
+  # with `autoArchive=true` get it. That is the one parameter of a write.
   @impl true
-  def dispatch(%{query_string: query} = conn, config, "GET", {:community, "/threads/" <> _ = path})
+  def dispatch(%{query_string: query} = conn, config, method, path) do
+    {asked, rest} = query |> String.split("&") |> Enum.split_with(&(&1 == "autoArchive=true"))
+
+    if length(asked) > 1 or (query != "" and ("" in rest or (method != "GET" and rest != []))) do
+      {:error, 400}
+    else
+      with {:ok, response} <- serve(%{conn | query_string: Enum.join(rest, "&")}, config, method, path),
+           do: {:ok, if(asked == [], do: without_minutes(response), else: response)}
+    end
+  end
+
+  defp serve(%{query_string: query} = conn, config, "GET", {:community, "/threads/" <> _ = path})
       when query != "" do
     case forum_thread_id(path) do
       thread when is_binary(thread) -> thread_page(conn, config, thread)
@@ -29,12 +46,12 @@ defmodule Intercord.Gateway.Member.Forum do
     end
   end
 
-  def dispatch(conn, _, "GET", {:community, path}) do
+  defp serve(conn, _, "GET", {:community, path}) do
     case forum_thread_id(path) do
       thread when is_binary(thread) ->
         with {:ok, session} <- bearer(conn),
              {:ok, response} <-
-               ask(%{op: "forum_thread", session: session, thread: thread}),
+               MemberStore.request(%{op: "forum_thread", session: session, thread: thread}),
              true <- valid_forum_thread_response?(response, thread) do
           {:ok, Map.drop(response, ["ok"])}
         else
@@ -47,7 +64,7 @@ defmodule Intercord.Gateway.Member.Forum do
     end
   end
 
-  def dispatch(conn, config, "POST", {:community, path}) do
+  defp serve(conn, config, "POST", {:community, path}) do
     case forum_post_route(path) do
       {:post, channel} ->
         with {:ok, session} <- bearer(conn),
@@ -56,7 +73,7 @@ defmodule Intercord.Gateway.Member.Forum do
              {:ok, fields} <- body(conn),
              {:ok, command} <- forum_post_command(fields, session, channel),
              :ok <- invitable_known(command),
-             {:ok, response} <- ask(command),
+             {:ok, response} <- MemberStore.request(command),
              true <- valid_forum_post_response?(response, command, author) do
           tell_members(config, auth, response["thread"], response["starter"])
           {:ok, Map.drop(response, ["ok", "replay"])}
@@ -71,7 +88,7 @@ defmodule Intercord.Gateway.Member.Forum do
                MemberStore.request(%{op: "auth", session: session}),
              {:ok, fields} <- body(conn),
              {:ok, command} <- forum_reply_command(fields, session, thread),
-             {:ok, response} <- ask(command),
+             {:ok, response} <- MemberStore.request(command),
              true <- valid_forum_reply_response?(response, command, author) do
           tell_members(config, auth, response["thread"], response["message"])
           {:ok, Map.drop(response, ["ok", "replay"])}
@@ -86,14 +103,14 @@ defmodule Intercord.Gateway.Member.Forum do
     end
   end
 
-  def dispatch(conn, config, "PATCH", {:community, path}) do
+  defp serve(conn, config, "PATCH", {:community, path}) do
     case forum_thread_id(path) do
       thread when is_binary(thread) ->
         with {:ok, session} <- bearer(conn),
              {:ok, fields} <- body(conn),
              {:ok, command} <- forum_update_command(fields, session, thread),
              :ok <- invitable_known(command),
-             {:ok, response} <- ask(command),
+             {:ok, response} <- MemberStore.request(command),
              true <- valid_forum_update_response?(response, command) do
           {:ok, Map.drop(response, ["ok", "replay"])}
         else
@@ -107,11 +124,13 @@ defmodule Intercord.Gateway.Member.Forum do
     end
   end
 
-  def dispatch(_, _, _, _), do: {:error, 404}
+  defp serve(_, _, _, _), do: {:error, 404}
 
   @impl true
   def query?("GET", {:community, "/threads/" <> _ = path}), do: forum_thread_id(path) != nil
   def query?("GET", path), do: forum_list_path?(path)
+  def query?("POST", {:community, path}), do: forum_post_route(path) != :none
+  def query?("PATCH", {:community, path}), do: forum_thread_id(path) != nil
   def query?(_, _), do: false
 
   @impl true
@@ -144,18 +163,12 @@ defmodule Intercord.Gateway.Member.Forum do
     result
   end
 
-  # Threads of text channels say after how many minutes they close. Clients refuse
-  # a field that they do not know, so they do not get it yet.
-  defp ask(command) do
-    with {:ok, response} <- MemberStore.request(command), do: {:ok, without_minutes(response)}
-  end
-
   defp without_minutes(%{"threads" => threads} = response) when is_list(threads),
     do: %{response | "threads" => Enum.map(threads, &without_minutes/1)}
 
-  defp without_minutes(%{"thread" => %{"autoArchive" => minutes} = thread} = value)
-       when minutes in [60, 1_440, 4_320, 10_080],
-       do: %{value | "thread" => Map.delete(thread, "autoArchive")}
+  # The pages of a thread have atoms as keys.
+  defp without_minutes(%{thread: thread} = page), do: %{page | thread: Map.delete(thread, "autoArchive")}
+  defp without_minutes(%{"thread" => thread} = value), do: %{value | "thread" => Map.delete(thread, "autoArchive")}
 
   defp without_minutes(value), do: value
 
@@ -168,7 +181,7 @@ defmodule Intercord.Gateway.Member.Forum do
            MemberStore.request(%{op: "auth", session: session}),
          {:ok, before} <- ForumCursor.decode(token, config, thread, member),
          command = put_optional(%{op: "forum_thread_page", session: session, thread: thread}, :before, before),
-         {:ok, response} <- ask(command),
+         {:ok, response} <- MemberStore.request(command),
          true <- valid_forum_thread_page?(response, thread, before) do
       next = response["nextBefore"]
 
@@ -191,7 +204,7 @@ defmodule Intercord.Gateway.Member.Forum do
              capture: :all_but_first),
          {:ok, session} <- bearer(conn),
          {:ok, fields} <- forum_list_query(conn.query_string, channel),
-         {:ok, response} <- ask(Map.merge(fields, %{op: "forum_list", session: session})),
+         {:ok, response} <- MemberStore.request(Map.merge(fields, %{op: "forum_list", session: session})),
          limit = Map.get(fields, :limit, 20),
          archived = Map.get(fields, :archived, false),
          visibility = Map.get(fields, :visibility, "public"),
@@ -317,13 +330,14 @@ defmodule Intercord.Gateway.Member.Forum do
   defp put_optional(map, key, value), do: Map.put(map, key, value)
 
   defp forum_post_command(fields, session, channel)
-       when is_map(fields) and map_size(fields) in 4..6 do
+       when is_map(fields) and map_size(fields) in 4..7 do
     with %{"nonce" => nonce, "title" => title, "tags" => tags, "content" => content} <- fields,
          true <-
-           Enum.all?(Map.keys(fields), &(&1 in ["nonce", "title", "tags", "content", "visibility", "invitable"])),
+           Enum.all?(Map.keys(fields), &(&1 in ["nonce", "title", "tags", "content", "visibility", "invitable", "autoArchive"])),
          {:ok, visibility} <- optional_visibility(fields, 422),
          invitable = fields["invitable"],
          true <- not Map.has_key?(fields, "invitable") or (is_boolean(invitable) and visibility == "private"),
+         true <- Map.get(fields, "autoArchive", 60) in @minutes,
          true <- valid_id?(nonce),
          true <- valid_forum_title?(title),
          true <- is_list(tags) and length(tags) <= 20,
@@ -333,7 +347,8 @@ defmodule Intercord.Gateway.Member.Forum do
        %{op: "forum_post", session: session, channel: channel, nonce: nonce, title: title,
          tags: tags, content: content}
        |> put_optional(:visibility, visibility)
-       |> put_optional(:invitable, invitable)}
+       |> put_optional(:invitable, invitable)
+       |> put_optional(:auto_archive, fields["autoArchive"])}
     else
       _ -> {:error, 422}
     end
@@ -362,15 +377,18 @@ defmodule Intercord.Gateway.Member.Forum do
   defp forum_reply_command(_, _, _), do: {:error, 422}
 
   defp forum_update_command(fields, session, thread)
-       when is_map(fields) and map_size(fields) in 2..5 do
+       when is_map(fields) and map_size(fields) in 2..6 do
     with %{"nonce" => nonce} <- fields,
          true <- valid_id?(nonce),
-         true <- Enum.all?(Map.keys(fields), &(&1 in ["nonce", "pinned", "locked", "archived", "invitable"])),
+         true <- Enum.all?(Map.keys(fields), &(&1 in ["nonce", "pinned", "locked", "archived", "invitable", "autoArchive"])),
          changes = Map.delete(fields, "nonce"),
          true <- changes != %{},
+         true <- Map.get(changes, "autoArchive", 60) in @minutes,
+         {minutes, changes} = Map.pop(changes, "autoArchive"),
          true <- Enum.all?(changes, fn {_, value} -> is_boolean(value) end) do
-      {:ok, Map.merge(%{op: "forum_update", session: session, thread: thread, nonce: nonce},
-                      Map.new(changes, fn {key, value} -> {String.to_atom(key), value} end))}
+      {:ok, %{op: "forum_update", session: session, thread: thread, nonce: nonce}
+            |> Map.merge(Map.new(changes, fn {key, value} -> {String.to_atom(key), value} end))
+            |> put_optional(:auto_archive, minutes)}
     else
       _ -> {:error, 422}
     end
@@ -438,6 +456,7 @@ defmodule Intercord.Gateway.Member.Forum do
       thread["channelId"] == command.channel and thread["authorId"] == author and
       thread["visibility"] == Map.get(command, :visibility, "public") and
       Map.get(command, :invitable, thread["invitable"]) == thread["invitable"] and
+      Map.get(command, :auto_archive, thread["autoArchive"]) == thread["autoArchive"] and
       starter["authorId"] == author and starter["id"] == thread["starterId"] and
       starter["content"] == command.content and starter["createdAt"] == thread["createdAt"] and
       thread["title"] == command.title and Enum.sort(thread["tags"]) == Enum.sort(command.tags)
@@ -516,7 +535,7 @@ defmodule Intercord.Gateway.Member.Forum do
     map_size(response) == 2 and is_boolean(replay) and valid_forum_thread?(thread) and
       thread["id"] == command.thread and
       Enum.all?(
-        [pinned: "pinned", locked: "locked", archived: "archived", invitable: "invitable"],
+        [pinned: "pinned", locked: "locked", archived: "archived", invitable: "invitable", auto_archive: "autoArchive"],
         fn {key, field} ->
           not Map.has_key?(command, key) or Map.get(thread, field) == Map.get(command, key)
         end
@@ -569,6 +588,10 @@ defmodule Intercord.Gateway.Member.Forum do
   end
 
   defp valid_forum_cursor?(_), do: false
+
+  # Threads of text channels have this, except those from before the host's upgrade.
+  defp valid_forum_thread?(%{"autoArchive" => minutes} = value) when minutes in @minutes,
+    do: valid_forum_thread?(Map.delete(value, "autoArchive"))
 
   # Only a private thread of a text channel has this.
   defp valid_forum_thread?(%{"invitable" => invitable, "visibility" => "private"} = value) when is_boolean(invitable),
