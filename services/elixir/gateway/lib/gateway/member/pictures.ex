@@ -1,0 +1,64 @@
+defmodule Intercord.Gateway.Member.Pictures do
+  @moduledoc """
+  The pictures of custom emoji, for active members.
+
+  The worker checks the session for every picture, so an ID or a hash that
+  someone kept opens nothing. Unknown ones and those of another community get the
+  same answer.
+  """
+  @behaviour Intercord.Gateway.MemberGateway
+
+  import Plug.Conn, only: [put_resp_header: 3, send_resp: 3]
+  import Intercord.Gateway.MemberGateway, only: [bearer: 1]
+  import Intercord.Gateway.MemberProof, only: [snowflake?: 1]
+
+  alias Intercord.Gateway.{MemberStore, Thumbnails}
+  alias Intercord.Gateway.Member.Mentions
+
+  # As in the worker.
+  @max_bytes 262_144
+  @max_encoded 4 * div(@max_bytes + 2, 3)
+
+  @impl true
+  def dispatch(conn, _, "GET", {:community, "/emojis/" <> id}) do
+    with {:ok, session} <- bearer(conn),
+         true <- snowflake?(id),
+         :ok <- Mentions.available(MemberStore.expressions?(), true),
+         {:ok, reply} <- MemberStore.request(%{op: "emoji_get", session: session, emoji: id}),
+         {:ok, type, bytes} <- checked(reply) do
+      show(conn, type, bytes)
+    else
+      # An ID that the worker cannot read is an unknown one.
+      error when error in [false, {:error, 422}] -> {:error, 404}
+      {:error, _} = error -> error
+      _ -> {:error, 503}
+    end
+  end
+
+  def dispatch(_, _, _, _), do: {:error, 404}
+
+  @impl true
+  def query?(_, _), do: false
+
+  @impl true
+  def changes, do: []
+
+  defp show(conn, type, bytes) do
+    {:reply,
+     conn
+     |> put_resp_header("content-type", type)
+     |> put_resp_header("x-content-type-options", "nosniff")
+     |> put_resp_header("content-security-policy", "default-src 'none'; sandbox")
+     |> send_resp(200, bytes)}
+  end
+
+  # Only what the thumbnail service writes, whatever else the worker would keep.
+  defp checked(%{"type" => type, "data" => data} = picture)
+       when map_size(picture) == 2 and is_binary(data) and byte_size(data) <= @max_encoded do
+    with {:ok, bytes} when byte_size(bytes) in 1..@max_bytes <- Base.decode64(data),
+         {^type, width, height} when width in 1..512 and height in 1..512 <- Thumbnails.measure(bytes),
+         do: {:ok, type, bytes}
+  end
+
+  defp checked(_), do: :error
+end

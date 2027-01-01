@@ -46,6 +46,7 @@ defmodule Intercord.Gateway.MemberCommunityTest do
     {:get, "/attachments/" <> @attachment <> "/thumbnail"},
     {:post, "/attachments"},
     {:put, "/settings/icon"},
+    {:get, "/emojis/1585000000000000000"},
     {:get, "/forums/help/threads"},
     {:post, "/forums/help/threads"},
     {:get, "/threads/thread-1"},

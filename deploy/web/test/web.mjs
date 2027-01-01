@@ -185,7 +185,7 @@ const steps = {
             assert.equal(await reaches(signIn, line), 404, line);
         }
         assert.equal(await reaches(community, "PUT " + reactions + "/" + thumb + "/@them"), 404);
-        for (const path of ["/api/v10/guilds/123", "/api/v10/channels/123/messages?limit=4&before=7"]) {
+        for (const path of ["/api/v10/guilds/123", "/api/v10/guilds/123/emojis", "/api/v10/guilds/123/emojis/7", "/api/v10/channels/123/messages?limit=4&before=7"]) {
             assert.equal(await reaches(community, "GET " + path), "community");
             assert.equal(s.seen.at(-1), "community GET " + path);
             assert.equal(await reaches(signIn, "GET " + path), 404);
@@ -193,7 +193,7 @@ const steps = {
                 assert.equal(await reaches(community, method + " " + path), 404);
             }
         }
-        for (const path of ["/api/v10/guilds/123/members", "/api/v10/guilds/0123", "/api/v10/channels/123/messages/7", "/api/v10/users/@me", "/api/v10/guilds/%31", "/api/v10/guilds/123/../123"]) {
+        for (const path of ["/api/v10/guilds/123/members", "/api/v10/guilds/0123", "/api/v10/guilds/123/emojis/07", "/api/v10/guilds/123/emojis/7/8", "/api/v10/guilds/123/emojis?a=1", "/api/v10/guilds/123/%65mojis", "/api/v10/channels/123/messages/7", "/api/v10/users/@me", "/api/v10/guilds/%31", "/api/v10/guilds/123/../123"]) {
             assert.equal(await reaches(community, "GET " + path), 404);
         }
         console.log(routes.length + " gateway routes");

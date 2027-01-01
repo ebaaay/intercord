@@ -1,5 +1,5 @@
 defmodule Intercord.Gateway.Member.DiscordApi do
-  @moduledoc "Discord v10 member reads from the configured community's worker."
+  @moduledoc "Discord's v10 routes for members, from the configured community's worker."
   @behaviour Intercord.Gateway.MemberGateway
 
   import Phoenix.Controller, only: [json: 2]
@@ -9,7 +9,7 @@ defmodule Intercord.Gateway.Member.DiscordApi do
   import Intercord.Gateway.Member.Messages, only: [valid_time?: 1]
 
   alias Intercord.Gateway.MemberStore
-  alias Intercord.Gateway.Member.{DiscordGuild, Fields, Messages}
+  alias Intercord.Gateway.Member.{DiscordGuild, Emoji, Fields, Messages}
 
   @max_sequence Fields.max_sequence()
   @max_attachment_bytes Fields.max_attachment_bytes()
@@ -27,7 +27,14 @@ defmodule Intercord.Gateway.Member.DiscordApi do
     end
   end
 
-  def dispatch(conn, config, "GET", {:discord, "guilds/" <> guild}), do: DiscordGuild.read(conn, config, guild)
+  def dispatch(conn, config, method, {:discord, "guilds/" <> path}) do
+    case {method, String.split(path, "/")} do
+      {"GET", [guild]} -> DiscordGuild.read(conn, config, guild)
+      {_, [guild, "emojis" | ids]} -> Emoji.dispatch(conn, config, method, guild, ids)
+      _ -> {:error, 404}
+    end
+  end
+
   def dispatch(_, _, _, _), do: {:error, 404}
 
   # This namespace handles its own query checks so undefined routes return 404.
@@ -225,6 +232,7 @@ defmodule Intercord.Gateway.Member.DiscordApi do
   def error(conn, :banned), do: error(conn, 403, "Missing Access", 50001, "banned")
   def error(conn, 403), do: error(conn, 403, "Missing Access", 50001)
   def error(conn, :unknown_guild), do: error(conn, 404, "Unknown Guild", 10004)
+  def error(conn, :unknown_emoji), do: error(conn, 404, "Unknown Emoji", 10014)
   def error(conn, 404), do: error(conn, 404, "404: Not Found", 0)
   def error(conn, 400), do: error(conn, 400, "Invalid Form Body", 50035)
   def error(conn, _), do: error(conn, 503, "Service Unavailable", 0)

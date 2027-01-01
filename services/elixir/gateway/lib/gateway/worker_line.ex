@@ -34,12 +34,12 @@ defmodule Intercord.Gateway.WorkerLine do
   @wait_ms 100..5_000
 
   @host_ops ~w(channel_read channel_readers icon_get voice_review)
-  @read_ops ~w(bans channel_permissions channel_settings channels discord_messages editable_settings) ++
+  @read_ops ~w(bans channel_permissions channel_settings channels discord_messages editable_settings emojis) ++
               ~w(forum_list forum_thread forum_thread_page history history_page invites message_page message_window) ++
               ~w(ownership pins reactors read_state role_settings roles thread_members timeouts)
   # A command that can take much longer than a page of messages belongs here.
-  @long_ops ~w(attachment_get attachment_upload audit_log automod_rules automod_save directory discord_guild icon_set) ++
-              ~w(search)
+  @long_ops ~w(attachment_get attachment_upload audit_log automod_rules automod_save directory discord_guild emoji_add emoji_get) ++
+              ~w(icon_set role_icon_get role_icon_set search)
 
   @type lane :: :host | :short | :read | :long | :unknown
   @type who :: {:member, String.t()} | {:session, String.t()} | {:host, String.t()} | :unknown | :anyone
