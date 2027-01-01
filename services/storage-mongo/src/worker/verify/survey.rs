@@ -325,6 +325,13 @@ pub(in crate::worker) struct Survey<'a> {
     icon: Option<String>,
     /// The pictures before and after each change of it.
     icon_changes: Vec<(DateTime, [Option<String>; 2])>,
+    /// How often the audit rows gave a custom emoji this name, less how often they
+    /// took it away and less one if it has it now. So each is zero.
+    emoji_names: HashMap<(i64, String), i64>,
+    /// Who added each emoji, by the audit rows, and what the emoji themselves
+    /// say, with whether they are animated.
+    emoji_added: HashMap<i64, Name>,
+    emojis: Vec<(i64, Name, bool)>,
     /// The revision of the rules of automatic moderation, and of each save.
     automod_revision: i64,
     automod_saves: Vec<i64>,
@@ -454,6 +461,9 @@ impl<'a> Survey<'a> {
             saves: BTreeMap::new(),
             icon: None,
             icon_changes: Vec::new(),
+            emoji_names: HashMap::new(),
+            emoji_added: HashMap::new(),
+            emojis: Vec::new(),
             automod_revision: 0,
             automod_saves: Vec::new(),
             webhooks: Vec::new(),

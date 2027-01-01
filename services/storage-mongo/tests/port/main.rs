@@ -17,6 +17,7 @@ mod channel_readers;
 mod community_icon;
 mod community_settings;
 mod consent_race;
+mod custom_emoji;
 mod deadlines;
 mod desktop;
 mod directory;
