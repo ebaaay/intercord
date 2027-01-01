@@ -13,8 +13,8 @@ defmodule Intercord.Gateway.Member.ThreadMembers do
 
   @behaviour Intercord.Gateway.MemberGateway
 
-  alias Intercord.Gateway.{MemberGateway, MemberProof, MemberStore}
-  alias Intercord.Gateway.Member.{Fields, MemberDirectory, Messages}
+  alias Intercord.Gateway.{MemberGateway, MemberProof, MemberStore, ThreadFeed}
+  alias Intercord.Gateway.Member.{Fields, Forum, MemberDirectory, Messages}
   import MemberGateway, only: [bearer: 1, body: 2]
 
   @max_members 100
@@ -45,7 +45,7 @@ defmodule Intercord.Gateway.Member.ThreadMembers do
         {"GET", ["m_" <> _ = member]} -> membership(config, session, thread, member)
         {"PUT", ["m_" <> _ = member]} -> change(conn, config, session, {thread, member}, true)
         {"DELETE", ["m_" <> _ = member]} -> change(conn, config, session, {thread, member}, false)
-        {"DELETE", ["@me"]} -> leave(conn, session, thread)
+        {"DELETE", ["@me"]} -> leave(conn, config, session, thread)
         _ -> {:error, 404}
       end
     else
@@ -98,23 +98,46 @@ defmodule Intercord.Gateway.Member.ThreadMembers do
     with {:ok, %{"membership" => sealed, "requestId" => id} = fields} when map_size(fields) == 2 <- body(conn, 4_096),
          true <- Fields.valid_id?(id),
          {:ok, generation} <- unseal(config, target, sealed) do
-      %{op: "thread_member", session: session, thread: thread, member: member}
-      |> Map.merge(%{generation: generation, present: present, request_id: id})
-      |> MemberStore.request()
-      |> changed()
+      result =
+        %{op: "thread_member", session: session, thread: thread, member: member}
+        |> Map.merge(%{generation: generation, present: present, request_id: id})
+        |> MemberStore.request()
+        |> changed()
+        |> tell_watchers(config, thread)
+
+      if present and result == {:ok, %{"changed" => true}}, do: tell_added(config, session, target)
+      result
     else
       {:error, _} = error -> error
       _ -> {:error, 422}
     end
   end
 
-  defp leave(conn, session, thread) do
+  defp leave(conn, config, session, thread) do
     with {:ok, %{"requestId" => id} = fields} when map_size(fields) == 1 <- body(conn, 4_096),
          true <- Fields.valid_id?(id) do
-      changed(MemberStore.request(%{op: "thread_leave", session: session, thread: thread, request_id: id}))
+      %{op: "thread_leave", session: session, thread: thread, request_id: id}
+      |> MemberStore.request()
+      |> changed()
+      |> tell_watchers(config, thread)
     else
       {:error, _} = error -> error
       _ -> {:error, 422}
+    end
+  end
+
+  # Whoever has just lost the thread and watches it is told so by the check.
+  defp tell_watchers({:ok, %{"changed" => false}} = result, _, _), do: result
+  defp tell_watchers(result, config, thread), do: Forum.tell_watchers(result, config, thread, :update)
+
+  # The notice names the channel, which this answer does not. Without it the person
+  # finds the thread in their list.
+  defp tell_added(config, session, {thread, member}) do
+    with {:ok, %{"sign_in" => sign_in, "member" => actor}} when actor != member <-
+           MemberStore.request(%{op: "auth", session: session}),
+         {:ok, %{"thread" => %{"id" => ^thread, "channelId" => channel}}} <-
+           MemberStore.request(%{op: "forum_thread_page", session: sign_in, thread: thread, before: 1}) do
+      ThreadFeed.publish({config.origin, config.community}, thread, channel, sign_in, {:added, member})
     end
   end
 

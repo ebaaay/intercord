@@ -19,7 +19,7 @@ defmodule Intercord.Gateway.Member.ThreadMembersTest do
   defp ask(ctx, method, path, body, replies) do
     body = body && Jason.encode!(body)
     task = Task.async(fn -> dispatch(auth(ctx.token), @endpoint, method, community() <> path, body) end)
-    for {command, reply} <- replies, do: answer(Map.put(command, "session", ctx.session), reply)
+    for {command, reply} <- replies, do: answer(Map.put_new(command, "session", ctx.session), reply)
     result = Task.await(task)
     refute_received {:"$gen_call", _, _}
     result
@@ -145,7 +145,12 @@ defmodule Intercord.Gateway.Member.ThreadMembersTest do
                   "present" => present, "request_id" => "r"}
       body = %{membership: sealed, requestId: "r"}
       for changed <- [true, false] do
-        replies = [{command, %{changed: changed}}]
+        # Then whoever was added is told, which needs the channel.
+        told = if present and changed,
+          do: [{%{"op" => "auth"}, active(me)},
+               {%{"op" => "forum_thread_page", "session" => sha(me), "thread" => "thread-1", "before" => 1}, %{ok: false, error: "unknown"}}],
+          else: []
+        replies = [{command, %{changed: changed}} | told]
         assert ask(ctx, method, "#{url}/#{them}", body, replies) |> json_response(200) == %{"changed" => changed}
       end
 
@@ -161,6 +166,7 @@ defmodule Intercord.Gateway.Member.ThreadMembersTest do
       ThreadMembers.seal(config, {"thread-2", them}, 7),
       ThreadMembers.seal(config, {"thread-1", me}, 7),
       ThreadMembers.seal(%{config | community: "another"}, {"thread-1", them}, 7),
+      ThreadMembers.seal(%{config | origin: "https://another.test"}, {"thread-1", them}, 7),
       ThreadMembers.seal(%{config | key: random()}, {"thread-1", them}, 7),
       ThreadMembers.seal(config, {"thread-1", them}, 0),
       cut <> if(String.ends_with?(first, "A"), do: "B", else: "A"), cut, 7, nil
@@ -226,7 +232,7 @@ defmodule Intercord.Gateway.Member.ThreadMembersTest do
       result = Task.await(task)
       if expected == :invalid,
         do: assert(result.status == 503),
-        else: assert(json_response(result, 200)["privateThreads"] == expected)
+        else: for(key <- ["privateThreads", "privateThreadNotices"], do: assert(json_response(result, 200)[key] == expected))
     end
   end
 

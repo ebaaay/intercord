@@ -7,6 +7,10 @@ defmodule Intercord.Gateway.MessageWatch do
   channel. After that, `message` says that messages were created, updated or
   deleted, never which ones or what they say.
 
+  In place of a channel it can be a private thread, `{"op":"watch","thread":"thread-1"}`,
+  here `{:thread, id}`. A thread that the member does not see is `unwatched`, exactly
+  as one that does not exist.
+
   The worker checks the session and the channel before every one of these frames,
   and after every change of roles, channels or members. Each socket has at most
   two checks a second, and `NoticeTurns` makes the checks of all of them one after
@@ -35,7 +39,7 @@ defmodule Intercord.Gateway.MessageWatch do
   end
 
   @doc "Something happened in a channel."
-  def message(%{channel: channel} = watch, channel, kind) when is_binary(channel) do
+  def message(%{channel: channel} = watch, channel, kind) when channel != nil do
     kinds = if kind in watch.kinds, do: watch.kinds, else: watch.kinds ++ [kind]
     wait(%{watch | kinds: kinds}, @interval_ms)
   end
@@ -89,13 +93,13 @@ defmodule Intercord.Gateway.MessageWatch do
   defp use_result(%{channel: channel} = watch, result, began) do
     case result do
       {:ok, reply} when map_size(reply) == 0 ->
-        answer = if watch.answer, do: [%{op: "watching", channel: channel}], else: []
-        events = for kind <- watch.kinds, do: %{op: "message", channel: channel, kind: kind}
+        answer = if watch.answer, do: [Map.put(place(channel), :op, "watching")], else: []
+        events = for kind <- watch.kinds, do: Map.merge(place(channel), %{op: "message", kind: kind})
         {:ok, answer ++ events, %{watch | answer: false, kinds: [], failures: 0, read: began}}
 
       # Permission lost, channel removed, or a worker from before this command.
       {:error, code} when code in [403, 404, 422] ->
-        {:ok, [%{op: "unwatched", channel: channel}], %{new() | last: watch.last}}
+        {:ok, [Map.put(place(channel), :op, "unwatched")], %{new() | last: watch.last}}
 
       # Nothing is lost by waiting, so a busy worker does not end the socket.
       _ ->
@@ -103,6 +107,9 @@ defmodule Intercord.Gateway.MessageWatch do
         {:ok, [], wait(%{watch | failures: failures}, (failures + 1) * @interval_ms)}
     end
   end
+
+  defp place({:thread, thread}), do: %{thread: thread}
+  defp place(channel), do: %{channel: channel}
 
   defp wait(%{waiting: true} = watch, _), do: watch
 
