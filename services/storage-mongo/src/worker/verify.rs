@@ -15,14 +15,19 @@ use super::{
     schema::{collections, Collection, IndexState},
     upgrade::{Mismatch, UPGRADES},
 };
-use crate::Store;
+use crate::{rows, Store};
 use intercord_storage::admission::Scope;
 use mongodb::{
     bson::{doc, Document, RawDocument, RawDocumentBuf},
     error::{Error, Result as MongoResult},
     sync::ClientSession,
 };
-use std::{ffi::OsString, io::Write, time::Instant};
+use std::{
+    ffi::OsString,
+    io::Write,
+    thread,
+    time::{Duration, Instant},
+};
 use survey::Survey;
 
 /// The answer to `--verify`, for scripts.
@@ -153,9 +158,24 @@ impl Store<'_> {
         Ok(found)
     }
 
-    /// A session in which every read sees the database at the same moment.
-    pub(super) fn snapshot(&self) -> Result<ClientSession, Refusal> {
-        Ok(self.client.start_session().snapshot(true).run()?)
+    /// A session in which every read sees the database at the same moment. For a
+    /// fraction of a second after MongoDB has started it has no such moment yet, so
+    /// this waits for the first read. That read also decides the moment, unless
+    /// `audit` is missing: then the next one does.
+    pub(super) fn snapshot(&self) -> MongoResult<ClientSession> {
+        let until = Instant::now() + Duration::from_secs(5);
+        loop {
+            let mut session = self.client.start_session().snapshot(true).run()?;
+            let first = self.db.collection::<Document>("audit");
+            let first = first.find_one(doc! { "_id": rows::key(self.scope) });
+            match first.session(&mut session).run() {
+                Err(error) if expired(&error) && Instant::now() < until => {
+                    thread::sleep(Duration::from_millis(50));
+                }
+                Err(error) => return Err(error),
+                Ok(_) => return Ok(session),
+            }
+        }
     }
 
     /// Why reading stopped after this many rows. If MongoDB no longer has the

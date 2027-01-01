@@ -23,6 +23,7 @@ pub fn command(host: &Fixture) -> Command {
     cmd
 }
 
+#[track_caller]
 pub fn check(host: &Fixture, expected: bool) {
     let output = command(host).arg("--check").output().unwrap();
     assert_eq!(output.status.success(), expected);
