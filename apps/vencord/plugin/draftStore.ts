@@ -10,13 +10,14 @@ const key = ({ accountId, origin, id }: Place) => JSON.stringify([accountId, ori
 
 export function keepDrafts(place: Place, drafts: Drafts) {
     const texts: Drafts = new Map();
-    for (const [channel, { text, reply, attachments, picked, sending, failedNonce }] of drafts) {
-        if (!text) continue;
+    for (const [channel, { text, forum, reply, attachments, picked, sending, failedNonce }] of drafts) {
+        const written = forum && (forum.title || forum.content || Object.values(forum.replies).some(entry => entry.text));
+        if (!text && !written) continue;
         // The host remembers a nonce per member and channel, so sending the same
         // text again cannot post it twice. A reply target or a file is not kept,
         // and without them it would be a different message.
         const nonce = reply || attachments ? undefined : sending?.nonce ?? failedNonce;
-        texts.set(channel, { text, ...picked && { picked }, ...nonce && { failedNonce: nonce } });
+        texts.set(channel, { text, ...written && { forum }, ...picked && { picked }, ...nonce && { failedNonce: nonce } });
     }
     if (texts.size) kept.set(key(place), { place, drafts: texts });
     else kept.delete(key(place));

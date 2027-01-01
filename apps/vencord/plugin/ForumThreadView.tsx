@@ -6,9 +6,10 @@ import { forum as ForumApi } from "./api";
 import { type ForumMessage, type ForumTag, type ForumThread } from "./forum";
 import { isThreadPage, prependReplies, refreshThread, type LoadedThread } from "./forumThreadPages";
 import { ForbiddenResponse, UnauthorizedResponse } from "./chat";
+import type { ReplyDraft } from "./draft";
 import { LoadOlder } from "./LoadOlder";
 import { AutoModBlock } from "./autoModBlock";
-import { RateLimitedResponse, unlessLimited, type ActiveLimit } from "./rateLimit";
+import { limitText, RateLimitedResponse, unlessLimited, type ActiveLimit } from "./rateLimit";
 import { InviteWarning } from "./InviteWarning";
 import { RateLimitNotice } from "./RateLimitNotice";
 import { TimeoutNotice } from "./TimeoutNotice";
@@ -28,12 +29,6 @@ function ThreadMessage({ message, author, rowRef }: { message: ForumMessage; aut
             <p id={id + "-text"}>{message.content}</p>
         </div>
     </li>;
-}
-
-export interface ReplyDraft {
-    text: string;
-    // An attempt that may be retried with the same nonce while the text is the same.
-    attempt?: { key: string; nonce: string; };
 }
 
 export function ForumThreadView({ room, thread, tags, onBack, onMissing, onUpdated, threadReload, limited, waitSeconds, setLimited, draft, update }: {
@@ -191,6 +186,8 @@ export function ForumThreadView({ room, thread, tags, onBack, onMissing, onUpdat
         if (!canReply || busy || waitSeconds) return;
         const text = reply;
         if (!text.trim()) return;
+        // Not the field's maxLength, which counts an emoji as two or more. The host does not.
+        if (Array.from(text).length > 2000) return setError({ threadId: thread.id, message: "Use at most 2,000 characters." });
         const { attempt } = draft;
         const nonce = attempt?.key === text ? attempt.nonce : crypto.randomUUID();
         update(current => ({ ...current, attempt: { key: text, nonce } }));
@@ -234,14 +231,14 @@ export function ForumThreadView({ room, thread, tags, onBack, onMissing, onUpdat
         setBusy(true);
         setError(undefined);
         try {
-            const result = await ForumApi!.forumUpdate(address, origin, id, channel.id, thread.id, body, session!.visit);
+            const result = unlessLimited(await ForumApi!.forumUpdate(address, origin, id, channel.id, thread.id, body, session!.visit));
             updateAttempt.current = undefined;
             onUpdated(result.thread);
             reload.current();
         } catch (err) {
             if (err instanceof UnauthorizedResponse) return revoked();
             session?.check();
-            setError({ threadId: thread.id, message: err instanceof Error ? err.message : "Update failed" });
+            setError({ threadId: thread.id, message: err instanceof RateLimitedResponse ? limitText(err) : err instanceof Error ? err.message : "Update failed" });
             reload.current();
         } finally {
             setBusy(false);
@@ -297,7 +294,7 @@ export function ForumThreadView({ room, thread, tags, onBack, onMissing, onUpdat
         {offline && <div className="ic-status" role="alert">Can’t refresh this thread. <Button size="small" onClick={() => reload.current()}>Retry</Button></div>}
         {errorMessage && <div className="ic-status" role="alert">{errorMessage}</div>}
         {canReply ? <form className="ic-forum-composer" onSubmit={sendReply}>
-            <textarea aria-label="Reply to thread" value={reply} rows={2} maxLength={2000}
+            <textarea aria-label="Reply to thread" value={reply} rows={2}
                 onChange={event => {
                     const { value } = event.target;
                     update(current => ({ ...current, text: value }));

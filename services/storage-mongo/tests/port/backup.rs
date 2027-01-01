@@ -214,7 +214,9 @@ fn a_community_in_use_can_be_saved() {
             "attach-files",
             "message-mentions",
             "message-search",
-            "text-threads"
+            "text-threads",
+            "thread-auto-archive",
+            "thread-members"
         ])
     );
     assert_eq!(manifest["origin"], ORIGIN);
@@ -271,9 +273,15 @@ fn a_community_in_use_can_be_saved() {
     let (path, manifest) = saved(&fixture, &target);
     assert_eq!(
         manifest["upgrades"],
-        json!(["message-mentions", "message-search", "text-threads"])
+        json!([
+            "message-mentions",
+            "message-search",
+            "text-threads",
+            "thread-auto-archive",
+            "thread-members"
+        ])
     );
-    assert_eq!(rows(&path, "upgrades").len(), 3);
+    assert_eq!(rows(&path, "upgrades").len(), 5);
     upgrades.insert_one(finished).run().checked();
 }
 

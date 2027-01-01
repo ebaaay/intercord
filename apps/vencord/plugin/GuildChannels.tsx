@@ -11,12 +11,14 @@ import type { Channel } from "./chat";
 import type { Category as CategoryEntry } from "./memberDirectory";
 import { RowNavigatorProvider, useKeptFocus, useRowNavigator } from "./listNavigator";
 import type { Reads } from "./memberReads";
+import { mentionCount, mentionLabel } from "./unreadBadge";
 
 const BasicChannelRow = findComponentByCodeLazy("renderIcon:", "showUnread:", "trailing:");
 const modes = findCssClassesLazy("modeMuted", "modeUnreadImportant", "modeSelected");
 const TextIcon = findExportedComponentLazy("TextIcon");
 const AnnouncementsIcon = findExportedComponentLazy("AnnouncementsIcon");
 const PinIcon = findExportedComponentLazy("PinIcon");
+const ThreadIcon = findExportedComponentLazy("ThreadIcon");
 
 // The overlay uses buttonProps for the focused element. Top-level aria-current
 // is discarded before it reaches that element.
@@ -39,6 +41,8 @@ interface Props {
     selected: string;
     select: (channel: Channel) => void;
     manage?: ManageChannels;
+    // Channels with something new in a private thread of this member.
+    newThreads?: ReadonlySet<string>;
 }
 
 interface Position { section: number; row: number; }
@@ -101,10 +105,11 @@ function sections(channels: Channel[], categories?: CategoryEntry[]) {
     return [...Array.from(groups, ([key, items]) => ({ key, name: items[0].category, items })), ...listed];
 }
 
-export function GuildChannels({ ids, address, onInvite, read, channels, categories, selected, select, manage }: Props) {
+export function GuildChannels({ ids, address, onInvite, read, channels, categories, selected, select, manage, newThreads }: Props) {
     const [collapsed, setCollapsed] = useState(new Set<string>());
     const groups = sections(channels, categories).map(({ key, name, items }) => ({
-        key, name, items: items.filter(c => c.id === selected || (!collapsed.has(key) && !(read.hideMuted && read.muted.has(c.id))))
+        key, name, // As in Discord, a channel with a mention stays in a closed category, also when muted.
+        items: items.filter(c => c.id === selected || read.mentions?.has(c.id) || (!collapsed.has(key) && !(read.hideMuted && read.muted.has(c.id))))
             .sort((a, b) => Number(read.pinned.has(b.id)) - Number(read.pinned.has(a.id)))
     }));
     const scroller = useRef<Scroller | null>(null);
@@ -164,13 +169,18 @@ export function GuildChannels({ ids, address, onInvite, read, channels, categori
         if (!channel) return null;
         const muted = read.muted.has(channel.id);
         const unread = read.unread.has(channel.id);
+        const mentions = read.mentions?.get(channel.id) ?? 0;
         const showUnread = unread && channel.id !== selected && !muted;
         const Icon = channel.type === "announcement" ? AnnouncementsIcon : TextIcon;
         return <BasicChannelRow key={channel.id} id={"ic-channel-" + channel.id} selected={channel.id === selected}
-            text={channel.name} aria-label={`${showUnread ? "unread, " : ""}${channel.name} (${kinds[channel.type] ?? "text"} channel)`}
+            text={channel.name} aria-label={`${mentions ? mentionLabel(mentions) + ", " : showUnread ? "unread, " : ""}${newThreads?.has(channel.id) ? "new messages in a thread, " : ""}${channel.name} (${kinds[channel.type] ?? "text"} channel)`}
             aria-current={channel.id === selected ? "page" : undefined} className={classes("ic-channel", muted && modes.modeMuted, showUnread && modes.modeUnreadImportant)}
             showUnread={showUnread}
-            trailing={read.pinned.has(channel.id) && <PinIcon size="xs" color="currentColor" aria-hidden />}
+            trailing={<>
+                {read.pinned.has(channel.id) && <PinIcon size="xs" color="currentColor" aria-hidden />}
+                {newThreads?.has(channel.id) && <span className="ic-thread-mark" aria-hidden><ThreadIcon size="xs" color="currentColor" /></span>}
+                {mentions > 0 && <span className="ic-mention-count" aria-hidden>{mentionCount(mentions)}</span>}
+            </>}
             onContextMenu={(event: MouseEvent) => openChannelMenu(event, { address, channel, read, unread, onInvite, manage })}
             renderIcon={(className: string) => <Icon size="custom" width={20} height={20} className={className} color="currentColor" aria-hidden />}
             onClick={() => select(channel)} />;

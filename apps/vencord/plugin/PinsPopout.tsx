@@ -10,7 +10,7 @@ import { forumMemberName } from "./memberProfile";
 import { escapeFirst } from "./messageKeys";
 import type { PinsPage } from "./membershipPins";
 import { type Names, namedText } from "./mentions";
-import { RateLimitedResponse, unlessLimited } from "./rateLimit";
+import { limitText, RateLimitedResponse, unlessLimited } from "./rateLimit";
 import { whenPopupsClosed } from "./rowFocus";
 import type { Room } from "./room";
 import { jumpToMessage } from "./searchQuery";
@@ -33,10 +33,7 @@ function Preview({ message, people, pictures, names }: { message: Message; peopl
 }
 
 function pinError(error: unknown) {
-    if (error instanceof RateLimitedResponse) {
-        const seconds = Math.ceil(error.limited.retryAfterMs / 1000);
-        return `Too many requests. Try again in ${seconds} ${seconds === 1 ? "second" : "seconds"}.`;
-    }
+    if (error instanceof RateLimitedResponse) return limitText(error);
     return "Couldn’t confirm the pin change. Check pinned messages and try again.";
 }
 
@@ -57,7 +54,7 @@ export function usePins(room: Room, messages: Message[] | undefined, allowed: bo
         return () => { available.current = false; };
     }, [enabled]);
     const dialog = useRef<{ key: string; id?: string; action: string; } | undefined>(undefined);
-    const writing = useRef(false);
+    const writing = useMemo(() => new Set<string>(), []);
     const restore = () => anchor.current?.querySelector<HTMLElement>('button, [role="button"]')?.focus();
     const close = (focus = true) => {
         setOpen(false);
@@ -98,8 +95,8 @@ export function usePins(room: Room, messages: Message[] | undefined, allowed: bo
     }, [allowedNow, enabled]);
 
     async function write(message: Message, pinned: boolean) {
-        if (!memberPins || !visit || writing.current) return;
-        writing.current = true;
+        if (!memberPins || !visit || writing.has(message.id)) return;
+        writing.add(message.id);
         try {
             const result = unlessLimited(await memberPins.pin(address, server.origin, server.id, channel.id, visit, message.id, pinned));
             if (result === "full") showToast({ variant: "critical", text: "This channel has reached the limit of 250 pinned messages." });
@@ -111,7 +108,7 @@ export function usePins(room: Room, messages: Message[] | undefined, allowed: bo
             session?.check();
             showToast({ variant: "critical", text: pinError(error) });
         } finally {
-            writing.current = false;
+            writing.delete(message.id);
             refresh();
             setReload(value => value + 1);
         }

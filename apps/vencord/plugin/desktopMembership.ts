@@ -1,5 +1,5 @@
 import type { IconCommunity } from "./communityIconCache";
-import { type Connection, BadRequestResponse, createChat, ForbiddenResponse, NonceConflict, NotFoundResponse, type Removal, UnauthorizedResponse, UnavailableResponse } from "./chat";
+import { type Connection, BadRequestResponse, createChat, ForbiddenResponse, FullResponse, NonceConflict, NotFoundResponse, type Removal, UnauthorizedResponse, UnavailableResponse } from "./chat";
 import { createHostSessionCoordinator } from "./hostSessionCoordinator";
 import { parseOffer, type WireFormat } from "./identityWire";
 import type { Profile } from "./memberProfile";
@@ -20,6 +20,7 @@ import { createModeration, type ModerationAction } from "./membershipModeration"
 import { createOwnership } from "./membershipOwnership";
 import { createAutoMod, type AutoModSave } from "./membershipAutoMod";
 import { type AuditQuery, createAudit } from "./membershipAudit";
+import { allowedThreadRequest } from "./membershipThreads";
 import { createSearch, type SearchQuery } from "./membershipSearch";
 import { createReadState, READ_FLUSH_MS, type ReadMark } from "./membershipReadState";
 import { createRenewal } from "./membershipRenewal";
@@ -195,6 +196,8 @@ function session(route: Driver, owner: Owner, target: Destination) {
                         return result;
                     } catch (error) {
                         if (error instanceof Error && error.message === "Upload stopped") throw error;
+                        const forum = parseMemberForumRequest(id, request.method, path, write?.body);
+                        const threadMembers = allowedThreadRequest(id, request.method, path, write?.body);
                         // Attachment denial can mean a missing file or a channel
                         // permission change. A message or forum write can race
                         // with a lock or a role change, and one channel or forum
@@ -202,7 +205,7 @@ function session(route: Driver, owner: Owner, target: Destination) {
                         if (error instanceof ForbiddenResponse &&
                             (path.startsWith(base + "/channels/") || path === base + "/attachments" || path.startsWith(base + "/attachments/") ||
                                 write && /^\/v1\/channels\/[^/]+\/messages$/.test(path) ||
-                                parseMemberForumRequest(id, request.method, path, write?.body))) throw error;
+                                forum || threadMembers)) throw error;
                         if (error instanceof ForbiddenResponse || error instanceof UnauthorizedResponse) {
                             stop("disconnected");
                             throw new ForbiddenResponse("Member access revoked");
@@ -210,7 +213,11 @@ function session(route: Driver, owner: Owner, target: Destination) {
                         if (error instanceof AutoModBlock || error instanceof NonceConflict || error instanceof BadRequestResponse ||
                             error instanceof RateLimitedResponse) throw error;
                         // The open thread closes, and nothing else does.
-                        if (error instanceof NotFoundResponse && !write && parseMemberForumRequest(id, "GET", path) === "forum-thread") throw error;
+                        // So does the message that a new thread would start from.
+                        if (error instanceof NotFoundResponse && (forum === "forum-thread" || threadMembers ||
+                            forum === "forum-post" && write?.body && "source" in write.body)) throw error;
+                        // A channel or private thread that can hold no more says so without a wait.
+                        if (error instanceof FullResponse && write && (forum || threadMembers)) throw new FullResponse("Member request failed");
                     }
                     throw new Error("Member request failed");
                 }
@@ -695,13 +702,13 @@ export function createDesktopMembership(driver: Driver) {
             if (!session || status?.state !== "active") throw new Error("No member session");
             return session.search(status.memberId, fields);
         },
-        readState(sender: Sender, visit: string) {
+        readState(sender: Sender, visit: string, mentions = false) {
             const session = find(sender, visit)?.session;
             const status = session?.status();
             if (!session || status?.state !== "active") return Promise.reject(new Error("No member session"));
-            return session.readState(status.memberId);
+            return session.readState(status.memberId, mentions);
         },
-        markRead(sender: Sender, visit: string, revision: number, marks: ReadMark[]) {
+        markRead(sender: Sender, visit: string, revision: number, marks: ReadMark[], mentions = false) {
             const owner = find(sender, visit);
             // Only read marks can outlive the visit, even after reattachment.
             const active = owners.get(sender)?.session;
@@ -710,7 +717,7 @@ export function createDesktopMembership(driver: Driver) {
             const session = owner?.session ?? hidden;
             const status = session?.status();
             if (!session || status?.state !== "active") return Promise.reject(new Error("No member session"));
-            return session.markRead(status.memberId, revision, marks, hidden?.readFlushes.get(visit));
+            return session.markRead(status.memberId, revision, marks, mentions, hidden?.readFlushes.get(visit));
         },
         watch(sender: Sender, visit: string, path: string, handlers: MemberLiveHandlers) {
             const owner = find(sender, visit);

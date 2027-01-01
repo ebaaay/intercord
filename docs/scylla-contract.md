@@ -155,6 +155,41 @@ it. A conditional batch on `pinned` and `last` keeps the limit and gives each pi
 its own time. The log rows come after it, as for reactions. Readers ignore the
 pin of a deleted message, and the repair worker removes it.
 
+## Polls
+
+```sql
+CREATE TABLE polls (
+    origin text,
+    community text,
+    channel text,
+    message_id text,
+    question text static,
+    answers frozen<list<tuple<text, text>>> static,
+    multiple boolean static,
+    ends_at timestamp static,
+    ended_at timestamp static,
+    counts frozen<list<bigint>> static,
+    voters bigint static,
+    member text,
+    chosen frozen<set<int>>,
+    at timestamp,
+    PRIMARY KEY ((origin, community, channel, message_id), member)
+);
+```
+
+One partition holds a poll and its votes, at most one row per member. A page reads
+the static columns and the reader's own row.
+
+- A vote is a conditional batch of the member's row and the counts, on the
+  condition that `counts` and `voters` are what was read and `ended_at` is null.
+  The end is a conditional update of `ended_at`. Both are decided in one
+  partition, so no vote follows the end.
+- The message is in another partition. Write the poll first and the message after
+  it, so that nobody sees a poll as plain text. A repair worker removes a poll
+  whose message never came. A deletion marks the message first, and readers ignore
+  the poll of a deleted message, as for reactions.
+- The log row comes after the batch and must be repeatable, as for reactions.
+
 ## Mentions
 
 A page needs the mentions of its messages, and counting needs the messages of one
@@ -165,6 +200,27 @@ the position in the partitions of each target and channel, and a message with tw
 targets of the member counts once. The second table is written after the message and
 can be left behind, so a reader ignores a row whose message is gone or has another
 edit time.
+
+## Webhooks
+
+```sql
+CREATE TABLE webhooks (
+    origin text,
+    community text,
+    webhook text,
+    channel text,
+    name text,
+    digest blob,
+    creator text,
+    created_at timestamp,
+    PRIMARY KEY ((origin, community), webhook)
+);
+```
+
+One partition holds the webhooks of a community, and a list reads all of it. The
+limit of 15 in a channel needs a conditional update on a counter for that channel.
+Removing a channel marks it first and then deletes its webhooks. Readers ignore a
+webhook of a removed channel, and a repair worker deletes what is left.
 
 ## Message search
 
@@ -244,6 +300,16 @@ One row per community with a revision, read by its key for every text that a
 member writes. A save replaces it only at the revision that was read, in one
 transaction with its receipt, the audit log entries and the shared write fence.
 An adapter must refuse texts while it cannot read the row.
+
+## Scheduled events
+
+One partition per community with a row for each of the at most 100 events that
+have not ended. A list reads the whole partition. A change replaces the row only at
+the revision that was read, in one transaction with its receipt, the audit log
+entry and the shared write fence. Interested members can be a set in the row,
+because a community has at most 256 members. An adapter without a transaction over
+the channels and members must leave out events of a deleted channel and the
+interest of former members when it reads.
 
 ## Audit log
 

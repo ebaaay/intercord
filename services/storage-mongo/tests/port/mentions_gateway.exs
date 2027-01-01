@@ -90,8 +90,8 @@ end
 frame = fn s, wait ->
   case :gen_tcp.recv(s, 2, wait) do
     {:ok, <<_::4, 1::4, 0::1, n::7>>} ->
-      n = if n == 126, do: (fn {:ok, <<n::16>>} -> n end).(:gen_tcp.recv(s, 2, 1000)), else: n
-      {:ok, d} = :gen_tcp.recv(s, n, 1000)
+      n = if n == 126, do: (fn {:ok, <<n::16>>} -> n end).(:gen_tcp.recv(s, 2, 5000)), else: n
+      {:ok, d} = :gen_tcp.recv(s, n, 5000)
       Jason.decode!(d)
 
     {:error, :timeout} ->
@@ -132,6 +132,40 @@ drain = fn drain, s, ms, acc ->
   end
 end
 
+# Wait until this is true of the feed.
+feed = fn feed, n, ready? ->
+  unless ready?.(:sys.get_state(UnreadFeed)) do
+    assert n > 0, "the feed did not get there: #{inspect(:sys.get_state(UnreadFeed))}"
+    Process.sleep(20)
+    feed.(feed, n - 1, ready?)
+  end
+end
+
+followed = fn sockets -> feed.(feed, 500, &(map_size(&1.sockets) == sockets)) end
+
+idle = &(&1.check == nil and &1.waiting == %{} and MapSet.size(&1.resting) == 0)
+
+# Exactly these frames, however long the worker takes. Once the feed has nothing
+# left to announce, silence means that there is no more. Returns when the last
+# expected frame was there.
+heard = fn s, expected ->
+  frames = for _ <- expected, do: frame.(s, 5000)
+  at = System.monotonic_time(:millisecond)
+  feed.(feed, 1_000, idle)
+  assert frames ++ drain.(drain, s, 200, []) == expected
+  at
+end
+
+# The feed hears of all these posts at once, as in a burst on a fast machine.
+# Returns when that was.
+burst = fn posts ->
+  :ok = :sys.suspend(UnreadFeed)
+  posts.()
+  at = System.monotonic_time(:millisecond)
+  :ok = :sys.resume(UnreadFeed)
+  at
+end
+
 post = fn token, channel, nonce, text, extra ->
   http.(
     token,
@@ -155,11 +189,11 @@ at = "<@#{bob_id}>"
 
 b = open.(bob, %{op: "unread", mentions: true})
 a = open.(ann, %{op: "unread"})
-Process.sleep(300)
+followed.(2)
 
 assert post.(owner, "general", "g-1", "hi #{at}", %{}) == "msg-1"
-assert drain.(drain, b, 1300, []) == [unread.("msg-1", 1)]
-assert drain.(drain, a, 100, []) == [unread.("msg-1", nil)]
+heard.(b, [unread.("msg-1", 1)])
+heard.(a, [unread.("msg-1", nil)])
 IO.puts("Gateway one mention: ok")
 
 marked =
@@ -177,18 +211,23 @@ marked =
 
 assert marked["positions"] == [%{"channel" => "general", "message" => "msg-1", "mentions" => 0}]
 
-post.(owner, "general", "g-2", "plain", %{})
-post.(owner, "general", "g-3", at, %{})
-post.(owner, "general", "g-4", at, %{})
-assert post.(bob, "general", "g-5", "my own", %{}) == "msg-5"
-assert drain.(drain, b, 1300, []) == [unread.("msg-2", nil), unread.("msg-5", 2)]
-assert drain.(drain, a, 100, []) == [unread.("msg-2", nil), unread.("msg-5", nil)]
+began =
+  burst.(fn ->
+    post.(owner, "general", "g-2", "plain", %{})
+    post.(owner, "general", "g-3", at, %{})
+    post.(owner, "general", "g-4", at, %{})
+    assert post.(bob, "general", "g-5", "my own", %{}) == "msg-5"
+  end)
+
+# The first is announced at once, the others after the channel's pause.
+assert heard.(b, [unread.("msg-2", nil), unread.("msg-5", 2)]) - began >= 1_000
+heard.(a, [unread.("msg-2", nil), unread.("msg-5", nil)])
 assert [%{"mentions" => 2}] = state.()["positions"]
 IO.puts("Gateway burst with own post: ok")
 
 post.(ann, "general", "g-6", "reply", %{replyTo: "msg-5", mentionAuthor: true})
-assert drain.(drain, b, 1300, []) == [unread.("msg-6", 1)]
-_ = drain.(drain, a, 100, [])
+heard.(b, [unread.("msg-6", 1)])
+heard.(a, [])
 rows = http.(ann, "GET", "/channels/general/messages?with=mentions", nil, 200)["messages"]
 only = %{"everyone" => false, "members" => [bob_member], "roles" => []}
 assert Enum.map(rows, & &1["mentions"]) == [only, nil, only, only, nil, only]
@@ -206,7 +245,7 @@ assert Enum.all?(
 IO.puts("Gateway reply, page, directory: ok")
 
 post.(owner, "other", "o-1", "secret #{at}", %{})
-assert drain.(drain, b, 1300, []) == []
+heard.(b, [])
 refute Enum.any?(state.()["positions"], &(&1["channel"] == "other"))
 IO.puts("Gateway hidden channel silent: ok")
 
@@ -226,17 +265,23 @@ end
 
 read_all.("msg-6")
 assert post.(owner, "general", "g-1", "hi #{at}", %{}) == "msg-1"
-assert drain.(drain, b, 1300, []) == [unread.("msg-1", nil)]
+heard.(b, [unread.("msg-1", nil)])
 
-assert post.(owner, "general", "g-7", "plain", %{}) == "msg-7"
-assert post.(owner, "general", "g-8", "plain", %{}) == "msg-8"
-assert post.(owner, "general", "g-1", "hi #{at}", %{}) == "msg-1"
-assert drain.(drain, b, 1300, []) == [unread.("msg-7", nil), unread.("msg-8", nil)]
+burst.(fn ->
+  assert post.(owner, "general", "g-7", "plain", %{}) == "msg-7"
+  assert post.(owner, "general", "g-8", "plain", %{}) == "msg-8"
+  assert post.(owner, "general", "g-1", "hi #{at}", %{}) == "msg-1"
+end)
 
-assert post.(owner, "general", "g-9", "plain", %{}) == "msg-9"
-assert post.(owner, "general", "g-10", "plain", %{}) == "msg-10"
-assert post.(bob, "general", "g-11", "own", %{}) == "msg-11"
-assert drain.(drain, b, 1300, []) == [unread.("msg-9", nil)]
+heard.(b, [unread.("msg-7", nil), unread.("msg-8", nil)])
+
+burst.(fn ->
+  assert post.(owner, "general", "g-9", "plain", %{}) == "msg-9"
+  assert post.(owner, "general", "g-10", "plain", %{}) == "msg-10"
+  assert post.(bob, "general", "g-11", "own", %{}) == "msg-11"
+end)
+
+heard.(b, [unread.("msg-9", nil)])
 assert [%{"mentions" => 0}] = read_all.("msg-11")["positions"]
 
 :ok = :gen_tcp.close(b)
@@ -244,7 +289,7 @@ assert [%{"mentions" => 0}] = read_all.("msg-11")["positions"]
 :atomics.put(offset, 1, 62_000)
 {:ok, _} = Supervisor.restart_child(supervisor, UnreadFeed)
 b = open.(bob, %{op: "unread", mentions: true})
-Process.sleep(300)
+followed.(1)
 
 for {nonce, text, message} <- [
       {"g-1", "hi #{at}", "msg-1"},
@@ -252,12 +297,13 @@ for {nonce, text, message} <- [
       {"g-4", at, "msg-4"}
     ] do
   assert post.(owner, "general", nonce, text, %{}) == message
-  assert drain.(drain, b, 1300, []) == [unread.(message, nil)]
+  heard.(b, [unread.(message, nil)])
 end
 
 :atomics.put(offset, 1, 0)
 assert {:ok, _} = MemberStore.request(revoke)
 post.(owner, "general", "g-12", at, %{})
-refute Enum.any?(drain.(drain, b, 1300, []), &(&1["op"] == "unread"))
+feed.(feed, 1_000, idle)
+refute Enum.any?(drain.(drain, b, 200, []), &(&1["op"] == "unread"))
 assert state.()["positions"] == []
 IO.puts("Gateway right taken away: ok")
