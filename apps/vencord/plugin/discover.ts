@@ -94,6 +94,9 @@ export async function resolveCommunity(address: string, getJson: GetJson) {
         }
         forumPagination = { version: 1 };
     }
+    // Private threads bring public ones in text channels with them, and both need pages.
+    const capable = (name: string) => record(metadata) && record(metadata[name]) && metadata[name].version === 1 && Object.keys(metadata[name]).length === 1;
+    const privateThreads = !!memberDirectory && !!forumPagination && capable("privateThreads");
     // An unknown version hides the invite screens. The rest still works.
     let invites: { version: 1; } | undefined;
     if (record(metadata) && record(metadata.invites) && metadata.invites.version === 1 &&
@@ -110,6 +113,11 @@ export async function resolveCommunity(address: string, getJson: GetJson) {
         Object.keys(metadata.unreadNotices).length === 1) {
         unreadNotices = { version: 1 };
     }
+    // Whoever reads which messages mention them can also be told how many are unread.
+    const memberMentions = !!memberMessageActions && !!memberDirectory && record(metadata) && record(metadata.memberMentions) &&
+        metadata.memberMentions.version === 1 && Object.keys(metadata.memberMentions).length === 1;
+    const memberMentionCounts = memberMentions && !!readState && record(metadata.memberMentionCounts) &&
+        metadata.memberMentionCounts.version === 1 && Object.keys(metadata.memberMentionCounts).length === 1;
     let memberTyping: { version: 1; } | undefined;
     if (record(metadata) && record(metadata.memberTyping) && metadata.memberTyping.version === 1 &&
         Object.keys(metadata.memberTyping).length === 1 && membership) {
@@ -124,9 +132,15 @@ export async function resolveCommunity(address: string, getJson: GetJson) {
         ...memberMessageActions && { memberMessageActions }, ...forumPagination && { forumPagination },
         ...memberMessageActions && record(metadata) && record(metadata.memberPins) && metadata.memberPins.version === 1 &&
             Object.keys(metadata.memberPins).length === 1 && { memberPins: { version: 1 as const } },
+        ...memberMessageActions && record(metadata) && record(metadata.memberPolls) && metadata.memberPolls.version === 1 &&
+            Object.keys(metadata.memberPolls).length === 1 && { memberPolls: { version: 1 as const } },
+        ...privateThreads && { privateThreads: { version: 1 as const } },
+        ...privateThreads && memberMessageActions && capable("messageThreads") && { messageThreads: { version: 1 as const } },
+        ...privateThreads && capable("threadRights") && { threadRights: { version: 1 as const } },
+        ...privateThreads && capable("threadAutoArchive") && { threadAutoArchive: { version: 1 as const } },
+        ...privateThreads && capable("privateThreadNotices") && { privateThreadNotices: { version: 1 as const } },
         // Names come only with the member directory.
-        ...memberMessageActions && memberDirectory && record(metadata) && record(metadata.memberMentions) && metadata.memberMentions.version === 1 &&
-            Object.keys(metadata.memberMentions).length === 1 && { memberMentions: { version: 1 as const } },
+        ...memberMentions && { memberMentions: { version: 1 as const } }, ...memberMentionCounts && { memberMentionCounts: { version: 1 as const } },
         ...memberMessageReactions && { memberMessageReactions },
         ...invites && { invites },
         ...membership && record(metadata) && record(metadata.memberSearch) && metadata.memberSearch.version === 1 &&

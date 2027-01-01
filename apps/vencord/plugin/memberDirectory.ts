@@ -4,7 +4,7 @@
 // A request names the digests held here and the answer has only what differs,
 // so one kind of request covers "nothing changed", a delta and more pages.
 // See docs/member-directory.md. The guest lab uses parseChannels in chat.ts.
-import type { Channel, Directory, Member, Role } from "./chat";
+import type { Channel, Directory, Member, Role, ThreadRights } from "./chat";
 import { parseForumConfig } from "./forum";
 import { memberLabels, type Profile, profileOf } from "./memberProfile";
 import { color, identifier, nameColor, record, snowflake } from "./validation";
@@ -142,6 +142,14 @@ function forumConfig(value: unknown) {
 // Kinds that a newer host may add have no view here, so they are left out.
 const kinds = new Set<unknown>(["category", "text", "announcement", "forum", "voice"]);
 
+const threadRights = ["canCreatePublicThreads", "canCreatePrivateThreads", "canSendInThreads", "canManageThreads"] as const;
+
+// All four, or none from a host that does not tell them.
+function parseThreadRights(doc: Record<string, unknown>): ThreadRights {
+    if (!threadRights.some(name => doc[name] !== undefined)) return {};
+    return Object.fromEntries(threadRights.map(name => [name, flag(doc[name])]));
+}
+
 function parseChannel(doc: Record<string, unknown>, categories: Map<string, string>): Channel {
     const id = identifier(doc.id);
     const categoryId = doc.categoryId === null ? undefined : identifier(doc.categoryId);
@@ -159,7 +167,8 @@ function parseChannel(doc: Record<string, unknown>, categories: Map<string, stri
                 ...base, type: doc.type, canSend: flag(doc.canSend),
                 ...doc.canAttach !== undefined && { canAttach: flag(doc.canAttach) },
                 ...doc.canReact !== undefined && { canReact: flag(doc.canReact) },
-                ...doc.canMentionAll !== undefined && { canMentionAll: flag(doc.canMentionAll) }
+                ...doc.canMentionAll !== undefined && { canMentionAll: flag(doc.canMentionAll) },
+                ...parseThreadRights(doc)
             };
         case "forum":
             return {
@@ -310,12 +319,13 @@ export function projectDirectory({ head, latest, members }: DirectoryState): Dir
 }
 
 // `keep` receives what has arrived so far, and nothing once it is complete.
-// `roleIds` asks for what a mention needs. Hosts without mentions refuse it.
+// `roleIds` asks for what a mention needs and `rights` for what this member may do
+// with threads. Hosts without them refuse it.
 export async function readMemberDirectory(held: DirectoryState | undefined, get: (query: string) => Promise<unknown>,
-    keep: (state?: DirectoryState) => void = () => {}, roleIds = false) {
+    keep: (state?: DirectoryState) => void = () => {}, roleIds = false, rights = false) {
     let state = held ?? empty;
     for (let round = 0; round < MAX_ROUNDS; round++) {
-        const query = [state.digests.some(digest => digest !== NOTHING) && "known=" + state.digests.join(""), roleIds && "roleIds=true"]
+        const query = [state.digests.some(digest => digest !== NOTHING) && "known=" + state.digests.join(""), roleIds && "roleIds=true", rights && "threadRights=true"]
             .filter(Boolean).join("&");
         const next = applyDirectory(state, await get(query && "?" + query));
         ({ state } = next);
@@ -328,5 +338,5 @@ export async function readMemberDirectory(held: DirectoryState | undefined, get:
 export function allowedDirectoryPath(communityId: string, path: string) {
     const directory = "/v1/communities/" + communityId + "/directory";
     return path === directory || path.startsWith(directory + "?") &&
-        /^(?:known=[A-Za-z0-9_-]{1056}(?:&roleIds=true)?|roleIds=true)$/.test(path.slice(directory.length + 1));
+        /^(?=.)(?:known=[A-Za-z0-9_-]{1056}(?:&|$))?(?:roleIds=true(?:&|$))?(?:threadRights=true)?$(?<!&)/.test(path.slice(directory.length + 1));
 }

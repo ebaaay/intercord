@@ -1,5 +1,6 @@
 // Reactions to a channel's messages. The host decides; docs/server-design.md has
 // the rules. Nothing here is an emoji of the community: only Unicode.
+import { validMember } from "./membershipFeature";
 import { record } from "./validation";
 
 export interface Reaction { emoji: string; count: number; me: boolean; }
@@ -33,15 +34,59 @@ export function reactionPath(messages: string, id: string, emoji: unknown) {
     return `${messages}/${id}/reactions/${encodeURIComponent(emoji)}/@me`;
 }
 
-export function reactionTarget(rest: string) {
-    const match = /^\/msg-[1-9][0-9]{0,18}\/reactions\/([^/?#]{1,192})\/@me$/.exec(rest);
+// One spelling only, the one that encodeURIComponent makes.
+function encodedEmoji(text: string) {
     try {
-        const emoji = match && decodeURIComponent(match[1]);
-        // One spelling only, the one that reactionPath makes.
-        return !!match && validEmoji(emoji) && encodeURIComponent(emoji) === match[1];
+        const emoji = decodeURIComponent(text);
+        return validEmoji(emoji) && encodeURIComponent(emoji) === text;
     } catch {
         return false;
     }
+}
+
+export function reactionTarget(rest: string) {
+    const match = /^\/msg-[1-9][0-9]{0,18}\/reactions\/([^/?#]{1,192})\/@me$/.exec(rest);
+    return !!match && encodedEmoji(match[1]);
+}
+
+// Who reacted with one emoji. The host names 100 members at a time.
+export interface ReactorsPage { members: string[]; next?: string; }
+
+const MAX_REACTORS = 100;
+
+export function reactorsPath(messages: string, id: string, emoji: unknown, after?: unknown) {
+    if (!validEmoji(emoji) || after !== undefined && !validMember(after)) throw new Error("Invalid reaction request");
+    return `${messages}/${id}/reactions/${encodeURIComponent(emoji)}` + (after === undefined ? "" : "?after=" + after);
+}
+
+export function reactorsTarget(rest: string) {
+    const match = /^\/msg-[1-9][0-9]{0,18}\/reactions\/([^/?#]{1,192})(?:\?after=(.*))?$/s.exec(rest);
+    return !!match && encodedEmoji(match[1]) && (match[2] === undefined || validMember(match[2]));
+}
+
+export function parseReactors(doc: unknown, after = ""): ReactorsPage {
+    if (!record(doc) || Object.keys(doc).length !== 2 || typeof doc.more !== "boolean" || !Array.isArray(doc.members) ||
+        doc.members.length > MAX_REACTORS || doc.more && doc.members.length !== MAX_REACTORS) throw new Error("Invalid reaction members");
+    let last = after;
+    const members = doc.members.map(member => {
+        // In the order of the IDs, so that no page can bring somebody again.
+        if (!validMember(member) || member <= last) throw new Error("Invalid reaction members");
+        return last = member;
+    });
+    return { members, ...doc.more && { next: last } };
+}
+
+// As a moderator: one member's reaction, or without an emoji all of the message.
+export function removalPath(messages: string, id: string, emoji?: unknown, member?: unknown) {
+    const all = `${messages}/${id}/reactions`;
+    if (emoji === undefined && member === undefined) return all;
+    if (!validEmoji(emoji) || !validMember(member)) throw new Error("Invalid reaction request");
+    return `${all}/${encodeURIComponent(emoji)}/${member}`;
+}
+
+export function removalTarget(rest: string) {
+    const match = /^\/msg-[1-9][0-9]{0,18}\/reactions(?:\/([^/?#]{1,192})\/([^/?#]+))?$/.exec(rest);
+    return !!match && (match[1] === undefined || encodedEmoji(match[1]) && validMember(match[2]));
 }
 
 // Whether an emoji that nobody used here yet still has a place.

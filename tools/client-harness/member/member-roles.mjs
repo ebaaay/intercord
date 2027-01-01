@@ -135,7 +135,7 @@ export async function run({operators: [host], openSecond, ...first}) {
         await client.eventually(() => !!notice(screen, from, "event", "update"), true,
           "The owner fixture's role change must invalidate both live catalogs");
         const after = notice(screen, from, "event", "update").sequence;
-        const fresh = await result(await direct(via(screen), "/directory?roleIds=true"), 200, "The changed directory must be readable");
+        const fresh = await result(await direct(via(screen), "/directory?roleIds=true&threadRights=true"), 200, "The changed directory must be readable");
         assert.ok(fresh.digests, "The full directory must have digests");
         await client.eventually(async () => {
           await client.page.clock.runFor(100);
@@ -192,6 +192,8 @@ export async function run({operators: [host], openSecond, ...first}) {
         actions.splice(-1, 0, "Delete Message");
         actions.push("Pin Message");
       }
+      // Nor do they give the member the rights for threads, which the owner always has.
+      if (client === admin) actions.splice(actions.indexOf("Copy Text"), 0, "Create Thread");
       assert.ok(JSON.stringify(await client.menuItems()) === JSON.stringify(actions), "Role message menu disagreed with the fixture");
       await client.closeMenu();
     } else {
@@ -226,7 +228,7 @@ export async function run({operators: [host], openSecond, ...first}) {
   async function hiddenControls(absent) {
     const fallback = '.ic-community [role="region"][aria-label="general (channel)"]';
     const permitted = [".ic-channel", ".ic-community .ic-members", fallback, `${fallback} :is(.ic-composer, .ic-message, [role=log])`];
-    const extra = [".ic-community :is([role=region], [role=log])", ".ic-message-menu", '[aria-label="Send message"]', '[aria-label="Attach files"]'];
+    const extra = [".ic-community :is([role=region], [role=log])", ".ic-message-menu", '[aria-label="Send message"]', '[aria-label="Attach files"], [aria-label="More message options"]'];
     const state = () => memberPageState(member.page, {absent, permitted, extra});
     await member.eventually(async () => (await state()).controls, 0,
       "Channel revocation must clear the transcript, composer and channel controls from the page", 2000);

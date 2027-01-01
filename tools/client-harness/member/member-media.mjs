@@ -24,6 +24,12 @@ const route = row => row.path.split("?")[0];
 const file = (name, buffer, mimeType = "text/plain") => ({name, buffer, mimeType});
 const png = file("fixture-media-pixel.png", Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==", "base64"), "image/png");
+// Two frames of one pixel each, on a canvas that is large enough to point at.
+const animation = file("fixture-media-animation.gif", Buffer.concat([
+  Buffer.from("GIF89a"), Buffer.from("c800c800800000ff00000000ff", "hex"),
+  Buffer.from("21ff0b", "hex"), Buffer.from("NETSCAPE2.0"), Buffer.from("0301000000", "hex"),
+  ...["44", "4c"].map(pixel => Buffer.from(`21f904000a0000002c0000000001000100000202${pixel}0100`, "hex")), Buffer.from(";")
+]), "image/gif");
 const maxBytes = 1_048_576;
 const note = file("fixture-media-note.txt", Buffer.alloc(maxBytes, "Attachment bytes, not the message text.\n"));
 const large = file("fixture-media-oversize.txt", Buffer.alloc(maxBytes + 1, 65));
@@ -135,7 +141,8 @@ export async function run({operators: [host], openSecond, ...first}) {
   const names = [png, note].map(sample => sample.name);
   host.rememberMedia(...names, large.name, ...queued.map(sample => sample.name));
   const mediaRow = client => client.page.locator(".ic-history li[id^='ic-post-']").filter({hasText: post});
-  const attach = member.page.getByLabel("Attach files", {exact: true});
+  // The host has polls, so the plus button opens a menu.
+  const attach = member.page.getByLabel("More message options", {exact: true});
   const send = button(member.page, "Send with attachments");
   const selected = () => member.page.getByRole("list", {name: "Selected attachments"}).locator("bdi").allTextContents();
   const complaint = member.page.getByRole("alert").filter({hasText: /Choose up to 2 nonempty files, each no larger than 1 MiB/});
@@ -143,7 +150,8 @@ export async function run({operators: [host], openSecond, ...first}) {
     const dialog = member.page.waitForEvent("filechooser");
     dialog.catch(() => {});
     await attach.click();
-    const picker = await dialog.catch(() => { throw new Error("Attach files must open the native file picker"); });
+    await member.page.getByRole("menuitem", {name: "Upload a File", exact: true}).click();
+    const picker = await dialog.catch(() => { throw new Error("Upload a File must open the native file picker"); });
     await picker.setFiles(samples);
   }
   async function openRoom(client) {
@@ -151,7 +159,7 @@ export async function run({operators: [host], openSecond, ...first}) {
     await client.eventually(() => client.rows.count(), 1, "The media room must start with just its anchor");
   }
   await Promise.all([openRoom(admin), openRoom(member)]);
-  await see(attach, "The signed-in member must be offered Attach files in the media room");
+  await see(attach, "The signed-in member must be offered the plus menu in the media room");
   for (const screen of [first, second]) {
     await watching(screen);
     await screen.client.page.clock.install();
@@ -185,9 +193,16 @@ export async function run({operators: [host], openSecond, ...first}) {
 
   const deny = (from, to) => host.deny(channel, String(from), String(to));
   const rights = async (write, offered, check = async () => {}) => live([second], write, isCatalog, directory, async () => {
-    await member.eventually(() => attach.count(), offered ? 1 : 0, "The attachment action must match current permissions");
+    // Where uploads are not allowed, the menu may still offer polls. The picker is there only for uploads.
+    await member.eventually(() => member.page.locator('.ic-composer input[type="file"]').count(), offered ? 1 : 0, "The attachment action must match current permissions");
     await check();
   }, {spread: 2000});
+  async function offers(expected) {
+    await attach.click();
+    assert.deepEqual(await member.menuItems(), expected, "The plus menu must match current permissions");
+    await member.closeMenu();
+  }
+  await offers(["Upload a File", "Create Poll"]);
   const attachBit = 1 << 15, viewBit = 1 << 10;
   await rights(() => deny(0, attachBit), false, async () => {
     assert.equal(await member.composer.innerText(), post, "Revoking only file uploads must leave the typed draft usable");
@@ -195,6 +210,7 @@ export async function run({operators: [host], openSecond, ...first}) {
   });
   await answer(await upload(note), 403, "The host must deny direct upload without ATTACH_FILES");
   await unchanged(beforeCount, "Revoked upload permission must not allow storage");
+  await offers(["Create Poll"]);
   await rights(() => deny(attachBit, 0), true);
   async function moderate(path, extra = {}) {
     const current = (await owner.directory()).members.find(row => row.id === target.id);
@@ -402,4 +418,44 @@ export async function run({operators: [host], openSecond, ...first}) {
   await refused(deleted.auth, 403, "A fresh session must not retrieve a deleted file");
   deleted.close();
   await refused(adminAuth, 403, "Deletion must also close the file for the site owner");
+
+  host.rememberMedia(animation.name);
+  await choose([animation]);
+  await member.eventually(selected, [animation.name], "The picker must take an animation");
+  await send.click();
+  const box = admin.page.locator(".ic-picture"), moving = box.locator("img");
+  await see(moving, "The live post must show its animation");
+  // What the picture element shows: the file itself, or its first frame with the mark.
+  const display = () => box.evaluate(async node => {
+    const blob = await (await fetch(node.querySelector("img").src)).blob();
+    return [blob.type, blob.size, node.querySelector(".ic-picture-gif")?.textContent ?? ""];
+  });
+  const shows = async (plays, label) => {
+    await admin.eventually(async () => { const [type, , mark] = await display(); return [type, mark]; }, plays ? ["image/gif", ""] : ["image/png", "GIF"], label);
+    assert.equal(await moving.evaluate(async node => { await node.decode(); return node.naturalWidth; }), 200, "Both forms must have the size of the file");
+  };
+  await admin.page.mouse.move(0, 0);
+  await admin.page.emulateMedia({reducedMotion: "no-preference"});
+  await shows(true, "Discord's setting must play the animation by itself");
+  assert.equal((await display())[1], animation.buffer.length, "The animation must be the original file");
+  const playing = await moving.getAttribute("src");
+  await admin.page.emulateMedia({reducedMotion: "reduce"});
+  await shows(false, "Reduced motion must stop the animation at its first frame");
+  const still = await moving.getAttribute("src");
+  await box.hover();
+  await shows(true, "The animation must play under the pointer");
+  await admin.page.mouse.move(0, 0);
+  await shows(false, "The animation must stop when the pointer leaves");
+  const opener = button(admin.page, "Open picture " + animation.name);
+  await admin.page.keyboard.press("Shift");
+  await opener.focus();
+  assert.ok(await opener.evaluate(node => node.matches(":focus-visible")), "The picture must have keyboard focus");
+  await shows(true, "The animation must play with keyboard focus");
+  await opener.evaluate(node => node.blur());
+  await shows(false, "The animation must stop when it loses focus");
+  const [{id: animated}] = (await stored.history()).slice(-1);
+  await stored.remove(animated);
+  await admin.eventually(() => box.count(), 0, "Deleting the message must remove its animation");
+  await admin.eventually(() => admin.page.evaluate(urls => Promise.all(urls.map(url => fetch(url).then(() => false, () => true))), [playing, still]),
+    [true, true], "Neither the animation nor its first frame may stay in memory");
 }

@@ -7,7 +7,7 @@
     "strict": true,
     "noEmit": true
   },
-  "include": ["apps/vencord/**/*.ts", "packages/protocol/**/*.ts"],
+  "include": ["apps/vencord/**/*.ts", "packages/protocol/**/*.ts", "packages/client/**/*.ts"],
   // The UI (.tsx) and these modules need Vencord's aliases and host types. `npm run typecheck:plugin` checks them.
   "exclude": [
     "apps/vencord/plugin/api.ts",
@@ -21,6 +21,10 @@
     "apps/vencord/plugin/readState.ts",
     "apps/vencord/plugin/replyBar.ts",
     "apps/vencord/plugin/room.ts",
+    "apps/vencord/plugin/threadMemberChanges.ts",
+    "apps/vencord/plugin/threadRights.ts",
+    "apps/vencord/plugin/threadView.ts",
+    "apps/vencord/plugin/threadClosing.ts",
     "apps/vencord/plugin/settingsSections.ts", "apps/vencord/plugin/channelActions.ts"
   ]
 }

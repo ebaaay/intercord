@@ -17,7 +17,7 @@ function createHost(positions) {
     return host;
 }
 
-function openDevice(host, { readState = { version: 1 }, unreadNotices, memberTyping, latest = { general: 5, news: 3 }, globals, refreshWhenShown = () => () => {} } = {}) {
+function openDevice(host, { readState = { version: 1 }, unreadNotices, memberTyping, latest = { general: 5, news: 3 }, globals, more, stubs, refreshWhenShown = () => () => {} } = {}) {
     const metadata = { readState, unreadNotices, memberTyping };
     const ui = createRuntime({ globals: { setTimeout: (run, ms) => ms <= 1000 && setImmediate(run), clearTimeout() {}, Math: Object.assign(Object.create(Math), { random: () => 0 }), ...globals } });
     const shown = {}, badges = [], notices = [], followed = [];
@@ -44,10 +44,10 @@ function openDevice(host, { readState = { version: 1 }, unreadNotices, memberTyp
     const { Session } = ui.load("Community.tsx", "Session", {
         api: { community: async () => (host.directories = (host.directories ?? 0) + 1, {
             id: "retro", origin: session.origin, domain: session.domain, name: "Retro", canSend: true, memberId: alice,
-            members: [{ id: alice, name: "Alice" }], channels: Object.entries(latest).map(([id, number]) => text(id, number)),
+            members: [{ id: alice, name: "Alice", discordId: "11", roleIds: [] }, ...more?.members ?? []], channels: Object.entries(latest).map(([id, number]) => text(id, number)),
             ...metadata.readState && { readState: metadata.readState }, ...metadata.unreadNotices && { unreadNotices: metadata.unreadNotices },
-            ...metadata.memberTyping && { memberTyping: metadata.memberTyping }
-        }) },
+            ...metadata.memberTyping && { memberTyping: metadata.memberTyping }, ...more?.directory
+        }), history: more?.history },
         refreshWhenShown,
         directoryLive: { watchDirectory: (...args) => { followed.push(args[4]); return wait(); }, nextDirectoryUpdate: wait, unwatchDirectory() {} },
         useReadState: () => shown.local ??= {
@@ -55,7 +55,7 @@ function openDevice(host, { readState = { version: 1 }, unreadNotices, memberTyp
         },
         GuildSidebar: ({ list }) => list, GuildChannels: props => { shown.channels = props; return null; },
         Conversation: props => { shown.conversation = props; return null; },
-        setUnreadBadge: (...args) => badges.push(args)
+        setUnreadBadge: (...args) => badges.push(args), ...stubs
     });
     host.sockets.add(notify);
     ui.render(Session, { reads: new Map(), address: "host.test", accountId: "1", session, sidebar: {} });
@@ -255,6 +255,209 @@ test("the icon's mark belongs to one account, and Discord logout takes it away",
     unreadBadges.setUnreadBadge("101", "host.test", true);
     assert.equal(await show("102"), false);
     assert.equal(await show("101"), false);
+});
+
+// The whole view on a host that numbers mentions.
+function openMentions({ positions = { general: 5, news: 3 }, muted = [], page, focused = true, hidden = false, clock = () => 0, latest, directory } = {}) {
+    const bob = "m_" + "B".repeat(43), host = createHost(positions), shown = [], closed = [], asked = [], subscribers = new Set();
+    const document = { hidden, hasFocus: () => focused, addEventListener() {}, removeEventListener() {}, getElementById: () => null };
+    let wanted;
+    const local = { unread: new Set(), muted: new Set(muted), pinned: new Set(), hideMuted: false, markRead() {}, markAll() {}, beginDelete: () => () => {} };
+    const view = openDevice(host, {
+        unreadNotices: { version: 1 }, latest, globals: { document, performance: { now: clock } },
+        more: {
+            members: [{ id: bob, name: "Bob", discordId: "12", roleIds: [] }],
+            directory: { memberMentions: { version: 1 }, memberMentionCounts: { version: 1 }, ...directory },
+            async history(...args) {
+                asked.push(args[3]);
+                return page?.(args[3]) ?? { messages: [6, 7].map(number => ({
+                    id: "msg-" + number, authorId: bob, content: "Look <@11> " + number, createdAt: at, mentions: { everyone: false, members: [alice], roles: [] }
+                })), authors: [bob], nextCursor: null };
+            }
+        },
+        stubs: {
+            useReadState: () => local, showMention: alert => shown.push(alert), closeReadAlerts: (_account, _address, isRead) => closed.push(isRead),
+            iconSource: () => "data:icon", rememberIcon: async () => {},
+            takeChannel: () => { const channel = wanted; wanted = undefined; return channel; },
+            subscribePlaces: run => { subscribers.add(run); return () => subscribers.delete(run); }, mayAlert: () => true
+        }
+    });
+    return { ...view, host, alerts: shown, closed, asked, numbers: () => ({ ...Object.fromEntries(view.read().mentions) }), click(channel) {
+        wanted = channel;
+        for (const run of subscribers) run();
+    } };
+}
+
+test("a mention shows its number on the channel and the icon and one alert, and reading takes all of it away", async () => {
+    const view = openMentions();
+    const { ui, badges, followed, tell, alerts } = view;
+    await ui.settle();
+    assert.deepEqual({ ...followed[0] }, { reads: true, unread: true, mentions: true });
+    assert.deepEqual(view.numbers(), {});
+    tell({ unread: [["news", "msg-7", 1]] });
+    await ui.settle();
+    assert.deepEqual(view.asked, ["news"]);
+    assert.deepEqual(view.numbers(), { news: 2 });
+    assert.deepEqual(badges.at(-1), ["1", "host.test", true, 2]);
+    assert.equal(alerts.length, 1);
+    const { author, channel, community, message, number, icon } = alerts[0];
+    assert.deepEqual([author.name, author.discordId, channel.id, community, message.id, number, icon], ["Bob", "12", "news", "Retro", "msg-7", 7n, "data:icon"]);
+    assert.equal(view.closed.at(-1)("news", 7n), false);
+    // The member reads it on another device.
+    view.host.positions.set("news", 7);
+    view.host.revision++;
+    tell("reads");
+    await ui.settle();
+    assert.deepEqual(view.numbers(), {});
+    assert.deepEqual(badges.at(-1), ["1", "host.test", false]);
+    assert.equal(view.closed.at(-1)("news", 7n), true);
+});
+
+test("a muted, open, lost or older channel is not read for a notice, and a refused one shows nothing", async () => {
+    for (const [options, channel, numbers, asked] of [
+        [{ muted: ["news"] }, "news", {}, []], [{ page: () => "revoked" }, "news", {}, ["news"]], [{}, "general", {}, []], [{ focused: false }, "general", {}, []],
+        [{}, "gone", {}, []], [{ directory: { memberMentionCounts: undefined } }, "news", {}, []]
+    ]) {
+        const view = openMentions(options);
+        await view.ui.settle();
+        view.tell({ unread: [[channel, "msg-7", 1]] });
+        await view.ui.settle();
+        assert.deepEqual(view.asked, asked);
+        assert.deepEqual(view.numbers(), numbers, channel);
+        assert.equal(view.alerts.length, 0, channel);
+    }
+    // An ordinary message names no mention.
+    const view = openMentions();
+    await view.ui.settle();
+    view.tell({ unread: [["news", "msg-7"]] });
+    await view.ui.settle();
+    assert.deepEqual([view.asked, view.unread()], [[], ["news"]]);
+});
+
+test("the open channel's own page alerts in a window without focus, and closing the view ends the waiting reads", async () => {
+    const bob = "m_" + "B".repeat(43), row = number => ({
+        id: "msg-" + number, authorId: bob, content: "Look", createdAt: at, mentions: { everyone: false, members: [alice], roles: [] }
+    });
+    const view = openMentions({ focused: false });
+    await view.ui.settle();
+    const { page } = view.shown.conversation.room.alerts;
+    page("general", [row(5)]);
+    page("general", [row(5), row(6)]);
+    await view.ui.settle();
+    assert.deepEqual(view.alerts.map(({ message }) => message.id), ["msg-6"]);
+    assert.deepEqual(view.numbers(), { general: 1 });
+    assert.deepEqual(view.badges.at(-1), ["1", "host.test", true, 1]);
+
+    const closing = openMentions();
+    await closing.ui.settle();
+    closing.tell({ unread: [["news", "msg-7", 1]] });
+    // The notice has arrived, and its read still waits.
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+    closing.ui.render(() => null, {});
+    await closing.ui.settle();
+    assert.deepEqual([closing.asked, closing.alerts.length], [[], 0]);
+});
+
+test("an old unread mention in the directory's newest message does not alert again", async () => {
+    const view = openMentions({ positions: { general: 5, news: 2 }, page: () => ({ messages: [{
+        id: "msg-3", authorId: "m_" + "B".repeat(43), content: "Old", createdAt: at, mentions: { everyone: false, members: [alice], roles: [] }
+    }], authors: [], nextCursor: null }) });
+    await view.ui.settle();
+    view.tell({ unread: [["news", "msg-7", 1]] });
+    await view.ui.settle();
+    assert.deepEqual([view.asked, view.alerts.length, view.numbers()], [["news"], 0, { news: 1 }]);
+    // Whatever came after the directory's newest message is new, not only the last.
+    const both = openMentions();
+    await both.ui.settle();
+    both.tell({ unread: [["news", "msg-7", 2]] });
+    await both.ui.settle();
+    assert.deepEqual(both.alerts.map(({ message }) => message.id), ["msg-6", "msg-7"]);
+});
+
+test("a page that already shows the next mention does not swallow its alert, and an old one stays quiet", async () => {
+    const bob = "m_" + "B".repeat(43), rows = [];
+    const row = (number, mention = true) => ({
+        id: "msg-" + number, authorId: bob, content: "Look", createdAt: at, ...mention && { mentions: { everyone: false, members: [alice], roles: [] } }
+    });
+    let time = 0;
+    const view = openMentions({ positions: { general: 5, news: 2 }, page: () => ({ messages: [...rows], authors: [bob], nextCursor: null }), clock: () => time });
+    await view.ui.settle();
+    const notice = async (message, ...count) => {
+        time += 20_000;
+        view.tell({ unread: [["news", "msg-" + message, ...count]] });
+        await view.ui.settle();
+        return view.alerts.map(({ message }) => message.id);
+    };
+    rows.push(row(3), row(7), row(8));
+    assert.deepEqual(await notice(7, 1), ["msg-7"]);
+    rows.push(row(9, false));
+    assert.deepEqual(await notice(9, 1), ["msg-7", "msg-8"]);
+    assert.deepEqual(await notice(10), ["msg-7", "msg-8"]);
+    assert.deepEqual(await notice(11, 1), ["msg-7", "msg-8"], "msg-11 was deleted, and the others are old");
+    assert.deepEqual(view.numbers(), { news: 3 });
+});
+
+test("after a lost connection, what the directory names is old", async () => {
+    let time = 0;
+    const latest = { general: 5, news: 3 }, view = openMentions({ clock: () => time, latest });
+    await view.ui.settle();
+    view.tell({ unread: [["news", "msg-5"]] });
+    await view.ui.settle();
+    view.tell("offline");
+    await view.ui.settle();
+    latest.news = 7;
+    view.tell("refresh");
+    await view.ui.settle();
+    time = 60_000;
+    // The notices of msg-6 and msg-7 were lost, and msg-8 is gone.
+    view.tell({ unread: [["news", "msg-8", 1]] });
+    await view.ui.settle();
+    assert.deepEqual([view.asked, view.alerts.length, view.numbers()], [["news"], 0, { news: 2 }]);
+});
+
+test("a hidden window reads its open channel for a counted notice", async () => {
+    const view = openMentions({ hidden: true });
+    await view.ui.settle();
+    view.tell({ unread: [["general", "msg-7", 1]] });
+    await view.ui.settle();
+    assert.deepEqual([view.asked, view.alerts.map(({ message }) => message.id)], [["general"], ["msg-7"]]);
+});
+
+test("a clicked alert opens its channel, and one of a lost channel changes nothing", async () => {
+    const view = openMentions();
+    await view.ui.settle();
+    assert.equal(view.shown.conversation.room.channel.id, "general");
+    for (const [wanted, open] of [["news", "news"], ["gone", "news"]]) {
+        view.click(wanted);
+        await view.ui.settle();
+        assert.equal(view.shown.conversation.room.channel.id, open);
+    }
+});
+
+test("the sidebar shows the number and opens the community of a clicked alert", async () => {
+    const ui = createRuntime(), pin = { name: "Retro", address: "host.test", after: 0 };
+    const subscribers = [], place = {};
+    let opened;
+    const { Rail } = ui.load("index.tsx", "Rail", {
+        __esModule: true, default: value => value.children ?? null,
+        OptionType: {}, Tooltip: ({ children }) => children[0]({}), useRailItem: () => ({}),
+        definePluginSettings: () => ({ use: () => ({ pins: [pin] }), plain: { pins: [pin], joinedCommunities: {} }, store: {} }),
+        useStateFromStores: () => "101/1/2", Workspace: props => { opened = props.pin.address; return null; },
+        subscribePlaces: run => { subscribers.push(run); return () => {}; }, wantedPlace: () => place, ...unreadBadges
+    });
+    unreadBadges.setUnreadBadge("101", "host.test", true, 120);
+    ui.render(Rail, { entries: [] });
+    await ui.settle();
+    const [{ props }] = ui.all(({ type }) => type === "button");
+    assert.equal(props["aria-description"], "99+ mentions");
+    assert.equal(ui.text(ui.all(({ props }) => props.className === "ic-mention-count")[0]), "99+");
+    for (const [accountId, address, expected] of [["102", "host.test", undefined], ["101", "other.test", undefined], ["101", "host.test", "host.test"]]) {
+        Object.assign(place, { accountId, address, channel: "news" });
+        for (const run of subscribers) run();
+        await ui.settle();
+        assert.equal(opened, expected);
+    }
+    unreadBadges.keepUnreadBadgesOf();
 });
 
 test("a new visit starts from the host's state, not from the one before", async () => {
