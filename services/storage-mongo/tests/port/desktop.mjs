@@ -12,6 +12,7 @@ import { createDesktopAcceptance } from "../../../../apps/vencord/fixtures/deskt
 import { createMessageAcceptance } from "../../../../apps/vencord/fixtures/messageAcceptance.mjs";
 import { startDiscordIssuer } from "../../../identity/fixtures/issuer/discordAcceptance.mjs";
 import { ephemeralTls } from "../../../identity/test/ephemeralTls.mjs";
+import { fail } from "./failure.mjs";
 import { createHostProxy, encode, leaks } from "./hostProxy.mjs";
 
 const host = "intercord.test";
@@ -220,6 +221,5 @@ async function run() {
     }
 }
 
-// Rust reports only the expected phase. Never print exceptions, assertions,
-// HTTP bodies, process output or private credentials.
-run().then(() => process.exit(0), () => process.exit(1));
+// Rust reports the expected phase and the line that this prints.
+run().then(() => process.exit(0), error => fail(import.meta.url, error));

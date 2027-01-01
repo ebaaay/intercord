@@ -27,6 +27,9 @@ export interface LiveEvents {
     mentions?: boolean;
     // These members are typing in the watched channel. Also opt-in.
     typing?(members: string[]): void;
+    // A private thread of this member has a new message or, without one, they were
+    // added to it. Also opt-in.
+    threads?(thread: string, channel: string, message?: string): void;
 }
 
 export type LiveConnect = (query: string, handlers: LiveHandlers) => LiveSocket;
@@ -41,10 +44,17 @@ const WATCH_AGAIN_MS = 60_000;
 // have no cursor: after a gap the client asks the host what changed.
 export type MessageNotice = "watching" | "changed" | "lost" | "refused";
 
+// What a socket watches: a channel, or a private thread in place of one. No channel
+// ID has a colon, so the two never meet.
+const THREAD = "thread:";
+export const threadTarget = (thread: string) => THREAD + thread;
+
 function parseNotice(text: string): { op: "watching" | "unwatched" | "message"; channel: string; } | undefined {
     if (typeof text !== "string" || text.length > 1024) return;
     try {
-        const { op, channel, kind } = JSON.parse(text);
+        const { op, channel: named, thread, kind } = JSON.parse(text);
+        if (thread !== undefined && named !== undefined) return;
+        const channel = typeof thread === "string" ? threadTarget(thread) : named;
         if (typeof channel !== "string" || op !== "message" && op !== "watching" && op !== "unwatched") return;
         if (op === "message" && !["create", "update", "delete"].includes(kind)) return;
         return { op, channel };
@@ -60,6 +70,19 @@ function parseUnread(text: string, counted: boolean): { channel: string; message
         if (op !== "unread" || Object.keys(rest).length || mentions !== undefined && !(counted && Number.isInteger(mentions) && mentions >= 1 && mentions <= 100) || !/^[A-Za-z0-9_-]{1,128}$/.test(channel) ||
             typeof message !== "string" || !/^msg-[1-9][0-9]{0,18}$/.test(message)) return;
         return { channel, message, ...mentions !== undefined && { mentions } };
+    } catch {
+        return;
+    }
+}
+
+function parseThread(text: string): { thread: string; channel: string; message?: string; } | undefined {
+    if (typeof text !== "string" || text.length > 1024) return;
+    try {
+        const { op, thread, channel, message, ...rest } = JSON.parse(text);
+        if (op !== "thread" || Object.keys(rest).length || typeof thread !== "string" || !/^thread-[1-9][0-9]{0,18}$/.test(thread) ||
+            typeof channel !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(channel) ||
+            message !== undefined && (typeof message !== "string" || !/^fmsg-[1-9][0-9]{0,18}$/.test(message))) return;
+        return { thread, channel, ...message !== undefined && { message } };
     } catch {
         return;
     }
@@ -97,7 +120,7 @@ export function parseLiveFrame(text: string): (Cursor & { op: "ready" | "reset" 
 
 // One subscription per channel. The socket only signals that the authoritative
 // history may have changed. No message content or credentials pass through it.
-export function createLive(connect: LiveConnect, { invalidate, status, revoked, messages, reads, unread, mentions, typing }: LiveEvents) {
+export function createLive(connect: LiveConnect, { invalidate, status, revoked, messages, reads, unread, mentions, typing, threads }: LiveEvents) {
     let cursor: Cursor | undefined;
     let retry = 1000;
     let timer: ReturnType<typeof setTimeout>;
@@ -111,7 +134,8 @@ export function createLive(connect: LiveConnect, { invalidate, status, revoked, 
 
     function ask(channel: string | null) {
         try {
-            socket?.send(JSON.stringify({ op: "watch", channel, ...typing && channel !== null && { typing: true } }));
+            if (channel?.startsWith(THREAD)) socket?.send(JSON.stringify({ op: "watch", thread: channel.slice(THREAD.length) }));
+            else socket?.send(JSON.stringify({ op: "watch", channel, ...typing && channel !== null && { typing: true } }));
         } catch {
             // The heartbeat finds a broken socket, and the next one asks again.
         }
@@ -121,7 +145,7 @@ export function createLive(connect: LiveConnect, { invalidate, status, revoked, 
     // seconds and counts from its own check, so leave it some room.
     function typed() {
         const now = performance.now();
-        if (!typing || !connected || refused || watched === undefined || now - lastTyping < 5500) return;
+        if (!typing || !connected || refused || watched === undefined || watched.startsWith(THREAD) || now - lastTyping < 5500) return;
         lastTyping = now;
         try {
             socket?.send(JSON.stringify({ op: "typing", channel: watched }));
@@ -193,6 +217,8 @@ export function createLive(connect: LiveConnect, { invalidate, status, revoked, 
             if (reads && ready && text === '{"op":"reads"}') return reads();
             const news = unread && ready ? parseUnread(text, !!mentions) : undefined;
             if (news) return unread?.(news.channel, news.message, ...news.mentions ? [news.mentions] : []);
+            const added = threads && ready ? parseThread(text) : undefined;
+            if (added) return threads?.(added.thread, added.channel, added.message);
             const mark = typing && ready ? parseTyping(text) : undefined;
             if (mark) {
                 if (!refused && mark.channel === watched) typing?.(mark.members);
@@ -228,10 +254,11 @@ export function createLive(connect: LiveConnect, { invalidate, status, revoked, 
                 clearTimeout(timer);
                 timer = setTimeout(ping, PING_MS);
                 status?.(true);
-                if (reads || unread) {
+                if (reads || unread || threads) {
                     try {
                         if (reads) socket?.send('{"op":"reads"}');
                         if (unread) socket?.send(mentions ? '{"op":"unread","mentions":true}' : '{"op":"unread"}');
+                        if (threads) socket?.send('{"op":"threads"}');
                     } catch {
                         return close();
                     }

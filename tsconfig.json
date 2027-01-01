@@ -21,6 +21,9 @@
     "apps/vencord/plugin/readState.ts",
     "apps/vencord/plugin/replyBar.ts",
     "apps/vencord/plugin/room.ts",
+    "apps/vencord/plugin/threadMemberChanges.ts",
+    "apps/vencord/plugin/threadRights.ts",
+    "apps/vencord/plugin/threadView.ts",
     "apps/vencord/plugin/settingsSections.ts", "apps/vencord/plugin/channelActions.ts"
   ]
 }
