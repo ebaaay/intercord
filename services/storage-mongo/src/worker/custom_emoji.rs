@@ -147,13 +147,13 @@ fn valid_name(name: &str) -> bool {
 
 /// What the blocks of a file say about it.
 #[derive(Debug, PartialEq)]
-struct Measured {
-    kind: &'static str,
-    sides: [u32; 2],
-    animated: bool,
+pub(super) struct Measured {
+    pub(super) kind: &'static str,
+    pub(super) sides: [u32; 2],
+    pub(super) animated: bool,
 }
 
-fn measure(bytes: &[u8]) -> Option<Measured> {
+pub(super) fn measure(bytes: &[u8]) -> Option<Measured> {
     png(bytes)
         .or_else(|| jpeg(bytes))
         .or_else(|| gif(bytes))
@@ -405,10 +405,11 @@ impl Store<'_> {
 }
 
 /// Holds one of these permissions. Says whether the member may also change the
-/// emoji of others.
-pub(super) struct Expressions(u64);
+/// emoji and stickers of others.
+pub(super) struct Expressions(pub(super) u64);
 
-const CHANGE: Expressions = Expressions(CREATE_GUILD_EXPRESSIONS | MANAGE_GUILD_EXPRESSIONS);
+pub(super) const CHANGE: Expressions =
+    Expressions(CREATE_GUILD_EXPRESSIONS | MANAGE_GUILD_EXPRESSIONS);
 
 impl Policy for Expressions {
     const ACCESS: Access = Access::Permission;

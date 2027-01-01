@@ -339,6 +339,11 @@ pub fn populate(fixture: &Fixture) -> Port {
         send(request);
     }
 
+    for request in ["s-1", "s-2"] {
+        let words = super::stickers::cat();
+        send(super::stickers::add("ann", words, &picture, request));
+    }
+
     let mut named = proof(&bob, "bob-named", None);
     named["profile"] = json!({"username":"bob.b","global_name":"Bob the Builder"});
     send(named);

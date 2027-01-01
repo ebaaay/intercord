@@ -877,6 +877,8 @@ mod tests {
                 "renew",
                 "role_icon_get",
                 "search",
+                "sticker_get",
+                "stickers",
                 "thread_leave",
                 "thread_members"
             ]
@@ -920,7 +922,9 @@ mod tests {
                 "ownership",
                 "read_state",
                 "renew",
-                "role_icon_get"
+                "role_icon_get",
+                "sticker_get",
+                "stickers"
             ]
         );
         // Every other command needs a permission or the owner. Moving one of
@@ -994,6 +998,7 @@ mod tests {
                 "role_settings",
                 "role_update",
                 "search",
+                "sticker_add",
                 "sync_channel_permissions",
                 "thread_leave",
                 "thread_member",

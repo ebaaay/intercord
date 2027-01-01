@@ -31,7 +31,7 @@ const SEEDED: [&str; 5] = [
 /// Every collection and index that a community needs, by the server's names.
 /// Written out by hand on purpose. The table in schema.rs drives `--init`, the
 /// checks and the other tests, so an entry lost there would go unnoticed.
-const EXPECTED: [(&str, &[&str]); 47] = [
+const EXPECTED: [(&str, &[&str]); 48] = [
     ("attachment_dimensions", &[]),
     ("attachment_nonces", &[]),
     ("attachments", &[]),
@@ -50,6 +50,7 @@ const EXPECTED: [(&str, &[&str]); 47] = [
     ("community_emoji", &[]),
     ("community_icons", &[]),
     ("community_settings", &[]),
+    ("community_stickers", &[]),
     ("forum_messages", &[]),
     ("forum_nonces", &[]),
     ("forum_threads", &[
@@ -420,7 +421,7 @@ fn the_worker_requires_all_but_five_entries() {
         // the first edit or deletion the two about messages, the first reaction
         // its two, the first mention, pin, poll and vote their own, the first mark or departure the one for read state, and the
         // first name the one for profiles. The first moderation creates the audit log,
-        // the first picture, the first attached one that for dimensions, the first role icon and the first emoji
+        // the first picture, the first attached one that for dimensions, the first role icon, sticker and emoji
         // their own, the first rule the one for automatic moderation, and the first webhook and the first event
         // their own. The first questions for new members and the first answer do the same.
         let later = [
@@ -430,6 +431,7 @@ fn the_worker_requires_all_but_five_entries() {
             "bans",
             "community_emoji",
             "community_icons",
+            "community_stickers",
             "member_profiles",
             "message_changes",
             "message_limits",
@@ -726,17 +728,18 @@ fn interrupted_at_every_step() {
 #[test]
 #[ignore = "supply a pinned local mongod for the private temporary server"]
 fn two_runs_at_once() {
-    let fixture = Fixture::empty(&["enableTestCommands=1"]);
-    let db = fixture.database();
-    let admin = fixture.admin();
-    let pair = |ids: [&str; 2]| {
-        let runs = [(ids[0], "One"), (ids[1], "Two")]
-            .map(|(id, name)| OnTerminal::spawn(fixture.init_command(id, name)));
-        runs.map(OnTerminal::finish)
-    };
     // Holding the first insert lets both runs find the community absent before
     // either writes it. Without that they race through every step.
     for held in [false, true, false, true] {
+        // A new server each time, for the reason in `interrupted_at_every_step`.
+        let fixture = Fixture::empty(&["enableTestCommands=1"]);
+        let db = fixture.database();
+        let admin = fixture.admin();
+        let pair = |ids: [&str; 2]| {
+            let runs = [(ids[0], "One"), (ids[1], "Two")]
+                .map(|(id, name)| OnTerminal::spawn(fixture.init_command(id, name)));
+            runs.map(OnTerminal::finish)
+        };
         if held {
             hold(&admin, &["insert"], 0, 300);
         }
@@ -760,7 +763,5 @@ fn two_runs_at_once() {
             let steps = 6 * u64::from(name == "upgrades") + 1;
             assert_eq!(rows.count_documents(doc! {}).run().checked(), 2 * steps);
         }
-        release(&admin);
-        clear(&db);
     }
 }

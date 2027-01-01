@@ -16,6 +16,7 @@ use crate::worker::{
     scheduled_events::MAX_EVENTS,
     search_index,
     sign_ins::SIGN_INS,
+    stickers::{MOST, STICKERS},
     thread_archive::AutoArchive,
     thread_members::{MAX_IN_THREAD, MEMBERS},
     upgrade,
@@ -46,7 +47,6 @@ const NOT_DESCRIBED: &str = "changes that the audit history does not describe, s
     channels were not compared with it";
 const NO_TOMBSTONE: &str = "older data, removed channels without a record of it";
 const OTHER_ICON: &str = "a replaced picture that no change set";
-
 impl Survey<'_> {
     pub(in crate::worker) fn compare(&mut self) {
         for (collection, what) in self.older_data() {
@@ -84,6 +84,7 @@ impl Survey<'_> {
             self.settings(),
             self.icon(),
             self.emojis(),
+            self.stickers(),
             self.role_icons(),
             self.automod(),
             self.onboarding(),
@@ -402,6 +403,23 @@ impl Survey<'_> {
             if same.count() > MAX_OF_A_KIND {
                 problems.push((EMOJI, "more than 50 still or animated emoji"));
             }
+        }
+        problems
+    }
+
+    /// As `emojis`.
+    fn stickers(&self) -> Vec<Problem> {
+        let changed = self.sticker_words.iter().filter(|(_, count)| **count != 0);
+        let differ: HashSet<_> = changed.map(|((id, _), _)| id).collect();
+        let problem = (STICKERS, "stickers that differ from their audit rows");
+        let mut problems = vec![problem; differ.len()];
+        for (id, creator) in &self.stickers {
+            if self.sticker_added.get(id).is_some_and(|by| by != creator) {
+                problems.push((STICKERS, "stickers that someone else added"));
+            }
+        }
+        if self.stickers.len() > MOST {
+            problems.push((STICKERS, "more than 5 stickers"));
         }
         problems
     }

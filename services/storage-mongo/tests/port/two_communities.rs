@@ -5,8 +5,8 @@ use super::{
     community_icon, custom_emoji, forum_channels, forum_list, forum_post, forum_reply, forum_tags,
     forum_thread, forum_thread_page, forum_update, hash, init, kick, number, onboarding,
     onboarding_answers, png, polls, post, proof, proof_with_discord, renumber, replace_channels,
-    role_icons, role_replace, scheduled_events, set_counter, test_nonce, Checked, Fixture, Port,
-    COMMUNITY, ORIGIN,
+    role_icons, role_replace, scheduled_events, set_counter, stickers, test_nonce, Checked,
+    Fixture, Port, COMMUNITY, ORIGIN,
 };
 use mongodb::{
     bson::{doc, spec::BinarySubtype, Binary, DateTime, Document, RawDocumentBuf},
@@ -35,7 +35,7 @@ pub const WORKER_RIGHTS: &[&str] = &[
 
 /// Everything a community stores. The second community must have a row in each,
 /// or an unchanged snapshot would say nothing about that collection.
-const COLLECTIONS: [&str; 46] = [
+const COLLECTIONS: [&str; 47] = [
     "attachment_dimensions",
     "attachment_nonces",
     "attachments",
@@ -48,6 +48,7 @@ const COLLECTIONS: [&str; 46] = [
     "community_emoji",
     "community_icons",
     "community_settings",
+    "community_stickers",
     "forum_messages",
     "forum_nonces",
     "forum_threads",
@@ -391,6 +392,8 @@ fn foreign_session(port: &mut Port, seed: &str) {
         json!({"op":"webhooks","session":hash(seed),"channel":"news"}),
         owned("emojis", seed),
         custom_emoji::add(seed, "retro", &custom_emoji::still("x"), "foreign"),
+        stickers::list(seed, COMMUNITY),
+        stickers::add(seed, stickers::cat(), &custom_emoji::still("x"), "foreign"),
         owned("events", seed),
         scheduled_events::interest(seed, "e-1", true),
         onboarding::read(seed),
@@ -699,6 +702,14 @@ fn communities_sharing_a_database_stay_separate() {
     let remove = custom_emoji::remove("ann-1", &emoji_two, "emoji-2");
     one.reject(remove, "not_found");
 
+    // The same for a sticker.
+    let [sticker_one, sticker_two] =
+        [(&mut one, "ann-1"), (&mut two, "ann-2")].map(|(port, seed)| {
+            stickers::added(port, stickers::add(seed, stickers::cat(), &picture, "s"))
+        });
+    two.reject(stickers::get("ann-2", &sticker_one), "not_found");
+    one.reject(stickers::get("ann-1", &sticker_two), "not_found");
+
     // Bob reads the same channel in both.
     assert_eq!(two.send(mark("bob-2", 0, "msg-2"))["revision"], 1);
     // Bob changes messages of the same channel, number and nonce in both.
@@ -950,6 +961,7 @@ fn communities_sharing_a_database_stay_separate() {
         community_icon::set("bob-1", None, Some("other"), "picture-3"),
         custom_emoji::remove("bob-1", &emoji_one, "emoji-2"),
         custom_emoji::add("bob-1", "other", &picture, "emoji-3"),
+        stickers::add("bob-1", stickers::cat(), &picture, "s-3"),
         role_icons::set("bob-1", "writer", Some("same"), None, "icon-2"),
         role_icons::set("bob-1", "writer", None, Some("🎉"), "icon-3"),
         ban("bob-1", &gus),

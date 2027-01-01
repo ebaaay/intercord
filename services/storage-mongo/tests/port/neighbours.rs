@@ -188,6 +188,8 @@ fn no_command_reads_the_rows_of_other_communities() {
     let made = ok(invite("i-1"))["invite"]["id"].clone();
     let emoji = |name: &str| custom_emoji::add("a", name, &custom_emoji::still(name), name);
     let old = ok(emoji("old"))["emoji"].clone();
+    let sticker = stickers::add("a", stickers::cat(), &custom_emoji::still("one"), "t-1");
+    let sticker = ok(sticker)["sticker"].as_str().unwrap().to_owned();
     let old = old.as_str().unwrap();
 
     let by = |op: &str, seed: &str| json!({"op":op,"session":hash(seed)});
@@ -374,6 +376,9 @@ fn no_command_reads_the_rows_of_other_communities() {
         emoji("new"),
         custom_emoji::rename("a", old, "old", "older", "e-3"),
         custom_emoji::remove("a", old, "e-4"),
+        stickers::list("b", COMMUNITY),
+        stickers::get("b", &sticker),
+        stickers::add("a", stickers::cat(), &custom_emoji::still("new"), "t-2"),
         json!({"op":"update_settings","session":hash("a"),"revision":0,
             "from":{"name":"Retro Games","description":DESCRIPTION,"direct":true},
             "name":"Arcade","description":DESCRIPTION,"direct":true,"request_id":"s-1"}),
@@ -385,7 +390,8 @@ fn no_command_reads_the_rows_of_other_communities() {
         kick("a", &id('e'), 1, "kick-1"),
         by_owner("ban", 'h', "ban-2"),
         by("bans", "a"),
-        json!({"op":"audit_log","session":hash("a"),"limit":50}),
+        // Fewer than there are by now, so that a page alone is not MOST.
+        json!({"op":"audit_log","session":hash("a"),"limit":20}),
         by("automod_rules", "a"),
         automod::save("a", 1, "m-2", json!([automod::words(&["worse"])])),
         by_owner("unban", 'g', "unban-1"),
@@ -458,7 +464,7 @@ fn no_command_reads_the_rows_of_other_communities() {
          emoji_rename event_create event_update forum_update icon_set invite_create \
          invite_revoke kick member_role message_delete move_channel onboarding_set pin remove_timeout \
          replace_channels replace_roles role_create role_delete role_icon_set role_move role_update \
-         sync_channel_permissions thread_member transfer_ownership unban update_channel \
+         sticker_add sync_channel_permissions thread_member transfer_ownership unban update_channel \
          update_channel_permissions update_settings webhook_create webhook_delete webhook_renew \
          webhook_update"
     );

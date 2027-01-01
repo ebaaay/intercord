@@ -12,6 +12,7 @@ pub(in crate::worker) mod read;
 use super::{
     super::{
         schema::Collection,
+        stickers::Words,
         webhooks::{Version, Webhook},
         Layout,
     },
@@ -362,6 +363,10 @@ pub(in crate::worker) struct Survey<'a> {
     /// say, with whether they are animated.
     emoji_added: HashMap<i64, Name>,
     emojis: Vec<(i64, Name, bool)>,
+    /// The same as for emoji.
+    sticker_words: HashMap<(i64, Words), i64>,
+    sticker_added: HashMap<i64, Name>,
+    stickers: Vec<(i64, Name)>,
     /// The revision of the rules of automatic moderation, and of each save.
     automod_revision: i64,
     automod_saves: Vec<i64>,
@@ -507,6 +512,9 @@ impl<'a> Survey<'a> {
             emoji_names: HashMap::new(),
             emoji_added: HashMap::new(),
             emojis: Vec::new(),
+            sticker_words: HashMap::new(),
+            sticker_added: HashMap::new(),
+            stickers: Vec::new(),
             role_icons: HashMap::new(),
             role_icon_changes: HashMap::new(),
             automod_revision: 0,

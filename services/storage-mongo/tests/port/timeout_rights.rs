@@ -94,6 +94,9 @@ fn every_command_during_a_timeout() {
     ));
     let emoji = added["emoji"].clone();
 
+    let add = super::stickers::add("owner", super::stickers::cat(), &picture, "sticker");
+    let sticker = super::stickers::added(&mut port, add);
+
     let event = scheduled_events::outside("Party", DateTime::now().timestamp_millis() + 3_600_000);
     let event = scheduled_events::create("owner", &event, "party");
     let event = json!(scheduled_events::created(&mut port, event));
@@ -175,6 +178,9 @@ fn every_command_during_a_timeout() {
         if command.op == "emoji_get" {
             request["emoji"] = emoji.clone();
         }
+        if command.op == "sticker_get" {
+            request["sticker"] = json!(sticker);
+        }
         // The example asks for the archive.
         if command.op == "forum_list" {
             request = forum_list("muted", "help");
@@ -229,7 +235,7 @@ fn every_command_during_a_timeout() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:?}");
-    assert_eq!(works.len(), 32, "{works:?}");
+    assert_eq!(works.len(), 34, "{works:?}");
 
     // The session renews, and they may leave. Coming back does not help.
     let mut renew = session("renew", "muted");

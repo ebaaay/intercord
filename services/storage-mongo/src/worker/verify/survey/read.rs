@@ -18,7 +18,7 @@ use crate::{
         invites, message_actions, message_changes, message_reactions as reactions, onboarding,
         onboarding_answers, pairwise, pins,
         profiles::Profile,
-        read_state, role_commands, role_icon, scheduled_events, search_index,
+        read_state, role_commands, role_icon, scheduled_events, search_index, stickers,
         thread_archive::{self, AutoArchive},
         thread_members::{self, ADDED, LEFT, MENTIONED, REMOVED, STARTED},
         upgrade, valid_id,
@@ -368,6 +368,7 @@ pub(in crate::worker) fn audit(survey: &mut Survey<'_>, row: &Document) -> Mongo
         community_icon::EVENT => icon_event(survey, row)?,
         community_settings::EVENT => settings_event(survey, row)?,
         emoji::EVENT => emoji_event(survey, row)?,
+        stickers::EVENT => sticker_event(survey, row)?,
         role_icon::EVENT => role_icon_event(survey, row)?,
         automod::EVENT => automod_event(survey, row)?,
         onboarding::EVENT => onboarding_event(survey, row)?,
@@ -679,6 +680,22 @@ fn emoji_event(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
     if names[0].is_none() {
         let actor = survey.name(text(row, "actor")?);
         survey.emoji_added.insert(id, actor);
+    }
+    Ok(())
+}
+
+fn sticker_event(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
+    requested(survey, row, stickers::EVENT)?;
+    require(attachment::digest_text(text(row, "intent")?))?;
+    let (id, [before, after]) = stickers::receipt(row)?;
+    if before.is_none() {
+        let actor = survey.name(text(row, "actor")?);
+        survey.sticker_added.insert(id, actor);
+    }
+    for (words, step) in [(before, -1), (after, 1)] {
+        if let Some(words) = words {
+            *survey.sticker_words.entry((id, words)).or_default() += step;
+        }
     }
     Ok(())
 }
@@ -1027,6 +1044,21 @@ pub(in crate::worker) fn community_emoji(
     let creator = survey.name(&found.creator);
     survey.emojis.push((found.id, creator, found.animated));
     let count = survey.emoji_names.entry((found.id, found.name));
+    *count.or_default() -= 1;
+    Ok(())
+}
+
+pub(in crate::worker) fn community_stickers(
+    survey: &mut Survey<'_>,
+    row: &Document,
+) -> MongoResult<()> {
+    let (found, picture) = stickers::stored(survey.layout.scope, row)?;
+    if picture.is_none() {
+        survey.problem(stickers::STICKERS, "stickers whose picture changed");
+    }
+    let creator = survey.name(&found.creator);
+    survey.stickers.push((found.id, creator));
+    let count = survey.sticker_words.entry((found.id, found.words));
     *count.or_default() -= 1;
     Ok(())
 }

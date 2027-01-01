@@ -2,11 +2,11 @@
 use super::{community_settings::everyone, invites::during, *};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 
-const VIEW: u64 = 68_608;
-const CREATE: u64 = VIEW | 1 << 43;
-const MANAGE: u64 = VIEW | 1 << 30;
+pub const VIEW: u64 = 68_608;
+pub const CREATE: u64 = VIEW | 1 << 43;
+pub const MANAGE: u64 = VIEW | 1 << 30;
 
-fn member(name: &str) -> String {
+pub fn member(name: &str) -> String {
     format!("m_{name:_<43}")
 }
 
@@ -19,7 +19,7 @@ pub fn still(words: &str) -> Vec<u8> {
     png
 }
 
-fn gif(frames: usize) -> Vec<u8> {
+pub fn gif(frames: usize) -> Vec<u8> {
     let mut gif = b"GIF89a\x02\0\x03\0\0\0\0".to_vec();
     for _ in 0..frames {
         gif.extend(b"\x2c\0\0\0\0\x02\0\x03\0\0\x02\x01\x3b\0");
@@ -73,7 +73,7 @@ fn names(port: &mut Port, seed: &str) -> Vec<String> {
         .collect()
 }
 
-fn count(db: &Database, collection: &str, filter: Document) -> u64 {
+pub fn count(db: &Database, collection: &str, filter: Document) -> u64 {
     let rows = db.collection::<Document>(collection);
     rows.count_documents(filter).run().checked()
 }
@@ -91,7 +91,7 @@ fn written(db: &Database) -> [u64; 2] {
 }
 
 /// Ann owns the community, and `bits` are everybody's permissions.
-fn start(fixture: &Fixture, members: &[&str], bits: u64) -> Port {
+pub fn start(fixture: &Fixture, members: &[&str], bits: u64) -> Port {
     let mut port = Port::start(fixture);
     for name in members {
         let join = proof(&member(name), name, Some(0));
@@ -499,7 +499,7 @@ fn changes_at_once_count_once_and_not_too_often() {
 
 /// The exit code of `--verify` and a line of its report.
 #[track_caller]
-fn verified(fixture: &Fixture, code: i32, line: &str) {
+pub fn verified(fixture: &Fixture, code: i32, line: &str) {
     let output = command(fixture).arg("--verify").output().unwrap();
     let report = String::from_utf8(output.stdout).unwrap();
     assert_eq!(output.status.code(), Some(code), "{report}");

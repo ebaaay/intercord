@@ -61,6 +61,7 @@ mod search;
 mod search_index;
 mod session;
 mod sign_ins;
+mod stickers;
 mod text_threads;
 mod thread_archive;
 mod thread_members;
@@ -250,6 +251,7 @@ const FEATURES: &[Feature] = &[
     search_index::FEATURE,
     session::FEATURE,
     sign_ins::FEATURE,
+    stickers::FEATURE,
     thread_members::FEATURE,
     upgrade::FEATURE,
     voice::FEATURE,
