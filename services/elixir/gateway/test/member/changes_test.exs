@@ -25,6 +25,9 @@ defmodule Intercord.Gateway.Member.ChangesTest do
     {"PUT", {:community, "/role-settings/members/:id"}, :channels},
     {"PUT", {:community, "/settings"}, :keeps_voice},
     {"PUT", {:community, "/settings/icon"}, :keeps_voice},
+    {"POST", {:discord, "guilds/:id/emojis"}, :keeps_voice},
+    {"PATCH", {:discord, "guilds/:id/emojis/:id"}, :keeps_voice},
+    {"DELETE", {:discord, "guilds/:id/emojis/:id"}, :keeps_voice},
     {"PUT", {:community, "/automod"}, :keeps_voice},
     {"POST", {:community, "/channel-settings"}, :keeps_voice},
     {"PATCH", {:community, "/channel-settings/:id"}, :channels},
@@ -78,6 +81,7 @@ defmodule Intercord.Gateway.Member.ChangesTest do
   end
 
   defp url({:community, path}), do: community() <> url(path)
+  defp url({:discord, path}), do: "/api/v10/" <> String.replace(path, ":id", "123")
 
   defp url(path) do
     for {part, id} <- [
@@ -212,6 +216,9 @@ defmodule Intercord.Gateway.Member.ChangesTest do
     {:ok, proof} = MemberProof.verify(config, issue(key, me).token)
     offer = MemberProof.offer(config, proof, 0)
     asked = [active(me)]
+
+    user = %{id: "1", username: me, global_name: nil, avatar: nil, discriminator: "0", intercord_id: me}
+    emojis = %{emojis: [%{id: "123", name: "retro", animated: false}], canAdd: true, me: user}
     reacted = %{changed: true, reactions: [%{emoji: "👍", count: 1, me: true}]}
     reactions = "/channels/:id/messages/:id/reactions"
     pin_replies = [%{changed: true}]
@@ -244,6 +251,12 @@ defmodule Intercord.Gateway.Member.ChangesTest do
        :told},
       {"PUT", {:community, "/settings/icon"}, %{from: nil, request_id: "icon-1", data: nil},
        asked ++ [%{}, %{icon: nil, changed: false, retry: false}], :not_told},
+      {"POST", {:discord, "guilds/:id/emojis"}, %{name: "retro", image: "data:image/png;base64,aGk="},
+       asked ++ [emojis, %{emoji: "123", changed: true, retry: false}], :told},
+      {"PATCH", {:discord, "guilds/:id/emojis/:id"}, %{name: "games"},
+       asked ++ [emojis, %{emoji: "123", changed: true, retry: false}], :told},
+      {"DELETE", {:discord, "guilds/:id/emojis/:id"}, nil,
+       asked ++ [emojis, %{emoji: "123", changed: false, retry: false}], :not_told},
       {"PUT", {:community, "/automod"}, %{revision: 1, rules: [], request_id: "r"},
        asked ++ [%{revision: 2, retry: false}], :not_told},
       {"POST", {:community, "/channel-settings"}, %{name: "News", type: "text", parent: nil, request_id: "c"},
@@ -362,18 +375,24 @@ defmodule Intercord.Gateway.Member.ChangesTest do
   test "a route that tells clients also does so when its answer was lost, and ends no seat", context do
     {:ok, _, _} = LiveFeed.subscribe_catalog("https://intercord.test", id(), nil)
 
-    for {method, route, body, _, :told} <- keeping(context) do
+    :persistent_term.put({MemberStore, :expressions}, true)
+    on_exit(fn -> :persistent_term.erase({MemberStore, :expressions}) end)
+    thumbnail_service(context.config)
+
+    for {method, route, body, replies, :told} <- keeping(context) do
       label = "#{method} #{inspect(route)}"
+      # The last request is the change.
+      outcome = fn last -> outcome(method, route, body, Enum.drop(replies, -1) ++ [last]) end
 
       for unclear <- [nil, %{ok: false, error: "unknown"}, %{ok: true, odd: 1}] do
-        assert outcome(method, route, body, [unclear]) == {503, 1, :told}, "#{label} #{inspect(unclear)}"
+        assert outcome.(unclear) == {503, 1, :told}, "#{label} #{inspect(unclear)}"
       end
 
       # The worker changed nothing, also when it never got the request or gave up.
-      assert outcome(method, route, body, [%{ok: false, error: "denied"}]) == {403, 1, :not_told}, label
+      assert outcome.(%{ok: false, error: "denied"}) == {403, 1, :not_told}, label
 
       for refusal <- [:not_sent, %{ok: false, error: "unavailable"}] do
-        assert outcome(method, route, body, [refusal]) == {503, 1, :not_told}, "#{label} #{inspect(refusal)}"
+        assert outcome.(refusal) == {503, 1, :not_told}, "#{label} #{inspect(refusal)}"
       end
     end
   end
@@ -578,7 +597,10 @@ defmodule Intercord.Gateway.Member.ChangesTest do
       :persistent_term.erase({MemberStore, :polls})
       :persistent_term.erase({MemberStore, :private_threads})
     end)
+    :persistent_term.put({MemberStore, :expressions}, true)
+    on_exit(fn -> :persistent_term.erase({MemberStore, :expressions}) end)
     start_supervised!(CommunityIcon)
+    thumbnail_service(context.config)
     samples = keeping(context)
     keeps = for {method, route, :keeps_voice} <- listed(), do: {method, route}
     voice = for {_, {:community, "/voice/" <> _}} = route <- keeps, do: route
@@ -587,6 +609,7 @@ defmodule Intercord.Gateway.Member.ChangesTest do
     for {method, route, body, replies, told} <- samples do
       # Without a reaction, the answer still names the others.
       status = if route == @pin_route or (method == "DELETE" and not (inspect(route) =~ ~r{/reactions|/members/})), do: 204, else: 200
+      status = if route == {:discord, "guilds/:id/emojis"}, do: 201, else: status
       assert outcome(method, route, body, replies) == {status, 1, told}, "#{method} #{inspect(route)}"
     end
   end

@@ -13,7 +13,7 @@ defmodule Intercord.Gateway.MemberCase do
   import ExUnit.Assertions
   import Phoenix.ConnTest
   import Plug.Conn
-  alias Intercord.Gateway.{MemberStore, ReadFeed, UploadSlots, VoiceLeases}
+  alias Intercord.Gateway.{MemberStore, ReadFeed, Thumbnails, UploadSlots, VoiceLeases}
 
   @endpoint Intercord.Gateway.Endpoint
   @origin "https://intercord.test"
@@ -259,6 +259,47 @@ defmodule Intercord.Gateway.MemberCase do
       expires: System.system_time(:millisecond) + 900_000,
       sign_in: sha(member)
     }
+
+  @thumbnail <<0x89, "PNG\r\n", 0x1A, "\n", 13::32, "IHDR", 2::32, 3::32, 8, 6, 0, 0, 0>>
+
+  @doc "What `thumbnail_service/1` answers for every picture."
+  def thumbnail, do: @thumbnail
+
+  @doc """
+  A stand-in for the thumbnail service, which sends each request to the test as
+  `{:media, header, image}`. With `reason` it refuses them all.
+  """
+  def thumbnail_service(config, reason \\ nil) do
+    test = self()
+    {:ok, listener} = :gen_tcp.listen(0, [:binary, packet: 4, active: false, ip: {127, 0, 0, 1}])
+    {:ok, port} = :inet.port(listener)
+    ExUnit.Callbacks.start_supervised!({Task, fn -> thumbnails(listener, test, reason) end})
+    ExUnit.Callbacks.start_supervised!({Thumbnails, address: {127, 0, 0, 1}, port: port})
+    Application.put_env(:gateway, :membership, Map.put(config, :media_socket, "/media"))
+    Thumbnails.put_sides(true)
+    ExUnit.Callbacks.on_exit(fn -> Thumbnails.put_sides(false) end)
+  end
+
+  defp thumbnails(listener, test, reason) do
+    with {:ok, socket} <- :gen_tcp.accept(listener),
+         :ok <- :gen_tcp.send(socket, ~s({"version":1,"status":"ready"})),
+         {:ok, header} <- :gen_tcp.recv(socket, 0, 5_000),
+         {:ok, image} <- :gen_tcp.recv(socket, 0, 5_000) do
+      send(test, {:media, header, image})
+      size = %{type: "image/png", width: 2, height: 3}
+      made = %{version: 1, status: "ok", original: size, thumbnail: size, length: byte_size(@thumbnail)}
+
+      frames =
+        if reason,
+          do: [Jason.encode!(%{version: 1, status: "refused", reason: reason})],
+          else: [Jason.encode!(made), @thumbnail]
+
+      for frame <- frames, do: :gen_tcp.send(socket, frame)
+      :gen_tcp.recv(socket, 0, 1_000)
+      :gen_tcp.close(socket)
+      thumbnails(listener, test, reason)
+    end
+  end
 
   def encode(bytes), do: Base.url_encode64(bytes, padding: false)
 

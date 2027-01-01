@@ -380,7 +380,7 @@ defmodule Intercord.Gateway.MemberGateway do
     ]
   end
 
-  defp matches?({:community, route}, {:community, path}), do: matches?(route, path)
+  defp matches?({kind, route}, {kind, path}), do: matches?(route, path)
 
   defp matches?(route, path) when is_binary(route) and is_binary(path) do
     {route, path} = {String.split(route, "/"), String.split(path, "/")}
@@ -697,6 +697,9 @@ defmodule Intercord.Gateway.MemberGateway do
 
   @doc "A picture upload has a 2 MiB JSON body."
   def icon_body(conn), do: read(conn, &RequestBody.read_slowly(&1, 2 * 1024 * 1024, 45_000))
+
+  @doc "An emoji or a role icon: 256 KiB as base64 and a few more fields. nginx has the same limit."
+  def expression_body(conn), do: read(conn, &RequestBody.read_slowly(&1, 512 * 1024, 45_000))
 
   defp read(conn, read_body) do
     with [type] <- get_req_header(conn, "content-type"),

@@ -42,7 +42,7 @@ defmodule Intercord.Gateway.Member.DiscordApi do
   def query?(_, _), do: false
 
   @impl true
-  def changes, do: []
+  def changes, do: Emoji.changes()
 
   defp page(conn, config, channel) do
     with {:ok, session} <- bearer(conn),
@@ -233,6 +233,9 @@ defmodule Intercord.Gateway.Member.DiscordApi do
   def error(conn, 403), do: error(conn, 403, "Missing Access", 50001)
   def error(conn, :unknown_guild), do: error(conn, 404, "Unknown Guild", 10004)
   def error(conn, :unknown_emoji), do: error(conn, 404, "Unknown Emoji", 10014)
+  def error(conn, :missing_permissions), do: error(conn, 403, "Missing Permissions", 50013)
+  def error(conn, :too_many_emoji), do: error(conn, 400, "Maximum number of emojis reached (50)", 30008)
+  def error(conn, 413), do: error(conn, 413, "Request entity too large", 40005)
   def error(conn, 404), do: error(conn, 404, "404: Not Found", 0)
   def error(conn, 400), do: error(conn, 400, "Invalid Form Body", 50035)
   def error(conn, _), do: error(conn, 503, "Service Unavailable", 0)

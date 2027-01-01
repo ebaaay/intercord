@@ -4,7 +4,7 @@ defmodule Intercord.Gateway.Member.Directory do
   @behaviour Intercord.Gateway.MemberGateway
 
   alias Intercord.Gateway
-  alias Intercord.Gateway.{CommunityIcon, LiveSocket, MemberGateway, MemberProof, MemberStore}
+  alias Intercord.Gateway.{CommunityIcon, LiveSocket, MemberGateway, MemberProof, MemberStore, Thumbnails}
   alias Intercord.Gateway.Member.{CommunityText, Fields, Messages}
   import Intercord.Gateway.Member.Fields, only: [valid_id?: 1]
   import MemberGateway, only: [bearer: 1, body: 1]
@@ -148,6 +148,9 @@ defmodule Intercord.Gateway.Member.Directory do
           do: Map.put(metadata, :communityIcon, %{version: 1, hash: hash, change: Map.get(config, :media_socket) != nil}),
           else: metadata
 
+      change = Map.get(config, :media_socket) != nil and Thumbnails.sides?()
+      metadata = if policy.expressions, do: Map.put(metadata, :memberEmoji, %{version: 1, change: change}), else: metadata
+
       {:ok, if(policy.discord_api, do: Map.put(metadata, :memberDiscordApi, policy.discord_api), else: metadata)}
     end
   end
@@ -284,6 +287,8 @@ defmodule Intercord.Gateway.Member.Directory do
              audit_log: Map.has_key?(reply, "auditLog"),
              auto_moderation: Map.has_key?(reply, "autoModeration"),
              typing: Map.has_key?(reply, "typing"),
+             # Their routes are under Discord's ID of the community.
+             expressions: reply["expressions"] === 1 and discord_api != nil,
              community_icon: reply["communityIcon"] === 1,
              member_directory: directory === 1,
              member_roles: Map.has_key?(reply, "memberRoles"),

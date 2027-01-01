@@ -185,13 +185,20 @@ const steps = {
             assert.equal(await reaches(signIn, line), 404, line);
         }
         assert.equal(await reaches(community, "PUT " + reactions + "/" + thumb + "/@them"), 404);
-        for (const path of ["/api/v10/guilds/123", "/api/v10/guilds/123/emojis", "/api/v10/guilds/123/emojis/7", "/api/v10/channels/123/messages?limit=4&before=7"]) {
+        for (const path of ["/api/v10/guilds/123", "/api/v10/channels/123/messages?limit=4&before=7"]) {
             assert.equal(await reaches(community, "GET " + path), "community");
             assert.equal(s.seen.at(-1), "community GET " + path);
             assert.equal(await reaches(signIn, "GET " + path), 404);
             for (const method of ["HEAD", "POST", "PATCH", "DELETE", "OPTIONS"]) {
                 assert.equal(await reaches(community, method + " " + path), 404);
             }
+        }
+        for (const path of ["/api/v10/guilds/123/emojis", "/api/v10/guilds/123/emojis/7"]) {
+            for (const method of ["GET", "POST", "PATCH", "DELETE"]) {
+                assert.equal(await reaches(community, method + " " + path), "community", method + " " + path);
+                assert.equal(await reaches(signIn, method + " " + path), 404);
+            }
+            for (const method of ["HEAD", "PUT", "OPTIONS"]) assert.equal(await reaches(community, method + " " + path), 404);
         }
         for (const path of ["/api/v10/guilds/123/members", "/api/v10/guilds/0123", "/api/v10/guilds/123/emojis/07", "/api/v10/guilds/123/emojis/7/8", "/api/v10/guilds/123/emojis?a=1", "/api/v10/guilds/123/%65mojis", "/api/v10/channels/123/messages/7", "/api/v10/users/@me", "/api/v10/guilds/%31", "/api/v10/guilds/123/../123"]) {
             assert.equal(await reaches(community, "GET " + path), 404);
@@ -492,6 +499,11 @@ const steps = {
         assert.equal((await put(500_000, { "x-test-stranger": "1" })).status, 401);
         assert.equal((await call(community, base + "/icon/" + "a".repeat(32))).status, 200);
         assert.equal(s.seen.filter(line => line === "community PUT " + base + "/settings/icon").length, 1);
+        const add = size => call(community, "/api/v10/guilds/123/emojis", {
+            method: "POST", headers: { "content-length": size }, body: Buffer.alloc(size)
+        });
+        assert.equal((await add(512 * 1024)).status, 200);
+        assert.equal((await add(512 * 1024 + 1)).status, 413);
         await s.close();
     },
 

@@ -10,6 +10,9 @@ metadata, and every route needs a member's session.
 | --- | --- |
 | `GET /api/v10/guilds/{guild}/emojis` | All emoji, the oldest first |
 | `GET /api/v10/guilds/{guild}/emojis/{id}` | One emoji, or 404 with code 10014 |
+| `POST /api/v10/guilds/{guild}/emojis` with `name` and `image` | 201 and the emoji |
+| `PATCH /api/v10/guilds/{guild}/emojis/{id}` with `name` | The emoji |
+| `DELETE /api/v10/guilds/{guild}/emojis/{id}` | 204 |
 | `GET /v1/communities/{community}/emojis/{id}` | The picture |
 
 - **Fields** are Discord's. `roles` is always empty, `require_colons` and
@@ -20,3 +23,22 @@ metadata, and every route needs a member's session.
   gives nothing to anyone else. An unknown ID and one of another community both
   answer 404. The picture of an emoji never changes, so a client can keep it in
   memory by its ID. The answer itself is `no-store`.
+- **Uploads** are Discord's `data:image/png;base64,…` text with a PNG, JPEG or
+  WebP of at most 256 KiB. The gateway asks the worker for the right first. Only
+  then does it read the request and send the picture to the
+  [thumbnail service](../services/media/README.md), which makes a new one of at
+  most 128 by 128 pixels. Only that is stored, and the worker checks the right
+  again. Animated pictures are refused, because the service makes still ones.
+- **Errors** have Discord's body: 400 with code 50035 for a field or a picture
+  that is not accepted, 400 with 30008 for the 51st emoji, 403 with 50013 without
+  the right, 404 with 10014 for an unknown emoji, and 413 with 40005 for a
+  request above 512 KiB. 429 says when to come back. After 503 the change may
+  have been made, so read the list before trying again.
+- **Different from Discord.** `roles` can only be empty. A rename needs `name`. A
+  reason in `X-Audit-Log-Reason` is not kept.
+- **Changes** reach other members as the notice that channels and roles already
+  use. It names nothing, and the client reads the list again.
+- **Metadata.** `memberEmoji` has `version` 1 if the storage worker can do all
+  this. `change` says whether pictures can be added now, which needs a thumbnail
+  service that makes them that small. The gateway asks it at the start, and again
+  every few minutes until it can.
