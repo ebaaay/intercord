@@ -63,17 +63,84 @@ defmodule Intercord.Gateway.VoiceLeasesTest do
     end
   end
 
-  test "one member occupies one seat across sessions" do
-    first = admit(@scope, "first", 1000, %{member: "m_same"})
-    {:ok, duplicate} = VoiceLeases.reserve(@scope, "second", 1000)
-    assert {:error, :busy} = VoiceLeases.admit(duplicate, seat(%{member: first.member}), 1000)
+  test "a new seat replaces the member's earlier one, and another sign-in needs a takeover" do
+    admit = fn session, fields ->
+      {:ok, reservation} = VoiceLeases.reserve(@scope, session, 1_000)
+      VoiceLeases.admit(reservation, seat(Map.merge(%{member: "m_same"}, fields)), 1_000)
+    end
+
+    foreign = admit(@other, "first", 1_000, %{member: "m_same"})
+    other = admit(@scope, "first", 1_000, %{member: "m_other"})
+    {:ok, first} = admit.("first", %{})
+    {:ok, _, _} = VoiceLeases.subscribe(@scope)
+
+    # Two devices that retry by themselves do not take the seat from each other.
+    for fields <- [%{}, %{takeover: false}, %{channel: "lounge"}],
+        do: assert({:error, :replaced} = admit.("second", fields))
+
+    refute_received {:voice_cancel, _}
+    assert {:ok, _} = VoiceLeases.lookup(@scope, first.token, "first", 1_001)
+
+    # The same sign-in, also with its next bearer, and a click anywhere do.
+    assert {:ok, second} = admit.("first", %{channel: "lounge"})
+    assert_received {:voice_cancel, event}
+    assert event == %{scope: @scope, target: :seats, reason: :replaced, seats: [entry(first)]}
+    :ok = VoiceLeases.follow(@scope, "first", "next", 1_000)
+    assert {:ok, third} = admit.("next", %{takeover: false})
+    assert_received {:voice_cancel, %{seats: [ended]}}
+    assert ended == entry(second)
+    assert {:ok, fourth} = admit.("second", %{takeover: true})
+    assert_received {:voice_cancel, %{seats: [ended]}}
+    assert ended == entry(third)
+
+    assert {:error, :expired} = VoiceLeases.lookup(@scope, third.token, "next", 1_001)
+    assert {:ok, _} = VoiceLeases.lookup(@scope, fourth.token, "second", 1_001)
+    assert {:ok, _} = VoiceLeases.lookup(@scope, other.token, "first", 1_001)
+    assert {:ok, _} = VoiceLeases.lookup(@other, foreign.token, "first", 1_001)
+    refute_received {:voice_cancel, _}
+  end
+
+  test "a refused replacement leaves the earlier seat" do
+    first = admit(@scope, "first", 1_000, %{member: "m_same", channel: "lounge"})
+    for i <- 1..64, do: admit(@scope, "member#{i}", 1_000)
+    {:ok, _, _} = VoiceLeases.subscribe(@scope)
+    {:ok, full} = VoiceLeases.reserve(@scope, "first", 1_000)
+    assert {:error, :full} = VoiceLeases.admit(full, seat(%{member: "m_same"}), 1_000)
+
+    {:ok, late} = VoiceLeases.reserve(@scope, "first", 1_000)
+    fields = %{member: "m_same", session_expires: 1_000, channel: "lounge"}
+    assert {:error, :revoked} = VoiceLeases.admit(late, seat(fields), 1_000)
+    refute_received {:voice_cancel, _}
+    assert {:ok, _} = VoiceLeases.lookup(@scope, first.token, "first", 1_001)
+  end
+
+  test "a room has 64 places and 16 for publishers, without the seat that is replaced" do
+    enter = fn member, fields ->
+      {:ok, reservation} = VoiceLeases.reserve(@scope, member, 1_000)
+      VoiceLeases.admit(reservation, seat(Map.merge(%{member: member, takeover: true}, fields)), 1_000)
+    end
+
+    for i <- 1..16, do: {:ok, _} = enter.("m_#{i}", %{seat: "publish"})
+    assert {:error, :full} = enter.("m_17", %{seat: "publish"})
+    assert {:ok, _} = enter.("m_16", %{seat: "publish"})
+    assert {:ok, _} = enter.("m_17", %{seat: "publish", channel: "lounge"})
+    for i <- 18..65, do: {:ok, _} = enter.("m_#{i}", %{})
+    assert {:error, :full} = enter.("m_66", %{})
+    assert {:ok, _} = enter.("m_65", %{})
+    assert {:ok, _} = enter.("m_66", %{channel: "lounge"})
+    assert {:ok, %{seats: seats}, _} = VoiceLeases.subscribe(@scope)
+    assert length(seats) == 66
   end
 
   test "the scope caps seats and reuses a vacated place" do
-    first = admit(@scope, "first", 1000, %{member: "m_same"})
-    for i <- 1..255, do: admit(@scope, "member#{i}", 1000)
+    room = &%{channel: "room#{div(&1, 64)}"}
+    first = admit(@scope, "first", 1000, Map.put(room.(0), :member, "m_same"))
+    for i <- 1..255, do: admit(@scope, "member#{i}", 1000, room.(i))
     {:ok, extra} = VoiceLeases.reserve(@scope, "extra", 1000)
     assert {:error, :busy} = VoiceLeases.admit(extra, seat(), 1000)
+    # Somebody who has a seat needs no further place.
+    {:ok, again} = VoiceLeases.reserve(@scope, "first", 1000)
+    assert {:ok, first} = VoiceLeases.admit(again, seat(%{member: first.member}), 1000)
     :ok = VoiceLeases.revoke(@scope, first.token, "first")
     assert %{member: "m_same"} = admit(@scope, "second", 1000, %{member: first.member})
   end
@@ -299,6 +366,8 @@ defmodule Intercord.Gateway.VoiceLeasesTest do
           VoiceLeases.release(make_ref()),
           VoiceLeases.lookup(@scope, "token", "session-a"),
           VoiceLeases.renew(@scope, "token", "session-a", 900_000),
+          VoiceLeases.held(@scope, "token"),
+          VoiceLeases.give_up(@scope, "token"),
           VoiceLeases.revoke(@scope, "token", "session-a"),
           VoiceLeases.revoke_session(@scope, "session-a"),
           VoiceLeases.cancel_authority(@scope),
@@ -385,6 +454,29 @@ defmodule Intercord.Gateway.VoiceLeasesTest do
     assert {:ok, _} = keep.("three", now)
     assert :ok = VoiceLeases.revoke_session(@scope, "two", now)
     assert {:error, :expired} = keep.("three", now)
+  end
+
+  test "the calls find and end a lease without any bearer, however long it lasts" do
+    lease = admit(@scope, "one", 0)
+    {:ok, _, _} = VoiceLeases.subscribe(@scope)
+    :ok = VoiceLeases.follow(@scope, "one", "two", 0)
+    for at <- 1..16, do: {:ok, _} = VoiceLeases.renew(@scope, lease.token, "two", 2_000_000, at * 59_000)
+    now = 16 * 59_000
+
+    # The sign-in's first digest is long forgotten.
+    assert {:error, :expired} = VoiceLeases.lookup(@scope, lease.token, "one", now)
+    assert {:ok, %{session: "one", session_expires: 2_000_000, expires_at: until}} = VoiceLeases.held(@scope, lease.token, now)
+    assert until == now + 60_000
+    assert {:error, :expired} = VoiceLeases.held(@other, lease.token, now)
+    :ok = VoiceLeases.give_up(@other, lease.token)
+    :ok = VoiceLeases.give_up(@scope, "unknown")
+    refute_received {:voice_cancel, _}
+    :ok = VoiceLeases.give_up(@scope, lease.token)
+    assert_received {:voice_cancel, %{target: :seats, reason: :leave, seats: [%{expires_at: ^until}]}}
+    assert {:error, :expired} = VoiceLeases.held(@scope, lease.token, now)
+
+    other = admit(@scope, "three", 0)
+    assert {:error, :expired} = VoiceLeases.held(@scope, other.token, 60_000)
   end
 
   test "an old link between two digests is forgotten" do

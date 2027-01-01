@@ -12,6 +12,9 @@ defmodule Intercord.Gateway.VoiceLeases do
   reservation, so an answer from before a kick cannot become a lease after it.
   `release/1` returns the place when the worker does not admit.
 
+  A member has one seat in a scope. A new one replaces it in the same step that
+  records the lease, so a refused admission leaves the earlier seat as it is.
+
   A sign-in replaces its bearer every few minutes. `follow/3` records that two
   digests belong together, so that a lease and a revocation still find each
   other. A lease keeps the digest that the sign-in had first in this process.
@@ -41,6 +44,9 @@ defmodule Intercord.Gateway.VoiceLeases do
   # Longer than a worker request can take. A later answer is refused.
   @reservation_ms 10_000
   @max_leases 256
+  # Every listener has a slot for each publisher. The SFU has the same numbers.
+  @max_room 64
+  @max_publishers 16
   @max_reservations 256
   @max_session_reservations 4
   # A digest is replaced or ends within 15 minutes.
@@ -69,6 +75,10 @@ defmodule Intercord.Gateway.VoiceLeases do
   @doc """
   Record the seat a worker authorized. `seat` holds `member`, `generation`,
   `channel`, `seat` and `session_expires`, the end of the member session.
+
+  An earlier seat of the same sign-in ends as `:replaced`. One of another sign-in
+  does so only with `takeover: true`, otherwise the answer is `{:error, :replaced}`.
+  The earlier seat does not count when the room is `:full` or the scope `:busy`.
   """
   def admit(reservation, seat, now \\ System.system_time(:millisecond)) do
     call({:admit, reservation, seat, now})
@@ -84,6 +94,15 @@ defmodule Intercord.Gateway.VoiceLeases do
   def renew(scope, token, session, session_expires, now \\ System.system_time(:millisecond), stamp \\ nil) do
     call({:renew, scope, token, session, session_expires, now, stamp})
   end
+
+  @doc """
+  The live lease of a token, for the process that keeps the calls. It has no bearer,
+  and the first one of a long call means nothing here any more.
+  """
+  def held(scope, token, now \\ System.system_time(:millisecond)), do: call({:held, scope, token, now})
+
+  @doc "End the lease of a token as `:leave`, for the same process."
+  def give_up(scope, token), do: call({:give_up, scope, token})
 
   def revoke(scope, token, session, reason \\ :leave) when reason in [:leave, :denied] do
     call({:revoke, scope, token, session, reason})
@@ -191,22 +210,31 @@ defmodule Intercord.Gateway.VoiceLeases do
            channel: channel,
            seat: seat,
            session_expires: session_expires
-         }, now},
+         } = request, now},
         _from,
         state
       )
       when is_binary(member) and is_integer(generation) and is_binary(channel) and
              seat in ["listen", "publish"] and is_integer(session_expires) and is_integer(now) do
     {entry, state} = pop_in(state, [:reservations, reservation])
+    others = if entry, do: Map.filter(state.leases, fn {_, lease} -> lease.scope == entry.scope end), else: %{}
+    {earlier, others} = Map.split_with(others, fn {_, lease} -> lease.member == member end)
 
     cond do
       is_nil(entry) or entry.expires_at <= now or session_expires <= now ->
         {:reply, {:error, :revoked}, state}
 
-      seat_unavailable?(state, entry.scope, member) ->
+      request[:takeover] != true and Enum.any?(earlier, fn {_, lease} -> lease.session != entry.session end) ->
+        {:reply, {:error, :replaced}, state}
+
+      map_size(others) >= @max_leases ->
         {:reply, {:error, :busy}, state}
 
+      full?(others, channel, seat) ->
+        {:reply, {:error, :full}, state}
+
       true ->
+      state = Enum.reduce(Map.keys(earlier), state, &end_lease(&2, &1, :replaced))
       token = random(@token_bytes)
 
       lease = %{
@@ -219,6 +247,7 @@ defmodule Intercord.Gateway.VoiceLeases do
         seat_id: random(@seat_bytes),
         stamp: make_ref(),
         issued_at: now,
+        session_expires: session_expires,
         expires_at: min(entry.started_at + @ttl_ms, session_expires)
       }
 
@@ -240,6 +269,20 @@ defmodule Intercord.Gateway.VoiceLeases do
     end
   end
 
+  def handle_call({:held, scope, token, now}, _from, state) do
+    state = expire(state, token, now)
+
+    case state.leases[token] do
+      %{scope: ^scope} = lease -> {:reply, {:ok, lease}, state}
+      _ -> {:reply, {:error, :expired}, state}
+    end
+  end
+
+  def handle_call({:give_up, scope, token}, _from, state) do
+    state = if match?(%{scope: ^scope}, state.leases[token]), do: end_lease(state, token, :leave), else: state
+    {:reply, :ok, state}
+  end
+
   def handle_call({:renew, scope, token, session, session_expires, started_at, stamp}, _from, state)
       when is_integer(session_expires) and is_integer(started_at) do
     now = if stamp, do: System.system_time(:millisecond), else: started_at
@@ -255,7 +298,7 @@ defmodule Intercord.Gateway.VoiceLeases do
         # Renewals can arrive out of order. A grant may already carry the later
         # expiry, and a cancellation must never list an earlier one.
         expires_at = max(old.expires_at, min(started_at + @ttl_ms, session_expires))
-        lease = %{old | expires_at: expires_at}
+        lease = %{old | expires_at: expires_at, session_expires: max(old.session_expires, session_expires)}
         {:reply, {:ok, Map.put(lease, :token, token)}, put_in(state.leases[token], lease)}
 
       _ ->
@@ -346,9 +389,11 @@ defmodule Intercord.Gateway.VoiceLeases do
     {:noreply, state}
   end
 
-  defp seat_unavailable?(state, scope, member) do
-    live = for {_, %{scope: ^scope} = lease} <- state.leases, do: lease
-    length(live) >= @max_leases or Enum.any?(live, &(&1.member == member))
+  defp full?(leases, channel, seat) do
+    seats = for {_, %{channel: ^channel} = lease} <- leases, do: lease.seat
+
+    length(seats) >= @max_room or
+      (seat == "publish" and Enum.count(seats, &(&1 == "publish")) >= @max_publishers)
   end
 
   defp first(state, scope, session, now \\ System.system_time(:millisecond)) do

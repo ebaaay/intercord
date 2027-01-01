@@ -292,6 +292,7 @@ A signed grant cannot be recalled, so the SFU must be told which seats have ende
 | Cause | Event |
 | --- | --- |
 | Leaving the voice channel | That seat, reason `leave` |
+| A new seat of the same member | The earlier seat, reason `replaced` |
 | Logout | Every seat of the session, reason `session` |
 | Denied renewal | That seat, reason `denied` |
 | Lease or session expiry | That seat, reason `expired`, sent when it expires |
@@ -303,9 +304,9 @@ The snapshot rule applies to every subscription, including the first: the SFU re
 
 If the lease process restarts, every seat has ended. The subscriber sees the process stop, closes all seats and subscribes again. An SFU that loses its link to the gateway cannot hear cancellations. It opens no new seat, and after 10 seconds it closes every seat that the gateway has not named in the `keep` list of a new connection. See the [SFU protocol](sfu-protocol.md#starting-a-connection).
 
-A committed kick, ban, departure, timeout or permission change triggers a worker review when voice is enabled. A review rechecks the seats in MongoDB, ends those refused or unchecked by its deadline, and keeps confirmed seats. A text-only channel change skips the review. An unclear commit ends the community's leases.
+A committed kick, ban, departure, timeout or permission change triggers a worker review when voice is enabled. A review rechecks the seats in MongoDB, ends those refused, and at its deadline those still unchecked, and keeps confirmed seats. A text-only channel change skips the review. An unclear commit ends the community's leases.
 
-The gateway tracks a change only when it sends a validated worker request. Reviews fence older admission and renewal answers while other requests proceed. Each community allows one seat per member and at most 256 live seats. Reviews check up to 64 seats per batch within a five-second budget.
+The gateway tracks a change only when it sends a validated worker request. Reviews fence older admission and renewal answers while other requests proceed. Each community allows one seat per member and at most 256 live seats, a room 64 with at most 16 publishers. A new seat replaces the member's earlier one in the step that records its lease, so a refused admission ends nothing. Reviews check up to 64 seats per batch. A batch without an answer is asked about again until five seconds are over, and only then do its seats end.
 
 Run a single authority gateway per community. With two gateways, the other gateway learns a right was lost at the seat's next renewal. A grant expires within 60 seconds of the start of its authorization, including when a worker answer is delayed. After a worker disconnect, the gateway ends its leases and waits 95 seconds before taking new voice decisions. The same wait applies at startup and covers the worker budget, MongoDB's default transaction lifetime and its cleanup interval.
 
@@ -319,7 +320,6 @@ An admission reserves its place before the worker is asked. A revocation that ha
 These parts are still open:
 
 - `Intercord.Gateway.VoiceSfu` passes each cancellation to the SFU, and its `settled/1` waits for the acknowledgement. The routes do not wait for it yet. The voice socket must add that before a kick or timeout can report success under the rule above.
-- A second seat for the same member is refused with 429 until the first ends. The voice socket must replace the old seat instead. A room has no cap of its own yet (15E).
 - Voice is off: no setting turns it on, and the voice routes answer 404. The release step adds the setting.
 - A worker can commit a change after the gateway's five-second limit, when the seats were already ended. While such a change is open, a worker that knows deadlines gives and renews no seat, or for 90 seconds if it never learns the result. A seat can still slip in through a second worker, after a worker restart, or if MongoDB is stuck for longer than that. It is then noticed only at its next renewal, within one minute.
 - A change made without this gateway, such as by a second gateway or directly in the database, is noticed at the next renewal, within one minute.

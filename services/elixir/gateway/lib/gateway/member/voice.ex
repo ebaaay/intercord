@@ -22,7 +22,7 @@ defmodule Intercord.Gateway.Member.Voice do
          {:ok, lease} <- admit_voice(reservation, authorize_voice(session, channel, seat)) do
       {:ok, voice_lease_response(lease)}
     else
-      {:error, :revoked} -> {:error, 409}
+      {:error, reason} when reason in [:revoked, :replaced, :full] -> {:error, 409}
       {:error, :busy} -> {:error, 429}
       {:error, _} = error -> error
       _ -> {:error, 403}
