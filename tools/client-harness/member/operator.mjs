@@ -18,6 +18,7 @@ import {openFront} from "../lib/front.mjs";
 import {findLeaks} from "../lib/leaks.mjs";
 import {openLine, proxyRequest} from "../lib/operator.mjs";
 import {startVoice} from "../lib/voice.mjs";
+import {linkedSite} from "./linked-site.mjs";
 
 const {address, origin, id} = acceptanceTarget;
 const host = new URL(origin).hostname;
@@ -52,13 +53,14 @@ async function mediaService(directory, cleanup) {
   return path;
 }
 
-async function gateway(directory, publicKey, cleanup, twoCommunities, media, voice) {
+async function gateway(directory, publicKey, cleanup, twoCommunities, media, voice, unfurl) {
   const key = join(directory, "public");
   await writeFile(key, publicKey, {mode: 0o400});
   const child = start("cargo", ["test", "--locked", "--manifest-path", "services/storage-mongo/Cargo.toml", "--test", "port", "--",
     "--ignored", "--exact", "desktop::supervisor::gateway", "--nocapture"], {
     cwd: repository, env: {...process.env, INTERCORD_TEST_RUNNER: "client-harness", INTERCORD_HARNESS_ID_KEY: key,
-      ...twoCommunities && {INTERCORD_HARNESS_TWO_COMMUNITIES: "1"}, ...media && {INTERCORD_HARNESS_MEDIA_SOCKET: media}, ...voice && {INTERCORD_HARNESS_VOICE: voice.work}}, stdio: ["pipe", "pipe", "inherit"]
+      ...twoCommunities && {INTERCORD_HARNESS_TWO_COMMUNITIES: "1"}, ...media && {INTERCORD_HARNESS_MEDIA_SOCKET: media}, ...voice && {INTERCORD_HARNESS_VOICE: voice.work},
+      ...unfurl && {INTERCORD_HARNESS_UNFURL_SOCKET: unfurl}}, stdio: ["pipe", "pipe", "inherit"]
   });
   const closed = once(child, "close");
   cleanup.push(async () => {
@@ -111,7 +113,7 @@ function issuerLine(peer) {
   }};
 }
 
-export async function startMemberOperator(_host, {assets, build, extraPeople, twoCommunities, pictures, tones}) {
+export async function startMemberOperator(_host, {assets, build, extraPeople, twoCommunities, pictures, tones, links}) {
   assert.ok(process.env.INTERCORD_TEST_MONGOD, "Set INTERCORD_TEST_MONGOD to the pinned MongoDB executable");
   const directory = await mkdtemp(join(tmpdir(), "ic-member-harness-"));
   const cleanup = [() => rm(directory, {recursive: true, force: true})];
@@ -136,7 +138,8 @@ export async function startMemberOperator(_host, {assets, build, extraPeople, tw
     // The gateway and the voice service use keys that belong together.
     const voice = tones && await startVoice(tones);
     if (voice) cleanup.push(voice.stop);
-    const backend = await gateway(directory, peer.publicKey, cleanup, twoCommunities, mediaSocket, voice);
+    const linked = links && await linkedSite(directory, cleanup, links);
+    const backend = await gateway(directory, peer.publicKey, cleanup, twoCommunities, mediaSocket, voice, linked?.socket);
     const line = openLine(backend.ports[0], host);
     const peers = twoCommunities ? [{...openLine(backend.ports[1], neighbour.domain), host: neighbour.domain,
       address: neighbour.domain + "/retro", pinName: neighbour.name}] : [];
@@ -215,7 +218,7 @@ export async function startMemberOperator(_host, {assets, build, extraPeople, tw
     }
     const forumData = new Set();
     const media = new Set();
-    return {...operator, get owner() { return owner; }, second, hidden, hiddenName, openMember, rememberDirectory, ownershipState: backend.ownershipState,
+    return {...operator, linked, get owner() { return owner; }, second, hidden, hiddenName, openMember, rememberDirectory, ownershipState: backend.ownershipState,
       moderationAudit: backend.moderationAudit, forumCounts: backend.forumCounts,
       communityState: backend.communityState, verify: backend.verify,
       auditLog: backend.auditLog, collectionsWith: backend.collectionsWith,

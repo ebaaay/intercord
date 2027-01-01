@@ -600,6 +600,11 @@ fn gateway_command(
                 .env("INTERCORD_TURN_SECRET_FILE", voice.join("turn-secret"))
                 .env("INTERCORD_TURN_URLS", format!("{relay}udp,{relay}tcp"));
         }
+        // The harness makes it when the operator turns link previews on.
+        let unfurl = env::var_os("INTERCORD_HARNESS_UNFURL_SOCKET");
+        if let Some(socket) = unfurl.filter(|socket| Path::new(socket).exists()) {
+            cmd.env("INTERCORD_UNFURL_SOCKET", socket);
+        }
     }
     cmd.env("ERL_CRASH_DUMP", "/dev/null")
         .env("INTERCORD_MEMBERSHIP", "1")

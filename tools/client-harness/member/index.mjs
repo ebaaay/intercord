@@ -31,8 +31,9 @@ export const required = [
   "member-customization",
   "member-media",
   "member-voice",
+  "member-link-cards",
   "discord-return",
   "accessibility"
 ];
 
-export const helpers = ["audit-log", "camera-photo", "discord-screen", "issuer", "operator", "screen-cleanup", "sign-in"];
+export const helpers = ["audit-log", "camera-photo", "discord-screen", "issuer", "linked-site", "operator", "screen-cleanup", "sign-in"];
