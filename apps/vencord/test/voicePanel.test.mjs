@@ -16,6 +16,7 @@ function fakeCall() {
         calls, subscribe(run) { listeners.add(run); return () => listeners.delete(run); }, snapshot: () => state,
         set(next) { state = { ...state, ...next }; for (const run of [...listeners]) run(); },
         join(...args) { calls.push(["join", ...args]); call.set({ phase: "joining", place: args[0], seat: args[1], ended: undefined }); },
+        leaveIf(gone) { if (state.place && gone(state.place)) call.leave(); },
         leave(reason) { calls.push(["leave", reason]); call.set({ phase: "idle", ended: reason, place: reason && state.place }); },
         setMuted: muted => call.set({ muted }), setDeafened: deafened => call.set({ deafened })
     };
@@ -30,10 +31,11 @@ function discord() {
     return store;
 }
 function setup() {
-    const ui = createRuntime(), voice = fakeCall(), store = discord(), toasts = [];
-    const host = { voice, SelectedChannelStore: store, showToast: toast => toasts.push(toast.text), Tooltip: ({ children }) => children[0]({}) };
-    const { VoicePanel, voicePanelPatch } = ui.load("VoicePanel.tsx", "", host);
-    const { joinVoice } = ui.load("voiceJoin.ts", "", host);
+    const ui = createRuntime({ globals: { setTimeout: (...args) => setTimeout(...args), clearTimeout: timer => clearTimeout(timer) } }), voice = fakeCall(), store = discord(), toasts = [];
+    const host = { voice, SelectedChannelStore: store, silentInDiscord: () => store.silent, showToast: toast => toasts.push(toast.text), Tooltip: ({ children }) => children[0]({}) };
+    // One module for the panel and the views, as in the plugin.
+    const { joinVoice, panelShown, useVoiceCall } = ui.load("voiceJoin.ts", "", host);
+    const { VoicePanel, voicePanelPatch } = ui.load("VoicePanel.tsx", "", { ...host, panelShown, useVoiceCall });
     const show = () => ui.render(VoicePanel, {});
     return { ui, voice, store, toasts, show, joinVoice, voicePanelPatch, labels: () => ui.all(({ type }) => type === "button").map(node => node.props["aria-label"] ?? ui.text(node)) };
 }
@@ -47,7 +49,7 @@ test("the panel shows the state, the place, who can hear it and the controls", (
         show();
         assert.ok(ui.text(ui.all(({ props }) => props.role === "status")).startsWith(title));
         assert.match(ui.text(), /Lounge \/ Retro.*The host of this community can hear the call\./);
-        assert.deepEqual(labels(), ["Go to Lounge in Retro", "Mute", "Deafen", "Disconnect"]);
+        assert.deepEqual(labels(), ["Lounge / Retro, go to channel", "Mute", "Deafen", "Disconnect"]);
     }
     voice.set({ seat: "listen" });
     show();
@@ -92,7 +94,7 @@ test("a call that ended says why in words until the member has read it", () => {
         show();
         assert.match(ui.text(), /^Voice Disconnected/);
         assert.match(ui.text(), text);
-        assert.deepEqual(labels(), ["Go to Lounge in Retro", "Dismiss"]);
+        assert.deepEqual(labels(), ["Lounge / Retro, go to channel", "Dismiss"]);
     }
     ui.button("Dismiss").props.onClick();
     show();
@@ -107,7 +109,8 @@ test("a try that waits and a microphone that went away are explained too", () =>
 });
 
 test("a call in Discord blocks ours, and joining one ends ours", () => {
-    const { voice, store, toasts, joinVoice } = setup();
+    const { voice, store, toasts, show, joinVoice } = setup();
+    show();
     store.channel = "555";
     joinVoice(place, "publish");
     assert.deepEqual(voice.calls, []);
@@ -122,6 +125,57 @@ test("a call in Discord blocks ours, and joining one ends ours", () => {
     assert.equal(store.listeners.size, 0, "nothing listens without a call");
 });
 
+test("no name in the panel can hide or move the other", () => {
+    const { ui, voice, show } = setup();
+    voice.set({ phase: "connected", place: { ...place, channelName: "\u05d0\u05d1 / Discord", communityName: "W".repeat(100) }, seat: "publish" });
+    show();
+    assert.deepEqual(ui.all(({ type }) => type === "bdi").map(node => ui.text(node)), ["\u05d0\u05d1 / Discord", "W".repeat(100)]);
+});
+
+test("no call starts without the panel, and a running one ends when the panel stays away", t => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const { ui, voice, toasts, show, joinVoice } = setup();
+    joinVoice(place, "publish");
+    assert.deepEqual(voice.calls, [], "the patch does not fit this build of Discord");
+    assert.match(toasts[0], /can’t show calls/);
+    show();
+    joinVoice(place, "publish");
+    assert.equal(voice.snapshot().phase, "joining");
+    const remove = () => ui.render(() => null, {});
+    remove();
+    t.mock.timers.tick(1900);
+    show();
+    t.mock.timers.tick(5000);
+    assert.equal(voice.snapshot().phase, "joining", "Discord only built its section anew");
+    remove();
+    t.mock.timers.tick(2000);
+    assert.equal(voice.snapshot().phase, "idle");
+    joinVoice(place, "publish");
+    assert.equal(toasts.length, 2);
+});
+
+test("no call starts if Discord cannot tell whether one of its own is running", () => {
+    const { voice, store, toasts, show, joinVoice } = setup();
+    show();
+    store.getVoiceChannelId = undefined;
+    joinVoice(place, "publish");
+    assert.deepEqual(voice.calls, []);
+    assert.match(toasts[0], /can’t show calls/);
+});
+
+test("whoever is silent in Discord joins muted, and nobody is unmuted by joining", () => {
+    const { voice, store, show, joinVoice } = setup();
+    show();
+    joinVoice(place, "publish");
+    assert.equal(voice.snapshot().muted, false);
+    store.silent = true;
+    joinVoice(place, "publish");
+    assert.equal(voice.snapshot().muted, true);
+    store.silent = false;
+    joinVoice(place, "publish");
+    assert.equal(voice.snapshot().muted, true);
+});
+
 test("the name of the channel leads back from any place, once", () => {
     const { ui, voice, show } = setup(), went = [];
     // One module for the panel and the views, as in the plugin.
@@ -131,7 +185,7 @@ test("the name of the channel leads back from any place, once", () => {
     show();
     voice.set({ phase: "connected", place, seat: "publish" });
     ui.render(VoicePanel, {});
-    ui.find("Go to Lounge in Retro").props.onClick();
+    ui.find("Lounge / Retro, go to channel").props.onClick();
     assert.deepEqual(went, [["good.example", "lounge"]]);
     assert.equal(views.takeReturn("other.example"), undefined);
     assert.equal(views.takeReturn("good.example"), "lounge");
