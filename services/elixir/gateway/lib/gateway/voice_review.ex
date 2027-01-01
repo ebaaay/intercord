@@ -1,19 +1,34 @@
 defmodule Intercord.Gateway.VoiceReview do
-  @moduledoc "Rechecks live seats after a committed authority change."
+  @moduledoc """
+  Rechecks live seats after a committed authority change.
+
+  The worker answers for up to 64 seats at a time. Refused seats end
+  after each answer. Seats without an answer are asked about again until five seconds are
+  over, and end then. So a busy host does not cost everybody their call.
+  """
 
   alias Intercord.Gateway.{MemberStore, VoiceLeases}
 
+  @budget 5_000
+  # Left at the end for the lease process.
+  @reserve 250
+  @answer 750
+  # Some failures come back at once. The worker needs time before the next try.
+  @pause 100
+
   def run(scope, channels, transfer) do
-    deadline = System.monotonic_time(:millisecond) + 5_000
+    deadline = now() + @budget - @reserve
 
     case VoiceLeases.review(scope, MemberStore.lease_process(), channels, transfer) do
       :repeat ->
         :repeat
 
       {:ok, seats} ->
-        {denied, complete?} = seats |> Enum.chunk_every(64) |> Enum.reduce({[], true}, &review(&1, &2, deadline))
-        with :ok <- VoiceLeases.finish_review(scope, denied, complete? && transfer) do
-          if complete?, do: :ok, else: {:error, :unavailable}
+        unchecked = seats |> Enum.chunk_every(64) |> review(scope, deadline)
+        transfer = if unchecked == [], do: transfer
+
+        with :ok <- VoiceLeases.finish_review(scope, unchecked, transfer) do
+          if unchecked == [], do: :ok, else: {:error, :unavailable}
         end
 
       {:error, :restarted} ->
@@ -25,17 +40,46 @@ defmodule Intercord.Gateway.VoiceReview do
     end
   end
 
-  defp review(batch, {denied, complete?}, deadline) do
+  # One round over the batches. Returns the seats that must end without an answer.
+  defp review(batches, scope, deadline) do
+    {left, unchecked} =
+      Enum.reduce(batches, {[], []}, fn batch, {left, unchecked} ->
+        case ask(batch, deadline) do
+          # At once, because the next batch can take a while.
+          {:ok, refused} -> {if(left == [], do: finish(scope, refused), else: refused ++ left), unchecked}
+          :error -> {left, [batch | unchecked]}
+        end
+      end)
+
+    cond do
+      left == [] and unchecked == [] ->
+        []
+
+      left == [] and now() + @pause < deadline ->
+        Process.sleep(@pause)
+        review(Enum.reverse(unchecked), scope, deadline)
+
+      true ->
+        left ++ for({token, _} <- Enum.concat(unchecked), do: token)
+    end
+  end
+
+  # Returns the seats of which the lease process has not said that they ended.
+  defp finish(_, []), do: []
+  defp finish(scope, refused), do: if(VoiceLeases.finish_review(scope, refused, nil) == :ok, do: [], else: refused)
+
+  defp ask(batch, deadline) do
     request = Enum.map(batch, &elem(&1, 1))
-    until = min(deadline, System.monotonic_time(:millisecond) + 750)
+    until = min(deadline, now() + @answer)
 
     with {:ok, %{"allowed" => allowed} = reply} when map_size(reply) == 1 and is_list(allowed) <-
            MemberStore.request(%{op: "voice_review", seats: request}, until),
          true <- length(allowed) == length(batch) and Enum.all?(allowed, &is_boolean/1) do
-      refused = for {{token, _}, false} <- Enum.zip(batch, allowed), do: token
-      {refused ++ denied, complete?}
+      {:ok, for({{token, _}, false} <- Enum.zip(batch, allowed), do: token)}
     else
-      _ -> {Enum.map(batch, &elem(&1, 0)) ++ denied, false}
+      _ -> :error
     end
   end
+
+  defp now, do: System.monotonic_time(:millisecond)
 end

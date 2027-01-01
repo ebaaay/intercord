@@ -56,8 +56,8 @@ defmodule Intercord.Gateway.VoiceGatewayTest do
 
   defp voice(method, token, path, body), do: call(method, token, "/voice" <> path, body)
 
-  defp command do
-    assert_receive {:"$gen_call", from, {_, bytes, _}}, 1_000
+  defp command(wait \\ 1_000) do
+    assert_receive {:"$gen_call", from, {_, bytes, _}}, wait
     {from, Jason.decode!(bytes)}
   end
 
@@ -538,10 +538,17 @@ defmodule Intercord.Gateway.VoiceGatewayTest do
     assert voice(:post, context.token, "/admit", body) |> Task.await() |> response(429)
     refute_received {:"$gen_call", _, _}
 
-    for {{task, from}, i} <- Enum.with_index(waiting) do
+    for {task, from} <- waiting do
       respond(from, admitted(context))
-      assert Task.await(task).status == if(i == 0, do: 200, else: 429)
+      assert Task.await(task).status == 200
     end
+
+    # Each one replaced the one before, and another sign-in replaces none of them.
+    assert [_] = subscribe().seats
+    other = voice(:post, MemberProof.mint(), "/admit", body)
+    {from, _} = command()
+    respond(from, admitted(context))
+    assert Task.await(other).status == 409
 
     assert :sys.get_state(VoiceLeases).reservations == %{}
   end
@@ -641,32 +648,91 @@ defmodule Intercord.Gateway.VoiceGatewayTest do
     assert grant(context, lease)["expires_at"] == claims["expires_at"]
   end
 
-  test "a late batch ends only its unchecked seats and leaves another scope available" do
-    expires = System.system_time(:millisecond) + 60_000
-
-    add = fn scope, session ->
-      {:ok, reservation} = VoiceLeases.reserve(scope, session)
-      {:ok, lease} = VoiceLeases.admit(reservation, %{
-        member: "m_" <> MemberProof.mint(), generation: 3, channel: "voice",
-        seat: "listen", session_expires: expires
-      })
-      lease
-    end
-
-    for index <- 1..70, do: add.(scope(), "session-#{index}")
-    foreign = {@origin, "foreign"}
-    outside = add.(foreign, "foreign")
+  test "a late answer is asked for again, and the refused seats do not wait for it" do
+    seats = for index <- 1..70, do: add_seat(scope(), "session-#{index}", "room#{div(index, 64)}")
+    subscribe()
     {change, from, reply} = kick()
     respond(from, reply)
-    {from, %{"op" => "voice_review", "seats" => seats}} = command()
-    assert length(seats) == 64
-    respond(from, %{allowed: List.duplicate(true, 64)})
-    {late, %{"op" => "voice_review", "seats" => seats}} = command()
-    assert length(seats) == 6
-    assert {:ok, _} = VoiceLeases.lookup(foreign, outside.token, outside.session)
+    {from, %{"op" => "voice_review", "seats" => batch}} = command()
+    assert length(batch) == 64
+    refused = hd(batch)["member"]
+    respond(from, %{allowed: Enum.map(batch, &(&1["member"] != refused))})
+    {_late, %{"seats" => rest}} = command()
+    assert length(rest) == 6
+    # The refused one has ended before the next batch has an answer.
+    assert_received {:voice_cancel, %{target: :seats, reason: :authority, seats: [ended]}}
+    assert ended.seat_id == Enum.find(seats, &(&1.member == refused)).seat_id
+
+    # Only these six are asked about again.
+    {from, %{"op" => "voice_review", "seats" => ^rest}} = command(2_000)
+    # An answer that leaves one out counts for none of them.
+    respond(from, %{allowed: List.duplicate(true, 5)})
+    {from, %{"op" => "voice_review", "seats" => ^rest}} = command(2_000)
+    respond(from, %{allowed: [false | List.duplicate(true, 5)]})
+    assert Task.await(change).status == 200
+    assert_received {:voice_cancel, %{seats: [_]}}
+    refute_received {:voice_cancel, _}
+    assert length(subscribe().seats) == 68
+  end
+
+  test "without any answer only the unchecked seats end, after five seconds" do
+    for index <- 1..70, do: add_seat(scope(), "session-#{index}", "room#{div(index, 64)}")
+    foreign = {@origin, "foreign"}
+    outside = add_seat(foreign, "foreign", "voice")
+    {change, from, reply} = kick()
+    respond(from, reply)
+    began = System.monotonic_time(:millisecond)
+    review(fn _ -> true end)
+    asked = silence(change, 0)
+    assert asked in 2..8
+    assert System.monotonic_time(:millisecond) - began in 4_000..6_500
     assert Task.await(change).status == 503
-    respond(late, %{allowed: List.duplicate(true, 6)})
+    assert {:ok, _} = VoiceLeases.lookup(foreign, outside.token, outside.session)
     assert length(subscribe().seats) == 64
+  end
+
+  test "an ownership transfer with unchecked seats is checked again when it is repeated" do
+    for index <- 1..6, do: add_seat(scope(), "session-#{index}", "voice")
+    {:post, path, body, reply} = List.keyfind(authority_changes(), "/ownership/transfer", 1)
+    change = call(:post, MemberProof.mint(), path, body)
+    {from, _} = command()
+    respond(from, reply)
+    silence(change, 0)
+    assert Task.await(change).status == 503
+
+    add_seat(scope(), "session", "voice")
+    repeated = call(:post, MemberProof.mint(), path, body)
+    {from, _} = command()
+    respond(from, %{reply | retry: true})
+    review(fn _ -> false end)
+    assert Task.await(repeated).status == 200
+    assert subscribe().seats == []
+  end
+
+  # Leaves every review unanswered until the change is over.
+  defp silence(%{pid: pid} = change, asked) do
+    receive do
+      {:"$gen_call", _, {_, bytes, _}} ->
+        assert %{"op" => "voice_review", "seats" => [_, _, _, _, _, _]} = Jason.decode!(bytes)
+        silence(change, asked + 1)
+    after
+      20 -> if Process.alive?(pid), do: silence(change, asked), else: asked
+    end
+  end
+
+  defp add_seat(scope, session, channel) do
+    {:ok, reservation} = VoiceLeases.reserve(scope, session)
+
+    {:ok, lease} =
+      VoiceLeases.admit(reservation, %{
+        member: "m_" <> MemberProof.mint(),
+        generation: 3,
+        channel: channel,
+        seat: "listen",
+        session_expires: System.system_time(:millisecond) + 60_000
+      })
+
+    lease
   end
 
   defmodule UnfinishedBody do
