@@ -1,7 +1,7 @@
 # Run by role_commands.rs with a real worker and MongoDB, using the gateway plug.
 import ExUnit.Assertions
 import Plug.Conn
-alias Intercord.Gateway.{MemberGateway, MemberProof, MemberStore, UploadSlots, VoiceLeases}
+alias Intercord.Gateway.{MemberGateway, MemberProof, MemberStore, UploadSlots, VoiceAdmission, VoiceLeases}
 
 [worker, file] = System.argv()
 
@@ -104,7 +104,10 @@ assert assign.(Enum.at(joins, 1), true, "speaker")["changed"]
 assert assign.(Enum.at(joins, 2), true, "listener")["changed"]
 
 admit = fn token, channel, seat ->
-  call.("POST", "/voice/admit", %{channel_id: channel, seat: seat}, token)["lease"]
+  {:ok, reservation} = VoiceLeases.reserve(scope, MemberProof.digest(token))
+  {:ok, admitted} = VoiceAdmission.authorize(MemberProof.digest(token), channel, seat)
+  {:ok, lease} = VoiceLeases.admit(reservation, admitted)
+  lease.token
 end
 
 spoken = admit.(speaker, "talk", "publish")

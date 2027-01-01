@@ -5,7 +5,7 @@ defmodule Intercord.Gateway.VoiceSfuServiceTest do
   """
   use ExUnit.Case, async: false
 
-  alias Intercord.Gateway.{MemberProof, VoiceCalls, VoiceClient, VoiceGrant, VoiceLeases, VoiceSfu, VoiceTurn}
+  alias Intercord.Gateway.{MemberCase, MemberProof, MemberStore, VoiceCalls, VoiceClient, VoiceGrant, VoiceLeases, VoiceSfu, VoiceTurn, VoiceWire}
 
   @moduletag :sfu_service
   @moduletag :capture_log
@@ -248,6 +248,103 @@ defmodule Intercord.Gateway.VoiceSfuServiceTest do
     VoiceClient.run(pid, fn -> VoiceCalls.offer(id, sdp("publish")) end)
     assert_receive {:again, {:answer, "v=0" <> _, nil}}, 5_000
     assert {:ok, %{seats: 2}} = VoiceSfu.health()
+  end
+
+  # Everything of the gateway and the SFU is real. The test answers for the worker.
+  defp live(name, port, person) do
+    wire = VoiceWire.open(name, port, "/v1/communities/community/voice/live", [{"authorization", "Bearer " <> person.token}])
+    session = MemberCase.sha(person.token)
+    MemberCase.answer(%{"op" => "auth", "session" => session}, MemberCase.active(person.member))
+    Map.merge(person, %{name: name, wire: wire, session: session, sign_in: MemberCase.sha(person.member)})
+  end
+
+  defp member, do: %{member: "m_" <> MemberProof.mint(), token: MemberProof.mint()}
+
+  defp allow(client) do
+    {from, asked} = MemberCase.command()
+    assert asked == %{"op" => "voice_admit", "session" => client.sign_in, "channel" => "voice", "seat" => "publish"}
+    expires = System.system_time(:millisecond) + 800_000
+    MemberCase.respond(from, %{member: client.member, generation: 3, channel: "voice", seat: "publish", expires: expires})
+  end
+
+  defp join(%{name: name} = client, fields \\ %{}) do
+    fields = Map.merge(%{channel_id: "voice", seat: "publish", muted: false, deafened: false, takeover: false, resume: false}, fields)
+    VoiceWire.say(client.wire, "join", fields)
+    allow(client)
+    assert_receive {^name, "ready", ready}, 5_000
+    Map.put(client, :ready, ready)
+  end
+
+  defp talk(%{name: name} = client) do
+    VoiceWire.say(client.wire, "offer", %{sdp: sdp("publish")})
+    assert_receive {^name, "answer", %{"sdp" => "v=0" <> _}}, 5_000
+    client
+  end
+
+  defp room(name) do
+    assert_receive {^name, "participants", %{"set" => set}}, 5_000
+    Map.new(set, &{&1["member"], {&1["slot"], &1["muted"]}})
+  end
+
+  test "a member joins, talks, mutes, comes back and leaves over the real socket" do
+    Process.register(self(), MemberStore)
+    config = Map.merge(@config, %{voice_enabled: true, slug: "retro", old_slugs: [], issuer: "https://id.intercord.test", public: <<1::256>>})
+    Application.put_env(:gateway, :membership, config)
+    on_exit(fn -> Application.delete_env(:gateway, :membership) end)
+    # As the gateway starts it with the operator's settings.
+    turn = %VoiceTurn{urls: ["turn:turn.example.org:3478?transport=udp"], secret: String.duplicate("a", 64)}
+    [_, calls] = Intercord.Gateway.Application.voice(Map.merge(config, %{turn: {:ok, turn}, sfu_socket: "/unused"}))
+    start_supervised!(calls)
+    server = start_supervised!({Bandit, plug: Intercord.Gateway.Endpoint, ip: {127, 0, 0, 1}, port: 0, startup_log: false})
+    {:ok, {_, port}} = ThousandIsland.listener_info(server)
+
+    {secrets, log} =
+      ExUnit.CaptureLog.with_log(fn ->
+        ann = live(:ann, port, member()) |> join() |> talk()
+        assert room(:ann) == %{ann.member => {nil, false}}
+        bob = live(:bob, port, member()) |> join() |> talk()
+        assert room(:bob) == %{ann.member => {0, false}, bob.member => {nil, false}}
+        assert room(:ann) == %{bob.member => {0, false}}
+        assert {:ok, %{seats: 2, rooms: 1}} = VoiceSfu.health()
+
+        VoiceWire.say(bob.wire, "mute", %{muted: true})
+        assert room(:ann) == %{bob.member => {0, true}}
+
+        # The bearer is renewed during the call, and the lease does not need it.
+        next = MemberProof.mint()
+        :ok = VoiceLeases.follow(@scope, bob.session, MemberCase.sha(next))
+        VoiceWire.say(bob.wire, "renew")
+        allow(bob)
+        assert_receive {:bob, "ready", %{"resumed" => true}}, 5_000
+
+        # The connection is lost, and the next one goes on with the same seat.
+        VoiceWire.drop(bob.wire)
+        back = live(:back, port, %{bob | token: next}) |> join(%{resume: bob.ready["resume_token"], muted: true})
+        assert back.ready["resumed"]
+        assert room(:back) == %{ann.member => {0, false}, bob.member => {nil, true}}
+        talk(back)
+        assert {:ok, %{seats: 2}} = VoiceSfu.health()
+        refute_received {:ann, "participants", _}
+
+        VoiceWire.say(back.wire, "leave")
+        assert_receive {:back, "closed", %{"reason" => "leave"}}, 5_000
+        left = bob.member
+        assert_receive {:ann, "participants", %{"left" => [^left]}}, 5_000
+        assert VoiceSfu.settled() == :ok
+        assert {:ok, %{seats: 1}} = VoiceSfu.health()
+
+        # Whoever loses the right hears and sees nothing more.
+        seat = Map.fetch!(:sys.get_state(VoiceCalls).seats, :sys.get_state(VoiceCalls).members[ann.member])
+        :ok = VoiceLeases.finish_review(@scope, [seat.lease.token], nil)
+        assert_receive {:ann, "closed", %{"reason" => "authority"}}, 5_000
+        assert VoiceSfu.settled() == :ok
+        assert {:ok, %{seats: 0}} = VoiceSfu.health()
+
+        for(client <- [ann, bob, back], do: [client.token, client.session, client.sign_in, client.member, client.ready["resume_token"], client.ready["turn"]["username"], client.ready["turn"]["credential"]])
+        |> List.flatten([next, seat.lease.token, seat.lease.seat_id, "v=0", "icvg2."])
+      end)
+
+    for secret <- secrets, do: refute(log =~ secret)
   end
 
   defp until(done?) do

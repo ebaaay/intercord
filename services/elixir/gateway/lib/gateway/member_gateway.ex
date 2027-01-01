@@ -84,7 +84,8 @@ defmodule Intercord.Gateway.MemberGateway do
 
   @doc "Answer one request. The origin is already checked, the session is not."
   @callback dispatch(Plug.Conn.t(), map, method :: String.t(), path) ::
-              {:ok, term} | {:error, term} | {:reply, Plug.Conn.t()} | {:upgrade, Plug.Conn.t(), term}
+              {:ok, term} | {:error, term} | {:reply, Plug.Conn.t()} | {:upgrade, Plug.Conn.t(), term} |
+                {:upgrade, Plug.Conn.t(), socket :: module, term, options :: keyword}
 
   @doc "Whether the route takes a query string."
   @callback query?(method :: String.t(), path) :: boolean
@@ -143,16 +144,11 @@ defmodule Intercord.Gateway.MemberGateway do
 
         case answer do
           {:upgrade, conn, socket_state} ->
-            try do
-              WebSockAdapter.upgrade(conn, ChannelLiveSocket, socket_state,
-                timeout: 45_000,
-                max_frame_size: 256,
-                max_fragmented_message_size: 256
-              )
-            rescue
-              WebSockAdapter.UpgradeError ->
-                conn |> put_status(400) |> json(%{error: "Bad Request"})
-            end
+            options = [timeout: 45_000, max_frame_size: 256, max_fragmented_message_size: 256]
+            upgrade(conn, ChannelLiveSocket, socket_state, options)
+
+          {:upgrade, conn, socket, socket_state, options} ->
+            upgrade(conn, socket, socket_state, options)
 
           {:reply, sent} ->
             sent
@@ -210,6 +206,12 @@ defmodule Intercord.Gateway.MemberGateway do
     end
   after
     UploadSlots.release()
+  end
+
+  defp upgrade(conn, socket, state, options) do
+    WebSockAdapter.upgrade(conn, socket, state, options)
+  rescue
+    WebSockAdapter.UpgradeError -> conn |> put_status(400) |> json(%{error: "Bad Request"})
   end
 
   defp complete(%{state: :upgraded} = conn), do: conn

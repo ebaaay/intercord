@@ -2,7 +2,7 @@
 
 `services/sfu` forwards voice audio between the members of a room. The private gateway tells it which seats exist. This document defines that connection and what the SFU guarantees. [Voice chat](voice-chat.md) defines the rest: admission, leases, the grant format and the signaling with clients. Slots, room sizes and the SDP limit come from that signaling. The SFU keeps its copy of those numbers in `services/sfu/src/contract.rs`.
 
-`Intercord.Gateway.VoiceSfu` is the gateway's side. It runs only if the operator sets `INTERCORD_SFU_SOCKET` to the path of the socket. It keeps the connection, confirms the valid seats after each connect and closes a seat when its lease ends. No client can reach it yet, because the [voice socket](voice-chat.md#signaling) does not exist. `services/sfu/tests/fixtures/gateway_messages.json` holds one message of each type, and the tests of both sides run it.
+`Intercord.Gateway.VoiceSfu` is the gateway's side. It runs only if the operator sets `INTERCORD_SFU_SOCKET` to the path of the socket. It keeps the connection, confirms the valid seats after each connect and closes a seat when its lease ends. Members reach it only through the [voice socket](voice-chat.md#signaling), which also needs the [TURN settings](voice-turn.md#gateway-settings). `services/sfu/tests/fixtures/gateway_messages.json` holds one message of each type, and the tests of both sides run it.
 
 ## Trust
 
