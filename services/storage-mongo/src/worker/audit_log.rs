@@ -83,6 +83,9 @@ pub(super) enum Action {
     WebhookCreate = 50,
     WebhookUpdate = 51,
     WebhookDelete = 52,
+    EmojiCreate = 60,
+    EmojiUpdate = 61,
+    EmojiDelete = 62,
     MessageDelete = 72,
     MessagePin = 74,
     MessageUnpin = 75,
@@ -95,7 +98,7 @@ pub(super) enum Action {
 }
 
 fn known_action(number: i64) -> bool {
-    matches!(number, 1 | 10..=16 | 20 | 22..=25 | 30..=33 | 40 | 42 | 50..=52 | 72 | 74 | 75 | 111 | 140..=143)
+    matches!(number, 1 | 10..=16 | 20 | 22..=25 | 30..=33 | 40 | 42 | 50..=52 | 60..=62 | 72 | 74 | 75 | 111 | 140..=143)
 }
 
 /// A value in the type that Discord uses for its key.
@@ -200,7 +203,7 @@ struct Row {
 
 /// The number of an entry has the layout of Discord's IDs: milliseconds since
 /// 2015, then 22 random bits. So it does not tell how many entries there are.
-fn number(at: DateTime, random: u32) -> Option<i64> {
+pub(super) fn number(at: DateTime, random: u32) -> Option<i64> {
     let time = at.timestamp_millis().checked_sub(DISCORD_EPOCH)?;
     (0..=i64::MAX >> SHIFT)
         .contains(&time)
@@ -521,7 +524,7 @@ fn place(row: &Document) -> MongoResult<i64> {
     key.get_i64("entry").map_err(|_| corrupt())
 }
 
-fn entry_id(value: &str) -> Option<i64> {
+pub(super) fn entry_id(value: &str) -> Option<i64> {
     let id = value.parse::<i64>().ok()?;
     (id > 0 && id.to_string() == value).then_some(id)
 }
