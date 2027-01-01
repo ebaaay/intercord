@@ -479,6 +479,28 @@ defmodule Intercord.Gateway.VoiceLeasesTest do
     assert {:error, :expired} = VoiceLeases.held(@scope, other.token, 60_000)
   end
 
+  test "the socket renews a lease by its token, and a review in between comes first" do
+    now = System.system_time(:millisecond)
+    lease = admit(@scope, "one", now - 30_000, %{session_expires: now + 40_000})
+    extend = fn scope, token, until, at, stamp -> VoiceLeases.extend(scope, token, until, at, stamp) end
+    assert {:ok, longer} = extend.(@scope, lease.token, now + 50_000, now, lease.stamp)
+    assert longer.expires_at == now + 50_000 and longer.seat_id == lease.seat_id
+    assert {:ok, %{expires_at: until}} = extend.(@scope, lease.token, now + 900_000, now, lease.stamp)
+    assert until == now + 60_000
+    # An earlier one that arrives later takes nothing away.
+    assert {:ok, %{expires_at: ^until}} = extend.(@scope, lease.token, now + 900_000, now - 9_000, lease.stamp)
+
+    for {scope, token, until} <- [{@other, lease.token, now + 900_000}, {@scope, "unknown", now + 900_000}, {@scope, lease.token, now - 1}],
+        do: assert(extend.(scope, token, until, now, lease.stamp) == {:error, :expired})
+
+    {:ok, [_]} = VoiceLeases.review(@scope, Process.whereis(VoiceLeases), nil, nil)
+    assert extend.(@scope, lease.token, now + 900_000, now, lease.stamp) == {:error, :changed}
+    {:ok, %{stamp: stamp, expires_at: ^until}} = VoiceLeases.held(@scope, lease.token)
+    assert {:ok, _} = extend.(@scope, lease.token, now + 900_000, now, stamp)
+    :ok = VoiceLeases.revoke_session(@scope, "one")
+    assert extend.(@scope, lease.token, now + 900_000, now, stamp) == {:error, :expired}
+  end
+
   test "an old link between two digests is forgotten" do
     assert :ok = VoiceLeases.follow(@scope, "one", "two", 0)
     assert :ok = VoiceLeases.follow(@scope, "other", "next", 16 * 60_000)

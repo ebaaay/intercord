@@ -259,3 +259,56 @@ fn voice_admission_checks_one_snapshot() {
     );
     review(&mut restarted, [false; 4]);
 }
+
+// The voice socket asks by the ID of its sign-in, because the bearer changes during a call.
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn a_call_is_admitted_by_its_sign_in_until_that_ends() {
+    let fixture = Fixture::create();
+    let id = |ch: char| format!("m_{}", ch.to_string().repeat(43));
+    let mut port = Port::start(&fixture);
+    for (ch, seed) in [('a', "vs-owner"), ('b', "vs-caller"), ('c', "vs-kicked")] {
+        assert_eq!(port.send(proof(&id(ch), seed, Some(0)))["revision"], 1);
+    }
+    assert_eq!(
+        port.send(json!({
+            "op":"replace_roles","session":hash("vs-owner"),"revision":0,
+            "roles":[{"id":"everyone","name":"@everyone","position":0,"color":null,"hoist":false,
+                "permissions":(68_608_u64 | 1 << 20 | 1 << 21).to_string()}],
+            "assignments":[],"channels":[{"id":"general","overwrites":[]}]
+        })),
+        json!({"ok":true,"revision":1})
+    );
+    let channel = |id: &str, kind: &str, position: u16| {
+        json!({"id":id,"name":id,"type":kind,"parentId":null,"position":position,
+            "topic":null,"slowmode":0,"permissionsMode":"custom","overwrites":[]})
+    };
+    let channels = json!([channel("general", "text", 0), channel("voice", "voice", 1)]);
+    assert_eq!(
+        port.send(replace_channels("vs-owner", 1, channels)),
+        json!({"ok":true,"revision":2})
+    );
+
+    let sign_in = |port: &mut Port, seed: &str| {
+        port.send(json!({"op":"auth","session":hash(seed)}))["sign_in"].clone()
+    };
+    let admit =
+        |by: &Value| json!({"op":"voice_admit","session":by,"channel":"voice","seat":"publish"});
+    let caller = sign_in(&mut port, "vs-caller");
+    let kicked = sign_in(&mut port, "vs-kicked");
+    assert_eq!(port.send(admit(&caller))["member"], json!(id('b')));
+    assert_eq!(port.send(admit(&kicked))["member"], json!(id('c')));
+
+    let next = json!({"op":"renew","session":hash("vs-caller"),"next":hash("vs-caller-2")});
+    assert_eq!(port.send(next)["active"], true);
+    assert_eq!(port.send(admit(&caller))["member"], json!(id('b')));
+    let sign_out = json!({"op":"revoke","session":hash("vs-caller-2")});
+    assert_eq!(port.send(sign_out)["ended"], true);
+    port.reject(admit(&caller), "unauthorized");
+
+    assert_eq!(
+        port.send(kick("vs-owner", &id('c'), 1, &test_nonce()))["ok"],
+        true
+    );
+    assert_eq!(port.send(admit(&kicked))["error"], "unauthorized");
+}

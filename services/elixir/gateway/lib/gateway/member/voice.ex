@@ -3,11 +3,8 @@ defmodule Intercord.Gateway.Member.Voice do
 
   @behaviour Intercord.Gateway.MemberGateway
 
-  alias Intercord.Gateway.{MemberGateway, MemberProof, MemberStore, VoiceGrant, VoiceLeases}
-  alias Intercord.Gateway.Member.Fields
+  alias Intercord.Gateway.{MemberGateway, VoiceAdmission, VoiceGrant, VoiceLeases}
   import MemberGateway, only: [bearer: 1, body: 1]
-
-  @max_revision Fields.max_revision()
 
   @impl true
   def dispatch(conn, config, "POST", {:community, "/voice/admit"}) do
@@ -19,7 +16,7 @@ defmodule Intercord.Gateway.Member.Voice do
          {:ok, %{"channel_id" => channel, "seat" => seat} = fields} when map_size(fields) == 2 <- body(conn),
          true <- valid_voice_id?(channel) and seat in ["listen", "publish"],
          {:ok, reservation} <- VoiceLeases.reserve(scope, session),
-         {:ok, lease} <- admit_voice(reservation, authorize_voice(session, channel, seat)) do
+         {:ok, lease} <- admit_voice(reservation, VoiceAdmission.authorize(session, channel, seat)) do
       {:ok, voice_lease_response(lease)}
     else
       {:error, reason} when reason in [:revoked, :replaced, :full] -> {:error, 409}
@@ -98,41 +95,6 @@ defmodule Intercord.Gateway.Member.Voice do
     refused
   end
 
-  # One worker transaction decides generation, timeout, channel kind and
-  # permission. The reply must be for the seat that was asked about.
-  defp authorize_voice(session, channel, seat) do
-    with {:ok, response} <-
-           MemberStore.request(%{op: "voice_admit", session: session, channel: channel, seat: seat}) do
-      case response do
-        %{
-          "member" => member,
-          "generation" => generation,
-          "channel" => ^channel,
-          "seat" => ^seat,
-          "expires" => expires
-        }
-        when map_size(response) == 5 and is_integer(generation) and
-               generation in 1..@max_revision and is_integer(expires) ->
-          remaining = expires - System.system_time(:millisecond)
-
-          if MemberProof.member?(member) and remaining in 1..900_000,
-            do:
-              {:ok,
-               %{
-                 member: member,
-                 generation: generation,
-                 channel: channel,
-                 seat: seat,
-                 session_expires: expires
-               }},
-            else: {:error, 503}
-
-        _ ->
-          {:error, 503}
-      end
-    end
-  end
-
   defp renew_voice_lease(scope, session, token) do
     started_at = System.system_time(:millisecond)
 
@@ -151,7 +113,7 @@ defmodule Intercord.Gateway.Member.Voice do
   end
 
   defp renew_authorization(scope, token, session, lease) do
-    case authorize_voice(session, lease.channel, lease.seat) do
+    case VoiceAdmission.authorize(session, lease.channel, lease.seat) do
       {:ok, _} = allowed -> allowed
       {:error, code} = refused when code in [:not_sent, :not_committed] -> refused
       {:error, {:rate_limited, _, _}} = refused -> refused
