@@ -521,12 +521,28 @@ export async function pin(event: Event, address: string, origin: string, id: str
     return reportLimit(client(event, visit, address).pin(address, origin, id, channelId, messageId, pinned));
 }
 
+export async function pollCreate(event: Event, address: string, origin: string, id: string, channelId: string, visit: string, poll: unknown, nonce: string) {
+    return reportLimit(client(event, visit, address).pollCreate(address, origin, id, channelId, poll, nonce));
+}
+
+export async function pollEnd(event: Event, address: string, origin: string, id: string, channelId: string, visit: string, messageId: string) {
+    return reportLimit(client(event, visit, address).pollEnd(address, origin, id, channelId, messageId));
+}
+
 export async function pollVote(event: Event, address: string, origin: string, id: string, channelId: string, visit: string, messageId: string, answers: unknown) {
     return reportLimit(client(event, visit, address).pollVote(address, origin, id, channelId, messageId, answers));
 }
 
 export async function react(event: Event, address: string, origin: string, id: string, channelId: string, messageId: string, emoji: unknown, reacted: boolean, visit?: string) {
     return reportLimit(client(event, visit, address).react(address, origin, id, channelId, messageId, emoji, reacted === true));
+}
+
+export async function reactors(event: Event, address: string, origin: string, id: string, channelId: string, messageId: string, emoji: unknown, after?: string, visit?: string) {
+    return reportLimit(client(event, visit, address).reactors(address, origin, id, channelId, messageId, emoji, after));
+}
+
+export async function removeReactions(event: Event, address: string, origin: string, id: string, channelId: string, messageId: string, nonce: string, emoji?: unknown, member?: unknown, visit?: string) {
+    return reportLimit(client(event, visit, address).removeReactions(address, origin, id, channelId, messageId, nonce, emoji, member));
 }
 
 export async function remove(event: Event, address: string, origin: string, id: string, channelId: string, messageId: string, messageDiscordId?: string, visit?: string, nonce?: string) {

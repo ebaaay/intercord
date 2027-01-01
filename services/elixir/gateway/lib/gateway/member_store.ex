@@ -73,6 +73,9 @@ defmodule Intercord.Gateway.MemberStore do
 
   def polls?, do: :persistent_term.get({__MODULE__, :polls}, :unknown)
 
+  @doc "Whether the worker keeps private threads in text channels. `:unknown` as for pins."
+  def private_threads?, do: :persistent_term.get({__MODULE__, :private_threads}, :unknown)
+
   def message_mentions?, do: :persistent_term.get({__MODULE__, :message_mentions}, :unknown)
   def mention_counts?, do: :persistent_term.get({__MODULE__, :mention_counts}, :unknown)
 
@@ -98,6 +101,12 @@ defmodule Intercord.Gateway.MemberStore do
     end
   end
 
+  @doc """
+  A question of the gateway itself in the name of a member's sign-in. It does not
+  wait behind that member's own requests, because others wait for its answer.
+  """
+  def check(%{op: op} = command), do: request(command, nil, {:host, {:host, op}})
+
   def lease_process, do: Process.get(:voice_lease_process)
 
   @doc """
@@ -113,8 +122,11 @@ defmodule Intercord.Gateway.MemberStore do
   Clients see all three as 503. `{:error, {:rate_limited, wait_ms, slowmode?}}`
   is a 429 whose wait is known. A member who already has many commands in the line
   gets it as well, and then the worker never received this one.
+
+  `place` is where the command waits, as `WorkerLine.place/1` says for a member's
+  own request.
   """
-  def request(command, deadline \\ nil) do
+  def request(command, deadline \\ nil, place \\ nil) do
     forget_removal()
     max_request = request_limit(command)
     max_reply = reply_limit(command)
@@ -129,7 +141,7 @@ defmodule Intercord.Gateway.MemberStore do
       within = if deadline, do: min(deadline - now, @timeout), else: @timeout
       wait = if deadline, do: within, else: @call_timeout
       timing = timing(command, now + within)
-      from = {:from, WorkerLine.place(command), names(command), timing}
+      from = {:from, place || WorkerLine.place(command), names(command), timing}
       wire = if wait > 0, do: GenServer.call(pid, {from, bytes, max_reply}, wait), else: :not_sent
       reply = unwrap(wire, pid, timing)
 
@@ -234,6 +246,7 @@ defmodule Intercord.Gateway.MemberStore do
     :persistent_term.erase({__MODULE__, :community_icon})
     :persistent_term.erase({__MODULE__, :pins})
     :persistent_term.erase({__MODULE__, :polls})
+    :persistent_term.erase({__MODULE__, :private_threads})
     :persistent_term.erase({__MODULE__, :message_mentions})
     :persistent_term.erase({__MODULE__, :mention_counts})
     :persistent_term.erase({__MODULE__, :attachment_dimensions})
@@ -411,6 +424,7 @@ defmodule Intercord.Gateway.MemberStore do
         :persistent_term.put({__MODULE__, :community_icon}, ping["communityIcon"] === 1)
         :persistent_term.put({__MODULE__, :pins}, ping["messagePins"] === 1 and ping["messageActions"] === 1)
         :persistent_term.put({__MODULE__, :polls}, ping["messagePolls"] === 1 and ping["messageActions"] === 1)
+        :persistent_term.put({__MODULE__, :private_threads}, match?(%{"version" => 1, "private" => 1}, ping["textThreads"]))
         :persistent_term.put({__MODULE__, :message_mentions}, ping["messageMentions"] === 1)
         :persistent_term.put({__MODULE__, :mention_counts}, ping["mentionCounts"] === 1)
         :persistent_term.put({__MODULE__, :attachment_dimensions}, ping["attachmentDimensions"] === 1)
@@ -509,6 +523,7 @@ defmodule Intercord.Gateway.MemberStore do
     :persistent_term.erase({__MODULE__, :community_icon})
     :persistent_term.erase({__MODULE__, :pins})
     :persistent_term.erase({__MODULE__, :polls})
+    :persistent_term.erase({__MODULE__, :private_threads})
     :persistent_term.erase({__MODULE__, :message_mentions})
     :persistent_term.erase({__MODULE__, :mention_counts})
     :persistent_term.erase({__MODULE__, :attachment_dimensions})
