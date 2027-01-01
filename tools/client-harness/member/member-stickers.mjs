@@ -85,6 +85,14 @@ export async function run({operators: [host], openSecond, ...first}) {
     const shot = (view, name) => view.page.screenshot({path: join(results, `member-stickers-${name}.png`), animations: "disabled"});
     const focused = view => view.client.eventually(() => view.client.composer.evaluate(node => node.contains(document.activeElement)), true, "The focus must return to the message box");
 
+    // Pixels between the name, or the top of a row without one, and the sticker.
+    const gap = ({last}) => last().evaluate(row => {
+      const name = [...row.querySelectorAll('.ic-message [class*="username_"]')].find(node => !node.closest(".ic-quote") && node.getBoundingClientRect().height);
+      const above = name ? name.getBoundingClientRect().bottom : row.querySelector(".ic-message").getBoundingClientRect().top;
+      const space = Math.round(row.querySelector(".ic-message-stickers").getBoundingClientRect().top - above);
+      return (name ? "named " : "grouped ") + (space >= 0 && space <= 8 ? "close" : space);
+    });
+
     stage = "without the right";
     await bob.client.pin().click({button: "right"});
     assert.ok(!(await bob.client.menuItems()).includes("Server Settings"), "A member without a right must find no settings");
@@ -157,6 +165,7 @@ export async function run({operators: [host], openSecond, ...first}) {
     await both(({last}) => colorOf(last().locator(".ic-message-stickers img")), "blue", "Both members must see the sticker");
     await focused(alice);
     assert.deepEqual((await messages()).at(-1), ["", "Retro cat"]);
+    await both(gap, "grouped close", "A sticker alone must have no empty line above it");
     await both(({last}) => last().locator(".ic-message-stickers img").evaluate(node => [node.getBoundingClientRect().width, node.getBoundingClientRect().height, node.alt].join()), "160,160,Sticker, Retro cat, A cat that waves", "The sticker must have Discord's size and a text");
 
     stage = "with a text";
@@ -253,6 +262,11 @@ export async function run({operators: [host], openSecond, ...first}) {
     await alice.client.composer.click();
     await alice.choose("dog");
     await both(({last}) => colorOf(last().locator(".ic-message-stickers img")), "yellow", "A sticker must go out after the crash");
+    await both(gap, "named close", "A sticker alone must come right below the name");
+    await alice.client.action(alice.page.locator(".ic-history li").filter({hasText: "What a cat"}), "Reply");
+    await alice.choose("dog");
+    await both(({last}) => last().locator(".ic-quote").getByText("What a cat").count(), 1, "A sticker must go out as a reply");
+    await both(gap, "named close", "A sticker alone in a reply must come right below the name");
 
     stage = "delete and remove";
     await alice.settings("Stickers");

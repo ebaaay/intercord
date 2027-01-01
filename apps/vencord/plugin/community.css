@@ -1872,10 +1872,20 @@ span.ic-emoji {
     gap: 8px;
 }
 
+/* Discord's rows leave room for a text. Without one, a sticker comes right below the name. */
+li:has(> .ic-message-stickers[data-alone]) [class*="cozyMessage_"][class*="groupStart_"] {
+    min-height: 0;
+}
+
 /* In line with the text above it. */
 li > .ic-message-stickers {
     margin-block: 4px;
     margin-inline: 72px 16px;
+}
+
+/* A row without a name keeps its line, which the pointer needs, and the sticker stands on it. */
+li:has([class*="cozyMessage_"]:not([class*="groupStart_"])) > .ic-message-stickers[data-alone] {
+    margin-block-start: -1.375rem;
 }
 
 .ic-sticker {

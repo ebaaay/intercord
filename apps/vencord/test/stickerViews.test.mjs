@@ -196,3 +196,12 @@ test("pins and search results show the stickers, and a search asks for them only
         assert.equal(alts(ui).length, asked.with ? 1 : 0);
     }
 });
+
+test("only a sticker with nothing else in its message closes the empty line above it", () => {
+    const ui = createRuntime(), rows = [];
+    const { Transcript } = ui.load("Transcript.tsx", "Transcript", { DiscordMessage: () => null, MessageStickers: props => { rows.push(props.alone); return null; }, MessageAttachments: () => null, AccessibilityStore: {} });
+    const more = [{}, { content: "Look" }, { editedAt: "2026-12-01T12:05:00.000Z" }, { attachments: [{ id: "att" }] }];
+    ui.render(Transcript, { ids: { message: (_channel, id) => id }, record: { id: "1" }, channel: { id: "general", name: "general" }, people: [person], filter: "", stickers: view, actions: {}, find() {}, markRead() {},
+        messages: more.map((change, n) => ({ ...message, id: "msg-" + (n + 1), ...change })) });
+    assert.deepEqual(rows, [true, false, false, false]);
+});

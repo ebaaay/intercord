@@ -37,8 +37,9 @@ export function StickerPicture({ sticker: { id, name }, view, size = SIZE }: { s
         : <span className="ic-sticker" style={{ width: size, height: size }} role="img" aria-label={stickerLabel({ name })} />;
 }
 
-export function MessageStickers({ id, stickers, view }: { id?: string; stickers: SentSticker[]; view: StickerView; }) {
-    return <div id={id} className="ic-message-stickers">
+// `alone` if the message above has nothing else, so that its row has an empty line.
+export function MessageStickers({ id, stickers, view, alone }: { id?: string; stickers: SentSticker[]; view: StickerView; alone?: boolean; }) {
+    return <div id={id} className="ic-message-stickers" data-alone={alone || undefined}>
         {stickers.map(sticker => <Tooltip key={sticker.id} text={view.byId.get(sticker.id)?.name ?? sticker.name}>
             {({ onMouseEnter, onMouseLeave }) => <span {...{ onMouseEnter, onMouseLeave }}><StickerPicture sticker={sticker} view={view} /></span>}
         </Tooltip>)}

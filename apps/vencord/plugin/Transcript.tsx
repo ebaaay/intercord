@@ -199,7 +199,8 @@ export function Transcript({ ids, record, messages, channel, people, filter, aut
                         parentMember={parent && authors.get(parent.authorId)} />
                     {loadAttachment && message.attachments && <MessageAttachments id={attachmentsId} files={message.attachments} load={loadAttachment}
                         limitTabs={limitTabsSoon} />}
-                    {stickers && message.stickers && <MessageStickers id={stickersId} stickers={message.stickers} view={stickers} />}
+                    {stickers && message.stickers && <MessageStickers id={stickersId} stickers={message.stickers} view={stickers}
+                        alone={!message.content && !message.editedAt && !message.attachments} />}
                     {message.poll && <PollCard id={attachmentsId} message={message} poll={message.poll} polling={actions?.polls} limitTabs={limitTabsSoon} />}
                     {message.reactions && <Reactions message={message} reacting={actions?.react} limitTabs={limitTabsSoon} />}
                     {message.thread && actions?.threads && <ThreadCard thread={message.thread} open={actions.threads.open} />}
