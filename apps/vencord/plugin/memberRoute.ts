@@ -7,7 +7,7 @@ import type { MemberLiveHandlers, MemberLiveSocket, Sender } from "./desktopMemb
 import { memberSocket, publicLookup, requestJson, TIMEOUT_MS } from "./hostTransport";
 import type { WireFormat } from "./identityWire";
 import type { Profile } from "./memberProfile";
-import type { MemberRequest } from "./membershipFeature";
+import { ENDS_VOICE_MS, type MemberRequest, voiceHeader } from "./membershipFeature";
 import { httpsOrigin } from "./protocol";
 import type { VoiceSocket, VoiceSocketHandlers } from "./voiceBridge";
 import { voiceSocket } from "./voiceTransport";
@@ -53,7 +53,7 @@ function publicRequest(origin: string, request: MemberRequest) {
     const { path, method, credential, limit = 16 * 1024 } = request;
     const { hostname } = new URL(httpsOrigin(origin));
     const body = JSON.stringify(request.body);
-    const signal = AbortSignal.any([request.signal, request.upload?.signal ?? AbortSignal.timeout(TIMEOUT_MS)]);
+    const signal = AbortSignal.any([request.signal, request.upload?.signal ?? AbortSignal.timeout(request.endsVoice ? ENDS_VOICE_MS : TIMEOUT_MS)]);
     signal.throwIfAborted();
     const options: https.RequestOptions = {
         path, method, hostname, port: 443, lookup: publicLookup, agent: false, rejectUnauthorized: true, signal,
@@ -64,6 +64,7 @@ function publicRequest(origin: string, request: MemberRequest) {
             ...method === "GET" && /\/directory(?:\?|$)/.test(path) && { "Accept-Encoding": "gzip" },
             ...credential && { Authorization: `Bearer ${credential}` },
             ...request.profile !== undefined && { "Intercord-Profile": request.profile },
+            ...voiceHeader(request),
             ...body && { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(body) }
         }
     };

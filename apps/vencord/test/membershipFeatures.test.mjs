@@ -727,6 +727,23 @@ test("a removed timeout may have any revision, and a kick only the next generati
     }
 });
 
+test("a saved kick, ban or timeout is done although the call is still being closed", async () => {
+    const actions = {
+        kick: [{ generation: 7 }, { target_generation: 7, revision: 8 }], timeout: [{ generation: 7, seconds: 60 }, { target_generation: 7, revision: 1, until: 5 }],
+        ban: [{}, {}], endTimeout: [{ generation: 7 }, { target_generation: 7, revision: 8 }], unban: [{}, {}]
+    };
+    for (const [kind, [fields, answer]] of Object.entries(actions)) for (const voice of ["closing", "closed", true, null]) {
+        const { call } = await signedIn(() => ({ member_id: bob, retry: false, ...answer, voice }));
+        const done = voice === "closing" && !["endTimeout", "unban"].includes(kind);
+        assert.deepEqual(await call("moderate", { kind, target: bob, ...fields }, "r"),
+            done ? { state: "done", ...kind === "timeout" && { until: 5 }, voice } : { state: "indeterminate" }, `${kind} ${voice}`);
+        if (!done) continue;
+        // Nothing else may come along with it.
+        const more = await signedIn(() => ({ member_id: bob, retry: false, ...answer, voice, channel: "staff" }));
+        assert.deepEqual(await more.call("moderate", { kind, target: bob, ...fields }, "r"), { state: "indeterminate" }, kind);
+    }
+});
+
 test("a host that asks to wait is not an unclear answer", async () => {
     const { call, state } = await signedIn(fail(new RateLimitedResponse({ retryAfterMs: 1200, slowmode: false })));
     assert.deepEqual(await call("moderate", { kind: "ban", target: bob }, "r"), { state: "limited", seconds: 2 });

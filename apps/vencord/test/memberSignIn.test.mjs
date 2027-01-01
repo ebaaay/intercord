@@ -575,6 +575,24 @@ test("the member socket follows no redirect and drops a message over 1 KiB", asy
     }
 });
 
+test("only what ends a call asks about it, and waits longer than the host does", async t => {
+    const bob = "m_" + "B".repeat(42) + "A";
+    const w = await world(t, { host: path => path.startsWith(base + "/moderation/") || path.startsWith(base + "/bans")
+        ? [200, { member_id: bob, retry: false, ...!path.includes("/bans") && { target_generation: 7, revision: 8 }, ...path.endsWith("/timeouts") && { until: 5 }, ...path.endsWith("/kicks") && { voice: "closing" } }] : undefined });
+    await w.signIn();
+    await w.join();
+    const timeout = t.mock.method(AbortSignal, "timeout");
+    for (const [kind, ends, fields] of [["kick", true, { generation: 7 }], ["ban", true, {}], ["timeout", true, { generation: 7, seconds: 60 }], ["endTimeout", false, { generation: 7 }], ["unban", false, {}]]) {
+        timeout.mock.resetCalls();
+        const { state, voice } = await w.native.moderate(w.event, w.visit, { kind, target: bob, ...fields }, randomUUID());
+        assert.deepEqual([state, voice], ["done", kind === "kick" ? "closing" : undefined], kind);
+        assert.equal(w.host.requests.at(-1).headers["intercord-voice"], ends ? "1" : undefined, kind);
+        // The host may take five seconds for the change and two more for the audio.
+        assert.ok(timeout.mock.calls.length && timeout.mock.calls.every(({ arguments: [ms] }) => ends ? ms > 7000 : ms === 5000), kind);
+    }
+    assert.ok(w.host.requests.filter(r => r.headers["intercord-voice"]).every(r => r.method === "POST" && /\/(kicks|bans|timeouts)$/.test(r.path)));
+});
+
 test("a voice call reaches the host over checked HTTPS, and the page never gets the bearer", async t => {
     const sockets = new WebSocketServer({ noServer: true }), heard = [];
     let status = 403;
