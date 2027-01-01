@@ -134,8 +134,18 @@ export function createHostReads(host: ReadsHost, notify: () => void, behind = ()
         if (missed) behind();
     }
 
+    // Rounded up, because setTimeout drops the fraction of a millisecond.
+    function loadLater() {
+        clearTimeout(loadTimer);
+        loadTimer = setTimeout(load, Math.ceil(retryAt - performance.now()));
+    }
+
     function load() {
-        if (phase !== "open" || Date.now() < retryAt) return;
+        if (phase !== "open") return;
+        if (performance.now() < retryAt) {
+            if (!loaded) loadLater();
+            return;
+        }
         if (loading) {
             loadAgain = true;
             return;
@@ -150,7 +160,7 @@ export function createHostReads(host: ReadsHost, notify: () => void, behind = ()
     }
 
     function backoff(wait: number) {
-        retryAt = Math.max(retryAt, Date.now() + Math.max(wait, about(RETRY_MS)));
+        retryAt = Math.max(retryAt, performance.now() + Math.max(wait, about(RETRY_MS)));
     }
 
     async function fetchReads() {
@@ -159,7 +169,7 @@ export function createHostReads(host: ReadsHost, notify: () => void, behind = ()
             if (phase === "stopped") return;
             if ("retryAfterMs" in next) {
                 backoff(next.retryAfterMs);
-                if (phase === "open" && !loaded) loadTimer = setTimeout(load, retryAt - Date.now());
+                if (phase === "open" && !loaded) loadLater();
                 return;
             }
             adopt(next);
@@ -175,8 +185,8 @@ export function createHostReads(host: ReadsHost, notify: () => void, behind = ()
     // A mark that may wait never moves the time that is already set.
     function schedule(delay: number, urgent = false) {
         if (phase !== "open" || !pending.size || timer !== undefined && !urgent) return;
-        delay = Math.max(delay, retryAt - Date.now());
-        const at = Date.now() + delay;
+        delay = Math.max(delay, retryAt - performance.now());
+        const at = performance.now() + delay;
         if (timer !== undefined && at >= due) return;
         clearTimeout(timer);
         due = at;
@@ -234,16 +244,16 @@ export function createHostReads(host: ReadsHost, notify: () => void, behind = ()
     async function send() {
         timer = undefined;
         if (phase !== "open" || !loaded || sending || !pending.size) return;
-        if (Date.now() < retryAt) {
+        if (performance.now() < retryAt) {
             schedule(0);
             return;
         }
-        nextGap = Date.now() + about(GAP_MS);
+        nextGap = performance.now() + about(GAP_MS);
         const sent = await (sending = sendBatch());
         sending = undefined;
         if (phase !== "open") return;
-        if (!sent && Date.now() >= retryAt) retryAt = Date.now() + about(RETRY_MS);
-        schedule(Math.max(nextGap - Date.now(), 0));
+        if (!sent && performance.now() >= retryAt) retryAt = performance.now() + about(RETRY_MS);
+        schedule(Math.max(nextGap - performance.now(), 0));
         notify();
     }
 
@@ -262,7 +272,7 @@ export function createHostReads(host: ReadsHost, notify: () => void, behind = ()
         clearTimeout(timer);
         clearTimeout(loadTimer);
         const done = new Promise<void>(resolve => { finishWait = resolve; });
-        const end = Date.now() + READ_FLUSH_MS;
+        const end = performance.now() + READ_FLUSH_MS;
         const deadline = setTimeout(stop, READ_FLUSH_MS);
         let retryTimer: ReturnType<typeof setTimeout> | undefined;
         async function flush() {
@@ -272,7 +282,7 @@ export function createHostReads(host: ReadsHost, notify: () => void, behind = ()
             // the original revision and let the host reject a stale mark.
             await sending;
             while (phase === "finishing" && loaded && pending.size) {
-                const delay = retryAt - Date.now();
+                const delay = retryAt - performance.now();
                 if (delay > 0) {
                     if (retryAt >= end) break;
                     await Promise.race([done, new Promise<void>(resolve => { retryTimer = setTimeout(resolve, delay); })]);
@@ -298,7 +308,7 @@ export function createHostReads(host: ReadsHost, notify: () => void, behind = ()
     }
 
     // Reading a busy channel sends one request every few seconds.
-    const reading = () => Math.max(about(FIRST_MS, SPREAD_MS), nextGap - Date.now());
+    const reading = () => Math.max(about(FIRST_MS, SPREAD_MS), nextGap - performance.now());
 
     const actions = {
         // With a page, the newest message came into view. Without one, the
