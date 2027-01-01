@@ -3,7 +3,7 @@ defmodule Intercord.Gateway.VoiceSocketTest do
   use Intercord.Gateway.VoiceCallsCase, async: false
 
   alias Intercord.Gateway.{LiveFrames, MemberStore, VoiceSocket, VoiceWire}
-  import Intercord.Gateway.VoiceWire, only: [say: 2, say: 3, raw: 2, frame: 2]
+  import Intercord.Gateway.VoiceWire, only: [say: 2, say: 3, raw: 2, frame: 2, frame: 3]
 
   defmodule Upgrade do
     @behaviour Plug
@@ -100,6 +100,11 @@ defmodule Intercord.Gateway.VoiceSocketTest do
 
   defp runs?(client), do: VoiceCalls.seat?(client.member)
   defp known(%{"set" => set, "left" => left}), do: {Map.new(set, &{&1["member"], &1["slot"]}), left}
+
+  # The socket's own state, to move its clocks.
+  defp adjust(%{socket: socket}, change) do
+    :sys.replace_state(socket, fn {tcp, state} -> {tcp, update_in(state.connection.websock_state, change)} end)
+  end
 
   test "a whole call", %{port: port, calls: calls} do
     ann = client(:ann, port) |> ready(%{muted: true}) |> talk()
@@ -288,6 +293,80 @@ defmodule Intercord.Gateway.VoiceSocketTest do
     end
   end
 
+  # As if the last one was long ago.
+  defp later(client), do: adjust(client, &%{&1 | renewed_at: nil})
+
+  test "a renewal asks for the sign-in, whatever bearer it has now", %{port: port, calls: calls} do
+    ann = client(:ann, port) |> ready() |> talk()
+    id = ann.id
+    # More than 15 minutes of renewals. The worker and the leases forget the first ones.
+    Enum.reduce(1..3, ann.session, fn index, session ->
+      :ok = VoiceLeases.follow(@scope, session, "bearer #{index}")
+      "bearer #{index}"
+    end)
+
+    :sys.replace_state(VoiceLeases, fn state ->
+      %{state | first: Map.reject(state.first, fn {_, {_, _, age}} -> age == :replaced end)}
+    end)
+
+    token = settle(calls).seats[id].lease.token
+    assert VoiceLeases.lookup(@scope, token, ann.session) == {:error, :expired}
+    Process.sleep(5)
+    say(ann.wire, "renew")
+    {from, asked} = worker()
+    assert asked["session"] == ann.sign_in and asked["op"] == "voice_admit"
+    allow(from, ann)
+    assert_receive {:ann, "ready", %{"resumed" => true, "expires_in_ms" => left}}
+    assert left > 59_000
+    assert_receive {:sfu, _, {:renew, ^id, _}}
+
+    # Nobody decided, so nothing is said.
+    for answer <- [refuse("unavailable"), %{member: "guest"}] do
+      later(ann)
+      say(ann.wire, "renew")
+      {from, _} = worker()
+      if answer[:error], do: respond(from, answer), else: allow(from, ann, answer)
+      refute_receive {:ann, _, _}, 50
+    end
+
+    # A review in between has more to say than an answer from before it.
+    later(ann)
+    say(ann.wire, "renew")
+    {from, _} = worker()
+    {:ok, [_]} = VoiceLeases.review(@scope, Process.whereis(VoiceLeases), nil, nil)
+    allow(from, ann)
+    {from, _} = worker()
+    refute_received {:ann, "ready", _}
+    allow(from, ann)
+    assert_receive {:ann, "ready", _}
+
+    say(ann.wire, "renew")
+    ended(ann, "protocol")
+    refute runs?(ann)
+  end
+
+  test "a renewal that finds no right ends the call, and a slow worker holds up no kick", %{port: port} do
+    for {answer, reason} <- [
+          {refuse("unauthorized"), "session"},
+          {refuse("denied"), "denied"},
+          {%{generation: 4}, "denied"},
+          {%{member: person().member}, "denied"}
+        ] do
+      ann = client(:ann, port) |> ready() |> talk()
+      say(ann.wire, "renew")
+      {from, _} = worker()
+      if answer[:error], do: respond(from, answer), else: allow(from, ann, answer)
+      ended(ann, reason)
+      refute runs?(ann)
+    end
+
+    ann = client(:ann, port) |> ready() |> talk()
+    say(ann.wire, "renew")
+    worker()
+    :ok = VoiceLeases.finish_review(@scope, [:sys.get_state(VoiceCalls).seats[ann.id].lease.token], nil)
+    ended(ann, "authority")
+  end
+
   @tag :capture_log
   test "the client is told when the calls are gone", %{port: port, calls: calls} do
     ann = client(:ann, port) |> ready() |> talk()
@@ -296,6 +375,67 @@ defmodule Intercord.Gateway.VoiceSocketTest do
     worker()
     Process.exit(calls, :kill)
     for client <- [ann, eve], do: ended(client, "unavailable")
+  end
+
+  @tag :capture_log
+  test "every limit ends the call, and nothing of it is held", %{port: port} do
+    candidate = %{candidate: "candidate:1", sdp_mid: "0"}
+    large = ~s({"version":1,"seq":2,"type":"mute","muted":true})
+    pad = &(large <> String.duplicate(" ", &1 - byte_size(large)))
+
+    at_limit = client(:largest, port) |> ready() |> talk()
+    raw(at_limit.wire, frame(1, String.replace(pad.(61_440), "seq\":2", "seq\":3")))
+    assert_receive {:sfu, _, {:set, _, true, false}}
+    parts = for(_ <- 1..3, do: frame(0, String.duplicate(" ", 20_000), 0))
+    raw(at_limit.wire, [frame(1, ~s({"version":1,"seq":4), 0), frame(0, ~s(,"type":"mute","muted":false})), frame(9, "")])
+    assert_receive {:sfu, _, {:set, _, false, false}}
+
+    for {name, over, reason} <- [
+          {:messages, fn wire -> for _ <- 1..105, do: say(wire, "mute", %{muted: true}) end, "protocol"},
+          {:candidates, fn wire -> for _ <- 1..33, do: say(wire, "candidate", candidate) end, "protocol"},
+          {:pings, fn wire -> raw(wire, for(_ <- 1..105, do: frame(9, ""))) end, "protocol"},
+          {:frame, &raw(&1, frame(1, pad.(61_441))), 1009},
+          {:parts, &raw(&1, [frame(1, large, 0) | parts ++ parts]), 1009},
+          {:unmasked, &raw(&1, <<0x81, 2, "{}">>), 1002}
+        ] do
+      person = client(name, port) |> ready() |> talk()
+      over.(person.wire)
+      if is_integer(reason), do: dropped(person, reason), else: ended(person, reason)
+      refute runs?(person)
+    end
+
+    # A new offer has candidates of its own.
+    person = client(:again, port) |> ready() |> talk()
+    for _ <- 1..32, do: say(person.wire, "candidate", candidate)
+    :sys.replace_state(VoiceCalls, &put_in(&1.seats[person.id].offered_at, 0 - 1_000_000_000_000))
+    say(person.wire, "offer", %{sdp: "next"})
+    for _ <- 1..32, do: say(person.wire, "candidate", candidate)
+    say(person.wire, "mute", %{muted: true})
+    id = person.id
+    assert_receive {:sfu, _, {:set, ^id, true, false}}
+  end
+
+  test "updates are merged, four a second", %{port: port, calls: calls} do
+    ann = client(:ann, port) |> ready() |> talk()
+    bob = join(:bob, %{}, [{ann, 0}], [{ann, 0}])
+    cat = join(:cat, %{}, [{ann, 0}, {bob, 1}], [{ann, 1}, {bob, 1}])
+    assert_receive {:ann, "participants", first}
+    began = System.monotonic_time(:millisecond)
+
+    for index <- 1..50 do
+      flag(bob, :muted, rem(index, 2) == 0)
+      event(calls, {:speaking, cat.id, rem(index, 2) == 0})
+      Process.sleep(10)
+    end
+
+    seen = messages()
+    spent = System.monotonic_time(:millisecond) - began
+    for type <- ["participants", "speaking"], do: assert(Enum.count(seen, &match?({:ann, ^type, _}, &1)) in 1..(div(spent, 250) + 1))
+    # Each has the last state only, and the two together have everything.
+    room = for {:ann, "participants", message} <- [{:ann, "participants", first} | Enum.reverse(seen)], entry <- message["set"], into: %{}, do: {entry["member"], entry}
+    assert room[bob.member]["muted"] and is_map_key(room, cat.member)
+    assert {:ann, "speaking", %{"members" => [speaker]}} = Enum.find(seen, &match?({:ann, "speaking", _}, &1))
+    assert speaker == cat.member
   end
 
   @tag :capture_log
@@ -309,6 +449,25 @@ defmodule Intercord.Gateway.VoiceSocketTest do
     assert_receive {:ann, :end, nil}
     settle(calls)
     assert runs?(ann)
+  end
+
+  # The contract's own times.
+  @tag timeout: 60_000
+  test "silence loses the connection but not the seat, and a join has five seconds", %{port: port, calls: calls} do
+    client(:idle, port)
+    ann = client(:ann, port) |> ready() |> talk()
+    bob = client(:bob, port) |> ready() |> talk([{ann, 0}], [{ann, 0}])
+    VoiceWire.deaf(ann.wire)
+    began = System.monotonic_time(:millisecond)
+    spent = fn -> System.monotonic_time(:millisecond) - began end
+    assert_receive {:idle, "closed", %{"reason" => "protocol"}}, 6_000
+    assert spent.() in 4_500..6_000
+    assert_receive {:ann, :end, 1001}, 16_500
+    assert spent.() in 14_500..16_500
+    gone(ann.socket)
+    settle(calls)
+    assert runs?(ann) and runs?(bob)
+    refute_received {:bob, :end, _}
   end
 
   @tag :capture_log
