@@ -2,7 +2,7 @@ defmodule Intercord.Gateway.VoiceSocketTest do
   # The socket on a real web server. The test plays the worker and the SFU.
   use Intercord.Gateway.VoiceCallsCase, async: false
 
-  alias Intercord.Gateway.{LiveFrames, MemberStore, VoiceSocket, VoiceWire}
+  alias Intercord.Gateway.{LiveFrames, MemberStore, VoiceReview, VoiceSocket, VoiceWire}
   import Intercord.Gateway.VoiceWire, only: [say: 2, say: 3, raw: 2, frame: 2, frame: 3]
 
   defmodule Upgrade do
@@ -333,7 +333,9 @@ defmodule Intercord.Gateway.VoiceSocketTest do
     later(ann)
     say(ann.wire, "renew")
     {from, _} = worker()
-    {:ok, [_]} = VoiceLeases.review(@scope, Process.whereis(VoiceLeases), nil, nil)
+    :ok = VoiceReview.change(@scope, process: Process.whereis(VoiceLeases))
+    {review, %{"op" => "voice_review"}} = worker()
+    respond(review, %{allowed: [true]})
     allow(from, ann)
     {from, _} = worker()
     refute_received {:ann, "ready", _}
@@ -363,7 +365,7 @@ defmodule Intercord.Gateway.VoiceSocketTest do
     ann = client(:ann, port) |> ready() |> talk()
     say(ann.wire, "renew")
     worker()
-    :ok = VoiceLeases.finish_review(@scope, [:sys.get_state(VoiceCalls).seats[ann.id].lease.token], nil)
+    :ok = VoiceLeases.finish_review(@scope, [:sys.get_state(VoiceCalls).seats[ann.id].lease.token], [])
     ended(ann, "authority")
   end
 

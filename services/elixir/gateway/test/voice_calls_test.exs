@@ -61,7 +61,7 @@ defmodule Intercord.Gateway.VoiceCallsTest do
     soon = fn time -> System.system_time(:millisecond) + time end
 
     for {reason, changes, cause} <- [
-          {:authority, %{}, &VoiceLeases.finish_review(@scope, [&1.lease.token], nil)},
+          {:authority, %{}, &VoiceLeases.finish_review(@scope, [&1.lease.token], [])},
           {:session, %{}, &VoiceLeases.revoke_session(@scope, &1.session)},
           {:denied, %{}, &VoiceLeases.revoke(@scope, &1.lease.token, &1.session, :denied)},
           {:leave, %{}, &VoiceLeases.revoke(@scope, &1.lease.token, &1.session)},

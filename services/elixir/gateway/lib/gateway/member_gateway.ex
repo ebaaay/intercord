@@ -19,8 +19,10 @@ defmodule Intercord.Gateway.MemberGateway do
        Every other request with one is refused before its origin is checked.
     4. In `changes/0`, list every route with a method other than GET. A route
        that is not listed answers 404. Mark it `:ends_voice` if it can take
-       rights from a member, otherwise `:keeps_voice`. This file then ends voice
-       seats and tells connected clients to reload. A `:keeps_voice` route can
+       rights from a member, `:ends_member` if it takes all of one member's and
+       answers with `member_id`, `retry` and perhaps `target_generation`, otherwise
+       `:keeps_voice`. This file then ends voice seats and tells connected clients
+       to reload. A `:keeps_voice` route can
        tell them itself with `LiveFeed.publish_catalog/2`, which ends no seat.
        That notice reaches every member, so use it only for what all may know.
        Add the route to the tables in `test/member/changes_test.exs`.
@@ -96,7 +98,7 @@ defmodule Intercord.Gateway.MemberGateway do
   """
   @callback changes() :: [
               {method :: String.t(), path,
-               :ends_voice | :transfers | :channels | :keeps_voice}
+               :ends_voice | :ends_member | :transfers | :channels | :keeps_voice}
             ]
 
   @max_revision Fields.max_revision()
@@ -375,32 +377,41 @@ defmodule Intercord.Gateway.MemberGateway do
 
   defp matches?(_, _), do: false
 
+  # It is saved, so the answer is a success. `VoiceLeases` sees to the seats.
   defp authority_changed(_, %{retry: true} = data, :transfers, false), do: {:ok, data}
   defp authority_changed(config, %{revision: revision, retry: repeat} = data, :transfers, enabled) do
-    case review(config, enabled, nil, {revision, repeat}) do
+    case review(config, enabled, transfer: {revision, repeat}) do
       :repeat -> {:ok, data}
-      ended -> changed(config, data, ended)
+      _ -> changed(config, data)
     end
   end
 
   # Text-only changes do not need a seat review.
   defp authority_changed(config, %{"changed" => changed, "voice" => channels} = data, :channels, enabled) do
     reply = ChannelChange.reply(data)
-    ended = if channels == [], do: :ok, else: review(config, enabled, channels, nil)
-    if changed, do: changed(config, reply, ended), else: {:ok, reply}
+    if channels != [], do: review(config, enabled, channels: channels)
+    if changed, do: changed(config, reply), else: {:ok, reply}
   end
 
-  defp authority_changed(config, data, _, enabled),
-    do: changed(config, data, review(config, enabled, nil, nil))
+  # A repeated request may be older than the member's return, so only the review can
+  # end a seat then. The first one has ended the seat of that time.
+  defp authority_changed(config, %{member_id: member, retry: repeat} = data, :ends_member, enabled) do
+    generation = if repeat, do: 0, else: Map.get(data, :target_generation, :infinity)
+    review(config, enabled, member: {member, generation})
+    changed(config, data)
+  end
 
-  defp review(config, true, channels, transfer),
-    do: VoiceReview.run({config.origin, config.community}, channels, transfer)
+  defp authority_changed(config, data, _, enabled) do
+    review(config, enabled, [])
+    changed(config, data)
+  end
 
-  defp review(_, false, _, _), do: :ok
+  defp review(config, true, options), do: VoiceReview.change({config.origin, config.community}, options)
+  defp review(_, false, _), do: :ok
 
-  defp changed(config, data, ended) do
+  defp changed(config, data) do
     LiveFeed.publish_catalog(config.origin, config.community)
-    with :ok <- ended, do: {:ok, data}
+    {:ok, data}
   end
 
   defp dispatch(conn, config, "POST", {:community, "/membership/resume"}) do

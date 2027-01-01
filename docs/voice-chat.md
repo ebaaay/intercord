@@ -302,7 +302,8 @@ A signed grant cannot be recalled, so the SFU must be told which seats have ende
 | Logout | Every seat of the session, reason `session` |
 | Denied renewal, a refused message, a passed limit, or a client that did not come back | That seat, reason `leave` |
 | Lease or session expiry | That seat, reason `expired`, sent when it expires |
-| Kick, ban, timeout, change of roles, channels or owner, or a member leaving the community | Seats that fail the authority review, reason `authority` |
+| Kick, ban or timeout | That member's seat at once, reason `authority` |
+| The same, a change of roles, channels or owner, or a member leaving the community | Seats that fail the authority review, reason `authority` |
 
 Each event lists the ended seat IDs with their last expiry. No grant for a listed seat outlives that expiry, so the SFU refuses the ID until then even if the grant has not been presented yet. A community event also ends any seat the SFU holds that is not listed. The event is queued for the subscriber before the gateway answers the request that caused it.
 
@@ -312,22 +313,25 @@ If the lease process restarts, every seat has ended. The subscriber sees the pro
 
 A committed kick, ban, departure, timeout or permission change triggers a worker review when voice is enabled. A review rechecks the seats in MongoDB, ends those refused, and at its deadline those still unchecked, and keeps confirmed seats. A text-only channel change skips the review. An unclear commit ends the community's leases.
 
-The gateway tracks a change only when it sends a validated worker request. Reviews fence older admission and renewal answers while other requests proceed. Each community allows one seat per member and at most 256 live seats, a room 64 with at most 16 publishers. A new seat replaces the member's earlier one in the step that records its lease, so a refused admission ends nothing. Reviews check up to 64 seats per batch. A batch without an answer is asked about again until five seconds are over, and only then do its seats end.
+**A saved change is a success.** Whoever made it does not wait for the review, and a slow worker does not turn it into a 503. Before the answer, the lease process has dropped every admission under way and marked each seat that the change concerns. It ends a marked seat itself when its five seconds are over, so nothing else has to survive for that: neither the request, nor the process that asks the worker. An answer does not count for a change that was saved after the question.
+
+**A kick, ban or timeout ends the member's seat before the review,** because it takes every right. A seat of a later membership stays. A repeated request can be older than the member's return, so it ends no seat by itself and leaves that to the review.
+
+The gateway tracks a change only when it sends a validated worker request. Reviews fence older admission and renewal answers while other requests proceed. Each community allows one seat per member and at most 256 live seats, a room 64 with at most 16 publishers. A new seat replaces the member's earlier one in the step that records its lease, so a refused admission ends nothing. Reviews check up to 64 seats per batch. A batch without an answer is asked about again, after the others, until five seconds are over, and only then do its seats end.
 
 Run a single authority gateway per community. With two gateways, the other gateway learns a right was lost at the seat's next renewal. A grant expires within 60 seconds of the start of its authorization, including when a worker answer is delayed. After a worker disconnect, the gateway ends its leases and waits 95 seconds before taking new voice decisions. The same wait applies at startup and covers the worker budget, MongoDB's default transaction lifetime and its cleanup interval.
 
 This is why a slow or dead lease process cannot keep a seat open after rights were taken away:
 
-- **Slow:** the gateway fails the request with 503 if the lease process misses its deadline. After a committed change the cancellation stays queued. A seat can stay open until its last grant expires.
+- **Slow:** after a committed change the cancellation stays queued, and the answer waits at most two seconds for it. Other requests fail with 503. A seat can stay open until its last grant expires.
 - **Dead:** leases and pending admissions exist only in the memory of that process. It starts again without any. The gateway then refuses every older lease, and an admission that was still waiting for the worker gets 409. The SFU must close every seat when it sees the process stop, as described above. An SFU that misses this still closes each seat when its last grant expires, within 60 seconds.
 
 An admission reserves its place before the worker is asked. A revocation that happens before the lease is recorded removes the reservation, and the request fails with 409. The place is given back as soon as the worker refuses. One session can wait for four admissions and the gateway for 256. Any more get 429.
 
 These parts are still open:
 
-- `Intercord.Gateway.VoiceSfu` passes each cancellation to the SFU, and its `settled/1` waits for the acknowledgement. The routes that end seats do not wait for it yet. That comes before a release, so that a kick or timeout reports success under the rule above.
+- `Intercord.Gateway.VoiceSfu` passes each cancellation to the SFU, and its `settled/1` waits for the acknowledgement. The routes that end seats do not wait for it yet. That comes before a release, so that a kick tells the moderator if the audio has not ended.
 - Voice is off unless the operator has set `INTERCORD_SFU_SOCKET` and both [TURN settings](voice-turn.md#gateway-settings). Then the socket works, but the host does not advertise `voiceChat` yet, so no client uses it. The release step adds that.
-- A kick ends the seat after the review, which can take up to five seconds. Ending that member's seat first is the next step.
 - A worker can commit a change after the gateway's five-second limit, when the seats were already ended. While such a change is open, a worker that knows deadlines gives and renews no seat, or for 90 seconds if it never learns the result. A seat can still slip in through a second worker, after a worker restart, or if MongoDB is stuck for longer than that. It is then noticed only at its next renewal, within one minute.
 - A change made without this gateway, such as by a second gateway or directly in the database, is noticed at the next renewal, within one minute.
 

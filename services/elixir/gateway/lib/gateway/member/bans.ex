@@ -34,7 +34,7 @@ defmodule Intercord.Gateway.Member.Bans do
   @impl true
   def changes do
     [
-      {"POST", {:community, "/bans"}, :ends_voice},
+      {"POST", {:community, "/bans"}, :ends_member},
       # The person has to join again, so nothing changes for anyone yet.
       {"POST", {:community, "/bans/removals"}, :keeps_voice}
     ]

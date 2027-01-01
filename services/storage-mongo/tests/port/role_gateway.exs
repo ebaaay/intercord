@@ -61,6 +61,15 @@ assert {:ok, _} =
            channels: channels
          })
 
+# The answer does not wait for the review of the seats.
+reviewed = fn reviewed, retries ->
+  if Enum.any?(:sys.get_state(VoiceLeases).leases, fn {_, lease} -> lease.check != nil end) do
+    assert retries > 0
+    Process.sleep(20)
+    reviewed.(reviewed, retries - 1)
+  end
+end
+
 call = fn method, path, fields, token ->
   conn =
     Plug.Test.conn(method, prefix <> path, fields && Jason.encode!(fields))
@@ -73,6 +82,7 @@ call = fn method, path, fields, token ->
   assert conn.status == 200, "#{method} #{path}: #{conn.status} #{conn.resp_body}"
   reply = Jason.decode!(conn.resp_body)
   refute Map.has_key?(reply, "voice")
+  reviewed.(reviewed, 500)
   reply
 end
 

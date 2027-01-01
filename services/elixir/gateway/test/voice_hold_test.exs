@@ -191,7 +191,7 @@ defmodule Intercord.Gateway.VoiceHoldTest do
 
   test "whatever takes the right away ends a held seat at once, also during a resume", %{calls: calls} do
     for {cause, reason} <- [
-          {&VoiceLeases.finish_review(@scope, [&1.lease.token], nil), nil},
+          {&VoiceLeases.finish_review(@scope, [&1.lease.token], []), nil},
           {&VoiceLeases.revoke_session(@scope, &1.session), nil},
           {fn _ -> VoiceLeases.cancel_authority(@scope) end, :authority}
         ] do
