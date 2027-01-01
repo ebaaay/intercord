@@ -800,7 +800,7 @@ const clientChecks = {
         await bothTones();
         const bystander = await transport("b");
         const asked = Date.now();
-        await signaling.remove("a");
+        if ((await signaling.remove("a")).voice) fail("the moderator heard of an open call although the SFU had closed it");
         const answered = Date.now();
         const closed = await until("the microphone of a closing", 1000, async () => await live("a") === 0);
         await sleep(3000);
@@ -810,6 +810,10 @@ const clientChecks = {
         await until("a staying out", 6000, async () => (await state("a")).phase === "idle" || "still trying");
         const { ended } = await state("a");
         if (!["session", "denied"].includes(ended)) fail(`a does not know that it is out: ${ended}`);
+        await until("the panel of a saying why", 2000, async () => {
+            const said = await browsers.a.run("return window.voiceScreens.text('panel')");
+            return said.includes("You were kicked from this community.") || said;
+        });
         if (peers !== bystander.peers || (await state("b")).phase !== "connected") fail("the kick also ended the call of b");
         if (await join("a").then(() => true, () => false)) fail("a joined again without a new sign-in");
         if (await live("a") !== 0) fail("the microphone of a is open after the refused join");
@@ -818,6 +822,29 @@ const clientChecks = {
         await bothTones();
         if ((await transport("b")).peers !== bystander.peers) fail("b had to join again");
         return `answer after ${answered - asked} ms, last packet at b ${Math.round(lastPacketAt - answered)} ms after it, microphone closed ${closed} ms after it. a ended as ${ended} and came back only with a new sign-in`;
+    },
+
+    async a_kick_says_so_while_the_sfu_does_not_answer() {
+        await joinBoth();
+        await bothTones();
+        const asked = Date.now();
+        process.kill(sfu.pid, "SIGSTOP");
+        let answer;
+        try {
+            answer = await signaling.remove("a");
+        } finally {
+            process.kill(sfu.pid, "SIGCONT");
+        }
+        const took = Date.now() - asked;
+        if (answer.voice !== "closing") fail(`the moderator did not hear that the call was still open, after ${took} ms`);
+        await until("the microphone of a closing", 1000, async () => await live("a") === 0);
+        await waitForSilence("b");
+        // Its one try to come back tells it that the sign-in is over.
+        await until("a staying out", 6000, async () => (await state("a")).phase === "idle" || "still trying");
+        await signaling.window("a").signIn();
+        await joinBoth();
+        await bothTones();
+        return `saved and "closing" after ${took} ms, and silent once the SFU went on`;
     },
 
     async a_client_that_hears_nothing_of_its_kick_is_silent_too() {

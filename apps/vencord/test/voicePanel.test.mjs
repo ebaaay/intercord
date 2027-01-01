@@ -83,12 +83,12 @@ test("toggles send nothing that has not changed", () => {
 
 test("a call that ended says why in words until the member has read it", () => {
     const { ui, voice, show, labels } = setup();
-    for (const [ended, error, text] of [
-        ["full", undefined, /is full/], ["denied", undefined, /don’t have permission/], ["unsupported", undefined, /turned off/], ["session", undefined, /Sign in again/],
+    for (const [ended, error, text, removal] of [
+        ["full", undefined, /is full/], ["denied", undefined, /don’t have permission/], ["unsupported", undefined, /turned off/], ["session", undefined, /Sign in again/], ["session", undefined, /You were kicked from this community\./, "kicked"], ["session", undefined, /You were banned/, "banned"],
         ["microphone", "NotAllowedError", /isn’t allowed to use your microphone/], ["microphone", "NotFoundError", /No microphone was found/],
         ["microphone", "NotReadableError", /couldn’t be opened/], ["discord", undefined, /joined one in Discord/], ["replaced", undefined, /another device/]
     ]) {
-        voice.set({ phase: "idle", ended, error, place, seat: "publish" });
+        voice.set({ phase: "idle", ended, error, removal, place, seat: "publish" });
         show();
         assert.match(ui.text(), /^Voice Disconnected/);
         assert.match(ui.text(), text);

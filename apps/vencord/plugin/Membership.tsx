@@ -23,6 +23,7 @@ import { joinDisclosure, memberLabels } from "./memberProfile";
 import { failureText } from "./signInFailure";
 import { unlessLimited } from "./rateLimit";
 import { record } from "./validation";
+import type { Removal } from "./chat";
 import { voice } from "./voice";
 import type { EditableChannel, OwnerChannelSnapshot } from "./channelCatalog";
 import type { ChannelPermissions } from "./channelRules";
@@ -182,7 +183,7 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
 
     // For a sign-in that is over. Another view alone ends no call. The main process
     // ends it too, but only after the microphone here has closed.
-    const endCall = () => voice?.leaveIf(call => call.accountId === accountId && call.address === address);
+    const endCall = (why?: Removal) => voice?.signedOut(call => call.accountId === accountId && call.address === address, why);
 
     function show(next: View) {
         if (current?.state === "active" && next.state !== "active") endCall();
@@ -262,6 +263,7 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
 
     function disconnected(status?: MembershipStatus) {
         const reason = status?.state === "disconnected" ? status.reason : undefined;
+        if (reason) endCall(reason);
         if (reason === "banned") return removed(failureText.banned);
         if (reason === "kicked") return removed(["You were kicked from this server", "You can join again. If it asks for an invite, you need a new one."]);
         ended(["Disconnected on this device", "Sign in again to check your membership."]);

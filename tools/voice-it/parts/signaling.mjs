@@ -19,6 +19,7 @@ const hooks = registerHooks({
 const plugin = name => import(`../../../apps/vencord/plugin/${name}.ts`);
 const { createDesktopMembership } = await plugin("desktopMembership");
 const { ForbiddenResponse, UnauthorizedResponse, UnavailableResponse } = await plugin("chat");
+const { voiceHeader } = await plugin("membershipFeature");
 const { voiceSocket } = await plugin("voiceTransport");
 hooks.deregister();
 
@@ -55,11 +56,11 @@ export default function createSignaling({ turnSecret, turnUrls, work, log }, sfu
     let people = 0n;
     let gateway = null;
 
-    async function call(method, path, body, credential) {
+    async function call(method, path, body, credential, more) {
         const text = body && JSON.stringify(body);
         const answer = await new Promise((resolve, reject) => {
             request({ host: "127.0.0.1", port, method, path, agent: false, signal: AbortSignal.timeout(10_000), headers: {
-                ...HOST, ...credential && { authorization: `Bearer ${credential}` },
+                ...HOST, ...more, ...credential && { authorization: `Bearer ${credential}` },
                 ...text && { "content-type": "application/json", "content-length": Buffer.byteLength(text) }
             } }, resolve).on("error", reject).end(text);
         });
@@ -91,11 +92,12 @@ export default function createSignaling({ turnSecret, turnUrls, work, log }, sfu
             anonymous: { discover: async () => community }, connect: () => { throw new Error("No public route"); },
             issuer: ISSUER, configured: () => true, trusts: () => true, watch: () => { throw new Error("No live socket"); },
             identify: async () => ({ memberId: member.id, proof: proofOf(member), format: "icp2", discordId: member.discord }),
-            async request(_origin, { method, path, body, credential }) {
+            async request(_origin, { method, path, body, credential, endsVoice }) {
                 if (credential) window.bearers.add(window.bearer = credential);
-                const answer = await call(method, path, body, credential);
+                const answer = await call(method, path, body, credential, voiceHeader({ endsVoice }));
                 if (answer.status === 200 || answer.status === 204) return answer.body;
-                throw new ({ 401: UnauthorizedResponse, 403: ForbiddenResponse }[answer.status] ?? UnavailableResponse)(`HTTP ${answer.status}`);
+                throw new ({ 401: UnauthorizedResponse, 403: ForbiddenResponse }[answer.status] ?? UnavailableResponse)(`HTTP ${answer.status}`,
+                    ["kicked", "banned"].includes(answer.body?.code) ? answer.body.code : undefined);
             },
             voice(_origin, path, credential, signal, handlers) {
                 window.bearers.add(window.bearer = credential);
@@ -110,7 +112,7 @@ export default function createSignaling({ turnSecret, turnUrls, work, log }, sfu
                         if (type === "closed") seen.closed = reason;
                         handlers.message(text);
                     },
-                    close(status) { seen.closed ??= status ?? "lost"; handlers.close(status); }
+                    close(status, removal) { seen.closed ??= status ?? "lost"; handlers.close(status, removal); }
                 });
                 return {
                     send(text) {
@@ -241,12 +243,13 @@ export default function createSignaling({ turnSecret, turnUrls, work, log }, sfu
                 close() {}
             };
         },
-        // A kick by the owner. Resolves on the gateway's answer.
+        // A kick by the owner. Resolves with the gateway's answer, as the moderator's client understands it.
         async remove(name) {
             const owner = windows.get("owner"), { member } = windows.get(name);
             const { generation } = (await owner.act("timeouts")).members.find(entry => entry.member === member.id);
-            const { state } = await owner.act("moderate", { kind: "kick", target: member.id, generation }, randomUUID());
-            if (state !== "done") throw new Error(`the kick was ${state}`);
+            const answer = await owner.act("moderate", { kind: "kick", target: member.id, generation }, randomUUID());
+            if (answer.state !== "done") throw new Error(`the kick was ${answer.state}`);
+            return answer;
         }
     };
 }
