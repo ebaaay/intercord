@@ -411,7 +411,7 @@ const steps = {
         assert.equal(s.seen.at(-1), "community upgrade /v1/communities/" + id + "/voice/live");
         signals.destroy();
         // They have no request body, whatever a client announces.
-        for (const [index, path] of ["/v1/communities/" + id + "/channels/live", stream].entries()) {
+        for (const [index, path] of ["/v1/communities/" + id + "/channels/live", "/v1/communities/" + id + "/voice/live", stream].entries()) {
             for (const [part, length] of ["Content-Length: 9000", "Transfer-Encoding: chunked"].entries()) {
                 const bodies = Array.from({ length: 12 }, () => endless(community, path, "203.0.113." + (40 + index * 2 + part), { method: "GET", length }));
                 await delay(500);
@@ -423,6 +423,20 @@ const steps = {
         const live = [];
         for (let i = 0; i < 12; i++) live.push(await openLive("203.0.113.32"));
         assert.deepEqual(live.slice(10), [429, 429]);
+        // Calls have places of their own, so this client can still make some.
+        const calls = [];
+        for (let i = 0; i < 22; i++) calls.push(await openLive("203.0.113.32", "voice"));
+        assert.deepEqual(calls.filter(socket => typeof socket === "number"), [429, 429]);
+        for (const socket of calls.slice(0, 20)) socket.destroy();
+        // And calls leave room for views and requests.
+        const talkers = [];
+        for (let i = 0; i < 20; i++) talkers.push(await openLive("203.0.113.35", "voice"));
+        const view = await openLive("203.0.113.35");
+        assert.equal(typeof view, "object", "calls took the place of a view: " + view);
+        const asking = Array.from({ length: 35 }, () => endless(community, "/v1/channels/general/messages", "203.0.113.35"));
+        await delay(1000);
+        assert.equal(refusedWith(asking, 429), 0, "calls took the places of requests");
+        for (const socket of [...talkers, view, ...asking]) socket.destroy();
         // Receive data while the upstream is still open and the socket limit
         // for member notices at this address is already full.
         const streams = [];

@@ -53,6 +53,7 @@ One client is one IPv4 address or one IPv6 /64.
 | Other pages of the sign-in service | 3 a second | 20 a second |
 | Requests to the community | 20 a second | |
 | Open connections for live changes | 10 | 1,000 |
+| Voice calls | 20 | 512 |
 | Uploads of members. Senders without a session take none of these places | 4 at once | 128 arriving, 8 at the gateway |
 
 Short bursts above these are allowed, so five people behind one address can sign in at the same time. A refused request gets 429 or 503 with `Retry-After`, which the app understands. A person sees a sentence that asks to wait a moment and load the page again. Many people behind one address, as in a school, share the numbers of one client. To change them, edit the lines marked `SETTING` in [nginx.conf](nginx.conf) and run the command again.
