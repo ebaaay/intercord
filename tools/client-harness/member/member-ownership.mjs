@@ -448,7 +448,7 @@ export async function run({operators: [host, garden], openSecond, ...primary}) {
     assert.deepEqual(stored[2], otherProofs, "Second-community proof receipts must remain unchanged");
 
     for (const command of ["restart", "restore"]) {
-      stage = command + " and re-sign-in";
+      stage = command;
       const previous = users.map(view => [view.auth(), view.auth(1)]);
       const beforeRestart = [host, garden].map(line => line.received.length);
       await host.restart(command);
@@ -459,8 +459,13 @@ export async function run({operators: [host, garden], openSecond, ...primary}) {
         "A " + command + " must retain the original proof receipts");
       for (const [position, view] of users.entries()) {
         for (const [index, token] of previous[position].entries()) {
-          await request(token, "/directory", "GET", undefined, 401, index);
-          if (index) await view.client.pin(index).click();
+          // Only the community that was restored has lost its sign-ins.
+          const kept = command === "restart" || index === 1;
+          await request(token, "/directory", "GET", undefined, kept ? 200 : 401, index);
+          if (kept) {
+            await connect(view, index);
+            continue;
+          }
           await button(view.page, "Check again").or(button(view.page, "Sign in to join")).first().waitFor();
           if (await button(view.page, "Check again").isVisible()) await button(view.page, "Check again").click();
           await approveSignIn(view.options(index));

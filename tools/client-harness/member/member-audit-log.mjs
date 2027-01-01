@@ -4,7 +4,7 @@ import {readFile} from "node:fs/promises";
 import {setTimeout as delay} from "node:timers/promises";
 import {api, closeSettings, compareLog, openSettings, sessionOf} from "./audit-log.mjs";
 import {startMemberOperator} from "./operator.mjs";
-import {approveSignIn, signIn} from "./sign-in.mjs";
+import {signIn, staysSignedIn} from "./sign-in.mjs";
 
 export const title = "The audit log shows every kind of moderator action as MongoDB has it, in two signed-in Vesktop windows";
 export const limit = 300_000;
@@ -235,11 +235,7 @@ export async function run({operators: [host], openSecond, ...first}) {
     await refusedLog("alice");
 
     stage = "restart";
-    await host.restart();
-    const {client} = second;
-    await client.page.getByRole("button", {name: "Check again", exact: true}).click();
-    await approveSignIn({...second, operator: host, actor: "bob"});
-    await client.room("general").waitFor();
+    await staysSignedIn(host, [second], () => host.restart());
     assert.deepEqual(await check(), rows, "A restart must keep every entry");
   }
 }

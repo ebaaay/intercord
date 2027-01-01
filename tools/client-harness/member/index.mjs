@@ -23,6 +23,7 @@ export const required = [
   "member-private-threads",
   "member-message-threads",
   "member-ownership",
+  "member-host-restart",
   "member-icon",
   "member-media",
   "discord-return",

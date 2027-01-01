@@ -34,3 +34,20 @@ export async function joinIfOffered(client, actor) {
   if (await join.isVisible()) await join.click();
   await general.waitFor();
 }
+
+// Restart the host. These windows must find their way back by themselves, each with the bearer that it has or renews.
+export async function staysSignedIn(host, views, restart) {
+  const live = ({bridge: {via}}) => host.desktopSockets(via).find(socket => socket.readyState === socket.OPEN);
+  const before = views.map(live), asked = host.issuer.received.length;
+  await restart();
+  for (const [index, view] of views.entries()) {
+    const {page} = view.client;
+    await view.client.eventually(() => !!live(view) && live(view) !== before[index], true, "The window must connect again", 60_000);
+    await view.client.room("general").waitFor();
+    for (const name of ["Check again", "Sign in to join"]) {
+      if (await page.getByRole("button", {name, exact: true}).count()) throw new Error("A restart must sign nobody out");
+    }
+  }
+  // Only the windows reach the sign-in service this way.
+  if (host.issuer.received.length !== asked) throw new Error("No window may ask the sign-in service");
+}
