@@ -15,6 +15,14 @@ const bits = (...list) => String(list.reduce((sum, bit) => sum | 1n << BigInt(bi
 // Invite, kick, ban, manage channels, manage server, manage messages, manage roles, time out, pin messages.
 const staff = bits(0, 1, 2, 4, 5, 13, 28, 40, 51);
 
+// Types in docs/audit-log.md that this scenario cannot cause, and why. Whoever gives one of them
+// a route takes it out of here and causes it below, or names the scenario that does.
+const elsewhere = new Map([
+  ...[50, 51, 52].map(action => [action, "webhooks: the storage worker only, no route yet"]),
+  ...[60, 61, 62].map(action => [action, "custom emoji: the storage worker only, no route yet"]),
+  ...[100, 101].map(action => [action, "scheduled events: the storage worker only, no route yet"])
+]);
+
 export async function run({operators: [host], openSecond, ...first}) {
   let stage = "sign-in";
   try {
@@ -195,8 +203,10 @@ export async function run({operators: [host], openSecond, ...first}) {
     await send("alice", "/ownership/transfer", "POST", {target: ids.bob, target_generation: 1, revision: owned, ...request()});
     did(1, "alice", null, `${alice} made changes to Fixture Log Arcade`, ["Passed ownership to " + bob]);
     const caused = new Set(expected.map(({action}) => action));
-    const missing = documented.filter(action => !caused.has(action)), unknown = [...caused].filter(action => !documented.includes(action));
+    const missing = documented.filter(action => !caused.has(action) && !elsewhere.has(action)), unknown = [...caused].filter(action => !documented.includes(action));
     assert.ok(!missing.length, "The scenario must cause every action type in docs/audit-log.md, but lacks " + missing.join(", "));
+    const named = [...elsewhere.keys()].filter(action => caused.has(action));
+    assert.ok(!named.length, "The scenario causes these action types, so they are no exceptions any more: " + named.join(", "));
     assert.ok(!unknown.length, "docs/audit-log.md must list every action type that the scenario causes, but lacks " + unknown.join(", "));
 
     async function check() {
