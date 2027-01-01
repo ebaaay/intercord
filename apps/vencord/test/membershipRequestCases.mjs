@@ -21,6 +21,8 @@ export const requests = [
     ["chat", "GET", base + "/directory?known=" + "aB3_".repeat(264)],
     ["chat", "GET", base + "/directory?roleIds=true"],
     ["chat", "GET", base + "/directory?known=" + "aB3_".repeat(264) + "&roleIds=true"],
+    ["chat", "GET", base + "/directory?threadRights=true"],
+    ["chat", "GET", base + "/directory?known=" + "aB3_".repeat(264) + "&roleIds=true&threadRights=true"],
     ["chat", "GET", messages],
     ["chat", "GET", messages + "?limit=50"],
     ["chat", "GET", messages + "?limit=50&attachments=1"],

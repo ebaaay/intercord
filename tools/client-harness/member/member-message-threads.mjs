@@ -94,10 +94,36 @@ export async function run({operators: [host], openSecond, ...start}) {
   await coral.page.keyboard.press("Escape");
   console.log("member-message-threads: a thread from the menu of an announcement");
 
+  // Without the rights nobody is offered what the host would refuse.
+  const [startPublic, startPrivate, writeIn] = [35n, 36n, 38n].map(bit => 1n << bit);
+  await coral.openRoom(room);
+  const greeting = message(coral, "The fixture owner opens the arcade");
+  await greeting.getByRole("article").hover();
+  await see(button(greeting, "Create Thread"), "Starting a thread must be offered");
+  await host.deny(channel, "0", String(startPublic));
+  await see(button(greeting, "Create Thread"), "Without the right the toolbar must not offer a thread", "hidden");
+  await button(coral.page, "Threads").click();
+  await button(list, "Create").click();
+  const only = coral.page.getByRole("checkbox");
+  await coral.eventually(async () => [await only.isChecked(), await only.isDisabled()], [true, true], "Only a private thread may be started");
+  await shot(coral, "private-only");
+  await coral.page.getByRole("button", {name: "Back to #" + room, exact: true}).click();
+  await host.deny(channel, String(startPublic), String(startPublic | startPrivate | writeIn));
+  await button(coral.page, "Threads").click();
+  await see(list.getByRole("button").filter({hasText: name}), "The thread must still be listed");
+  await see(button(list, "Create"), "Without both rights there is nothing to create", "hidden");
+  await list.getByRole("button").filter({hasText: name}).click();
+  await see(thread(coral, name).locator(".ic-message").filter({hasText: first}), "Everybody may still read it");
+  await coral.eventually(() => coral.page.locator('.ic-composer [role="textbox"][contenteditable="true"]').count(), 0, "Nobody may write without the right");
+  await shot(coral, "read-only");
+  await host.deny(channel, String(startPublic | startPrivate | writeIn), "0");
+  await coral.eventually(() => coral.page.locator('.ic-composer [role="textbox"][contenteditable="true"]').count(), 1, "The message box must come back with the right");
+  console.log("member-message-threads: the controls follow the rights of the channel");
+
   // The thread outlives its message.
   const [{id}] = (await host.messages(channel).history()).filter(({content}) => content === question);
   await host.messages(channel).remove(id);
-  await coral.openRoom(room);
+  await button(coral.page, "Back to #" + room).click();
   await see(message(coral, question), "The message must be gone", "hidden");
   assert.equal(await coral.page.getByRole("button", {name}).count(), 0, "Its card must go with it");
   assert.deepEqual(await threads(channel), [name]);

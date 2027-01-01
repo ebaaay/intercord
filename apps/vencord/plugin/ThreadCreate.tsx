@@ -15,9 +15,10 @@ import { forumMemberName } from "./memberProfile";
 import { mentionWire, messageText } from "./mentions";
 import { createThread, ThreadIcon } from "./MessageThread";
 import { unlessLimited } from "./rateLimit";
+import { mayStartPrivate, mayStartPublic } from "./threadRights";
 import { ThreadHeader, useThreadRoom, type ThreadViewProps } from "./ThreadConversation";
 
-const Checkbox: ComponentType<{ checked: boolean; label: string; onChange: (checked: boolean) => void; }> = findComponentByCodeLazy('"data-mana-component":"checkbox"');
+const Checkbox: ComponentType<{ checked: boolean; disabled?: boolean; label: string; onChange: (checked: boolean) => void; }> = findComponentByCodeLazy('"data-mana-component":"checkbox"');
 
 export interface NewThread { name: string; isPrivate: boolean; }
 // The message that a thread starts from, and the name that it gets without another.
@@ -35,11 +36,20 @@ export function ThreadCreate({ room, expanded, toggle, back, draft, update, form
 }) {
     const { address, server, channel, session, ids } = room;
     const label = discordText("Nb2/RE", "New Thread");
-    const { room: place, record } = useThreadRoom(room, "thread:new", label);
-    const { name } = form, isPrivate = !source && form.isPrivate;
+    const maySecret = mayStartPrivate(server, channel), mayOpen = mayStartPublic(server, channel);
+    // Who may start only private ones gets the box ticked. Losing the right to private
+    // ones never makes the thread public.
+    const { name } = form, isPrivate = !source && (form.isPrivate || maySecret && !mayOpen);
+    const { room: place, record } = useThreadRoom(room, "thread:new", label, isPrivate ? maySecret : mayOpen);
+    // What was written while the box was ticked stays private, also if other rights come.
+    useLayoutEffect(() => {
+        if (!isPrivate || form.isPrivate) return;
+        change({ isPrivate: true });
+        update(another);
+    }, [isPrivate, form.isPrivate]);
     // The message box may still send with a function from before the last change.
     const latest = useRef(form);
-    latest.current = form;
+    latest.current = { ...form, isPrivate };
     const [error, setError] = useState<string>();
     const [problem, setProblem] = useState<string>();
     const field = useRef<HTMLInputElement>(null);
@@ -95,9 +105,9 @@ export function ThreadCreate({ room, expanded, toggle, back, draft, update, form
                             setError(undefined);
                             update(another);
                         }} />
-                    {!source && <div role="group" aria-label={discordText("F1zyvU", "Private Thread")}>
+                    {!source && (maySecret || isPrivate) && <div role="group" aria-label={discordText("F1zyvU", "Private Thread")}>
                         <span className="ic-poll-label" aria-hidden>{discordText("F1zyvU", "Private Thread")}</span>
-                        <Checkbox checked={isPrivate} label={discordText("TRPp3g", "Only people you invite and moderators can see")} onChange={next => {
+                        <Checkbox checked={isPrivate} disabled={!mayOpen} label={discordText("TRPp3g", "Only people you invite and moderators can see")} onChange={next => {
                             change({ isPrivate: next });
                             setProblem(undefined);
                             update(another);

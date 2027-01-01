@@ -7,6 +7,7 @@ import type { ForumThread } from "./forum";
 import { focusView } from "./rowFocus";
 import { ThreadsButton } from "./ThreadList";
 import { ThreadConversation } from "./ThreadConversation";
+import { mayStartPrivate, mayStartPublic } from "./threadRights";
 import { type NewThread, ThreadCreate, type ThreadSource } from "./ThreadCreate";
 import { mentionNames } from "./mentions";
 import { threadName } from "./MessageThread";
@@ -79,10 +80,10 @@ export function TextChannel(props: ConversationProps) {
             forget(shown.id);
             setOpen(undefined);
         }} />;
-    const allowed = server.timedOutUntil === undefined;
+    const mayOpen = mayStartPublic(server, channel);
     return <Conversation {...props} threads={enabled && <ThreadsButton room={room} open={setOpen} focused={focusButton}
-        create={allowed && channel.type === "text" ? () => setOpen("new") : undefined} />}
+        create={channel.type === "text" && (mayOpen || mayStartPrivate(server, channel)) ? () => setOpen("new") : undefined} />}
         messageThreads={enabled && server.messageThreads ? {
-            open: setOpen, start: allowed ? message => setOpen({ message, name: threadName(message, mentionNames(server, session?.memberId)) }) : undefined
+            open: setOpen, start: mayOpen ? message => setOpen({ message, name: threadName(message, mentionNames(server, session?.memberId)) }) : undefined
         } : undefined} />;
 }
