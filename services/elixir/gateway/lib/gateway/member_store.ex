@@ -76,6 +76,9 @@ defmodule Intercord.Gateway.MemberStore do
   @doc "Whether the worker keeps private threads in text channels. `:unknown` as for pins."
   def private_threads?, do: :persistent_term.get({__MODULE__, :private_threads}, :unknown)
 
+  @doc "Whether the worker says what a member may do with threads. `:unknown` as for pins."
+  def thread_rights?, do: :persistent_term.get({__MODULE__, :thread_rights}, :unknown)
+
   def message_mentions?, do: :persistent_term.get({__MODULE__, :message_mentions}, :unknown)
   def mention_counts?, do: :persistent_term.get({__MODULE__, :mention_counts}, :unknown)
   def message_window?, do: :persistent_term.get({__MODULE__, :message_window}, :unknown)
@@ -248,6 +251,7 @@ defmodule Intercord.Gateway.MemberStore do
     :persistent_term.erase({__MODULE__, :pins})
     :persistent_term.erase({__MODULE__, :polls})
     :persistent_term.erase({__MODULE__, :private_threads})
+    :persistent_term.erase({__MODULE__, :thread_rights})
     :persistent_term.erase({__MODULE__, :message_mentions})
     :persistent_term.erase({__MODULE__, :mention_counts})
     :persistent_term.erase({__MODULE__, :attachment_dimensions})
@@ -427,6 +431,7 @@ defmodule Intercord.Gateway.MemberStore do
         :persistent_term.put({__MODULE__, :pins}, ping["messagePins"] === 1 and ping["messageActions"] === 1)
         :persistent_term.put({__MODULE__, :polls}, ping["messagePolls"] === 1 and ping["messageActions"] === 1)
         :persistent_term.put({__MODULE__, :private_threads}, match?(%{"version" => 1, "private" => 1}, ping["textThreads"]))
+        :persistent_term.put({__MODULE__, :thread_rights}, match?(%{"version" => 1, "rights" => 1}, ping["textThreads"]))
         :persistent_term.put({__MODULE__, :message_mentions}, ping["messageMentions"] === 1)
         :persistent_term.put({__MODULE__, :mention_counts}, ping["mentionCounts"] === 1)
         :persistent_term.put({__MODULE__, :attachment_dimensions}, ping["attachmentDimensions"] === 1)
@@ -527,6 +532,7 @@ defmodule Intercord.Gateway.MemberStore do
     :persistent_term.erase({__MODULE__, :pins})
     :persistent_term.erase({__MODULE__, :polls})
     :persistent_term.erase({__MODULE__, :private_threads})
+    :persistent_term.erase({__MODULE__, :thread_rights})
     :persistent_term.erase({__MODULE__, :message_mentions})
     :persistent_term.erase({__MODULE__, :mention_counts})
     :persistent_term.erase({__MODULE__, :attachment_dimensions})

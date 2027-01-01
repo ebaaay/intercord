@@ -3,7 +3,7 @@
 use super::{
     chat::{field, MessageId},
     corrupt,
-    forum::{Access, ThreadRow},
+    forum::{can_read, Access, ThreadRow},
     schema::{Index, Kind},
     thread_archive, Channel, ClientSession, DateTime, Document, Failure, MongoResult, Store,
 };
@@ -61,6 +61,54 @@ pub(super) fn holds(access: &Access<'_>, entry: &Channel, required: u64) -> Mong
     )
     .map_err(|_| corrupt())?;
     Ok(bits & required == required)
+}
+
+/// Whether a member may write in the threads of a channel, which starting one
+/// needs too.
+pub(super) fn may_write(access: &Access<'_>, entry: &Channel) -> MongoResult<bool> {
+    Ok(can_read(access.config, access, entry)?
+        && holds(access, entry, roles::SEND_MESSAGES_IN_THREADS)?)
+}
+
+/// Whether a member who may write in threads may also start one.
+pub(super) fn may_start(access: &Access<'_>, entry: &Channel, private: bool) -> MongoResult<bool> {
+    let needed = if private {
+        roles::CREATE_PRIVATE_THREADS
+    } else {
+        roles::CREATE_PUBLIC_THREADS
+    };
+    holds(access, entry, needed)
+}
+
+/// Whether a member who can read the channel may manage the threads of others.
+pub(super) fn may_manage(access: &Access<'_>, entry: &Channel) -> MongoResult<bool> {
+    holds(access, entry, roles::MANAGE_THREADS)
+}
+
+/// The member directory shows these, so they must say what the commands do.
+pub(super) fn rights(
+    access: &Access<'_>,
+    entry: &Channel,
+) -> MongoResult<[(&'static str, bool); 4]> {
+    let writes = may_write(access, entry)?;
+    // As in Discord, an announcement channel has no private threads, and a public one
+    // starts from a message there, which the gateway's route does not take yet.
+    let text = entry.kind == "text";
+    Ok([
+        (
+            "canCreatePublicThreads",
+            writes && text && may_start(access, entry, false)?,
+        ),
+        (
+            "canCreatePrivateThreads",
+            writes && text && may_start(access, entry, true)?,
+        ),
+        ("canSendInThreads", writes),
+        (
+            "canManageThreads",
+            can_read(access.config, access, entry)? && may_manage(access, entry)?,
+        ),
+    ])
 }
 
 impl Store<'_> {

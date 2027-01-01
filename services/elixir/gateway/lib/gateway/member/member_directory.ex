@@ -27,6 +27,7 @@ defmodule Intercord.Gateway.Member.MemberDirectory do
   @alphabet ~c"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
   @max_permissions 18_446_744_073_709_551_615
   @max_members 5_000
+  @thread_rights ["canCreatePublicThreads", "canCreatePrivateThreads", "canSendInThreads", "canManageThreads"]
   @kinds ["category", "text", "announcement", "forum", "voice"]
 
   # One change makes every client ask at once, which can fill the queue of the
@@ -37,10 +38,15 @@ defmodule Intercord.Gateway.Member.MemberDirectory do
   @impl true
   def dispatch(conn, _, "GET", {:community, "/directory"}) do
     with {:ok, session} <- bearer(conn),
-         {:ok, known, role_ids} <- query(conn.query_string),
+         {:ok, known, flags} <- query(conn.query_string),
+         role_ids = "roleIds=true" in flags,
+         rights = "threadRights=true" in flags,
          asked = MemberStore.profiles?(),
-         {:ok, reply} <- read(command(session, known, asked, role_ids), @attempts),
-         true <- valid?(reply, known, role_ids) and (asked or bare?(reply)) do
+         command = command(session, known, asked, role_ids),
+         command = if(rights, do: Map.put(command, :threadRights, true), else: command),
+         {:ok, reply} <- read(command, @attempts),
+         {:ok, rest} <- check_thread_rights(reply, rights),
+         true <- valid?(rest, known, role_ids) and (asked or bare?(reply)) do
       {:ok, reply}
     else
       {:error, _} = error -> error
@@ -101,22 +107,44 @@ defmodule Intercord.Gateway.Member.MemberDirectory do
   @impl true
   def changes, do: []
 
-  defp query(""), do: {:ok, nil, false}
+  # At most one `known` and one of each flag, in any order.
+  defp query(""), do: {:ok, nil, []}
 
-  defp query(query) when byte_size(query) <= @length + 22 do
-    case String.split(query, "&") do
-      ["roleIds=true"] -> {:ok, nil, true}
-      ["known=" <> known] -> known_query(known, false)
-      ["known=" <> known, "roleIds=true"] -> known_query(known, true)
-      ["roleIds=true", "known=" <> known] -> known_query(known, true)
+  defp query(query) when byte_size(query) <= @length + 37 do
+    {flags, known} = query |> String.split("&") |> Enum.split_with(&(&1 in ["roleIds=true", "threadRights=true"]))
+
+    with true <- Enum.uniq(flags) == flags,
+         [known] <- if(known == [], do: [nil], else: known),
+         {:ok, known} <- known(known) do
+      {:ok, known, flags}
+    else
       _ -> {:error, 400}
     end
   end
 
   defp query(_), do: {:error, 400}
 
-  defp known_query(known, role_ids),
-    do: if(digests?(known), do: {:ok, known, role_ids}, else: {:error, 400})
+  defp known(nil), do: {:ok, nil}
+  defp known("known=" <> known), do: if(digests?(known), do: {:ok, known}, else: {:error, 400})
+  defp known(_), do: {:error, 400}
+
+  # The answer without the rights that were asked for, which a text or announcement
+  # channel has all or not at all. Left in, `valid?` refuses them like any field that
+  # it does not know.
+  defp check_thread_rights(%{"head" => %{"channels" => [_ | _] = channels} = head} = reply, true) do
+    {texts, _} = Enum.split_with(channels, &text?/1)
+
+    if Enum.all?(texts, fn channel -> Enum.all?(@thread_rights, &is_boolean(channel[&1])) end) do
+      bare = Enum.map(channels, &if(text?(&1), do: Map.drop(&1, @thread_rights), else: &1))
+      {:ok, %{reply | "head" => %{head | "channels" => bare}}}
+    else
+      {:error, 503}
+    end
+  end
+
+  defp check_thread_rights(reply, _), do: {:ok, reply}
+
+  defp text?(channel), do: match?(%{"type" => type} when type in ["text", "announcement"], channel)
 
   # Older workers refuse these fields.
   defp command(session, known, profiles, role_ids) do
@@ -135,7 +163,8 @@ defmodule Intercord.Gateway.Member.MemberDirectory do
   end
 
   defp read(command, attempts) do
-    with :ok <- Mentions.available(MemberStore.message_mentions?(), command[:roleIds] == true) do
+    with :ok <- Mentions.available(MemberStore.message_mentions?(), command[:roleIds] == true),
+         :ok <- Mentions.available(MemberStore.thread_rights?(), command[:threadRights] == true) do
       read_once(command, attempts)
     end
   end
