@@ -65,9 +65,11 @@ fn every_command_refuses_a_member_without_access() {
         request
     };
 
-    // Take every permission from ordinary members.
+    // Take every permission from ordinary members. The examples name a role.
     let nothing = json!({"op":"replace_roles","session":hash("owner"),"revision":1,
         "roles":[{"id":"everyone","name":"@everyone","position":0,"color":null,"hoist":false,
+            "permissions":"0"},
+            {"id":"helper","name":"Helper","position":1,"color":null,"hoist":false,
             "permissions":"0"}],
         "assignments":[],"channels":[{"id":"general","overwrites":[]}]});
     assert_eq!(port.send(nothing)["ok"], true);

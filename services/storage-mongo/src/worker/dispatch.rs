@@ -883,6 +883,7 @@ mod tests {
                 "reactors",
                 "read_state",
                 "renew",
+                "role_icon_get",
                 "search",
                 "thread_leave",
                 "thread_members"
@@ -920,7 +921,8 @@ mod tests {
                 "mark_read",
                 "ownership",
                 "read_state",
-                "renew"
+                "renew",
+                "role_icon_get"
             ]
         );
         // Every other command needs a permission or the owner. Moving one of
@@ -985,6 +987,7 @@ mod tests {
                 "remove_timeout",
                 "role_create",
                 "role_delete",
+                "role_icon_set",
                 "role_move",
                 "role_settings",
                 "role_update",

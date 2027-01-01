@@ -218,6 +218,7 @@ It reads all rows as they were at one moment, so the community can stay in use, 
 - a message counter that is lower than the rows it counted,
 - the community's picture: its SHA-256, type and sides, and the audit row of the change that set it,
 - custom emoji: the SHA-256 of each picture and whether it moves, who added it, the audit rows of its changes, and more than 50 of a kind,
+- the icon of each role: its SHA-256 and type, or that it is an emoji, and the audit row of the change that set it,
 - every attachment: its row, its receipt, its file, the SHA-256 of its content, and that nobody but the uploader can open one that is in no message.
 
 | Exit code | Meaning |
@@ -252,11 +253,13 @@ A line that starts with `Note` is not damage:
 - `values that differ from the last save` and `values that clients cannot show` are community settings that were changed in the database. If nobody did that, treat the note as damage.
 - `not the picture of the last change` means that the picture was removed or replaced in the database. If nobody did that, treat the note as damage. It can also appear if two machines changed the picture at almost the same time and their clocks differ. A picture that no change ever set is not a note but a problem, `changes of the picture that are missing`, until the next change replaces it.
 - `a replaced picture that no change set` is what remains after that: an earlier picture was put there or damaged in the database, or the audit row of its change is lost. This note never goes away.
+- `not the icon of the last change`, `changes of role icons that are missing` and `a replaced role icon that no change set` say the same about the icon of a role. The first one also appears if the owner removed a role with `replace_roles` and then made one with the same ID.
+- `icons that an older worker left` belong to a role that a worker from before role icons deleted. Nobody can see them, and a new role with the same ID starts without one.
 
 It cannot notice a loss that nothing else records:
 
 - an invite that is gone, or one that has its uses back, and the audit row of one that was revoked,
-- a pending ownership consent, a spent sign-in proof, the receipt of an ownership transfer, the audit row of a role, channel or settings change or of a removed picture, or a removed channel that had no messages and was not deleted through `delete_channel`,
+- a pending ownership consent, a spent sign-in proof, the receipt of an ownership transfer, the audit row of a role, channel or settings change or of a removed picture or role icon, or a removed channel that had no messages and was not deleted through `delete_channel`,
 - what is inside `role_config`, if the worker still accepts it: a role, its permissions, its place or its members, or the settings, permissions and place of a channel. If every change so far was made with the commands for one role or one channel, no `--upgrade` had to grant `ATTACH_FILES` and none of their audit rows is lost, a role that is missing, came back or has permissions it never had is noticed. One that is back to earlier permissions is not. Then a channel must also be as its last change left it, apart from its place in the list. The check knows nothing about a channel that was never changed on its own, such as `general` in a new community. If the last change of `general` brought back what it was at first, any earlier version of it passes,
 - an older ban in place of the last one, if the person did not join again in between,
 - who gave the ownership away in the first transfer, if that one has no receipt,
@@ -717,6 +720,45 @@ routes for them yet.
 - **Calls.** `voice` names every voice channel if a role was deleted or its
   permissions changed. It can name hidden ones, so it is not for the client.
 
+### The icon of a role
+
+A role can have one icon: a picture or one Unicode emoji, never both, as in
+Discord. `role_icon_set` sets, replaces or removes it, and `role_icon_get`
+returns it. `ping` has `"roleIcons": 1`. No gateway route uses either yet.
+
+| Command | Fields | Answer |
+| --- | --- | --- |
+| `role_icon_set` | `session`, `request_id`, `role`, `from` (the hash or the emoji that the member saw, or null), and either `source` (the SHA-256 of the upload) with `image` (`type` and `data` in base64), or `emoji`. The others are null, and all three to remove the icon | `icon` (a hash) and `emoji`, as this request set them, at least one of them null, `changed`, `retry` |
+| `role_icon_get` | `session`, `role` | `icon`: null, or `hash`, `type` and `data`, or `emoji` |
+
+- **Who.** Setting an icon needs what `role_update` needs for a name, so nobody
+  can give `everyone` one. Every member can read it, also during a timeout,
+  because the directory names every role to every member.
+- **Content.** At most 256 KiB and 512 by 512 pixels, PNG or baseline JPEG, the
+  two types that the thumbnail service writes. The worker reads the type and the sides from the first
+  bytes, compares the type and takes the hash itself. It never decodes a
+  picture, so a gateway must send only what the
+  [thumbnail service](../media/README.md) made. That service can write more than
+  256 KiB for a small upload, such as a detailed picture with transparency. The
+  worker refuses such a result as `invalid`. An emoji is one that reactions
+  accept, in the same stored spelling.
+- **In the lists.** With `roleIcons: true`, each role in `directory` also has
+  `icon` (the hash) and `emoji`, and in `discord_guild` `icon` and
+  `unicode_emoji`. Older gateways do not ask, and get what they always got.
+- **Notice.** `changed` is true if the request changed the icon, also in the
+  answer to an exact retry. The gateway then has to send the catalog notice, as
+  for the community's picture.
+- **Conflicts, retries, the limit, lost rights and damaged rows** are as for the
+  community's picture. The audit row is `role_icon_changed`, and ten changes in
+  ten seconds count for all roles together. The audit log has Discord's keys
+  `icon_hash` and `unicode_emoji`.
+- **Deleting a role** deletes its icon in the same transaction, with
+  `role_delete` and with `replace_roles`.
+- **An older worker beside a newer one,** or after a rollback, leaves the icon of
+  a role that it deletes. Once an icon was set, its `--verify` reports an unknown
+  collection and event, and its `--backup` refuses to run. A newer worker needs
+  no `--upgrade`.
+
 Message parity fields (`messageId`, `bucket`) and nonce parity fields are an
 explicit operator backfill for existing databases. Derive `messageId` from the
 canonical message sequence and `bucket` from `createdAt` in UTC. Verify every
@@ -1111,7 +1153,7 @@ After an `unknown` answer, that commit may stay open for a while. If it belongs 
 
 The gateway's route and the meaning of each field are in [the audit log document](../../docs/audit-log.md).
 
-`audit_log` holds what moderators did, for people to read. Each of these writes one entry in its own transaction: kicks, bans, lifted bans, timeouts that are set, changed or removed, channels and their order and permissions, roles and their order, roles of members, settings, the community's picture, custom emoji, invites that are made or revoked, webhooks that are made, changed, renewed or deleted, a deletion of someone else's message, messages that are pinned or unpinned, a thread that is pinned, locked or archived, rules of automatic moderation, and a new owner. Refused, repeated and unchanged requests write none. What members do for themselves is not logged, and neither is taking away someone's reactions, because Discord's log has no entry for it. A test runs every command and fails for one that writes and is neither logged nor named there. The receipts in `audit` are separate and stay as they are. The log starts with this version: older actions, and those of an older worker beside a new one, have no entry. After a rollback, a worker from before [#430](https://github.com/ebaaay/intercord/pull/430) answers `unavailable` for the log while entries with the newer kinds of changes, such as those about channels or roles, are on the page.
+`audit_log` holds what moderators did, for people to read. Each of these writes one entry in its own transaction: kicks, bans, lifted bans, timeouts that are set, changed or removed, channels and their order and permissions, roles and their order, roles of members, settings, the community's picture, role icons, custom emoji, invites that are made or revoked, webhooks that are made, changed, renewed or deleted, a deletion of someone else's message, messages that are pinned or unpinned, a thread that is pinned, locked or archived, rules of automatic moderation, and a new owner. Refused, repeated and unchanged requests write none. What members do for themselves is not logged, and neither is taking away someone's reactions, because Discord's log has no entry for it. A test runs every command and fails for one that writes and is neither logged nor named there. The receipts in `audit` are separate and stay as they are. The log starts with this version: older actions, and those of an older worker beside a new one, have no entry. After a rollback, a worker from before [#430](https://github.com/ebaaay/intercord/pull/430) answers `unavailable` for the log while entries with the newer kinds of changes, such as those about channels or roles, are on the page.
 
 The `audit_log` command needs `VIEW_AUDIT_LOG` or `ADMINISTRATOR`, or the owner. As in Discord, whoever has it sees every entry, also about private channels. Only entries about [private threads](#private-threads-in-text-channels) are for those who see the thread. It takes a `limit` of 1 to 50 and optionally `actor`, `action` (Discord's number) and `before`, and answers `entries`, newest first, and `next`. An entry has `id`, `action`, `actor` (null if the host acted by itself) and, where they apply, `target`, `channel`, `reason`, `count`, `changes` and `cut`, which says that some changes did not fit. A change has a `key`, named as in Discord where Discord has one, and `old`, `new` or both, each a text, a whole number or a boolean. `about` names the role or member that a channel's rule is for, or the role that a member got (`$add`) or lost (`$remove`). `replace_roles` and `replace_channels` write one entry without a target, of the action 31 or 11, and each of its changes has the `id` of the role, channel or member it belongs to. An ID holds the time in the layout of Discord's IDs and random bits, so it does not tell how many entries there are. Send `next` as `before` for the next page; null means the end. With a filter, one answer looks at 500 entries at most and can be empty although `next` is set. An answer stays below 512 KiB. A damaged entry answers `unavailable`.
 
@@ -1168,13 +1210,14 @@ Use a complete, validated database on a replica set. `--init` creates one. The a
 | community_emoji | origin, community, emoji (int64: milliseconds since 2015 in the upper bits, 22 random bits) | `name`, boolean `animated`, pairwise `creator`, lowercase SHA-256 hex and `data` as generic BSON binary (at most 262,144 bytes). MongoDB creates the collection with the first one |
 | community_icons | origin, community | Lowercase SHA-256 hex, `type` (`image/png` or `image/jpeg`), int32 width and height (1 to 512), `data` as generic BSON binary (at most 1,100,000 bytes) and BSON datetime changedAt. No row means no picture. MongoDB creates the collection with the first one |
 | role_config | origin, community | Nonnegative int64 revision; roles, assignments and channels arrays. A role has id, name, int32 position, nullable color, hoist and permissions as a decimal string. An assignment has member, int64 generation and roleIds. A channel has id, name, type, nullable parentId, int32 position, nullable topic, int64 slowmode, permissionsMode, overwrites and, for a forum, forum. An overwrite has type, id, nullable int64 generation, and allow and deny as decimal strings |
+| role_icons | origin, community, role | BSON datetime changedAt and either `emoji`, or lowercase SHA-256 hex, `type` (`image/png` or `image/jpeg`) and `data` as generic BSON binary (at most 262,144 bytes). No row means no icon. MongoDB creates the collection with the first one |
 | members | origin, community, member | Boolean active; nonnegative int64 generation; receipt only while active; optional canonical positive uint64 decimal string `discord_id` |
 | member_profiles | origin, community, member | Positive int64 generation; optional `username`, `global_name` and `avatar`, as a sign-in told them; deleted when the membership ends |
 | member_timeouts | origin, community, member | Pairwise member; positive int64 generation and until (Unix ms), nonnegative int64 revision, validated requestId; retained after expiry and generation replacement |
 | channel_tombstones | origin, community, channel | Nonnegative removal revision; retained to fence identifier reuse |
 | invites | origin, community, digest | Boolean revoked; int32 remaining (0 to 1000); int64 expires (Unix milliseconds). Rows from the invite commands also have id, inviter, maxUses (int32) and BSON datetime createdAt |
 | bans | origin, community, member | Pairwise actor, int64 createdAt (Unix ms), optional discord_id and reason; unique per Discord ID in a community; deleted when the ban is lifted |
-| audit | member (full member key), generation (int64), scoped transfer revision, scoped transfer, timeout, timeout removal, kick, ban, unban, invite, settings, picture, emoji, channel, role or webhook request, or scoped forum event key | event: joined, left, kicked, banned, invite_created, invite_revoked, ownership_transferred, ownership_transfer_receipt, timeout_applied, timeout_removed, member_kicked, member_banned, member_unbanned, settings_changed, automod_changed, icon_changed (with action, intent, actor, actorGeneration, createdAt, and the SHA-256 or null `before` and `after`), emoji_changed (the same with int64 `emoji` and the names or null `before` and `after`), channel_changed, role_changed, webhook_changed (with action, intent, actor, actorGeneration, target, createdAt, and the channel and name or null as `before` and `after`), forum_post_created, forum_reply_created, forum_thread_updated or message_deleted (with actor, actorGeneration, channel, seq, the author as target and createdAt), thread_member_changed (with action, actor, actorGeneration, channel, thread, member, generation, createdAt, `order` unless nothing changed, and `intent` if it was a request; the key has the request, or `order` and the member), or reactions_removed (with actor, actorGeneration, channel, seq, createdAt and, unless it removed all, emoji and target; the key also has the actor and the request nonce); forum events include actor, actorGeneration, channel, thread and event-specific starterId, visibility, messageId or lifecycle booleans |
+| audit | member (full member key), generation (int64), scoped transfer revision, scoped transfer, timeout, timeout removal, kick, ban, unban, invite, settings, picture, role icon, emoji, channel, role or webhook request, or scoped forum event key | event: joined, left, kicked, banned, invite_created, invite_revoked, ownership_transferred, ownership_transfer_receipt, timeout_applied, timeout_removed, member_kicked, member_banned, member_unbanned, settings_changed, automod_changed, icon_changed (with action, intent, actor, actorGeneration, createdAt, and the SHA-256 or null `before` and `after`), role_icon_changedemoji_changed (the same with role, where an emoji can stand in place of a SHA-256int64 `emoji` and the names or null `before` and `after`), channel_changed, role_changed, webhook_changed (with action, intent, actor, actorGeneration, target, createdAt, and the channel and name or null as `before` and `after`), forum_post_created, forum_reply_created, forum_thread_updated or message_deleted (with actor, actorGeneration, channel, seq, the author as target and createdAt), thread_member_changed (with action, actor, actorGeneration, channel, thread, member, generation, createdAt, `order` unless nothing changed, and `intent` if it was a request; the key has the request, or `order` and the member), or reactions_removed (with actor, actorGeneration, channel, seq, createdAt and, unless it removed all, emoji and target; the key also has the actor and the request nonce); forum events include actor, actorGeneration, channel, thread and event-specific starterId, visibility, messageId or lifecycle booleans |
 | audit_log | origin, community, entry (int64: milliseconds since 2015 in the upper bits, 22 random bits) | int32 action, nullable pairwise actor, BSON datetime createdAt; optional target, channel, reason, int64 count, changes (1 to 25, each with key, optional id and about, and old, new or both: string of up to 256 characters, int64 or boolean) and `cut: true`. At most 8 KiB. Removed after 45 days |
 | automod_rules | origin, community | Positive int64 revision, one for each save, and rules, see [Automatic moderation](#automatic-moderation). `trigger_type` and `mention_total_limit` are int32. Made by the first save and never deleted |
 | proofs | origin, community, proof (lowercase SHA-256 hex) | BSON datetime expires, TTL index with expireAfterSeconds 0 |

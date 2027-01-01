@@ -14,7 +14,7 @@ use crate::{
         forum::{self, Visibility, POST_CREATED, REPLY_CREATED, THREAD_UPDATED},
         invites, message_actions, message_changes, message_reactions as reactions, pairwise, pins,
         profiles::Profile,
-        read_state, role_commands, search_index,
+        read_state, role_commands, role_icon, search_index,
         thread_members::{self, ADDED, LEFT, MENTIONED, REMOVED, STARTED},
         upgrade, valid_id,
         webhooks::{self, Version, Webhook},
@@ -347,6 +347,7 @@ pub(in crate::worker) fn audit(survey: &mut Survey<'_>, row: &Document) -> Mongo
         community_icon::EVENT => icon_event(survey, row)?,
         community_settings::EVENT => settings_event(survey, row)?,
         emoji::EVENT => emoji_event(survey, row)?,
+        role_icon::EVENT => role_icon_event(survey, row)?,
         automod::EVENT => automod_event(survey, row)?,
         channel_commands::EVENT => channel_event(survey, row)?,
         webhooks::EVENT => webhook_event(survey, row)?,
@@ -600,6 +601,19 @@ fn emoji_event(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
         let actor = survey.name(text(row, "actor")?);
         survey.emoji_added.insert(id, actor);
     }
+    Ok(())
+}
+
+fn role_icon_event(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
+    requested(survey, row, role_icon::EVENT)?;
+    require(attachment::digest_text(text(row, "intent")?))?;
+    let (role, sides) = role_icon::receipt(row)?;
+    let change = (
+        time(row, "createdAt")?,
+        sides.map(|side| side.map(str::to_owned)),
+    );
+    let changes = survey.role_icon_changes.entry(role.to_owned());
+    changes.or_default().push(change);
     Ok(())
 }
 
@@ -1549,6 +1563,18 @@ pub(in crate::worker) fn read_states(survey: &mut Survey<'_>, row: &Document) ->
 
 pub(in crate::worker) fn role_config(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
     survey.config = Some(rows::role_config(survey.layout.scope, row).map_err(Error::custom)?);
+    Ok(())
+}
+
+pub(in crate::worker) fn role_icons(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
+    let role = text(id(row)?, "role")?;
+    exact(row, &survey.key(&[("role", role.into())]))?;
+    require(valid_id(role))?;
+    let (icon, sound) = role_icon::stored(row)?;
+    if !sound {
+        survey.problem("role_icons", "an icon whose content changed");
+    }
+    survey.role_icons.insert(role.to_owned(), icon.to_owned());
     Ok(())
 }
 
