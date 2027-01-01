@@ -11,15 +11,16 @@ import { RowList, useListItem } from "./listNavigator";
 import { forumMemberName } from "./memberProfile";
 import { escapeFirst } from "./messageKeys";
 import type { Room } from "./room";
+import { listed } from "./threadNews";
 
 export const ThreadIcon = findExportedComponentLazy("ThreadIcon");
 export const LockIcon = findExportedComponentLazy("LockIcon");
 
 const privateLabel = () => discordText("BTLTAs", "Private");
 
-function Row({ thread, author, open }: { thread: ForumThread; author: string; open: () => void; }) {
+function Row({ thread, author, isNew, open }: { thread: ForumThread; author: string; isNew: boolean; open: () => void; }) {
     return <li><button {...useListItem(thread.id)} role={undefined} className="ic-thread-row" onClick={open}>
-        <span className="ic-thread-title"><bdi className="ic-ellipsis">{thread.title}</bdi>
+        <span className="ic-thread-title">{isNew && <span className="ic-thread-new" role="img" aria-label="New messages" />}<bdi className="ic-ellipsis">{thread.title}</bdi>
             {thread.visibility === "private" && <LockIcon size="xxs" color="currentColor" aria-label={privateLabel()} />}</span>
         <span className="ic-thread-sub"><bdi>{author}</bdi> · <time dateTime={thread.activityAt}>{new Date(thread.activityAt).toLocaleString()}</time></span>
     </button></li>;
@@ -53,13 +54,19 @@ function Section({ room, visibility, archived, readers, open, tell }: {
         const timer = setInterval(() => reload.current(true), PRIVATE_MS);
         return () => clearInterval(timer);
     }, [secret]);
+    const { readThreads, channel } = room;
+    useLayoutEffect(() => {
+        // Only a whole list says which threads are not in it.
+        if (page && !page.nextCursor && visibility === "private" && !archived) readThreads?.(news => listed(news, channel.id, page.threads.map(({ thread }) => thread.id)));
+    }, [page]);
     const label = visibility === "private" ? discordText("CVdeIk", "Private Threads") : discordText("nzn8pk", "Public Threads");
     if (!count && !offline) return null;
     return <section className="ic-thread-section" aria-label={label}>
         <h3>{label}</h3>
         {offline && <div className="ic-status" role="alert">Can’t refresh threads. <Button size="small" onClick={() => reload.current()}>Retry</Button></div>}
         {!!page?.threads.length && <RowList id={"intercord-threads-" + id} label={label} className="ic-thread-rows">
-            {page.threads.map(({ thread }) => <Row key={thread.id} thread={thread} author={forumMemberName(room.server.members, thread.authorId)} open={() => open(thread)} />)}
+            {page.threads.map(({ thread }) => <Row key={thread.id} thread={thread} author={forumMemberName(room.server.members, thread.authorId)}
+                isNew={room.threadNews?.has(thread.id) === true} open={() => open(thread)} />)}
         </RowList>}
         {page?.nextCursor && <Button size="small" variant="secondary" disabled={loading || loadingMore} onClick={() => void loadMore()}>
             {loadingMore ? "Loading…" : "Load more threads"}
@@ -133,8 +140,11 @@ export function ThreadsButton({ room, open, create, focused }: {
         forumRefresh.current = idle => readers.forEach(read => read(idle));
         return () => { forumRefresh.current = () => {}; };
     }, [forumRefresh]);
-    return <span ref={anchor}>
-        <Header.Icon icon={ThreadIcon} selected={shown} tooltip={discordText("B2panI", "Threads")} aria-expanded={shown} aria-haspopup="dialog"
+    // Somebody was added or wrote, so an open list is out of date.
+    const mine = Array.from(room.threadNews ?? []).filter(([, channel]) => channel === room.channel.id).map(([id]) => id).join();
+    useEffect(() => { if (mine) readers.forEach(read => read()); }, [mine]);
+    return <span ref={anchor} className={mine ? "ic-thread-news" : undefined}>
+        <Header.Icon icon={ThreadIcon} selected={shown} tooltip={discordText("B2panI", "Threads") + (mine ? " (new messages)" : "")} aria-expanded={shown} aria-haspopup="dialog"
             onClick={() => shown ? close() : setShown(true)} />
         {shown && <Popout targetElementRef={anchor} shouldShow position="bottom" align="right" nudgeAlignIntoViewport animation={Popout.Animation.NONE}
             onRequestClose={() => close(false)} renderPopout={() => <Threads {...{ room, readers, open, create }} close={close} />}>{() => null}</Popout>}

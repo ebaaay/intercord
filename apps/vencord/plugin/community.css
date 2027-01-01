@@ -1720,3 +1720,29 @@
 .ic-thread-candidate:hover {
     background: var(--background-modifier-hover);
 }
+
+.ic-thread-mark {
+    display: flex;
+    color: var(--text-default);
+}
+
+.ic-thread-news {
+    position: relative;
+}
+
+.ic-thread-new,
+.ic-thread-news::after {
+    flex-shrink: 0;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--status-danger);
+}
+
+.ic-thread-news::after {
+    position: absolute;
+    inset-block-start: 0;
+    inset-inline-end: 6px;
+    content: "";
+    pointer-events: none;
+}
