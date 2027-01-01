@@ -20,6 +20,8 @@ export function useThread({ address, server, channel, session, liveKey, forumRef
     const place = [address, origin, id, channel.id, opened.id] as const;
     const [loaded, setLoaded] = useState<LoadedThread>();
     const [offline, setOffline] = useState(false);
+    // Goes up with each answer, so that what belongs to the thread is read again too.
+    const [reads, setReads] = useState(0);
     const [older, setOlder] = useState<OlderState>("idle");
     const latest = useRef({ lost, revoked });
     latest.current = { lost, revoked };
@@ -45,6 +47,7 @@ export function useThread({ address, server, channel, session, liveKey, forumRef
             if (result === "expired") throw new Error("Unexpected thread response");
             reader.restUntil = 0;
             setLoaded(old => refreshThread(old, result));
+            setReads(count => count + 1);
             setOffline(false);
         } catch (error) {
             if (!reader.open || turn !== reader.turn) return;
@@ -151,7 +154,7 @@ export function useThread({ address, server, channel, session, liveKey, forumRef
     // The first message has its place above the oldest reply, once that is here.
     const messages: ForumMessage[] | undefined = useMemo(() => loaded && (loaded.nextCursor === null ? [loaded.starter, ...loaded.replies] : loaded.replies), [loaded]);
     return {
-        thread, messages, offline, older, send, reload: load,
+        thread, messages, offline, older, send, reads, reload: load,
         loadOlder: cursor !== undefined || paged.current && older === "end" ? loadOlder : undefined,
         changed(next: ForumThread) {
             setLoaded(old => old && { ...old, thread: next });

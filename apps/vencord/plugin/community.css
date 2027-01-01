@@ -1656,3 +1656,67 @@
 .ic-thread-note:empty {
     display: none;
 }
+
+.ic-thread-members {
+    display: flex;
+    flex-direction: column;
+    flex-shrink: 0;
+    min-height: 0;
+    background: var(--background-base-lower);
+}
+
+.ic-thread-members > .ic-members {
+    flex: 1;
+    min-height: 0;
+}
+
+.ic-thread-about {
+    display: grid;
+    gap: 8px;
+    justify-items: start;
+    box-sizing: border-box;
+    max-width: 265px;
+    padding: 16px 16px 0;
+    border-inline-start: 1px solid var(--border-subtle);
+    color: var(--text-default);
+    font-size: 14px;
+}
+
+.ic-thread-about p {
+    margin: 0;
+    color: var(--text-muted);
+}
+
+.ic-thread-add {
+    width: 300px;
+    padding: 12px;
+}
+
+.ic-thread-candidates {
+    flex: 1;
+    min-height: 0;
+    margin: 8px 0;
+    padding: 0;
+    overflow-y: auto;
+    list-style: none;
+}
+
+.ic-thread-candidate {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    box-sizing: border-box;
+    width: 100%;
+    padding: 6px 8px;
+    border: 0;
+    border-radius: 4px;
+    background: none;
+    color: var(--text-default);
+    font: inherit;
+    text-align: start;
+    cursor: pointer;
+}
+
+.ic-thread-candidate:hover {
+    background: var(--background-modifier-hover);
+}

@@ -17,6 +17,9 @@ import { limitText, RateLimitedResponse } from "./rateLimit";
 import type { Room } from "./room";
 import { focusView } from "./rowFocus";
 import { LockIcon, ThreadIcon } from "./ThreadList";
+import { ThreadMemberList } from "./ThreadMembers";
+import { useThreadRemoval } from "./ThreadRemoval";
+import { unclearChange, useThreadMembers } from "./threadMemberChanges";
 import { mayCloseThread, mayManageThread } from "./threadRights";
 import { useThread, useThreadUpdate } from "./threadView";
 import { Transcript } from "./Transcript";
@@ -76,10 +79,13 @@ function ThreadMenu({ label, children }: { label: string; children: ReactNode; }
 
 export function ThreadConversation({ room, opened, expanded, toggle, back, lost, draft, update }: ThreadViewProps & { opened: ForumThread; lost: () => void; }) {
     const { server, session, ids } = room, self = session?.memberId;
-    const { thread, messages, offline, older, loadOlder, send, reload, changed } = useThread(room, opened, lost);
+    const { thread, messages, offline, older, loadOlder, send, reload, reads, changed } = useThread(room, opened, lost);
+    const { list, change, leave } = useThreadMembers(room, thread, reads, lost);
+    useThreadRemoval(room, list, change);
     const { room: place, record } = useThreadRoom(room, "thread:" + thread.id, thread.title);
     const save = useThreadUpdate(room, thread);
-    const manage = mayManageThread(server, self);
+    const manage = mayManageThread(server, self, thread, list);
+    const inside = !!list?.members.some(({ id }) => id === self);
     const close = mayCloseThread(server, self, thread, manage);
     const page = useRef<HTMLDivElement>(null);
     useLayoutEffect(() => focusView(page.current?.closest<HTMLElement>(".ic-community") ?? null), []);
@@ -94,20 +100,32 @@ export function ThreadConversation({ room, opened, expanded, toggle, back, lost,
             void reload();
         });
     }
+    function out() {
+        leave().then(problem => {
+            if (problem) showToast({ variant: "critical", text: problem });
+        }, error => {
+            session?.check();
+            showToast({ variant: "critical", text: unclearChange(error) });
+        });
+    }
     const note = thread.locked ? thread.archived ? discordText("rEeodK", "This thread has been closed and locked. Only moderators can reopen it.")
         : discordText("V/JF2N", "This thread has been locked. Only moderators can send messages.")
         : thread.archived && discordText("6Qn11G", "This thread is archived. You can send a message to unarchive it.");
     const header = <ThreadHeader room={room} title={thread.title} icon={thread.visibility === "private" ? LockIcon : ThreadIcon} {...{ back, expanded, toggle }}>
-        {(manage || close) && <ThreadMenu label={discordText("1NBjqb", "Thread Actions")}>
-            <Menu.MenuGroup>
+        {(manage || close || inside) && <ThreadMenu label={discordText("1NBjqb", "Thread Actions")}>
+            {inside && <Menu.MenuGroup><Menu.MenuItem id="leave-thread" label={discordText("fa/84m", "Leave Thread")} action={out} /></Menu.MenuGroup>}
+            {(manage || close) && <Menu.MenuGroup>
                 {close && <Menu.MenuItem id="archive-thread" label={thread.archived ? discordText("S9E4G7", "Open Thread") : discordText("wiIevd", "Close Thread")}
                     action={() => apply({ archived: !thread.archived })} />}
                 {manage && <Menu.MenuItem id="lock-thread" label={thread.locked ? discordText("jeyb/W", "Unlock Thread") : discordText("HoCqm8", "Lock Thread")}
                     action={() => apply({ locked: !thread.locked })} />}
-            </Menu.MenuGroup>
+                {manage && thread.invitable !== undefined && <Menu.MenuCheckboxItem id="toggle-thread-invitable" label={discordText("s2rpNf", "Anyone can invite")}
+                    checked={thread.invitable} action={() => apply({ invitable: !thread.invitable })} />}
+            </Menu.MenuGroup>}
         </ThreadMenu>}
     </ThreadHeader>;
-    return <ChannelView record={record} header={header} members={expanded && <MemberList channel={record} ids={ids} find={() => {}} people={server.members} />}
+    return <ChannelView record={record} header={header} members={expanded && (thread.visibility === "private" ? <ThreadMemberList room={room} record={record} list={list} change={change} />
+        : <MemberList channel={record} ids={ids} find={() => {}} people={server.members} />)}
         chat={<div className={chat.chatContent} role="region" ref={page} aria-label={thread.title + " (thread)"}>
             {offline && <div className="ic-status" role="alert">Can’t refresh this thread. <Button size="small" onClick={() => void reload()}>Retry</Button></div>}
             {messages ? <Transcript thread ids={ids} names={place.names} markRead={() => {}} record={record} find={() => {}} actions={undefined} messages={messages}
