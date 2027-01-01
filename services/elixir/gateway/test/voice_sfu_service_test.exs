@@ -203,6 +203,36 @@ defmodule Intercord.Gateway.VoiceSfuServiceTest do
     assert {:ok, %{seats: 1}} = VoiceSfu.health()
   end
 
+  # The SFU ends the connection when the gateway does not read its answers.
+  test "nobody makes the SFU drop the connection by joining again and again" do
+    calls()
+    ann = call(:ann, %{channel: "lounge"})
+    assert_receive {:ann, {:answer, _, _}}, 5_000
+    socket = :sys.get_state(VoiceSfu).socket
+
+    join = fn pid, person ->
+      with {:ok, lease, _} <- VoiceClient.enter(pid, @scope, person, %{channel: "room-#{:erlang.phash2(person.member, 20)}"}),
+           do: VoiceClient.run(pid, fn -> VoiceCalls.offer(lease.seat_id, sdp("publish")) end)
+    end
+
+    # One member alone, and then sixty together within their budgets.
+    eve = VoiceClient.person()
+    pid = VoiceClient.start(:eve)
+    answers = for _ <- 1..300, do: join.(pid, eve)
+    until(fn -> :sys.get_state(VoiceCalls).offers == 0 end)
+    assert :sys.get_state(VoiceSfu).socket == socket
+    assert Enum.count(answers, &(&1 == :ok)) in 10..11
+
+    everybody = for _ <- 1..60, do: {VoiceClient.start(:many), VoiceClient.person()}
+    for _ <- 1..5, {pid, person} <- everybody, do: join.(pid, person)
+
+    for _ <- everybody, do: assert_receive({:many, {:answer, _, _}}, 10_000)
+    assert :sys.get_state(VoiceSfu).socket == socket
+    assert is_map_key(people(ann), ann.member)
+    assert VoiceSfu.settled() == :ok
+    assert {:ok, %{seats: 62}} = VoiceSfu.health()
+  end
+
   defp until(done?) do
     unless done?.() do
       Process.sleep(1)
