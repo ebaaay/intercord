@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
 import {readFile} from "node:fs/promises";
 import {setTimeout as delay} from "node:timers/promises";
+import {acceptanceTarget} from "../../../apps/vencord/fixtures/desktopAcceptance.mjs";
 import {api, closeSettings, compareLog, openSettings, sessionOf} from "./audit-log.mjs";
 import {startMemberOperator} from "./operator.mjs";
 import {signIn, staysSignedIn} from "./sign-in.mjs";
@@ -176,6 +177,27 @@ export async function run({operators: [host], openSecond, ...first}) {
     did(141, "bob", word.id, `${bob} updated the AutoMod rule Fixture terms`, ["Changed Name from Fixture words to Fixture terms"]);
     await rules(2, []);
     did(142, "bob", word.id, `${bob} deleted the AutoMod rule Fixture terms`);
+
+    stage = "onboarding";
+    const {memberDiscordApi: {guildId}} = await (await host.request("onboarding assertion", "/v1/communities/" + acceptanceTarget.id)).json();
+    const discord = async (path, method = "GET", body) => {
+      const response = await host.request("onboarding assertion", `/api/v10/guilds/${guildId}${path}`, {
+        method, headers: {authorization: await token("bob"), ...body && {"content-type": "application/json"}}, body: body && JSON.stringify(body)
+      });
+      assert.equal(response.status, 200, `${method} ${path} answered ${response.status}`);
+      return response.json();
+    };
+    const {channels: numbered} = await discord(""), number = id => numbered.find(({intercord_id}) => intercord_id === id).id;
+    const question = {type: 0, title: "Fixture question", single_select: false, required: false, in_onboarding: true,
+      options: [{title: "Fixture answer", channel_ids: [number("general")]}]};
+    const {prompts: [{id: prompt}]} = await discord("/onboarding", "PUT", {enabled: false, default_channel_ids: [number("general")], prompts: [question]});
+    did(163, "bob", prompt, `${bob}: action 163 on ${prompt}`, ["title: Fixture question"]);
+    did(166, "bob", null, `${bob}: action 166`, ["default_channel_ids: general"]);
+    await discord("/onboarding", "PUT", {default_channel_ids: [number("general"), number(room)], prompts: [{...question, id: prompt, title: "Fixture topic"}]});
+    did(164, "bob", prompt, `${bob}: action 164 on ${prompt}`, ["Changed title from Fixture question to Fixture topic"]);
+    did(167, "bob", null, `${bob}: action 167`, ["default_channel_ids: fixture-log-lounge"]);
+    await discord("/onboarding", "PUT", {prompts: []});
+    did(165, "bob", prompt, `${bob}: action 165 on ${prompt}`, ["title was Fixture topic"]);
 
     stage = "members";
     const moderate = async (path, reason, more, action, text, lines) => {

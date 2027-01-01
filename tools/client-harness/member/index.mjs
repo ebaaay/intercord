@@ -26,6 +26,7 @@ export const required = [
   "member-host-restart",
   "member-icon",
   "member-expressions",
+  "member-onboarding",
   "member-media",
   "member-voice",
   "discord-return",

@@ -11,7 +11,7 @@ The gateway serves this on Discord's v10 routes, and the storage worker
 `{guild}` is `guildId` of `memberDiscordApi` in the community's metadata. Every
 route needs a member's session. A host offers this with
 `"memberOnboarding": {"version": 1}` in the metadata, always with
-`memberDiscordApi`. The desktop app does not use it yet.
+`memberDiscordApi`. [What the desktop client does](#in-the-desktop-client) is at the end.
 
 | Route | Body | Answer |
 | --- | --- | --- |
@@ -134,3 +134,52 @@ After 503 a change may have been saved, so read again.
 
 No roles from answers, at most 3 questions with 10 answers each, no mode 1 and no
 server guide. A reason in `X-Audit-Log-Reason` is not kept.
+
+## In the desktop client
+
+- **When.** Only with `memberDiscordApi`, `memberOnboarding` and `memberDirectory` in
+  the metadata. Without them nothing changes.
+- **Numbers of channels.** The directory of members has only the host's own IDs. The
+  client makes the number of each channel as the host does, so this may not change:
+  the first 8 bytes of the SHA-256 of the JSON array
+  `["intercord-id-v1", origin, community, "channel", id]`, without spaces, as a
+  big-endian number, shifted right by 4, plus 1. `guildId` is made in the same way, with
+  `"community"` and the community's ID. If it is another number, the client offers no
+  onboarding and shows every channel.
+- **After joining** a member with `pending` gets the questions with `in_onboarding`,
+  one after the other, and then the channels that their answers open. Nothing is sent
+  before **Finish**. They can go back, or skip everything for now. Then they see the
+  default channels, and the entry above the channels opens **Browse Channels**. There they
+  can open every channel that they may read, and **Continue** leads back to where they
+  left. The switches stay locked until then, because a change would count as the answer.
+  Answers that were not sent are kept until the app restarts or the member joins again.
+  If a question is required, they are asked again each time they open the community.
+  Otherwise only after a restart of the app. The host does not keep anybody out.
+- **A slow host.** If it does not answer within two seconds, the community opens with
+  every channel. Questions that arrive later wait if the member has chosen a channel
+  meanwhile, or clicked or typed in the open one.
+- **Nothing to ask.** If no question has `in_onboarding`, the client answers once by
+  itself, with nothing chosen.
+- **The channel list** has the channels of `channel_ids`. Another channel is there
+  while it is open, has an unread mention, a new message in a private thread of the
+  member, or their call. As in Discord, only a mention marks the community as unread
+  for a channel outside the list, and whoever makes a channel has it in their list, once
+  they have answered. An empty category is left out.
+- **Channels & Roles** above the channels has Discord's two tabs. **Customize** changes
+  answers, also to questions that are not asked after joining. **Browse Channels** has
+  a switch for each channel, for a whole category and for all. Each change counts at
+  once. **Follow Category** covers the channels that are in it at that moment, because
+  the host keeps only channels. Members from before keep every channel until they
+  change one. If a required question is open, they answer it first.
+- **Onboarding** in Server Settings needs `manageCommunity` and `editRoles` of the
+  directory. The page counts the missing default channels. It can't know which ones
+  `@everyone` sees or writes in, so the host may still refuse, and the page then says
+  what to check. What somebody else saves meanwhile is merged with the changes on the
+  page, lists of channels one by one. Of the questions only one version can stay, and
+  the page says so.
+- **Reading again.** After each notice and own change, when a channel appears or goes,
+  and when the window is shown again. Changes go one after the other. After a 409 the
+  client reads again and makes the same change once more, on what was answered elsewhere.
+- **Not there:** following a category with its later channels, a mark for new
+  channels, pictures in answers other than emoji, and the channel list beside the
+  questions while somebody answers.
