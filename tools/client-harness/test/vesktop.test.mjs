@@ -136,6 +136,24 @@ test("only a message or a reaction loses its answer, not a read mark in between"
   }, faults);
 });
 
+test("a client that is offline reaches nothing, but its attempts are searched", async () => {
+  const faults = {};
+  const {leaks} = await throughFront(async ({send, open, upgrade, operator, gatewaySockets}) => {
+    await open();
+    faults.offline = true;
+    operator.sockets[0].terminate?.() ?? operator.sockets[0].close();
+    await assert.rejects(send("intercord.test", "/v1/channels/general/messages?t=" + account.token, {}));
+    await assert.rejects(once(upgrade(), "open"));
+    assert.deepEqual(operator.received.map(({status}) => status), ["offline"]);
+    for (const deadline = Date.now() + 2000; gatewaySockets.size && Date.now() < deadline;) await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal(gatewaySockets.size, 0);
+    faults.offline = false;
+    assert.equal(await send("intercord.test", "/v1/channels/general/messages", {}), 200);
+    (await open()).terminate();
+  }, faults);
+  assert.match(leaks, /token/);
+});
+
 test("a client that does not get through leaves no connection to the gateway open", async () => {
   await throughFront(async ({send, gatewaySockets}) => {
     assert.equal(await badHandshake(send), 400);
