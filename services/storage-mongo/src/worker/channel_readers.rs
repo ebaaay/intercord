@@ -89,7 +89,8 @@ impl GatewayCommand for ChannelReaders {
             .attempt
             .clone()
             .unwrap_or_else(|| Attempt::within(DEFAULT_TIME));
-        let readers: Vec<Option<usize>> = run_transaction(&mut session, &deadline, |session| {
+        let db = &store.db;
+        let readers: Vec<Option<usize>> = run_transaction(db, &mut session, &deadline, |session| {
             store
                 .read(session, "policies", rows::key(store.scope))?
                 .ok_or_else(corrupt)?;

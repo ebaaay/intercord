@@ -184,6 +184,7 @@ fn classify(error: Error) -> StoreError {
 /// deadline. The driver's version may retry for two minutes, long after the
 /// caller has gone.
 fn run_transaction<T>(
+    db: &Database,
     session: &mut ClientSession,
     deadline: &Attempt,
     mut operation: impl FnMut(&mut ClientSession) -> MongoResult<T>,
@@ -221,7 +222,10 @@ fn run_transaction<T>(
                     // Any other error answers only the last attempt. An earlier
                     // one, also one that the driver repeated by itself, may
                     // have committed.
-                    Err(_) => return Err(Error::custom(StoreError::CommitUnknown)),
+                    Err(_) => {
+                        give_up_locks(db, session);
+                        return Err(Error::custom(StoreError::CommitUnknown));
+                    }
                 }
             },
             Ok(_) => {
@@ -246,6 +250,23 @@ fn run_transaction<T>(
         thread::sleep(pause);
         pause = (pause * 3 / 2).min(Duration::from_millis(250));
         continue 'transaction;
+    }
+}
+
+/// A transaction whose commit the server refused stays open there for a minute,
+/// with its locks in the way of every other change. The server gives it up when
+/// the session sends the first command of another one.
+fn give_up_locks(db: &Database, session: &mut ClientSession) {
+    let started = session
+        .start_transaction()
+        .selection_criteria(SelectionCriteria::ReadPreference(ReadPreference::Primary))
+        .run();
+    if started.is_ok() {
+        let members = db.collection::<Document>("members");
+        let none = members.find_one(doc! {"_id": 0});
+        let time = Duration::from_secs(1);
+        let _ = none.max_time(time).session(&mut *session).run();
+        let _ = session.abort_transaction().run();
     }
 }
 
@@ -926,7 +947,7 @@ impl<'a> Store<'a> {
             None => Attempt::within(DEFAULT_TIME),
         };
         let mut attempt = || {
-            run_transaction(&mut session, &deadline, |session| {
+            run_transaction(&self.db, &mut session, &deadline, |session| {
                 let scope = self
                     .read(session, "policies", rows::key(self.scope))?
                     .ok_or_else(|| Error::custom(StoreError::Denied))?;

@@ -87,7 +87,7 @@ impl GatewayCommand for VoiceReview {
             .attempt
             .clone()
             .unwrap_or_else(|| Attempt::within(DEFAULT_TIME));
-        let allowed: Vec<bool> = run_transaction(&mut session, &deadline, |session| {
+        let allowed: Vec<bool> = run_transaction(&store.db, &mut session, &deadline, |session| {
             store.read(session, "policies", rows::key(store.scope))?.ok_or_else(corrupt)?;
             let config = store.roles(session)?;
             let (owner, owner_generation) = store.ownership_binding(session)?;

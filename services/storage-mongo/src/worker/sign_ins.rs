@@ -481,6 +481,6 @@ impl Store<'_> {
         let mut session = self.client.start_session().run()?;
         let attempt = self.attempt.clone();
         let deadline = attempt.unwrap_or_else(|| Attempt::within(DEFAULT_TIME));
-        run_transaction(&mut session, &deadline, run)
+        run_transaction(&self.db, &mut session, &deadline, run)
     }
 }
