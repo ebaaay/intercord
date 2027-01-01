@@ -146,10 +146,8 @@ that still have it. Everything here stays when the member who added it leaves.
 
 ## In the desktop client
 
-The client does not offer stickers and the banner yet.
-
-- **When.** Only with `memberDiscordApi`, `memberMentions` and `memberEmoji` or
-  `memberRoleIcons` in the metadata. Without them nothing changes.
+- **When.** Only with `memberDiscordApi`, `memberMentions` and the capability of each
+  part in the metadata. Without them nothing changes.
 - **Messages** hold `<:name:id>`. An emoji in the community's list is drawn, large
   in a message of at most 30 emoji and nothing else. Any other one shows `:name:`,
   and its ID is not asked for. Nothing is loaded from Discord.
@@ -160,17 +158,43 @@ The client does not offer stickers and the banner yet.
   the member's session. At most four load at once and, after the first eight, about
   seven a second, because a host allows each client about 20 requests a second for
   everything together. After a 429 all of them wait for the time that it names.
-  The app takes only a still PNG or JPEG of at most 256 KiB and 512 pixels, and an
-  icon only if it has the hash in its name. Pictures stay in memory by their ID or
-  hash, at most about 12 MiB, until the community is closed or the sign-in or
+  The app takes only a still PNG or JPEG of at most 256 KiB and 512 pixels, a
+  sticker of at most 512 KiB and 320 pixels and a banner of at most 512 KiB, and an
+  icon or a banner only if it has the hash in its name. Pictures stay in memory by
+  their ID or hash, at most about 12 MiB, until the community is closed or the sign-in or
   account changes.
-- **The list** is read at the start, after each notice and own change, when the
-  window is shown again, and after an unclear answer.
+- **Stickers in messages** are 160 pixels large, as in Discord, with the name as a
+  tooltip and name and description for a screen reader. Pins and search results show
+  them too, and a quote without a text says that there is one. A sticker that is not
+  in the community's list shows `:name:`, and its ID is not asked for. So does one
+  whose picture does not come. Nothing moves, because every sticker is a still picture.
+- **Sending.** A button beside the one for emoji opens the stickers of the community,
+  with a search over names, related emoji and descriptions. One alone is sent at once.
+  Beside a text, a file or a wait for slowmode it stays above the message box until
+  the message is sent. One message has one sticker, as in Discord's app, and the client
+  shows up to three from others. After a lost answer **Retry** sends the same message
+  with the same `nonce`. If the sticker was deleted meanwhile, the client says so and
+  keeps the text.
+- **The Stickers page** of the server settings works like the Emoji page. A dialog
+  takes the picture, the name, the related emoji and the description, and keeps them
+  if the host refuses. The related emoji is stored by its name, as Discord's app does.
+- **The banner** stands at the top of the channel list, 130 pixels high and under the
+  community's name, and goes up with the list. Whoever may change the settings chooses
+  it on the Overview page. The middle of the picture in the shape 16:9 is sent after
+  **Save**, as a JPEG if a PNG would be too large. The last one who saves wins, and the
+  page says if somebody else changed it meanwhile. The old banner stays until the
+  picture of the new one is here.
+- **The lists** of emoji and stickers are read at the start, after each notice and
+  own change, when the window is shown again, and after an unclear answer.
 - **The icon of a role** stands beside names in messages, that of the member's
   highest role with one, and at the role's heading in the member list if the role
   is shown as its own group. **Save** on the Roles page sends the other changes
   first and then the icon. If only the first part succeeds, the page says so and
   the icon stays unsaved.
-- **Uploads** are drawn again at 128 pixels or less before they leave the computer.
-- **Not there:** animated emoji, custom emoji as reactions, which the host does not
-  take, emoji of other communities, and custom emoji in the text boxes of forums.
+- **Uploads** are drawn again before they leave the computer: emoji and icons at 128
+  pixels or less, stickers at 320 and the banner at 512.
+- **Not there:** animated emoji and stickers, suggestions of stickers while writing,
+  Discord's window with the details of a sticker after a click, stickers in threads
+  and forums, which the host does not take, custom emoji as reactions, which the
+  host does not take, emoji of other communities, and custom emoji in the text boxes
+  of forums.

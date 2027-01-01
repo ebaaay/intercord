@@ -263,7 +263,8 @@ export async function startMemberOperator(_host, {assets, build, extraPeople, tw
         }
         for (const {id} of directory.roles) data.push(["role ID", id]);
         for (const {body, headers} of [line, ...peers].flatMap(peer => peer.received)) {
-          const {content, proof, reason} = body ? JSON.parse(body) : {};
+          // A new sticker is a form. Its words are remembered by the scenario, and the search below reads it as it is.
+          const {content, proof, reason} = body && !headers["content-type"]?.startsWith("multipart/") ? JSON.parse(body) : {};
           data.push(["message", content], ["community proof", proof], ["moderation reason", reason],
             ["member bearer", headers.authorization?.split(" ")[1]]);
         }

@@ -17,9 +17,14 @@ export function extend(methods) {
   };
 }
 
-function inspect(page, scope = null) {
-  return page.evaluate(async scope => {
-    const {violations} = await window.axe.run({resultTypes: ["violations"]});
+// With `within`, only that part of the page, for a window on top of another one. Each of Discord's windows has a header and a main
+// part of its own, so the rules that count those on the whole page do not apply there.
+const wholePage = ["landmark-no-duplicate-banner", "landmark-no-duplicate-main", "landmark-unique"];
+function inspect(page, scope = null, within = null) {
+  return page.evaluate(async ([scope, within, wholePage]) => {
+    const part = within ? document.querySelector(within) : document;
+    if (!part) throw new Error("There is no " + within);
+    const {violations} = await window.axe.run(part, {resultTypes: ["violations"], ...within && {rules: Object.fromEntries(wholePage.map(id => [id, {enabled: false}]))}});
     const inside = ([selector]) => {
       if (typeof selector !== "string") return false;
       const element = document.querySelector(selector);
@@ -35,7 +40,7 @@ function inspect(page, scope = null) {
         owned: inside(target) || checks.some(check => check.relatedNodes.some(node => inside(node.target)))
       };
     }));
-  }, scope);
+  }, [scope, within, wholePage]);
 }
 
 export async function audit(client) {
@@ -48,8 +53,8 @@ export async function audit(client) {
   const findings = [];
   const nativeCandidates = [];
   const ignored = new Set();
-  async function scan(label, scope = slots) {
-    for (const {id, target, signature, owned: intercord} of await inspect(page, scope)) {
+  async function scan(label, scope = slots, within) {
+    for (const {id, target, signature, owned: intercord} of await inspect(page, scope, within)) {
       const message = `${label}: axe ${id} at ${target.join(" > ")}`;
       if (intercord) findings.push(message);
       else nativeCandidates.push({id, signature, message});
