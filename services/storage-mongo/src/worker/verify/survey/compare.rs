@@ -5,6 +5,7 @@ use super::{
 };
 use crate::worker::{
     attachment,
+    attachment_dimensions::DIMENSIONS,
     custom_emoji::MAX_OF_A_KIND,
     init::Refusal,
     mentions::MENTIONS,
@@ -219,6 +220,13 @@ impl Survey<'_> {
                     "interest of former members, which an older worker left",
                 ));
             }
+        }
+        let measured = self.measured.iter();
+        for _ in measured.filter(|file| self.withdrawn.contains_key(*file)) {
+            found.push((
+                DIMENSIONS,
+                "dimensions that an older worker left when it deleted their message",
+            ));
         }
         for (place, row) in &self.mentions {
             let left = match self.messages.get(place) {
@@ -1499,6 +1507,11 @@ impl Survey<'_> {
             let channel = self.names.get(&upload.channel);
             if !channel.is_some_and(|channel| channels.contains(channel)) {
                 problems.push(("attachments", "uploads in an unknown channel"));
+            }
+        }
+        for file in &self.measured {
+            if !self.uploads.contains_key(file) && !self.withdrawn.contains_key(file) {
+                problems.push((DIMENSIONS, "dimensions of a file that is gone"));
             }
         }
         for receipt in &self.upload_receipts {

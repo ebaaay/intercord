@@ -453,6 +453,8 @@ pub(in crate::worker) struct Survey<'a> {
     /// Files of deleted messages, with the content of those in a file.
     withdrawn: HashMap<String, Option<String>>,
     shown: Vec<Shown>,
+    /// The files whose dimensions are stored.
+    measured: Vec<String>,
     uploads: HashMap<String, Upload>,
     upload_receipts: Vec<UploadReceipt>,
     threads: HashMap<i64, Thread>,
@@ -552,6 +554,7 @@ impl<'a> Survey<'a> {
             limits: Vec::new(),
             withdrawn: HashMap::new(),
             shown: Vec::new(),
+            measured: Vec::new(),
             uploads: HashMap::new(),
             upload_receipts: Vec::new(),
             threads: HashMap::new(),
