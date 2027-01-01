@@ -230,6 +230,12 @@ fn client_harness(public_key: &Path) {
         assert!(host.open_at(neighbour, second, "Fixture Garden"));
     }
     gateway_keys(&host, &fs::read(public_key).unwrap());
+    if let Some(voice) = env::var_os("INTERCORD_HARNESS_VOICE") {
+        // The voice service was started with the public half of this one.
+        let admission = host.dir.join("admission");
+        fs::remove_file(&admission).unwrap();
+        fs::copy(Path::new(&voice).join("admission"), admission).unwrap();
+    }
     let scopes = [(ORIGIN, super::COMMUNITY), (neighbour, second)];
     let launch = |host: &Fixture, previous: &[[u32; 3]]| {
         let (mut services, mut ports, mut processes) = (Vec::new(), Vec::new(), Vec::new());
@@ -575,6 +581,13 @@ fn gateway_command(
         cmd.env("INTERCORD_HARNESS_PROCESS_IDS", "1");
         if let Some(socket) = env::var_os("INTERCORD_HARNESS_MEDIA_SOCKET") {
             cmd.env("INTERCORD_MEDIA_SOCKET", socket);
+        }
+        if let Some(voice) = env::var_os("INTERCORD_HARNESS_VOICE") {
+            let voice = Path::new(&voice);
+            let relay = "turn:turn.intercord.test:3478?transport=";
+            cmd.env("INTERCORD_SFU_SOCKET", voice.join("sfu/control.sock"))
+                .env("INTERCORD_TURN_SECRET_FILE", voice.join("turn-secret"))
+                .env("INTERCORD_TURN_URLS", format!("{relay}udp,{relay}tcp"));
         }
     }
     cmd.env("ERL_CRASH_DUMP", "/dev/null")

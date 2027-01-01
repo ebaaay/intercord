@@ -17,6 +17,7 @@ import {run, start} from "../lib/exec.mjs";
 import {openFront} from "../lib/front.mjs";
 import {findLeaks} from "../lib/leaks.mjs";
 import {openLine, proxyRequest} from "../lib/operator.mjs";
+import {startVoice} from "../lib/voice.mjs";
 
 const {address, origin, id} = acceptanceTarget;
 const host = new URL(origin).hostname;
@@ -51,13 +52,13 @@ async function mediaService(directory, cleanup) {
   return path;
 }
 
-async function gateway(directory, publicKey, cleanup, twoCommunities, media) {
+async function gateway(directory, publicKey, cleanup, twoCommunities, media, voice) {
   const key = join(directory, "public");
   await writeFile(key, publicKey, {mode: 0o400});
   const child = start("cargo", ["test", "--locked", "--manifest-path", "services/storage-mongo/Cargo.toml", "--test", "port", "--",
     "--ignored", "--exact", "desktop::supervisor::gateway", "--nocapture"], {
     cwd: repository, env: {...process.env, INTERCORD_TEST_RUNNER: "client-harness", INTERCORD_HARNESS_ID_KEY: key,
-      ...twoCommunities && {INTERCORD_HARNESS_TWO_COMMUNITIES: "1"}, ...media && {INTERCORD_HARNESS_MEDIA_SOCKET: media}}, stdio: ["pipe", "pipe", "inherit"]
+      ...twoCommunities && {INTERCORD_HARNESS_TWO_COMMUNITIES: "1"}, ...media && {INTERCORD_HARNESS_MEDIA_SOCKET: media}, ...voice && {INTERCORD_HARNESS_VOICE: voice.work}}, stdio: ["pipe", "pipe", "inherit"]
   });
   const closed = once(child, "close");
   cleanup.push(async () => {
@@ -108,7 +109,7 @@ function issuerLine(peer) {
   }};
 }
 
-export async function startMemberOperator(_host, {assets, build, extraPeople, twoCommunities, pictures}) {
+export async function startMemberOperator(_host, {assets, build, extraPeople, twoCommunities, pictures, tones}) {
   assert.ok(process.env.INTERCORD_TEST_MONGOD, "Set INTERCORD_TEST_MONGOD to the pinned MongoDB executable");
   const directory = await mkdtemp(join(tmpdir(), "ic-member-harness-"));
   const cleanup = [() => rm(directory, {recursive: true, force: true})];
@@ -130,13 +131,16 @@ export async function startMemberOperator(_host, {assets, build, extraPeople, tw
     const [peer] = await once(worker, "message", {signal: AbortSignal.timeout(20_000)});
     cleanup.push(() => call("close"));
     const mediaSocket = pictures && await mediaService(directory, cleanup);
-    const backend = await gateway(directory, peer.publicKey, cleanup, twoCommunities, mediaSocket);
+    // The gateway and the voice service use keys that belong together.
+    const voice = tones && await startVoice(tones);
+    if (voice) cleanup.push(voice.stop);
+    const backend = await gateway(directory, peer.publicKey, cleanup, twoCommunities, mediaSocket, voice);
     const line = openLine(backend.ports[0], host);
     const peers = twoCommunities ? [{...openLine(backend.ports[1], neighbour.domain), host: neighbour.domain,
       address: neighbour.domain + "/retro", pinName: neighbour.name}] : [];
     const issuer = issuerLine(peer);
     let restarting, crashed = false;
-    const operator = {...line, host, address, issuer, stop, peers, pinName: twoCommunities ? "Retro Games" : undefined,
+    const operator = {...line, host, address, issuer, stop, peers, voice, pinName: twoCommunities ? "Retro Games" : undefined,
       // After a crash the web server in front still answers, and has nobody to ask.
       request: (...args) => restarting && !crashed ? restarting.then(() => line.request(...args)) : line.request(...args).catch(error => {
         if (crashed) return new Response(null, {status: 502});
@@ -264,7 +268,7 @@ export async function startMemberOperator(_host, {assets, build, extraPeople, tw
             ["member bearer", headers.authorization?.split(" ")[1]]);
         }
         for (const channel of directory.channels) {
-          if (channel.type !== "forum") {
+          if (!["forum", "voice"].includes(channel.type)) {
             for (const message of await messages(channel.id).history()) data.push(["message", message.content]);
           }
         }

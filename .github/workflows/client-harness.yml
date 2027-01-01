@@ -116,6 +116,13 @@ jobs:
       - run: npm run setup
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb libnss3-tools libgtk-3-0t64 libasound2t64 libgbm1
       - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      # For the call in member-voice.
+      - name: Build the pinned coturn
+        run: |
+          sudo apt-get install -y --no-install-recommends nftables iproute2 pkg-config libssl-dev libevent-dev libsystemd-dev
+          deploy/coturn/build.sh "$RUNNER_TEMP/coturn"
+          echo "INTERCORD_TEST_TURNSERVER=$RUNNER_TEMP/coturn/turnserver" >>"$GITHUB_ENV"
+        working-directory: .
       - run: INTERCORD_TEST_MONGOD="$RUNNER_TEMP/mongod" npm run check:member -- --part ${{ matrix.part }}/${{ strategy.job-total }}
   nvda:
     if: ${{ inputs.nvda }}

@@ -128,6 +128,8 @@ export async function openVesktop({assets, build, start = "channel", operators, 
   const issuer = operators[0].issuer;
   const session = {violations, answered: [], frames: [], log: [], errors: [], held: [], loading: new Set(), page: undefined, member: !!issuer};
   const routes = issuer ? [...operators, issuer] : operators;
+  // A scenario with calls has the line to the relay of its host, and a microphone for each window.
+  const voice = operators[0].voice;
   const released = new Promise(resolve => { session.release = resolve; });
   const violation = text => violations.add(text);
   let last = Date.now(), ended = false;
@@ -172,8 +174,8 @@ export async function openVesktop({assets, build, start = "channel", operators, 
     cleanup.push(() => gate.close());
 
     const options = {
-      front: join(directory, "front"), debug, folders: [app, build, directory], guestToken: operators[0].token, uid: process.getuid(), gid: process.getgid(), probe: !!onProbe, member: !!issuer,
-      args: [join(app, "vesktop"), "--remote-debugging-port=9222", "--lang=en-US", ...starts[start]],
+      front: join(directory, "front"), debug, folders: [app, build, directory], guestToken: operators[0].token, uid: process.getuid(), gid: process.getgid(), probe: !!onProbe, member: !!issuer, turn: voice?.turn,
+      args: [join(app, "vesktop"), "--remote-debugging-port=9222", "--lang=en-US", ...voice ? ["--use-fake-device-for-media-stream", "--use-file-for-fake-audio-capture=" + voice.sound(bridge.via)] : [], ...starts[start]],
       // Nothing else of the harness's environment, which may name other services.
       env: {PATH: process.env.PATH, HOME: home, LANG: "en_US.UTF-8", DISPLAY: display.name, VENCORD_USER_DATA_DIR: data,
         ...issuer && {INTERCORD_HARNESS_CA: join(build, "ca.crt"), INTERCORD_HARNESS_PAIR: join(directory, "pair")}}
@@ -191,7 +193,7 @@ export async function openVesktop({assets, build, start = "channel", operators, 
       const [, kind, value] = /^fence-(\w+) (.*)$/.exec(line) ?? [];
       if (kind === "name") {
         const name = JSON.parse(value);
-        if (!expected(name, routes)) {
+        if (!expected(name, voice ? [...routes, voice.turn] : routes)) {
           if (session.member) session.answered.push({lookup: name});
           violation("Lookup of " + name);
         }

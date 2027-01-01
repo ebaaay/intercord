@@ -10,6 +10,7 @@ import {connect, createServer} from "node:net";
 import {homedir} from "node:os";
 import {dirname, relative, sep} from "node:path";
 import {pathToFileURL} from "node:url";
+import {carryOut} from "./datagrams.mjs";
 
 export const DEBUG_PORT = 9222;
 // Inside the fence's own /run, so every session has its own under the same name.
@@ -32,7 +33,7 @@ export function answerName(query, member = false) {
   const address = query.readUInt16BE(at + 1) === 1;
   const header = Buffer.from([query[0], query[1], 0x81, 0x80, 0, 1, 0, address ? 1 : 0, 0, 0, 0, 0]);
   const name = labels.join(".").toLowerCase();
-  const ip = member && ["intercord.test", "id.intercord.test", "garden.intercord.test"].includes(name) ? memberAddress : [127, 0, 0, 1];
+  const ip = member && ["intercord.test", "id.intercord.test", "garden.intercord.test", "turn.intercord.test"].includes(name) ? memberAddress : [127, 0, 0, 1];
   const answer = Buffer.from([0xc0, 0x0c, 0, 1, 0, 1, 0, 0, 0, 0, 0, 4, ...ip]);
   return {name, reply: Buffer.concat([header, question, ...address ? [answer] : []])};
 }
@@ -110,7 +111,7 @@ async function sandboxed(app) {
 }
 
 async function main() {
-  const {front, debug, folders, guestToken, uid, gid, args, env, probe, member} = JSON.parse(process.argv[2]);
+  const {front, debug, folders, guestToken, uid, gid, args, env, probe, member, turn} = JSON.parse(process.argv[2]);
   const devices = interfaces(readFileSync("/proc/net/dev", "utf8"));
   if (devices.join() !== "lo") throw new Error("This network has a way out: " + devices.join());
   command("ip", "link", "set", "lo", "up");
@@ -143,6 +144,17 @@ async function main() {
     const ip = memberAddress.join(".");
     command("ip", "address", "add", ip + "/32", "dev", "lo");
     listeners.push(createServer(socket => relay(socket, () => connect(front))).listen(443, ip));
+    if (turn) {
+      // Chromium makes calls only over an interface that is not loopback. Both ends of this one are in here, so it leads nowhere.
+      command("ip", "link", "add", "call0", "type", "veth", "peer", "name", "call1");
+      command("ip", "address", "add", "10.99.0.2/24", "dev", "call0");
+      // An IPv6 address of its own would come a second later, and Chromium drops its requests when the network changes.
+      for (const device of ["call0", "call1"]) command("ip", "link", "set", device, "addrgenmode", "none", "up");
+      const datagrams = createSocket("udp4");
+      carryOut(datagrams, () => connect(turn.udp));
+      datagrams.bind(3478, ip);
+      listeners.push(datagrams, createServer(socket => relay(socket, () => connect(turn.tcp))).listen(3478, ip));
+    }
   }
   const inspector = createServer(socket => relay(socket, () => connect(DEBUG_PORT, "127.0.0.1"))).listen(debug);
   await Promise.all([...listeners, inspector].map(server => once(server, "listening")));

@@ -2,7 +2,7 @@
 
 This service forwards voice audio between the members of a room on one Intercord host. It is one small process with one thread, built on [str0m](https://github.com/algesten/str0m). The [protocol document](../../docs/sfu-protocol.md) defines what it accepts and guarantees, and the [voice contract](../../docs/voice-chat.md) defines the system around it.
 
-A host offers voice only after its operator has [switched it on](../../docs/voice-turn.md#switch-voice-on). The gateway and the app are tested with this service in [real browsers](../../tools/voice-it/README.md).
+A host offers voice only after its operator has [switched it on](../../docs/voice-turn.md#switch-voice-on). The gateway and the app are tested with this service in [real browsers](../../tools/voice-it/README.md) and in [Vesktop](../../tools/client-harness/member/member-voice.mjs).
 
 ## Run it
 
