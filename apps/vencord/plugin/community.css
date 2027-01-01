@@ -2,6 +2,27 @@
     display: contents;
 }
 
+.ic-guild-header[data-banner] {
+    display: block;
+    position: relative;
+}
+
+.ic-banner {
+    position: absolute;
+    top: 0;
+    inset-inline: 0;
+    height: 130px;
+    overflow: hidden;
+    pointer-events: none;
+}
+
+.ic-banner img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+}
+
 .ic-community {
     display: contents;
 }
@@ -833,6 +854,35 @@
     width: 80px;
     height: 80px;
     font-size: 28px;
+}
+
+.ic-banner-preview {
+    position: relative;
+    overflow: hidden;
+    width: 240px;
+    height: 130px;
+    border: 1px solid var(--border-subtle);
+    border-radius: 8px;
+    background: var(--background-base-lower);
+}
+
+.ic-banner-preview img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+}
+
+.ic-banner-name {
+    position: absolute;
+    top: 0;
+    inset-inline: 0;
+    overflow: hidden;
+    padding: 12px 16px;
+    background: linear-gradient(rgb(0 0 0 / 60%), transparent);
+    color: white;
+    font-weight: 600;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .ic-settings-theirs:not(:empty) {

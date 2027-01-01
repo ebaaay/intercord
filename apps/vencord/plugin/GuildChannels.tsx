@@ -4,6 +4,7 @@ import { React, useLayoutEffect, useRef, useState } from "@webpack/common";
 import type { MouseEvent, ReactElement, ReactNode } from "react";
 
 import { categoryKey, type ViewIds } from "./viewIds";
+import { BANNER_HEIGHT } from "./useBanner";
 import { Category } from "./Category";
 import { type ManageChannels, openCategoryMenu } from "./ChannelAdminMenu";
 import { openChannelMenu } from "./ChannelMenu";
@@ -54,7 +55,12 @@ interface Props {
     // What the list shows, if the community has onboarding and not all is shown.
     listed?: ReadonlySet<string>;
     browse?: { label: string; open: () => void; selected: boolean; waiting: boolean; };
+    // Set while a banner is above the list. It hears how far the list is scrolled.
+    banner?: (top: number) => void;
 }
+
+// The header is over the top of the banner, and the list begins below that.
+const BANNER_SPACE = BANNER_HEIGHT - 48 + 8;
 
 interface Position { section: number; row: number; }
 interface Scroller {
@@ -116,7 +122,7 @@ export function sections(channels: Channel[], categories?: CategoryEntry[]) {
     return [...Array.from(groups, ([key, items]) => ({ key, name: items[0].category, items })), ...listed];
 }
 
-export function GuildChannels({ ids, accountId, address, onInvite, read, channels, categories, selected, select, manage, members = [], newThreads, listed, browse }: Props) {
+export function GuildChannels({ ids, accountId, address, onInvite, read, channels, categories, selected, select, manage, members = [], newThreads, listed, browse, banner }: Props) {
     // The host names nobody in the other channels.
     const call = useCallIn(accountId, address);
     const [collapsed, setCollapsed] = useState(new Set<string>());
@@ -168,7 +174,21 @@ export function GuildChannels({ ids, accountId, address, onInvite, read, channel
         };
     }, [selected]);
 
-    const renderSection = ({ section }: Position) => {
+    useLayoutEffect(() => {
+        const node = scroller.current?.getScrollerNode?.();
+        if (!banner || !node) return;
+        const tell = () => banner(node.scrollTop);
+        tell();
+        node.addEventListener("scroll", tell, { passive: true });
+        return () => node.removeEventListener("scroll", tell);
+    }, [banner]);
+
+    const renderSection = (place: Position) => {
+        // The header is an item of the list, so a screen reader must not see a box around it.
+        const header = renderHeader(place);
+        return banner && place.section === 0 ? <div key="banner" role="presentation" style={{ paddingTop: BANNER_SPACE }}>{header}</div> : header;
+    };
+    const renderHeader = ({ section }: Position) => {
         if (isBrowse(section)) return null;
         const { key, name } = groups[section];
         const header = <Category section={section} key={key} id={ids.category(key)} guildId={ids.guild} name={name} collapsed={collapsed.has(key)} onToggle={() => {
@@ -228,7 +248,7 @@ export function GuildChannels({ ids, accountId, address, onInvite, read, channel
             ref.current = list?.getScrollerNode?.() ?? null;
         },
         renderSection, renderRow,
-        getSectionHeight: (section: number) => isBrowse(section) ? 0 : 40, getRowHeight: (section: number, row = 0) => {
+        getSectionHeight: (section: number) => (isBrowse(section) ? 0 : 40) + (banner && section === 0 ? BANNER_SPACE : 0), getRowHeight: (section: number, row = 0) => {
             if (isBrowse(section)) return 34;
             const channel = groups[section].items[row];
             return channel ? 34 + (call && hasPeople(channel) ? peopleHeight(call) : 0) : 0;

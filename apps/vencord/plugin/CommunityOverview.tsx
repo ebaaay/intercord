@@ -2,6 +2,7 @@ import { Button } from "@components/Button";
 import { FormSwitch } from "@components/FormSwitch";
 import { TextInput, useEffect, useRef, useState } from "@webpack/common";
 
+import { BannerField, useBannerDraft } from "./BannerField";
 import { IconField, type Said, useIconDraft } from "./IconField";
 import type { CommunitySettings, SettingsValues } from "./membershipSettings";
 import { MAX_DESCRIPTION, MAX_NAME, textProblem } from "./protocol";
@@ -104,6 +105,7 @@ export function CommunityOverview({ session, source, server, guard, onSaved, onR
     const stored = useRef(base);
     stored.current = base;
     const icon = useIconDraft({ session, server, onSaved });
+    const banner = useBannerDraft({ source, server, onSaved });
 
     const values = valuesOf(draft);
     const nameProblem = problemText(draft.name, MAX_NAME, true);
@@ -111,7 +113,7 @@ export function CommunityOverview({ session, source, server, guard, onSaved, onR
     // While a lost answer is open, the host may have other values than the fields,
     // even if the old ones are back in them.
     const textDirty = !!base && !refused && (!same(values, base) || !!attempt.current);
-    const dirty = textDirty || !!base && !refused && icon.dirty;
+    const dirty = textDirty || !!base && !refused && (icon.dirty || banner.dirty);
 
     // Undefined if this member may not, null if the host did not answer.
     const read = () => session.readSettings().catch(() => null);
@@ -168,29 +170,35 @@ export function CommunityOverview({ session, source, server, guard, onSaved, onR
         setBase(latest);
         setDraft(draftOf(latest));
         setConflict(undefined);
-        if (icon.reset()) return tell("The new server icon may have been saved. This page shows what the community has.");
+        const unsure = [icon.reset() && "server icon", banner.reset() && "banner"].filter(Boolean);
+        if (unsure.length) return tell(`The new ${unsure.join(" and the new ")} may have been saved. This page shows what the community has.`);
         tell(latest.revision === before.revision ? "Your changes were undone." : "These are the settings that the community has now.");
     }
 
-    // The text first, then the picture. If one fails, only that stays unsaved.
+    // The text first, then the pictures. If one fails, only that stays unsaved.
     async function save(before: CommunitySettings) {
         setBusy("saving");
         const text = textDirty ? await send(before) : undefined;
         if (closed.current) return;
         const picture = icon.dirty && !text?.ended ? await icon.save() : undefined;
         if (closed.current) return;
+        const wide = banner.dirty && !text?.ended && !picture?.ended ? await banner.save() : undefined;
+        if (closed.current) return;
         setBusy(undefined);
+        const ended = picture?.ended ?? wide?.ended;
         // Nothing is left to be copied.
-        if (picture?.ended === "denied" && same(valuesOf(current.current), stored.current!)) {
+        if (ended === "denied" && same(valuesOf(current.current), stored.current!)) {
             icon.reset();
+            banner.reset();
             guard.report(false);
             return onRevoked?.();
         }
-        if (text?.ended || picture?.ended) setRefused(true);
-        const said = [text, picture].filter(part => part !== undefined);
+        if (text?.ended || ended) setRefused(true);
+        const said = [text, picture, wide].filter(part => part !== undefined);
         const [good, bad] = [said.filter(part => part.saved), said.filter(part => !part.saved)];
         if (!bad.length) return tell(good[0]?.text ?? "Saved.");
-        const rest = !good.length ? "" : picture?.saved ? " The new server icon was saved." : " Your other changes were saved.";
+        const rest = !good.length ? "" : text?.saved || good.length > 1 ? " Your other changes were saved."
+            : picture?.saved ? " The new server icon was saved." : " The new banner was saved.";
         tell(bad.map(part => part.text).join(" ") + rest, true);
     }
 
@@ -259,6 +267,7 @@ export function CommunityOverview({ session, source, server, guard, onSaved, onR
         {base && <>
             <h2>Overview</h2>
             {server.communityIcon && <IconField icon={icon} source={source} server={server} readOnly={readOnly} tell={tell} note={note} />}
+            {server.expressions?.banner && <BannerField banner={banner} source={source} server={server} readOnly={readOnly} tell={tell} note={note} />}
             <TextField id="ic-settings-name" label="Server name" value={draft.name} max={MAX_NAME} readOnly={readOnly}
                 problem={nameProblem} theirs={theirs("name")} onChange={name => edit({ name })} />
             <TextField id="ic-settings-description" label="Description" value={draft.description} max={MAX_DESCRIPTION} readOnly={readOnly}

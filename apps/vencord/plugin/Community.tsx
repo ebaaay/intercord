@@ -37,6 +37,8 @@ import { focusView } from "./rowFocus";
 import { createDirectoryRefresh, reconcileDirectory, withNewest } from "./directoryRefresh";
 import { createDirectoryTimer } from "./directoryTimer";
 import { offerRoleIcons } from "./RoleIcon";
+import { useBanner } from "./useBanner";
+import type { Pictures } from "./expressionPictures";
 import { createEmojiList, type EmojiView, type StickerView } from "./emojiList";
 import { createSpread } from "./liveSpread";
 import { iconSource, rememberIcon } from "./CommunityIcon";
@@ -140,13 +142,13 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
     const [stickers, setStickers] = useState<StickerView>();
     const emojiList = useRef<ReturnType<typeof createEmojiList> | undefined>(undefined);
     // Draws the rows again, which find the pictures by the community's IDs.
-    const [, setIconsReady] = useState<object>();
+    const [pictures, setPictures] = useState<Pictures>();
     const emojiGuild = server?.expressions?.guildId, hasEmoji = !!server?.expressions?.emoji, hasStickers = !!server?.expressions?.stickers;
     useLayoutEffect(() => {
         if (!session || !emojiGuild) return;
         const list = emojiList.current = createEmojiList(session, emojiGuild, hasEmoji, hasStickers);
         offerRoleIcons(ids, list.view().pictures);
-        setIconsReady(list);
+        setPictures(list.view().pictures);
         if (hasEmoji) {
             setEmoji(list.view());
             list.subscribe(setEmoji);
@@ -161,8 +163,12 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
             emojiList.current = undefined;
             setEmoji(undefined);
             setStickers(undefined);
+            setPictures(undefined);
         };
     }, [session, emojiGuild, hasEmoji, hasStickers, ids]);
+    const shownBanner = useBanner(pictures, server?.expressions?.banner && server.banner);
+    const bannerMoves = useRef<(top: number) => void>(() => {});
+    const moveBanner = useMemo(() => (top: number) => bannerMoves.current(top), []);
     // What the member answered decides what the channel list shows, and nothing else.
     const [onboarding, setOnboarding] = useState<OnboardingView>();
     const onboardingState = useRef<ReturnType<typeof createOnboardingState> | undefined>(undefined);
@@ -702,9 +708,10 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
         {server && <PageTitle location={server.name} subsection={browsed ? browseTitle(onboarding) : channel && (channel.type === "voice" ? "" : "#") + channel.name} />}
         {ReactDOM.createPortal(<GuildSidebar guildId={ids.guild} name={server?.name ?? address} onMenu={onMenu} onKeyDown={navigateChannels}
             header={<ServerHeader guildId={ids.guild} name={server?.name ?? address} description={server?.branding?.description}
-                onMenu={onMenu} onInvite={onInvite} />}
+                onMenu={onMenu} onInvite={onInvite} banner={shownBanner && { src: shownBanner.src, scrolled: bannerMoves, broken: () => pictures?.broken({ banner: shownBanner.hash }) }} />}
             list={channel && server && settled && !asking && <GuildChannels ids={ids} address={address} onInvite={onInvite} read={read}
                 channels={server.channels} categories={server.categories} selected={visibleChannel?.id ?? ""} listed={inSidebar} newThreads={new Set(threadNews.values())}
+                banner={shownBanner && moveBanner}
                 accountId={accountId} members={server.members}
                 browse={offersBrowse ? { label: browseTitle(onboarding), selected: browsed, waiting: waits, open() {
                     chosen.current = channel.id;

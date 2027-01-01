@@ -20,10 +20,10 @@ export const iconRole = (member?: Member) => member?.roles?.find(role => role.ic
 
 // Always the same answer. React draws for ever if it changes from one read to the next.
 const none = { state: "waiting" } as const;
-const nothing = { use: () => () => {}, read: () => none } as unknown as Pictures;
+export const noPictures = { use: () => () => {}, read: () => none } as unknown as Pictures;
 
-export function useRoleIcon(role: Role | undefined, pictures: Pictures = nothing, onScreen = true, size = 20) {
-    const shown = useExpressionPicture(role?.icon ? pictures : nothing, { role: role?.id ?? "", hash: role?.icon ?? "" }, onScreen);
+export function useRoleIcon(role: Role | undefined, pictures: Pictures = noPictures, onScreen = true, size = 20) {
+    const shown = useExpressionPicture(role?.icon ? pictures : noPictures, { role: role?.id ?? "", hash: role?.icon ?? "" }, onScreen);
     const src = shown.state === "ready" ? shown.src : role?.emoji ? unicode.getURL(role.emoji) as string : undefined;
     const name = role?.name;
     return useMemo(() => src ? { src, name, size } : undefined, [src, name, size]);

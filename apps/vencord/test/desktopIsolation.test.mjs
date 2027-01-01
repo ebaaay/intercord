@@ -80,6 +80,7 @@ function fixture() {
         findExportedComponentLazy: stub, findComponentByCodeLazy: stub, classes: stub,
         ReplyBar: "reply", useChannelRecord: stub, useReadState: () => ({}), ReactDOM: { createPortal: stub },
         trackLastChannel(key, load) { load(); return { stop: stub }; },
+        React: { useSyncExternalStore: (_subscribe, read) => read() },
         useEffect, useLayoutEffect: useEffect,
         useRef(initial) { return slot().ref ??= { current: initial }; },
         useMemo(make, deps) {
