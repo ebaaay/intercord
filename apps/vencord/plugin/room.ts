@@ -18,6 +18,8 @@ export type Room = {
     forumRefresh?: React.MutableRefObject<(idle?: boolean) => void>;
     // Whether a thread covers the channel, so that nobody sees what arrives in it.
     covered?: React.MutableRefObject<boolean>;
+    // Goes back to the channel from its open thread, whose unsent text stays.
+    leaveThread?: React.MutableRefObject<() => void>;
     // Private threads with something new, in every channel.
     threadNews?: NewThreads;
     readThreads?: (change: (news: NewThreads) => NewThreads) => void;

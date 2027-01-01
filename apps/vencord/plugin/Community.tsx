@@ -137,6 +137,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
         if (server && read.isRead) closeReadAlerts(accountId, address, read.isRead);
     }, [accountId, address, server, read]);
     const covered = useRef(false);
+    const leaveThread = useRef(() => {});
     const [threadNews, setThreadNews] = useState<NewThreads>(() => new Map());
     // A mark goes with its channel.
     useEffect(() => {
@@ -460,6 +461,8 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
             const wanted = takeChannel(accountId, address), next = visible.current?.channels.find(({ id }) => id === wanted);
             if (!next) return;
             chosen.current = next.id;
+            // The alert was about a message of the channel, which its thread covers.
+            if (next.id === now.current.channel?.id) leaveThread.current();
             setView(current => current && { ...current, channel: current.server.channels.find(({ id }) => id === next.id) ?? current.channel });
         };
         go();
@@ -526,6 +529,8 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
                     ? target => settings.current && openSettings(settings.current, "channels", target) : undefined}
                 select={next => {
                     if (visible.current !== server) return;
+                    // As in Discord, the channel of an open thread leads back to its messages.
+                    if (next.id === channel.id) leaveThread.current();
                     setView(current => current?.server === server ? { ...current, channel: next } : current);
                     lastChannel.current?.choose(next.id);
                     chosen.current = next.id;
@@ -566,7 +571,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
                         accountId, address, visit: session.visit, origin: server.origin, id: server.id
                     }, channel, title))} />
                 : <TextChannel markRead={read.markRead} key={draftKey} arrived={read.arrived} newAfter={read.newAfter} room={{ ids, server, address, channel, session, refreshDirectory,
-                avatarReceipts, attachmentReceipts, liveKey, messageRefresh, forumRefresh, covered, threadNews, readThreads: setThreadNews, alerts: server.memberMentionCounts && alerts,
+                avatarReceipts, attachmentReceipts, liveKey, messageRefresh, forumRefresh, covered, leaveThread, threadNews, readThreads: setThreadNews, alerts: server.memberMentionCounts && alerts,
                 publicDirectory: publicHistory ? directoryTimer : undefined,
                 beginDelete: read.beginDelete,
                 revoked: session && !server.memberMessageActions ? session.disconnect : closeChannel

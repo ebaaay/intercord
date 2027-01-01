@@ -20,7 +20,7 @@ const changed = (draft: Draft, change: DraftChange) => typeof change === "functi
 // A text or announcement channel, or one of its threads in place of it, as in
 // Discord's full view. The host watches one of both for a client as well.
 export function TextChannel(props: ConversationProps) {
-    const { room } = props, { channel, server, session, covered } = room;
+    const { room } = props, { channel, server, session, covered, leaveThread } = room;
     const enabled = !!privateThreads && !!session && (channel.type === "announcement" ? !!server.messageThreads : !!server.privateThreads && channel.type === "text");
     const [open, setOpen] = useState<ForumThread | ThreadSource | "new">();
     // Kept while the channel is open, so that going back loses no text.
@@ -41,6 +41,11 @@ export function TextChannel(props: ConversationProps) {
         covered.current = !!shown;
         return () => { covered.current = false; };
     }, [covered, !!shown]);
+    useLayoutEffect(() => {
+        if (!leaveThread) return;
+        leaveThread.current = () => setOpen(undefined);
+        return () => { leaveThread.current = () => {}; };
+    }, [leaveThread]);
     // Whatever is new in an open thread is on the screen.
     const reading = typeof shown === "object" && "id" in shown ? shown.id : undefined;
     const fresh = reading !== undefined && room.threadNews?.has(reading);

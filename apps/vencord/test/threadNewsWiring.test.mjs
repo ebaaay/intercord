@@ -16,7 +16,8 @@ async function community(t, { directory = {}, lists = async () => ({ threads: []
         directoryLive: { watchDirectory: (...args) => { followed.push(args[4]); return wait(); }, nextDirectoryUpdate: wait, unwatchDirectory() {} },
         forum: { forumList: (...args) => { asked.push(structuredClone([args[3], args[5]])); return lists(); } },
         createMentionAlerts: host => { state.alerts = host; return { stop() {}, known() {}, announced() {}, interrupted() {} }; },
-        GuildSidebar: ({ list }) => list, GuildChannels: ({ newThreads }) => { state.marked = [...newThreads]; return null; },
+        GuildSidebar: ({ list }) => list, GuildChannels: ({ newThreads, select }) => { state.marked = [...newThreads]; state.select = select; return null; },
+        takeChannel: () => state.alerted, subscribePlaces: go => { state.go = go; return () => {}; },
         TextChannel: ({ room }) => { state.room = room; return null; },
         api: { async community() {
             return { id: "retro", origin, name: "Retro", domain: "intercord.test", memberId, members: [{ id: memberId, name: "Member", role: "Members" }], channels: [...channels],
@@ -85,4 +86,19 @@ test("a channel under an open thread is not on the screen, so mentions in it ale
     assert.deepEqual([view.state.alerts.open("general"), view.state.alerts.open("crew")], [true, false]);
     view.state.room.covered.current = true;
     assert.deepEqual([view.state.alerts.open("general"), view.state.alerts.attended("general")], [false, false]);
+});
+
+test("choosing the channel of an open thread leaves the thread, also with an alert, and another channel does not", async t => {
+    const view = await community(t);
+    let left = 0;
+    view.state.room.leaveThread.current = () => { left++; };
+    view.state.select(view.channels[0]);
+    await view.notice("idle");
+    assert.equal(left, 1);
+    view.state.alerted = "general";
+    view.state.go();
+    assert.equal(left, 2);
+    view.state.select(view.channels[1]);
+    await view.notice("idle");
+    assert.deepEqual([left, view.state.room.channel.id], [2, "crew"]);
 });

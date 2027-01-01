@@ -1,3 +1,4 @@
+/* global document -- evaluated in the page */
 import assert from "node:assert/strict";
 import {join} from "node:path";
 import {acceptanceTarget} from "../../../apps/vencord/fixtures/desktopAcceptance.mjs";
@@ -140,8 +141,15 @@ export async function run({operators: [host], openSecond, ...start}) {
   // The thread outlives its message.
   const [{id}] = (await host.messages(channel).history()).filter(({content}) => content === question);
   await host.messages(channel).remove(id);
-  await button(coral.page, "Back to #" + room).click();
+  // The channel in the sidebar leads back to its messages, and the thread keeps what was not sent.
+  await coral.composer.click();
+  await coral.page.keyboard.type("Half a sentence");
+  await coral.openRoom(room);
+  await coral.eventually(() => coral.composer.evaluate(node => node === document.activeElement), true, "The message box of the channel must have the focus");
   await see(message(coral, question), "The message must be gone", "hidden");
   assert.equal(await coral.page.getByRole("button", {name}).count(), 0, "Its card must go with it");
   assert.deepEqual(await threads(channel), [name]);
+  await button(coral.page, "Threads").click();
+  await list.getByRole("button").filter({hasText: name}).click();
+  await coral.eventually(() => coral.composer.innerText().then(text => text.trim()), "Half a sentence", "The unsent text must still be there");
 }

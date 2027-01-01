@@ -362,3 +362,28 @@ test("only who may close or lock a thread is offered it, and a repeated change k
     await view.press("Unlock Thread");
     assert.match(view.toasts.pop(), /don’t have permission/);
 });
+
+test("leaving a thread for its channel keeps the unsent text of the thread and of a new one", async () => {
+    const leaveThread = { current() {} };
+    const view = threads({ room: { leaveThread }, answers: { read: page(thread(1)) } });
+    view.lists.private = [thread(1)];
+    const leave = async () => {
+        leaveThread.current();
+        await view.ui.settle();
+        assert.match(view.ui.text(), /The channel/);
+        assert.equal(view.room.covered.current, false);
+    };
+    await view.open(thread(1));
+    await view.write('"Repairs 1"', "Not sent");
+    await leave();
+    await view.open(thread(1));
+    assert.equal(view.ui.find('"Repairs 1"').props.value, "Not sent");
+    await leave();
+    await view.press("Threads");
+    await view.press("Create");
+    await view.write('"New Thread"', "A new one");
+    await leave();
+    await view.press("Threads");
+    await view.press("Create");
+    assert.equal(view.ui.find('"New Thread"').props.value, "A new one");
+});
