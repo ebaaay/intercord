@@ -3,9 +3,9 @@
 //! thread keeps the time at which it closes, and every command compares that
 //! time with the clock.
 //!
-//! A new thread, a reply and opening a closed thread start the time again.
-//! Threads from before the upgrade step have no such time and stay open until
-//! somebody closes them. Forums have none.
+//! A new thread, a reply, opening a closed thread and another duration start
+//! the time again. Threads from before the upgrade step have no such time and
+//! stay open until somebody closes them or gives them one. Forums have none.
 use super::{corrupt, ClientSession, DateTime, Document, MongoResult, Store};
 use mongodb::bson::doc;
 
@@ -79,8 +79,19 @@ impl Store<'_> {
     }
 
     /// The minutes for a new thread, or nothing without the step.
-    pub(super) fn minutes_for_new(&self, session: &mut ClientSession) -> MongoResult<Option<i64>> {
-        Ok(self.archives_threads(session)?.then_some(DEFAULT))
+    pub(super) fn minutes_for_new(
+        &self,
+        session: &mut ClientSession,
+        asked: Option<i64>,
+    ) -> MongoResult<Option<i64>> {
+        let ready = self.archives_threads(session)?;
+        Ok(ready.then_some(asked.unwrap_or(DEFAULT)))
+    }
+
+    /// For `ping`.
+    pub(super) fn offers_auto_archive(&self) -> bool {
+        let session = self.client.start_session().run();
+        session.is_ok_and(|mut session| self.archives_threads(&mut session).unwrap_or(false))
     }
 }
 

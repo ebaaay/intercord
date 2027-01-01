@@ -31,14 +31,18 @@ pub(super) struct ForumPost {
     /// Whether everyone in a private thread may add others. They may by default.
     #[serde(default, deserialize_with = "optional_non_null")]
     pub invitable: Option<bool>,
+    /// After how many minutes without activity a thread of a text channel closes.
+    #[serde(default, deserialize_with = "optional_non_null")]
+    pub auto_archive: Option<i64>,
 }
 
 request!(
     ForumPost,
     "forum_post",
-    optional: ["visibility", "source", "invitable"],
+    optional: ["visibility", "source", "invitable", "auto_archive"],
     example: { "session": "b".repeat(64), "channel": "help", "title": "Need help", "tags": ["bug"],
-        "content": "Details", "nonce": "n1", "visibility": "public", "source": "msg-1", "invitable": true }
+        "content": "Details", "nonce": "n1", "visibility": "public", "source": "msg-1", "invitable": true,
+        "auto_archive": 60 }
 );
 
 #[derive(Deserialize)]
@@ -127,15 +131,17 @@ pub(super) struct ForumUpdate {
     pub archived: Option<bool>,
     #[serde(default, deserialize_with = "optional_non_null")]
     pub invitable: Option<bool>,
+    #[serde(default, deserialize_with = "optional_non_null")]
+    pub auto_archive: Option<i64>,
     pub nonce: String,
 }
 
 request!(
     ForumUpdate,
     "forum_update",
-    optional: ["pinned", "locked", "archived", "invitable"],
+    optional: ["pinned", "locked", "archived", "invitable", "auto_archive"],
     example: { "session": "b".repeat(64), "thread": "thread-1", "pinned": true, "locked": false, "archived": false,
-        "invitable": true, "nonce": "n1" }
+        "invitable": true, "auto_archive": 60, "nonce": "n1" }
 );
 
 fn forum_limit<'de, D: Deserializer<'de>>(input: D) -> Result<Option<u32>, D::Error> {
@@ -336,6 +342,7 @@ impl MemberCommand for ForumPost {
                 visibility: *visibility,
                 source: input.source,
                 invitable: input.invitable,
+                auto_archive: input.auto_archive,
             },
         )
     }
@@ -526,6 +533,7 @@ impl MemberCommand for ForumUpdate {
         if !forum::valid_thread_id(&self.thread)
             || !valid_id(&self.nonce)
             || [self.pinned, self.locked, self.archived, self.invitable] == [None; 4]
+                && self.auto_archive.is_none()
         {
             return Err(Failure::Invalid);
         }
@@ -557,6 +565,7 @@ impl MemberCommand for ForumUpdate {
                 locked: input.locked,
                 archived: input.archived,
                 invitable: input.invitable,
+                auto_archive: input.auto_archive,
             },
         )
     }
@@ -680,6 +689,8 @@ mod tests {
             ("locked", json!(1)),
             ("archived", Value::Null),
             ("invitable", Value::Null),
+            ("auto_archive", Value::Null),
+            ("auto_archive", json!("60")),
             ("nonce", Value::Null),
             ("extra", json!(true)),
         ] {

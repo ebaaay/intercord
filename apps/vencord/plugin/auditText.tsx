@@ -132,7 +132,7 @@ const names: Record<string, string> = {
     name: "Name", color: "Color", topic: "Topic", position: "Position", type: "Type", parent_id: "Category",
     hoist: "Shown separately", rate_limit_per_user: "Slowmode (seconds)", synced: "Synced permissions",
     guidelines: "Post guidelines", available_tags: "Tags", uses_left: "Uses left", inviter_id: "Inviter",
-    max_age: "Invite age", max_uses: "Maximum uses"
+    max_age: "Invite age", max_uses: "Maximum uses", auto_archive_duration: "Auto-archive time (minutes)"
 };
 
 type Values = Record<string, string | number>;
