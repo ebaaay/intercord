@@ -15,6 +15,7 @@ import { RowNavigatorProvider, useRowNavigator } from "./listNavigator";
 import { createRowMemory, focusComposer, limitTabStops } from "./rowFocus";
 import { PollCard } from "./PollCard";
 import { Reactions } from "./Reactions";
+import { ThreadCard } from "./MessageThread";
 import { MessageAttachments } from "./MessageAttachments";
 import type { LoadAttachment } from "./picture";
 import type { Reads } from "./memberReads";
@@ -194,6 +195,7 @@ export function Transcript({ ids, record, messages, channel, people, filter, aut
                         limitTabs={limitTabsSoon} />}
                     {message.poll && <PollCard id={attachmentsId} message={message} poll={message.poll} polling={actions?.polls} limitTabs={limitTabsSoon} />}
                     {message.reactions && <Reactions message={message} reacting={actions?.react} limitTabs={limitTabsSoon} />}
+                    {message.thread && actions?.threads && <ThreadCard thread={message.thread} open={actions.threads.open} />}
                 </li>;
             })}
             </ol>

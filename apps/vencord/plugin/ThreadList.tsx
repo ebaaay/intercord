@@ -10,10 +10,10 @@ import { useForum } from "./forumList";
 import { RowList, useListItem } from "./listNavigator";
 import { forumMemberName } from "./memberProfile";
 import { escapeFirst } from "./messageKeys";
+import { ThreadIcon } from "./MessageThread";
 import type { Room } from "./room";
 import { listed } from "./threadNews";
 
-export const ThreadIcon = findExportedComponentLazy("ThreadIcon");
 export const LockIcon = findExportedComponentLazy("LockIcon");
 
 const privateLabel = () => discordText("BTLTAs", "Private");
@@ -79,6 +79,8 @@ function Threads({ room, readers, open, create, close }: {
 }) {
     const [counts, setCounts] = useState<Record<string, number | undefined>>({});
     const [older, setOlder] = useState(false);
+    // An announcement channel has no private threads.
+    const members = room.channel.type === "text";
     const tell = useCallback((section: string, count?: number) => setCounts(old => ({ ...old, [section]: count })), []);
     const heading = useRef<HTMLHeadingElement>(null);
     useLayoutEffect(() => { heading.current?.focus(); }, []);
@@ -88,7 +90,7 @@ function Threads({ room, readers, open, create, close }: {
     const lost = useCallback(() => revoked.current(), []);
     const place = { ...room, revoked: lost };
     const section = (visibility: ForumVisibility, archived = false) => <Section key={visibility + archived} {...{ readers, open, tell, visibility, archived }} room={place} />;
-    const shown = [counts.private, counts.public, ...older ? [counts["private-older"], counts["public-older"]] : []];
+    const shown = (["private", "public"] as const).slice(members ? 0 : 1).flatMap(kind => older ? [counts[kind], counts[`${kind}-older`]] : [counts[kind]]);
     return <section role="dialog" aria-label={discordText("B2panI", "Threads")} className="ic-threads ic-search-results" onKeyDown={event => {
         if (event.key !== "Escape") return;
         event.preventDefault();
@@ -101,10 +103,10 @@ function Threads({ room, readers, open, create, close }: {
             {create && <Button size="small" onClick={create}>{discordText("CumH4u", "Create")}</Button>}
         </header>
         <ScrollerAuto className="ic-threads-list ic-scroller">
-            {section("private")}{section("public")}
+            {members && section("private")}{section("public")}
             {older && <>
                 <h2 className="ic-thread-older">{discordText("XsgrjS", "Older Threads")}</h2>
-                {section("private", true)}{section("public", true)}
+                {members && section("private", true)}{section("public", true)}
             </>}
             <p role="status">{shown.includes(undefined) ? "Loading threads…" : shown.every(count => count === 0) && <>
                 <strong>{discordText("HgTQ8p", "There are no threads.")}</strong><br />

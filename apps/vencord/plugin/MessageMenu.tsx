@@ -9,6 +9,7 @@ import type { ViewIds } from "./viewIds";
 
 import { PinIcon, type PinActions } from "./PinsPopout";
 import { ReactionIcon } from "./Reactions";
+import { createThread, ThreadIcon } from "./MessageThread";
 import { type ReactionDetails, removeAllReactions, viewReactions } from "./ReactionsDialog";
 
 interface Actions {
@@ -18,6 +19,11 @@ interface Actions {
     viewReactions?: ReactNode;
     removeReactions?: ReactNode;
     endPoll?: () => void;
+    // The message toolbar also offers the thread that is there already.
+    startThread?: () => void;
+    viewThread?: () => void;
+    // Discord's own place for it is after Reply.
+    thread?: ReactNode;
     edit?: () => void;
     reply?: () => void;
     react?: () => void;
@@ -59,7 +65,7 @@ function capture(source: string, kind: "menu" | "delete") {
         if (!shell || !group || !label || items.some(i => !i)) return source;
         // A build without this item keeps the rest of the menu.
         const react = item("add-reaction", "react");
-        const groups = [[react, "ic.viewReactions", ...items.slice(0, 2)].filter(Boolean).join(","), items[2], "ic.removeReactions,ic.remove&&icDelete?.(ic)", items[3]];
+        const groups = [[react, "ic.viewReactions", ...items.slice(0, 2), "ic.thread"].filter(Boolean).join(","), items[2], "ic.removeReactions,ic.remove&&icDelete?.(ic)", items[3]];
         body = shell + 'navId:"intercord-message",onClose:icClose,"aria-label":' + label + ',children:[' +
             groups.map(children => group + '[' + children + ']})').join(",") + ']})';
     }
@@ -91,7 +97,8 @@ interface MessageMenuProps { render: Renderer; actions: Actions; ids: ViewIds; a
 
 function MessageMenu({ render, actions, ids, author, restoreFocus, extra }: MessageMenuProps & { extra?: ReactNode; }) {
     const moderation = useModerationItems(ids, author, { restoreFocus });
-    const element = render(actions, ContextMenuApi.closeContextMenu, deletion) as ReactElement<{ children?: ReactNode; }>;
+    const thread = actions.startThread && <Menu.MenuItem id="ic-thread" label={createThread()} icon={ThreadIcon} action={actions.startThread} />;
+    const element = render({ ...actions, thread }, ContextMenuApi.closeContextMenu, deletion) as ReactElement<{ children?: ReactNode; }>;
     const poll = actions.endPoll && <Menu.MenuGroup><Menu.MenuItem id="end-poll-early" label={endPollLabel()} icon={EndPollIcon} action={actions.endPoll} /></Menu.MenuGroup>;
     return <section className="ic-message-menu" aria-label="Intercord message actions">
         {extra || poll || moderation ? React.cloneElement(element, {}, element.props.children, poll, extra, moderation) : element}

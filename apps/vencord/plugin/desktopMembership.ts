@@ -213,7 +213,9 @@ function session(route: Driver, owner: Owner, target: Destination) {
                         if (error instanceof AutoModBlock || error instanceof NonceConflict || error instanceof BadRequestResponse ||
                             error instanceof RateLimitedResponse) throw error;
                         // The open thread closes, and nothing else does.
-                        if (error instanceof NotFoundResponse && (forum === "forum-thread" || threadMembers)) throw error;
+                        // So does the message that a new thread would start from.
+                        if (error instanceof NotFoundResponse && (forum === "forum-thread" || threadMembers ||
+                            forum === "forum-post" && write?.body && "source" in write.body)) throw error;
                         // A channel or private thread that can hold no more says so without a wait.
                         if (error instanceof FullResponse && write && (forum || threadMembers)) throw new FullResponse("Member request failed");
                     }

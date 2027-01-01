@@ -125,7 +125,7 @@ export function refreshHistory(old: Message[] | undefined, page: Message[], expa
             m.createdAt === next.createdAt && m.editedAt === next.editedAt &&
             m.replyTo === next.replyTo && m.parentDeleted === next.parentDeleted && m.pinned === next.pinned && m.content === next.content &&
             sameAttachments(m.attachments, next.attachments) && JSON.stringify(m.reactions) === JSON.stringify(next.reactions) &&
-            JSON.stringify(m.mentions) === JSON.stringify(next.mentions) && JSON.stringify(m.poll) === JSON.stringify(next.poll);
+            JSON.stringify(m.mentions) === JSON.stringify(next.mentions) && JSON.stringify(m.poll) === JSON.stringify(next.poll) && m.thread?.id === next.thread?.id;
     }) ? old : rows;
 }
 

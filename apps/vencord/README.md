@@ -92,6 +92,7 @@ Discord updates can break the plugin's component bindings. Run `npm run check:si
 | [ForumThreadView.tsx](plugin/ForumThreadView.tsx) | One open thread |
 | [TextChannel.tsx](plugin/TextChannel.tsx) | A text channel, or one of its threads in place of it |
 | [ThreadList.tsx](plugin/ThreadList.tsx), [ThreadCreate.tsx](plugin/ThreadCreate.tsx) | The Threads button, its list, and the form for a new thread |
+| [MessageThread.tsx](plugin/MessageThread.tsx) | The thread at the message that it started from |
 | [ThreadConversation.tsx](plugin/ThreadConversation.tsx), [threadView.ts](plugin/threadView.ts) | One open thread of a text channel, and its loading, notices and replies |
 | [ThreadMembers.tsx](plugin/ThreadMembers.tsx), [ThreadRemoval.tsx](plugin/ThreadRemoval.tsx), [threadMemberChanges.ts](plugin/threadMemberChanges.ts) | Who is in a private thread: list, invite, remove and leave |
 | [threadRights.ts](plugin/threadRights.ts), [threadNews.ts](plugin/threadNews.ts) | Who is offered to close and lock, and which private threads have something new |
