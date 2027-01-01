@@ -224,6 +224,8 @@ defmodule Intercord.Gateway.Member.ThreadMembersTest do
           {%{}, nil},
           {%{textThreads: %{version: 1}}, nil},
           {%{textThreads: %{version: 1, private: 1}}, %{"version" => 1}},
+          {%{textThreads: %{version: 1}, memberDirectory: 1, historyPagination: 1}, nil},
+          {%{textThreads: %{version: 1, rights: 1}, memberDirectory: 1, historyPagination: 1}, nil},
           {%{textThreads: 1}, :invalid}
         ] do
       task = Task.async(fn -> get(request(), community()) end)
@@ -233,6 +235,10 @@ defmodule Intercord.Gateway.Member.ThreadMembersTest do
       if expected == :invalid,
         do: assert(result.status == 503),
         else: for(key <- ["privateThreads", "privateThreadNotices"], do: assert(json_response(result, 200)[key] == expected))
+
+      # The directory says what a member may do with threads, on workers that know it.
+      rights = if match?(%{textThreads: %{rights: 1}}, flag), do: %{"version" => 1}
+      if expected != :invalid, do: assert(json_response(result, 200)["threadRights"] == rights)
     end
   end
 
