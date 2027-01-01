@@ -553,6 +553,8 @@ fn other_problems_stay_refused() {
         "reactions_removed",
         // Of a role that was deleted since.
         "role_icon_changed",
+        // The one whose webhook went with its channel.
+        "webhook_changed",
     ];
     assert_eq!(unnoticed, known);
 }

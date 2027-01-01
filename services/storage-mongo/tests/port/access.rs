@@ -200,6 +200,8 @@ fn readers_and_moderators_get_no_more_than_their_rights() {
         "poll_vote",
         "reactors",
         "search",
+        "thread_leave",
+        "thread_members",
     ];
     let mut wrong = vec![];
     for command in commands() {

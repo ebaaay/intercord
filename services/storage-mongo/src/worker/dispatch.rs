@@ -866,6 +866,8 @@ mod tests {
                 "directory",
                 "discord_guild",
                 "discord_messages",
+                "emoji_get",
+                "emojis",
                 "forum_list",
                 "forum_thread",
                 "forum_thread_page",
@@ -882,7 +884,9 @@ mod tests {
                 "read_state",
                 "renew",
                 "role_icon_get",
-                "search"
+                "search",
+                "thread_leave",
+                "thread_members"
             ]
         );
     }
@@ -911,6 +915,8 @@ mod tests {
                 "consent_ownership",
                 "directory",
                 "discord_guild",
+                "emoji_get",
+                "emojis",
                 "leave",
                 "mark_read",
                 "ownership",
@@ -948,6 +954,9 @@ mod tests {
                 "delete_channel",
                 "discord_messages",
                 "editable_settings",
+                "emoji_add",
+                "emoji_remove",
+                "emoji_rename",
                 "forum_list",
                 "forum_post",
                 "forum_reply",
@@ -984,12 +993,20 @@ mod tests {
                 "role_update",
                 "search",
                 "sync_channel_permissions",
+                "thread_leave",
+                "thread_member",
+                "thread_members",
                 "timeouts",
                 "unban",
                 "update_channel",
                 "update_channel_permissions",
                 "update_settings",
-                "voice_admit"
+                "voice_admit",
+                "webhook_create",
+                "webhook_delete",
+                "webhook_renew",
+                "webhook_update",
+                "webhooks"
             ]
         );
     }
