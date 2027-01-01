@@ -31,7 +31,8 @@ const SEEDED: [&str; 5] = [
 /// Every collection and index that a community needs, by the server's names.
 /// Written out by hand on purpose. The table in schema.rs drives `--init`, the
 /// checks and the other tests, so an entry lost there would go unnoticed.
-const EXPECTED: [(&str, &[&str]); 38] = [
+const EXPECTED: [(&str, &[&str]); 44] = [
+    ("attachment_dimensions", &[]),
     ("attachment_nonces", &[]),
     ("attachments", &[]),
     (
@@ -46,6 +47,7 @@ const EXPECTED: [(&str, &[&str]); 38] = [
     ),
     ("channel_tombstones", &[]),
     ("chat_counters", &[]),
+    ("community_emoji", &[]),
     ("community_icons", &[]),
     ("community_settings", &[]),
     ("forum_messages", &[]),
@@ -92,16 +94,20 @@ const EXPECTED: [(&str, &[&str]); 38] = [
     ("policies", &[]),
     ("poll_votes", &[]),
     ("polls", &[]),
+    ("private_audit_log", &[]),
     ("proofs", &["expires_1 expiry"]),
     ("reaction_limits", &[]),
     ("read_states", &[]),
     ("role_config", &[]),
+    ("role_icons", &[]),
+    ("scheduled_events", &[]),
     (
         "thread_members",
         &["_id.origin_1__id.community_1__id.thread_1__id.member_1"],
     ),
     ("thread_sources", &[]),
     ("upgrades", &[]),
+    ("webhooks", &[]),
 ];
 
 /// The names of a collection's own indexes, with the options that matter.
@@ -407,11 +413,15 @@ fn the_worker_requires_all_but_five_entries() {
         // the first edit or deletion the two about messages, the first reaction
         // its two, the first mention, pin, poll and vote their own, the first mark or departure the one for read state, and the
         // first name the one for profiles. The first moderation creates the audit log,
-        // the first picture its own, and the first rule the one for automatic moderation.
+        // the first picture, the first attached one that for dimensions, the first role icon and the first emoji
+        // their own, the first rule the one for automatic moderation, and the first webhook and the first event
+        // their own.
         let later = [
+            "attachment_dimensions",
             "audit_log",
             "automod_rules",
             "bans",
+            "community_emoji",
             "community_icons",
             "member_profiles",
             "message_changes",
@@ -423,10 +433,14 @@ fn the_worker_requires_all_but_five_entries() {
             "ownership",
             "poll_votes",
             "polls",
+            "private_audit_log",
             "reaction_limits",
             "read_states",
+            "role_icons",
+            "scheduled_events",
             "thread_members",
             "thread_sources",
+            "webhooks",
         ];
         fixture.rename(name, "elsewhere");
         if name == "message_search" {

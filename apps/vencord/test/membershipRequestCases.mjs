@@ -5,6 +5,7 @@ const file = "att-" + "a".repeat(64), messages = "/v1/channels/general/messages"
 const scoped = base + "/channels/general/messages";
 const pins = base + "/channels/general/pins";
 const polls = base + "/channels/general/polls";
+const threadMembers = base + "/threads/thread-1/members";
 const cursor = "mhc1." + "A".repeat(10) + "E." + "A".repeat(43);
 const upload = { channel: "general", nonce: "n", data: "aGVsbG8=", filename: "a.txt", contentType: "text/plain" };
 
@@ -37,6 +38,10 @@ export const requests = [
     ["chat", "GET", scoped + "?cursor=" + cursor + "&since=12.0a&with=reactions"],
     ["chat", "PUT", scoped + "/msg-1/reactions/" + encodeURIComponent("👍") + "/@me"],
     ["chat", "DELETE", scoped + "/msg-1/reactions/" + encodeURIComponent("1️⃣") + "/@me"],
+    ["chat", "GET", scoped + "/msg-1/reactions/" + encodeURIComponent("👍")],
+    ["chat", "GET", scoped + "/msg-1/reactions/" + encodeURIComponent("👍") + "?after=m_" + "a".repeat(43)],
+    ["chat", "DELETE", scoped + "/msg-1/reactions", { nonce: "n" }],
+    ["chat", "DELETE", scoped + "/msg-1/reactions/" + encodeURIComponent("👍") + "/m_" + "a".repeat(43), { nonce: "n" }],
     ["chat", "GET", scoped + "?with=reactions,pins"],
     ["chat", "GET", scoped + "?since=12.0a&with=reactions,pins,mentions"],
     ["chat", "GET", scoped + "?with=mentions"],
@@ -61,6 +66,12 @@ export const requests = [
     ["forum", "POST", base + "/forums/help/threads", { nonce: "n", title: "T", tags: ["bug"], content: "c" }],
     ["forum", "POST", base + "/threads/thread-1/messages", { nonce: "n", content: "c" }],
     ["forum", "PATCH", base + "/threads/thread-1", { nonce: "n", locked: true }],
+    ["forum", "POST", base + "/forums/general/threads", { nonce: "n", title: "T", tags: [], content: "c", visibility: "private" }],
+    ["forum", "GET", threadMembers],
+    ["forum", "GET", threadMembers + "/" + member],
+    ["forum", "PUT", threadMembers + "/" + member, { membership: "s".repeat(48), requestId: "r" }],
+    ["forum", "DELETE", threadMembers + "/" + member, { membership: "s".repeat(48), requestId: "r" }],
+    ["forum", "DELETE", threadMembers + "/@me", { requestId: "r" }],
     ["voice", "POST", base + "/voice/admit", { channel_id: "voice", seat: "listen" }],
     ["voice", "POST", base + "/voice/grant", lease],
     ["voice", "POST", base + "/voice/renew", lease],
@@ -126,16 +137,16 @@ export const refusedLivePaths = [
 // its rule accepts any object without "replyTo" or "attachments".
 const plainMessage = (method, path, body) => method === "POST" && path === messages && !("attachments" in body);
 
-// Reactions and pins use the same path for adding and taking back.
-const toggle = (method, path) => (method === "PUT" || method === "DELETE") &&
-    (path.endsWith("/@me") || path === pins + "/msg-1");
+// Reactions, pins and the members of a thread use the same path for adding and taking back.
+const toggle = (method, path, body) => (method === "PUT" || method === "DELETE") &&
+    (path.startsWith(base + "/channels/") && path.endsWith("/@me") || path === pins + "/msg-1" || path === threadMembers + "/" + member && !!body);
 
 // [label, community ID, method, path, body, allowed]
 export function* nearMisses([, method, path, body]) {
     const [plain, query] = path.split("?");
     const withQuery = value => value + (query === undefined ? "" : "?" + query);
     const last = plain.lastIndexOf("/");
-    for (const other of methods) if (other !== method) yield ["method " + other, communityId, other, path, body, toggle(other, path)];
+    for (const other of methods) if (other !== method) yield ["method " + other, communityId, other, path, body, toggle(other, path, body)];
     for (const [label, changed] of [
         ["extra segment", withQuery(plain + "/extra")],
         ["trailing slash", withQuery(plain + "/")],
@@ -169,7 +180,7 @@ export function* nearMisses([, method, path, body]) {
     for (const name of Object.keys(body)) {
         if (name === "scoped") continue;
         const { [name]: _removed, ...rest } = body;
-        yield ["missing " + name, communityId, method, path, rest, loose || name === "attachments" || name === "mentionAuthor" || name === "mentions" || name === "replyTo" && !("mentionAuthor" in body) || name === "reason"];
+        yield ["missing " + name, communityId, method, path, rest, loose || name === "attachments" || name === "mentionAuthor" || name === "mentions" || name === "replyTo" && !("mentionAuthor" in body) || name === "reason" || name === "visibility"];
         yield ["renamed " + name, communityId, method, path, { ...rest, [name + "_"]: body[name] },
             loose || name === "attachments" && path === messages];
     }

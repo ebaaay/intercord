@@ -146,6 +146,49 @@ fn verified(fixture: &Fixture) -> Output {
 
 #[test]
 #[ignore = "requires pinned MongoDB"]
+fn private_threads_over_http() {
+    let fixture = Fixture::create();
+    let mut port = Port::start(&fixture);
+    // The gateway takes only IDs that stand for 32 bytes.
+    let people = ["owner", "ann", "bob", "cara"];
+    let people = people.map(|name| (name, format!("m_{}A", &hash(name)[..42])));
+    for (name, member) in &people {
+        ok(&mut port, proof(member, name, Some(0)));
+    }
+    let channels = forum_channels("Help", forum_tags(&[("bug", "Bug", false, false)]));
+    ok(&mut port, replace_channels("owner", 0, channels));
+    ok(&mut port, rights(1, &[], &[(&people[1].1, 1)], json!([])));
+    drop(port);
+    let people = people.iter().map(|(name, member)| {
+        let token = format!("{}A", &hash(&format!("gateway-{name}"))[..42]);
+        let resume = proof(member, &token, None);
+        let person = json!({"resume":resume, "token":token, "member":member});
+        ((*name).to_owned(), person)
+    });
+    let people: serde_json::Map<_, _> = people.collect();
+    let file = fixture.dir.join("people.json");
+    fs::write(&file, json!({ "people": people }).to_string()).unwrap();
+    let mut mix = Command::new("mix");
+    fixture.configure(&mut mix);
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/port/thread_members.exs");
+    let output = mix
+        .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../elixir/gateway"))
+        .env("MIX_ENV", "test")
+        .args(["run", "--no-start", script])
+        .arg(env!("CARGO_BIN_EXE_intercord-mongo"))
+        .arg(&file)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+#[ignore = "requires pinned MongoDB"]
 fn an_outsider_gets_the_same_answers_with_and_without_a_private_thread() {
     let fixture = Fixture::create();
     let mut port = setup(&fixture);
@@ -995,4 +1038,227 @@ fn a_late_repeat_changes_nothing() {
         ["added", ANN, BOB],
     ];
     assert_eq!(rows, expected);
+}
+
+/// All pages of the audit log, one entry at a time, with every answer.
+fn log(port: &mut Port, seed: &str, field: Option<(&str, Value)>) -> Vec<Value> {
+    let mut request = json!({"op":"audit_log","session":hash(seed),"limit":1});
+    if let Some((field, value)) = field {
+        request[field] = value;
+    }
+    let mut pages = Vec::new();
+    loop {
+        let page = ok(port, request.clone());
+        let next = page["next"].clone();
+        pages.push(page);
+        if next.is_null() {
+            return pages;
+        }
+        request["before"] = next;
+    }
+}
+
+#[test]
+#[ignore = "requires pinned MongoDB"]
+fn what_moderators_do_is_logged_for_those_who_see_the_thread() {
+    let fixture = Fixture::create();
+    let mut port = setup(&fixture);
+    let [cara, dora] = [person('d'), person('e')];
+    ok(&mut port, proof(&dora, "dora", Some(0)));
+    let grant = |revision: i64, mods: &[(&str, i64)], rules: Value| {
+        let mut request = rights(revision, mods, &[(ANN, 1)], rules);
+        request["roles"][0]["permissions"] = json!((EVERYONE | AUDIT).to_string());
+        request
+    };
+    ok(&mut port, grant(2, &[(&cara, 1)], json!([])));
+    let id = open(&mut port, "ann");
+    let public = super::text_threads::start("ann", "general", &test_nonce(), None);
+    let public = ok(&mut port, public)["thread"]["id"].clone();
+    let public = public.as_str().unwrap();
+    let close =
+        |thread: &str, value| forum_update("cara", thread, &test_nonce(), None, None, Some(value));
+    let pages = |port: &mut Port, seed: &str| {
+        [
+            log(port, seed, None),
+            log(port, seed, Some(("action", json!(111)))),
+            log(port, seed, Some(("actor", json!(cara)))),
+        ]
+    };
+    // An entry that everybody sees, before and after those that not all do.
+    ok(&mut port, close(public, true));
+    ok(&mut port, change("ann", &id, BOB, true));
+    ok(&mut port, change("ann", &id, BOB, false));
+    let mention = format!("Hello {}", user(BOB));
+    ok(&mut port, forum_reply("ann", &id, &test_nonce(), &mention));
+    let archive = |value| forum_update("ann", &id, &test_nonce(), None, None, Some(value));
+    ok(&mut port, archive(true));
+    ok(&mut port, archive(false));
+    let before = pages(&mut port, "dora");
+    assert_eq!(pages(&mut port, "bob"), before, "the author's own changes");
+    ok(&mut port, change("cara", &id, &cara, true));
+    ok(&mut port, change("cara", &id, &cara, true));
+    ok(&mut port, change("cara", &id, BOB, false));
+    let mention = format!("Back to {}", user(BOB));
+    ok(&mut port, forum_reply("cara", &id, &test_nonce(), &mention));
+    ok(&mut port, invitable("cara", &id, false));
+    ok(&mut port, close(&id, true));
+    let lock = forum_update("cara", &id, &test_nonce(), None, Some(true), None);
+    ok(&mut port, lock);
+    assert_eq!(pages(&mut port, "dora"), before);
+    ok(&mut port, close(public, false));
+
+    // Dora sees one more, and the page before it ends as it did.
+    let outside = pages(&mut port, "dora");
+    for (now, then) in outside.iter().zip(&before) {
+        assert_eq!(now.len(), then.len() + 1);
+        assert_eq!(now[1..], then[..]);
+    }
+    let said = |pages: &[Value]| -> Vec<Value> {
+        let entries = pages
+            .iter()
+            .flat_map(|page| page["entries"].as_array().unwrap());
+        entries
+            .map(|entry| json!([entry["target"], entry["changes"]]))
+            .collect()
+    };
+    let expected = [
+        json!([public, [{"key":"archived","old":true,"new":false}]]),
+        json!([id, [{"key":"locked","old":false,"new":true}]]),
+        json!([id, [{"key":"archived","old":false,"new":true}]]),
+        json!([id, [{"key":"invitable","old":true,"new":false}]]),
+        json!([id, [{"key":"member","new":BOB}]]),
+        json!([id, [{"key":"member","old":BOB}]]),
+        json!([id, [{"key":"member","new":cara}]]),
+        json!([public, [{"key":"archived","old":false,"new":true}]]),
+    ];
+    // Its members and every moderator see all of them, in order.
+    for seed in ["ann", "bob", "cara", "owner"] {
+        let [all, threads, by_cara] = pages(&mut port, seed);
+        assert_eq!(said(&all)[..8], expected, "{seed}");
+        assert_eq!(said(&threads), expected, "{seed}");
+        assert_eq!(said(&by_cara), expected, "{seed}");
+    }
+
+    // Whoever loses the thread or its channel loses its entries.
+    ok(&mut port, leave("bob", &id));
+    assert_eq!(pages(&mut port, "bob"), outside);
+    let hidden = json!([{"type":"member","id":ANN,"generation":1,"allow":"0",
+        "deny":VIEW.to_string()}]);
+    ok(&mut port, grant(3, &[], hidden));
+    for seed in ["ann", "dora"] {
+        let threads = log(&mut port, seed, Some(("action", json!(111))));
+        assert_eq!(threads, outside[1], "{seed}");
+    }
+    // Cara is in it, and needs no other right to see them.
+    let threads = log(&mut port, "cara", Some(("action", json!(111))));
+    assert_eq!(said(&threads), expected);
+    ok(&mut port, leave("cara", &id));
+    let threads = log(&mut port, "cara", Some(("action", json!(111))));
+    assert_eq!(threads, outside[1]);
+
+    // A worker from before this change does not know of them at all.
+    if let Some(binary) = std::env::var_os("INTERCORD_TEST_PUBLIC_THREADS_WORKER") {
+        let mut cmd = Command::new(binary);
+        fixture.configure(&mut cmd);
+        let mut old = Port::spawn(cmd);
+        ok(&mut old, proof(OWNER, "owner-old", None));
+        let threads = log(&mut old, "owner-old", Some(("action", json!(111))));
+        assert_eq!(threads, outside[1]);
+    }
+}
+
+/// The numbers and times of the log are those of Discord's IDs.
+fn dated(row: &Document, millis: i64) -> Document {
+    let mut row = row.clone();
+    let key = row.get_document_mut("_id").unwrap();
+    key.insert("entry", (millis - 1_420_070_400_000) << 22);
+    row.insert("createdAt", DateTime::from_millis(millis));
+    row
+}
+
+#[test]
+#[ignore = "requires pinned MongoDB"]
+fn the_log_of_private_threads_has_whole_pages_and_an_end() {
+    let fixture = Fixture::create();
+    let mut port = setup(&fixture);
+    // Everybody reads the log. Bob is in one of two threads in one channel.
+    let mut request = rights(2, &[], &[(ANN, 1)], json!([]));
+    request["roles"][0]["permissions"] = json!((EVERYONE | AUDIT).to_string());
+    ok(&mut port, request);
+    let [own, other] = [open(&mut port, "ann"), open(&mut port, "ann")];
+    ok(&mut port, change("ann", &own, BOB, true));
+    let threads = Some(("action", json!(111)));
+    let empty = log(&mut port, "bob", threads.clone());
+    let lock =
+        |thread: &str, value| forum_update("owner", thread, &test_nonce(), None, Some(value), None);
+    for value in [true, false, true] {
+        ok(&mut port, lock(&other, value));
+    }
+    assert_eq!(log(&mut port, "bob", threads.clone()), empty);
+    let entries = |pages: &[Value]| -> Vec<Value> {
+        let entries = pages.iter();
+        let entries = entries.flat_map(|page| page["entries"].as_array().unwrap());
+        entries.map(|entry| entry["target"].clone()).collect()
+    };
+    // Every page is whole, also if only such entries are left.
+    for value in [true, false, true] {
+        ok(&mut port, lock(&own, value));
+    }
+    let found = log(&mut port, "bob", threads.clone());
+    assert_eq!(entries(&found), [own.as_str(); 3]);
+    assert_eq!(entries(&log(&mut port, "owner", threads.clone())).len(), 6);
+    let large = json!({"op":"audit_log","session":hash("bob"),"limit":50,"action":111});
+    let large = ok(&mut port, large);
+    assert_eq!(entries(&[large]), [own.as_str(); 3]);
+    let db = fixture.database();
+    let public = db.collection::<Document>("audit_log");
+    public.delete_many(doc! {}).run().checked();
+    assert_eq!(log(&mut port, "bob", None).len(), 3);
+
+    // Newer entries of somebody else do not hide the older ones of one actor.
+    let logs = db.collection::<Document>("private_audit_log");
+    let newest = logs.find_one(doc! {}).sort(doc! {"_id":-1}).run().checked();
+    let newest = newest.unwrap();
+    let now = newest.get_datetime("createdAt").unwrap().timestamp_millis();
+    logs.insert_many((1..=5).map(|n| {
+        let mut row = dated(&newest, now + n);
+        row.insert("actor", person('d'));
+        row
+    }))
+    .run()
+    .checked();
+    let by_owner = log(&mut port, "bob", Some(("actor", json!(OWNER))));
+    let of_thread = entries(&by_owner);
+    let of_thread = of_thread.iter().filter(|target| **target == own.as_str());
+    assert_eq!(of_thread.count(), 3);
+
+    // Each entry must name a thread.
+    let mut bad = dated(&newest, now + 6);
+    bad.insert("target", "general");
+    logs.insert_one(&bad).run().checked();
+    let output = verified(&fixture);
+    let said = String::from_utf8(output.stdout).unwrap();
+    let problem = "private_audit_log: rows that the worker cannot read: 1";
+    assert!(!output.status.success() && said.contains(problem), "{said}");
+
+    // After 45 days nobody sees them, and any other entry removes some.
+    logs.delete_many(doc! {}).run().checked();
+    let day = 24 * 60 * 60 * 1_000;
+    let old = (0..25).map(|n| dated(&newest, now - 46 * day + n));
+    let rows: Vec<_> = old.chain([dated(&newest, now - 44 * day)]).collect();
+    logs.insert_many(rows).run().checked();
+    for seed in ["owner", "bob"] {
+        assert_eq!(
+            entries(&log(&mut port, seed, threads.clone())),
+            [own.as_str()]
+        );
+    }
+    let public = super::text_threads::start("ann", "general", &test_nonce(), None);
+    let public = ok(&mut port, public)["thread"]["id"].clone();
+    let public = public.as_str().unwrap();
+    for (value, left) in [(true, 6), (false, 1), (true, 1)] {
+        let close = forum_update("owner", public, &test_nonce(), None, None, Some(value));
+        ok(&mut port, close);
+        assert_eq!(logs.count_documents(doc! {}).run().checked(), left);
+    }
 }

@@ -59,14 +59,21 @@ export async function openFront({path, tls, assets, operators, faults, via, sess
 
   async function toOperator(operator, incoming, outgoing) {
     const body = await buffer(incoming);
+    if (faults.offline) {
+      // The operator never hears of it, but the leak checks must.
+      operator.received.push({at: Date.now(), via, method: incoming.method, path: incoming.url, headers: incoming.headers,
+        raw: headerPairs(incoming), body: body.length ? body.toString() : undefined, status: "offline"});
+      return incoming.socket.destroy();
+    }
     if (incoming.method === "DELETE" && /\/pins\/msg-\d+$/.test(incoming.url)) await faults.pinRemoval;
     const response = await operator.request(via, incoming.url, {
       method: incoming.method, headers: forwarded(Object.entries(incoming.headers)), raw: headerPairs(incoming), body: body.length ? body : undefined
     });
     const answer = Buffer.from(await response.arrayBuffer());
+    if (faults.offline) return incoming.socket.destroy();
     if (incoming.method === "POST" && incoming.url.endsWith("/attachments")) await faults.attachmentReceipt;
     // The operator has stored the message, poll, vote or reaction. Only its answer is lost. A read mark can come in between.
-    if ((incoming.method === "POST" && /\/(?:messages|polls)$/.test(incoming.url) || /\/(?:@me|vote)$/.test(incoming.url)) && faults.dropAcknowledgements > 0) {
+    if ((incoming.method === "POST" && /\/(?:messages|polls|threads)$/.test(incoming.url) || /\/(?:@me|vote)$/.test(incoming.url) || incoming.method === "PUT" && /\/threads\/[^/]+\/members\/[^/]+$/.test(incoming.url)) && faults.dropAcknowledgements > 0) {
       faults.dropAcknowledgements--;
       return incoming.socket.destroy();
     }
@@ -154,6 +161,7 @@ export async function openFront({path, tls, assets, operators, faults, via, sess
         upstream.close();
       });
       upstream.onerror = () => socket.end("HTTP/1.1 502 Bad Gateway\r\n\r\n");
+      if (faults.offline) return socket.destroy();
       upstream.onopen = () => {
         if (hold) return;
         accept(client => {

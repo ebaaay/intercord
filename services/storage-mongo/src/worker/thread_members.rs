@@ -10,6 +10,7 @@
 //! member can read the parent channel. So a departure ends all of them at once,
 //! and `ended.rs` removes them later.
 use super::{
+    audit_log::{Change, PRIVATE_LOG},
     change_request::Request,
     chat::{exact_key, field, timestamp},
     corrupt,
@@ -18,7 +19,7 @@ use super::{
     forum_commands::{ForumGrant, ForumPostAccess},
     pairwise, rows,
     schema::{Collection, Index, Kind},
-    text_threads::holds,
+    text_threads::{holds, parent},
     valid_id,
     verify::survey::read,
     wire::{request, Digest},
@@ -253,6 +254,8 @@ impl MemberCommand for ThreadLeave {
 /// What the actor may do with the members of a thread that they see.
 struct Rights {
     manage: bool,
+    /// Whether the audit log says what they do here.
+    moderates: bool,
     add: bool,
     remove: bool,
 }
@@ -264,6 +267,7 @@ impl Rights {
         let open = manage || !thread.locked;
         Ok(Self {
             manage,
+            moderates: manage && thread.author != access.member,
             add: open
                 && (trusted || thread.invitable == Some(true))
                 && holds(access, entry, roles::SEND_MESSAGES_IN_THREADS)?,
@@ -410,6 +414,67 @@ impl Store<'_> {
         Ok(inside)
     }
 
+    /// Filters for the entries about private threads in the audit log that the
+    /// reader sees: those of every thread that exists for them now. It starts at
+    /// the entries in this range of the log, however many threads they are in.
+    pub(super) fn private_views(
+        &self,
+        ctx: &mut Context<'_>,
+        range: &Document,
+    ) -> MongoResult<Vec<Document>> {
+        let config = ctx.roles()?;
+        let (owner, owner_generation) = self.ownership_binding(ctx.session)?;
+        let access = Access {
+            config: &config,
+            owner: &owner,
+            owner_generation,
+            member: &ctx.actor.member,
+            generation: ctx.actor.revision,
+        };
+        let (mut managed, mut others) = (Vec::new(), Vec::new());
+        for entry in config.channels.iter().filter(|entry| parent(entry)) {
+            if !self.can_enter(&access, entry, access.member, access.generation)? {
+                continue;
+            }
+            if holds(&access, entry, roles::MANAGE_THREADS)? {
+                managed.push(&entry.id);
+            } else {
+                others.push(&entry.id);
+            }
+        }
+        let mut views = Vec::new();
+        if !managed.is_empty() {
+            views.push(doc! {"channel":{"$in":managed}});
+        }
+        let mut named = Vec::new();
+        if !others.is_empty() {
+            let mut cursor = self
+                .db
+                .collection::<Document>(PRIVATE_LOG)
+                .aggregate([
+                    doc! {"$match":{"_id":range, "channel":{"$in":&others}}},
+                    doc! {"$group":{"_id":{"channel":"$channel", "thread":"$target"}}},
+                ])
+                .session(&mut *ctx.session)
+                .run()?;
+            for row in cursor.iter(ctx.session) {
+                let row = row?;
+                let key = row.get_document("_id").map_err(|_| corrupt())?;
+                let channel = field(key, "channel")?.to_owned();
+                named.push((channel, field(key, "thread")?.to_owned()));
+            }
+        }
+        let named = named.iter();
+        let named: Vec<_> = named
+            .map(|(channel, id)| (channel.as_str(), id.as_str()))
+            .collect();
+        let threads = self.inside_of(ctx.session, &access, &named)?;
+        for threads in threads.chunks(AT_ONCE) {
+            views.push(doc! {"channel":{"$in":&others}, "target":{"$in":threads}});
+        }
+        Ok(views)
+    }
+
     /// The members of a thread and when they came. A row from an earlier
     /// membership counts for nothing.
     fn members_of(
@@ -538,7 +603,8 @@ impl Store<'_> {
         content: &str,
         now: DateTime,
     ) -> MongoResult<()> {
-        if thread.invitable.is_none() || !Rights::new(access, entry, thread)?.add {
+        let rights = Rights::new(access, entry, thread)?;
+        if thread.invitable.is_none() || !rights.add {
             return Ok(());
         }
         let roles_too = holds(access, entry, roles::MENTION_EVERYONE)?;
@@ -546,6 +612,7 @@ impl Store<'_> {
         if groups.is_empty() {
             return Ok(());
         }
+        let mut changes = Vec::new();
         let mut inside: BTreeSet<_> = self.members_of(session, &thread.id)?.into_keys().collect();
         for group in groups {
             let new = group.difference(&inside).cloned().collect();
@@ -562,10 +629,14 @@ impl Store<'_> {
                 let target = (member.as_str(), generation);
                 let step = (MENTIONED, thread.activity_order, now);
                 self.bring_in(session, access, thread, target, step)?;
+                changes.push(Change::new("member", None, Some(member.clone())));
                 inside.insert(member);
             }
         }
-        Ok(())
+        if !rights.moderates {
+            return Ok(());
+        }
+        self.log_private(session, access.member, (&entry.id, &thread.id), changes)
     }
 
     fn can_enter(
@@ -642,6 +713,16 @@ impl Store<'_> {
             self.insert_member(ctx.session, thread, target, access.member, now)?;
         } else {
             self.remove_member(ctx.session, target.0, thread)?;
+        }
+        if rights.moderates {
+            let member = Some(input.member.clone());
+            let change = if input.present {
+                Change::new("member", None, member)
+            } else {
+                Change::new("member", member, None)
+            };
+            let place = (entry.id.as_str(), thread.id.as_str());
+            self.log_private(ctx.session, access.member, place, vec![change])?;
         }
         request.record(ctx, details(thread, target, Some(order), now))?;
         Ok(Ok(json!({"ok":true, "changed":true})))

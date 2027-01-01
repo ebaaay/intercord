@@ -2,10 +2,10 @@
 //! row and every credential must stay on its side.
 use super::{
     apply_timeout, attachment_get, attachment_upload, automod, canonical, check, command,
-    community_icon, forum_channels, forum_list, forum_post, forum_reply, forum_tags, forum_thread,
-    forum_thread_page, forum_update, hash, init, kick, number, polls, post, proof,
-    proof_with_discord, renumber, replace_channels, role_replace, set_counter, test_nonce, Checked,
-    Fixture, Port, COMMUNITY, ORIGIN,
+    community_icon, custom_emoji, forum_channels, forum_list, forum_post, forum_reply, forum_tags,
+    forum_thread, forum_thread_page, forum_update, hash, init, kick, number, png, polls, post,
+    proof, proof_with_discord, renumber, replace_channels, role_icons, role_replace,
+    scheduled_events, set_counter, test_nonce, Checked, Fixture, Port, COMMUNITY, ORIGIN,
 };
 use mongodb::{
     bson::{doc, spec::BinarySubtype, Binary, DateTime, Document, RawDocumentBuf},
@@ -34,7 +34,8 @@ pub const WORKER_RIGHTS: &[&str] = &[
 
 /// Everything a community stores. The second community must have a row in each,
 /// or an unchanged snapshot would say nothing about that collection.
-const COLLECTIONS: [&str; 37] = [
+const COLLECTIONS: [&str; 43] = [
+    "attachment_dimensions",
     "attachment_nonces",
     "attachments",
     "audit",
@@ -43,6 +44,7 @@ const COLLECTIONS: [&str; 37] = [
     "bans",
     "channel_tombstones",
     "chat_counters",
+    "community_emoji",
     "community_icons",
     "community_settings",
     "forum_messages",
@@ -65,13 +67,17 @@ const COLLECTIONS: [&str; 37] = [
     "policies",
     "poll_votes",
     "polls",
+    "private_audit_log",
     "proofs",
     "reaction_limits",
     "read_states",
     "role_config",
+    "role_icons",
+    "scheduled_events",
     "thread_members",
     "thread_sources",
     "upgrades",
+    "webhooks",
 ];
 
 type Rows = BTreeMap<String, Vec<RawDocumentBuf>>;
@@ -293,6 +299,11 @@ fn pin(seed: &str, channel: &str, message: &str, pinned: bool) -> Value {
     json!({"op":"pin","session":hash(seed),"channel":channel,"message":message,"pinned":pinned})
 }
 
+fn webhook(seed: &str) -> Value {
+    json!({"op":"webhook_create","session":hash(seed),"channel":"news","name":"Builds",
+        "request_id":"webhook"})
+}
+
 /// The same channel IDs for both communities.
 fn catalog(slowmode: u32, extra: &[&str]) -> Value {
     let mut channels = forum_channels("Read first.", forum_tags(&[("bug", "Bug", false, false)]));
@@ -372,6 +383,12 @@ fn foreign_session(port: &mut Port, seed: &str) {
         react(seed, "general", "msg-1", true),
         pin(seed, "general", "msg-1", true),
         json!({"op":"pins","session":hash(seed),"channel":"general"}),
+        webhook(seed),
+        json!({"op":"webhooks","session":hash(seed),"channel":"news"}),
+        owned("emojis", seed),
+        custom_emoji::add(seed, "retro", &custom_emoji::still("x"), "foreign"),
+        owned("events", seed),
+        scheduled_events::interest(seed, "e-1", true),
         owned("auth", seed),
         owned("channels", seed),
         owned("ownership", seed),
@@ -546,10 +563,15 @@ fn communities_sharing_a_database_stay_separate() {
     let source = |seed| super::text_threads::start(seed, "general", &n1, Some("msg-1"));
     assert_eq!(one.send(source("ann-1"))["thread"]["sourceId"], "msg-1");
     assert_eq!(two.send(source("ann-2"))["thread"]["sourceId"], "msg-1");
-    for (port, seed) in [(&mut one, "ann-1"), (&mut two, "ann-2")] {
-        let mut private = super::text_threads::start(seed, "general", &n2, None);
+    // Bob's private thread, and what the owner does there.
+    for (port, bob, owner) in [(&mut one, "bob-1", "ann-1"), (&mut two, "bob-2", "ann-2")] {
+        let mut private = super::text_threads::start(bob, "general", &n2, None);
         private["visibility"] = json!("private");
-        assert_eq!(port.send(private)["ok"], true);
+        let private = port.send(private);
+        assert_eq!(private["ok"], true, "{private}");
+        let add = json!({"op":"thread_member","session":hash(owner),"request_id":"request",
+            "thread":private["thread"]["id"],"member":ann,"generation":1,"present":true});
+        assert_eq!(port.send(add), json!({"ok":true,"changed":true}));
     }
     posted(&mut one, say("ann-1", "general", &n3, "one d"), "msg-4");
     posted(&mut two, say("bob-2", "general", &n1, "two b"), "msg-2");
@@ -607,6 +629,18 @@ fn communities_sharing_a_database_stay_separate() {
         other_file["attachment"]["id"],
         shared_file["attachment"]["id"]
     );
+    // The same request about another picture. Each keeps the size of its own.
+    let picture = test_nonce();
+    for (port, seed, width) in [(&mut one, "ann-1", 640), (&mut two, "ann-2", 641)] {
+        let data = png(width, 480);
+        let request = attachment_upload(seed, "general", &picture, "p.png", "image/png", &data);
+        assert_eq!(port.send(request)["ok"], true);
+    }
+    for (community, width) in [(COMMUNITY, 640), (SECOND, 641)] {
+        let rows = db.collection::<Document>("attachment_dimensions");
+        let row = rows.find_one(doc! {"_id.community":community}).run();
+        assert_eq!(row.checked().unwrap().get_i32("width"), Ok(width));
+    }
     let only_one = one.send(upload("ann-1", &f2, "b25lIG9ubHk="))["attachment"]["id"]
         .as_str()
         .unwrap()
@@ -639,11 +673,25 @@ fn communities_sharing_a_database_stay_separate() {
         assert_eq!(two.send(consent(seed, 0))["ok"], true);
     }
 
-    // The same picture in both.
+    // The same picture in both, and the same icon of the same role.
+    role_icons::add_writer(&db);
     for (port, seed) in [(&mut one, "ann-1"), (&mut two, "ann-2")] {
         let picture = community_icon::set(seed, None, Some("same"), "picture");
         assert_eq!(port.send(picture)["changed"], true);
+        let icon = role_icons::set(seed, "writer", None, Some("same"), "icon");
+        assert_eq!(port.send(icon)["changed"], true);
     }
+
+    // The same emoji in both, under IDs of their own.
+    let picture = custom_emoji::still("same");
+    let [emoji_one, emoji_two] = [(&mut one, "ann-1"), (&mut two, "ann-2")].map(|(port, seed)| {
+        let added = port.send(custom_emoji::add(seed, "retro", &picture, "emoji"));
+        assert_eq!(added["changed"], true, "{added}");
+        added["emoji"].as_str().unwrap().to_owned()
+    });
+    two.reject(custom_emoji::get("ann-2", &emoji_one), "not_found");
+    let remove = custom_emoji::remove("ann-1", &emoji_two, "emoji-2");
+    one.reject(remove, "not_found");
 
     // Bob reads the same channel in both.
     assert_eq!(two.send(mark("bob-2", 0, "msg-2"))["revision"], 1);
@@ -676,6 +724,19 @@ fn communities_sharing_a_database_stay_separate() {
         assert_eq!(reply["ok"], seed == "bob-2", "{reply}");
     }
 
+    // Ann makes the same webhook in both.
+    let [hook_one, hook_two] = [(&mut one, "ann-1"), (&mut two, "ann-2")].map(|(port, seed)| {
+        let made = port.send(webhook(seed));
+        assert_eq!(made["changed"], true, "{made}");
+        made["webhook"].clone()
+    });
+    assert_ne!(hook_one, hook_two);
+    // One of the first community's stays when the other is deleted.
+    let mut another = webhook("ann-1");
+    another["request_id"] = json!("another");
+    another["channel"] = json!("general");
+    assert_eq!(one.send(another)["changed"], true);
+
     // Both pin the message with the same number.
     for reply in [
         two.send(pin("ann-2", "news", "msg-1", true)),
@@ -693,6 +754,21 @@ fn communities_sharing_a_database_stay_separate() {
         let voted = port.send(polls::vote(seed, message, &[1]));
         assert_eq!(voted["poll"]["voters"], 1, "{voted}");
     }
+
+    // The same request makes another event in each, and Bob looks forward to both.
+    let party = scheduled_events::outside("Party", DateTime::now().timestamp_millis() + 3_600_000);
+    let [event_one, event_two] = [(&mut one, "1"), (&mut two, "2")].map(|(port, n)| {
+        let request = scheduled_events::create(&format!("ann-{n}"), &party, "party");
+        let event = scheduled_events::created(port, request);
+        let interest = scheduled_events::interest(&format!("bob-{n}"), &event, true);
+        assert_eq!(port.send(interest)["changed"], true);
+        event
+    });
+    assert_ne!(event_one, event_two);
+    one.reject(
+        scheduled_events::interested("ann-1", &event_two),
+        "not_found",
+    );
 
     keep_proofs(&db);
     let second = snapshot(&fixture, &db, SECOND);
@@ -738,6 +814,21 @@ fn communities_sharing_a_database_stay_separate() {
     );
     let gone = one.send(pin("ann-1", "news", "msg-1", false));
     assert_eq!(gone["changed"], true, "{gone}");
+    let unhook = |webhook: &Value| {
+        json!({"op":"webhook_delete","session":hash("ann-1"),"webhook":webhook,
+            "request_id":"unhook"})
+    };
+    one.reject(unhook(&hook_two), "not_found");
+    assert_eq!(one.send(unhook(&hook_one))["changed"], true);
+    let kept = two.send(json!({"op":"webhooks","session":hash("ann-2"),"channel":"news"}));
+    assert_eq!(kept["webhooks"][0]["id"], hook_two, "{kept}");
+    let uninterested = scheduled_events::interest("bob-1", &event_one, false);
+    assert_eq!(one.send(uninterested)["changed"], true);
+    let cancel = (1, "cancelled");
+    let cancel = scheduled_events::update("ann-1", &event_one, cancel, &party, "cancel");
+    assert_eq!(one.send(cancel)["revision"], 2);
+    // Its row went with the end, so another event takes its place.
+    scheduled_events::created(&mut one, scheduled_events::create("ann-1", &party, "next"));
     let mut seen = json!({"op":"message_page","session":hash("ann-2"),"channel":"news"});
     seen["with"] = json!(["reactions", "pins", "mentions"]);
     let seen = two.send(seen);
@@ -839,6 +930,10 @@ fn communities_sharing_a_database_stay_separate() {
         restored("bob-1", "First", "Retro Games"),
         community_icon::set("bob-1", Some("same"), None, "picture-2"),
         community_icon::set("bob-1", None, Some("other"), "picture-3"),
+        custom_emoji::remove("bob-1", &emoji_one, "emoji-2"),
+        custom_emoji::add("bob-1", "other", &picture, "emoji-3"),
+        role_icons::set("bob-1", "writer", Some("same"), None, "icon-2"),
+        role_icons::set("bob-1", "writer", None, Some("🎉"), "icon-3"),
         ban("bob-1", &gus),
     ] {
         let reply = one.send(request);
@@ -923,6 +1018,9 @@ fn communities_sharing_a_database_stay_separate() {
         restored("ann-4", "Second again", "Second"),
         community_icon::set("ann-4", Some("same"), None, "picture-2"),
         community_icon::set("ann-4", None, Some("same"), "picture-3"),
+        custom_emoji::rename("ann-4", &emoji_two, "retro", "arcade", "emoji-2"),
+        role_icons::set("ann-4", "writer", Some("same"), None, "icon-2"),
+        role_icons::set("ann-4", "writer", None, Some("same"), "icon-3"),
     ] {
         let reply = two.send(request);
         assert_eq!(reply["ok"], true, "{reply}");

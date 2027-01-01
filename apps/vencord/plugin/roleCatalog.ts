@@ -14,9 +14,12 @@ export const channelPermissions = [
     { bit: 13n, name: "Manage Messages", detail: "Delete messages by other members. Posting in announcement channels needs this too." },
     { bit: 34n, name: "Manage Threads", detail: "Close, reopen and lock threads by other members, and see all private ones." },
     { bit: 51n, name: "Pin Messages", detail: "Allows pinning and unpinning messages." },
+    { bit: 29n, name: "Manage Webhooks", detail: "Make, change and delete webhooks of text and announcement channels." },
     { bit: 52n, name: "Bypass Slowmode", detail: "Post without waiting for a channel's slowmode." },
     { bit: 20n, name: "Connect", detail: "Join voice channels." },
-    { bit: 21n, name: "Speak", detail: "Talk in voice channels." }
+    { bit: 21n, name: "Speak", detail: "Talk in voice channels." },
+    { bit: 44n, name: "Create Events", detail: "Create events, and change or cancel one's own." },
+    { bit: 33n, name: "Manage Events", detail: "Change or cancel events by other members." }
 ] as const;
 
 export const rolePermissions = [
@@ -28,6 +31,8 @@ export const rolePermissions = [
     { bit: 5n, name: "Manage Server", detail: "Change the server name, description and entry policy." },
     { bit: 7n, name: "View Audit Log", detail: "See who changed what on the server, also in private channels." },
     { bit: 28n, name: "Manage Roles", detail: "Manage roles below the highest assigned role." },
+    { bit: 43n, name: "Create Expressions", detail: "Add custom emoji, and rename or remove your own." },
+    { bit: 30n, name: "Manage Expressions", detail: "Rename or remove all custom emoji." },
     { bit: 40n, name: "Time Out Members", detail: "Time out members below the highest assigned role." },
     { bit: 3n, name: "Administrator", detail: "Grants all permissions and bypasses channel restrictions. Role rank still applies." }
 ] as const;

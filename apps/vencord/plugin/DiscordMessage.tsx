@@ -25,6 +25,7 @@ import { plainMarkup, webLink } from "./links";
 import { ChatMessage } from "./nativeMessage";
 import { addReaction, ReactionIcon, ReactionPicker, setReaction, type Reacting } from "./Reactions";
 import type { PinActions } from "./PinsPopout";
+import type { ReactionDetails } from "./ReactionsDialog";
 import type { Polling } from "./PollCard";
 import { useEndPoll } from "./EndPoll";
 import { hasRoom } from "./membershipReactions";
@@ -84,12 +85,15 @@ interface Props {
     limitTabs?: () => void;
     actions?: {
         edit?: (message: Message, content: string) => Promise<void>;
+        // Keeps the loaded rows while an editor is open. The lab's guest has no such thing.
+        holdRows?: () => () => void;
         remove: (message: Message) => Promise<void>;
         reply?: (message: Message, event?: { shiftKey?: boolean; }) => void;
         // Whose messages these controls edit and remove. The lab has one guest.
         self?: string;
         removeOthers?: boolean;
         react?: Reacting;
+        reactions?: ReactionDetails;
         pins?: PinActions;
         polls?: Polling;
     };
@@ -311,6 +315,7 @@ export function DiscordMessage(props: Props) {
     useLayoutEffect(() => {
         if (editRequested && !edit) setEditRequested(false);
     }, [editRequested, !edit]);
+    useLayoutEffect(() => editing ? actions?.holdRows?.() : undefined, [editing]);
     const root = useRef<HTMLDivElement>(null);
     const { avatarReceipts } = props;
     const picture = avatar(message.authorId, member);
@@ -357,6 +362,7 @@ export function DiscordMessage(props: Props) {
         edit: edit ? () => setEditRequested(true) : undefined,
         remove: removable ? remove : undefined,
         react: react && (() => setPicking(true)),
+        reactions: actions?.reactions && { details: actions.reactions, message },
         pin: actions?.pins && { actions: actions.pins, message },
         endPoll,
         reply: actions?.reply && ((event?: { shiftKey?: boolean; }) => actions.reply?.(message, event)),

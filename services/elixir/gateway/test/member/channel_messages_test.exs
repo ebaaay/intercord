@@ -132,6 +132,56 @@ defmodule Intercord.Gateway.Member.ChannelMessagesTest do
     end
   end
 
+  test "dimensions need worker support and reach only those who ask", context do
+    key = {Intercord.Gateway.MemberStore, :attachment_dimensions}
+    on_exit(fn -> :persistent_term.erase(key) end)
+
+    for {available, status} <- [{false, 404}, {:unknown, 503}] do
+      :persistent_term.put(key, available)
+      assert get(auth(context.token), path("?with=dimensions")).status == status
+      refute_received {:"$gen_call", _, _}
+    end
+
+    :persistent_term.put(key, true)
+    assert get(auth(context.token), path("?with=dimensions,dimensions")).status == 400
+    refute_received {:"$gen_call", _, _}
+
+    file = %{"id" => "att-" <> String.duplicate("a", 64), "filename" => "a", "contentType" => "image/png",
+             "size" => 1, "sha256" => String.duplicate("b", 64)}
+    other = %{file | "id" => "att-" <> String.duplicate("c", 64)}
+    row = &message(5, context.me, %{"content" => "", "attachments" => [&1, other]})
+
+    ask = fn query, fields, file, place ->
+      task = Task.async(fn -> get(auth(context.token), path(query)) end)
+      command = %{"op" => "message_page", "session" => context.session, "channel" => "general"}
+      reply = %{authors: [context.me], messages: [], nextBefore: nil, canManage: false,
+                change: "5.ab", updated: [], deleted: [], reset: false}
+      answer(Map.merge(command, fields), Map.put(reply, place, [row.(file)]))
+      Task.await(task)
+    end
+
+    with = %{"with" => ["dimensions"]}
+    page = &ask.("?with=dimensions", with, &1, :messages)
+    sized = &Map.merge(file, %{"width" => &1, "height" => &2})
+
+    for good <- [file, sized.(640, 480), sized.(16_384, 1), sized.(8_000, 5_000)] do
+      assert json_response(page.(good), 200)["messages"] == [row.(good)]
+    end
+
+    since = Map.put(with, "since", "4.ab")
+    changed = ask.("?since=4.ab&with=dimensions", since, sized.(640, 480), :updated)
+    assert json_response(changed, 200)["updated"] == [row.(sized.(640, 480))]
+
+    for bad <- [sized.(0, 480), sized.(640, -1), sized.(640.0, 480), sized.("640", 480), sized.(nil, nil),
+                sized.(16_385, 1), sized.(8_000, 5_001), Map.put(file, "width", 640), Map.put(sized.(1, 1), "depth", 1)] do
+      assert page.(bad).status == 503
+    end
+
+    # An older client would refuse the field.
+    assert json_response(ask.("", %{}, file, :messages), 200)["messages"] == [row.(file)]
+    assert ask.("", %{}, sized.(640, 480), :messages).status == 503
+  end
+
   test "an edit returns the author's own message with its new text", context do
     listen()
     body = %{"content" => "new", "nonce" => "n"}

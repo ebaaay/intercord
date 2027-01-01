@@ -125,6 +125,7 @@ export function ForumConversation({ room: given, expanded, toggle, restoreAdmiss
         try {
             const result = unlessLimited(await ForumApi!.forumPost(room.address, server.origin, server.id, channel.id,
                 { nonce, title: postTitle, tags, content, visibility: postVisibility }, session!.visit));
+            if (result === "full") throw new Error("This forum can’t take more threads now.");
             const createdVisibility = postVisibility;
             // The answer can come after leaving, returning and changing any part of the post.
             change(old => old.attempt?.nonce !== nonce ? {} : postKey(old) === key

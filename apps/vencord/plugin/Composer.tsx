@@ -44,10 +44,10 @@ const unsentTexts: Record<Unsent, string> = {
     failed: "A file couldn’t be uploaded, so this message wasn’t sent. It was kept with its files."
 };
 
-function DiscordComposer({ name, audience, draft, extra, change, submit, attach, editor }: {
+function DiscordComposer({ place, audience, draft, extra, change, submit, attach, editor }: {
     // How much longer the shown text is than the one that is sent.
     extra: number; editor: { current: Editor | null; };
-    attach?: (className?: string) => ReactNode; name: string; audience: string; draft: Draft; change: (text: string) => void; submit: () => Promise<boolean>;
+    attach?: (className?: string) => ReactNode; place: string; audience: string; draft: Draft; change: (text: string) => void; submit: () => Promise<boolean>;
 }) {
     // Use Discord's form editor. Never mount a Discord channel send action, uploads or commands.
     const channel = useMemo(() => makeChannel({ id: "0", type: 1 }), []);
@@ -61,7 +61,7 @@ function DiscordComposer({ name, audience, draft, extra, change, submit, attach,
     const built = useMemo(() => richValue(draft.text), [draft.text]);
     const [typed, setTyped] = useState<{ text: string; value: unknown }>();
     return <TextArea className="ic-native-editor" channel={channel} type={type}
-        placeholder={`Message #${name}`} accessibilityLabel={`Message #${name} ${audience}`}
+        placeholder={`Message ${place}`} accessibilityLabel={`Message ${place} ${audience}`}
         renderAttachButton={attach && ((_replying: boolean, className?: string) => attach(className))}
         maxCharacterCount={2000 + extra} setEditorRef={(next: Editor | null) => { editor.current = next; }} textValue={draft.text}
         richValue={typed?.text === draft.text ? typed.value : built}
@@ -73,7 +73,11 @@ function DiscordComposer({ name, audience, draft, extra, change, submit, attach,
         onSubmit={async () => ({ shouldClear: await submit(), shouldRefocus: true })} />;
 }
 
-export function Composer({ room, polls, messages, people, draft, update, send, sent, clearSearch }: {
+export function Composer({ room, polls, messages, people, draft, update, send, sent, clearSearch, place = "#" + room.channel.name, check }: {
+    // Where the text goes, for the label of the box.
+    place?: string;
+    // What else must be right before it may be sent.
+    check?: () => boolean;
     clearSearch?: () => void; messages?: Message[];
     // Only on hosts with polls.
     polls?: PollMaker;
@@ -128,7 +132,7 @@ export function Composer({ room, polls, messages, people, draft, update, send, s
     const ready = canSend && (files.length ? !!attachmentLimits && (!draftExceedsLimits || !!failedNonce) : !!text.trim()) &&
         remaining >= 0 && !sending && !waitSeconds;
     async function submit() {
-        if (!ready || busy.current) return false;
+        if (!ready || busy.current || check?.() === false) return false;
         busy.current = true;
         setFileError(false);
         setNews("");
@@ -291,7 +295,7 @@ export function Composer({ room, polls, messages, people, draft, update, send, s
         {canSend && <InviteWarning text={text} />}
         {canSend && <ErrorBoundary key={sentCount} fallback={() => null} onError={() => update(current => ({ ...current, plain: true }))}>
             {!draft.plain && <div className="ic-native-editor" inert={sending}>
-                <DiscordComposer name={channel.name} audience={audience} draft={draft} editor={nativeEditor} extra={Array.from(text).length - Array.from(wire).length} change={write}
+                <DiscordComposer place={place} audience={audience} draft={draft} editor={nativeEditor} extra={Array.from(text).length - Array.from(wire).length} change={write}
                     submit={submit} attach={attach} />
             </div>}
         </ErrorBoundary>}
@@ -299,8 +303,8 @@ export function Composer({ room, polls, messages, people, draft, update, send, s
             <div className={classes("ic-editor", input.themedBackground, input.scrollableContainer)}>
                 {canSend ? <>
                     {attach?.()}
-                    <textarea ref={editor} rows={1} placeholder={`Message #${channel.name}`} value={text}
-                        aria-label={`Message #${channel.name} ${audience}`} readOnly={sending}
+                    <textarea ref={editor} rows={1} placeholder={`Message ${place}`} value={text}
+                        aria-label={`Message ${place} ${audience}`} readOnly={sending}
                         onChange={e => write(e.target.value)}
                         onKeyDown={e => {
                             handleSubmitKey(e, submit);

@@ -301,6 +301,22 @@ defmodule Intercord.Gateway.MemberStoreTest do
     assert :bob in Enum.take(served(5), 2)
   end
 
+  test "a check of the gateway does not wait behind the member's own requests" do
+    fake(store(), true)
+    assert {:ok, _} = MemberStore.request(%{op: "auth", session: "ann", member: "ann"})
+
+    held(fn ->
+      ask(for n <- 1..20, do: {:read, %{op: "history", session: "ann", n: n}})
+      command = %{op: "directory", session: "ann"}
+      test = self()
+      spawn_link(fn -> send(test, {:served, :check, MemberStore.check(command)}) end)
+      assert eventually(fn -> waits?(:check, command) end)
+    end)
+
+    # Others wait for its answer.
+    assert :check in Enum.take(served(21), 2)
+  end
+
   test "bearers that nobody knows share one place in the line and are forgotten with the worker" do
     pid = store()
     fake(pid, true)
@@ -476,6 +492,9 @@ defmodule Intercord.Gateway.MemberStoreTest do
   # Windows cannot start a script as a worker.
   @unix_only if match?({:win32, _}, :os.type()), do: "needs a Unix shell", else: false
 
+  # Tries of 10 ms, for waits in which Node has to start. A busy machine can need seconds for that.
+  @start 1_500
+
   # The store starts this file and sends it a ping, as in production.
   defp executable(mode) do
     node = System.find_executable("node") || flunk("node is required")
@@ -496,7 +515,7 @@ defmodule Intercord.Gateway.MemberStoreTest do
   end
 
   defp echoed do
-    answer = eventually(fn -> with({:error, _} <- MemberStore.request(%{op: "echo"}), do: nil) end, 500)
+    answer = eventually(fn -> with({:error, _} <- MemberStore.request(%{op: "echo"}), do: nil) end, @start)
     assert {:ok, %{"received" => received}} = answer
     Jason.decode!(received)
   end
@@ -522,6 +541,7 @@ defmodule Intercord.Gateway.MemberStoreTest do
       :persistent_term.erase({MemberStore, :polls})
       :persistent_term.erase({MemberStore, :message_mentions})
       :persistent_term.erase({MemberStore, :mention_counts})
+      :persistent_term.erase({MemberStore, :attachment_dimensions})
     end)
     started("icon")
 
@@ -532,23 +552,27 @@ defmodule Intercord.Gateway.MemberStoreTest do
           MemberStore.community_icon?(),
           MemberStore.pins?(),
           MemberStore.polls?(),
+          MemberStore.private_threads?(),
           MemberStore.message_mentions?(),
-          MemberStore.mention_counts?()
+          MemberStore.mention_counts?(),
+          MemberStore.attachment_dimensions?()
         ],
         &(&1 == known)
       )
     end
 
-    assert eventually(fn -> all?.(true) end, 500)
+    assert eventually(fn -> all?.(true) end, @start)
 
     executable("older")
     assert MemberStore.request(%{op: "exit"}) == {:error, 503}
     assert MemberStore.message_mentions?() == :unknown
     assert MemberStore.mention_counts?() == :unknown
+    assert MemberStore.attachment_dimensions?() == :unknown
     assert MemberStore.community_icon?() == :unknown
     assert MemberStore.pins?() == :unknown
     assert MemberStore.polls?() == :unknown
-    assert eventually(fn -> all?.(false) end, 500)
+    assert MemberStore.private_threads?() == :unknown
+    assert eventually(fn -> all?.(false) end, @start)
     assert MemberStore.request(%{op: "poll_vote", answers: []}) == {:error, 404}
     assert MemberStore.request(%{op: "message_page", with: ["polls"]}) == {:error, 404}
   end
@@ -558,7 +582,7 @@ defmodule Intercord.Gateway.MemberStoreTest do
     pid = started("other")
     assert eventually(fn -> :sys.get_state(pid).port end)
     # Its answer ends the connection, long before the time for a ping is over.
-    assert eventually(fn -> :sys.get_state(pid).port == nil end, 300)
+    assert eventually(fn -> :sys.get_state(pid).port == nil end, @start)
     assert MemberStore.request(%{op: "echo"}) == {:error, :not_sent}
   end
 

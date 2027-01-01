@@ -1,22 +1,26 @@
 //! One function for each collection, in alphabetical order. Each is named in
 //! the table in schema.rs.
 use super::{
-    Answer, Asked, Change, Consent, Details, ForumMessage, ForumWrite, Hash, InThread, Invited,
-    Logged, MemberStep, Mentioned, Message, MessageReceipt, Moderated, Origin, Owner, Person,
-    Polled, Reads, Settings, Shown, State, Survey, Thread, TimeoutStep, Transfer, Upload,
-    UploadReceipt,
+    Answer, Asked, Change, Consent, Details, EventChange, ForumMessage, ForumWrite, Hash, InThread,
+    Invited, Logged, MemberStep, Mentioned, Message, MessageReceipt, Moderated, Origin, Owner,
+    Person, Polled, Reads, ScheduledEvent, Settings, Shown, State, Survey, Thread, TimeoutStep,
+    Transfer, Upload, UploadReceipt,
 };
 use crate::{
     rows::{self, ActionEvent, ActionReceipt},
     worker::{
-        attachment, audit_log as log, automod, channel_commands, chat, community_icon,
-        community_settings, corrupt,
+        attachment,
+        attachment_dimensions::Dimensions,
+        audit_log as log, automod, channel_commands, chat, community_icon, community_settings,
+        corrupt, custom_emoji as emoji,
         forum::{self, Visibility, POST_CREATED, REPLY_CREATED, THREAD_UPDATED},
         invites, message_actions, message_changes, message_reactions as reactions, pairwise, pins,
         profiles::Profile,
-        read_state, role_commands, search_index,
+        read_state, role_commands, role_icon, scheduled_events, search_index,
         thread_members::{self, ADDED, LEFT, MENTIONED, REMOVED, STARTED},
-        upgrade, valid_id, MAX_GENERATION,
+        upgrade, valid_id,
+        webhooks::{self, Version, Webhook},
+        MAX_GENERATION,
     },
     Store,
 };
@@ -134,6 +138,17 @@ fn local(value: &str, prefix: &str) -> MongoResult<i64> {
         .ok_or_else(corrupt)?;
     require(number > 0 && value == format!("{prefix}{number}"))?;
     Ok(number)
+}
+
+pub(in crate::worker) fn attachment_dimensions(
+    survey: &mut Survey<'_>,
+    row: &Document,
+) -> MongoResult<()> {
+    let file = text(id(row)?, "attachment")?;
+    exact(row, &survey.key(&[("attachment", file.into())]))?;
+    Dimensions::from_row(row)?;
+    survey.measured.push(file.to_owned());
+    Ok(())
 }
 
 pub(in crate::worker) fn attachment_nonces(
@@ -344,9 +359,13 @@ pub(in crate::worker) fn audit(survey: &mut Survey<'_>, row: &Document) -> Mongo
         event @ (invites::CREATED | invites::REVOKED) => invite_event(survey, row, event)?,
         community_icon::EVENT => icon_event(survey, row)?,
         community_settings::EVENT => settings_event(survey, row)?,
+        emoji::EVENT => emoji_event(survey, row)?,
+        role_icon::EVENT => role_icon_event(survey, row)?,
         automod::EVENT => automod_event(survey, row)?,
         channel_commands::EVENT => channel_event(survey, row)?,
+        webhooks::EVENT => webhook_event(survey, row)?,
         role_commands::EVENT => role_event(survey, row)?,
+        scheduled_events::EVENT => scheduled_event(survey, row)?,
         role_commands::MEMBER_EVENT => member_role_event(survey, row)?,
         message_actions::DELETE_EVENT => deletion_event(survey, row)?,
         reactions::REMOVE_EVENT => removal_event(survey, row)?,
@@ -437,6 +456,19 @@ pub(in crate::worker) fn audit_log(survey: &mut Survey<'_>, row: &Document) -> M
     Ok(())
 }
 
+pub(in crate::worker) fn private_audit_log(
+    survey: &mut Survey<'_>,
+    row: &Document,
+) -> MongoResult<()> {
+    if !log::known(survey.layout.scope, row)? {
+        let problem = "actions that this version does not know";
+        survey.problem(log::PRIVATE_LOG, problem);
+    }
+    // Nobody could be shown an entry without its channel and thread.
+    text(row, "channel")?;
+    local(text(row, "target")?, "thread-").map(|_| ())
+}
+
 fn automod_event(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
     requested(survey, row, automod::EVENT)?;
     let revision = number(row, "revision")?;
@@ -452,6 +484,38 @@ fn automod_event(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
 
 pub(in crate::worker) fn automod_rules(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
     survey.automod_revision = automod::stored(survey.layout.scope, row)?.revision;
+    Ok(())
+}
+
+fn scheduled_event(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
+    requested(survey, row, scheduled_events::EVENT)?;
+    let receipt = scheduled_events::receipt(row)?;
+    let intent = text(row, "intent")?;
+    require(attachment::digest_text(intent))?;
+    let change = EventChange {
+        intent: intent.to_owned(),
+        live: receipt.live,
+        channel: receipt.channel.map(|channel| survey.name(&channel)),
+    };
+    let changes = survey.event_changes.entry(receipt.event).or_default();
+    changes.insert(receipt.revision, change);
+    Ok(())
+}
+
+pub(in crate::worker) fn scheduled_events(
+    survey: &mut Survey<'_>,
+    row: &Document,
+) -> MongoResult<()> {
+    let event = scheduled_events::stored(survey.layout.scope, row)?;
+    let interested = event.interested.iter();
+    let found = ScheduledEvent {
+        revision: event.revision,
+        intent: event.intent(),
+        creator: survey.name(&event.creator),
+        channel: event.channel().map(|channel| survey.name(channel)),
+        interested: interested.map(|member| survey.name(member)).collect(),
+    };
+    survey.events.insert(event.id().to_owned(), found);
     Ok(())
 }
 
@@ -566,6 +630,36 @@ fn icon_event(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
     require(attachment::digest_text(text(row, "intent")?))?;
     let sides = community_icon::receipt(row)?.map(|side| side.map(str::to_owned));
     survey.icon_changes.push((time(row, "createdAt")?, sides));
+    Ok(())
+}
+
+fn emoji_event(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
+    requested(survey, row, emoji::EVENT)?;
+    require(attachment::digest_text(text(row, "intent")?))?;
+    let (id, names) = emoji::receipt(row)?;
+    for (name, step) in names.into_iter().zip([-1, 1]) {
+        if let Some(name) = name {
+            let count = survey.emoji_names.entry((id, name.to_owned()));
+            *count.or_default() += step;
+        }
+    }
+    if names[0].is_none() {
+        let actor = survey.name(text(row, "actor")?);
+        survey.emoji_added.insert(id, actor);
+    }
+    Ok(())
+}
+
+fn role_icon_event(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
+    requested(survey, row, role_icon::EVENT)?;
+    require(attachment::digest_text(text(row, "intent")?))?;
+    let (role, sides) = role_icon::receipt(row)?;
+    let change = (
+        time(row, "createdAt")?,
+        sides.map(|side| side.map(str::to_owned)),
+    );
+    let changes = survey.role_icon_changes.entry(role.to_owned());
+    changes.or_default().push(change);
     Ok(())
 }
 
@@ -687,6 +781,38 @@ fn channel_event(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
         survey.deleted_channels.push(channel);
     }
     survey.channel_edits.push((before, after));
+    Ok(())
+}
+
+fn webhook_event(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
+    let action = text(row, "action")?;
+    if !["created", "updated", "renewed", "deleted"].contains(&action) {
+        survey.problem("audit", UNKNOWN_EVENT);
+        return Ok(());
+    }
+    requested(survey, row, webhooks::EVENT)?;
+    let webhook = text(row, "target")?;
+    let before = Version::from_receipt(row, "before")?;
+    let after = Version::from_receipt(row, "after")?;
+    let fits = match (&before, &after) {
+        (None, Some(_)) => action == "created",
+        // A new token changes nothing else.
+        (Some(before), Some(after)) if before == after => action == "renewed",
+        (Some(_), Some(_)) => action == "updated",
+        (Some(_), None) => action == "deleted",
+        (None, None) => false,
+    };
+    require(
+        fits && row.len() == 10
+            && attachment::digest_text(text(row, "intent")?)
+            && webhooks::valid_webhook_id(webhook),
+    )?;
+    if before.is_none() {
+        let maker = text(row, "actor")?.to_owned();
+        survey.webhook_makers.insert(webhook.to_owned(), maker);
+    }
+    let edit = (webhook.to_owned(), before, after);
+    survey.webhook_edits.push(edit);
     Ok(())
 }
 
@@ -845,6 +971,21 @@ pub(in crate::worker) fn channel_tombstones(
 pub(in crate::worker) fn chat_counters(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
     exact(row, &rows::key(survey.layout.scope))?;
     survey.counter = Some(chat::counter_values(row)?.0);
+    Ok(())
+}
+
+pub(in crate::worker) fn community_emoji(
+    survey: &mut Survey<'_>,
+    row: &Document,
+) -> MongoResult<()> {
+    let (found, picture) = emoji::stored(survey.layout.scope, row)?;
+    if picture.is_none() {
+        survey.problem("community_emoji", "emoji whose picture changed");
+    }
+    let creator = survey.name(&found.creator);
+    survey.emojis.push((found.id, creator, found.animated));
+    let count = survey.emoji_names.entry((found.id, found.name));
+    *count.or_default() -= 1;
     Ok(())
 }
 
@@ -1115,13 +1256,14 @@ pub(in crate::worker) fn message_changes(
 ) -> MongoResult<()> {
     let channel = text(id(row)?, "channel")?;
     let (marker, seq) = survey.layout.change(row, channel)?;
-    time(row, "createdAt")?;
+    let at = time(row, "createdAt")?;
     require(valid_id(channel))?;
     let logged = Logged {
         channel: survey.name(channel),
         change: marker.change,
         seq,
         deleted: text(row, "kind")? == "delete",
+        at,
     };
     survey.logged.push(logged);
     Ok(())
@@ -1470,10 +1612,28 @@ pub(in crate::worker) fn role_config(survey: &mut Survey<'_>, row: &Document) ->
     Ok(())
 }
 
+pub(in crate::worker) fn role_icons(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
+    let role = text(id(row)?, "role")?;
+    exact(row, &survey.key(&[("role", role.into())]))?;
+    require(valid_id(role))?;
+    let (icon, sound) = role_icon::stored(row)?;
+    if !sound {
+        survey.problem("role_icons", "an icon whose content changed");
+    }
+    survey.role_icons.insert(role.to_owned(), icon.to_owned());
+    Ok(())
+}
+
 /// Later versions may add fields, and steps that this one does not know.
 pub(in crate::worker) fn upgrades(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
     let (name, _) = upgrade::finished_step(row)?;
     exact(row, &survey.key(&[("upgrade", name.as_str().into())]))?;
     survey.upgrades.push(name);
+    Ok(())
+}
+
+pub(in crate::worker) fn webhooks(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
+    let webhook = Webhook::from_row(survey.layout.scope, row)?;
+    survey.webhooks.push(webhook);
     Ok(())
 }

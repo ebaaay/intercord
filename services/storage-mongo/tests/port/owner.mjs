@@ -8,6 +8,8 @@ import { request } from "node:http";
 import { createInterface } from "node:readline";
 import { json } from "node:stream/consumers";
 
+import { fail } from "./failure.mjs";
+
 const id = "0194ad36-298f-7b7a-aee5-a860e50fef23";
 const community = "/v1/communities/" + id;
 const messages = "/v1/channels/general/messages";
@@ -97,8 +99,5 @@ async function run() {
     }
 }
 
-// Rust reports only the expected phase. Print a status mismatch at most.
-run().then(() => process.exit(0), error => {
-    process.stdout.write("failed " + (error.stack ?? "").match(/owner\.mjs:\d+/)?.[0] + "\n");
-    process.exit(1);
-});
+// Rust reports the expected phase and the line that this prints.
+run().then(() => process.exit(0), error => fail(import.meta.url, error));

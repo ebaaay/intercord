@@ -6,6 +6,7 @@
 mod access;
 mod attachment;
 mod attachment_commands;
+mod attachment_dimensions;
 mod attachment_objects;
 mod audit_changes;
 mod audit_log;
@@ -22,6 +23,7 @@ mod chat_commands;
 mod community_icon;
 mod community_settings;
 mod config;
+mod custom_emoji;
 mod departure;
 mod directory;
 mod discord_guild;
@@ -48,7 +50,9 @@ mod polls;
 mod profiles;
 mod read_state;
 mod role_commands;
+mod role_icon;
 mod roles_ops;
+mod scheduled_events;
 pub mod schema;
 mod search;
 mod search_index;
@@ -58,6 +62,7 @@ mod thread_members;
 mod upgrade;
 mod verify;
 mod voice;
+mod webhooks;
 mod wire;
 mod wire_ids;
 mod word_filter;
@@ -203,6 +208,7 @@ const FEATURES: &[Feature] = &[
     chat_commands::FEATURE,
     community_icon::FEATURE,
     community_settings::FEATURE,
+    custom_emoji::FEATURE,
     departure::FEATURE,
     directory::FEATURE,
     forum_commands::FEATURE,
@@ -220,13 +226,16 @@ const FEATURES: &[Feature] = &[
     profiles::FEATURE,
     read_state::FEATURE,
     role_commands::FEATURE,
+    role_icon::FEATURE,
     roles_ops::FEATURE,
+    scheduled_events::FEATURE,
     search::FEATURE,
     search_index::FEATURE,
     session::FEATURE,
     thread_members::FEATURE,
     upgrade::FEATURE,
     voice::FEATURE,
+    webhooks::FEATURE,
 ];
 
 /// How `run_port` ended.

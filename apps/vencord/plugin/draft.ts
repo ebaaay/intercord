@@ -160,9 +160,12 @@ export function hasReplyTarget({ reply }: Draft, messages?: readonly Message[]) 
     return !!reply && !!messages?.some(message => message.id === reply.id);
 }
 
+// The host has no room for it, so nothing was stored.
+export class NoRoom extends Error {}
+
 // Only the message of an error survives desktop IPC.
 export function refusedByHost(error: unknown) {
-    return error instanceof Error && /\bUnexpected HTTP status 403\b/.test(error.message);
+    return error instanceof NoRoom || error instanceof Error && /\bUnexpected HTTP status 403\b/.test(error.message);
 }
 
 // Settle only this attempt, even if the channel is removed and reopened.
