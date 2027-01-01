@@ -31,14 +31,18 @@ defmodule Intercord.Gateway.VoiceSfuWire do
   @doc "The largest body in either direction."
   def max_frame, do: @max_frame
 
-  @doc "Encode one request for the community `{origin, community}`."
+  @doc """
+  Encode one request for the community `{origin, community}`. `{:error, :offer}` is the
+  client's fault and `{:error, :invalid}` the gateway's.
+  """
   def encode(id, scope, request) do
     with %{} = fields <- fields(request, scope),
          body = fields |> Map.merge(%{version: 1, id: id}) |> Jason.encode!(),
          true <- byte_size(body) <= @max_frame do
       {:ok, body}
     else
-      _ -> :error
+      :offer -> {:error, :offer}
+      _ -> {:error, :invalid}
     end
   end
 
@@ -49,8 +53,8 @@ defmodule Intercord.Gateway.VoiceSfuWire do
        )
        when is_boolean(muted) and is_boolean(deafened) do
     # The seat ID is inside the grant. The answer must name the same one.
-    if seat?(seat) and channel?(channel) and grant?(grant) and sdp?(sdp) do
-      %{
+    if seat?(seat) and channel?(channel) and grant?(grant) do
+      body = %{
         type: "open",
         origin: origin,
         community: community,
@@ -60,11 +64,13 @@ defmodule Intercord.Gateway.VoiceSfuWire do
         deafened: deafened,
         sdp: sdp
       }
+
+      if sdp?(sdp), do: body, else: :offer
     end
   end
 
   defp fields({:restart, seat, sdp}, _),
-    do: if(seat?(seat) and sdp?(sdp), do: %{type: "restart", seat_id: seat, sdp: sdp})
+    do: if(seat?(seat), do: if(sdp?(sdp), do: %{type: "restart", seat_id: seat, sdp: sdp}, else: :offer))
 
   defp fields({:renew, seat, grant}, _),
     do: if(seat?(seat) and grant?(grant), do: %{type: "renew", seat_id: seat, grant: grant})

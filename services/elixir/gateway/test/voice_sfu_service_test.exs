@@ -5,7 +5,7 @@ defmodule Intercord.Gateway.VoiceSfuServiceTest do
   """
   use ExUnit.Case, async: false
 
-  alias Intercord.Gateway.{MemberProof, VoiceGrant, VoiceLeases, VoiceSfu}
+  alias Intercord.Gateway.{MemberProof, VoiceCalls, VoiceClient, VoiceGrant, VoiceLeases, VoiceSfu, VoiceTurn}
 
   @moduletag :sfu_service
   @moduletag :capture_log
@@ -136,6 +136,57 @@ defmodule Intercord.Gateway.VoiceSfuServiceTest do
     assert_receive {:voice_sfu, {:closed, ^seat, :lost}}, 15_000
     assert VoiceSfu.settled() == :ok
     assert {:ok, %{seats: 0}} = VoiceSfu.health()
+  end
+
+  defp calls do
+    turn = %VoiceTurn{urls: ["turn:turn.example.org:3478?transport=udp"], secret: String.duplicate("a", 64)}
+    start_supervised!({VoiceCalls, config: @config, turn: turn})
+  end
+
+  defp sdp(seat), do: File.read!(Path.join(@fixtures, "chromium_#{seat}.sdp"))
+
+  # Joins right away, also in the millisecond in which the community was closed.
+  defp call(name, changes \\ %{}) do
+    pid = VoiceClient.start(name)
+    person = Map.take(changes[:person] || VoiceClient.person(), [:member, :session])
+    {:ok, lease, _} = VoiceClient.enter(pid, @scope, person, changes)
+    VoiceClient.run(pid, fn -> VoiceCalls.offer(lease.seat_id, changes[:sdp] || sdp(lease.seat)) end)
+    Map.merge(person, %{name: name, pid: pid, lease: lease})
+  end
+
+  test "calls open, replace and end real seats" do
+    calls()
+    call(:ann)
+    assert_receive {:ann, {:answer, "v=0" <> _}}, 5_000
+    bob = call(:bob)
+    assert_receive {:bob, {:answer, "v=0" <> _}}, 5_000
+    call(:eve, %{channel: "lounge", seat: "listen"})
+    assert_receive {:eve, {:answer, "v=0" <> _}}, 5_000
+    assert {:ok, %{seats: 3, rooms: 2}} = VoiceSfu.health()
+
+    # The SFU takes one seat of a member at a time, so the first is gone by then.
+    again = call(:again, %{person: %{bob | session: VoiceClient.person().session}, takeover: true})
+    assert_receive {:bob, {:closed, :replaced}}
+    assert_receive {:again, {:answer, _}}, 5_000
+    assert {:ok, %{seats: 3}} = VoiceSfu.health()
+
+    :ok = VoiceLeases.finish_review(@scope, [again.lease.token], nil)
+    assert_receive {:again, {:closed, :authority}}
+    assert VoiceSfu.settled() == :ok
+    assert {:ok, %{seats: 2}} = VoiceSfu.health()
+
+    call(:cat, %{sdp: String.replace(sdp("publish"), "a=sendonly", "a=inactive")})
+    assert_receive {:cat, {:closed, :protocol}}, 5_000
+
+    for _ <- 1..20 do
+      :ok = VoiceLeases.cancel_authority(@scope)
+      call(:dan)
+      assert_receive {:dan, {:answer, _}}, 5_000
+    end
+
+    for name <- [:ann, :eve], do: assert_received({^name, {:closed, :authority}})
+    assert VoiceSfu.settled() == :ok
+    assert {:ok, %{seats: 1}} = VoiceSfu.health()
   end
 
   defp until(done?) do

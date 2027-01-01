@@ -1,0 +1,102 @@
+defmodule Intercord.Gateway.VoiceCallsCase do
+  @moduledoc """
+  `VoiceCalls` with the real leases. The test plays the SFU and the worker, and
+  `VoiceClient` stands in for each socket.
+  """
+  use ExUnit.CaseTemplate
+
+  alias Intercord.Gateway.{VoiceCalls, VoiceClient, VoiceGrant, VoiceLeases, VoiceSfu, VoiceTurn}
+  import VoiceClient, only: [person: 0, run: 2]
+
+  @origin "https://intercord.test"
+  @scope {@origin, "community"}
+  @config %{origin: @origin, community: "community", key: :binary.copy(<<7>>, 32)}
+  @turn %VoiceTurn{urls: ["turn:turn.example.org:3478?transport=udp"], secret: String.duplicate("a", 64)}
+
+  using do
+    quote do
+      import Intercord.Gateway.VoiceCallsCase
+      import Intercord.Gateway.VoiceClient, only: [person: 0, run: 2]
+      alias Intercord.Gateway.{VoiceCalls, VoiceClient, VoiceLeases, VoiceSfu}
+
+      @scope {"https://intercord.test", "community"}
+    end
+  end
+
+  def options, do: [config: @config, turn: @turn]
+
+  setup do
+    start_supervised!(VoiceLeases)
+    sfu = start_sfu(self(), :sfu)
+    calls = start_supervised!({VoiceCalls, options()}, restart: :temporary)
+    {:ok, calls: calls, sfu: sfu}
+  end
+
+  @doc "An SFU that passes every request on to the test. It stops before the next test."
+  def start_sfu(test, id) do
+    parent = self()
+
+    play = fn ->
+      Process.register(self(), VoiceSfu)
+      send(parent, {:playing, self()})
+      play_sfu(test)
+    end
+
+    sfu = start_supervised!({Task, play}, id: id)
+    assert_receive {:playing, ^sfu}
+    sfu
+  end
+
+  defp play_sfu(test) do
+    receive do
+      {:"$gen_call", from, :subscribe} -> GenServer.reply(from, {:ok, self()})
+      {:"$gen_call", from, {:request, request}} -> send(test, {:sfu, from, request})
+      _ -> :ok
+    end
+
+    play_sfu(test)
+  end
+
+  def event(calls, event), do: send(calls, {:voice_sfu, event})
+  def settle(calls), do: :sys.get_state(calls)
+  def nothing_asked(calls), do: settle(calls) && refute_received({:sfu, _, _})
+
+  # A person in the room, with the slots at the SFU. `hears` and `heard_by` are
+  # `{seat, slot}` pairs.
+  def join(name, changes \\ %{}, hears \\ [], heard_by \\ []) do
+    seat = enter(name, changes)
+    offer(seat)
+    {from, request} = opened(seat)
+    answer(from, seat, hears, heard_by)
+    assert_receive {^name, {:answer, "answer"}}
+    Map.put(seat, :request, request)
+  end
+
+  def enter(name, changes \\ %{}) do
+    pid = VoiceClient.start(name)
+    person = changes[:person] || person()
+    assert {:ok, lease, ready} = VoiceClient.enter(pid, @scope, person, changes)
+    Map.merge(person, %{name: name, pid: pid, id: lease.seat_id, lease: lease, ready: ready})
+  end
+
+  def offer(seat, sdp \\ "offer"), do: run(seat.pid, fn -> VoiceCalls.offer(seat.id, sdp) end)
+  def flag(seat, flag, value), do: run(seat.pid, fn -> VoiceCalls.flag(seat.id, flag, value) end)
+
+  def opened(%{id: id}) do
+    assert_receive {:sfu, from, {:open, %{seat_id: ^id} = request}}
+    {from, request}
+  end
+
+  def answer(from, seat, hears \\ [], heard_by \\ []) do
+    places = &for {other, slot} <- &1, do: %{seat_id: other.id, slot: slot}
+    answer = %{seat_id: seat.id, expires_at: 9, sdp: "answer", hears: places.(hears), heard_by: places.(heard_by)}
+    GenServer.reply(from, {:ok, answer})
+  end
+
+  def claims(grant) do
+    {:ok, claims} = VoiceGrant.verify(VoiceGrant.public_key(@config), grant)
+    claims
+  end
+
+  def live?(seat), do: match?({:ok, _}, VoiceLeases.held(@scope, seat.lease.token))
+end
