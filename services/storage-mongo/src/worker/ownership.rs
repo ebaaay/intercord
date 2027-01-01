@@ -86,6 +86,7 @@ pub(super) const FEATURE: Feature = Feature {
         Collection {
             name: "ownership",
             required: false,
+            saved: true,
             indexes: &[],
             check: read::ownership,
         },
