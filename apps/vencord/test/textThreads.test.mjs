@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { message, page, thread, threads } from "./threadsFixture.mjs";
+import { alice, bob, message, page, refused, thread, threads } from "./threadsFixture.mjs";
 
 test("the list shows both kinds, older ones only on request, and opens a thread in place of the channel", async () => {
     const view = threads({ answers: { read: page(thread(1), [message(2), message(3)]) } });
@@ -80,6 +80,7 @@ test("a thread that the member has lost leaves nothing on the screen", async () 
         const view = threads({ answers: { read: page(thread(1), [message(2)]) } });
         view.lists.private = [thread(1)];
         await view.open(thread(1));
+        await view.write('"Repairs 1"', "Not sent");
         assert.equal(view.text("announced"), "fmsg-1,fmsg-2");
         const before = view.calls.length;
         await lost(view);
@@ -88,6 +89,10 @@ test("a thread that the member has lost leaves nothing on the screen", async () 
         assert.ok(by !== "the notice" || !view.calls.slice(before).some(([name]) => name === "read"), "A notice of the loss must not wait for another read");
         assert.ok(view.calls.some(([name]) => name === "unwatch"));
         assert.equal(view.state.menus, 1, "A menu of its messages must close");
+        // Its unsent text went with it.
+        view.answers.read = page(thread(1));
+        await view.open(thread(1));
+        assert.equal(view.ui.find('"Repairs 1"').props.value, "");
         assert.equal(view.state.lost, 0);
     }
 });
@@ -149,6 +154,27 @@ test("an idle client reads an announced thread once a minute, and at once after 
     assert.equal(reads(), before + 3);
 });
 
+test("a reply shows once, also when its answer got lost or an older read ends after it", async () => {
+    const view = threads({ answers: { read: page(thread(1)), reply: () => { throw new Error("Community request timed out"); } } });
+    view.lists.private = [thread(1)];
+    await view.open(thread(1));
+    await view.write('"Repairs 1"', "Here");
+    await view.press("send");
+    assert.equal(view.text("failed"), "unclear");
+    const stale = Promise.withResolvers();
+    view.answers.read = () => stale.promise;
+    await view.notice("refresh");
+    view.answers.read = page(thread(1), [message(2, "Here")]);
+    view.answers.reply = { thread: thread(1), message: message(2, "Here") };
+    await view.press("send");
+    stale.resolve(page(thread(1)));
+    await view.ui.settle();
+    assert.equal(view.text("messages"), "Only for us|Here");
+    const [first, second] = view.calls.filter(([name]) => name === "reply").map(([, , body]) => body);
+    assert.deepEqual(second, first, "The same text must keep its nonce");
+    assert.equal(view.ui.find('"Repairs 1"').props.value, "");
+});
+
 test("older replies go in above, and the first message only once they are all there", async () => {
     const view = threads({ answers: { read: (_id, _visit, cursor) => cursor ? page(thread(1), [message(2), message(3)]) : page(thread(1), [message(4), message(5)], "ftc1.x") } });
     view.lists.private = [thread(1)];
@@ -157,4 +183,54 @@ test("older replies go in above, and the first message only once they are all th
     await view.press("older idle");
     assert.equal(view.text("messages"), "Only for us|Text 2|Text 3|Text 4|Text 5");
     assert.ok(view.has("older end"));
+});
+
+test("closing again after an unclear close that took place is a new change", async () => {
+    const view = threads({ answers: { read: page(thread(1)), update: () => { throw new Error("Community request timed out"); } } });
+    view.lists.private = [thread(1)];
+    await view.open(thread(1));
+    await view.press("Thread Actions");
+    view.answers.read = page(thread(1, { archived: true }));
+    await view.press("Close Thread");
+    // An answer opens it again.
+    view.answers.read = page(thread(1), [message(2)]);
+    await view.notice("refresh");
+    view.answers.update = { thread: thread(1, { archived: true }) };
+    await view.press("Close Thread");
+    const [first, second] = view.calls.filter(([name]) => name === "update").map(([, , { nonce }]) => nonce);
+    assert.notEqual(first, second, "The old nonce would only bring back its old answer");
+});
+
+test("only who may close or lock a thread is offered it, and a repeated change keeps its nonce", async () => {
+    const offered = async (about, server) => {
+        const view = threads({ server, answers: { read: page(about) } });
+        view.lists.private = [about];
+        await view.open(about);
+        if (!view.has("Thread Actions")) return [];
+        await view.press("Thread Actions");
+        return ["Close Thread", "Open Thread", "Lock Thread", "Unlock Thread"].filter(view.has);
+    };
+    assert.deepEqual(await offered(thread(1)), ["Close Thread"]);
+    assert.deepEqual(await offered(thread(1, { locked: true })), []);
+    assert.deepEqual(await offered(thread(1, { authorId: bob })), []);
+    assert.deepEqual(await offered(thread(1, { authorId: bob, locked: true, archived: true }), { ownerId: alice }), ["Open Thread", "Unlock Thread"]);
+    assert.deepEqual(await offered(thread(1, { authorId: bob }), { members: [{ id: alice, name: "Alice", roles: [{ administrator: true }] }] }), ["Close Thread", "Lock Thread"]);
+    assert.deepEqual(await offered(thread(1), { ownerId: alice, timedOutUntil: 1 }), []);
+
+    const view = threads({ server: { ownerId: alice }, answers: { read: page(thread(1)), update: () => { throw new Error("Community request timed out"); } } });
+    view.lists.private = [thread(1)];
+    await view.open(thread(1));
+    await view.press("Thread Actions");
+    await view.press("Lock Thread");
+    assert.match(view.toasts.pop(), /Couldn’t confirm the change/);
+    view.answers.update = { thread: thread(1, { locked: true }) };
+    view.answers.read = page(thread(1, { locked: true }));
+    await view.press("Lock Thread");
+    const [first, second] = view.calls.filter(([name]) => name === "update").map(([, , body]) => body);
+    assert.deepEqual([first, second.locked], [second, true]);
+    assert.match(view.ui.text(), /This thread has been locked/);
+    assert.equal(view.ui.find('"Repairs 1"'), undefined, "Nobody writes in a locked thread");
+    view.answers.update = () => { throw refused; };
+    await view.press("Unlock Thread");
+    assert.match(view.toasts.pop(), /don’t have permission/);
 });
