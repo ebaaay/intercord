@@ -196,6 +196,12 @@ defmodule Intercord.Gateway.MemberStoreTest do
     assert %{port: ^port, current: nil} = :sys.get_state(pid)
   end
 
+  test "a Discord-shaped page with many mentions fits" do
+    fake(store(), true)
+    size = 3 * 1024 * 1024
+    assert {:ok, %{"fill" => _}} = MemberStore.request(%{op: "discord_messages", bytes: size})
+  end
+
   test "the largest picture fits both ways" do
     fake(store(), true)
     # 1,100,000 bytes as base64, with the other fields.
@@ -542,6 +548,7 @@ defmodule Intercord.Gateway.MemberStoreTest do
       :persistent_term.erase({MemberStore, :message_mentions})
       :persistent_term.erase({MemberStore, :mention_counts})
       :persistent_term.erase({MemberStore, :attachment_dimensions})
+      :persistent_term.erase({MemberStore, :discord_mentions})
     end)
     started("icon")
 
@@ -555,7 +562,8 @@ defmodule Intercord.Gateway.MemberStoreTest do
           MemberStore.private_threads?(),
           MemberStore.message_mentions?(),
           MemberStore.mention_counts?(),
-          MemberStore.attachment_dimensions?()
+          MemberStore.attachment_dimensions?(),
+          MemberStore.discord_mentions?()
         ],
         &(&1 == known)
       )
@@ -568,6 +576,7 @@ defmodule Intercord.Gateway.MemberStoreTest do
     assert MemberStore.message_mentions?() == :unknown
     assert MemberStore.mention_counts?() == :unknown
     assert MemberStore.attachment_dimensions?() == :unknown
+    assert MemberStore.discord_mentions?() == :unknown
     assert MemberStore.community_icon?() == :unknown
     assert MemberStore.pins?() == :unknown
     assert MemberStore.polls?() == :unknown
