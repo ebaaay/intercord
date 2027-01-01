@@ -70,8 +70,12 @@ table inet intercord_turn {
     set sources4 { type ipv4_addr; size 65535; flags dynamic; }
     set sources6 { type ipv6_addr; size 65535; flags dynamic; }
     set homes6 { type ipv6_addr; size 65535; flags dynamic; }
+    # The open TCP connections of everyone. The unit allows coturn 8192 files and 1 GB.
+    # Besides this many, all 800 relays fit, so a call over UDP always finds room.
+    set connected { typeof ct id; size 5000; flags dynamic,timeout; timeout 1m; gc-interval 100ms; }
     chain output {
         type filter hook output priority filter; policy accept;
+        tcp sport { 3478, 5349 } tcp flags & (fin | rst) != 0 delete @connected { ct id }
         oifname "icturn0" meta skuid $uid ip saddr $relay ip daddr $sfu meta l4proto udp accept
         oifname "icturn0" drop
         # Without the routing rules, packets for the SFU follow the default route.
@@ -88,6 +92,14 @@ table inet intercord_turn {
         tcp dport { 3478, 5349 } ct state new add @sources4 { ip saddr ct count over 64 } reject with tcp reset
         tcp dport { 3478, 5349 } ct state new add @sources6 { ip6 saddr & ffff:ffff:ffff:ffff:: ct count over 64 } reject with tcp reset
         tcp dport { 3478, 5349 } ct state new add @homes6 { ip6 saddr & ffff:ffff:ffff:ff00:: ct count over 256 } reject with tcp reset
+        # A connection takes its place when the sender has answered, not with its first
+        # packet or a repeated one. Otherwise forged addresses could take all places.
+        # Every later packet keeps the place, until either side closes the connection.
+        tcp dport { 3478, 5349 } tcp flags & (fin | syn | rst | ack) != syn ct state new reject with tcp reset
+        tcp dport { 3478, 5349 } tcp flags & syn != 0 accept
+        tcp dport { 3478, 5349 } tcp flags & rst != 0 delete @connected { ct id } accept
+        tcp dport { 3478, 5349 } ct state established update @connected { ct id } accept
+        tcp dport { 3478, 5349 } ct state established reject with tcp reset
     }
     chain forward {
         type filter hook forward priority filter; policy accept;
