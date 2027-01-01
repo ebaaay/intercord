@@ -47,14 +47,20 @@ test("after a 404 the picture named by the community's metadata is loaded", asyn
     assert.equal(ui.all(({ type }) => type === "img")[0].props.src, "data:image/png;base64,ABAB");
 });
 
-test("an account switch, a logout and switching the plugin off reach the pictures", () => {
+test("an account switch, a logout and switching the plugin off reach the pictures and the voice call", () => {
+    const ended = [], call = { accountId: "1", address };
     const kept = [], ui = createRuntime();
-    const { keepOnlyAccount } = ui.load("memberLifetime.ts", "", {
+    const { keepOnlyAccount, forgetCommunity } = ui.load("memberLifetime.ts", "", {
+        voice: { leaveIf: gone => ended.push(gone(call)) }, forgetInvite: stub, forgetUnreadBadges: stub,
         membership: undefined, dropDrafts: stub, keepInvitesOf: stub, keepUnreadBadgesOf: stub, keepIconsOf: account => kept.push(account)
     });
     keepOnlyAccount("2");
     keepOnlyAccount();
     assert.deepEqual(kept, ["2", undefined]);
+    keepOnlyAccount("1");
+    void forgetCommunity("other.example");
+    void forgetCommunity(address);
+    assert.deepEqual(ended, [true, true, false, false, true]);
 });
 
 test("the join prompt loads the picture before anyone joins", async () => {

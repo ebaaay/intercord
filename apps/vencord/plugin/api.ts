@@ -33,6 +33,7 @@ export const memberPolls = desktop?.pollVote ? desktop : undefined;
 export const memberPins = desktop?.pins ? desktop : undefined;
 export const memberSearch = desktop?.memberSearch;
 export const desktopIcon = desktop?.communityIcon;
+export const voiceNative = desktop?.voiceStart ? desktop : undefined;
 export const membership = desktop?.observe ? desktop : undefined;
 export type { MembershipObservation, MembershipStatus } from "./desktopMembership";
 export type { OwnershipConsent, OwnershipState, OwnershipTransfer } from "./membershipOwnership";

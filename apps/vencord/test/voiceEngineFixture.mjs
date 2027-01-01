@@ -8,13 +8,13 @@ export const ME = "m_" + "a".repeat(42) + "A", BO = "m_" + "b".repeat(42) + "A",
 export const turn = { urls: ["turn:turn.example.org:3478?transport=udp"], username: "1798300000:label", credential: "c2FtcGxlLWNyZWRlbnRpYWw=", expires_in_ms: 1 };
 export const person = (member, slot, more) => ({ member, muted: false, deafened: false, slot, ...more });
 
-class Track extends EventTarget {
+export class Track extends EventTarget {
     enabled = true;
     readyState = "live";
     stop() { this.readyState = "ended"; }
 }
 
-class Peer {
+export class Peer {
     connectionState = "new";
     transceivers = [];
     offers = [];
