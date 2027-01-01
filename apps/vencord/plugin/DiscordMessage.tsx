@@ -25,6 +25,7 @@ import { plainMarkup, webLink } from "./links";
 import { ChatMessage } from "./nativeMessage";
 import { addReaction, ReactionIcon, ReactionPicker, setReaction, type Reacting } from "./Reactions";
 import type { PinActions } from "./PinsPopout";
+import type { ReactionDetails } from "./ReactionsDialog";
 import type { Polling } from "./PollCard";
 import { useEndPoll } from "./EndPoll";
 import { hasRoom } from "./membershipReactions";
@@ -92,6 +93,7 @@ interface Props {
         self?: string;
         removeOthers?: boolean;
         react?: Reacting;
+        reactions?: ReactionDetails;
         pins?: PinActions;
         polls?: Polling;
     };
@@ -360,6 +362,7 @@ export function DiscordMessage(props: Props) {
         edit: edit ? () => setEditRequested(true) : undefined,
         remove: removable ? remove : undefined,
         react: react && (() => setPicking(true)),
+        reactions: actions?.reactions && { details: actions.reactions, message },
         pin: actions?.pins && { actions: actions.pins, message },
         endPoll,
         reply: actions?.reply && ((event?: { shiftKey?: boolean; }) => actions.reply?.(message, event)),
