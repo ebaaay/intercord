@@ -6,6 +6,7 @@
 mod access;
 mod attachment;
 mod attachment_commands;
+mod attachment_dimensions;
 mod attachment_objects;
 mod audit_changes;
 mod audit_log;

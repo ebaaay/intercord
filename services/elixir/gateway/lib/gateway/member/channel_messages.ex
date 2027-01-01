@@ -17,6 +17,9 @@ defmodule Intercord.Gateway.Member.ChannelMessages do
   @max_sequence Fields.max_sequence()
   @page 50
   @max_changes 100
+  # What the worker stores, as in services/media.
+  @max_side 16_384
+  @max_pixels 40_000_000
   # The worker's marker of the last change. Only the worker reads it.
   @marker ~r/\A[0-9a-f.]{1,64}\z/
 
@@ -73,6 +76,7 @@ defmodule Intercord.Gateway.Member.ChannelMessages do
          :ok <- pins_available(asked[:with] || []),
          :ok <- Polls.available("polls" in (asked[:with] || [])),
          :ok <- Mentions.available(MemberStore.message_mentions?(), "mentions" in (asked[:with] || [])),
+         :ok <- Mentions.available(MemberStore.attachment_dimensions?(), "dimensions" in (asked[:with] || [])),
          command = Map.merge(asked, %{op: "message_page", session: session, channel: channel}),
          {:ok, reply} <- MemberStore.request(command),
          true <- valid_page?(reply, asked[:before], asked[:since], asked[:with] || []) do
@@ -104,7 +108,7 @@ defmodule Intercord.Gateway.Member.ChannelMessages do
 
       "with=" <> value, {:ok, asked} when not is_map_key(asked, :with) ->
         extras = value |> URI.decode() |> String.split(",")
-        if Enum.all?(extras, &(&1 in ~w(reactions pins mentions polls))) and Enum.uniq(extras) == extras,
+        if Enum.all?(extras, &(&1 in ~w(reactions pins mentions dimensions polls))) and Enum.uniq(extras) == extras,
           do: {:cont, {:ok, Map.put(asked, :with, extras)}},
           else: {:halt, {:error, :bad_request}}
 
@@ -260,10 +264,27 @@ defmodule Intercord.Gateway.Member.ChannelMessages do
       {"pinned", pinned} -> "pins" in extras and pinned === true
       {"mentions", mentions} -> "mentions" in extras and Mentions.valid?(mentions)
       {"poll", poll} -> "polls" in extras and Polls.valid?(poll)
-    end) and valid_message?(message)
+    end) and valid_message?(if "dimensions" in extras, do: without_dimensions(message), else: message)
   end
 
   defp valid_row?(_, _), do: false
+
+  # Wrong ones stay, and then the message has a field too many.
+  defp without_dimensions(%{"attachments" => files} = message) when is_list(files) do
+    plain = fn
+      %{"width" => width, "height" => height} = file
+      when is_integer(width) and width in 1..@max_side and is_integer(height) and height in 1..@max_side and
+             width * height <= @max_pixels ->
+        Map.drop(file, ["width", "height"])
+
+      file ->
+        file
+    end
+
+    %{message | "attachments" => Enum.map(files, plain)}
+  end
+
+  defp without_dimensions(message), do: message
 
   @doc "A message with the optional fields for replies and edits."
   def valid_message?(%{} = message) do
