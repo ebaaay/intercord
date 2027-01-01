@@ -4,13 +4,15 @@ defmodule Intercord.Gateway.Member.Forum do
 
   A write in a forum sends no live notice. Every connected client would get it, and
   its timing would show activity in forums and private threads they cannot see. In a
-  private thread of a text channel only its members and its watchers hear of one.
+  private thread of a text channel only its members and its watchers hear of one. A
+  thread that starts from a message changes that message for everybody who reads the
+  channel, so they do hear of it.
   """
 
   @behaviour Intercord.Gateway.MemberGateway
 
   alias Intercord.Gateway.{LiveFeed, MemberGateway, MemberProof, MemberStore, ThreadFeed}
-  alias Intercord.Gateway.Member.{Fields, ForumCursor, ThreadMembers}
+  alias Intercord.Gateway.Member.{ChannelMessages, Fields, ForumCursor, Mentions, ThreadMembers}
   import Intercord.Gateway.Member.Fields,
     only: [valid_id?: 1, valid_thread_id?: 1, valid_content?: 1, strictly_increasing?: 1]
 
@@ -24,17 +26,20 @@ defmodule Intercord.Gateway.Member.Forum do
   @minutes [60, 1_440, 4_320, 10_080]
 
   # A thread of a text channel says after how many minutes without activity it
-  # closes. Older clients refuse a field that they do not know, so only requests
-  # with `autoArchive=true` get it. That is the one parameter of a write.
+  # closes, and from which message it started. Older clients refuse a field that they
+  # do not know, so only requests with `autoArchive=true` and `source=true` get them.
+  # These are the only parameters of a write.
+  @asked %{"autoArchive=true" => "autoArchive", "source=true" => "sourceId"}
+
   @impl true
   def dispatch(%{query_string: query} = conn, config, method, path) do
-    {asked, rest} = query |> String.split("&") |> Enum.split_with(&(&1 == "autoArchive=true"))
+    {asked, rest} = query |> String.split("&") |> Enum.split_with(&is_map_key(@asked, &1))
 
-    if length(asked) > 1 or (query != "" and ("" in rest or (method != "GET" and rest != []))) do
+    if Enum.uniq(asked) != asked or (query != "" and ("" in rest or (method != "GET" and rest != []))) do
       {:error, 400}
     else
       with {:ok, response} <- serve(%{conn | query_string: Enum.join(rest, "&")}, config, method, path),
-           do: {:ok, if(asked == [], do: without_minutes(response), else: response)}
+           do: {:ok, without(response, Map.values(Map.drop(@asked, asked)))}
     end
   end
 
@@ -73,7 +78,8 @@ defmodule Intercord.Gateway.Member.Forum do
              {:ok, fields} <- body(conn),
              {:ok, command} <- forum_post_command(fields, session, channel),
              :ok <- invitable_known(command),
-             {:ok, response} <- MemberStore.request(command),
+             :ok <- source_known(command),
+             {:ok, response} <- request_post(command, config),
              true <- valid_forum_post_response?(response, command, author) do
           tell_members(config, auth, response["thread"], response["starter"])
           {:ok, Map.drop(response, ["ok", "replay"])}
@@ -150,6 +156,10 @@ defmodule Intercord.Gateway.Member.Forum do
 
   defp tell_members(_, _, _, _), do: :ok
 
+  @doc "Whether this is a complete thread that started from the message."
+  def started_from?(%{"sourceId" => message} = thread, message), do: valid_forum_thread?(thread)
+  def started_from?(_, _), do: false
+
   @doc """
   Tell sockets that watch this thread that it changed, or may have. Only a private
   thread of a text channel can be watched, so nobody hears of another.
@@ -163,14 +173,14 @@ defmodule Intercord.Gateway.Member.Forum do
     result
   end
 
-  defp without_minutes(%{"threads" => threads} = response) when is_list(threads),
-    do: %{response | "threads" => Enum.map(threads, &without_minutes/1)}
+  defp without(%{"threads" => threads} = response, fields) when is_list(threads),
+    do: %{response | "threads" => Enum.map(threads, &without(&1, fields))}
 
   # The pages of a thread have atoms as keys.
-  defp without_minutes(%{thread: thread} = page), do: %{page | thread: Map.delete(thread, "autoArchive")}
-  defp without_minutes(%{"thread" => thread} = value), do: %{value | "thread" => Map.delete(thread, "autoArchive")}
+  defp without(%{thread: thread} = page, fields), do: %{page | thread: Map.drop(thread, fields)}
+  defp without(%{"thread" => thread} = value, fields), do: %{value | "thread" => Map.drop(thread, fields)}
 
-  defp without_minutes(value), do: value
+  defp without(value, _), do: value
 
   # The cursor names its member, so the session is resolved before the cursor is
   # checked. A cursor for someone else never reaches the thread.
@@ -330,14 +340,16 @@ defmodule Intercord.Gateway.Member.Forum do
   defp put_optional(map, key, value), do: Map.put(map, key, value)
 
   defp forum_post_command(fields, session, channel)
-       when is_map(fields) and map_size(fields) in 4..7 do
+       when is_map(fields) and map_size(fields) in 4..8 do
     with %{"nonce" => nonce, "title" => title, "tags" => tags, "content" => content} <- fields,
          true <-
-           Enum.all?(Map.keys(fields), &(&1 in ["nonce", "title", "tags", "content", "visibility", "invitable", "autoArchive"])),
+           Enum.all?(Map.keys(fields), &(&1 in ["nonce", "title", "tags", "content", "visibility", "invitable", "autoArchive", "source"])),
          {:ok, visibility} <- optional_visibility(fields, 422),
          invitable = fields["invitable"],
          true <- not Map.has_key?(fields, "invitable") or (is_boolean(invitable) and visibility == "private"),
          true <- Map.get(fields, "autoArchive", 60) in @minutes,
+         # Everybody who reads the channel sees such a thread at its message.
+         true <- not Map.has_key?(fields, "source") or (ChannelMessages.message_id?(fields["source"]) and visibility != "private"),
          true <- valid_id?(nonce),
          true <- valid_forum_title?(title),
          true <- is_list(tags) and length(tags) <= 20,
@@ -348,6 +360,7 @@ defmodule Intercord.Gateway.Member.Forum do
          tags: tags, content: content}
        |> put_optional(:visibility, visibility)
        |> put_optional(:invitable, invitable)
+       |> put_optional(:source, fields["source"])
        |> put_optional(:auto_archive, fields["autoArchive"])}
     else
       _ -> {:error, 422}
@@ -362,6 +375,18 @@ defmodule Intercord.Gateway.Member.Forum do
   end
 
   defp invitable_known(_), do: :ok
+
+  # So does one that cannot tell readers of the channel about the thread.
+  defp source_known(%{source: _}) do
+    with {:error, 404} <- Mentions.available(MemberStore.message_threads?(), true), do: {:error, 422}
+  end
+
+  defp source_known(_), do: :ok
+
+  defp request_post(%{source: _, channel: channel} = command, config),
+    do: command |> MemberStore.request() |> ChannelMessages.announce(config, channel, :update)
+
+  defp request_post(command, _), do: MemberStore.request(command)
 
   defp forum_reply_command(fields, session, thread)
        when is_map(fields) and map_size(fields) == 2 do
@@ -455,6 +480,7 @@ defmodule Intercord.Gateway.Member.Forum do
       valid_forum_thread?(thread) and valid_forum_message?(starter) and
       thread["channelId"] == command.channel and thread["authorId"] == author and
       thread["visibility"] == Map.get(command, :visibility, "public") and
+      thread["sourceId"] == command[:source] and
       Map.get(command, :invitable, thread["invitable"]) == thread["invitable"] and
       Map.get(command, :auto_archive, thread["autoArchive"]) == thread["autoArchive"] and
       starter["authorId"] == author and starter["id"] == thread["starterId"] and
@@ -592,6 +618,10 @@ defmodule Intercord.Gateway.Member.Forum do
   # Threads of text channels have this, except those from before the host's upgrade.
   defp valid_forum_thread?(%{"autoArchive" => minutes} = value) when minutes in @minutes,
     do: valid_forum_thread?(Map.delete(value, "autoArchive"))
+
+  # Only a public thread of a text or announcement channel has this.
+  defp valid_forum_thread?(%{"sourceId" => source, "visibility" => "public"} = value),
+    do: ChannelMessages.message_id?(source) and valid_forum_thread?(Map.delete(value, "sourceId"))
 
   # Only a private thread of a text channel has this.
   defp valid_forum_thread?(%{"invitable" => invitable, "visibility" => "private"} = value) when is_boolean(invitable),

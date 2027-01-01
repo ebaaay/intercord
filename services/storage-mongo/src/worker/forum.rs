@@ -7,6 +7,7 @@ use super::{
     DateTime, Document, Failure, Layout, MongoResult, Reply, Store,
 };
 use super::{
+    message_changes::Change,
     text_threads,
     thread_archive::{self, AutoArchive},
     thread_members::AT_ONCE,
@@ -283,7 +284,7 @@ pub(super) struct MessageRow {
 impl ThreadRow {
     /// Show the thread as it is at this time. What the row says about it only
     /// changes with the next write.
-    fn close_by(&mut self, now: DateTime) {
+    pub(super) fn close_by(&mut self, now: DateTime) {
         self.archived |= self.auto_archive.is_some_and(|auto| auto.passed(now));
     }
 
@@ -1367,12 +1368,14 @@ impl Store<'_> {
         let starter_value = self.message_value(&starter)?;
         let core = json!({"ok": true, "thread": summary, "starter": starter_value});
         self.advance(session, seen, doc! {"next": starter_seq - seen})?;
-        if let Some(key) = source_key {
+        if let Some((key, seq)) = source_key.zip(request.source) {
             self.db
                 .collection::<Document>(text_threads::SOURCES)
                 .insert_one(doc! {"_id": key, "thread": &thread_id})
                 .session(&mut *session)
                 .run()?;
+            // Whoever shows the message learns of its thread as of an edit.
+            self.record_change(session, &entry.id, seq.0, Change::Update, now)?;
         }
         self.db
             .collection::<Document>("forum_threads")

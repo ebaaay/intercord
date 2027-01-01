@@ -186,3 +186,17 @@ assert %{"thread" => %{"autoArchive" => 1_440}} =
          request.("ann", "POST", list <> asked, short |> Map.delete(:autoArchive) |> Map.put(:nonce, "day"), 200)
 
 request.("ann", "POST", "/forums/help/threads", %{short | nonce: "forum"}, 422)
+
+# A public thread from a message: everybody who reads the channel sees it there.
+assert %{"messageThreads" => %{"version" => 1}} = request.("ann", "GET", "", nil, 200)
+messages = "/channels/general/messages"
+%{"id" => said} = request.("owner", "POST", messages, %{nonce: "said", content: "A question"}, 200)
+from = %{nonce: "from", title: "Answers", tags: [], content: "Here", source: said}
+assert %{"thread" => %{"sourceId" => ^said, "id" => from_id}} = request.("ann", "POST", list <> "?source=true", from, 200)
+refute is_map_key(request.("ann", "POST", list, from, 200)["thread"], "sourceId")
+request.("bob", "POST", list, %{from | nonce: "second"}, 409)
+request.("bob", "POST", list, %{from | nonce: "nowhere", source: "msg-999"}, 404)
+request.("bob", "POST", "/forums/nowhere/threads", %{from | nonce: "hidden"}, 403)
+shown = request.("cara", "GET", messages <> "?with=threads", nil, 200)
+assert [^from_id] = for(%{"thread" => %{"id" => id}} <- shown["messages"], do: id)
+refute Enum.any?(request.("cara", "GET", messages, nil, 200)["messages"], &is_map_key(&1, "thread"))

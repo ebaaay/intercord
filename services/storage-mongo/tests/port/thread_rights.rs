@@ -58,8 +58,13 @@ fn checked(port: &mut Port, seed: &str, channel: &str, thread: &str) -> Option<[
     });
     let mut private = start(seed, channel, &test_nonce(), None);
     private["visibility"] = json!("private");
+    // There a thread needs a message to start from, and each message takes one.
+    let source = (channel == "news").then(|| {
+        let said = ok(port, say("owner", channel, &test_nonce(), "Source"));
+        said["message"]["id"].as_str().unwrap().to_owned()
+    });
     let done = [
-        start(seed, channel, &test_nonce(), None),
+        start(seed, channel, &test_nonce(), source.as_deref()),
         private,
         forum_reply(seed, thread, &test_nonce(), "Text"),
         forum_update(seed, thread, &test_nonce(), None, Some(false), None),
@@ -109,9 +114,8 @@ fn the_directory_says_what_the_commands_do_with_threads() {
     let (yes, no) = (true, false);
     let ann = [
         Some([yes; 4]),
-        // An announcement channel has no private threads, and a public one takes a
-        // message to start from.
-        Some([no, no, yes, yes]),
+        // An announcement channel has no private threads.
+        Some([yes, no, yes, yes]),
         Some([no; 4]),
         // Starting a thread is also writing in it.
         Some([no; 4]),
@@ -127,7 +131,7 @@ fn the_directory_says_what_the_commands_do_with_threads() {
     bob[0] = Some([no, no, no, yes]);
     bob[2] = Some([yes; 4]);
     let mut owner = [Some([yes; 4]); 10];
-    owner[1] = Some([no, no, yes, yes]);
+    owner[1] = Some([yes, no, yes, yes]);
     for (seed, expected) in [("owner", owner), ("ann", ann), ("bob", bob)] {
         for ((channel, thread), expected) in CHANNELS.iter().zip(&threads).zip(expected) {
             let found = checked(&mut port, seed, channel.0, thread);
@@ -223,12 +227,12 @@ fn rights_follow_categories_roles_and_a_new_membership() {
         }
     };
     let (yes, no) = (true, false);
-    let plain = [[yes, yes, yes, no], [no, no, yes, no], [no; 4]];
+    let plain = [[yes, yes, yes, no], [yes, no, yes, no], [no; 4]];
     expect(&mut port, "ann", plain);
     expect(
         &mut port,
         "bob",
-        [[yes, no, yes, yes], [no, no, yes, yes], [no; 4]],
+        [[yes, no, yes, yes], [yes, no, yes, yes], [no; 4]],
     );
 
     // One role takes writing away in the category and the other gives it back.
@@ -253,7 +257,7 @@ fn rights_follow_categories_roles_and_a_new_membership() {
     let both = json!([held(1, ANN, &["quiet"]), held(1, BOB, &["quiet", "loud"])]);
     ok(&mut port, roles(1, both));
     expect(&mut port, "ann", [[no; 4], [no; 4], [no; 4]]);
-    let loud = [[yes; 4], [no, no, yes, yes], [no; 4]];
+    let loud = [[yes; 4], [yes, no, yes, yes], [no; 4]];
     expect(&mut port, "bob", loud);
 
     // Whoever comes back has none of it until somebody gives it again.

@@ -228,6 +228,9 @@ defmodule Intercord.Gateway.Member.ThreadMembersTest do
           {%{textThreads: %{version: 1, rights: 1}, memberDirectory: 1, historyPagination: 1}, nil},
           {%{textThreads: %{version: 1, autoArchive: 1}}, nil},
           {%{textThreads: %{version: 1, autoArchive: 2}}, nil},
+          {%{textThreads: %{version: 1, messages: 1}}, nil},
+          {%{textThreads: %{version: 1, messages: 1}, messageActions: 1}, nil},
+          {%{textThreads: %{version: 1, messages: 2}, messageActions: 1}, nil},
           {%{textThreads: 1}, :invalid}
         ] do
       task = Task.async(fn -> get(request(), community()) end)
@@ -245,6 +248,10 @@ defmodule Intercord.Gateway.Member.ThreadMembersTest do
       # Not before the operator has upgraded the community.
       closes = if match?(%{textThreads: %{autoArchive: 1}}, flag), do: %{"version" => 1}
       if expected != :invalid, do: assert(json_response(result, 200)["threadAutoArchive"] == closes)
+
+      # A page shows the thread of a message, so the worker must have such pages.
+      shows = if match?(%{textThreads: %{messages: 1}, messageActions: 1}, flag), do: %{"version" => 1}
+      if expected != :invalid, do: assert(json_response(result, 200)["messageThreads"] == shows)
     end
   end
 

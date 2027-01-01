@@ -68,7 +68,7 @@ With `"threadRights": {"version": 1}` in the metadata, `?threadRights=true` adds
 
 | Field | What this member may do there |
 | --- | --- |
-| `canCreatePublicThreads` | Start a public thread (`CREATE_PUBLIC_THREADS`). `false` in an announcement channel for now, because that takes a message to start from and the routes do not take one yet |
+| `canCreatePublicThreads` | Start a public thread (`CREATE_PUBLIC_THREADS`). In an announcement channel only from a message |
 | `canCreatePrivateThreads` | Start a private thread (`CREATE_PRIVATE_THREADS`). Always `false` in an announcement channel |
 | `canSendInThreads` | Write in the threads that they see (`SEND_MESSAGES_IN_THREADS`). Starting one needs it too, so without it the first two are `false` |
 | `canManageThreads` | See, lock, close and change the threads of others, also private ones (`MANAGE_THREADS`) |

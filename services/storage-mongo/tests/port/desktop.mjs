@@ -150,6 +150,7 @@ async function ready(route, name) {
         privateThreads: { version: 1 },
         privateThreadNotices: { version: 1 },
         threadRights: { version: 1 },
+        messageThreads: { version: 1 },
         threadAutoArchive: { version: 1 },
         memberMentions: { version: 1 },
         memberMentionCounts: { version: 1 },
