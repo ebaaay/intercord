@@ -2,9 +2,9 @@
 
 Voice traffic reaches the SFU only through a TURN relay on the same host. This page is for the operator who runs that relay. It covers coturn, the private link behind it and the credentials that the gateway issues.
 
-**No host offers voice to its members yet.** Calls through this relay work in a [test with real browsers](../tools/voice-it/README.md), and a later release switches them on. The [voice contract](voice-chat.md) lists what is missing.
+**A host has no voice until you set it up.** It takes the relay, the voice service and three settings of the gateway. Without them nothing changes, also after an update. [Switch voice on](#switch-voice-on) has the order, and [Switch voice off](#switch-voice-off) the way back.
 
-**You decide whether and when to deploy this.** Nothing in Intercord opens a port, creates a DNS record, requests a certificate or starts the relay for you. Do none of that before a release says that voice is ready.
+**You decide whether and when to deploy this.** Nothing in Intercord opens a port, creates a DNS record, requests a certificate or starts the relay for you.
 
 > **Voice makes this host's real address public.** Members' apps send sound straight to it, so the relay's DNS name has to point at it, and anyone who knows the name can look the address up. The name is easy to find: public CAs publish the name in every certificate they issue. A proxy or tunnel in front of your website, such as Cloudflare's, does not carry this traffic and does not hide the address. Once people know it, they can find your rough location and send unwanted traffic to your connection. If you host at home, or if you rely on the proxy for protection, do not run voice on that host. Rent a small server for the whole community instead: the relay, the SFU and the gateway have to run on the same machine.
 
@@ -79,7 +79,7 @@ These steps need root, except where noted. Run them from the root of an Intercor
    install -o intercord-host -m 400 /etc/intercord-turn/secret /etc/intercord-turn/gateway-secret
    ```
 
-5. Add the [certificate](#certificate). The DNS name does not point at this host before step 8, so ask your CA for a DNS-01 challenge. It proves control of the name with a TXT record and needs no open port.
+5. Add the [certificate](#certificate). The DNS name does not point at this host before you [switch voice on](#switch-voice-on), so ask your CA for a DNS-01 challenge. It proves control of the name with a TXT record and needs no open port.
 
 6. Set up your firewall for the [ports](#ports) and check that it is active. Keep the public ports closed for now.
 
@@ -91,17 +91,76 @@ These steps need root, except where noted. Run them from the root of an Intercor
    journalctl -u intercord-turn
    ```
 
-8. When you decide to offer voice, take these steps in this order.
-
-   1. Create the DNS record for the name in `INTERCORD_TURN_REALM`. It must point straight at the public address. A record that goes through a proxy, such as Cloudflare's orange cloud, does not work.
-   2. Open the public [ports](#ports).
-   3. Let the relay start with the host: `systemctl enable intercord-turn-link intercord-turn`.
-   4. Install and start the [voice service](#install-the-voice-service).
-   5. Set the three [gateway variables](#gateway-settings) and restart the gateway.
+8. Install the [voice service](#install-the-voice-service). Nobody is offered voice yet, and nobody outside can reach the relay.
 
 The relay refuses to start if a setting, the secret or the certificate is missing. That is deliberate: coturn itself would start without a password when it finds no configuration. The journal names the setting.
 
-### Gateway settings
+## Switch voice on
+
+Before you start, tell your members what a call means for them. [What a call means for members](voice-chat.md#what-a-call-means-for-members) has words that you can use. You need a [community host](../deploy/host/README.md), everything from [Install](#install-on-debian-13), and these from outside:
+
+- **A public address that the host itself has,** or that forwards the [ports](#ports) to it. Members' apps connect to it directly, so everybody can find it.
+- **A DNS name for the relay,** such as `turn.example.org`, apart from the community's own name.
+- **Ports 3478 UDP, 3478 TCP and 5349 TCP** open to the internet.
+
+Take these steps in this order, as root. Each works without the later ones, so you can stop anywhere.
+
+1. Create the DNS record for the name in `INTERCORD_TURN_REALM`. It must point straight at the public address. A record that goes through a proxy, such as Cloudflare's orange cloud, does not work.
+2. Open the three ports in your firewall, and forward them if the host is behind a NAT.
+3. Let the relay and the voice service start with the host:
+
+   ```sh
+   systemctl enable --now intercord-turn-link intercord-turn intercord-sfu
+   ```
+
+4. Give the gateway its [three settings](#gateway-settings), with the name of your relay, and restart it. Leave out the last URL if the relay has no certificate.
+
+   ```sh
+   cat >>/etc/intercord-host/host.env <<'END'
+   INTERCORD_SFU_SOCKET=/run/intercord-sfu/control.sock
+   INTERCORD_TURN_SECRET_FILE=/etc/intercord-turn/gateway-secret
+   INTERCORD_TURN_URLS=turn:turn.example.org:3478?transport=udp,turn:turn.example.org:3478?transport=tcp,turns:turn.example.org:5349?transport=tcp
+   END
+   systemctl restart intercord-host
+   ```
+
+5. See whether it worked. The voice service says `the gateway connected`, and the gateway does not say `Voice is off`:
+
+   ```sh
+   journalctl --no-pager -n 20 -u intercord-sfu -u intercord-host
+   ```
+
+The community now says that it has voice, and members' apps offer to join its voice channels. **The first call can start about a minute and a half after the restart,** because the gateway waits until no older decision about rights can be open. Until then the apps try again by themselves.
+
+Who may join is a matter of roles:
+
+- **A community made with this version or a later one** gives Connect and Speak to `@everyone`, as Discord does.
+- **An older community** gives them to nobody but the owner and administrators. No update changes that. Tick Connect and Speak for `@everyone` or another role in Server Settings, Roles.
+
+Then make a voice channel in Server Settings, Channels. To try it, call from two different networks, one of them a phone's. The guide cannot check your firewall and DNS record for you.
+
+**While the voice service or the relay is away,** the community still says that it has voice. Whoever joins sees that the voice server cannot be reached. Running calls end. In both cases the app tries again by itself for a few minutes, so a short restart does not take voice away from everybody.
+
+## Switch voice off
+
+1. Take the three settings away and restart the gateway. No new call can start, and running ones end within about ten seconds. The community no longer says that it has voice, and the apps no longer offer it. Channels and roles stay as they are.
+
+   ```sh
+   sed -i -E '/^INTERCORD_(SFU_SOCKET|TURN_SECRET_FILE|TURN_URLS)=/d' /etc/intercord-host/host.env
+   systemctl restart intercord-host
+   ```
+
+2. Close the three ports in the firewall and the NAT, and remove the DNS record. Your address may stay in old records of others.
+3. Stop the services:
+
+   ```sh
+   systemctl disable --now intercord-sfu intercord-turn
+   systemctl disable --now intercord-turn-link
+   ```
+
+To switch it on again, repeat the steps above. To delete the programs too, go on with [Remove](#remove).
+
+## Gateway settings
 
 | Variable | Value |
 | --- | --- |
@@ -112,7 +171,7 @@ The relay refuses to start if a setting, the secret or the certificate is missin
 INTERCORD_TURN_URLS=turn:turn.example.org:3478?transport=udp,turn:turn.example.org:3478?transport=tcp,turns:turn.example.org:5349?transport=tcp
 ```
 
-With the host guide, these lines go into `/etc/intercord-host/host.env`. Each URL needs its port and transport. The secret file must have mode `0400` and must not be a symbolic link. The gateway also needs `INTERCORD_SFU_SOCKET=/run/intercord-sfu/control.sock`, the path of the [voice service's socket](sfu-protocol.md). If one of the three is missing or wrong, voice stays off, the gateway says so once in its log, and the rest of it keeps working.
+With the host guide, these lines go into `/etc/intercord-host/host.env`. Each URL needs its port and transport. The secret file must have mode `0400` and must not be a symbolic link. The gateway also needs `INTERCORD_SFU_SOCKET=/run/intercord-sfu/control.sock`, the path of the [voice service's socket](sfu-protocol.md). If one of the three is missing, or a TURN setting is wrong, voice stays off, the gateway says so once in its log, and the rest of it keeps working. **`INTERCORD_SFU_SOCKET` is stricter:** if it is not an absolute path of at most 107 characters, the gateway does not start, and the community is offline until you correct it.
 
 ## Certificate
 
@@ -124,7 +183,7 @@ install -m 640 -g intercord-turn privkey.pem /etc/intercord-turn/tls/key.pem
 systemctl reload intercord-turn
 ```
 
-A reload keeps calls connected. To run without TLS, set `INTERCORD_TURN_CERT=none`, remove the key line and leave out the `turns:` URL. Voice is encrypted between the member and the SFU either way. TLS here only helps on some networks, see [strict networks](#strict-networks).
+The last line is for a relay that already runs, and fails during the installation. A reload keeps calls connected. To run without TLS, set `INTERCORD_TURN_CERT=none`, remove the key line and leave out the `turns:` URL. Voice is encrypted between the member and the SFU either way. TLS here only helps on some networks, see [strict networks](#strict-networks).
 
 ## Change the secret
 
@@ -146,18 +205,15 @@ Someone who has the secret can make their own credentials and use your bandwidth
 
 ## Remove
 
-Go in this order, so that nobody is sent to a relay that is gone and no open port outlives it.
+First [switch voice off](#switch-voice-off), so that nobody is sent to a relay that is gone and no open port outlives it.
 
-1. Remove both `INTERCORD_TURN_` variables and `INTERCORD_SFU_SOCKET` from the gateway and restart it. Voice is now off. Then remove the voice service with `deploy/sfu/intercord-sfu.sh remove`.
-2. Close the public ports in the firewall and the NAT, and remove the DNS record.
-3. Stop the relay, then its link. Stopping the link also stops an SFU that is bound to it.
+1. Remove the voice service.
 
    ```sh
-   systemctl disable --now intercord-turn
-   systemctl disable --now intercord-turn-link
+   deploy/sfu/intercord-sfu.sh remove
    ```
 
-4. Remove the files and the user.
+2. Remove the files and the user of the relay.
 
    ```sh
    rm /etc/systemd/system/intercord-turn.service /etc/systemd/system/intercord-turn-link.service
@@ -218,7 +274,6 @@ Then install it as root, after the [community host](../deploy/host/README.md) an
 
 ```sh
 deploy/sfu/intercord-sfu.sh install services/sfu/target/release/intercord-sfu
-systemctl enable --now intercord-sfu
 ```
 
 `install` makes the user `intercord-sfu` and writes `/etc/intercord-sfu/config.json` from the settings of the host and the relay. It asks the gateway for its public key, which the service needs to check who may speak. The private key stays with the gateway. Run the same command again for an update, and after a change of the community's address, its keys or `INTERCORD_TURN_LINK`. **An update ends current calls.** The apps come back by themselves.
@@ -239,4 +294,4 @@ mix deps.get --check-locked
 deploy/coturn/test/run.sh /path/to/coturn-build/turnserver
 ```
 
-`deploy/coturn/test/units.sh` installs the systemd units of the relay and checks them. `deploy/sfu/test/units.sh` does the same for the voice service, beside a real community host and the private link, without coturn and without a call. Both refuse to run anywhere except on a disposable CI runner. No real browser, member or public network is part of these checks. [tools/voice-it](../tools/voice-it/README.md) makes calls between real browsers through this relay configuration, without systemd.
+`deploy/coturn/test/units.sh` installs the systemd units of the relay and checks them. `deploy/sfu/test/units.sh` does the same for the voice service, beside a real community host and the private link, without coturn and without a call. `deploy/sfu/test/guide.sh` runs the commands of this page, from the installation to the removal, with both services and a real community host. All three refuse to run anywhere except on a disposable CI runner. No real browser, member or public network is part of these checks. [tools/voice-it](../tools/voice-it/README.md) makes calls between real browsers through this relay configuration, without systemd.

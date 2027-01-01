@@ -1,6 +1,17 @@
 # Voice chat contract
 
-This document defines the first voice slice for Intercord. It is a control plane and deployment contract. It does not claim that Intercord has shipped a voice client, SFU or TURN service.
+This document defines voice calls in Intercord: what the host, the voice service and the app promise each other. A host has voice only if its operator has [set it up](voice-turn.md#switch-voice-on).
+
+## What a call means for members
+
+In plain words, for the page where you tell people about your community:
+
+- **The host can hear the call.** The sound is encrypted on its way between you and the host, so your network and strangers cannot listen. The host itself decrypts it to pass it on to the others. Whoever runs the host could listen or record, and you would not notice. This is not end-to-end encryption. Discord and the people who make Intercord are not part of the call.
+- **No sound is stored.** Intercord has no recording. The voice service passes the sound on and forgets it, and writes none of it to a disk or a log, also when it crashes. Anybody in the call can still record what they hear.
+- **Who was in a call is not stored either.** The host keeps in memory who is in which voice channel, who is muted and who speaks, as long as the call runs. Everybody in the channel sees that. There is no history of calls and no entry in the database or the audit log.
+- **The host sees your internet address.** Your app connects straight to the host's relay for the sound. The other people in the call do not see your address. The relay does not know your name or Discord account, but it runs on the same machine as the rest, so the operator can put the two together. Its log leaves your address out, with [a few exceptions](voice-turn.md#what-the-relay-can-see). A firewall or provider of the operator may keep addresses in logs of its own.
+- **After a kick or ban** the member's sound stops at once, and a moderator can learn that the member was in some call within the last minute, but not in which channel.
+- **Your microphone** opens when you click a voice channel to join it and closes when you leave. The panel above your account shows a running call the whole time.
 
 ## Privacy model
 
@@ -31,7 +42,7 @@ A member-capable community may advertise this exact optional capability.
 
 A client offers voice only when `voiceChat` has exactly this value. Any other value means that the community has no voice for this client. It does not affect the rest of the community or the member session.
 
-The gateway sends it when the operator has set up both the SFU and the relay, and then it also runs the calls. It does not depend on whether the SFU answers now, neither at the start nor later. A client ends its call for good when the capability is gone, so a short restart of the SFU would otherwise throw everybody out. While the SFU is away, a `join` is `closed` as `unavailable`, and the client tries again. Without the settings, or with a wrong one, the key is missing and the voice socket answers 404.
+The gateway sends it when the operator has set up both the SFU and the relay, and then it also runs the calls. It does not depend on whether the SFU answers now, neither at the start nor later. A client ends its call for good when the capability is gone, so a short restart of the SFU would otherwise throw everybody out. While the SFU is away, a `join` is `closed` as `unavailable`, and the client tries again. Without all three settings, or with a wrong TURN setting, the key is missing and the voice socket answers 404. With an `INTERCORD_SFU_SOCKET` that cannot be a path, the gateway does not start.
 
 `voiceChat` always describes version 1. A later version is advertised under its own key beside it, for example `voiceChatV2`, so a host can offer both and each client uses the newest key it knows. A host must not put another version under `voiceChat`, because clients released before this rule fail the whole community lookup when they see one.
 

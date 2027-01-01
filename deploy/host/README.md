@@ -59,7 +59,7 @@ Any user of a machine can take a free port and wait there for what was meant for
 
 **Memory.** The thumbnail service may use 512 MB for some seconds, one picture at a time. `intercord-db` may use 1 GB, with 0.25 GB of it as MongoDB's cache. With 256 members, the most that one community takes today, 100,000 messages, eight people reading and four uploading at once, MongoDB used 240 MB. For much more, raise both together: change the cache in `/etc/intercord-host/db.env` and the limit (`MemoryMax`) with `systemctl edit intercord-db`. A database that goes over its limit is ended and starts again by itself, and the gateway reconnects.
 
-**Voice calls** need two more services on this machine, the [relay and the voice service](../../docs/voice-turn.md). No release offers voice to members yet, so there is no reason to install them now. Installing the voice service adds the system user `intercord-host` to the group `intercord-voice`.
+**Voice calls** need two more services on this machine, the [relay and the voice service](../../docs/voice-turn.md). They are off until you [switch them on](../../docs/voice-turn.md#switch-voice-on), which makes the address of this machine public. Installing the voice service adds the system user `intercord-host` to the group `intercord-voice`.
 
 ## Look after it
 

@@ -9,7 +9,8 @@ on:
       - deploy/lib/**
       - deploy/web/**
       - deploy/sfu/**
-      - deploy/coturn/intercord-turn.sh
+      - deploy/coturn/**
+      - docs/voice-turn.md
       - docs/backup-and-restore.md
       - deploy/intercord-backup.*
       - deploy/intercord-web.service
@@ -17,7 +18,7 @@ on:
       - deploy/intercord-host.service
       - deploy/intercord-media*
       - deploy/intercord-sfu.service
-      - deploy/intercord-turn-link.service
+      - deploy/intercord-turn*
       - config/**
       - mix.exs
       - mix.lock
@@ -37,7 +38,8 @@ on:
       - deploy/lib/**
       - deploy/web/**
       - deploy/sfu/**
-      - deploy/coturn/intercord-turn.sh
+      - deploy/coturn/**
+      - docs/voice-turn.md
       - docs/backup-and-restore.md
       - deploy/intercord-backup.*
       - deploy/intercord-web.service
@@ -45,7 +47,7 @@ on:
       - deploy/intercord-host.service
       - deploy/intercord-media*
       - deploy/intercord-sfu.service
-      - deploy/intercord-turn-link.service
+      - deploy/intercord-turn*
       - config/**
       - mix.exs
       - mix.lock
@@ -141,3 +143,10 @@ jobs:
           sudo apt-get install -qq --no-install-recommends nftables iproute2
           sudo env "RUNNER_ENVIRONMENT=$RUNNER_ENVIRONMENT" "PATH=$RUNNER_TEMP/mongosh:$PATH" \
             deploy/sfu/test/units.sh "$RUNNER_TEMP/build" "$RUNNER_TEMP/mongod/mongod" "$PWD/services/sfu/target/release/intercord-sfu"
+      - name: The guide to voice, from the installation to the removal
+        if: matrix.half != 'host'
+        run: |
+          sudo apt-get install -qq --no-install-recommends pkg-config libssl-dev libevent-dev libsystemd-dev
+          deploy/coturn/build.sh "$RUNNER_TEMP/coturn"
+          sudo env "RUNNER_ENVIRONMENT=$RUNNER_ENVIRONMENT" "PATH=$RUNNER_TEMP/mongosh:$PATH" \
+            deploy/sfu/test/guide.sh "$RUNNER_TEMP/build" "$RUNNER_TEMP/mongod/mongod" "$PWD/services/sfu/target/release/intercord-sfu" "$RUNNER_TEMP/coturn"
