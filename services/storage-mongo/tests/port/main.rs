@@ -67,6 +67,7 @@ mod support;
 mod text_threads;
 mod thread_archive;
 mod thread_members;
+mod thread_rights;
 mod timeout_removal;
 mod timeout_rights;
 mod transfers;

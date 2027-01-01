@@ -76,6 +76,7 @@ defmodule Intercord.Gateway.Member.Directory do
           do: Map.merge(metadata, %{privateThreads: %{version: 1}, privateThreadNotices: %{version: 1}}),
           else: metadata
 
+      metadata = if policy.thread_rights, do: Map.put(metadata, :threadRights, %{version: 1}), else: metadata
       metadata = if policy.message_window, do: Map.put(metadata, :memberMessageWindow, %{version: 1}), else: metadata
       metadata = if policy.message_pins, do: Map.put(metadata, :memberPins, %{version: 1}), else: metadata
 
@@ -250,6 +251,8 @@ defmodule Intercord.Gateway.Member.Directory do
              message_pins: reply["messagePins"] === 1,
              message_polls: reply["messagePolls"] === 1,
              private_threads: match?(%{"private" => 1}, reply["textThreads"]),
+             # Only the directory has them.
+             thread_rights: directory === 1 and match?(%{"rights" => 1}, reply["textThreads"]),
              message_mentions: reply["messageMentions"] === 1,
              message_window: reply["messageWindow"] === 1,
              mention_counts: reply["mentionCounts"] === 1,

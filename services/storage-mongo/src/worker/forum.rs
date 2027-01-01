@@ -229,7 +229,11 @@ fn permissions(
     .map_err(|_| corrupt())
 }
 
-fn can_read(config: &Config, access: &Access<'_>, channel: &Channel) -> MongoResult<bool> {
+pub(super) fn can_read(
+    config: &Config,
+    access: &Access<'_>,
+    channel: &Channel,
+) -> MongoResult<bool> {
     let bits = permissions(config, access, &channel.id, Action::History)?;
     Ok(bits & (roles::VIEW_CHANNEL | roles::READ_MESSAGE_HISTORY)
         == (roles::VIEW_CHANNEL | roles::READ_MESSAGE_HISTORY))
@@ -980,8 +984,11 @@ impl Store<'_> {
             return Ok(Err(Failure::Denied));
         };
         let permitted = if text_threads::parent(entry) {
-            can_read(config, access, entry)?
-                && (!send || text_threads::holds(access, entry, roles::SEND_MESSAGES_IN_THREADS)?)
+            if send {
+                text_threads::may_write(access, entry)?
+            } else {
+                can_read(config, access, entry)?
+            }
         } else if entry.forum.is_none() || entry.kind != "forum" {
             false
         } else if send {
@@ -1211,12 +1218,7 @@ impl Store<'_> {
         {
             return Ok(Err(Failure::Invalid));
         }
-        let needed = if private {
-            roles::CREATE_PRIVATE_THREADS
-        } else {
-            roles::CREATE_PUBLIC_THREADS
-        };
-        if text && !text_threads::holds(access, entry, needed)? {
+        if text && !text_threads::may_start(access, entry, private)? {
             return Ok(Err(Failure::Denied));
         }
         let invitable = private.then(|| request.invitable.unwrap_or(true));
@@ -1811,7 +1813,7 @@ impl Store<'_> {
             if request.pinned.is_some() {
                 return Ok(Err(Failure::Invalid));
             }
-            manages = text_threads::holds(access, entry, roles::MANAGE_THREADS)?;
+            manages = text_threads::may_manage(access, entry)?;
             let moderates = request.locked.is_some() || request.invitable.is_some();
             if !manages && (moderates || thread.author != access.member) {
                 return Ok(Err(Failure::Denied));

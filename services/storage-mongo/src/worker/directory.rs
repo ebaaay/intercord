@@ -10,12 +10,13 @@ use super::{
     chat::exact_key,
     corrupt,
     dispatch::{member, After, Context, Feature, MemberCommand},
+    forum::Access,
     grants::Grant,
     mentions::may_mention_all,
     message_reactions::may_start,
     pairwise,
     profiles::Profile,
-    role_icon, rows,
+    role_icon, rows, text_threads,
     wire::{request, Digest},
     wire_ids::scoped_id,
     DateTime, Failure, Reply,
@@ -76,6 +77,10 @@ pub(super) struct Directory {
     /// The same for the icons of roles.
     #[serde(default, rename = "roleIcons")]
     pub role_icons: bool,
+    /// What the member may do with threads in text and announcement channels, for
+    /// the same reason. `ping` says that this worker knows it.
+    #[serde(default, rename = "threadRights")]
+    pub thread_rights: bool,
     /// The generation of every member, for a gateway that fills it into a
     /// command such as `thread_member`. It must not pass them on: to others than
     /// moderators they would say how often somebody left.
@@ -86,9 +91,9 @@ pub(super) struct Directory {
 request!(
     Directory,
     "directory",
-    optional: ["known", "profiles", "roleIds", "roleIcons", "generations"],
+    optional: ["known", "profiles", "roleIds", "roleIcons", "threadRights", "generations"],
     example: { "session": "b".repeat(64), "known": NOTHING.repeat(SECTIONS), "profiles": true,
-        "roleIds": true, "roleIcons": true, "generations": true }
+        "roleIds": true, "roleIcons": true, "threadRights": true, "generations": true }
 );
 
 fn known<'de, D: Deserializer<'de>>(input: D) -> Result<Option<String>, D::Error> {
@@ -479,6 +484,7 @@ fn directory_response(
     &Directory {
         profiles,
         role_ids,
+        thread_rights,
         role_icons,
         generations,
         ..
@@ -505,6 +511,13 @@ fn directory_response(
     let edit_roles = ctx.timed_out_until.is_none() && holds(roles::MANAGE_ROLES);
 
     let channels = visible_channels(&config, grant, bound);
+    let access = Access {
+        config: &config,
+        owner: &owner,
+        owner_generation,
+        member: &grant.member,
+        generation: grant.revision,
+    };
     let icons = if role_icons {
         store.role_icons(session, &config)?
     } else {
@@ -547,6 +560,11 @@ fn directory_response(
                 if role_ids && matches!(channel.kind.as_str(), "text" | "announcement") {
                     let all = may_mention_all(&config, (&grant.member, grant.revision), &owner, &channel.id)?;
                     value["canMentionAll"] = json!(all);
+                }
+                if thread_rights && text_threads::parent(channel) {
+                    for (name, given) in text_threads::rights(&access, channel)? {
+                        value[name] = json!(given);
+                    }
                 }
                 Ok(value)
             })

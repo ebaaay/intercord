@@ -6,7 +6,7 @@ alias Intercord.Gateway.{LiveFeed, MemberGateway, MemberStore, NoticeTurns, Thre
 %{"people" => people} = file |> File.read!() |> Jason.decode!()
 origin = System.fetch_env!("INTERCORD_ORIGIN")
 community = System.fetch_env!("INTERCORD_COMMUNITY_ID")
-config = %{executable: worker, origin: origin, community: community, key: :crypto.strong_rand_bytes(32)}
+config = %{executable: worker, origin: origin, community: community, issuer: "https://id.intercord.test", key: :crypto.strong_rand_bytes(32)}
 
 Application.put_env(:gateway, :membership, config)
 {:ok, _} = Application.ensure_all_started(:bandit)
@@ -90,6 +90,19 @@ list = "/forums/general/threads"
 start = %{nonce: "start", title: "Secret", tags: [], content: "Psst", visibility: "private"}
 empty = request.("cara", "GET", list <> "?visibility=private", nil, 200)
 request.("bob", "POST", list, start, 403)
+
+# The directory tells each of them that beforehand, if they ask.
+assert %{"threadRights" => %{"version" => 1}} = request.("ann", "GET", "", nil, 200)
+
+for {name, private, manage} <- [{"owner", true, true}, {"ann", true, false}, {"bob", false, false}] do
+  assert %{"head" => %{"channels" => [general, %{"id" => "help"} = help]}} =
+           request.(name, "GET", "/directory?threadRights=true", nil, 200)
+
+  rights = %{"canCreatePublicThreads" => true, "canCreatePrivateThreads" => private, "canSendInThreads" => true, "canManageThreads" => manage}
+  assert Map.take(general, Map.keys(rights)) == rights
+  assert %{"head" => %{"channels" => plain}} = request.(name, "GET", "/directory", nil, 200)
+  assert plain == [Map.drop(general, Map.keys(rights)), help]
+end
 
 assert %{"thread" => %{"id" => thread, "invitable" => true, "visibility" => "private"}} =
          made = request.("ann", "POST", list, start, 200)

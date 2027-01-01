@@ -561,6 +561,7 @@ defmodule Intercord.Gateway.MemberStoreTest do
           MemberStore.pins?(),
           MemberStore.polls?(),
           MemberStore.private_threads?(),
+          MemberStore.thread_rights?(),
           MemberStore.message_mentions?(),
           MemberStore.mention_counts?(),
           MemberStore.attachment_dimensions?(),
@@ -584,6 +585,7 @@ defmodule Intercord.Gateway.MemberStoreTest do
     assert MemberStore.pins?() == :unknown
     assert MemberStore.polls?() == :unknown
     assert MemberStore.private_threads?() == :unknown
+    assert MemberStore.thread_rights?() == :unknown
     assert eventually(fn -> all?.(false) end, @start)
     assert MemberStore.request(%{op: "poll_vote", answers: []}) == {:error, 404}
     assert MemberStore.request(%{op: "message_page", with: ["polls"]}) == {:error, 404}
