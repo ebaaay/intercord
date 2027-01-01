@@ -2,6 +2,7 @@
 //! bearers are in renewal.rs and grants.rs.
 use super::*;
 use mongodb::{
+    bson::Timestamp,
     options::{CollectionOptions, ReadConcern},
     sync::Collection,
 };
@@ -465,4 +466,295 @@ fn signing_out_while_every_command_is_stuck_is_not_forgotten() {
     fixture.fail_commands("off", doc! {});
     wait_for("the end was not stored", || !stored(&fixture, "a"));
     assert!(!live(&mut port, "a") && live(&mut port, "b"));
+}
+
+/// A commit waits for the disk, so a stranger must not be able to cause one.
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn signing_out_with_a_bearer_that_nobody_has_only_reads() {
+    let fixture = Fixture::create();
+    let mut port = Port::start(&fixture);
+    join(&mut port, 'a', "a");
+    fixture.fail_commands(
+        "alwaysOn",
+        doc! {"failCommands": ["commitTransaction"], "errorCode": 8000},
+    );
+    assert_eq!(port.send(sign_out("nobody")), json!({"ok":true}));
+    assert_eq!(port.send(sign_out("a"))["ok"], false);
+    fixture.fail_commands("off", doc! {});
+    wait_for("the end was not stored", || !stored(&fixture, "a"));
+}
+
+/// The gateway ends the calls of a sign-in for this answer.
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn a_sign_out_whose_commit_was_unclear_still_says_that_it_ended_one() {
+    let fixture = Fixture::create();
+    let mut port = Port::start(&fixture);
+    join(&mut port, 'a', "a");
+    let later = doc! {
+        "failCommands": ["commitTransaction"], "errorCode": 251,
+        "errorLabels": ["TransientTransactionError"]
+    };
+    let (once, gone) = (doc! {"times": 1}, || !stored(&fixture, "a"));
+    let request = sign_out("a");
+    let reply =
+        super::deadlines::lose_answer(&fixture, &mut port, 40_000, later, once, request, gone);
+    assert_eq!(reply, json!({"ok":true,"ended":true}));
+    assert!(!live(&mut port, "a"));
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn two_workers_have_the_same_sign_ins() {
+    let fixture = Fixture::create();
+    let mut port = Port::start(&fixture);
+    join(&mut port, 'a', "a-0");
+    let mut other = Port::start(&fixture);
+    assert!(live(&mut other, "a-0"));
+    // What one ends or replaces is so for the other one's next request.
+    assert_eq!(other.send(renew("a-0", "a-1"))["ok"], true);
+    assert!(live(&mut port, "a-1"));
+    port.reject(renew("a-0", "stolen"), "reused");
+    for seed in ["a-0", "a-1"] {
+        other.reject(auth(seed), ENDED);
+    }
+    for n in 2..12 {
+        let worker = if n % 2 == 0 { &mut port } else { &mut other };
+        let more = proof(&name('a'), &format!("a-{n}"), None);
+        assert_eq!(worker.send(more)["active"], true);
+    }
+    assert!(live(&mut port, "a-2") && live(&mut other, "a-2"));
+    assert_eq!(other.send(proof(&name('a'), "a-12", None))["active"], true);
+    assert!(!live(&mut port, "a-2") && live(&mut port, "a-3"));
+    assert_eq!(port.send(sign_out("a-3"))["ended"], true);
+    assert!(!live(&mut other, "a-3"));
+
+    // Both at once. A sign-out wins against any renewal, and never more than ten
+    // sign-ins are left.
+    for round in 0..10 {
+        let member = name(char::from(b'b' + round));
+        let seed = |what: &str| format!("{what}-{round}");
+        join(&mut port, char::from(b'b' + round), &seed("old"));
+        let request = renew(&seed("old"), &seed("new"));
+        thread::scope(|scope| {
+            scope.spawn(|| other.send(request));
+            if round % 2 == 0 {
+                thread::sleep(Duration::from_millis(u64::from(round)));
+            }
+            assert_eq!(port.send(sign_out(&seed("old")))["ended"], true);
+        });
+        for worker in [&mut port, &mut other] {
+            assert!(!live(worker, &seed("old")) && !live(worker, &seed("new")));
+        }
+        for n in 0..8 {
+            let more = proof(&member, &seed(&format!("more-{n}")), None);
+            assert_eq!(port.send(more)["active"], true);
+        }
+        thread::scope(|scope| {
+            for (worker, side) in [(&mut port, "left"), (&mut other, "right")] {
+                let (member, seed) = (&member, &seed);
+                scope.spawn(move || {
+                    for n in 0..3 {
+                        let more = proof(member, &seed(&format!("{side}-{n}")), None);
+                        assert_eq!(worker.send(more)["active"], true);
+                    }
+                });
+            }
+        });
+        let all = (0..8).map(|n| format!("more-{n}"));
+        let all = all.chain((0..3).flat_map(|n| [format!("left-{n}"), format!("right-{n}")]));
+        let left = all.filter(|what| live(&mut port, &seed(what))).count();
+        assert_eq!(left, 10, "round {round}");
+    }
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn a_clock_that_was_set_back_lets_nobody_stay_longer() {
+    let fixture = Fixture::create();
+    let mut port = Port::start(&fixture);
+    join(&mut port, 'a', "a");
+    join(&mut port, 'b', "b");
+    let rows = fixture.database().collection::<Document>("sign_ins");
+    // The times of a row that was written before the clock went back.
+    let ahead = |field: &str, ms: i64| {
+        let add = |value: &str| doc! {"$add": [value, ms]};
+        let sign_ins = doc! {"$map": {"input": "$sign_ins", "in": {"$mergeObjects": ["$$this",
+        {"ends": add("$$this.ends"), "expires": add(field)}]}}};
+        let last = doc! {"$add": ["$expires", if field == "$$this.expires" { ms } else { 0 }]};
+        let id = member_key(&name('a'));
+        rows.update_one(
+            doc! {"_id": id},
+            vec![doc! {"$set": {"sign_ins": sign_ins, "expires": last}}],
+        )
+        .run()
+        .checked();
+    };
+    ahead("$$this.expires", 60_000);
+    port.reject(auth("a"), ENDED);
+    // It is gone, and not only until the clock is right again.
+    assert!(!stored(&fixture, "a") && live(&mut port, "b"));
+
+    // The server's log knows a later time than the clock: nobody is left after a
+    // restart. Members can sign in again all the same.
+    let later = Timestamp {
+        time: (DateTime::now().timestamp_millis() / 1000 + 3_600) as u32,
+        increment: 1,
+    };
+    fixture.advance_time(later);
+    assert!(live(&mut port, "b"), "the running worker measures on");
+    drop(port);
+    let mut port = Port::start(&fixture);
+    assert!(!live(&mut port, "b"));
+    assert_eq!(port.send(proof(&name('b'), "b-2", None))["active"], true);
+    assert!(live(&mut port, "b-2"));
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn an_expired_row_lets_nobody_in_and_goes_by_itself() {
+    let fixture = Fixture::empty(&["enableTestCommands=1", "ttlMonitorSleepSecs=1"]);
+    assert!(fixture.open(COMMUNITY, fixture::NAME), "init failed");
+    let mut port = Port::start(&fixture);
+    join(&mut port, 'a', "a");
+    join(&mut port, 'b', "b");
+    let rows = fixture.database().collection::<Document>("sign_ins");
+    let past = DateTime::from_millis(DateTime::now().timestamp_millis() - 1);
+    let old = doc! {"$set": {"expires": past, "sign_ins.0.expires": past}};
+    rows.update_one(doc! {"_id": member_key(&name('a'))}, old)
+        .run()
+        .checked();
+    assert!(!live(&mut port, "a") && live(&mut port, "b"));
+    wait_for("the row is still there", || !stored(&fixture, "a"));
+    assert!(stored(&fixture, "b"));
+}
+
+/// Requests read the sign-in and write nothing about it, whatever they do.
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn ordinary_requests_store_nothing_about_the_sign_in() {
+    let fixture = Fixture::create();
+    let mut port = Port::start(&fixture);
+    join(&mut port, 'a', "a");
+    let before = rows(&fixture);
+    let entries = fixture.profiled(|| {
+        for request in [auth("a"), post("a", "hello"), history("a")] {
+            assert_eq!(port.send(request)["ok"], true);
+        }
+        let readers = json!({"op":"channel_readers","channel":"general","sessions":[hash("a")]});
+        assert_eq!(port.send(readers)["allowed"], json!([true]));
+    });
+    let of_sign_ins = |entry: &&Document| entry.get_str("ns") == Ok("intercord.sign_ins");
+    let found: Vec<_> = entries.iter().filter(of_sign_ins).collect();
+    assert_eq!(found.len(), 4);
+    for entry in found {
+        assert_eq!(entry.get_str("op"), Ok("query"));
+        assert_eq!(entry.get_i32("docsExamined"), Ok(1));
+    }
+    assert_eq!(rows(&fixture), before);
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn without_the_collection_a_restart_ends_every_sign_in() {
+    let fixture = Fixture::create();
+    let db = fixture.database();
+    db.collection::<Document>("sign_ins").drop().run().checked();
+    let steps = db.collection::<Document>("upgrades");
+    let step = doc! {"_id.upgrade": "stored-sign-ins"};
+    assert_eq!(steps.delete_one(step).run().checked().deleted_count, 1);
+    let mut port = Port::start(&fixture);
+    join(&mut port, 'a', "a");
+    assert_eq!(port.send(renew("a", "a-2"))["ok"], true);
+    assert!(live(&mut port, "a-2"));
+    // An upgrade while it runs changes nothing for this worker.
+    assert!(advice(&fixture).contains("signs all members out"));
+    super::upgrade::upgrade(&fixture);
+    check(&fixture, true);
+    assert!(live(&mut port, "a-2") && rows(&fixture).is_empty());
+    drop(port);
+    let mut port = Port::start(&fixture);
+    assert!(!live(&mut port, "a-2"));
+    assert_eq!(port.send(proof(&name('a'), "a-3", None))["active"], true);
+    drop(port);
+    assert!(live(&mut Port::start(&fixture), "a-3"));
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn the_gateway_and_live_sockets_go_on_after_the_worker_was_killed() {
+    let fixture = Fixture::create();
+    let people = ["si-owner", "si-ann", "si-bob"].map(|name| format!("m_{}A", &hash(name)[..42]));
+    let mut port = Port::start(&fixture);
+    for (id, seed) in people.iter().zip(["owner", "ann", "bob"]) {
+        assert_eq!(port.send(proof(id, seed, Some(0)))["revision"], 1);
+    }
+    let tokens = ["gw-owner", "gw-ann", "gw-bob"].map(|name| format!("{}A", &hash(name)[..42]));
+    let resume: Vec<_> = people
+        .iter()
+        .zip(&tokens)
+        .map(|(id, token)| proof(id, token, None))
+        .collect();
+    let file = fixture.dir.join("sign-ins.json");
+    let requests = json!({"resume":resume,"tokens":tokens,"bob_member":people[2]});
+    std::fs::write(&file, requests.to_string()).unwrap();
+    let mut mix = std::process::Command::new("mix");
+    fixture.configure(&mut mix);
+    let here = env!("CARGO_MANIFEST_DIR");
+    let output = mix
+        .current_dir(format!("{here}/../elixir/gateway"))
+        .env("MIX_ENV", "test")
+        .args(["run", "--no-start"])
+        .arg(format!("{here}/tests/port/sign_ins_gateway.exs"))
+        .arg(env!("CARGO_BIN_EXE_intercord-mongo"))
+        .arg(&file)
+        .output()
+        .unwrap();
+    println!(
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.status.success());
+}
+
+/// A request that reads the row just before the end is stored must still find it
+/// among those that wait.
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn a_refused_sign_in_is_not_let_in_while_its_end_is_stored() {
+    let fixture = Fixture::create();
+    let mut port = Port::start(&fixture);
+    let people: Vec<char> = ('a'..='z').collect();
+    for round in 0..8 {
+        let seeds: Vec<String> = people.iter().map(|c| format!("{c}-{round}")).collect();
+        for (letter, seed) in people.iter().zip(&seeds) {
+            let joins = (round == 0).then_some(0);
+            let reply = port.send(proof(&name(*letter), seed, joins));
+            assert_eq!(reply["active"], true);
+        }
+        fixture.fail_commands(
+            "alwaysOn",
+            doc! {"failCommands": ["update", "delete"], "namespace": "intercord.sign_ins",
+            "errorCode": 8000},
+        );
+        for seed in &seeds {
+            port.reject(sign_out(seed), "unavailable");
+        }
+        fixture.fail_commands("off", doc! {});
+        let keys: Vec<_> = seeds.iter().map(|seed| hash(seed)).collect();
+        let readers = json!({"op":"channel_readers","channel":"general","sessions":keys});
+        let nobody = json!(vec![false; keys.len()]);
+        wait_for("the ends were not stored", || {
+            assert_eq!(port.send(readers.clone())["allowed"], nobody);
+            let mut over = true;
+            for seed in &seeds {
+                let reply = port.send(auth(seed));
+                assert_ne!(reply["ok"], true, "{seed} was let in again");
+                over &= reply["error"] == ENDED;
+            }
+            over
+        });
+    }
 }
