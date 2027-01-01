@@ -2,7 +2,7 @@
 //! together. A retry never advances the counter. `message_actions.rs` edits and
 //! deletes messages, and a deleted one keeps its sequence number for good.
 use super::{
-    attachment, changed, corrupt, mentions,
+    attachment, changed, corrupt, mentions, message_embeds,
     message_reactions::Reaction,
     message_stickers::{stored_text, Sent},
     pairwise, polls, rows, ClientSession, DateTime, Document, Failure, Layout, Member, Membership,
@@ -94,6 +94,9 @@ pub(super) struct Message {
     pub(super) poll: Option<polls::Shown>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(super) stickers: Vec<Sent>,
+    /// The card of its link, as a list like Discord's.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(super) embeds: Vec<message_embeds::Shown>,
     /// The public thread that started from this message.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) thread: Option<serde_json::Value>,
@@ -117,6 +120,7 @@ impl Message {
             mentions: None,
             poll: None,
             stickers: Vec::new(),
+            embeds: Vec::new(),
             thread: None,
         }
     }
@@ -619,6 +623,7 @@ impl Layout<'_> {
             mentions: None,
             poll: None,
             stickers: Vec::new(),
+            embeds: Vec::new(),
             thread: None,
         })
     }

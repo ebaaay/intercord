@@ -955,9 +955,14 @@ A member who may post in a text or announcement channel sends one to three diffe
 
 ### Link cards
 
-A message with a link can have a card with what the site says about itself, as in Discord. This process never opens a link. `embed_wanted` tells the gateway which link of one's own message to fetch. It needs the author's sign-in, the right to post in the channel and `EMBED_LINKS` (bit 14) at that moment. The link is always the one in the stored message, so nobody can have another one fetched.
+A message with a link can have a card with the title, a description and the name of the site, as in Discord. This process never opens a link. The gateway asks it which one to fetch, has the [link preview fetcher](../unfurl/README.md) do that, and brings back what the site said.
 
-It is the first `https` link to a site by its name. A link in `<…>`, in code or in a spoiler has no card, and neither has Discord's own address. [The shared cases](../../packages/protocol/link-vectors.json) say what counts.
+- `embed_wanted` names the link of one's own message, and `embed_set` stores its card. Both need the author's sign-in, the right to post in the channel and `EMBED_LINKS` (bit 14) at that moment. The link is always the one in the stored message, so nobody can have another one fetched or shown.
+- It is the first `https` link to a site by its name. A link in `<…>`, in code or in a spoiler has no card, and neither has Discord's own address. [The shared cases](../../packages/protocol/link-vectors.json) say what counts. The name of a [sticker](#stickers-in-messages) that stands in for a text is no link.
+- An edit that changes the link and a deletion remove the card in the same transaction. A card that arrives at that moment is refused, because all three move the same counter.
+- `message_page` and `message_window` take `embeds` in `with` and then show `embeds` in the shape of Discord's. A new card is an update of its message in `message_changes`. It is no edit, and nothing becomes unread.
+- `message_embeds` has one row for each card. MongoDB creates it with the first one. An older worker beside this one leaves the row of a message that it edits or deletes. Such a card is not shown, and `--verify` notes those of deleted messages. The `--verify` of a worker from before link cards calls the collection damage, and its `--backup` refuses, so use this version for both.
+- Ping reports `linkPreviews: 1`.
 
 ### Message reply limits
 
@@ -1397,6 +1402,7 @@ Use a complete, validated database on a replica set. `--init` creates one. The a
 | message_changes | origin, community, channel, change (int64 from 1, without gaps) | seq (int64) of the message, kind (`update`, also for reactions, pins and polls, or `delete`), ObjectId mark, BSON datetime createdAt; never pruned |
 | message_limits | origin, community, channel, member | changes and posts, each at most ten BSON datetimes |
 | message_mentions | origin, community, channel, seq (int64) | pairwise `author`; `targets`, sorted and different: `everyone`, member IDs, or `role:` and a role ID; optional `added` in the same form, for what an edit added; optional `reply`, the target that the reply mentions; BSON datetime `edited`, the message's editedAt, if an edit wrote the row. No row without targets. Optional index on origin, community, targets, channel and seq |
+| message_embeds | origin, community, channel, seq (int64) | `url`, the link of the message when it was fetched; `title` (at most 256 characters), `description` (512) and `site` (100), of which there is at least one; BSON datetime createdAt. MongoDB creates the collection with the first one |
 | message_pins | origin, community, channel, seq (int64) | pairwise `by`, BSON datetime `at`, later than that of every pin already in the channel |
 | message_stickers | origin, community, channel, seq (int64) | items: 1 to 3, each with int64 `id` and `name`. If the message has no text, its content is these names |
 | polls | origin, community, channel, seq (int64) | question, answers (1 to 10, each with int32 `id` from 1, `text` and optional `emoji`), boolean `multiple`, BSON datetime `endsAt`, optional BSON datetime `endedAt` before it, int64 `counts` for each answer, int64 `voters`. The message has the question as its content |

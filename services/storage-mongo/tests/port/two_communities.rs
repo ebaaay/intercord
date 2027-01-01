@@ -4,9 +4,9 @@ use super::{
     apply_timeout, attachment_get, attachment_upload, automod, canonical, check, command,
     community_banner, community_icon, custom_emoji, forum_channels, forum_list, forum_post,
     forum_reply, forum_tags, forum_thread, forum_thread_page, forum_update, hash, init, kick,
-    number, onboarding, onboarding_answers, png, polls, post, proof, proof_with_discord, renumber,
-    replace_channels, role_icons, role_replace, scheduled_events, set_counter, stickers,
-    test_nonce, Checked, Fixture, Port, COMMUNITY, ORIGIN,
+    message_embeds, number, onboarding, onboarding_answers, png, polls, post, proof,
+    proof_with_discord, renumber, replace_channels, role_icons, role_replace, scheduled_events,
+    set_counter, stickers, test_nonce, Checked, Fixture, Port, COMMUNITY, ORIGIN,
 };
 use mongodb::{
     bson::{doc, spec::BinarySubtype, Binary, DateTime, Document, RawDocumentBuf},
@@ -35,7 +35,7 @@ pub const WORKER_RIGHTS: &[&str] = &[
 
 /// Everything a community stores. The second community must have a row in each,
 /// or an unchanged snapshot would say nothing about that collection.
-const COLLECTIONS: [&str; 49] = [
+const COLLECTIONS: [&str; 50] = [
     "attachment_dimensions",
     "attachment_nonces",
     "attachments",
@@ -57,6 +57,7 @@ const COLLECTIONS: [&str; 49] = [
     "member_timeouts",
     "members",
     "message_changes",
+    "message_embeds",
     "message_limits",
     "message_mentions",
     "message_pins",
@@ -778,6 +779,14 @@ fn communities_sharing_a_database_stay_separate() {
         let message = asked["message"]["id"].as_str().unwrap();
         let voted = port.send(polls::vote(seed, message, &[1]));
         assert_eq!(voted["poll"]["voters"], 1, "{voted}");
+        // And a card with the same number.
+        let link = "https://one.example/a";
+        let mut linked = post(seed, link);
+        linked["nonce"] = json!(test_nonce());
+        let linked = port.send(linked);
+        let message = linked["message"]["id"].as_str().unwrap();
+        let card = port.send(message_embeds::card(seed, message, link));
+        assert_eq!(card["stored"], true, "{card}");
     }
 
     // And a message with the sticker of its own community only.
@@ -968,7 +977,7 @@ fn communities_sharing_a_database_stay_separate() {
     posted(&mut one, say("bob-1", "old", &o1, "one old"), "msg-1");
     let mut with_file = say("ann-1", "general", &n4, "one e");
     with_file["attachments"] = json!([only_one]);
-    posted(&mut one, with_file, "msg-6");
+    posted(&mut one, with_file, "msg-7");
     assert_eq!(one.send(attachment_get("bob-1", &only_one))["ok"], true);
     for request in [
         forum_reply("ann-1", thread, &r3, "one last"),
@@ -1050,8 +1059,8 @@ fn communities_sharing_a_database_stay_separate() {
     keep_proofs(&db);
     let first = snapshot(&fixture, &db, COMMUNITY);
     posted(&mut two, say("ann-4", "slow", &s3, "owner"), "msg-2");
-    posted(&mut two, say("cara-4", "general", &c1, "two c"), "msg-4");
-    let deleted = change("message_delete", "ann-4", "general", "msg-4", &delete);
+    posted(&mut two, say("cara-4", "general", &c1, "two c"), "msg-5");
+    let deleted = change("message_delete", "ann-4", "general", "msg-5", &delete);
     assert_eq!(two.send(deleted)["ok"], true);
     assert_eq!(
         two.send(role_replace("ann-4", 2, json!([]), json!([]))),
@@ -1097,7 +1106,7 @@ fn communities_sharing_a_database_stay_separate() {
 
     // The new owner of the first community can also pass it on.
     let second = snapshot(&fixture, &db, SECOND);
-    posted(&mut one, say("ann-3", "general", &n5, "one f"), "msg-7");
+    posted(&mut one, say("ann-3", "general", &n5, "one f"), "msg-8");
     assert_eq!(one.send(transfer("bob-3", &cara_one, 1))["revision"], 2);
     assert_eq!(one.send(consent("ann-3", 2))["ok"], true);
     not_owner(&mut one, ("bob-3", &bob), 3, &ann, 2);

@@ -82,7 +82,7 @@ impl Port {
                 "ok":true,"origin":ORIGIN,"communityId":COMMUNITY,"direct":true,
                 "historyPagination":1, "deadlines":1, "profiles":1, "invites":1, "messageAttachments":1, "attachmentDimensions":1,
                 "forumPagination":1, "memberDirectory":1, "messageActions":1, "messageReactions":1,
-                "messagePins":1, "messageMentions":1, "mentionCounts":1, "messageWindow":1, "messagePolls":1, "discordMentions":1,
+                "messagePins":1, "messageMentions":1, "mentionCounts":1, "messageWindow":1, "messagePolls":1, "linkPreviews":1, "discordMentions":1,
                 "readState":1, "textThreads":{"version":1,"private":1,"rights":1,"messages":1}, "auditLog":1, "autoModeration":1, "typing":1, "communityIcon":1, "roleIcons":1, "customEmoji":1, "expressions":1, "stickers":1, "messageStickers":1, "communityBanner":1, "memberRoles":{"version":1},
                 "discordApi":{"version":1,"guildId":super::discord_guild::id(COMMUNITY)},
                 "onboarding":1,

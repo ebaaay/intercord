@@ -190,6 +190,10 @@ pub fn populate(fixture: &Fixture) -> Port {
         }
     }
 
+    // A message with a card, whose change left no receipt.
+    let link = "https://one.example/a";
+    let linked = send(say("ann", "general", "v8", link))["message"]["id"].clone();
+    send(message_embeds::card("ann", linked.as_str().unwrap(), link));
     // The last change in this channel is one that left a receipt.
     let last = send(say("ann", "general", "v9", "A draft"))["message"]["id"].clone();
     send(edit(
@@ -807,6 +811,8 @@ fn each_kind_of_damage_is_found() {
             "read_states",
             "role_icons",
             "sign_ins",
+            // The host can fetch the page again.
+            "message_embeds",
         ];
         // Reactions come and go, so nothing says that all of them are lost.
         // The word index is made anew from the messages.

@@ -12,7 +12,7 @@ const DESCRIPTION: &str = "A community for classic games, hardware and high scor
 /// What members do for themselves. `reactions_remove` is a moderator's, but
 /// Discord's audit log has no entry for it either.
 const NOT_LOGGED: &str = "\
-    attachment_upload consent_ownership event_interest forum_post forum_reply join leave mark_read \
+    attachment_upload consent_ownership embed_set event_interest forum_post forum_reply join leave mark_read \
     message_edit poll_create poll_end poll_vote post react reactions_remove renew resume revoke \
     thread_leave";
 
@@ -251,6 +251,15 @@ fn no_command_reads_the_rows_of_other_communities() {
     let asked = ok(poll())["message"]["id"].clone();
     let asked = asked.as_str().unwrap();
     ok(super::polls::vote("b", asked, &[1]));
+    let link = "https://one.example/a";
+    let [carded, linked] = [(); 2].map(|()| {
+        let mut linked = post("a", link);
+        linked["nonce"] = json!(test_nonce());
+        let linked = ok(linked)["message"]["id"].clone();
+        linked.as_str().unwrap().to_owned()
+    });
+    let linked = linked.as_str();
+    ok(super::message_embeds::card("a", &carded, link));
     let webhook = |request: &str| {
         json!({"op":"webhook_create","session":hash("a"),"channel":"general","name":"Builds",
             "request_id":request})
@@ -286,7 +295,8 @@ fn no_command_reads_the_rows_of_other_communities() {
         "mentions",
         "dimensions",
         "polls",
-        "stickers"
+        "stickers",
+        "embeds"
     ]);
     let requests = [
         json!({"op":"ping"}),
@@ -305,10 +315,11 @@ fn no_command_reads_the_rows_of_other_communities() {
         again,
         everything,
         json!({"op":"message_window","session":hash("b"),"channel":"general",
-            "from":{"around":hello},"limit":50,"with":["reactions", "pins", "mentions", "polls", "stickers"]}),
+            "from":{"around":hello},"limit":50,"with":["reactions", "pins", "mentions", "polls", "stickers", "embeds"]}),
         json!({"op":"search","session":hash("b"),"content":"Hello","author":id('b')}),
         discord_history::page("b", COMMUNITY, "general", 4),
-        super::message_embeds::wanted("a", hello),
+        super::message_embeds::wanted("a", linked),
+        super::message_embeds::card("a", linked, link),
         reaction,
         reactors,
         reaction_remove,

@@ -75,6 +75,7 @@ pub(super) enum Extra {
     Polls,
     Stickers,
     Threads,
+    Embeds,
 }
 
 fn extras<'de, D: Deserializer<'de>>(input: D) -> Result<BTreeSet<Extra>, D::Error> {
@@ -91,7 +92,7 @@ request!(
     "message_page",
     optional: ["before", "since", "with"],
     example: { "session": "b".repeat(64), "channel": "general", "before": 50, "since": "0",
-        "with": ["reactions", "pins", "mentions", "dimensions", "polls", "stickers", "threads"] }
+        "with": ["reactions", "pins", "mentions", "dimensions", "polls", "stickers", "threads", "embeds"] }
 );
 
 /// `message_page` from a place in the channel that is not its end, also towards
@@ -123,7 +124,7 @@ request!(
     "message_window",
     optional: ["since", "with"],
     example: { "session": "b".repeat(64), "channel": "general", "from": { "after": 1 }, "limit": 50,
-        "since": "0", "with": ["reactions", "pins", "mentions", "polls", "stickers", "threads"] }
+        "since": "0", "with": ["reactions", "pins", "mentions", "polls", "stickers", "threads", "embeds"] }
 );
 
 /// What both commands ask for.
@@ -572,6 +573,12 @@ impl Store<'_> {
             let numbered = numbered.collect::<MongoResult<_>>()?;
             self.add_threads(session, channel, numbered)?;
         }
+        if request.with.contains(&Extra::Embeds) {
+            let shown = messages.iter_mut().chain(&mut changes.updated);
+            let numbered = shown.map(|message| Ok((message.number()?, message)));
+            let numbered = numbered.collect::<MongoResult<_>>()?;
+            self.add_embeds(session, channel, numbered)?;
+        }
         if !request.with.is_empty() {
             changes = changes.bounded()?;
         }
@@ -668,6 +675,8 @@ impl Store<'_> {
                 .run()?,
         )?;
         self.index_words(session, channel, *seq, &message)?;
+        // Before the stickers hide the names that stand in for a text.
+        self.drop_embed(session, channel, *seq, asked)?;
         // Before the mentions, as in a post.
         message.show_stickers(sent.clone());
         self.mention_again(session, (channel, *seq), &message, writer, edited)?;
@@ -746,6 +755,7 @@ impl Store<'_> {
         self.drop_pin(session, channel, *seq)?;
         self.drop_poll(session, channel, *seq)?;
         self.drop_stickers(session, channel, *seq)?;
+        self.drop_embed(session, channel, *seq, "")?;
         self.drop_mentions(session, channel, *seq)?;
         self.drop_words(session, channel, *seq)?;
         self.record_change(session, channel, *seq, Change::Delete, now)?;
@@ -886,9 +896,11 @@ fn page_reply(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::worker::{mentions::Mentions, message_reactions::Reaction, polls::Shown};
+    use crate::worker::{
+        mentions::Mentions, message_embeds, message_reactions::Reaction, polls::Shown,
+    };
 
-    /// Every message has its own author, a pin, a poll, stickers, a thread, mentions, 20 reactions, an edit and a deleted
+    /// Every message has its own author, a pin, a poll, stickers, a thread, a card, mentions, 20 reactions, an edit and a deleted
     /// parent, so that each part of the answer counts.
     #[test]
     fn the_largest_page_ends_exactly_below_the_limit() {
@@ -902,6 +914,7 @@ mod tests {
                 pinned: true,
                 poll: Some(Shown::widest()),
                 stickers: Sent::widest(),
+                embeds: message_embeds::Shown::widest(),
                 thread: Some(json!({"title":"🟩".repeat(100)})),
                 mentions: Some(Mentions {
                     everyone: true,

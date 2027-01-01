@@ -463,6 +463,7 @@ pub(in crate::worker) struct Survey<'a> {
     mentions: HashMap<(Name, i64), Mentioned>,
     /// The poll of each message, and what the rows of its voters add up to.
     polls: HashMap<(Name, i64), Polled>,
+    embeds: HashSet<(Name, i64)>,
     votes: HashMap<(Name, i64), Votes>,
     poll_voters: HashSet<Name>,
     /// How many more times the audit log says pinned than unpinned.
@@ -580,6 +581,7 @@ impl<'a> Survey<'a> {
             sign_in_keys: HashSet::new(),
             mentions: HashMap::new(),
             polls: HashMap::new(),
+            embeds: HashSet::new(),
             votes: HashMap::new(),
             poll_voters: HashSet::new(),
             pins_logged: HashMap::new(),

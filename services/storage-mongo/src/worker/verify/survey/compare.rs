@@ -11,6 +11,7 @@ use crate::worker::{
     custom_emoji::MAX_OF_A_KIND,
     init::Refusal,
     mentions::MENTIONS,
+    message_embeds::EMBEDS,
     message_stickers::SENT,
     onboarding::ONBOARDING,
     onboarding_answers::ANSWERS,
@@ -112,6 +113,7 @@ impl Survey<'_> {
             self.pins(),
             self.mentions(),
             self.polls(),
+            self.embeds(),
             self.reads(),
             self.sign_ins(),
             self.uploads(),
@@ -281,6 +283,13 @@ impl Survey<'_> {
             found.push((
                 SENT,
                 "stickers that an older worker left when it deleted their message",
+            ));
+        }
+        let embeds = self.embeds.iter();
+        for _ in embeds.filter(|place| self.deleted.contains_key(place)) {
+            found.push((
+                EMBEDS,
+                "cards that an older worker left when it deleted their message",
             ));
         }
         // `messages` took away the rows whose message is there.
@@ -1518,6 +1527,13 @@ impl Survey<'_> {
 
     /// The counts of a poll are those of its votes, and nobody edits its question
     /// but a worker from before polls. A vote stays when its member leaves.
+    fn embeds(&self) -> Vec<Problem> {
+        let known = |place| self.messages.contains_key(place) || self.deleted.contains_key(place);
+        let lost = self.embeds.iter().filter(|place| !known(place));
+        lost.map(|_| (EMBEDS, "cards of a message that is gone"))
+            .collect()
+    }
+
     fn polls(&self) -> Vec<Problem> {
         let mut problems = Vec::new();
         let none = Votes::default();

@@ -1432,6 +1432,19 @@ pub(in crate::worker) fn message_stickers(
     Ok(())
 }
 
+pub(in crate::worker) fn message_embeds(
+    survey: &mut Survey<'_>,
+    row: &Document,
+) -> MongoResult<()> {
+    let channel = text(id(row)?, "channel")?;
+    require(valid_id(channel))?;
+    let (seq, _) = survey.layout.embed(row, channel)?;
+    require(seq > 0)?;
+    let place = (survey.name(channel), seq);
+    survey.embeds.insert(place);
+    Ok(())
+}
+
 pub(in crate::worker) fn polls(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
     let (channel, seq) = (text(id(row)?, "channel")?, number(id(row)?, "seq")?);
     require(valid_id(channel) && seq > 0)?;

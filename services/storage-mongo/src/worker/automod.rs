@@ -489,11 +489,11 @@ mod tests {
         "post.content",
     ];
     /// Discord's rules speak of the content of messages. These are something else:
-    /// names of files, numbers of answers, what moderators and organizers of events name and write, what a search looks for,
+    /// names of files, numbers of answers, what moderators and organizers of events name and write, what a linked site says about itself, what a search looks for,
     /// and the names that a person has at Discord.
     const NOT_CHECKED: &str =
         "apply_timeout.reason attachment_upload.filename automod_save.rules ban.reason banner_set.from banner_set.image banner_set.source \
-        create_channel.forum create_channel.name delete_channel.name emoji_add.name emoji_rename.from emoji_rename.name event_create.details event_update.details forum_post.source icon_set.from icon_set.image icon_set.source join.profile kick.reason \
+        create_channel.forum create_channel.name delete_channel.name embed_set.description embed_set.site embed_set.title embed_set.url emoji_add.name emoji_rename.from emoji_rename.name event_create.details event_update.details forum_post.source icon_set.from icon_set.image icon_set.source join.profile kick.reason \
         message_window.from move_channel.from move_channel.to onboarding_set.prompts poll_vote.answers remove_timeout.reason replace_channels.channels \
         replace_roles.channels replace_roles.roles resume.profile role_create.name role_icon_set.from role_icon_set.image role_icon_set.source role_move.from \
         role_move.to role_update.from role_update.to search.content sticker_add.words sticker_update.from sticker_update.words \
