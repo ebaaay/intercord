@@ -46,8 +46,8 @@ defmodule Intercord.Gateway.Member.Moderation do
          retry: response["retry"]
        }}
     else
-      {:error, _} = error -> error
-      _ -> {:error, 503}
+      {:error, _} = error -> MemberGateway.announce_change(error, config)
+      _ -> MemberGateway.announce_change({:error, 503}, config)
     end
   end
 

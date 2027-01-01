@@ -353,6 +353,33 @@ defmodule Intercord.Gateway.Member.ChangesTest do
     end
   end
 
+  test "a route that tells clients also does so when its answer was lost, and ends no seat", context do
+    {:ok, _, _} = LiveFeed.subscribe_catalog("https://intercord.test", id(), nil)
+
+    for {method, route, body, _, :told} <- keeping(context) do
+      label = "#{method} #{inspect(route)}"
+
+      for unclear <- [nil, %{ok: false, error: "unknown"}, %{ok: true, odd: 1}] do
+        assert outcome(method, route, body, [unclear]) == {503, 1, :told}, "#{label} #{inspect(unclear)}"
+      end
+
+      # The worker changed nothing, also when it never got the request or gave up.
+      assert outcome(method, route, body, [%{ok: false, error: "denied"}]) == {403, 1, :not_told}, label
+
+      for refusal <- [:not_sent, %{ok: false, error: "unavailable"}] do
+        assert outcome(method, route, body, [refusal]) == {503, 1, :not_told}, "#{label} #{inspect(refusal)}"
+      end
+    end
+  end
+
+  test "a join is announced even if its session has no time left", context do
+    {:ok, _, _} = LiveFeed.subscribe_catalog("https://intercord.test", id(), nil)
+    join = {:community, "/membership/join"}
+    {method, ^join, body, [reply], :told} = Enum.find(keeping(context), &(elem(&1, 1) == join))
+
+    assert outcome(method, join, body, [%{reply | expires: 1}]) == {503, 1, :told}
+  end
+
   test "a changed channel reviews seats, and a repeat ends none" do
     {:ok, _, _} = LiveFeed.subscribe_catalog("https://intercord.test", id(), nil)
     named = for {method, route, :channels} <- listed(), do: {method, route}
