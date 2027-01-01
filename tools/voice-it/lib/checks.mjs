@@ -28,19 +28,6 @@ export const IMPLEMENTED = [
 // What the milestone also needs and no run shows. Each one keeps it from being accepted. To implement one, move its name
 // to its group below, add its function and add a fault that it catches.
 export const NOT_IMPLEMENTED = [
-    "join_is_denied_after_role_loss",
-    "join_is_denied_after_channel_deny",
-    "a_listen_seat_cannot_publish",
-    "kick_ends_media",
-    "timeout_ends_media",
-    "role_loss_ends_media",
-    "channel_deny_ends_media",
-    "leaving_the_call_ends_media",
-    "leaving_the_community_ends_media",
-    "session_revoke_ends_media",
-    "revocation_during_an_admission_leaves_no_seat",
-    "unrelated_community_changes_keep_the_call",
-    "channel_removal_ends_media",
     "grant_for_another_room_is_refused",
     "replayed_old_grant_is_refused",
     "a_reconnect_uses_a_new_grant",
@@ -85,6 +72,24 @@ export const ACCEPTANCE = {
         "an_own_address_never_leaves_the_client",
         "the_page_never_got_a_bearer",
         "a_client_that_hears_nothing_of_its_kick_is_silent_too"
+    ],
+    // Who may join, and every way to lose the right
+    access: [
+        "join_is_denied_after_role_loss",
+        "join_is_denied_after_channel_deny",
+        "a_listen_seat_cannot_publish",
+        "strangers_and_other_communities_are_refused",
+        "kick_ends_media",
+        "ban_ends_media",
+        "timeout_ends_media",
+        "role_loss_ends_media",
+        "channel_deny_ends_media",
+        "leaving_the_call_ends_media",
+        "leaving_the_community_ends_media",
+        "session_revoke_ends_media",
+        "revocation_during_an_admission_leaves_no_seat",
+        "unrelated_community_changes_keep_the_call",
+        "channel_removal_ends_media"
     ],
     // A full room, and two devices of one member
     room: [

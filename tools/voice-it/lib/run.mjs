@@ -5,6 +5,7 @@ import { appendFileSync, openSync, readdirSync, readFileSync, writeFileSync, wri
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { resolve } from "node:path";
 import { ACCEPTANCE, IMPLEMENTED, NOT_IMPLEMENTED } from "./checks.mjs";
+import { accessChecks, accessFaults } from "./access.mjs";
 import { Browser } from "./browser.mjs";
 import { relayOnlyTo, startCoturn } from "./coturn.mjs";
 import { MORE_PLACES, PLACES, TURN_ADDRESS, addCable, badLine, blockUdp, createHost, kill, spawnIn } from "./net.mjs";
@@ -730,7 +731,7 @@ const proofs = () => [
 // For the runs with real parts. What is the same as with stubs comes from the list above.
 const SHARED = ["packet_loss", "clients_cannot_reach", RELAY, "offers_contain", TONE_A, MUTE, "deafen_stops", "undeafen_keeps", "joining_muted", "client_stays_out"];
 const realProofs = () => [
-    ...roomFaults(kit),
+    ...accessFaults(kit), ...roomFaults(kit),
     // Without the check in the main process a modified page could offer its own addresses. That one is further down.
     ...proofs().filter(([name, broken]) => SHARED.some(start => name.startsWith(start)) && !/relay-only setting|joins again at once|whole range/.test(broken)),
     ["offers_contain_only_relay_candidates", "the page also shows an address of its own", async () => {
@@ -1067,7 +1068,7 @@ async function checkClient() {
     const names = ACCEPTANCE[group];
     if (!names) fail(`there is no group "${group}"`);
     if (Object.values(parts).some(part => part.stub)) fail("expected the real parts");
-    const all = { ...checks, ...clientChecks, ...roomChecks(kit) };
+    const all = { ...checks, ...clientChecks, ...accessChecks(kit), ...roomChecks(kit) };
     const faultList = realProofs().filter(([name]) => names.includes(name));
     report({ group });
     report({ faults: [...new Set(faultList.map(([name]) => name))] });
