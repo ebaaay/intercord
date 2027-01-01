@@ -26,7 +26,7 @@ import { heard, listed, type NewThreads, only } from "./threadNews";
 import { forumMemberName } from "./memberProfile";
 import { messageNumber } from "./membershipReadState";
 import { subscribePlaces, takeChannel } from "./openPlace";
-import { channelDraftKey, syncChannelDrafts, updateChannelDraft, type ChannelDrafts, type DraftAttachment } from "./draft";
+import { channelDraftKey, syncChannelDrafts, updateChannelDraft, type ChannelDrafts, type DraftAttachment, type DraftChange } from "./draft";
 import { keepDrafts, keptDrafts } from "./draftStore";
 import { guardHeldKeys, scrollPage } from "./messageKeys";
 import { focusView } from "./rowFocus";
@@ -493,6 +493,14 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
 
     const draftKey = channel && channelDraftKey(channel);
     const owner = draftKey && view?.owners.get(draftKey);
+    const draft = draftKey && view?.drafts.get(draftKey) || { text: "" };
+    function updateDraft(change: DraftChange) {
+        setView(current => {
+            if (!current || !draftKey || current.owners.get(draftKey) !== owner) return current;
+            const drafts = updateChannelDraft(current.drafts, draftKey, change);
+            return drafts === current.drafts ? current : { ...current, drafts };
+        });
+    }
     // Losing one channel does not end a visit. If the session is over, this check
     // finds out.
     function closeChannel() {
@@ -547,7 +555,8 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
                     expanded={expanded} toggle={() => setExpanded(!expanded)}
                     restoreAdmissionFocus={session?.admissionFocus && (title => session.admissionFocus?.restore({
                         accountId, address, visit: session.visit, origin: server.origin, id: server.id
-                    }, channel, title))} />
+                    }, channel, title))}
+                    draft={draft} update={updateDraft} />
                 : channel.type === "voice"
                 ? <VoiceConversation key={draftKey} room={{ ids, server, address, channel, session, refreshDirectory,
                     beginDelete: read.beginDelete,
@@ -566,12 +575,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
                 restoreAdmissionFocus={session?.admissionFocus && (title => session.admissionFocus?.restore({
                     accountId, address, visit: session.visit, origin: server.origin, id: server.id
                 }, channel, title))}
-                draft={view.drafts.get(draftKey) ?? { text: "" }}
-                update={change => setView(current => {
-                    if (!current || current.owners.get(draftKey) !== owner) return current;
-                    const drafts = updateChannelDraft(current.drafts, draftKey, change);
-                    return drafts === current.drafts ? current : { ...current, drafts };
-                })} />
+                draft={draft} update={updateDraft} />
                 : <div className="ic-loading" role="status">
                     {failed ? <>
                         <span>Couldn’t open <bdi>{address}</bdi>.</span>
