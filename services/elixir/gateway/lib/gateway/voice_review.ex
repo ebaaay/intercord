@@ -7,13 +7,14 @@ defmodule Intercord.Gateway.VoiceReview do
   change does not wait. `run/2` is the process that asks the worker about them.
   """
 
-  alias Intercord.Gateway.{MemberStore, VoiceLeases}
+  alias Intercord.Gateway.{MemberStore, VoiceLeases, VoiceSfu}
 
   @answer 750
   # Some failures come back at once. The worker needs time before the next try.
   @pause 100
-  # How long the answer to a change waits for the lease process.
-  @wait 2_000
+  # How long a moderator waits for the end of the audio.
+  @settle 2_000
+  @again 50
 
   @doc """
   Call in the process that made the change, as soon as it is saved. Options:
@@ -23,18 +24,38 @@ defmodule Intercord.Gateway.VoiceReview do
   - `member`: `{member, generation}`. This member lost every right, so a seat of up to
     this generation ends now. `:infinity` is any generation, and `0` is none of them
 
-  Returns `:repeat` for a transfer that was handled before, otherwise `:ok`.
+  Returns `:repeat` for a transfer that was handled before. Otherwise `:ok`, or
+  `{:closing, until}` if `member` may still have a seat at the SFU. See `closed?/1`.
   """
   def change(scope, options \\ []) do
+    now = now()
+
     change =
       Map.merge(
-        %{process: MemberStore.lease_process(), at: now(), channels: nil, transfer: nil, member: nil},
+        %{process: MemberStore.lease_process(), at: now, channels: nil, transfer: nil, member: nil},
         Map.new(options)
       )
 
-    # After an error it is still in the mailbox there, or that process and all its
-    # seats are gone.
-    with {:error, _} <- VoiceLeases.review(scope, change, @wait), do: :ok
+    case VoiceLeases.review(scope, change, @settle) do
+      {:ok, true} -> {:closing, now + @settle}
+      {:ok, false} -> :ok
+      :repeat -> :repeat
+      # It is still in the mailbox there, or that process and all its seats are gone.
+      # Nobody can say now when the SFU has heard of it.
+      {:error, _} -> if change.member, do: {:closing, now}, else: :ok
+    end
+  end
+
+  @doc "Wait until the SFU has confirmed the end, or until the time from `change/2` is over."
+  def closed?(until) do
+    left = until - now()
+
+    cond do
+      left <= 0 -> false
+      VoiceSfu.settled(left) == :ok -> true
+      # That process may just be starting again.
+      true -> Process.sleep(@again) && closed?(until)
+    end
   end
 
   @doc "Ask about the marked seats of a scope until none is left."

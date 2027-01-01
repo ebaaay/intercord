@@ -46,7 +46,7 @@ defmodule Intercord.Gateway.VoiceSfuServiceTest do
     start_supervised!({VoiceSfu, path: socket, scope: @scope, retry_ms: 50})
     {:ok, _} = VoiceSfu.subscribe()
     assert VoiceSfu.settled() == :ok
-    {:ok, config: file, pid: pid}
+    {:ok, config: file, pid: pid, socket: socket}
   end
 
   defp run(file) do
@@ -286,17 +286,79 @@ defmodule Intercord.Gateway.VoiceSfuServiceTest do
     Map.new(set, &{&1["member"], {&1["slot"], &1["muted"]}})
   end
 
-  test "a member joins, talks, mutes, comes back and leaves over the real socket" do
+  # As the gateway starts with the operator's settings. Returns its port.
+  defp gateway do
     Process.register(self(), MemberStore)
-    config = Map.merge(@config, %{voice_enabled: true, slug: "retro", old_slugs: [], issuer: "https://id.intercord.test", public: <<1::256>>})
+    config = Map.merge(@config, %{voice_enabled: true, sfu_socket: "/unused", slug: "retro", old_slugs: [], issuer: "https://id.intercord.test", public: <<1::256>>})
     Application.put_env(:gateway, :membership, config)
     on_exit(fn -> Application.delete_env(:gateway, :membership) end)
-    # As the gateway starts it with the operator's settings.
     turn = %VoiceTurn{urls: ["turn:turn.example.org:3478?transport=udp"], secret: String.duplicate("a", 64)}
-    [_, calls] = Intercord.Gateway.Application.voice(Map.merge(config, %{turn: {:ok, turn}, sfu_socket: "/unused"}))
+    [_, calls] = Intercord.Gateway.Application.voice(Map.put(config, :turn, {:ok, turn}))
     start_supervised!(calls)
     server = start_supervised!({Bandit, plug: Intercord.Gateway.Endpoint, ip: {127, 0, 0, 1}, port: 0, startup_log: false})
     {:ok, {_, port}} = ThousandIsland.listener_info(server)
+    port
+  end
+
+  # Returns the answer and how long it took.
+  defp kick(target) do
+    fields = %{target: target.member, target_generation: 3, request_id: "k"}
+
+    task =
+      Task.async(fn ->
+        began = System.monotonic_time(:millisecond)
+        conn = MemberCase.auth(MemberProof.mint()) |> Plug.Conn.put_req_header("intercord-voice", "1")
+        conn = Phoenix.ConnTest.dispatch(conn, Intercord.Gateway.Endpoint, :post, "/v1/communities/community/moderation/kicks", Jason.encode!(fields))
+        {Phoenix.ConnTest.json_response(conn, 200), System.monotonic_time(:millisecond) - began}
+      end)
+
+    {from, %{"op" => "kick"}} = MemberCase.command()
+    MemberCase.respond(from, %{member: target.member, generation: 3, revision: 4, retry: false})
+    task
+  end
+
+  test "a kick answers when the real SFU has ended the seat, and says so if it cannot", %{pid: pid, socket: socket} do
+    port = gateway()
+    ann = live(:ann, port, member()) |> join() |> talk()
+    bob = live(:bob, port, member()) |> join() |> talk()
+    assert {:ok, %{seats: 2}} = VoiceSfu.health()
+
+    # The worker leaves the question about Bob without an answer meanwhile.
+    {answer, took} = ann |> kick() |> Task.await()
+    assert {:ok, %{seats: 1}} = VoiceSfu.health()
+    assert took < 1_000 and not is_map_key(answer, "voice")
+    assert_receive {:ann, "closed", %{"reason" => "authority"}}
+    {from, %{"op" => "voice_review"}} = MemberCase.command()
+    MemberCase.respond(from, %{allowed: [true]})
+    refute_received {:bob, "closed", _}
+
+    signal(pid, "STOP")
+    {answer, took} = bob |> kick() |> Task.await()
+    assert answer["voice"] == "closing" and took in 1_900..2_900
+    assert_receive {:bob, "closed", %{"reason" => "authority"}}
+    signal(pid, "CONT")
+    assert VoiceSfu.settled() == :ok
+    assert {:ok, %{seats: 0}} = VoiceSfu.health()
+
+    # The gateway stops before the SFU has heard of the kick. The next one sees to it.
+    eve = live(:eve, port, member()) |> join() |> talk()
+    signal(pid, "STOP")
+    task = kick(eve)
+    assert_receive {:eve, "closed", %{"reason" => "authority"}}
+    for child <- [VoiceCalls, VoiceSfu, VoiceLeases], do: :ok = stop_supervised(child)
+    {answer, _} = Task.await(task)
+    assert answer["voice"] == "closing"
+    signal(pid, "CONT")
+    start_supervised!(VoiceLeases)
+    start_supervised!({VoiceSfu, path: socket, scope: @scope, retry_ms: 50})
+    assert VoiceSfu.settled(3_000) == :ok
+    assert {:ok, %{seats: 0}} = VoiceSfu.health()
+  end
+
+  defp signal(pid, name), do: {_, 0} = System.cmd("kill", ["-" <> name, "#{pid}"])
+
+  test "a member joins, talks, mutes, comes back and leaves over the real socket" do
+    port = gateway()
 
     {secrets, log} =
       ExUnit.CaptureLog.with_log(fn ->

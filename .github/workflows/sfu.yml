@@ -7,6 +7,7 @@ on:
       - .github/workflows/sfu.yml
       - services/elixir/gateway/lib/gateway/voice_*.ex
       - services/elixir/gateway/test/test_helper.exs
+      - services/elixir/gateway/lib/gateway/member_gateway.ex
       - services/elixir/gateway/lib/gateway/member/voice.ex
       - services/elixir/gateway/test/support/voice_*.ex
       - services/elixir/gateway/test/voice_sfu_service_test.exs
@@ -18,6 +19,7 @@ on:
       - .github/workflows/sfu.yml
       - services/elixir/gateway/lib/gateway/voice_*.ex
       - services/elixir/gateway/test/test_helper.exs
+      - services/elixir/gateway/lib/gateway/member_gateway.ex
       - services/elixir/gateway/lib/gateway/member/voice.ex
       - services/elixir/gateway/test/support/voice_*.ex
       - services/elixir/gateway/test/voice_sfu_service_test.exs
