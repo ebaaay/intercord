@@ -96,6 +96,18 @@ test("without a question after joining, the community learns once that nobody ha
     assert.deepEqual([stuck.sent().length, other.shown.text], [1, "welcome"]);
 });
 
+test("whoever makes a channel gets it into their list, and nobody else's appears", async () => {
+    let made;
+    const host = createHost(answered), view = await openCommunity(host, { stubs: { createSettingsSource: (...args) => { made = args[6]; return { update() {}, end() {}, current: () => ({}) }; } } });
+    made("forum");
+    view.state.channels = [...channels, channel("forum", { type: "forum" }), channel("secret")];
+    await view.notice();
+    assert.deepEqual(host.own.added, [channel("forum").number]);
+    assert.deepEqual(view.listed(), ["welcome", "arcade", "forum"]);
+    await view.notice();
+    assert.equal(host.sent().length, 1);
+});
+
 test("a new channel is read at once, also without a live notice", async () => {
     const host = createHost({ ...answered, channels: null, all: true }), view = await openCommunity(host);
     const reads = () => host.calls.filter(({ action }) => action === "read").length, first = reads();
@@ -104,6 +116,20 @@ test("a new channel is read at once, also without a live notice", async () => {
     assert.equal(reads(), first);
     await view.notice();
     assert.ok(reads() > first);
+});
+
+test("a new channel does not answer the questions that its maker left open", async () => {
+    let made;
+    const optional = { ...setup, questions: setup.questions.map(question => ({ ...question, required: false })) };
+    const host = createHost(newcomer, optional), view = await openCommunity(host, { address: "maker.test", stubs: { createSettingsSource: (...args) => { made = args[6]; return { update() {}, end() {}, current: () => ({}) }; } } });
+    await view.press("Skip for now");
+    made("forum");
+    view.state.channels = [...channels, channel("forum", { type: "forum" })];
+    await view.notice();
+    assert.deepEqual([host.sent().length, host.own.pending], [0, true]);
+    host.own = { ...answered, answers: [] };
+    await view.notice();
+    assert.deepEqual(host.own.added, [channel("forum").number], "it comes with the answers");
 });
 
 test("a window that is shown again reads what was chosen in another one", async () => {

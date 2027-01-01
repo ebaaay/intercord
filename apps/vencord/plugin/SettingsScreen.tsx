@@ -31,15 +31,17 @@ export interface SettingsSource {
     expressions: () => EmojiList | undefined;
     // Only on hosts with onboarding.
     onboarding: () => OnboardingState | undefined;
+    // This member made a channel.
+    created: (id: string) => void;
 }
 
 export function createSettingsSource(session: MemberVisit, server: Directory, refresh: () => void, address?: string, expressions: SettingsSource["expressions"] = () => undefined,
-    onboarding: SettingsSource["onboarding"] = () => undefined) {
+    onboarding: SettingsSource["onboarding"] = () => undefined, created: SettingsSource["created"] = () => {}) {
     const listeners = new Set<() => void>();
     let current = server;
     let ended = false;
     return {
-        session, address, refresh, expressions, onboarding, current: () => current, ended: () => ended,
+        session, address, refresh, expressions, onboarding, created, current: () => current, ended: () => ended,
         subscribe(changed: () => void) {
             listeners.add(changed);
             return () => { listeners.delete(changed); };

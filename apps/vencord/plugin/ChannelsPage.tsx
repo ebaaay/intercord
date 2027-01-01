@@ -167,7 +167,7 @@ function ForumFields({ guidelines, tags, theirs, readOnly, onGuidelines, onTags 
     </>;
 }
 
-function CreateChannel({ session, server, guard, onSaved, parent: start, back, permit }: StepProps & {
+function CreateChannel({ session, source, server, guard, onSaved, parent: start, back, permit }: StepProps & {
     parent: string | null; permit: (id: string, said: string) => void;
 }) {
     const [type, setType] = useState<ChannelType>("text");
@@ -204,6 +204,7 @@ function CreateChannel({ session, server, guard, onSaved, parent: start, back, p
         setSaving(false);
         setLost(result.state === "indeterminate" ? channel : undefined);
         if (result.state === "saved") {
+            source.created(result.channel);
             onSaved();
             if (JSON.stringify(current.current) === JSON.stringify(channel)) {
                 // The next step for a private one is to let somebody in.

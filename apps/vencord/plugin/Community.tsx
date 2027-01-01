@@ -13,7 +13,7 @@ import { GuildSidebar } from "./GuildSidebar";
 import { JoiningQuestions } from "./JoiningQuestions";
 import { GuildChannels } from "./GuildChannels";
 import { answerText, browseTitle, ChannelsAndRoles } from "./ChannelsAndRoles";
-import { createOnboardingState, joiningQuestions, keepStarted, listedChannels, type OnboardingView, startedAnswers, waiting, withAnswers, wishesNow } from "./onboardingState";
+import { createOnboardingState, follow, joiningQuestions, keepStarted, listedChannels, type OnboardingView, startedAnswers, waiting, withAnswers, wishesNow } from "./onboardingState";
 import { PageTitle } from "./PageTitle";
 import { ServerHeader } from "./ServerHeader";
 import { offerModeration } from "./ModerationMenu";
@@ -243,6 +243,16 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
         asked.current = true;
         void onboardingState.current?.answer((_setup, own) => own);
     }, [onboarding]);
+    // As in Discord, whoever makes a channel has it in their list.
+    const made = useRef(new Set<string>());
+    useEffect(() => {
+        // The first answer ends the questions, so a new channel waits for it.
+        if (!server || !onboarding?.own || waiting(onboarding)) return;
+        for (const { id, number } of server.channels) {
+            if (!made.current.delete(id) || number === undefined || !inSidebar || inSidebar.has(id)) continue;
+            void onboardingState.current?.answer((setup, own) => follow(setup, wishesNow(own), [number], true, server.channels.flatMap(channel => channel.number ?? [])));
+        }
+    }, [server, onboarding, inSidebar]);
     // As in Discord, only a mention tells of a channel outside the list.
     const unread = read.loaded === true && [...read.unread].some(id => !read.muted.has(id) && (!inSidebar || inSidebar.has(id)));
     // Also those in muted channels, as in Discord.
@@ -509,7 +519,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
     const loaded = !!server;
     useEffect(() => {
         if (!session || !visible.current) return;
-        const source = settings.current = createSettingsSource(session, visible.current, () => refreshDirectory.current(), address, () => emojiList.current, () => onboardingState.current);
+        const source = settings.current = createSettingsSource(session, visible.current, () => refreshDirectory.current(), address, () => emojiList.current, () => onboardingState.current, id => { made.current.add(id); });
         const withdraw = [offerSettings(address, source), offerModeration(ids, source), offerOwnership(ids, {
             source, agreed, current: () => shownOwnership.current,
             changed() {
