@@ -153,6 +153,33 @@ defmodule Intercord.Gateway.Member.DiscordGuildTest do
     assert another |> ask() |> respond_guild(%{guild: full}) |> json_response(200) == full
   end
 
+  test "roles have Discord's icon fields if the worker has them" do
+    key = {Intercord.Gateway.MemberStore, :expressions}
+    :persistent_term.put(key, true)
+    on_exit(fn -> :persistent_term.erase(key) end)
+    member = "m_" <> random()
+    [role] = fixture(member)["roles"]
+
+    for {icons, status} <- [
+          {%{"icon" => String.duplicate("a", 32), "unicode_emoji" => nil}, 200},
+          {%{"icon" => nil, "unicode_emoji" => "🛡️"}, 200},
+          {%{}, 503},
+          {%{"icon" => "x", "unicode_emoji" => nil}, 503},
+          {%{"icon" => nil, "emoji" => nil}, 503}
+        ] do
+      snap = %{fixture(member) | "roles" => [Map.merge(role, icons)]}
+      rested()
+      :sys.replace_state(UploadSlots, &%{&1 | snapshots: %{}})
+      token = random()
+      task = Task.async(fn -> get(auth(token), @guild) end)
+      answer(%{"op" => "auth", "session" => sha(token)}, active(member))
+      answer(%{"op" => "discord_guild", "session" => sha(token), "guild" => "123", "roleIcons" => true}, %{guild: snap})
+      body = json_response(Task.await(task), status)
+      if status == 200, do: assert(body == snap)
+      :sys.get_state(UploadSlots)
+    end
+  end
+
   test "maps a foreign guild, old worker and unavailable worker to Discord errors" do
     for {error, status, message, code} <- [
           {"not_found", 404, "Unknown Guild", 10004},

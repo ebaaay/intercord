@@ -2,7 +2,7 @@ defmodule Intercord.Gateway.Member.DiscordGuild do
   @moduledoc "The signed-in Discord guild snapshot and its discovery capability."
 
   alias Intercord.Gateway.{MemberStore, UploadSlots}
-  alias Intercord.Gateway.Member.{CommunityText, DiscordApi, Fields}
+  alias Intercord.Gateway.Member.{CommunityText, DiscordApi, Fields, RoleIcons}
   import Intercord.Gateway.MemberGateway, only: [bearer: 1]
   import Intercord.Gateway.MemberProof, only: [snowflake?: 1]
 
@@ -24,8 +24,10 @@ defmodule Intercord.Gateway.Member.DiscordGuild do
            MemberStore.request(%{op: "auth", session: session}),
          true <- Intercord.Gateway.MemberProof.member?(member),
          :ok <- UploadSlots.snapshot(member),
-         {:ok, %{"guild" => snapshot} = reply} <- fetch(session, guild),
-         true <- map_size(reply) == 1 and valid?(snapshot, config.community, guild, member) do
+         icons = RoleIcons.ask?(),
+         {:ok, %{"guild" => %{"roles" => roles} = snapshot} = reply} <- fetch(session, guild, icons),
+         plain = %{snapshot | "roles" => RoleIcons.without(roles, "unicode_emoji", icons)},
+         true <- map_size(reply) == 1 and valid?(plain, config.community, guild, member) do
       {:ok, snapshot}
     else
       {:error, _} = error -> error
@@ -33,8 +35,10 @@ defmodule Intercord.Gateway.Member.DiscordGuild do
     end
   end
 
-  defp fetch(session, guild) do
-    case MemberStore.request(%{op: "discord_guild", session: session, guild: guild}) do
+  defp fetch(session, guild, icons) do
+    command = RoleIcons.asking(%{op: "discord_guild", session: session, guild: guild}, icons)
+
+    case MemberStore.request(command) do
       {:error, 422} -> {:error, 404}
       {:error, 404} -> {:error, :unknown_guild}
       result -> result

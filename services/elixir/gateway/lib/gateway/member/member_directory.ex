@@ -15,7 +15,7 @@ defmodule Intercord.Gateway.Member.MemberDirectory do
   @behaviour Intercord.Gateway.MemberGateway
 
   alias Intercord.Gateway.{MemberProof, MemberStore}
-  alias Intercord.Gateway.Member.{Directory, Fields, Mentions, Profile}
+  alias Intercord.Gateway.Member.{Directory, Fields, Mentions, Profile, RoleIcons}
   import Intercord.Gateway.Member.Fields, only: [valid_id?: 1, strictly_increasing?: 1, valid_stored_text?: 2]
   import Intercord.Gateway.MemberGateway, only: [bearer: 1]
 
@@ -42,11 +42,12 @@ defmodule Intercord.Gateway.Member.MemberDirectory do
          role_ids = "roleIds=true" in flags,
          rights = "threadRights=true" in flags,
          asked = MemberStore.profiles?(),
-         command = command(session, known, asked, role_ids),
+         icons = RoleIcons.ask?(),
+         command = session |> command(known, asked, role_ids) |> RoleIcons.asking(icons),
          command = if(rights, do: Map.put(command, :threadRights, true), else: command),
          {:ok, reply} <- read(command, @attempts),
          {:ok, rest} <- check_thread_rights(reply, rights),
-         true <- valid?(rest, known, role_ids) and (asked or bare?(reply)) do
+         true <- rest |> without_icons(icons) |> valid?(known, role_ids) and (asked or bare?(reply)) do
       {:ok, reply}
     else
       {:error, _} = error -> error
@@ -153,6 +154,11 @@ defmodule Intercord.Gateway.Member.MemberDirectory do
     command = if profiles, do: Map.put(command, :profiles, true), else: command
     if role_ids, do: Map.put(command, :roleIds, true), else: command
   end
+
+  defp without_icons(%{"head" => %{"roles" => roles}} = reply, icons),
+    do: put_in(reply["head"]["roles"], RoleIcons.without(roles, "emoji", icons))
+
+  defp without_icons(reply, _), do: reply
 
   # Nobody asked for names and pictures, so none may arrive.
   defp bare?(reply) do

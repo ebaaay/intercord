@@ -146,6 +146,47 @@ defmodule Intercord.Gateway.Member.MemberDirectoryTest do
     assert json_response(ask.(older), 200) == older
   end
 
+  test "the icons of roles are asked for and checked only if the worker has them" do
+    key = {Intercord.Gateway.MemberStore, :expressions}
+    on_exit(fn -> :persistent_term.erase(key) end)
+    token = random()
+    hash = String.duplicate("a", 32)
+    plain = full(member())
+    icons = fn all -> update_in(plain, ["head", "roles"], fn roles -> Enum.map(roles, &Map.merge(&1, all)) end) end
+
+    ask = fn reply ->
+      task = Task.async(fn -> get(auth(token), path(nil)) end)
+      answer(%{"op" => "directory", "session" => sha(token), "roleIcons" => true}, reply)
+      Task.await(task)
+    end
+
+    :persistent_term.put(key, false)
+    assert json_response(read(token, nil, plain), 200) == plain
+    assert read(token, nil, icons.(%{"icon" => nil, "emoji" => nil})).status == 503
+    :persistent_term.put(key, true)
+
+    for good <- [%{"icon" => nil, "emoji" => nil}, %{"icon" => hash, "emoji" => nil}, %{"icon" => nil, "emoji" => "🛡️"}],
+        do: assert(json_response(ask.(icons.(good)), 200) == icons.(good))
+
+    for bad <- [
+          %{},
+          %{"icon" => hash},
+          %{"icon" => hash, "emoji" => "🛡️"},
+          %{"icon" => "a", "emoji" => nil},
+          %{"icon" => nil, "emoji" => ""},
+          %{"icon" => nil, "emoji" => String.duplicate("🛡️", 10)},
+          %{"icon" => nil, "emoji" => nil, "data" => "x"}
+        ],
+        do: assert(ask.(icons.(bad)).status == 503)
+
+    # An answer without a head has no roles.
+    unchanged = Map.take(plain, ["version"]) |> Map.put("unchanged", true)
+    task = Task.async(fn -> get(auth(token), path(plain["digests"])) end)
+    {from, %{"roleIcons" => true}} = command()
+    respond(from, unchanged)
+    assert json_response(Task.await(task), 200) == unchanged
+  end
+
   test "sends what the worker sent, once it is complete and valid" do
     token = random()
     owner = member()

@@ -1,6 +1,6 @@
 defmodule Intercord.Gateway.Member.Pictures do
   @moduledoc """
-  The pictures of custom emoji, for active members, and the cleaning of uploads.
+  The pictures of custom emoji and role icons, for active members, and the cleaning of uploads.
 
   The worker checks the session for every picture, so an ID or a hash that
   someone kept opens nothing. Unknown ones and those of another community get the
@@ -11,8 +11,9 @@ defmodule Intercord.Gateway.Member.Pictures do
   import Plug.Conn, only: [put_resp_header: 3, send_resp: 3]
   import Intercord.Gateway.MemberGateway, only: [bearer: 1]
   import Intercord.Gateway.MemberProof, only: [snowflake?: 1]
+  import Intercord.Gateway.Member.Fields, only: [valid_id?: 1]
 
-  alias Intercord.Gateway.{MemberStore, Thumbnails}
+  alias Intercord.Gateway.{CommunityIcon, MemberStore, Thumbnails}
   alias Intercord.Gateway.Member.Mentions
 
   # As in the worker.
@@ -32,6 +33,32 @@ defmodule Intercord.Gateway.Member.Pictures do
       error when error in [false, {:error, 422}] -> {:error, 404}
       {:error, _} = error -> error
       _ -> {:error, 503}
+    end
+  end
+
+  # A role keeps its ID when its icon changes, so the hash says which one is meant.
+  def dispatch(conn, _, "GET", {:community, "/role-icons/" <> path}) do
+    with {:ok, session} <- bearer(conn),
+         [role, hash] <- String.split(path, "/"),
+         true <- valid_id?(role) and CommunityIcon.hash?(hash),
+         :ok <- Mentions.available(MemberStore.expressions?(), true),
+         {:ok, %{"icon" => icon} = reply} when map_size(reply) == 1 <-
+           MemberStore.request(%{op: "role_icon_get", session: session, role: role}) do
+      case icon do
+        %{"hash" => ^hash} ->
+          with {:ok, type, bytes} <- checked(Map.delete(icon, "hash")),
+               true <- CommunityIcon.hash(bytes) == hash,
+               do: show(conn, type, bytes),
+               else: (_ -> {:error, 503})
+
+        # No icon, an emoji, or another picture by now.
+        _ ->
+          {:error, 404}
+      end
+    else
+      {:error, _} = error -> error
+      {:ok, _} -> {:error, 503}
+      _ -> {:error, 404}
     end
   end
 

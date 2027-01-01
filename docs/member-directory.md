@@ -75,6 +75,8 @@ With `"threadRights": {"version": 1}` in the metadata, `?threadRights=true` adds
 
 They do not say whether a thread is locked, and whoever started a thread may close it without `canManageThreads`. A host without the capability answers 404 to `threadRights=true`.
 
+Each role also has `icon`, the hash of a picture, and `emoji`, a Unicode emoji. At least one of them is null. [Role icons](expressions.md#role-icons) says where the picture is. A gateway sends them if the metadata has `memberEmoji`.
+
 `can` says what the host accepts from this member today. It helps a client decide which controls to show. The host checks every change again.
 
 `editChannels` allows changing single channels, and `manageChannels` replacing the whole list, which only the owner may do. A client from before `editChannels` expects a `revision` with `manageChannels` and refuses the directory without it, so the two stay apart.

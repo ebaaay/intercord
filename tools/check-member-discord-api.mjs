@@ -106,10 +106,11 @@ function checkSnapshot(guild, directory, stored, metadata, historyIds) {
     [gid, community, name, users[head.owner].discordId, null, 1, "all"], "Guild identity and version"
   );
   assert.match(guild.intercord_snapshot, /^[\w-]{16}$/u);
+  const icons = index(head.roles);
   assert.deepEqual(guild.roles, [...stored.roles].sort(newest).map(role => ({
     id: roleId(role.id), name: role.name, position: role.position, color: role.color ? Number("0x" + role.color.slice(1)) : 0,
     hoist: role.hoist, permissions: role.permissions, managed: false, mentionable: false,
-    intercord_id: role.id, intercord_color: role.color
+    intercord_id: role.id, intercord_color: role.color, icon: icons[role.id].icon, unicode_emoji: icons[role.id].emoji
   })), "Stored role order, names, colors, hoist and bits");
   assert.deepEqual([...head.roles].sort(newest).map(role => [role.id, role.name, role.position, role.color, role.hoist]),
     guild.roles.map(role => [role.intercord_id, role.name, role.position, role.intercord_color, role.hoist]), "Directory roles");

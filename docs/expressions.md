@@ -1,4 +1,6 @@
-# Custom emoji
+# Custom emoji and role icons
+
+## Emoji
 
 The gateway serves the emoji of a community in the form of Discord's v10
 [emoji routes](https://docs.discord.com/developers/resources/emoji). The storage
@@ -42,3 +44,16 @@ metadata, and every route needs a member's session.
   this. `change` says whether pictures can be added now, which needs a thumbnail
   service that makes them that small. The gateway asks it at the start, and again
   every few minutes until it can.
+
+## Role icons
+
+A role can have a picture or one Unicode emoji, never both. The storage worker
+[keeps it](../services/storage-mongo/README.md#the-icon-of-a-role).
+
+- Roles have `icon`, the hash of the picture, and `unicode_emoji` in
+  `GET /api/v10/guilds/{guild}`, as in Discord, and `icon` and `emoji` in the
+  [member directory](member-directory.md).
+- `GET /v1/communities/{community}/role-icons/{role}/{hash}` answers with the
+  picture, under the same rules as that of an emoji. `{role}` is the ID from the
+  directory, `intercord_id` in Discord's form. A hash that is not the one of the
+  role's present icon answers 404, as an unknown role does.
