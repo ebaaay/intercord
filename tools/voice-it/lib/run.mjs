@@ -10,6 +10,7 @@ import { relayOnlyTo, startCoturn } from "./coturn.mjs";
 import { MORE_PLACES, PLACES, TURN_ADDRESS, addCable, badLine, blockUdp, createHost, kill, spawnIn } from "./net.mjs";
 import { RANGES, randomAddress, runningPolicyProblems } from "./policy.mjs";
 import { TURN_USER } from "./host.mjs";
+import { roomChecks, roomFaults } from "./room.mjs";
 import { deadline, readJson, sleep, until } from "./util.mjs";
 
 const [mode, work] = process.argv.slice(2);
@@ -95,6 +96,17 @@ async function hearsOnly(browser, wanted) {
     }
     return sounding.map(samples => samples.at(-1)).filter(sample => sample.db > SILENT)
         .map(({ hz, db, below }) => `${hz} Hz at ${db} dB${below < PURE ? ` with another sound ${below} dB below` : ""}`).join(" and ") || "silence";
+}
+
+// The same for several people at once: true once exactly these tones have sounded all the time, each on a track of its own.
+async function hears(name, tones) {
+    const { now, tracks } = await browsers[name].run(
+        `const now = window.voiceProbe.now(); return { now, tracks: window.voiceProbe.samples(now - ${SUSTAINED + 250}) }`);
+    const sounding = tracks.filter(samples => samples.some(sample => sample.db > SILENT));
+    const heard = sounding.map(samples => tones.find(tone => samples.every((sample, index) =>
+        isTone(sample, tone) && (samples[index + 1]?.at ?? now) - sample.at <= MAX_GAP) && samples.at(-1).at - samples[0].at >= SUSTAINED));
+    if (sounding.length === tones.length && new Set(heard).size === tones.length && !heard.includes(undefined)) return true;
+    return sounding.map(samples => samples.at(-1)).map(({ hz, db, below }) => `${hz} Hz at ${db} dB, ${below} dB above the rest`).join(" and ") || "silence";
 }
 
 // How long one track played this tone without a gap at most, and what ended it the last time.
@@ -718,6 +730,7 @@ const proofs = () => [
 // For the runs with real parts. What is the same as with stubs comes from the list above.
 const SHARED = ["packet_loss", "clients_cannot_reach", RELAY, "offers_contain", TONE_A, MUTE, "deafen_stops", "undeafen_keeps", "joining_muted", "client_stays_out"];
 const realProofs = () => [
+    ...roomFaults(kit),
     // Without the check in the main process a modified page could offer its own addresses. That one is further down.
     ...proofs().filter(([name, broken]) => SHARED.some(start => name.startsWith(start)) && !/relay-only setting|joins again at once|whole range/.test(broken)),
     ["offers_contain_only_relay_candidates", "the page also shows an address of its own", async () => {
@@ -837,6 +850,9 @@ async function checkRealSfu() {
 }
 
 // The plugin's client code with its main process, and the whole real host behind it.
+const kit = {
+    browsers, fail, faults, hears, join, live, recovers, REMOVAL_LIMIT, staysDown: service => staysDown(service), work, sfu: () => sfu, signaling: () => signaling, state, TONE, transport, turn: () => turn, waitForSilence
+};
 const clientChecks = {
     async a_lost_connection_resumes_the_same_call() {
         await joinBoth();
@@ -1051,7 +1067,7 @@ async function checkClient() {
     const names = ACCEPTANCE[group];
     if (!names) fail(`there is no group "${group}"`);
     if (Object.values(parts).some(part => part.stub)) fail("expected the real parts");
-    const all = { ...checks, ...clientChecks };
+    const all = { ...checks, ...clientChecks, ...roomChecks(kit) };
     const faultList = realProofs().filter(([name]) => names.includes(name));
     report({ group });
     report({ faults: [...new Set(faultList.map(([name]) => name))] });
