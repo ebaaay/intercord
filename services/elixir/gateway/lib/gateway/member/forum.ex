@@ -2,13 +2,14 @@ defmodule Intercord.Gateway.Member.Forum do
   @moduledoc """
   Forum threads: listing, reading, posting, replying and moderator state.
 
-  A write sends no live notice. Every connected client would get it, and its
-  timing would show activity in forums and private threads they cannot see.
+  A write in a forum sends no live notice. Every connected client would get it, and
+  its timing would show activity in forums and private threads they cannot see. In a
+  private thread of a text channel only its members and its watchers hear of one.
   """
 
   @behaviour Intercord.Gateway.MemberGateway
 
-  alias Intercord.Gateway.{MemberGateway, MemberProof, MemberStore}
+  alias Intercord.Gateway.{LiveFeed, MemberGateway, MemberProof, MemberStore, ThreadFeed}
   alias Intercord.Gateway.Member.{Fields, ForumCursor, ThreadMembers}
   import Intercord.Gateway.Member.Fields,
     only: [valid_id?: 1, valid_thread_id?: 1, valid_content?: 1, strictly_increasing?: 1]
@@ -46,17 +47,18 @@ defmodule Intercord.Gateway.Member.Forum do
     end
   end
 
-  def dispatch(conn, _, "POST", {:community, path}) do
+  def dispatch(conn, config, "POST", {:community, path}) do
     case forum_post_route(path) do
       {:post, channel} ->
         with {:ok, session} <- bearer(conn),
-             {:ok, %{"active" => true, "member" => author}} <-
+             {:ok, %{"active" => true, "member" => author} = auth} <-
                MemberStore.request(%{op: "auth", session: session}),
              {:ok, fields} <- body(conn),
              {:ok, command} <- forum_post_command(fields, session, channel),
              :ok <- invitable_known(command),
              {:ok, response} <- MemberStore.request(command),
              true <- valid_forum_post_response?(response, command, author) do
+          tell_members(config, auth, response["thread"], response["starter"])
           {:ok, Map.drop(response, ["ok", "replay"])}
         else
           {:error, _} = error -> error
@@ -65,24 +67,26 @@ defmodule Intercord.Gateway.Member.Forum do
 
       {:reply, thread} ->
         with {:ok, session} <- bearer(conn),
-             {:ok, %{"active" => true, "member" => author}} <-
+             {:ok, %{"active" => true, "member" => author} = auth} <-
                MemberStore.request(%{op: "auth", session: session}),
              {:ok, fields} <- body(conn),
              {:ok, command} <- forum_reply_command(fields, session, thread),
              {:ok, response} <- MemberStore.request(command),
              true <- valid_forum_reply_response?(response, command, author) do
+          tell_members(config, auth, response["thread"], response["message"])
           {:ok, Map.drop(response, ["ok", "replay"])}
         else
           {:error, _} = error -> error
           _ -> {:error, 503}
         end
+        |> tell_watchers(config, thread, :create)
 
       :none ->
         {:error, 404}
     end
   end
 
-  def dispatch(conn, _, "PATCH", {:community, path}) do
+  def dispatch(conn, config, "PATCH", {:community, path}) do
     case forum_thread_id(path) do
       thread when is_binary(thread) ->
         with {:ok, session} <- bearer(conn),
@@ -96,6 +100,7 @@ defmodule Intercord.Gateway.Member.Forum do
           {:error, _} = error -> error
           _ -> {:error, 503}
         end
+        |> tell_watchers(config, thread, :update)
 
       nil ->
         {:error, 404}
@@ -116,6 +121,27 @@ defmodule Intercord.Gateway.Member.Forum do
       {"POST", {:community, "/threads/:id/messages"}, :keeps_voice},
       {"PATCH", {:community, "/threads/:id"}, :keeps_voice}
     ]
+  end
+
+  # Only a private thread of a text channel has members.
+  defp tell_members(config, %{"sign_in" => sign_in}, %{"invitable" => _} = thread, message) do
+    event = {:message, message["id"], message["authorId"]}
+    ThreadFeed.publish({config.origin, config.community}, thread["id"], thread["channelId"], sign_in, event)
+  end
+
+  defp tell_members(_, _, _, _), do: :ok
+
+  @doc """
+  Tell sockets that watch this thread that it changed, or may have. Only a private
+  thread of a text channel can be watched, so nobody hears of another.
+  """
+  def tell_watchers(result, config, thread, kind) do
+    case result do
+      {:ok, _} -> LiveFeed.publish_thread(config.origin, config.community, thread, kind)
+      {:error, code} -> unless MemberGateway.refusal?(code), do: LiveFeed.publish_thread(config.origin, config.community, thread, :update)
+    end
+
+    result
   end
 
   # The cursor names its member, so the session is resolved before the cursor is
