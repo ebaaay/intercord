@@ -4,23 +4,23 @@ import {readFile} from "node:fs/promises";
 import {setTimeout as delay} from "node:timers/promises";
 import {acceptanceTarget} from "../../../apps/vencord/fixtures/desktopAcceptance.mjs";
 import {api, closeSettings, compareLog, openSettings, sessionOf} from "./audit-log.mjs";
+import {photo} from "./member-icon.mjs";
 import {startMemberOperator} from "./operator.mjs";
 import {signIn, staysSignedIn} from "./sign-in.mjs";
 
 export const title = "The audit log shows every kind of moderator action as MongoDB has it, in two signed-in Vesktop windows";
 export const limit = 300_000;
-export const operator = (host, options) => startMemberOperator(host, {...options,
+export const operator = (host, options) => startMemberOperator(host, {...options, pictures: true,
   extraPeople: [["charlie", {id: "810000000000000003", username: "charlie"}]]});
 
 const bits = (...list) => String(list.reduce((sum, bit) => sum | 1n << BigInt(bit), 0n));
-// Invite, kick, ban, manage channels, manage server, manage messages, manage roles, time out, pin messages.
-const staff = bits(0, 1, 2, 4, 5, 13, 28, 40, 51);
+// Invite, kick, ban, manage channels, manage server, manage messages, manage roles, time out, pin messages, add and manage expressions.
+const staff = bits(0, 1, 2, 4, 5, 13, 28, 30, 40, 43, 51);
 
 // Types in docs/audit-log.md that this scenario cannot cause, and why. Whoever gives one of them
 // a route takes it out of here and causes it below, or names the scenario that does.
 const elsewhere = new Map([
   ...[50, 51, 52].map(action => [action, "webhooks: the storage worker only, no route yet"]),
-  ...[60, 61, 62].map(action => [action, "custom emoji: the storage worker only, no route yet"]),
   ...[100, 101].map(action => [action, "scheduled events: the storage worker only, no route yet"])
 ]);
 
@@ -178,26 +178,67 @@ export async function run({operators: [host], openSecond, ...first}) {
     await rules(2, []);
     did(142, "bob", word.id, `${bob} deleted the AutoMod rule Fixture terms`);
 
-    stage = "onboarding";
-    const {memberDiscordApi: {guildId}} = await (await host.request("onboarding assertion", "/v1/communities/" + acceptanceTarget.id)).json();
-    const discord = async (path, method = "GET", body) => {
-      const response = await host.request("onboarding assertion", `/api/v10/guilds/${guildId}${path}`, {
-        method, headers: {authorization: await token("bob"), ...body && {"content-type": "application/json"}}, body: body && JSON.stringify(body)
-      });
-      assert.equal(response.status, 200, `${method} ${path} answered ${response.status}`);
-      return response.json();
+    stage = "emoji, stickers and the banner";
+    const {memberDiscordApi: {guildId}} = await (await host.request("Discord route assertion", "/v1/communities/" + acceptanceTarget.id)).json();
+    // One request in Discord's form, as JSON or as the form of an upload.
+    const discord = async (path, method = "GET", body, status = 200, who = "bob") => {
+      const form = body instanceof FormData && new Response(body);
+      const bytes = form ? Buffer.from(await form.arrayBuffer()) : body && JSON.stringify(body);
+      for (;;) {
+        const response = await host.request("Discord route assertion", `/api/v10/guilds/${guildId}${path}`, {method, body: bytes,
+          headers: {authorization: await token(who), ...body && {"content-type": form ? form.headers.get("content-type") : "application/json"}}});
+        const text = await response.text();
+        if (response.status === 429) {
+          await delay(JSON.parse(text).retry_after * 1000);
+          continue;
+        }
+        assert.equal(response.status, status, `${who}: ${method} ${path} answered ${response.status} instead of ${status}`);
+        return text ? JSON.parse(text) : undefined;
+      }
     };
-    const {channels: numbered} = await discord(""), number = id => numbered.find(({intercord_id}) => intercord_id === id).id;
+    const {roles: drawable, channels: numbered} = await discord(""), number = id => numbered.find(({intercord_id}) => intercord_id === id).id;
+    const picture = color => photo(color, 200, 200).buffer, image = color => "data:image/png;base64," + picture(color).toString("base64");
+    const sticker = name => {
+      const form = new FormData();
+      for (const [key, value] of Object.entries({name, description: "Fixture description", tags: "fixture, arcade"})) form.append(key, value);
+      form.append("file", new Blob([picture("blue")], {type: "image/png"}), "fixture.png");
+      return form;
+    };
+    await discord("/emojis", "POST", {name: "fixture_refused", image: image("green")}, 403, "charlie");
+    await discord("/stickers", "POST", sticker("Fixture refused"), 403, "charlie");
+    const {id: emoji} = await discord("/emojis", "POST", {name: "fixture_frog", image: image("green")}, 201);
+    did(60, "bob", emoji, `${bob} created the emoji fixture_frog`, ["With the name fixture_frog"]);
+    for (let twice = 0; twice < 2; twice++) await discord("/emojis/" + emoji, "PATCH", {name: "fixture_toad"});
+    did(61, "bob", emoji, `${bob} updated the emoji fixture_toad`, ["Changed the name from fixture_frog to fixture_toad"]);
+    await discord("/emojis/" + emoji, "DELETE", undefined, 204);
+    did(62, "bob", emoji, `${bob} deleted the emoji fixture_toad`, ["Name was fixture_toad"]);
+    const {id: stuck} = await discord("/stickers", "POST", sticker("Fixture cat"), 201);
+    did(90, "bob", stuck, `${bob} created the sticker Fixture cat`, ["With the name Fixture cat", "With the description Fixture description", "With the tags fixture, arcade"]);
+    for (let twice = 0; twice < 2; twice++) await discord("/stickers/" + stuck, "PATCH", {name: "Fixture dog", description: null});
+    did(91, "bob", stuck, `${bob} updated the sticker Fixture dog`, ["Changed the name from Fixture cat to Fixture dog", "Cleared the description"]);
+    await discord("/stickers/" + stuck, "DELETE", undefined, 204);
+    did(92, "bob", stuck, `${bob} deleted the sticker Fixture dog`, ["Name was Fixture dog", "Tags was fixture, arcade"]);
+    const drawn = "/roles/" + drawable.find(({intercord_id}) => intercord_id === helper).id;
+    await discord(drawn, "PATCH", {unicode_emoji: "🎮"});
+    did(31, "bob", helper, `${bob} updated the role Fixture Greeter`, ["Set the unicode emoji"]);
+    await discord(drawn, "PATCH", {icon: image("green")});
+    did(31, "bob", helper, `${bob} updated the role Fixture Greeter`, ["Set the icon", "Removed the unicode emoji"]);
+    await discord("", "PATCH", {banner: image("blue")});
+    did(1, "bob", null, `${bob} made changes to Fixture Log Arcade`, ["Set the server banner"]);
+    await discord("", "PATCH", {banner: null});
+    did(1, "bob", null, `${bob} made changes to Fixture Log Arcade`, ["Removed the server banner"]);
+
+    stage = "onboarding";
     const question = {type: 0, title: "Fixture question", single_select: false, required: false, in_onboarding: true,
       options: [{title: "Fixture answer", channel_ids: [number("general")]}]};
     const {prompts: [{id: prompt}]} = await discord("/onboarding", "PUT", {enabled: false, default_channel_ids: [number("general")], prompts: [question]});
-    did(163, "bob", prompt, `${bob}: action 163 on ${prompt}`, ["title: Fixture question"]);
-    did(166, "bob", null, `${bob}: action 166`, ["default_channel_ids: general"]);
+    did(163, "bob", prompt, `${bob} created a new customization question`, ["With the title Fixture question", "Created answer Fixture answer: general"]);
+    did(166, "bob", null, `${bob} started onboarding for this server`, ["Added the default channel general"]);
     await discord("/onboarding", "PUT", {default_channel_ids: [number("general"), number(room)], prompts: [{...question, id: prompt, title: "Fixture topic"}]});
-    did(164, "bob", prompt, `${bob}: action 164 on ${prompt}`, ["Changed title from Fixture question to Fixture topic"]);
-    did(167, "bob", null, `${bob}: action 167`, ["default_channel_ids: fixture-log-lounge"]);
+    did(164, "bob", prompt, `${bob} updated the customization question Fixture topic`, ["Changed the title from Fixture question to Fixture topic"]);
+    did(167, "bob", null, `${bob} updated onboarding for this server`, ["Added the default channel fixture-log-lounge"]);
     await discord("/onboarding", "PUT", {prompts: []});
-    did(165, "bob", prompt, `${bob}: action 165 on ${prompt}`, ["title was Fixture topic"]);
+    did(165, "bob", prompt, `${bob} deleted the customization question Fixture topic`, ["Title was Fixture topic"]);
 
     stage = "members";
     const moderate = async (path, reason, more, action, text, lines) => {

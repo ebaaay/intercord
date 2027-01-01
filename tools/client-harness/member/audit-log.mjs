@@ -42,13 +42,26 @@ const shown = ({_id, action, actor, target, channel, count, reason, changes, cut
 // They must be the same entries in the same order. Answers with both views, oldest first.
 export async function compareLog(host, client, via) {
   const rows = await host.auditLog();
-  const response = await api(host, sessionOf(host, via), "/audit-log");
-  assert.equal(response.status, 200, "The window's member must be able to read the audit log");
-  assert.deepEqual(await response.json(), {entries: rows.map(shown), next: null}, "The route must show exactly the stored entries");
+  const entries = [];
+  for (let next; next !== null;) {
+    const response = await api(host, sessionOf(host, via), "/audit-log" + (next ? "?before=" + next : ""));
+    assert.equal(response.status, 200, "The window's member must be able to read the audit log");
+    const page = await response.json();
+    assert.ok(page.entries.length, "Each page of the route must have entries");
+    entries.push(...page.entries);
+    next = page.next;
+  }
+  assert.deepEqual(entries, rows.map(shown), "The route must show exactly the stored entries");
   for (const {_id, createdAt} of rows) assert.equal(Number(BigInt(_id) >> 22n) + epoch, createdAt, "An entry's ID must hold its time");
   const dialog = await openSettings(client, "Audit Log");
   const items = dialog.locator("ol.ic-audit > li");
-  await client.eventually(() => items.count(), rows.length, "The page must show each stored entry once");
+  // The page shows the newest entries and loads earlier ones when asked.
+  await client.eventually(async () => {
+    const more = button(dialog, "Load More");
+    // A real click would scroll first, which loads them too and takes the button away.
+    if (await more.count() && await more.getAttribute("aria-disabled") !== "true") await more.evaluate(element => element.click());
+    return items.count();
+  }, rows.length, "The page must show each stored entry once");
   for (const head of await items.locator("button.ic-audit-head").all()) await head.click();
   const page = await items.evaluateAll(list => list.map(item => ({
     text: item.querySelector(".ic-audit-text > span").textContent, time: Date.parse(item.querySelector("time").dateTime),

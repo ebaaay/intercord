@@ -8,23 +8,27 @@ import { TextIcon } from "./discordParts";
 import { discordText } from "./discordText";
 import { forumMemberName } from "./memberProfile";
 import type { AuditChange, AuditEntry, AuditValue } from "./membershipAudit";
+import { ReactionIcon } from "./Reactions";
 import { channelPermissions } from "./roleCatalog";
 import type { Directory } from "./room";
 
 type IconType = ComponentType<{ size?: string; color?: string; }>;
 // Discord's message and the English text that stands in for it.
 type Words = readonly [hash: string, english: string];
-type Kind = "server" | "channel" | "member" | "role" | "invite" | "message" | "thread" | "automod";
+type Kind = "server" | "channel" | "member" | "role" | "invite" | "message" | "thread" | "automod" | "emoji" | "sticker" | "question" | "onboarding";
 type Tone = "create" | "update" | "delete";
 interface Action { label: Words; says: Words; kind: Kind; tone: Tone; icon: IconType; }
 
 const icon = (name: string) => findExportedComponentLazy(name) as IconType;
 const RoleIcon = icon("ShieldUserIcon"), LinkIcon = icon("LinkIcon"), ChatIcon = icon("ChatIcon"), ThreadIcon = icon("ThreadIcon");
 const UserIcon = icon("UserIcon"), HammerIcon = icon("HammerIcon"), TimeoutIcon = icon("ClockWarningIcon"), ServerIcon = icon("SettingsIcon");
+const StickerIcon = icon("StickerIcon"), OnboardingIcon = icon("SignPostIcon");
 const ChannelIcon = TextIcon as IconType;
 export const Chevron = icon("ChevronSmallRightIcon");
 
 const channel = { kind: "channel", icon: ChannelIcon } as const, role = { kind: "role", icon: RoleIcon } as const;
+const emoji = { kind: "emoji", icon: ReactionIcon as IconType } as const, sticker = { kind: "sticker", icon: StickerIcon } as const;
+const question = { kind: "question", icon: OnboardingIcon } as const;
 const rules: Words = ["uhtbNU", "{user} updated channel overrides for {target}"];
 export const auditActions = new Map<number, Action>([
     [1, { kind: "server", icon: ServerIcon, tone: "update", label: ["5INZa3", "Update Server"], says: ["LjZO31", "{user} made changes to {target}"] }],
@@ -46,14 +50,25 @@ export const auditActions = new Map<number, Action>([
     [33, { ...role, tone: "update", label: ["g+lLUV", "Move Role"], says: ["", "{user} changed the order of the roles"] }],
     [40, { kind: "invite", icon: LinkIcon, tone: "create", label: ["0BNJdX", "Create Invite"], says: ["", "{user} created an invite"] }],
     [42, { kind: "invite", icon: LinkIcon, tone: "delete", label: ["iP40Az", "Delete Invite"], says: ["", "{user} deleted an invite"] }],
+    [60, { ...emoji, tone: "create", label: ["RuWm0V", "Create Emoji"], says: ["7vekRO", "{user} created the emoji {target}"] }],
+    [61, { ...emoji, tone: "update", label: ["WzdUY7", "Update Emoji"], says: ["IsCKfh", "{user} updated the emoji {target}"] }],
+    [62, { ...emoji, tone: "delete", label: ["c3dK2L", "Delete Emoji"], says: ["JnUaVG", "{user} deleted the emoji {target}"] }],
     [72, { kind: "message", icon: ChatIcon, tone: "delete", label: ["daTfXh", "Delete Messages"], says: ["HPkD+M", "{user} deleted a message by {target} in {channel}"] }],
     [74, { kind: "message", icon: ChatIcon, tone: "create", label: ["", "Pin Message"], says: ["", "{user} pinned a message by {target} in {channel}"] }],
     [75, { kind: "message", icon: ChatIcon, tone: "delete", label: ["", "Unpin Message"], says: ["", "{user} unpinned a message by {target} in {channel}"] }],
+    [90, { ...sticker, tone: "create", label: ["3DzNjU", "Create Sticker"], says: ["DRZifq", "{user} created the sticker {target}"] }],
+    [91, { ...sticker, tone: "update", label: ["tdhW5b", "Update Sticker"], says: ["bhujGc", "{user} updated the sticker {target}"] }],
+    [92, { ...sticker, tone: "delete", label: ["+ZhGOk", "Delete Sticker"], says: ["rGEP9U", "{user} deleted the sticker {target}"] }],
     [111, { kind: "thread", icon: ThreadIcon, tone: "update", label: ["rbIry3", "Update Thread"], says: ["PSsy4t", "{user} made changes to the thread {target}"] }],
     [140, { kind: "automod", icon: HammerIcon, tone: "create", label: ["", "Create AutoMod Rule"], says: ["", "{user} created the AutoMod rule {target}"] }],
     [141, { kind: "automod", icon: HammerIcon, tone: "update", label: ["", "Update AutoMod Rule"], says: ["", "{user} updated the AutoMod rule {target}"] }],
     [142, { kind: "automod", icon: HammerIcon, tone: "delete", label: ["", "Delete AutoMod Rule"], says: ["", "{user} deleted the AutoMod rule {target}"] }],
-    [143, { kind: "message", icon: HammerIcon, tone: "delete", label: ["", "AutoMod Blocked Message"], says: ["", "AutoMod blocked a message from {target} in {channel}"] }]
+    [143, { kind: "message", icon: HammerIcon, tone: "delete", label: ["", "AutoMod Blocked Message"], says: ["", "AutoMod blocked a message from {target} in {channel}"] }],
+    [163, { ...question, tone: "create", label: ["ZV9tqc", "Create Customization Question"], says: ["/8A1g2", "{user} created a new customization question"] }],
+    [164, { ...question, tone: "update", label: ["PcOdvX", "Update Customization Question"], says: ["ArIrWI", "{user} updated the customization question {target}"] }],
+    [165, { ...question, tone: "delete", label: ["+r33Na", "Delete Customization Question"], says: ["IuBTao", "{user} deleted the customization question {target}"] }],
+    [166, { kind: "onboarding", icon: OnboardingIcon, tone: "create", label: ["uDADde", "Create Onboarding"], says: ["wDaq3/", "{user} started onboarding for this server"] }],
+    [167, { kind: "onboarding", icon: OnboardingIcon, tone: "update", label: ["J1H1wg", "Update Onboarding"], says: ["yONu/l", "{user} updated onboarding for this server"] }]
 ]);
 export const UnknownIcon = ServerIcon;
 
@@ -74,6 +89,9 @@ const lines: Partial<Record<Kind, Record<string, Line>>> = {
         },
         icon_hash: {
             set: ["", "Changed the server icon"], changed: ["", "Changed the server icon"], cleared: ["", "Removed the server icon"]
+        },
+        banner_hash: {
+            set: ["H7eE/9", "Set the server banner"], changed: ["H7eE/9", "Set the server banner"], cleared: ["Cxq4zO", "Removed the server banner"]
         },
         owner_id: { changed: ["8ltsLT", "Passed ownership to {newValue}"] }
     },
@@ -99,6 +117,10 @@ const lines: Partial<Record<Kind, Record<string, Line>>> = {
             set: ["92xIQp", "Set the color to {newValue}"], changed: ["92xIQp", "Set the color to {newValue}"],
             cleared: ["TK6E1H", "With no color"]
         },
+        icon_hash: { set: ["iEE79/", "Set the icon"], changed: ["iEE79/", "Set the icon"], cleared: ["", "Removed the icon"] },
+        unicode_emoji: {
+            set: ["KiLMM0", "Set the unicode emoji"], changed: ["KiLMM0", "Set the unicode emoji"], cleared: ["", "Removed the unicode emoji"]
+        },
         position: moved
     },
     member: {
@@ -110,13 +132,39 @@ const lines: Partial<Record<Kind, Record<string, Line>>> = {
     thread: {
         member: { set: ["", "Added {newValue}"], cleared: ["", "Removed {oldValue}"] }
     },
+    emoji: {
+        name: { set: ["ahU1o5", "With the name {newValue}"], changed: ["wxs+vZ", "Changed the name from {oldValue} to {newValue}"] }
+    },
+    sticker: {
+        name: { set: ["cdl0Yo", "With the name {newValue}"], changed: ["o3W2ly", "Changed the name from {oldValue} to {newValue}"] },
+        tags: { set: ["zwL+S2", "With the tags {newValue}"], changed: ["VYfKA+", "Changed the tags from {oldValue} to {newValue}"] },
+        description: {
+            set: ["XeYKWJ", "With the description {newValue}"], changed: ["PSfeIj", "Changed the description from {oldValue} to {newValue}"],
+            cleared: ["", "Cleared the description"]
+        }
+    },
+    // Discord says "Set the title to empty" for a new title, which would be wrong here.
+    question: {
+        title: { set: ["", "With the title {newValue}"], changed: ["3Ukc/g", "Changed the title from {oldValue} to {newValue}"] },
+        type: { set: ["", "Shown as {newValue}"], changed: ["", "Changed from {oldValue} to {newValue}"] },
+        options: { changed: ["", "Changed the order of the answers from {oldValue} to {newValue}"] }
+    },
+    onboarding: {
+        prompts: { changed: ["", "Changed the order of the questions from {oldValue} to {newValue}"] },
+        default_channel_ids: { set: ["", "Added the default channel {newValue}"], cleared: ["", "Removed the default channel {oldValue}"] }
+    },
     invite: {
         max_age: { set: ["Q+5kcO", "Which expires after {newValue}"] },
         max_uses: { set: ["3ygnwU", "Which expires after {newValue} uses"] }
     }
 };
+// An answer has an ID of its own, and its value is its title with its channels.
+const answer: Line = {
+    set: ["CZ1tyo", "Created answer {title}"], changed: ["", "Changed answer {oldValue} to {title}"], cleared: ["m3dt+K", "Deleted answer {title}"]
+};
 // What Discord says about a value that is on or off.
-const flags: Record<string, { on: Words; off: Words; }> = {
+type Flags = Record<string, { on: Words; off: Words; }>;
+const flags: Flags = {
     hoist: { on: ["gWfe24", "Hoisted"], off: ["+tb8kN", "Not hoisted"] },
     archived: { on: ["jDi9FK", "Closed the thread"], off: ["F6dvbT", "Reopened the thread"] },
     locked: {
@@ -128,11 +176,21 @@ const flags: Record<string, { on: Words; off: Words; }> = {
     synced: { on: ["", "Uses the permissions of its category"], off: ["", "Has its own permissions"] },
     direct: { on: ["", "Anyone can join without an invite"], off: ["", "People need an invite to join"] }
 };
+// The same for keys that mean something else in other entries.
+const ownFlags: Partial<Record<Kind, Flags>> = {
+    question: {
+        single_select: { on: ["v4WnR3", "Set the customization question to single select"], off: ["6Qg3uC", "Set the customization question to multi select"] },
+        required: { on: ["0MPAM6", "Set the customization question to required"], off: ["pwsXir", "Set the customization question to optional"] },
+        in_onboarding: { on: ["", "Asked when someone joins"], off: ["", "Not asked when someone joins"] }
+    },
+    onboarding: { enabled: { on: ["SODVIs", "Enabled Onboarding"], off: ["u8HY5U", "Disabled Onboarding"] } }
+};
 const names: Record<string, string> = {
     name: "Name", color: "Color", topic: "Topic", position: "Position", type: "Type", parent_id: "Category",
     hoist: "Shown separately", rate_limit_per_user: "Slowmode (seconds)", synced: "Synced permissions",
     guidelines: "Post guidelines", available_tags: "Tags", uses_left: "Uses left", inviter_id: "Inviter",
-    max_age: "Invite age", max_uses: "Maximum uses", auto_archive_duration: "Auto-archive time (minutes)"
+    description: "Description", tags: "Tags", title: "Title", single_select: "Single select", required: "Required",
+    in_onboarding: "Asked when joining", max_age: "Invite age", max_uses: "Maximum uses", auto_archive_duration: "Auto-archive time (minutes)"
 };
 
 type Values = Record<string, string | number>;
@@ -156,7 +214,7 @@ function channelName(server: Directory, id: string) {
     return server.categories?.find(category => category.id === id)?.name ??
         (channel && (channel.type === "voice" ? "" : "#") + channel.name);
 }
-const nameChange = (entry: AuditEntry) => entry.changes.find(change => change.key === "name" && !change.targetId);
+const nameChange = (entry: AuditEntry) => entry.changes.find(change => (change.key === "name" || change.key === "title") && !change.targetId);
 
 // Something that is gone has the name that the entry still knows, or its ID.
 function targetName(entry: AuditEntry, kind: Kind | undefined, server: Directory): string {
@@ -211,7 +269,7 @@ function duration(seconds: number) {
     return new Intl.NumberFormat(undefined, { style: "unit", unit, unitDisplay: "long" }).format(seconds / size);
 }
 
-function valueText(key: string, value: AuditValue, server: Directory): string | number {
+function valueText(key: string, value: AuditValue, server: Directory, kind?: Kind): string | number {
     if (typeof value === "string") {
         if (key === "owner_id" || key === "inviter_id" || key === "member") return forumMemberName(server.members, value);
         if (key === "parent_id") return channelName(server, value) ?? value;
@@ -219,6 +277,7 @@ function valueText(key: string, value: AuditValue, server: Directory): string | 
             return new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(Date.parse(value));
         }
     }
+    if (key === "type" && kind === "question") return value === 1 ? "a dropdown" : "multiple choice";
     if (key === "max_age" && typeof value === "number" && value > 0) return duration(value);
     return typeof value === "boolean" ? value ? "Yes" : "No" : value;
 }
@@ -251,17 +310,25 @@ function changeLines(change: AuditChange, all: AuditChange[], kind: Kind | undef
         return bitLines("", after & ~before, before & ~after);
     }
     if (kind === "member" && (key === "$add" || key === "$remove")) return [english(key === "$add" ? "Added the role {role}" : "Removed the role {role}", { role: String(now ?? old) })];
-    if (typeof now === "boolean" && Object.hasOwn(flags, key)) return [say(now ? flags[key].on : flags[key].off)];
+    const own = kind && ownFlags[kind], flag = own && Object.hasOwn(own, key) ? own[key] : Object.hasOwn(flags, key) ? flags[key] : undefined;
+    if (typeof now === "boolean" && flag) return [say(now ? flag.on : flag.off)];
+    if (kind === "question" && key === "options" && aboutId !== undefined) {
+        const words = old === undefined ? answer.set! : now === undefined ? answer.cleared! : answer.changed!;
+        return [say(words, { title: String(now ?? old), oldValue: String(old) })];
+    }
     const known = kind && lines[kind];
     const line = known && Object.hasOwn(known, key) ? known[key] : undefined;
     const words = now === undefined ? removed ? undefined : line?.cleared : old === undefined ? line?.set : line?.changed;
-    const [before, after] = [old, now].map(value => value === undefined ? "" : valueText(key, value, server));
+    const [before, after] = [old, now].map(value => value === undefined ? "" : valueText(key, value, server, kind));
     if (words) return [say(words, { oldValue: before, newValue: after, count: typeof after === "number" ? after : 1 })];
     const name = Object.hasOwn(names, key) ? names[key] : key;
     if (kind === "invite" && key === "inviter_id") return [english("Created by {user}", { user: now === undefined ? before : after })];
     if (old === undefined) return [english("{name}: {after}", { name, after })];
     return [english(now === undefined ? "{name} was {before}" : "Changed {name} from {before} to {after}", { name, before, after })];
 }
+
+// What is gone has lost no single value, so its lines say what it had.
+const deletions = new Set([12, 32, 62, 92, 165]);
 
 export function auditDetails(entry: AuditEntry, server: Directory): ReactNode[] {
     const kind = auditActions.get(entry.action)?.kind;
@@ -271,7 +338,7 @@ export function auditDetails(entry: AuditEntry, server: Directory): ReactNode[] 
         const what = targetId && (channelName(server, targetId) ?? subject(targetId, server, entry.changes));
         const of = targetId === undefined ? kind : memberId(targetId) ? "member" : channelName(server, targetId) ? "channel" :
             server.roles?.some(role => role.id === targetId) ? "role" : kind;
-        const removed = entry.action === 12 || entry.action === 32 || targetId !== undefined &&
+        const removed = deletions.has(entry.action) || targetId !== undefined &&
             entry.changes.some(item => item.targetId === targetId && item.key === "name" && item.new === undefined);
         return changeLines(change, entry.changes, of, server, removed).map(line => what ? [<strong key="of"><bdi>{what}</bdi></strong>, ": ", line] : line);
     });
