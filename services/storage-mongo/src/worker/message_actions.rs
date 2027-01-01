@@ -725,6 +725,7 @@ impl Store<'_> {
         self.drop_reactions(session, channel, *seq)?;
         self.drop_pin(session, channel, *seq)?;
         self.drop_poll(session, channel, *seq)?;
+        self.drop_stickers(session, channel, *seq)?;
         self.drop_mentions(session, channel, *seq)?;
         self.drop_words(session, channel, *seq)?;
         self.record_change(session, channel, *seq, Change::Delete, now)?;

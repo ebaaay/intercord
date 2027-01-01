@@ -6,7 +6,7 @@ use super::{
     corrupt,
     dispatch::{member, Context, Feature, MemberCommand},
     mentions::Writer,
-    polls,
+    message_stickers, polls,
     schema::{collection, indexed, Index, Kind},
     valid_id,
     verify::survey::read,
@@ -26,6 +26,9 @@ pub(super) struct Post {
     pub content: String,
     #[serde(default)]
     pub attachments: Vec<String>,
+    /// IDs of stickers of this community.
+    #[serde(default)]
+    pub stickers: Vec<String>,
     #[serde(default, rename = "replyTo", deserialize_with = "optional_non_null")]
     pub reply_to: Option<MessageId>,
     /// Whether the reply mentions the author of that message.
@@ -40,9 +43,9 @@ pub(super) struct Post {
 request!(
     Post,
     "post",
-    optional: ["attachments", "replyTo", "mentionAuthor", "current"],
+    optional: ["attachments", "stickers", "replyTo", "mentionAuthor", "current"],
     example: { "session": "b".repeat(64), "channel": "general", "nonce": "n1", "content": "Hello",
-        "attachments": [], "replyTo": "msg-1", "mentionAuthor": true, "current": true }
+        "attachments": [], "stickers": [], "replyTo": "msg-1", "mentionAuthor": true, "current": true }
 );
 
 #[derive(Deserialize)]
@@ -248,7 +251,11 @@ impl MemberCommand for Post {
             || !valid_id(&self.nonce)
             || !attachment::valid_references(&self.attachments)
             || (self.mention_author && self.reply_to.is_none())
-            || !chat::valid_post_content(&self.content, !self.attachments.is_empty())
+            || !message_stickers::valid_references(&self.stickers)
+            || !chat::valid_post_content(
+                &self.content,
+                !self.attachments.is_empty() || !self.stickers.is_empty(),
+            )
         {
             return Err(Failure::Invalid);
         }
@@ -286,6 +293,7 @@ impl Post {
                 nonce: &self.nonce,
                 content: &self.content,
                 attachments: &self.attachments,
+                stickers: &self.stickers,
                 reply_to: self.reply_to,
                 mention_author: self.mention_author,
                 writer: Writer::new(ctx, granted, &self.channel)?,

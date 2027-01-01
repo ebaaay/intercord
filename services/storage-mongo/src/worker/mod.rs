@@ -41,6 +41,7 @@ mod mentions;
 mod message_actions;
 mod message_changes;
 mod message_reactions;
+mod message_stickers;
 mod moderation;
 mod moderation_commands;
 mod onboarding;
@@ -234,6 +235,7 @@ const FEATURES: &[Feature] = &[
     discord_history::FEATURE,
     discord_guild::FEATURE,
     message_reactions::FEATURE,
+    message_stickers::FEATURE,
     moderation_commands::FEATURE,
     onboarding::FEATURE,
     onboarding_answers::FEATURE,

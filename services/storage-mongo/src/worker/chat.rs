@@ -2,9 +2,11 @@
 //! together. A retry never advances the counter. `message_actions.rs` edits and
 //! deletes messages, and a deleted one keeps its sequence number for good.
 use super::{
-    attachment, changed, corrupt, mentions, message_reactions::Reaction, pairwise, polls, rows,
-    ClientSession, DateTime, Document, Failure, Layout, Member, Membership, MongoResult, Reply,
-    Store, MAX_MEMBERS,
+    attachment, changed, corrupt, mentions,
+    message_reactions::Reaction,
+    message_stickers::{stored_text, Sent},
+    pairwise, polls, rows, ClientSession, DateTime, Document, Failure, Layout, Member, Membership,
+    MongoResult, Reply, Store, MAX_MEMBERS,
 };
 use mongodb::bson::{doc, Bson};
 use serde::{de::Error as _, Deserialize, Deserializer, Serialize, Serializer};
@@ -90,6 +92,8 @@ pub(super) struct Message {
     pub(super) mentions: Option<mentions::Mentions>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) poll: Option<polls::Shown>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(super) stickers: Vec<Sent>,
     /// The public thread that started from this message.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) thread: Option<serde_json::Value>,
@@ -112,6 +116,7 @@ impl Message {
             pinned: false,
             mentions: None,
             poll: None,
+            stickers: Vec::new(),
             thread: None,
         }
     }
@@ -179,6 +184,8 @@ pub(super) struct PostRequest<'a> {
     pub(super) nonce: &'a str,
     pub(super) content: &'a str,
     pub(super) attachments: &'a [String],
+    /// Whose names stand in place of an empty content.
+    pub(super) stickers: &'a [String],
     pub(super) reply_to: Option<MessageId>,
     /// Whether the reply mentions the author it answers. Not a part of the hash:
     /// an older worker could not tell, and a retry gets the first result.
@@ -611,6 +618,7 @@ impl Layout<'_> {
             pinned: false,
             mentions: None,
             poll: None,
+            stickers: Vec::new(),
             thread: None,
         })
     }
@@ -792,6 +800,7 @@ impl Store<'_> {
             nonce,
             content,
             attachments,
+            stickers,
             reply_to,
             mention_author,
             writer,
@@ -805,7 +814,6 @@ impl Store<'_> {
         key.insert("author", author);
         key.insert("nonce", nonce);
         let ids: Vec<_> = attachments.iter().map(String::as_str).collect();
-        let hash = post_hash(content, &ids, reply_to)?;
         // The scope counter is still the shared write fence, but each
         // channel's sequence is derived from that channel's messages.
         let seen = self.counter(session)?;
@@ -847,6 +855,11 @@ impl Store<'_> {
             {
                 return Err(corrupt());
             }
+            let sent = self.stickers_of(session, channel, seq)?;
+            if !sent.iter().map(|sticker| &sticker.id).eq(stickers) {
+                return Ok(Err(Failure::Conflict));
+            }
+            let hash = post_hash(&stored_text(content, &sent), &ids, reply_to)?;
             if stored != hash || !self.asked_again(session, channel, &mut msg, (content, poll))? {
                 return Ok(Err(Failure::Conflict));
             }
@@ -857,6 +870,8 @@ impl Store<'_> {
                 content.clone_into(&mut msg.content);
                 msg = msg.plain();
             }
+            // Whoever names stickers knows them in the answer.
+            msg.show_stickers(sent);
             return Ok(Ok(json!({"ok":true,"message":msg,"replay":true})));
         }
 
@@ -904,12 +919,17 @@ impl Store<'_> {
             };
             references.push(Bson::Document(reference));
         }
+        let Some(sent) = self.chosen_stickers(session, stickers)? else {
+            return Ok(Err(Failure::Invalid));
+        };
         // After every other refusal, so that none of them can be used to try words.
         let texts = poll.map_or(vec![content], |poll| poll.texts(content));
         if let Some(refusal) = self.automod(session, (author, generation), channel, &texts)? {
             return Ok(Err(refusal));
         }
-        let mut row = doc! {"_id":self.message_key(channel, seq),"author":author,"content":content,
+        let text = stored_text(content, &sent);
+        let hash = post_hash(&text, &ids, reply_to)?;
+        let mut row = doc! {"_id":self.message_key(channel, seq),"author":author,"content":text,
         "createdAt":created,"messageId":seq.to_string(),"bucket":bucket(created)};
         if !references.is_empty() {
             row.insert("attachments", references);
@@ -925,6 +945,11 @@ impl Store<'_> {
             .session(&mut *session)
             .run()?;
         self.index_words(session, channel, seq, &msg)?;
+        if !sent.is_empty() {
+            self.send_stickers(session, (channel, seq), &sent)?;
+            // Before the mentions: the name of a sticker mentions nobody.
+            msg.show_stickers(sent);
+        }
         match poll {
             // A question is no text that notifies somebody.
             Some(poll) => self.ask(session, channel, &mut msg, poll)?,

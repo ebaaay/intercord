@@ -1401,6 +1401,19 @@ pub(in crate::worker) fn message_mentions(
     Ok(())
 }
 
+pub(in crate::worker) fn message_stickers(
+    survey: &mut Survey<'_>,
+    row: &Document,
+) -> MongoResult<()> {
+    let (channel, seq) = (text(id(row)?, "channel")?, number(id(row)?, "seq")?);
+    require(valid_id(channel) && seq > 0)?;
+    let sent = survey.layout.sent(row, channel, seq)?;
+    let ids = sent.iter().filter_map(|sticker| log::entry_id(&sticker.id));
+    let place = (survey.name(channel), seq);
+    survey.sent_stickers.insert(place, ids.collect());
+    Ok(())
+}
+
 pub(in crate::worker) fn polls(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
     let (channel, seq) = (text(id(row)?, "channel")?, number(id(row)?, "seq")?);
     require(valid_id(channel) && seq > 0)?;

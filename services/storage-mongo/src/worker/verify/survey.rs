@@ -363,6 +363,8 @@ pub(in crate::worker) struct Survey<'a> {
     /// say, with whether they are animated.
     emoji_added: HashMap<i64, Name>,
     emojis: Vec<(i64, Name, bool)>,
+    /// The stickers in each message.
+    sent_stickers: HashMap<(Name, i64), Vec<i64>>,
     /// The same as for emoji.
     sticker_words: HashMap<(i64, Words), i64>,
     sticker_added: HashMap<i64, Name>,
@@ -512,6 +514,7 @@ impl<'a> Survey<'a> {
             emoji_names: HashMap::new(),
             emoji_added: HashMap::new(),
             emojis: Vec::new(),
+            sent_stickers: HashMap::new(),
             sticker_words: HashMap::new(),
             sticker_added: HashMap::new(),
             stickers: Vec::new(),

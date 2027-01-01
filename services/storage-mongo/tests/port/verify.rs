@@ -345,6 +345,12 @@ pub fn populate(fixture: &Fixture) -> Port {
     let gone = send(stickers::add("ann", cat(), &picture, "s-2"))["sticker"].clone();
     let dog = json!({"name":"Dog","tags":"dog","description":null});
     send(update("ann", kept.as_str().unwrap(), cat(), dog, "s-3"));
+    // Two messages with both of them, before one is removed.
+    for (nonce, text) in [("s1", ""), ("s2", "Look")] {
+        let mut post = say("bob", &news, nonce, text);
+        post["stickers"] = json!([kept, gone]);
+        send(post);
+    }
     send(remove("ann", gone.as_str().unwrap(), "s-4"));
 
     let mut named = proof(&bob, "bob-named", None);
@@ -790,6 +796,7 @@ fn each_kind_of_damage_is_found() {
             "message_limits",
             "message_mentions",
             "message_search",
+            "message_stickers",
             "onboarding_answers",
             "ownership_consents",
             "private_audit_log",

@@ -191,6 +191,10 @@ fn no_command_reads_the_rows_of_other_communities() {
     let sticker = stickers::add("a", stickers::cat(), &custom_emoji::still("one"), "t-1");
     let sticker = ok(sticker)["sticker"].as_str().unwrap().to_owned();
     let dog = json!({"name":"Dog","tags":"dog","description":null});
+    let mut with_sticker = post("b", "");
+    with_sticker["nonce"] = json!(test_nonce());
+    with_sticker["stickers"] = json!([sticker]);
+    ok(with_sticker);
     let old = old.as_str().unwrap();
 
     let by = |op: &str, seed: &str| json!({"op":op,"session":hash(seed)});

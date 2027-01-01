@@ -9,6 +9,7 @@ use crate::worker::{
     custom_emoji::MAX_OF_A_KIND,
     init::Refusal,
     mentions::MENTIONS,
+    message_stickers::SENT,
     onboarding::ONBOARDING,
     onboarding_answers::ANSWERS,
     pins::MAX_PINS,
@@ -265,6 +266,13 @@ impl Survey<'_> {
                 "polls that an older worker left when it deleted their message",
             ));
         }
+        let sent = self.sent_stickers.keys();
+        for _ in sent.filter(|place| self.deleted.contains_key(place)) {
+            found.push((
+                SENT,
+                "stickers that an older worker left when it deleted their message",
+            ));
+        }
         // `messages` took away the rows whose message is there.
         for _ in &self.words {
             found.push((
@@ -416,6 +424,15 @@ impl Survey<'_> {
         for (id, creator) in &self.stickers {
             if self.sticker_added.get(id).is_some_and(|by| by != creator) {
                 problems.push((STICKERS, "stickers that someone else added"));
+            }
+        }
+        for (place, ids) in &self.sent_stickers {
+            // See `older_data`.
+            if !self.messages.contains_key(place) && !self.deleted.contains_key(place) {
+                problems.push((SENT, "stickers of a message that is gone"));
+            }
+            if !ids.iter().all(|id| self.sticker_added.contains_key(id)) {
+                problems.push((SENT, "messages with a sticker that nobody added"));
             }
         }
         if self.stickers.len() > MOST {

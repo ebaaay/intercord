@@ -276,6 +276,7 @@ It cannot notice a loss that nothing else records:
 - a whole forum thread that is lost from all its collections,
 - all reactions of a message lost at once, its counts and the rows of its members. A part of them is noticed, because the counts no longer fit,
 - a poll and all its votes lost at once, because the message then looks like any other,
+- the stickers of a message, for the same reason,
 - whom a message mentions, because that depended on the rights of that moment,
 - a webhook that is lost together with the audit row that made it, the audit row of one that ended with its channel or got a new token, and an earlier token in place of the last one,
 - a pin whose first entry in the audit log is older than 44 days, or that was as often pinned as unpinned in the entries that are left,
@@ -923,6 +924,18 @@ A member who may post in a text or announcement channel and has [`SEND_POLLS`](h
 - A worker from before polls can run beside this one and shows the question as an ordinary message. It lets the author edit that text, but the poll keeps its question. It leaves both rows when it deletes a poll, which `--verify` notes. Its own `--verify` calls the collections damage and its `--backup` refuses, so use this version for both.
 - Forum posts and threads cannot have polls yet.
 
+### Stickers in messages
+
+A member who may post in a text or announcement channel sends one to three different [stickers](#stickers) with `stickers`, a list of IDs, in `post`. `ping` has `"messageStickers": 1`.
+
+- The worker looks for them in the transaction of the post, and a removal moves the same counter, so a sticker that is being removed is either sent or `invalid`. The answer has `stickers`, each with `id` and `name`.
+- **A message without a text** is stored with the names as its text, such as `:Retro cat: :Dog:`. The answer to the post has an empty `content` with the stickers. The lists of messages show the names, and an edit cannot leave such a message without a text yet. So the limits, slowmode, the word index and unread marks treat it like any message. A text that is exactly these names counts as none too.
+- A name mentions nobody and automatic moderation does not check it. It checks a text beside the stickers.
+- The same `nonce` with the same content and stickers returns the message, also after a sticker was renamed or removed. With others it is a `conflict`.
+- `message_stickers` has one row for each message with stickers. The names in it never change. A deletion removes the row in the same transaction. MongoDB creates the collection with the first one, so an upgrade needs no preparation.
+- A worker from before stickers can run beside this one and shows the names. It lets the author edit the text, and the stickers stay. It leaves the row when it deletes the message, which `--verify` notes. Its own `--verify` calls the collection damage and its `--backup` refuses, so use this version for both.
+- Forum posts, threads and webhooks cannot have stickers.
+
 ### Message reply limits
 
 The complete reply of `message_page` or `message_window` is at most 1,047,552 JSON bytes (1,023 KiB),
@@ -1359,6 +1372,7 @@ Use a complete, validated database on a replica set. `--init` creates one. The a
 | message_limits | origin, community, channel, member | changes and posts, each at most ten BSON datetimes |
 | message_mentions | origin, community, channel, seq (int64) | pairwise `author`; `targets`, sorted and different: `everyone`, member IDs, or `role:` and a role ID; optional `added` in the same form, for what an edit added; optional `reply`, the target that the reply mentions; BSON datetime `edited`, the message's editedAt, if an edit wrote the row. No row without targets. Optional index on origin, community, targets, channel and seq |
 | message_pins | origin, community, channel, seq (int64) | pairwise `by`, BSON datetime `at`, later than that of every pin already in the channel |
+| message_stickers | origin, community, channel, seq (int64) | items: 1 to 3, each with int64 `id` and `name`. If the message has no text, its content is these names |
 | polls | origin, community, channel, seq (int64) | question, answers (1 to 10, each with int32 `id` from 1, `text` and optional `emoji`), boolean `multiple`, BSON datetime `endsAt`, optional BSON datetime `endedAt` before it, int64 `counts` for each answer, int64 `voters`. The message has the question as its content |
 | poll_votes | origin, community, channel, seq (int64), member | answers, one or more different int32 ids in ascending order, BSON datetime `at`. No row without answers |
 | message_reactions | origin, community, channel, seq (int64), member | emojis, 1 to 20 entries that each name another emoji. A member's row has `emoji` and BSON datetime `at`, oldest first. The row with an empty member has `emoji` and int64 `count`, the number of members' rows that name it, in the order of first use. No row without entries |

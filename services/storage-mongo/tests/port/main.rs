@@ -40,6 +40,7 @@ mod mention_counts;
 mod mentions;
 mod message_actions;
 mod message_reactions;
+mod message_stickers;
 mod message_window;
 mod messages;
 mod moderation;

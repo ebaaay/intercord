@@ -35,7 +35,7 @@ pub const WORKER_RIGHTS: &[&str] = &[
 
 /// Everything a community stores. The second community must have a row in each,
 /// or an unchanged snapshot would say nothing about that collection.
-const COLLECTIONS: [&str; 47] = [
+const COLLECTIONS: [&str; 48] = [
     "attachment_dimensions",
     "attachment_nonces",
     "attachments",
@@ -61,6 +61,7 @@ const COLLECTIONS: [&str; 47] = [
     "message_pins",
     "message_reactions",
     "message_search",
+    "message_stickers",
     "messages",
     "nonces",
     "onboarding",
@@ -772,6 +773,18 @@ fn communities_sharing_a_database_stay_separate() {
         let message = asked["message"]["id"].as_str().unwrap();
         let voted = port.send(polls::vote(seed, message, &[1]));
         assert_eq!(voted["poll"]["voters"], 1, "{voted}");
+    }
+
+    // And a message with the sticker of its own community only.
+    for (port, seed, here, there) in [
+        (&mut one, "ann-1", &sticker_one, &sticker_two),
+        (&mut two, "ann-2", &sticker_two, &sticker_one),
+    ] {
+        let mut post = say(seed, "news", &test_nonce(), "");
+        post["stickers"] = json!([there]);
+        port.reject(post.clone(), "invalid");
+        post["stickers"] = json!([here]);
+        assert_eq!(port.send(post)["message"]["stickers"][0]["id"], **here);
     }
 
     // The same request makes another event in each, and Bob looks forward to both.

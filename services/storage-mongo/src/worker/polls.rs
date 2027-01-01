@@ -181,6 +181,7 @@ impl MemberCommand for PollCreate {
             nonce: self.nonce,
             content: self.question,
             attachments: Vec::new(),
+            stickers: Vec::new(),
             reply_to: None,
             mention_author: false,
             current: true,
