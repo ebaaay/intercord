@@ -4,9 +4,9 @@ import { api as Native, attachmentApi, live, memberPolls as pollApi, messageLive
 import type { Message } from "./chat";
 import { readAttachmentFile, uploadName } from "./attachment";
 import { refusedByHost, uploadDraftAttachments, type Draft } from "./draft";
-import { PollClosed } from "./membershipPolls";
+import { type NewPoll, type Poll, PollClosed, PollPosted } from "./membershipPolls";
 import { applyWishes, createWishes, grant, sameEmoji, withReactions, type Wish } from "./membershipReactions";
-import { applyHistoryChanges, createHistorySync, guardHistoryWrite, memberHistoryRefreshHasGap, mergeHistoryPages, refreshHistory } from "./historySync";
+import { applyHistoryChanges, createHistorySync, guardHistoryWrite, memberHistoryRefreshHasGap, mergeHistoryPages, refreshHistory, type TouchedMessages, touchMessages } from "./historySync";
 import { AutoModBlock } from "./autoModBlock";
 import { mentionWire } from "./mentions";
 import { unlessLimited } from "./rateLimit";
@@ -30,6 +30,7 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
     const [addRefused, setAddRefused] = useState(false);
     const shown = useMemo(() => applyWishes(messages, wished), [messages, wished]);
     const expanded = useRef(false);
+    const openEdits = useRef(0);
     const viewOpen = useRef(false);
     const pollNow = useRef<() => void>(() => {});
     const memberMode = useRef(false);
@@ -37,7 +38,9 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
     const lastChange = useRef<string | undefined>(undefined);
     const announced = useRef(false);
     const [pinState, setPinState] = useState<{ allowed: boolean; change: string; }>();
+    const [canPoll, setCanPoll] = useState(false);
     const [canManage, setCanManage] = useState(false);
+    const [touched, setTouched] = useState<TouchedMessages>({ messages: {} });
     const people = useRef(members);
     people.current = members;
     const loaded = useRef<Message[] | undefined>(undefined);
@@ -67,6 +70,8 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
         let queued = false;
         // A read was due while the client was hidden.
         let missed = false;
+        // The host no longer knows the place of the oldest row.
+        let restart = false;
         let streaming = !session && !!live && !!liveDelivery;
         let webHealthy = false;
         let stopWeb: (() => void) | undefined;
@@ -138,6 +143,8 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
                     refreshDirectory.current();
                     return;
                 }
+                // New messages must not push out a row whose text is being changed.
+                const keepRows = expanded.current || openEdits.current > 0 && !restart;
                 let resetMemberHistory = false;
                 if (!Array.isArray(result)) {
                     memberMode.current = true;
@@ -147,22 +154,25 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
                     // Reset to the refreshed page and keep its cursor usable.
                     resetMemberHistory = result.nextCursor === null || !!result.changes?.reset ||
                         memberHistoryRefreshHasGap(loaded.current ?? [], page);
-                    if (!expanded.current || resetMemberHistory) {
+                    if (!keepRows || resetMemberHistory) {
                         pageCursor.current = result.nextCursor;
                         if (expanded.current) setOlder(result.nextCursor === null ? "end" : "idle");
                     }
                 }
                 // The server returns a complete recent page, including edits and deletions.
-                const keepOlder = expanded.current && !resetMemberHistory &&
+                const keepOlder = keepRows && !resetMemberHistory &&
                     (Array.isArray(result) || result.nextCursor !== null);
                 const changes = Array.isArray(result) ? undefined : result.changes;
                 if (changes) {
                     lastChange.current = changes.latest;
+                    setTouched(old => touchMessages(old, changes, since));
                     setCanManage(changes.canManage);
+                    setCanPoll(changes.canPoll === true);
                     setPinState(changes.canPin === undefined ? undefined : { allowed: changes.canPin, change: changes.latest });
                 }
                 wishes.dropDone();
                 setMessages(old => refreshHistory(changes ? applyHistoryChanges(old, changes) : old, page, keepOlder));
+                restart = false;
                 setOffline(false);
                 success = true;
                 if (!Array.isArray(result)) alerts?.page(channel.id, page);
@@ -203,6 +213,7 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
                     if (pageCursor.current !== cursor) return failOlder();
                     // It is lost, so go on from the newest page.
                     expanded.current = false;
+                    restart = true;
                     setOlder("restarted");
                     poll();
                     return;
@@ -377,6 +388,12 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
     function refresh() {
         pollNow.current();
     }
+    function append(saved: Message) {
+        // The member cursor resumes below the first row of the last page.
+        // Dropping that row here would leave a gap after loading more.
+        const keepOlder = expanded.current || memberMode.current;
+        setMessages((old = []) => old.some(m => m.id === saved.id) ? old : [...old, saved].slice(keepOlder ? 0 : -50));
+    }
     function send({ text: shown, reply, failedNonce, attachments, picked, quiet }: Draft, nonce: string) {
         const text = mentionWire(shown, picked);
         // Nobody mentions themselves with a reply.
@@ -407,12 +424,7 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
                 }
                 return saved;
             },
-            saved => {
-                // The member cursor resumes below the first row of the last page.
-                // Dropping that row here would leave a gap after loading more.
-                const keepOlder = expanded.current || memberMode.current;
-                setMessages((old = []) => old.some(m => m.id === saved.id) ? old : [...old, saved].slice(keepOlder ? 0 : -50));
-            },
+            append,
             refresh, !!failedNonce
         ).catch(error => {
             session?.check();
@@ -443,6 +455,12 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
             session?.check();
             throw error;
         }
+    }
+    // Until the editor closes, the loaded range only grows, as after loading older
+    // messages. The host still says which of its messages were edited or deleted.
+    function holdRows() {
+        openEdits.current++;
+        return () => { openEdits.current--; };
     }
     function edit(message: Message, content: string) {
         return sync.write(
@@ -478,15 +496,43 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
             throw error;
         }
     }
+    const changeOf = (message: string) => touched.messages[message] ?? touched.any;
+    async function reactors(message: Message, emoji: string, after?: string) {
+        try {
+            return unlessLimited(await Native.reactors(address, origin, id, channel.id, message.id, emoji, after, session?.visit));
+        } catch (error) {
+            session?.check();
+            // The message or the channel may be gone.
+            refresh();
+            throw error;
+        }
+    }
+    async function removeReactions(message: Message, emoji?: string, member?: string) {
+        try {
+            // Once the reactions or the channel have changed after a failed try, this is
+            // a new request. Somebody may have reacted again, which can look the same,
+            // and with the old nonce the host would leave that reaction there.
+            await sync.write(
+                () => attempt(["reactions", message.id, emoji, member, message.reactions, lastChange.current], async nonce =>
+                    unlessLimited(await Native.removeReactions(address, origin, id, channel.id, message.id, nonce, emoji, member, session?.visit))),
+                reactions => setMessages(old => old?.map(m => m.id === message.id ? withReactions(m, reactions) : m)),
+                refresh
+            );
+        } catch (error) {
+            if (viewOpen.current) {
+                if (refusedByHost(error)) refreshDirectory.current();
+                refresh();
+            }
+            throw error;
+        }
+    }
     // Nothing is shown before the host has it. After an unclear answer the next page tells.
-    async function vote(message: Message, answers: number[]) {
+    async function changePoll<T>(run: (api: NonNullable<typeof pollApi>, visit: string) => Promise<T>, apply: (saved: T) => void, again?: boolean) {
         try {
             await sync.write(async () => {
                 if (!session || !pollApi) throw new Error("Member visit required");
-                const poll = unlessLimited(await pollApi.pollVote(address, origin, id, channel.id, session.visit, message.id, answers));
-                if (poll === "closed") throw new PollClosed("Poll closed");
-                return poll;
-            }, poll => setMessages(old => old?.map(m => m.id === message.id ? { ...m, poll } : m)), refresh);
+                return run(pollApi, session.visit);
+            }, apply, refresh, again);
         } catch (error) {
             if (viewOpen.current) {
                 session?.check();
@@ -495,6 +541,25 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
             }
             throw error;
         }
+    }
+    const showPoll = (message: Message) => (poll: Poll) => setMessages(old => old?.map(m => m.id === message.id ? { ...m, poll } : m));
+    function vote(message: Message, answers: number[]) {
+        return changePoll(async (api, visit) => {
+            const poll = unlessLimited(await api.pollVote(address, origin, id, channel.id, visit, message.id, answers));
+            if (poll === "closed") throw new PollClosed("Poll closed");
+            return poll;
+        }, showPoll(message));
+    }
+    function endPoll(message: Message) {
+        return changePoll(async (api, visit) => unlessLimited(await api.pollEnd(address, origin, id, channel.id, visit, message.id)), showPoll(message));
+    }
+    // With the nonce of an attempt without an answer, the host posts the same poll only once.
+    function createPoll(asked: NewPoll, nonce: string, again: boolean) {
+        return changePoll(async (api, visit) => {
+            const saved = unlessLimited(await api.pollCreate(address, origin, id, channel.id, visit, asked, nonce));
+            if (saved === "posted") throw new PollPosted("Poll posted before");
+            return saved;
+        }, append, again);
     }
     async function remove(message: Message) {
         const confirmDeleted = beginDelete(channel.id, message.id);
@@ -510,11 +575,14 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
         confirmDeleted();
     }
     return {
-        messages: shown, offline, refresh, addRefused, older, loadOlder, authors: pageAuthors, canManage, pinState,
+        messages: shown, offline, refresh, addRefused, older, loadOlder, holdRows, authors: pageAuthors, canManage, pinState, canPoll, changeOf, reactors,
         send: guardHistoryWrite(viewOpen, send),
         edit: guardHistoryWrite(viewOpen, edit),
         react: guardHistoryWrite(viewOpen, react),
+        removeReactions: guardHistoryWrite(viewOpen, removeReactions),
         vote: guardHistoryWrite(viewOpen, vote),
+        endPoll: guardHistoryWrite(viewOpen, endPoll),
+        createPoll: guardHistoryWrite(viewOpen, createPoll),
         remove: guardHistoryWrite(viewOpen, remove)
     };
 }

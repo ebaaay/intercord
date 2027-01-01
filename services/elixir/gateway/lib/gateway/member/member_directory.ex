@@ -50,6 +50,50 @@ defmodule Intercord.Gateway.Member.MemberDirectory do
 
   def dispatch(_, _, _, _), do: {:error, 404}
 
+  @doc """
+  The number of this member's present membership, or 404 for somebody who is in
+  none. It says how often they left, so never answer a request with it.
+  """
+  def generation(session, <<"m_", letter, _::binary>> = member) do
+    index = Enum.find_index(@alphabet, &(&1 == letter))
+
+    with {:ok, reply} <- generations(session, nil),
+         {:ok, members} <- group(session, reply, index) do
+      case Enum.find(members, &(&1["id"] == member)) do
+        nil -> {:error, 404}
+        %{"generation" => generation} -> {:ok, generation}
+        _ -> {:error, 503}
+      end
+    end
+  end
+
+  defp generations(session, known) do
+    with {:ok, reply} <- read(Map.put(command(session, known, false, false), :generations, true), @attempts),
+         do: if(valid?(reply, known, false), do: {:ok, reply}, else: {:error, 503})
+  end
+
+  # A large directory comes in parts. If this group is missing, ask for it alone.
+  defp group(session, %{"digests" => digests} = reply, index) do
+    at = (index + 2) * @digest
+
+    case {listed(reply, index), section(digests, index + 2)} do
+      {nil, @nothing} ->
+        {:ok, []}
+
+      {nil, _} ->
+        <<before::binary-size(^at), _::binary-size(@digest), rest::binary>> = digests
+
+        with {:ok, reply} <- generations(session, before <> @nothing <> rest),
+             do: if(members = listed(reply, index), do: {:ok, members}, else: {:error, 503})
+
+      {members, _} ->
+        {:ok, members}
+    end
+  end
+
+  defp listed(reply, index),
+    do: Enum.find_value(reply["buckets"] || [], &(&1["index"] == index && &1["members"]))
+
   @impl true
   def query?("GET", {:community, "/directory"}), do: true
   def query?(_, _), do: false

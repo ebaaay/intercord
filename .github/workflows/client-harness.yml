@@ -74,6 +74,49 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb libnss3-tools libgtk-3-0t64 libasound2t64 libgbm1
       - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: npm run check:vesktop
+  # Signed-in members in Vesktop, with an invented account and the real gateway, worker and MongoDB.
+  member:
+    if: ${{ !inputs.nvda }}
+    # Each part takes its share of the scenarios listed in member/index.mjs.
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      RUSTUP_TOOLCHAIN: '1.96.0'
+    defaults:
+      run:
+        working-directory: tools/client-harness
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
+        with:
+          otp-version: '27'
+          elixir-version: '1.18'
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+      - name: Download MongoDB and verify its checksum
+        run: |
+          archive=mongodb-linux-x86_64-ubuntu2404-8.0.40
+          curl --fail --silent --show-error --retry 6 --retry-all-errors --max-time 180 "https://fastdl.mongodb.org/linux/$archive.tgz" --output "$RUNNER_TEMP/mongo.tgz"
+          echo "edaa3ca6b02ee9f48b980fbd435b463701dc24a881bd071739241d4aadafa9fa  $RUNNER_TEMP/mongo.tgz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/mongo.tgz" -C "$RUNNER_TEMP" --strip-components=2 "$archive/bin/mongod"
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+        working-directory: .
+      - run: npm ci --prefix services/identity --ignore-scripts --no-audit --no-fund
+        working-directory: .
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm run setup
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb libnss3-tools libgtk-3-0t64 libasound2t64 libgbm1
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - run: INTERCORD_TEST_MONGOD="$RUNNER_TEMP/mongod" npm run check:member -- --part ${{ matrix.part }}/${{ strategy.job-total }}
   nvda:
     if: ${{ inputs.nvda }}
     runs-on: windows-2025
