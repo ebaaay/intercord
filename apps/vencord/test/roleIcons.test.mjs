@@ -20,13 +20,13 @@ function pictures() {
 
 test("a name gets the icon of its highest role that has one, as a picture of this host or as an emoji", async () => {
     const ui = createRuntime(), ids = {}, kept = pictures();
-    const { MemberIcon, offerRoleIcons, iconRole } = ui.load("RoleIcon.tsx", "", { findComponentByCodeLazy: () => Icon, findByPropsLazy: () => unicode });
+    const { useMemberIcon, offerRoleIcons, iconRole } = ui.load("RoleIcon.tsx", "", { findComponentByCodeLazy: () => Icon, findByPropsLazy: () => unicode });
     const top = role("top", 3), crest = role("crest", 2, { icon: hash }), star = role("star", 1, { emoji: "⭐" });
     assert.equal(iconRole(member(top, crest, star)).id, "crest");
     assert.equal(iconRole(member(top)), undefined);
     assert.equal(iconRole(undefined), undefined);
 
-    const show = who => { ui.render(MemberIcon, { ids, member: who }); return ui.all(({ type }) => type === "img").map(({ props }) => [props.src, props.alt]); };
+    const show = who => { let icon; ui.render(() => { icon = useMemberIcon(ids, who); return null; }, {}); return icon ? [[icon.src, icon.name]] : []; };
     assert.deepEqual(show(member(crest)), [], "without the community's pictures there is none");
     offerRoleIcons(ids, kept);
     assert.deepEqual(show(member(crest)), [], "the name does not wait for it");
@@ -37,6 +37,28 @@ test("a name gets the icon of its highest role that has one, as a picture of thi
     assert.deepEqual(show(member(star)), [["/assets/⭐.svg", "star"]]);
     assert.equal(kept.used.length, asked, "an emoji is asked from nobody");
     assert.deepEqual(show(member(top)), []);
+});
+
+test("in the member list the icon stands at the heading of the role's group, and not beside names", () => {
+    const ui = createRuntime(), ids = {}, lines = { Group: props => ui.element("h4", { icon: props.intercordIcon?.src, size: props.intercordIcon?.size }, props.title), Row: props => ui.element("p", {}, props.name, props.decorators) };
+    const { MemberList, bindMemberList, groupIcon, groupIconPatch } = ui.load("MemberList.tsx", "", {
+        findComponentByCodeLazy: code => code === "roleId:" ? lines.Group : code === "nameplate:" ? lines.Row : Icon, findByPropsLazy: () => unicode, MemberAvatar: () => null,
+        findByCodeLazy: () => () => 0, Popout: ({ children }) => children[0]({}, { isShown: false })
+    });
+    bindMemberList(function () {
+        return this.props.groups.flatMap((group, section) => [this.renderSection({ section }), ...group.users.map((_user, row) => this.renderRow({ section, row, rowIndex: row }))]);
+    });
+    const crest = role("crest", 2, { emoji: "⭐", hoist: true }), plain = role("plain", 1, { emoji: "🛡️" });
+    const person = (letter, ...roles) => ({ ...member(...roles), id: letter, name: letter, roleId: roles.find(({ hoist }) => hoist)?.id ?? "everyone", role: roles.find(({ hoist }) => hoist)?.name ?? "Members" });
+    ui.render(MemberList, { ids, people: [person("A", crest), person("B", plain)], channel: {}, find() {} });
+    assert.deepEqual(ui.all(({ type }) => type === "h4").map(node => [ui.text(node), node.props.icon, node.props.size]), [["crest", "/assets/⭐.svg", 16], ["Members", undefined, undefined]]);
+    assert.equal(ui.all(({ type }) => type === "img").length, 0);
+
+    const expand = pattern => new RegExp(pattern.source.replaceAll("\\i", "[$\\w]+"));
+    const source = 'm=(0,d.Xx)({roleId:t,guildId:I,size:16}),g=(0,a.bG)([u.default],()=>null==h?null:new Intl.NumberFormat(u.default.locale).format(h),[h])';
+    assert.match(source, expand(groupIconPatch.find));
+    assert.ok(source.replace(expand(groupIconPatch.replacement.match), groupIconPatch.replacement.replace).startsWith("m=$self.groupIcon(arguments[0],(0,d.Xx)({roleId:t,guildId:I,size:16})),g="));
+    assert.deepEqual([groupIcon({}, "own"), groupIcon({ intercordIcon: "ours" }, undefined), groupIcon({ intercordIcon: "ours" }, "own")], ["own", "ours", "ours"]);
 });
 
 // The real roles page with one role open.

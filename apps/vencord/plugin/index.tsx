@@ -28,7 +28,7 @@ import { bindMessageMenu, messageMenuPatches } from "./MessageMenu";
 import { bindNativeMessage, nativeMessagePatches } from "./nativeMessage";
 import { bindReplyBar, replyBarPatch } from "./replyBar";
 import { bindChannelMenu, channelMenuPatch } from "./ChannelMenu";
-import { bindMemberList, memberListPatch } from "./MemberList";
+import { bindMemberList, groupIcon, groupIconPatch, memberListPatch } from "./MemberList";
 import { bindSidebar, sidebarPatch } from "./GuildSidebar";
 import { bindChannelView, channelExperimentPatch } from "./ChannelView";
 import { bindGuildMenu, openGuildMenu } from "./GuildMenu";
@@ -320,7 +320,7 @@ export default definePlugin({
     dependencies: ["UserSettingsAPI"],
     authors: [{ name: "Intercord", id: 0n }],
     settings,
-    patches: [...nativeMessagePatches, ...messageMenuPatches, replyBarPatch, sidebarPatch, memberListPatch, channelMenuPatch, channelCurrentPatch, inviteChoicePatch, inviteListboxPatch, voicePanelPatch, {
+    patches: [...nativeMessagePatches, ...messageMenuPatches, replyBarPatch, sidebarPatch, memberListPatch, groupIconPatch, channelMenuPatch, channelCurrentPatch, inviteChoicePatch, inviteListboxPatch, voicePanelPatch, {
         find: ".setGuildsTree(",
         replacement: { match: groupMap, replace: "$self.renderRail($&)" }
     }, {
@@ -383,6 +383,7 @@ export default definePlugin({
     bindMessageMenu,
     bindChannelMenu,
     bindMemberList,
+    groupIcon,
     bindSidebar,
     bindGuildMenu,
     captureCategory,

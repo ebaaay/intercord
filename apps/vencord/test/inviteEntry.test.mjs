@@ -23,7 +23,7 @@ function plugin(pins = [], discover = () => ({ name: "Retro", domain: "games.exa
         openGuildMenu: (_event, actions) => menus.push(actions), openCreateInvite: (...args) => opened.push(["create", ...args]),
         openInviteManager: (...args) => opened.push(["manage", ...args]), memberVisits,
         ...Object.fromEntries(["nativeMessagePatches", "messageMenuPatches"].map(name => [name, []])),
-        ...Object.fromEntries(["voicePanelPatch", "replyBarPatch", "sidebarPatch", "memberListPatch", "channelMenuPatch", "channelExperimentPatch", "channelCurrentPatch", "inviteChoicePatch", "inviteListboxPatch"].map(name => [name, {}])),
+        ...Object.fromEntries(["voicePanelPatch", "replyBarPatch", "sidebarPatch", "memberListPatch", "groupIconPatch", "channelMenuPatch", "channelExperimentPatch", "channelCurrentPatch", "inviteChoicePatch", "inviteListboxPatch"].map(name => [name, {}])),
         ...Object.fromEntries(["bindNativeMessage", "bindReplyBar", "bindMessageMenu", "bindChannelMenu", "bindMemberList", "bindSidebar", "bindGuildMenu",
             "captureCategory", "bindChannelView", "bindList", "DiscordSlot", "Workspace", "groupMap", "interleave"].map(name => [name, () => null]))
     });

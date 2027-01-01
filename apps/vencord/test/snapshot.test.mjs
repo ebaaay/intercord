@@ -235,7 +235,7 @@ test("member rows and role pills keep hoists, colors and IDs local to each snaps
     function check(server, ids, color) {
         list.MemberList({ people: server.members, ids, channel: server.channels[0] });
         const sections = Array.from(view.props.groups, (_, section) => view.renderSection({ section }));
-        assert.deepEqual(sections.map(({ key, children: [group] }) => [key, group.title, group.count]), [
+        assert.deepEqual(sections.map(({ key, title, count }) => [key, title, count]), [
             ["owner", "Team", 1], ["member", "Team", 2], ["everyone", "Members", 1]
         ]);
         function row(section, index) {

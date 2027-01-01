@@ -87,6 +87,9 @@ A role can have a picture or one Unicode emoji, never both. The storage worker
   account changes.
 - **The list** is read at the start, after each notice and own change, when the
   window is shown again, and after an unclear answer.
+- **The icon of a role** stands beside names in messages, that of the member's
+  highest role with one, and at the role's heading in the member list if the role
+  is shown as its own group.
 - **Uploads** are drawn again at 128 pixels or less before they leave the computer.
 - **Not there:** animated emoji, custom emoji as reactions, which the host does not
   take, emoji of other communities, and custom emoji in the text boxes of forums.

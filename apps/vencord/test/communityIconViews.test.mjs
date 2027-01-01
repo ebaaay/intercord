@@ -112,7 +112,7 @@ test("leaving drops the picture of this account, and removing the shortcut every
     const pin = { name: "Retro", address, after: 0 };
     const store = { pins: [pin], joinedCommunities: {} };
     let workspace;
-    const names = ["nativeMessagePatches", "messageMenuPatches", "replyBarPatch", "sidebarPatch", "memberListPatch", "channelMenuPatch",
+    const names = ["nativeMessagePatches", "messageMenuPatches", "replyBarPatch", "sidebarPatch", "memberListPatch", "groupIconPatch", "channelMenuPatch",
         "voicePanelPatch", "channelExperimentPatch", "channelCurrentPatch", "inviteChoicePatch", "inviteListboxPatch"];
     const { Rail, unpin } = ui.load("index.tsx", "Rail, unpin", {
         ...accountDirectory, __esModule: true, OptionType: {}, definePluginSettings: () => ({ store, plain: store, use: () => store }),

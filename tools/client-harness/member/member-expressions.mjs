@@ -173,6 +173,8 @@ export async function run({operators: [host], openSecond, ...first}) {
     stage = "role icon";
     const crest = await makeRole("Fixture crest", "0");
     await give(crest, true);
+    // Only a role that is shown as its own group has a heading.
+    await api(alice.auth(), base + "/role-settings/" + crest, "PATCH", {from: {hoist: false}, to: {hoist: true}, requestId: randomUUID()});
     await alice.settings("Roles");
     await alice.button("Fixture crest").click();
     await alice.pick("Choose Image", picture("blue", "crest.png"));
@@ -184,8 +186,9 @@ export async function run({operators: [host], openSecond, ...first}) {
       if (await show.isVisible()) await show.click();
     }
     const beside = ({page}) => page.locator('.ic-message img[alt*="Fixture crest"]').first();
-    const listed = ({page}) => page.locator(`[data-ic-member="${id}"] img.ic-role-icon`);
-    await both(view => colorOf(listed(view)), "blue", "Both members must see the icon in the member list");
+    const heading = ({page}) => page.locator('.ic-members [class*="membersGroup_"] img');
+    await both(view => colorOf(heading(view)), "blue", "Both members must see the icon at the role's heading");
+    await both(({page}) => page.locator(`[data-ic-member="${id}"] img[alt*="Fixture crest"]`).count(), 0, "No icon may stand beside a name in the member list");
     await bob.page.screenshot({path: join(results, "member-expressions-rows.png"), animations: "disabled"});
     await both(view => colorOf(beside(view)), "blue", "Both members must see the icon beside the name in a message");
     await alice.button("Choose emoji").click();
@@ -194,9 +197,9 @@ export async function run({operators: [host], openSecond, ...first}) {
     await alice.page.keyboard.type("shield");
     await choices.locator('button[data-name="shield"], [role="gridcell"] button').first().waitFor();
     await alice.page.keyboard.press("Enter");
-    await both(async view => /^(?:https:\/\/discord\.com)?\/assets\//.test(await listed(view).getAttribute("src").catch(() => "") ?? ""), true, "The emoji must replace the picture for both");
+    await both(async view => /^(?:https:\/\/discord\.com)?\/assets\//.test(await heading(view).getAttribute("src").catch(() => "") ?? ""), true, "The emoji must replace the picture for both");
     await alice.button("Remove role icon").click();
-    await both(view => listed(view).count(), 0, "The icon must go for both");
+    await both(view => heading(view).count(), 0, "The icon must go for both");
     await alice.close();
 
     stage = "delete";

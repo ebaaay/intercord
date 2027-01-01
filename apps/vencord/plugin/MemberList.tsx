@@ -5,12 +5,12 @@ import type { MouseEvent, ReactNode } from "react";
 
 import type { ViewIds } from "./viewIds";
 import type { ChannelRecord } from "./ChannelView";
-import type { Member } from "./chat";
+import type { Member, Role } from "./chat";
 import { MemberAvatar } from "./DiscordMessage";
 import { ColoredName } from "./ColoredName";
 import { RowNavigatorProvider, useKeptFocus, useListItem, useRowNavigator } from "./listNavigator";
 import { type FindMessages, MemberRoles, openMemberMenu } from "./MemberRoles";
-import { MemberIcon } from "./RoleIcon";
+import { useGroupIcon } from "./RoleIcon";
 import { returnToRow } from "./rowFocus";
 
 export const memberListPatch = {
@@ -20,6 +20,16 @@ export const memberListPatch = {
         replace: "$&static{$self.bindMemberList(this.prototype.render)}"
     }
 };
+
+// The heading of a group looks for the role's icon in Discord's own servers.
+export const groupIconPatch = {
+    find: /roleId:\i,guildId:\i,size:16\}\),\i=.{0,80}new Intl\.NumberFormat\(/,
+    replacement: {
+        match: /\(0,\i\.\i\)\(\{roleId:\i,guildId:\i,size:16\}\)/,
+        replace: "$self.groupIcon(arguments[0],$&)"
+    }
+};
+export const groupIcon = ({ intercordIcon }: { intercordIcon?: unknown; }, own: unknown) => intercordIcon ?? own;
 
 type Render = () => ReactNode;
 let render: Render | undefined;
@@ -46,6 +56,13 @@ interface MemberScroller {
     scrollToBottom(options: { callback: () => void; }): void;
 }
 
+function GroupHeading({ ids, role, title, count }: Pick<Props, "ids"> & { role?: Role; title: string; count: number; }) {
+    // Discord's menu for the picture would offer its address.
+    return <div role="listitem" onContextMenuCapture={event => event.stopPropagation()}>
+        <Group title={title} count={count} className={members.membersGroup} intercordIcon={useGroupIcon(ids, role)} />
+    </div>;
+}
+
 function MemberRow({ ids, person, index, find }: Pick<Props, "ids" | "find"> & { person: Member; index: number; }) {
     const item = useListItem(String(index));
     const target = useRef<HTMLDivElement>(null);
@@ -59,7 +76,6 @@ function MemberRow({ ids, person, index, find }: Pick<Props, "ids" | "find"> & {
             className={classes(members.member, rowStyle.member, isShown && rowState.selected)} innerClassName={rowStyle.memberInner}
             onContextMenu={(event: MouseEvent) => openMemberMenu(event, person, find, ids, { restoreFocus })}
             avatar={<MemberAvatar member={person} size={32} />}
-            decorators={<MemberIcon ids={ids} member={person} />}
             name={<bdi className={rowStyle.username}><ColoredName member={person} /></bdi>} />}
     </Popout>;
 }
@@ -69,9 +85,9 @@ export function MemberList({ ids, people, find, channel }: Props) {
         const names = new Intl.Collator(undefined, { sensitivity: "base", numeric: true });
         return Array.from(Map.groupBy(people, person => person.roleId ?? person.role), ([id, users]) => {
             const { role: title, roles } = users[0];
-            const position = roles?.find(role => role.id === id)?.position ?? -1;
+            const role = roles?.find(role => role.id === id), position = role?.position ?? -1;
             users.sort((a, b) => names.compare(a.name, b.name) || a.id.localeCompare(b.id));
-            return { id, title, position, users, count: users.length };
+            return { id, title, role, position, users, count: users.length };
         }).sort((a, b) => b.position - a.position);
     }, [people]);
     const listRef = useRef<MemberScroller>(null);
@@ -85,9 +101,9 @@ export function MemberList({ ids, people, find, channel }: Props) {
         getRowHeightComputer: () => 42,
         handleScroll: () => {},
         renderSection: ({ section }: { section: number; }) => {
-            const { id, title, count } = groups[section];
+            const { id, title, role, count } = groups[section];
             // A list may only hold list items. The heading stays inside one.
-            return <div key={id} role="listitem"><Group title={title} count={count} className={members.membersGroup} /></div>;
+            return <GroupHeading key={id} {...{ ids, role, title, count }} />;
         },
         renderRow: ({ section, row, rowIndex }: { section: number; row: number; rowIndex: number; }) => {
             const person = groups[section].users[row];

@@ -22,11 +22,11 @@ export const iconRole = (member?: Member) => member?.roles?.find(role => role.ic
 const none = { state: "waiting" } as const;
 const nothing = { use: () => () => {}, read: () => none } as unknown as Pictures;
 
-export function useRoleIcon(role: Role | undefined, pictures: Pictures = nothing, onScreen = true) {
+export function useRoleIcon(role: Role | undefined, pictures: Pictures = nothing, onScreen = true, size = 20) {
     const shown = useExpressionPicture(role?.icon ? pictures : nothing, { role: role?.id ?? "", hash: role?.icon ?? "" }, onScreen);
     const src = shown.state === "ready" ? shown.src : role?.emoji ? unicode.getURL(role.emoji) as string : undefined;
     const name = role?.name;
-    return useMemo(() => src ? { src, name, size: 20 } : undefined, [src, name]);
+    return useMemo(() => src ? { src, name, size } : undefined, [src, name, size]);
 }
 
 export const useMemberIcon = (ids: ViewIds, member?: Member, onScreen = true) => useRoleIcon(iconRole(member), open.get(ids), onScreen);
@@ -36,7 +36,5 @@ export function RoleIcon({ role, pictures, className }: { role: Role; pictures?:
     return icon ? <ErrorBoundary noop><Icon {...icon} className={className} /></ErrorBoundary> : null;
 }
 
-export function MemberIcon({ ids, member }: { ids: ViewIds; member: Member; }) {
-    const role = iconRole(member);
-    return role ? <RoleIcon role={role} pictures={open.get(ids)} className="ic-role-icon" /> : null;
-}
+// For the heading of a role's group in the member list.
+export const useGroupIcon = (ids: ViewIds, role?: Role) => useRoleIcon(role, open.get(ids), true, 16);
