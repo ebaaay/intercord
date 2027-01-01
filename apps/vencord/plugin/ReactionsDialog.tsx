@@ -11,7 +11,7 @@ import { refusedByHost } from "./draft";
 import { neutralName } from "./memberProfile";
 import type { Reaction, ReactorsPage } from "./membershipReactions";
 import { RateLimitedResponse } from "./rateLimit";
-import { reactionError, ReactionEmoji } from "./Reactions";
+import { reactionError, Emoji } from "./Reactions";
 
 interface View {
     messages?: Message[];
@@ -142,7 +142,7 @@ function ReactionsDialog({ modal, store, id }: DialogProps) {
             <nav aria-label={discordText("gHp0C4", "Reactions")}>
                 {reactions.map(entry => <button key={entry.emoji} type="button" aria-label={counted(entry)}
                     aria-current={entry === shown ? "true" : undefined} onClick={() => choose(entry.emoji)}>
-                    <ReactionEmoji emojiName={entry.emoji} size="reaction" animated={false} />
+                    <Emoji emojiName={entry.emoji} size="reaction" animated={false} />
                     <span>{entry.count}</span>
                 </button>)}
             </nav>

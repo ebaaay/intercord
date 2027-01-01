@@ -39,7 +39,7 @@ export function Conversation({ markRead, arrived, newAfter, room: visited, draft
     const room = { ...visited, names };
     const { channel, server, ids } = room;
     const record = useChannelRecord(channel, ids);
-    const { messages, offline, send, refresh, edit, remove, react, addRefused, older, loadOlder, authors = [], canManage, pinState, changeOf, reactors, removeReactions } = useHistory(room);
+    const { messages, offline, send, refresh, edit, remove, react, vote, endPoll, createPoll, canPoll, addRefused, older, loadOlder, holdRows, authors = [], canManage, pinState, changeOf, reactors, removeReactions } = useHistory(room);
     const titleText = useRef<HTMLElement>(null);
     useLayoutEffect(() => { restoreAdmissionFocus?.(titleText.current); }, [restoreAdmissionFocus]);
     const historyAlert = useRef<HTMLDivElement | null>(null);
@@ -89,7 +89,8 @@ export function Conversation({ markRead, arrived, newAfter, room: visited, draft
         messages, members: server.members, managed: canManage && server.timedOutUntil === undefined, changeOf, reactors, remove: removeReactions
     });
     const actions = room.session ? server.memberMessageActions && {
-        edit: server.timedOutUntil === undefined ? edit : undefined, remove, reply, self: room.session.memberId, removeOthers: canManage, pins: pins.menu,
+        edit: server.timedOutUntil === undefined ? edit : undefined, holdRows, remove, reply, self: room.session.memberId, removeOthers: canManage, pins: pins.menu,
+        polls: server.memberPolls && { vote, end: endPoll, allowed: server.timedOutUntil === undefined },
         reactions: server.memberMessageReactions && reactions,
         react: server.memberMessageReactions && {
             set: react, join: server.timedOutUntil === undefined,
@@ -146,7 +147,7 @@ export function Conversation({ markRead, arrived, newAfter, room: visited, draft
                     people={people} filter={hostSearch.enabled ? "" : filter} authorId={hostSearch.enabled || typeof query === "string" ? undefined : query.authorId}
                     older={older} loadOlder={loadOlder} loadAttachment={loadAttachment} avatarReceipts={server.memberPins || names ? room.avatarReceipts : undefined} />
                     : <div className="ic-loading" role="status">{!offline && "Loading messages…"}</div>}
-                <Composer room={room} messages={messages} people={people} draft={draft} update={update} send={send}
+                <Composer room={room} polls={room.session && server.memberPolls && { allowed: canPoll, create: createPoll }} messages={messages} people={people} draft={draft} update={update} send={send}
                     clearSearch={hasReplyTarget(draft, messages) ? () => setFilter("") : undefined}
                     sent={() => setFilter("")} />
                 {/* Lab clients share one guest, so another client's posts count as the reader's own. */}

@@ -3,6 +3,7 @@ import { ContextMenuApi, Menu, React } from "@webpack/common";
 import type { MouseEvent, ReactElement, ReactNode } from "react";
 
 import type { Member, Message } from "./chat";
+import { EndPollIcon, endPollLabel } from "./EndPoll";
 import { useModerationItems } from "./ModerationMenu";
 import type { ViewIds } from "./viewIds";
 
@@ -16,6 +17,7 @@ interface Actions {
     // Discord's own places for these two are inside its groups.
     viewReactions?: ReactNode;
     removeReactions?: ReactNode;
+    endPoll?: () => void;
     edit?: () => void;
     reply?: () => void;
     react?: () => void;
@@ -90,8 +92,9 @@ interface MessageMenuProps { render: Renderer; actions: Actions; ids: ViewIds; a
 function MessageMenu({ render, actions, ids, author, restoreFocus, extra }: MessageMenuProps & { extra?: ReactNode; }) {
     const moderation = useModerationItems(ids, author, { restoreFocus });
     const element = render(actions, ContextMenuApi.closeContextMenu, deletion) as ReactElement<{ children?: ReactNode; }>;
+    const poll = actions.endPoll && <Menu.MenuGroup><Menu.MenuItem id="end-poll-early" label={endPollLabel()} icon={EndPollIcon} action={actions.endPoll} /></Menu.MenuGroup>;
     return <section className="ic-message-menu" aria-label="Intercord message actions">
-        {extra || moderation ? React.cloneElement(element, {}, element.props.children, extra, moderation) : element}
+        {extra || poll || moderation ? React.cloneElement(element, {}, element.props.children, poll, extra, moderation) : element}
     </section>;
 }
 

@@ -4,6 +4,7 @@ import { parseMemberForumRequest } from "./forum";
 import { allowedDirectoryPath } from "./memberDirectory";
 import { type MemberRequest, noBody, requestTable, type RequestRule, route, validRequestId } from "./membershipFeature";
 import { allowedPinRequest } from "./membershipPins";
+import { allowedPollRequest } from "./membershipPolls";
 import { reactionTarget, reactorsTarget, removalTarget } from "./membershipReactions";
 import { record } from "./validation";
 
@@ -49,7 +50,7 @@ function pageQuery(body: unknown, query?: string) {
     if (extras) {
         // Each once and in the order in which chat.ts names them.
         const asked = extras[2].split(",");
-        if (["reactions", "pins", "mentions"].filter(name => asked.includes(name)).join(",") !== extras[2]) return false;
+        if (["reactions", "pins", "mentions", "polls"].filter(name => asked.includes(name)).join(",") !== extras[2]) return false;
         query = extras[1];
     }
     if (query === undefined) return true;
@@ -100,6 +101,7 @@ export const chatRequests = requestTable(
     ...(["GET", "PUT", "DELETE"] as const).map(method => ({
         method, allows: (id: string, path: string, body: unknown) => allowedPinRequest(id, method, path, body)
     })),
+    ...(["PUT", "POST"] as const).map(method => ({ method, allows: (id: string, path: string, body: unknown) => allowedPollRequest(id, method, path, body) })),
     route("GET", "/channels", noBody),
     { method: "GET", allows: (communityId, path, body) => body === undefined && allowedDirectoryPath(communityId, path) },
     { method: "GET", allows: (_communityId, path, body) => body === undefined && historyPath(path) },

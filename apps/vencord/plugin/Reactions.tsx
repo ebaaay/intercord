@@ -13,7 +13,7 @@ import { returnToRow } from "./rowFocus";
 // Discord's own parts. Its reaction button is not among them, because a click
 // on it goes to Discord. The pictures are files of Discord's app.
 const style = findCssClassesLazy("reactions", "reaction", "reactionInner", "reactionMe", "reactionReadOnly", "reactionCount", "reactionBtn", "forceShow", "icon");
-export const ReactionEmoji = findComponentByCodeLazy(".emojiId&&", ".emojiName&&", ".src?null:");
+export const Emoji = findComponentByCodeLazy(".emojiId&&", ".emojiName&&", ".src?null:");
 const Picker = findComponentByCodeLazy("legacyHeaderClassName:", "headerClassName:");
 export const ReactionIcon = findExportedComponentLazy("ReactionIcon");
 const reactionLabel: (me: boolean, count: number, emoji: { name: string; }) => string =
@@ -49,14 +49,23 @@ function label({ emoji, count, me }: Reaction) {
 
 // Discord's picker as it shows it for channel names, without anyone's custom emoji.
 // It gets neither channel nor message, so that nothing of the community reaches it.
-export function ReactionPicker({ choose, close }: { choose: (emoji: string) => void; close: () => void; }) {
+export function ReactionPicker({ choose, close, name = discordText("7Xqzdj", "Reaction Picker"), inDialog }: {
+    choose: (emoji: string) => void; close: () => void; name?: string; inDialog?: boolean;
+}) {
     const anchor = useRef<HTMLSpanElement>(null);
     return <>
         <span className="ic-reaction-anchor" ref={anchor} aria-hidden />
-        <Popout targetElementRef={anchor} position="left" align="center" nudgeAlignIntoViewport animation={Popout.Animation.NONE} shouldShow onRequestClose={close}
-            renderPopout={() => <div role="dialog" aria-label={discordText("7Xqzdj", "Reaction Picker")}
+        <Popout targetElementRef={anchor} position={inDialog ? "bottom" : "left"} align="center" nudgeAlignIntoViewport animation={Popout.Animation.NONE} shouldShow onRequestClose={close}
+            renderPopout={() => <div role="dialog" aria-label={name}
                 // For React the picker is inside the list of messages, whose arrow keys would move away.
-                onKeyDown={e => { if (e.key !== "Escape") e.stopPropagation(); }}>
+                onKeyDown={e => {
+                    if (e.key !== "Escape") return e.stopPropagation();
+                    if (!inDialog) return;
+                    // Only the picker closes, not the dialog that opened it.
+                    e.preventDefault();
+                    e.stopPropagation();
+                    close();
+                }}>
                 <ErrorBoundary noop>
                     <Picker location="intercord" pickerIntention={UNICODE_ONLY} showOnlyUnicode showAddEmojiButton={false}
                         closePopout={close} onNavigateAway={close}
@@ -107,7 +116,7 @@ export function Reactions({ message, reacting, limitTabs }: { message: Message; 
             return <div key={emoji} className={classes(style.reaction, me && style.reactionMe, !can && style.reactionReadOnly)}>
                 <Clickable className={style.reactionInner} aria-label={label(entry)} aria-pressed={me} aria-disabled={!can}
                     onFocus={() => { held.current = emoji; }} onClick={() => { if (can) setReaction(reacting, message, emoji, !me); }}>
-                    <ReactionEmoji emojiName={emoji} size="reaction" animated={false} />
+                    <Emoji emojiName={emoji} size="reaction" animated={false} />
                     <div className={style.reactionCount}>{count}</div>
                 </Clickable>
             </div>;

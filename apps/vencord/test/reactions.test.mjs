@@ -570,7 +570,7 @@ function details({ reactions = [seen(thumb, 2), seen(heart, 1)], managed = false
     };
     let hook, dialog, restored = 0;
     const { useReactionDetails } = ui.load("ReactionsDialog.tsx", "useReactionDetails", {
-        ReactionEmoji: () => null, MemberAvatar: () => null, ColoredName: ({ member }) => member.name, getIntlMessage: key => key,
+        Emoji: () => null, MemberAvatar: () => null, ColoredName: ({ member }) => member.name, getIntlMessage: key => key,
         discordText: (_hash, text) => text, showToast: toast => toasts.push(toast.text),
         Modal: ({ title, notice, actions = [], children: inner }) => [title, notice?.message, ...actions.map(({ text, onClick }) => ui.element("button", { onClick }, text)), inner],
         openModal(draw, options) {
