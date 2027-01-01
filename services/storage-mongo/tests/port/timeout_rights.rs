@@ -196,6 +196,9 @@ fn every_command_during_a_timeout() {
         if matches!(command.op, "react" | "reactors") {
             request["message"] = json!("msg-2");
         }
+        if command.op.starts_with("onboarding") && command.during_timeout {
+            request["guild"] = json!(discord_guild::id(COMMUNITY));
+        }
         request["session"] = json!(hash("muted"));
         let reply = port.send(request);
         if command.op == "discord_messages" {
@@ -220,7 +223,7 @@ fn every_command_during_a_timeout() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:?}");
-    assert_eq!(works.len(), 29, "{works:?}");
+    assert_eq!(works.len(), 30, "{works:?}");
 
     // The session renews, and they may leave. Coming back does not help.
     let mut renew = session("renew", "muted");

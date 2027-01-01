@@ -43,6 +43,7 @@ mod message_changes;
 mod message_reactions;
 mod moderation;
 mod moderation_commands;
+mod onboarding;
 mod owner_invite;
 mod ownership;
 mod pins;
@@ -229,6 +230,7 @@ const FEATURES: &[Feature] = &[
     discord_guild::FEATURE,
     message_reactions::FEATURE,
     moderation_commands::FEATURE,
+    onboarding::FEATURE,
     ownership::FEATURE,
     mentions::FEATURE,
     pins::FEATURE,

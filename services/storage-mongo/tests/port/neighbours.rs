@@ -309,6 +309,7 @@ fn no_command_reads_the_rows_of_other_communities() {
         scheduled_events::interested("b", event),
         scheduled_events::update("a", event, (1, "active"), &party, "e-2"),
         scheduled_events::create("a", &party, "e-3"),
+        onboarding::read("b"),
         json!({"op":"channel_read","session":hash("b"),"channel":"general"}),
         json!({"op":"channel_readers","channel":"general","sessions":[hash("a"),hash("b"),hash("c")]}),
         edit(

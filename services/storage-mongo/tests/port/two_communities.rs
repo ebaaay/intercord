@@ -3,8 +3,8 @@
 use super::{
     apply_timeout, attachment_get, attachment_upload, automod, canonical, check, command,
     community_icon, custom_emoji, forum_channels, forum_list, forum_post, forum_reply, forum_tags,
-    forum_thread, forum_thread_page, forum_update, hash, init, kick, number, png, polls, post,
-    proof, proof_with_discord, renumber, replace_channels, role_icons, role_replace,
+    forum_thread, forum_thread_page, forum_update, hash, init, kick, number, onboarding, png,
+    polls, post, proof, proof_with_discord, renumber, replace_channels, role_icons, role_replace,
     scheduled_events, set_counter, test_nonce, Checked, Fixture, Port, COMMUNITY, ORIGIN,
 };
 use mongodb::{
@@ -390,6 +390,7 @@ fn foreign_session(port: &mut Port, seed: &str) {
         custom_emoji::add(seed, "retro", &custom_emoji::still("x"), "foreign"),
         owned("events", seed),
         scheduled_events::interest(seed, "e-1", true),
+        onboarding::read(seed),
         owned("auth", seed),
         owned("channels", seed),
         owned("ownership", seed),
