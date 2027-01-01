@@ -53,15 +53,19 @@ pub(super) struct Search {
     /// `next` of the page before.
     #[serde(default, deserialize_with = "optional_non_null")]
     pub before: Option<Place>,
+    /// As for `pins`.
+    #[serde(default)]
+    pub stickers: bool,
 }
 
 request!(
     Search,
     "search",
-    optional: ["content", "author", "channel", "before"],
+    optional: ["content", "author", "channel", "before", "stickers"],
     example: { "session": "b".repeat(64), "content": "Hello",
         "author": format!("m_{}", "a".repeat(43)), "channel": "general",
-        "before": { "at": 1_798_502_400_000_i64, "channel": "general", "message": "msg-7" } }
+        "before": { "at": 1_798_502_400_000_i64, "channel": "general", "message": "msg-7" },
+        "stickers": true }
 );
 
 /// Where a message stands among all others. It says nothing about whether the
@@ -109,6 +113,7 @@ pub(super) struct Query {
     words: BTreeSet<String>,
     channel: Option<String>,
     before: Option<Place>,
+    stickers: bool,
 }
 
 /// The channels whose messages this member may read now, or the one they ask
@@ -177,6 +182,7 @@ impl MemberCommand for Search {
             words,
             channel: self.channel,
             before: self.before,
+            stickers: self.stickers,
         };
         Ok((self.session, query))
     }
@@ -264,6 +270,10 @@ impl Store<'_> {
             self.still_wanted()?;
             let shown = hits.iter_mut().filter(|hit| hit.channel == *channel);
             self.mark_deleted_parents(session, channel, shown.map(|hit| &mut hit.message))?;
+            if query.stickers {
+                let shown = hits.iter_mut().filter(|hit| hit.channel == *channel);
+                self.add_stickers(session, channel, shown.map(|hit| &mut hit.message))?;
+            }
         }
         Ok(Ok(json!({"ok":true, "messages":hits, "total":total,
             "atLeast":cut, "next":next})))

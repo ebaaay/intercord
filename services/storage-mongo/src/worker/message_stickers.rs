@@ -19,7 +19,7 @@ use super::{
 };
 use mongodb::bson::{doc, Bson};
 use serde::Serialize;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 pub(super) const SENT: &str = "message_stickers";
 /// As in Discord.
@@ -36,6 +36,18 @@ pub(super) const FEATURE: Feature = Feature {
 pub(super) struct Sent {
     pub(super) id: String,
     pub(super) name: String,
+}
+
+#[cfg(test)]
+impl Sent {
+    /// The most that there are, and the largest.
+    pub(super) fn widest() -> Vec<Self> {
+        let one = Self {
+            id: i64::MAX.to_string(),
+            name: "🟩".repeat(30),
+        };
+        vec![one; MOST]
+    }
 }
 
 /// Whether a post can name these, none of them twice.
@@ -139,6 +151,43 @@ impl Store<'_> {
             .insert_one(doc! {"_id":self.message_key(channel, seq), "items":items})
             .session(session)
             .run()?;
+        Ok(())
+    }
+
+    /// Put the stickers below these messages. The same message may be there
+    /// twice: in the page and among what changed.
+    pub(super) fn add_stickers<'a>(
+        &self,
+        session: &mut ClientSession,
+        channel: &str,
+        messages: impl IntoIterator<Item = &'a mut Message>,
+    ) -> MongoResult<()> {
+        let messages = messages.into_iter().map(|one| Ok((one.number()?, one)));
+        let mut messages: Vec<_> = messages.collect::<MongoResult<_>>()?;
+        let sequences: BTreeSet<_> = messages.iter().map(|(seq, _)| *seq).collect();
+        if sequences.is_empty() {
+            return Ok(());
+        }
+        let keys = sequences.iter().map(|seq| self.message_key(channel, *seq));
+        let keys: Vec<_> = keys.collect();
+        let mut cursor = self
+            .db
+            .collection::<Document>(SENT)
+            .find(doc! {"_id":{"$in":keys}})
+            .session(&mut *session)
+            .run()?;
+        let mut found = HashMap::new();
+        for row in cursor.iter(session) {
+            let row = row?;
+            let key = row.get_document("_id").map_err(|_| corrupt())?;
+            let seq = key.get_i64("seq").map_err(|_| corrupt())?;
+            found.insert(seq, self.sent(&row, channel, seq)?);
+        }
+        for (seq, message) in &mut messages {
+            if let Some(stickers) = found.get(seq) {
+                message.show_stickers(stickers.clone());
+            }
+        }
         Ok(())
     }
 

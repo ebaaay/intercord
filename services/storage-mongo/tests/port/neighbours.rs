@@ -279,7 +279,14 @@ fn no_command_reads_the_rows_of_other_communities() {
         request
     };
     let mut everything = page("b", "general");
-    everything["with"] = json!(["reactions", "pins", "mentions", "dimensions", "polls"]);
+    everything["with"] = json!([
+        "reactions",
+        "pins",
+        "mentions",
+        "dimensions",
+        "polls",
+        "stickers"
+    ]);
     let requests = [
         json!({"op":"ping"}),
         json!({"op":"settings"}),
@@ -297,7 +304,7 @@ fn no_command_reads_the_rows_of_other_communities() {
         again,
         everything,
         json!({"op":"message_window","session":hash("b"),"channel":"general",
-            "from":{"around":hello},"limit":50,"with":["reactions", "pins", "mentions", "polls"]}),
+            "from":{"around":hello},"limit":50,"with":["reactions", "pins", "mentions", "polls", "stickers"]}),
         json!({"op":"search","session":hash("b"),"content":"Hello","author":id('b')}),
         discord_history::page("b", COMMUNITY, "general", 4),
         reaction,

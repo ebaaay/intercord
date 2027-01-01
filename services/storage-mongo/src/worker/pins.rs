@@ -67,13 +67,16 @@ pub(super) struct Pins {
     /// The `pinnedAt` of the last pin of the page before.
     #[serde(default, deserialize_with = "optional_non_null")]
     pub before: Option<PinnedAt>,
+    /// Also the stickers. Older gateways refuse a message with them.
+    #[serde(default)]
+    pub stickers: bool,
 }
 
 request!(
     Pins,
     "pins",
-    optional: ["before"],
-    example: { "session": "b".repeat(64), "channel": "general",
+    optional: ["before", "stickers"],
+    example: { "session": "b".repeat(64), "channel": "general", "stickers": true,
         "before": "2026-12-31T00:00:00.000Z" }
 );
 
@@ -341,6 +344,10 @@ impl Store<'_> {
         }
         let messages = shown.iter_mut().map(|pin| &mut pin.message);
         self.mark_deleted_parents(session, channel, messages)?;
+        if request.stickers {
+            let messages = shown.iter_mut().map(|pin| &mut pin.message);
+            self.add_stickers(session, channel, messages)?;
+        }
         Ok(Ok(pins_reply(&shown)?))
     }
 }

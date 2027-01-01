@@ -929,10 +929,11 @@ A member who may post in a text or announcement channel and has [`SEND_POLLS`](h
 A member who may post in a text or announcement channel sends one to three different [stickers](#stickers) with `stickers`, a list of IDs, in `post`. `ping` has `"messageStickers": 1`.
 
 - The worker looks for them in the transaction of the post, and a removal moves the same counter, so a sticker that is being removed is either sent or `invalid`. The answer has `stickers`, each with `id` and `name`.
-- **A message without a text** is stored with the names as its text, such as `:Retro cat: :Dog:`. The answer to the post has an empty `content` with the stickers. The lists of messages show the names, and an edit cannot leave such a message without a text yet. So the limits, slowmode, the word index and unread marks treat it like any message. A text that is exactly these names counts as none too.
+- **A message without a text** is stored with the names as its text, such as `:Retro cat: :Dog:`. Whoever asks for stickers gets an empty `content` with them, and everybody else the names. So the limits, slowmode, the word index and unread marks treat it like any message. A text that is exactly these names counts as none too.
 - A name mentions nobody and automatic moderation does not check it. It checks a text beside the stickers.
 - The same `nonce` with the same content and stickers returns the message, also after a sticker was renamed or removed. With others it is a `conflict`.
-- `message_stickers` has one row for each message with stickers. The names in it never change. A deletion removes the row in the same transaction. MongoDB creates the collection with the first one, so an upgrade needs no preparation.
+- `"stickers"` in `with` of `message_page` and `message_window`, and `stickers: true` in `pins`, `search`, `message_edit` and `discord_messages` ask for them. `discord_messages` names them `sticker_items`, as Discord does. An edit without it cannot leave such a message without a text.
+- `message_stickers` has one row for each message with stickers. The names in it never change. A deletion removes the row in the same transaction. A row that cannot be read makes a page `unavailable` for whoever asks for stickers. MongoDB creates the collection with the first one, so an upgrade needs no preparation.
 - A worker from before stickers can run beside this one and shows the names. It lets the author edit the text, and the stickers stay. It leaves the row when it deletes the message, which `--verify` notes. Its own `--verify` calls the collection damage and its `--backup` refuses, so use this version for both.
 - Forum posts, threads and webhooks cannot have stickers.
 

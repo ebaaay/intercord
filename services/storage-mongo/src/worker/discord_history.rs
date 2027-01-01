@@ -34,10 +34,13 @@ pub(super) struct DiscordMessages {
     /// one gets the empty fields that it knows.
     #[serde(default)]
     mentions: bool,
+    /// The same for stickers.
+    #[serde(default)]
+    stickers: bool,
 }
 
-request!(DiscordMessages, "discord_messages", optional: ["before", "mentions"],
-    example: {"session":"b".repeat(64), "channel":"123", "limit":4, "before":"456", "mentions":true});
+request!(DiscordMessages, "discord_messages", optional: ["before", "mentions", "stickers"],
+    example: {"session":"b".repeat(64), "channel":"123", "limit":4, "before":"456", "mentions":true, "stickers":true});
 
 pub(super) struct DiscordChannel(String);
 
@@ -111,6 +114,10 @@ impl MemberCommand for DiscordMessages {
             let numbered = page.iter_mut().map(|(seq, message)| (*seq, message));
             ctx.store
                 .add_mentions(ctx.session, &channel, &config, numbered.collect())?;
+        }
+        if input.stickers {
+            let messages = page.iter_mut().map(|(_, message)| message);
+            ctx.store.add_stickers(ctx.session, &channel, messages)?;
         }
         let mentioned = page
             .iter()
@@ -299,6 +306,13 @@ fn discord_message(
         "content":message.content, "timestamp":message.created_at, "edited_timestamp":message.edited_at,
         "tts":false, "type":0, "flags":0, "pinned":message.pinned, "mentions":mentions, "mention_roles":roles,
         "mention_everyone":named.everyone, "embeds":[], "attachments":attachments, "intercord_id":message.id});
+    if !message.stickers.is_empty() {
+        // Every one is still. The format of a JPEG has no number of its own.
+        let items = message.stickers.iter();
+        row["sticker_items"] = items
+            .map(|one| json!({"id":one.id, "name":one.name, "format_type":1}))
+            .collect();
+    }
     if let Some((parent_id, deleted)) = parent {
         row["type"] = json!(19);
         row["message_reference"] = json!({"type":0, "guild_id":scoped_id(scope, "community", scope.community_id),
@@ -317,6 +331,7 @@ fn widest_discord_page_fits_its_reply_limits() {
         attachment,
         chat::{MessageId, MAX_CONTENT_CHARS},
         mentions::Mentions,
+        message_stickers::Sent,
         DateTime,
     };
 
@@ -347,7 +362,7 @@ fn widest_discord_page_fits_its_reply_limits() {
         let message = Message {
             id:format!("msg-{seq}"), author_id:member.clone(), content:"🟩".repeat(MAX_CONTENT_CHARS),
             created_at:at.into(), created:DateTime::from_millis(0), edited_at:Some(at.into()),
-            reply_to:Some(MessageId(seq - 1)), parent_deleted:true, reactions:vec![], pinned:false, poll:None, thread:None, stickers:vec![],
+            reply_to:Some(MessageId(seq - 1)), parent_deleted:true, reactions:vec![], pinned:false, poll:None, thread:None, stickers:Sent::widest(),
             mentions:Some(Mentions { everyone:true, members:vec![member.clone(); named], roles:vec![] }),
             attachments:(0..attachment::MAX_REFERENCES).map(|file| attachment::Reference::from_document(&doc! {
                 "id":format!("att-{file:0>64}"), "filename":"🟩".repeat(attachment::MAX_FILENAME),

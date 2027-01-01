@@ -15,6 +15,7 @@ use super::{
     dispatch::{member, Context, Feature, MemberCommand},
     mentions::Writer,
     message_changes::{Change, Changes, Marker},
+    message_stickers::{stored_text, Sent},
     pins, polls, rows,
     schema::optional,
     valid_id,
@@ -72,6 +73,7 @@ pub(super) enum Extra {
     Mentions,
     Dimensions,
     Polls,
+    Stickers,
     Threads,
 }
 
@@ -89,7 +91,7 @@ request!(
     "message_page",
     optional: ["before", "since", "with"],
     example: { "session": "b".repeat(64), "channel": "general", "before": 50, "since": "0",
-        "with": ["reactions", "pins", "mentions", "dimensions", "polls", "threads"] }
+        "with": ["reactions", "pins", "mentions", "dimensions", "polls", "stickers", "threads"] }
 );
 
 /// `message_page` from a place in the channel that is not its end, also towards
@@ -121,7 +123,7 @@ request!(
     "message_window",
     optional: ["since", "with"],
     example: { "session": "b".repeat(64), "channel": "general", "from": { "after": 1 }, "limit": 50,
-        "since": "0", "with": ["reactions", "pins", "mentions", "polls", "threads"] }
+        "since": "0", "with": ["reactions", "pins", "mentions", "polls", "stickers", "threads"] }
 );
 
 /// What both commands ask for.
@@ -147,14 +149,18 @@ pub(super) struct MessageEdit {
     pub message: MessageId,
     pub nonce: String,
     pub content: String,
+    /// The caller knows stickers, and gets them with the edited message. Only
+    /// then can a message with stickers lose its text.
+    #[serde(default)]
+    pub stickers: bool,
 }
 
 request!(
     MessageEdit,
     "message_edit",
-    optional: [],
+    optional: ["stickers"],
     example: { "session": "b".repeat(64), "channel": "general", "message": "msg-1", "nonce": "n1",
-        "content": "Hello" }
+        "content": "Hello", "stickers": true }
 );
 
 #[derive(Deserialize)]
@@ -556,6 +562,10 @@ impl Store<'_> {
             let shown = messages.iter_mut().chain(&mut changes.updated);
             self.add_dimensions(session, shown)?;
         }
+        if request.with.contains(&Extra::Stickers) {
+            let shown = messages.iter_mut().chain(&mut changes.updated);
+            self.add_stickers(session, channel, shown)?;
+        }
         if request.with.contains(&Extra::Threads) {
             let shown = messages.iter_mut().chain(&mut changes.updated);
             let numbered = shown.map(|message| Ok((message.number()?, message)));
@@ -578,9 +588,10 @@ impl Store<'_> {
         &self,
         session: &mut ClientSession,
         channel: &str,
-        mut message: Message,
+        (mut message, stickers): (Message, Vec<Sent>),
         replay: bool,
     ) -> MongoResult<Reply> {
+        message.show_stickers(stickers);
         self.mark_deleted_parents(session, channel, [&mut message])?;
         Ok(Ok(json!({"ok":true, "message":message, "replay":replay})))
     }
@@ -597,9 +608,16 @@ impl Store<'_> {
             message: MessageId(seq),
             nonce,
             content,
+            stickers,
             ..
         } = request;
         let key = self.message_nonce(channel, actor, nonce.as_str());
+        // The receipt is for the text that is stored.
+        let sent = match stickers {
+            true => self.stickers_of(session, channel, *seq)?,
+            false => Vec::new(),
+        };
+        let (asked, content) = (content, &stored_text(content, &sent));
         let hash = edit_hash(*seq, content)?;
         let repeated = match self.receipt(session, &key, "edit", *seq, Some(&hash))? {
             Receipt::New => false,
@@ -615,7 +633,7 @@ impl Store<'_> {
             return Ok(Err(Failure::Denied));
         }
         if repeated {
-            return self.current(session, channel, message, true);
+            return self.current(session, channel, (message, sent), true);
         }
         if !valid_post_content(content, !message.attachments.is_empty()) {
             return Ok(Err(Failure::Invalid));
@@ -628,7 +646,7 @@ impl Store<'_> {
         if let Some(limit) = self.changes_limited(session, channel, actor, now)? {
             return Ok(Err(Failure::RateLimited(limit)));
         }
-        if let Some(refusal) = self.automod(session, (actor, generation), channel, &[content])? {
+        if let Some(refusal) = self.automod(session, (actor, generation), channel, &[asked])? {
             return Ok(Err(refusal));
         }
         let seen = self.counter(session)?;
@@ -638,7 +656,7 @@ impl Store<'_> {
         let edited = now.max(posted);
         let edit = doc! {"content":content, "editedAt":edited};
         row.extend(edit.clone());
-        let message = self.message(&row, channel, *seq)?;
+        let mut message = self.message(&row, channel, *seq)?;
         changed(
             self.db
                 .collection::<Document>("messages")
@@ -650,6 +668,8 @@ impl Store<'_> {
                 .run()?,
         )?;
         self.index_words(session, channel, *seq, &message)?;
+        // Before the mentions, as in a post.
+        message.show_stickers(sent.clone());
         self.mention_again(session, (channel, *seq), &message, writer, edited)?;
         self.record_change(session, channel, *seq, Change::Update, now)?;
         self.count_change(session, channel, actor, now)?;
@@ -658,7 +678,7 @@ impl Store<'_> {
             .insert_one(doc! {"_id":key, "seq":seq, "kind":"edit", "hash":hash})
             .session(&mut *session)
             .run()?;
-        self.current(session, channel, message, false)
+        self.current(session, channel, (message, sent), false)
     }
 
     fn delete(
@@ -868,7 +888,7 @@ mod tests {
     use super::*;
     use crate::worker::{mentions::Mentions, message_reactions::Reaction, polls::Shown};
 
-    /// Every message has its own author, a pin, a poll, a thread, mentions, 20 reactions, an edit and a deleted
+    /// Every message has its own author, a pin, a poll, stickers, a thread, mentions, 20 reactions, an edit and a deleted
     /// parent, so that each part of the answer counts.
     #[test]
     fn the_largest_page_ends_exactly_below_the_limit() {
@@ -881,6 +901,7 @@ mod tests {
                 reactions: Reaction::widest(),
                 pinned: true,
                 poll: Some(Shown::widest()),
+                stickers: Sent::widest(),
                 thread: Some(json!({"title":"🟩".repeat(100)})),
                 mentions: Some(Mentions {
                     everyone: true,
