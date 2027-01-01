@@ -16,7 +16,7 @@ use crate::{
         forum::{self, Visibility, POST_CREATED, REPLY_CREATED, THREAD_UPDATED},
         grants::stored as sign_ins,
         invites, message_actions, message_changes, message_reactions as reactions, onboarding,
-        pairwise, pins,
+        onboarding_answers, pairwise, pins,
         profiles::Profile,
         read_state, role_commands, role_icon, scheduled_events, search_index,
         thread_archive::{self, AutoArchive},
@@ -502,6 +502,16 @@ fn onboarding_event(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> 
 pub(in crate::worker) fn onboarding(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
     let found = onboarding::stored(survey.layout.scope, row)?;
     survey.onboarding = Some((found.revision, found.digest()));
+    Ok(())
+}
+
+pub(in crate::worker) fn onboarding_answers(
+    survey: &mut Survey<'_>,
+    row: &Document,
+) -> MongoResult<()> {
+    let (member, found) = onboarding_answers::stored(survey.layout.scope, row)?;
+    let member = survey.name(&member);
+    survey.answers.push((member, found.generation));
     Ok(())
 }
 

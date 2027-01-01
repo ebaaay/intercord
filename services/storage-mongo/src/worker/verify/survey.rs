@@ -368,6 +368,8 @@ pub(in crate::worker) struct Survey<'a> {
     /// The revision of the questions for new members, and their digest.
     onboarding: Option<(i64, String)>,
     onboarding_saves: Vec<(i64, String)>,
+    /// Who answered its questions, in which membership.
+    answers: Vec<(Name, i64)>,
     webhooks: Vec<Webhook>,
     /// A webhook before and after each request to change it, by its ID.
     webhook_edits: Vec<(String, Option<Version>, Option<Version>)>,
@@ -511,6 +513,7 @@ impl<'a> Survey<'a> {
             automod_saves: Vec::new(),
             onboarding: None,
             onboarding_saves: Vec::new(),
+            answers: Vec::new(),
             webhooks: Vec::new(),
             webhook_edits: Vec::new(),
             webhook_makers: HashMap::new(),

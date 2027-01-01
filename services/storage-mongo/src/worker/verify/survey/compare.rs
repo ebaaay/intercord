@@ -1,7 +1,7 @@
 //! Compare the rows with each other, once all have been read.
 use super::{
     Asked, Change, Details, EventChange, ForumWrite, Hash, Logged, MemberStep, Moderated, Name,
-    State, Survey, TimeoutStep, Upload, Votes, NEWEST_MESSAGES, NO_ROW, UNREADABLE,
+    Person, State, Survey, TimeoutStep, Upload, Votes, NEWEST_MESSAGES, NO_ROW, UNREADABLE,
 };
 use crate::worker::{
     attachment,
@@ -10,6 +10,7 @@ use crate::worker::{
     init::Refusal,
     mentions::MENTIONS,
     onboarding::ONBOARDING,
+    onboarding_answers::ANSWERS,
     pins::MAX_PINS,
     polls::{POLLS, VOTES},
     scheduled_events::MAX_EVENTS,
@@ -161,6 +162,15 @@ impl Survey<'_> {
                 found.push((
                     "member_profiles",
                     "names of an earlier membership, which an older worker left",
+                ));
+            }
+        }
+        for (member, generation) in &self.answers {
+            let person = self.people.get(member);
+            if person.is_some_and(|person| *generation < person.generation) {
+                found.push((
+                    ANSWERS,
+                    "answers of an earlier membership, which an older worker left",
                 ));
             }
         }
@@ -445,6 +455,13 @@ impl Survey<'_> {
         }
         if saves.last() != self.onboarding.as_ref() && !self.unread(ONBOARDING) {
             problems.push((ONBOARDING, "questions that differ from their last change"));
+        }
+        for (member, generation) in &self.answers {
+            let person = self.people.get(member);
+            let past = |person: &Person| *generation <= person.generation;
+            if !person.is_some_and(past) {
+                problems.push((ANSWERS, "answers of an unknown membership"));
+            }
         }
         problems
     }

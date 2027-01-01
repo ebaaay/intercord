@@ -31,7 +31,7 @@ const SEEDED: [&str; 5] = [
 /// Every collection and index that a community needs, by the server's names.
 /// Written out by hand on purpose. The table in schema.rs drives `--init`, the
 /// checks and the other tests, so an entry lost there would go unnoticed.
-const EXPECTED: [(&str, &[&str]); 46] = [
+const EXPECTED: [(&str, &[&str]); 47] = [
     ("attachment_dimensions", &[]),
     ("attachment_nonces", &[]),
     ("attachments", &[]),
@@ -90,6 +90,7 @@ const EXPECTED: [(&str, &[&str]); 46] = [
         &["_id.origin_1__id.community_1__id.channel_1__id.author_1_seq_1"],
     ),
     ("onboarding", &[]),
+    ("onboarding_answers", &[]),
     ("outbox", &[]),
     ("ownership", &[]),
     ("ownership_consents", &[]),
@@ -421,7 +422,7 @@ fn the_worker_requires_all_but_five_entries() {
         // first name the one for profiles. The first moderation creates the audit log,
         // the first picture, the first attached one that for dimensions, the first role icon and the first emoji
         // their own, the first rule the one for automatic moderation, and the first webhook and the first event
-        // their own. The first questions for new members do the same.
+        // their own. The first questions for new members and the first answer do the same.
         let later = [
             "attachment_dimensions",
             "audit_log",
@@ -437,6 +438,7 @@ fn the_worker_requires_all_but_five_entries() {
             "message_reactions",
             "message_search",
             "onboarding",
+            "onboarding_answers",
             "ownership",
             "poll_votes",
             "polls",

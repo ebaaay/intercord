@@ -44,6 +44,7 @@ mod message_reactions;
 mod moderation;
 mod moderation_commands;
 mod onboarding;
+mod onboarding_answers;
 mod onboarding_questions;
 mod owner_invite;
 mod ownership;
@@ -234,6 +235,7 @@ const FEATURES: &[Feature] = &[
     message_reactions::FEATURE,
     moderation_commands::FEATURE,
     onboarding::FEATURE,
+    onboarding_answers::FEATURE,
     ownership::FEATURE,
     mentions::FEATURE,
     pins::FEATURE,

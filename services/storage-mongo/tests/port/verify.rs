@@ -403,7 +403,7 @@ pub fn populate(fixture: &Fixture) -> Port {
         send(request);
     }
 
-    // Questions for new members that were saved twice.
+    // Questions for new members that were saved twice, and what Bob answered.
     send(super::onboarding::draft(
         "ann",
         COMMUNITY,
@@ -411,6 +411,7 @@ pub fn populate(fixture: &Fixture) -> Port {
         &["general"],
     ));
     send(super::onboarding::draft("ann", COMMUNITY, "draft-2", &[]));
+    super::onboarding_answers::keep(&db, COMMUNITY, &bob);
 
     // One invite that works, and one that was revoked.
     for request in ["keep", "drop"] {
@@ -781,6 +782,7 @@ fn each_kind_of_damage_is_found() {
             "message_limits",
             "message_mentions",
             "message_search",
+            "onboarding_answers",
             "ownership_consents",
             "private_audit_log",
             "proofs",
@@ -2416,7 +2418,7 @@ fn changed_events(fixture: &Fixture, db: &Database) {
     });
 }
 
-/// The questions, compared with their receipts.
+/// The questions, compared with their receipts, and the answers with the members.
 fn changed_onboarding(fixture: &Fixture, db: &Database) {
     let unreadable = "rows that the worker cannot read";
     let questions = "onboarding";
@@ -2450,6 +2452,23 @@ fn changed_onboarding(fixture: &Fixture, db: &Database) {
     spoil(fixture, db, "audit", gap, |rows| {
         rows.retain(|row| row.get_document("_id").unwrap().get_str("request") != Ok("draft-1"));
     });
+
+    let answers = "onboarding_answers";
+    for (problem, field, to) in [
+        (
+            "answers of an unknown membership",
+            "generation",
+            2_i64.into(),
+        ),
+        (unreadable, "generation", Bson::Int64(0)),
+        (unreadable, "revision", Bson::Int64(0)),
+        (unreadable, "more", true.into()),
+    ] {
+        let problem = format!("{answers}: {problem}: 1");
+        spoil(fixture, db, answers, &problem, |rows| {
+            rows[0].insert(field, to.clone());
+        });
+    }
 }
 
 /// Settings and channels that members saved.

@@ -265,6 +265,7 @@ fn no_command_reads_the_rows_of_other_communities() {
     shown["attachments"] = json!([file]);
     ok(shown);
     ok(onboarding::draft("a", COMMUNITY, "q-1", &["general"]));
+    onboarding_answers::keep(&db, COMMUNITY, &id('b'));
     add_neighbours(&db);
     let with_icons = |mut request: Value| {
         request["roleIcons"] = json!(true);
@@ -312,6 +313,7 @@ fn no_command_reads_the_rows_of_other_communities() {
         scheduled_events::create("a", &party, "e-3"),
         onboarding::read("b"),
         onboarding::draft("a", COMMUNITY, "q-2", &[]),
+        onboarding_answers::mine("b"),
         json!({"op":"channel_read","session":hash("b"),"channel":"general"}),
         json!({"op":"channel_readers","channel":"general","sessions":[hash("a"),hash("b"),hash("c")]}),
         edit(

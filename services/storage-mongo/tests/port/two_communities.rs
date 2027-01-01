@@ -3,9 +3,10 @@
 use super::{
     apply_timeout, attachment_get, attachment_upload, automod, canonical, check, command,
     community_icon, custom_emoji, forum_channels, forum_list, forum_post, forum_reply, forum_tags,
-    forum_thread, forum_thread_page, forum_update, hash, init, kick, number, onboarding, png,
-    polls, post, proof, proof_with_discord, renumber, replace_channels, role_icons, role_replace,
-    scheduled_events, set_counter, test_nonce, Checked, Fixture, Port, COMMUNITY, ORIGIN,
+    forum_thread, forum_thread_page, forum_update, hash, init, kick, number, onboarding,
+    onboarding_answers, png, polls, post, proof, proof_with_discord, renumber, replace_channels,
+    role_icons, role_replace, scheduled_events, set_counter, test_nonce, Checked, Fixture, Port,
+    COMMUNITY, ORIGIN,
 };
 use mongodb::{
     bson::{doc, spec::BinarySubtype, Binary, DateTime, Document, RawDocumentBuf},
@@ -34,7 +35,7 @@ pub const WORKER_RIGHTS: &[&str] = &[
 
 /// Everything a community stores. The second community must have a row in each,
 /// or an unchanged snapshot would say nothing about that collection.
-const COLLECTIONS: [&str; 45] = [
+const COLLECTIONS: [&str; 46] = [
     "attachment_dimensions",
     "attachment_nonces",
     "attachments",
@@ -62,6 +63,7 @@ const COLLECTIONS: [&str; 45] = [
     "messages",
     "nonces",
     "onboarding",
+    "onboarding_answers",
     "outbox",
     "ownership",
     "ownership_consents",
@@ -392,6 +394,7 @@ fn foreign_session(port: &mut Port, seed: &str) {
         owned("events", seed),
         scheduled_events::interest(seed, "e-1", true),
         onboarding::read(seed),
+        onboarding_answers::mine(seed),
         owned("auth", seed),
         owned("channels", seed),
         owned("ownership", seed),
@@ -773,11 +776,12 @@ fn communities_sharing_a_database_stay_separate() {
         "not_found",
     );
 
-    // Each has a draft of its own.
+    // Each has questions of its own, and Bob has answered in both.
     for (port, n, community) in [(&mut one, "1", COMMUNITY), (&mut two, "2", SECOND)] {
         let request = onboarding::draft(&format!("ann-{n}"), community, "draft", &["general"]);
         let reply = port.send(request);
         assert_eq!(reply["changed"], true, "{reply}");
+        onboarding_answers::keep(&db, community, &bob);
     }
 
     keep_proofs(&db);

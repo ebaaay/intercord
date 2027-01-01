@@ -1113,6 +1113,7 @@ impl<'a> Store<'a> {
             })
             .session(&mut *session)
             .run()?;
+        self.ask_newcomer(session, receipt.member, generation)?;
         if state.joins == 0 {
             match self.read(session, "ownership", rows::key(self.scope))? {
                 Some(row) => {
