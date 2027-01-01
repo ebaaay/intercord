@@ -146,6 +146,49 @@ fn verified(fixture: &Fixture) -> Output {
 
 #[test]
 #[ignore = "requires pinned MongoDB"]
+fn private_threads_over_http() {
+    let fixture = Fixture::create();
+    let mut port = Port::start(&fixture);
+    // The gateway takes only IDs that stand for 32 bytes.
+    let people = ["owner", "ann", "bob", "cara"];
+    let people = people.map(|name| (name, format!("m_{}A", &hash(name)[..42])));
+    for (name, member) in &people {
+        ok(&mut port, proof(member, name, Some(0)));
+    }
+    let channels = forum_channels("Help", forum_tags(&[("bug", "Bug", false, false)]));
+    ok(&mut port, replace_channels("owner", 0, channels));
+    ok(&mut port, rights(1, &[], &[(&people[1].1, 1)], json!([])));
+    drop(port);
+    let people = people.iter().map(|(name, member)| {
+        let token = format!("{}A", &hash(&format!("gateway-{name}"))[..42]);
+        let resume = proof(member, &token, None);
+        let person = json!({"resume":resume, "token":token, "member":member});
+        ((*name).to_owned(), person)
+    });
+    let people: serde_json::Map<_, _> = people.collect();
+    let file = fixture.dir.join("people.json");
+    fs::write(&file, json!({ "people": people }).to_string()).unwrap();
+    let mut mix = Command::new("mix");
+    fixture.configure(&mut mix);
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/port/thread_members.exs");
+    let output = mix
+        .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../elixir/gateway"))
+        .env("MIX_ENV", "test")
+        .args(["run", "--no-start", script])
+        .arg(env!("CARGO_BIN_EXE_intercord-mongo"))
+        .arg(&file)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+#[ignore = "requires pinned MongoDB"]
 fn an_outsider_gets_the_same_answers_with_and_without_a_private_thread() {
     let fixture = Fixture::create();
     let mut port = setup(&fixture);

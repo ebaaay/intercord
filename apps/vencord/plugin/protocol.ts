@@ -75,7 +75,7 @@ const beside = /\u{34f}|\u{200d}|[\p{Z}\u{17b4}\u{17b5}\u{180b}-\u{180f}\u{200c}
 
 export type TextProblem = "empty" | "spaces" | "long" | "characters";
 
-function visible(value: string) {
+export function visible(value: string) {
     return Array.from(value).some(char => !refused.test(char) && !hidden.test(char) && !beside.test(char));
 }
 

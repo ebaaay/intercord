@@ -11,20 +11,33 @@ import {withLimit} from "./limit.mjs";
 import {startOperator} from "./operator.mjs";
 import {openDiscord} from "./session.mjs";
 
-export async function loadScenarios(directory, required) {
+// Every file is a scenario of the list or a named helper, so a new one cannot be forgotten.
+export function checkList(directory, required, helpers = []) {
   const files = readdirSync(directory).filter(name => name.endsWith(".mjs") && name !== "index.mjs").map(name => name.slice(0, -4));
   const problems = [
-    ...required.filter(name => !files.includes(name)).map(name => name + " has no file"),
-    ...files.filter(name => !required.includes(name)).map(name => name + " is not in scenarios/index.mjs"),
+    ...[...required, ...helpers].filter(name => !files.includes(name)).map(name => name + " has no file"),
+    ...files.filter(name => !required.includes(name) && !helpers.includes(name)).map(name => name + " is not in the folder's index.mjs"),
     ...required.filter((name, index) => required.indexOf(name) !== index).map(name => name + " is listed twice")
   ];
   if (!required.length) problems.push("no scenario is listed");
   if (problems.length) throw new Error("Incomplete scenario list: " + problems.join("; "));
+}
+
+export async function loadScenarios(directory, required, helpers) {
+  checkList(directory, required, helpers);
   return Promise.all(required.map(async name => {
     const module = await import(new URL(name + ".mjs", directory));
     if (typeof module.run !== "function" || !module.title) throw new Error(name + " must export title and run");
     return {name, hosts: ["intercord.test"], ...module};
   }));
+}
+
+// "2/4" is the second of four parts. Together the parts hold every name once.
+export function partOf(names, text) {
+  const [, part, parts] = (/^([1-9]\d?)\/([1-9]\d?)$/.exec(text) ?? []).map(Number);
+  const chosen = part <= parts ? names.filter((_, index) => index % parts === part - 1) : [];
+  if (!chosen.length) throw new Error("--part must be like 2/4, and no part may be empty");
+  return chosen;
 }
 
 // Every name must have a result, and every result must be a pass. There is no skipped state.
@@ -76,7 +89,8 @@ export async function runScenario(scenario, {assets, build, transport, desktop: 
       });
     })(), scenario.limit);
   } catch (error) {
-    if (scenario.operator) problems.push(error.message.split("\n")[0]);
+    // A wait that ran out does not say which one it was. Its lines do, without any of the page's text.
+    if (scenario.operator) problems.push([error.message.split("\n")[0], ...new Set(error.stack?.match(/\bmember\/[\w-]+\.mjs:\d+/g))].join(" "));
     else {
       problems.push(stripVTControlCharacters(error.message), ...client?.errors().map(line => "  logged " + line) ?? []);
       await mkdir(results, {recursive: true});

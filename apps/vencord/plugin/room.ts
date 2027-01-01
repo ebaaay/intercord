@@ -15,6 +15,8 @@ export type Room = {
     ids: ViewIds; address: string; server: Directory; channel: Channel; session?: MemberVisit;
     revoked: () => void; refreshDirectory: React.MutableRefObject<() => void>;
     forumRefresh?: React.MutableRefObject<(idle?: boolean) => void>;
+    // Whether a thread covers the channel, so that nobody sees what arrives in it.
+    covered?: React.MutableRefObject<boolean>;
     // Whom a mention can name. Only for hosts with mentions.
     names?: Names;
     alerts?: Pick<ReturnType<typeof createMentionAlerts>, "page">;

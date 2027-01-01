@@ -2,6 +2,7 @@ defmodule Intercord.Gateway.Member.ChangesTest do
   use ExUnit.Case, async: false, parameterize: Intercord.Gateway.MemberCase.communities()
   use Intercord.Gateway.MemberCase
 
+  alias Intercord.Gateway.Member.ThreadMembers
   alias Intercord.Gateway.{CommunityIcon, LiveFeed, MemberGateway, MemberProof, MemberStore, SearchLimit, VoiceLeases}
 
   @pin_route {:community, "/channels/:id/pins/:id"}
@@ -45,6 +46,8 @@ defmodule Intercord.Gateway.Member.ChangesTest do
     {"POST", {:community, "/forums/:id/threads"}, :keeps_voice},
     {"POST", {:community, "/threads/:id/messages"}, :keeps_voice},
     {"PATCH", {:community, "/threads/:id"}, :keeps_voice},
+    {"PUT", {:community, "/threads/:id/members/:id"}, :keeps_voice},
+    {"DELETE", {:community, "/threads/:id/members/:id"}, :keeps_voice},
     {"POST", "/v1/channels/:id/messages", :keeps_voice},
     {"POST", {:community, "/channels/:id/polls"}, :keeps_voice},
     {"PUT", {:community, "/channels/:id/polls/:id/vote"}, :keeps_voice},
@@ -87,6 +90,7 @@ defmodule Intercord.Gateway.Member.ChangesTest do
           {"/reactions/:id/:id", "/reactions/:id/m_" <> String.duplicate("A", 43)},
           {"/reactions/:id", "/reactions/%F0%9F%91%8D"},
           {"/role-settings/members/:id", "/role-settings/members/m_" <> String.duplicate("A", 43)},
+          {"/threads/:id/members/:id", "/threads/thread-1/members/m_" <> String.duplicate("A", 43)},
           {":id", "thread-1"}
         ],
         reduce: path,
@@ -194,6 +198,8 @@ defmodule Intercord.Gateway.Member.ChangesTest do
       activityAt: time
     }
 
+    sealed = ThreadMembers.seal(config, {"thread-1", "m_" <> String.duplicate("A", 43)}, 1)
+    membership = %{membership: sealed, requestId: "r"}
     upload = %{channel: "general", nonce: "n", filename: "a", contentType: "text/plain", data: "aGk="}
 
     stored =
@@ -279,7 +285,9 @@ defmodule Intercord.Gateway.Member.ChangesTest do
       {"POST", {:community, "/threads/:id/messages"}, %{nonce: "n", content: "Hi"},
        asked ++ [%{thread: thread, message: %{text | id: "fmsg-3"}, replay: false}], :not_told},
       {"PATCH", {:community, "/threads/:id"}, %{nonce: "n", pinned: true}, [%{thread: thread, replay: false}],
-       :not_told}
+       :not_told},
+      {"PUT", {:community, "/threads/:id/members/:id"}, membership, [%{changed: false}], :not_told},
+      {"DELETE", {:community, "/threads/:id/members/:id"}, membership, [%{changed: false}], :not_told}
     ]
   end
 
@@ -530,10 +538,12 @@ defmodule Intercord.Gateway.Member.ChangesTest do
     :persistent_term.put({MemberStore, :community_icon}, true)
     :persistent_term.put({MemberStore, :pins}, true)
     :persistent_term.put({MemberStore, :polls}, true)
+    :persistent_term.put({MemberStore, :private_threads}, true)
     on_exit(fn ->
       :persistent_term.erase({MemberStore, :community_icon})
       :persistent_term.erase({MemberStore, :pins})
       :persistent_term.erase({MemberStore, :polls})
+      :persistent_term.erase({MemberStore, :private_threads})
     end)
     start_supervised!(CommunityIcon)
     samples = keeping(context)
@@ -543,7 +553,7 @@ defmodule Intercord.Gateway.Member.ChangesTest do
 
     for {method, route, body, replies, told} <- samples do
       # Without a reaction, the answer still names the others.
-      status = if route == @pin_route or (method == "DELETE" and not (inspect(route) =~ "/reactions")), do: 204, else: 200
+      status = if route == @pin_route or (method == "DELETE" and not (inspect(route) =~ ~r{/reactions|/members/})), do: 204, else: 200
       assert outcome(method, route, body, replies) == {status, 1, told}, "#{method} #{inspect(route)}"
     end
   end

@@ -13,7 +13,7 @@ import type { Channel, Member, Message } from "./chat";
 import { DiscordMessage } from "./DiscordMessage";
 import { RowNavigatorProvider, useRowNavigator } from "./listNavigator";
 import { createRowMemory, focusComposer, limitTabStops } from "./rowFocus";
-import { PollCard, type Polling } from "./PollCard";
+import { PollCard } from "./PollCard";
 import { Reactions } from "./Reactions";
 import { MessageAttachments } from "./MessageAttachments";
 import type { LoadAttachment } from "./picture";
@@ -34,7 +34,9 @@ function groupingRecord(message: Message) {
     };
 }
 
-export function Transcript({ ids, record, messages, channel, people, filter, authorId, actions, find, markRead, arrived, newAfter, older, loadOlder, loadAttachment, avatarReceipts, names }: {
+export function Transcript({ ids, record, messages, channel, people, filter, authorId, actions, find, markRead, arrived, newAfter, older, loadOlder, loadAttachment, avatarReceipts, names, thread }: {
+    // These are the messages of a thread and not of the channel itself.
+    thread?: boolean;
     names?: Names;
     markRead: Reads["markRead"];
     arrived?: Reads["arrived"];
@@ -43,7 +45,7 @@ export function Transcript({ ids, record, messages, channel, people, filter, aut
     find: FindMessages;
     ids: ViewIds;
     record: ChannelRecord;
-    actions: (NonNullable<ComponentProps<typeof DiscordMessage>["actions"]> & { polls?: Polling; }) | undefined;
+    actions: ComponentProps<typeof DiscordMessage>["actions"];
     messages: Message[]; channel: Channel; people: Member[]; filter: string; authorId?: string;
     older: ReturnType<typeof useHistory>["older"]; loadOlder: ReturnType<typeof useHistory>["loadOlder"];
     loadAttachment?: LoadAttachment;
@@ -152,7 +154,7 @@ export function Transcript({ ids, record, messages, channel, people, filter, aut
                     }}>
                     {older === "failed" ? "Retry loading older messages" : "Load older messages"}
                 </Button>
-                <span role="status">{older === "loading" ? "Loading…" : older === "end" ? "Beginning of channel" :
+                <span role="status">{older === "loading" ? "Loading…" : older === "end" ? thread ? "Beginning of thread" : "Beginning of channel" :
                     older === "failed" ? "Couldn’t load older messages." :
                         older === "restarted" ? "This list started again from the newest messages." : ""}</span>
             </div>}
