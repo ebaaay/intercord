@@ -44,7 +44,7 @@ The names are those of [Discord's audit log](https://docs.discord.com/developers
 | `id` | always | Decimal string. The upper bits are milliseconds since 2015, as in Discord's IDs |
 | `action_type` | always | Discord's number. A client shows a type it does not know as "other" |
 | `user_id` | always | The member who did it, or null for the host itself |
-| `target_id` | always | The member, role, channel, invite, webhook, event or thread, or null |
+| `target_id` | always | The member, role, channel, invite, webhook, event, question or thread, or null |
 | `options` | if it has one | `channel_id`, and `count` as a decimal string |
 | `reason` | if given | One line of 1 to 512 characters |
 | `changes` | if any | 1 to 25 changes |
@@ -68,6 +68,8 @@ The names are those of [Discord's audit log](https://docs.discord.com/developers
 | 111 | Thread that was pinned, locked or archived, or not any more |
 | 140, 141, 142 | Rule of automatic moderation made, changed, deleted. Its lists are in keys such as `$add_keyword_filter` and `$remove_keyword_filter` |
 | 143 | Author of a text that automatic moderation refused. `user_id` is null, `reason` is the rule's name, and the text is not kept |
+| 163, 164, 165 | Question for new members made, changed, deleted. Each answer that changed is a change with the key `options`, as one line with its title and channels |
+| 166, 167 | [Onboarding](onboarding.md) saved for the first time, changed later. `default_channel_ids` has one change for each channel, with its name |
 
 11 or 31 with a null target means that the owner replaced the whole list of channels or of roles.
 

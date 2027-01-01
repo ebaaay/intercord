@@ -311,6 +311,16 @@ because a community has at most 256 members. An adapter without a transaction ov
 the channels and members must leave out events of a deleted channel and the
 interest of former members when it reads.
 
+## Onboarding
+
+One partition per community: one row with the questions, and one for each member
+who was asked or has answered. A save replaces the questions only at the revision
+that was read, in one transaction with its receipt, the audit log entries and the
+shared write fence. An answer is written only for the current membership and at the
+revision that was read, and it is deleted with the membership. An adapter without a
+transaction over the channels must check the channels again when it reads, as this one
+does, and must ignore the answers of an earlier membership.
+
 ## Audit log
 
 An entry for people to read, beside the receipt of the action. Partition by scope

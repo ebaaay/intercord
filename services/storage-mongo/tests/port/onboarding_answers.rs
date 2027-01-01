@@ -433,3 +433,69 @@ fn an_answer_meets_others_at_the_same_moment() {
     drop(during);
     assert!(rows(&db).is_empty());
 }
+
+#[test]
+#[ignore = "requires pinned MongoDB and Phoenix dependencies"]
+fn onboarding_over_http() {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+    let fixture = Fixture::create();
+    let mut port = Port::start(&fixture);
+    // The gateway checks the form of a member's key, so these have real ones.
+    let id = |name: &str| {
+        let digest = hex::decode(hash(name)).unwrap();
+        format!("m_{}", URL_SAFE_NO_PAD.encode(digest))
+    };
+    for (name, _) in MEMBERS {
+        ok(&mut port, proof(&id(name), name, Some(0)));
+    }
+    set_up(&mut port, &id);
+    drop(port);
+    let token = |name: &str| {
+        let digest = hex::decode(hash(&format!("gateway-{name}"))).unwrap();
+        URL_SAFE_NO_PAD.encode(digest)
+    };
+    let sign_in = |name: &str, suffix: &str, revision| {
+        proof(&id(name), &token(&format!("{name}{suffix}")), revision)
+    };
+    let enter: Vec<_> = MEMBERS
+        .iter()
+        .map(|(name, _)| sign_in(name, "", None))
+        .collect();
+    let again = [sign_in("owner", "-2", None), sign_in("new", "-2", None)];
+    let names = [
+        "owner", "ann", "gil", "rob", "bob", "new", "owner-2", "new-2", "new-3",
+    ];
+    let tokens: serde_json::Map<_, _> = names
+        .iter()
+        .map(|name| ((*name).to_owned(), json!(token(name))))
+        .collect();
+    let all = OPEN.iter().chain(&["games", "art", "secret"]);
+    let ids: serde_json::Map<_, _> = all
+        .map(|name| ((*name).to_owned(), json!(channel(name))))
+        .collect();
+    let input = fixture.dir.join("onboarding.json");
+    let people = json!({"enter":enter,"late":[sign_in("new", "", Some(0))],"again":again,
+        "back":[sign_in("new", "-3", Some(2))],"tokens":tokens,"channels":ids,"new":id("new"),
+        "guild":discord_guild::id(COMMUNITY)});
+    fs::write(&input, people.to_string()).unwrap();
+    let mut mix = std::process::Command::new("mix");
+    fixture.configure(&mut mix);
+    let output = mix
+        .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../elixir/gateway"))
+        .env("MIX_ENV", "test")
+        .args(["run", "--no-start"])
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/port/onboarding.exs"
+        ))
+        .arg(env!("CARGO_BIN_EXE_intercord-mongo"))
+        .arg(input)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
