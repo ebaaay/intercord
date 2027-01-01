@@ -163,7 +163,7 @@ export async function run({operators: [host], openSecond, ...first}) {
     stage = "a right taken away";
     await bob.settings("Emoji");
     await bob.button("Upload Emoji").waitFor();
-    assert.equal(await bob.button("Delete :prince:").count(), 1, "Whoever added an emoji may delete it");
+    assert.equal(await bob.button("Remove :prince:").count(), 1, "Whoever added an emoji may delete it");
     await give(artist, false);
     await bob.dialog.getByText("You can no longer change these settings.", {exact: true}).waitFor();
     await bob.close();
@@ -222,7 +222,7 @@ export async function run({operators: [host], openSecond, ...first}) {
 
     stage = "delete";
     await alice.settings("Emoji");
-    await alice.button("Delete :prince:").click();
+    await alice.button("Remove :prince:").click();
     await alice.page.getByRole("alertdialog", {name: "Delete Emoji"}).getByRole("button", {name: "Remove", exact: true}).click();
     await alice.status.getByText("Deleted :prince:.").waitFor();
     await alice.close();

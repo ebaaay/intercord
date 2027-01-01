@@ -71,7 +71,7 @@ function EmojiRow({ emoji, view, editable, disabled, uploader, rename, remove }:
                 }
             }} /> : <span>:{emoji.name}:</span>}
         <span>{uploader && <><span className="ic-emoji-by">{discordText("85qMS/", "Uploaded By")} </span><bdi>{uploader}</bdi></>}</span>
-        {editable ? <Button type="button" size="small" variant="secondary" disabled={disabled} aria-label={`Delete :${emoji.name}:`} onClick={remove}>{discordText("N86XcP", "Remove")}</Button> : <span />}
+        {editable ? <Button type="button" size="small" variant="secondary" disabled={disabled} aria-label={`${discordText("N86XcP", "Remove")} :${emoji.name}:`} onClick={remove}>{discordText("N86XcP", "Remove")}</Button> : <span />}
     </li>;
 }
 

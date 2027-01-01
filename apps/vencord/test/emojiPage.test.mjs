@@ -58,7 +58,7 @@ async function open(emojis, { can = { createExpressions: true, manageExpressions
             return event;
         },
         async remove(name) {
-            await run(() => ui.find(`Delete :${name}:`).props.onClick());
+            await run(() => ui.find(`Remove :${name}:`).props.onClick());
             draw();
             const question = ui.find("Delete Emoji");
             return { text: ui.text(question), confirm: () => run(() => ui.all(({ type }) => type === "button", question).at(-1).props.onClick()) };
@@ -73,12 +73,15 @@ test("the page lists who added what, counts the free places and locks the emoji 
     const all = await open(list);
     assert.match(all.ui.text(), /47 slots available/);
     assert.deepEqual(all.rows().map(text => text.replace(/Remove$/, "")), ["Uploaded By Ann", "Uploaded By Bo", "Uploaded By Gone Member"]);
-    assert.ok(all.named("toad") && all.ui.find("Delete :toad:"));
+    assert.ok(all.named("toad") && all.ui.find("Remove :toad:"));
+    const buttons = all.ui.all(({ type, props }) => type === "button" && /:\w+:/.test(props["aria-label"] ?? ""));
+    assert.equal(buttons.length, 3);
+    for (const button of buttons) assert.ok(button.props["aria-label"].includes(all.ui.text(button)), "whoever says the visible word must reach the button");
 
     const own = await open(list, { can: { createExpressions: true, manageExpressions: false } });
     assert.ok(own.named("frog") && own.enabled());
     assert.equal(own.named("toad"), undefined);
-    assert.equal(own.ui.find("Delete :toad:"), undefined);
+    assert.equal(own.ui.find("Remove :toad:"), undefined);
     const manager = await open(list, { can: { createExpressions: false, manageExpressions: true } });
     assert.ok(manager.named("toad"));
     assert.equal(manager.ui.button("Upload Emoji"), undefined, "managing alone adds nothing");
