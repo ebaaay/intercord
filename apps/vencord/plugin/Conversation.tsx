@@ -43,7 +43,7 @@ export interface ConversationProps {
 
 export function Conversation({ threads, messageThreads, markRead, arrived, newAfter, room: visited, draft, update, expanded, toggle, restoreAdmissionFocus }: ConversationProps) {
     const { memberMentions, members, roles } = visited.server, self = visited.session?.memberId;
-    const names = useMemo(() => memberMentions && mentionNames({ members, roles }, self), [!!memberMentions, members, roles, self]);
+    const names = useMemo(() => memberMentions && mentionNames({ members, roles }, self, visited.emoji), [!!memberMentions, members, roles, self, visited.emoji]);
     const room = { ...visited, names };
     const { channel, server, ids } = room;
     const record = useChannelRecord(channel, ids);

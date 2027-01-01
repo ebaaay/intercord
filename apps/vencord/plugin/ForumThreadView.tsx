@@ -7,6 +7,8 @@ import { type ForumMessage, type ForumTag, type ForumThread } from "./forum";
 import { isThreadPage, prependReplies, refreshThread, type LoadedThread } from "./forumThreadPages";
 import { ForbiddenResponse, UnauthorizedResponse } from "./chat";
 import type { ReplyDraft } from "./draft";
+import { EmojiText } from "./CustomEmoji";
+import type { EmojiView } from "./emojiList";
 import { LoadOlder } from "./LoadOlder";
 import { AutoModBlock } from "./autoModBlock";
 import { limitText, RateLimitedResponse, unlessLimited, type ActiveLimit } from "./rateLimit";
@@ -19,14 +21,14 @@ import { chat } from "./discordParts";
 import { RowList, useListItem } from "./listNavigator";
 import { focusHeading } from "./rowFocus";
 
-function ThreadMessage({ message, author, rowRef }: { message: ForumMessage; author: string; rowRef?: React.Ref<HTMLLIElement>; }) {
+function ThreadMessage({ message, author, rowRef, emoji }: { emoji?: EmojiView; message: ForumMessage; author: string; rowRef?: React.Ref<HTMLLIElement>; }) {
     const id = "ic-thread-post-" + message.id;
     const date = new Date(message.createdAt);
     return <li key={message.id} ref={rowRef} className="ic-forum-message">
         <div {...useListItem(message.id)} role="article" aria-labelledby={`${id}-author ${id}-time ${id}-text`}>
             <strong id={id + "-author"}><bdi>{author}</bdi></strong>
             <time id={id + "-time"} className="ic-forum-time" dateTime={date.toISOString()}>{date.toLocaleString()}</time>
-            <p id={id + "-text"}>{message.content}</p>
+            <p id={id + "-text"}><EmojiText text={message.content} view={emoji} /></p>
         </div>
     </li>;
 }
@@ -245,7 +247,7 @@ export function ForumThreadView({ room, thread, tags, onBack, onMissing, onUpdat
         }
     }
     const shown = detail?.thread ?? thread;
-    const row = (message: ForumMessage, first = false) => <ThreadMessage key={message.id} message={message}
+    const row = (message: ForumMessage, first = false) => <ThreadMessage emoji={room.emoji} key={message.id} message={message}
         rowRef={first ? firstReply : undefined} author={forumMemberName(members, message.authorId)} />;
     const tagName = (id: string) => tags.find(tag => tag.id === id)?.name ?? id;
     // Discord's box around this view does not scroll. The replies need their own

@@ -7,8 +7,9 @@ const OTHER_LINKS = /https?:\/\/\S+|\b(?:discord|steam|mailto|tel|sms):(?=\S)|\b
 const CHANNEL_LINKS = /https?:(?=\/\/(?:[^\s/]*\.)?discord(?:app)?\.com\/channels\/)/gi;
 
 // A row that draws the names of a community itself keeps the mentions, see MentionText.tsx.
+// The same goes for custom emoji.
 export function plainMarkup(content: string, links: boolean, mentions = false) {
-    return content.replace(mentions ? /<(?=[@#:/at])(?!@[!&]?\d+>)/g : /<(?=[@#:/at])/g, "<" + HIDDEN).replace(OTHER_LINKS, found =>
+    return content.replace(mentions ? /<(?=[@#:/at])(?!@[!&]?\d+>|a?:\w+:\d+>)/g : /<(?=[@#:/at])/g, "<" + HIDDEN).replace(OTHER_LINKS, found =>
         /^http/i.test(found) ? found.replace(links ? CHANNEL_LINKS : /https?:/gi, "$&" + HIDDEN) : found + HIDDEN);
 }
 

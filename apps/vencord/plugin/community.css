@@ -1807,3 +1807,11 @@
     content: "";
     pointer-events: none;
 }
+
+.ic-emoji {
+    object-fit: contain;
+}
+
+span.ic-emoji {
+    display: inline-block;
+}

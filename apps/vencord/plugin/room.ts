@@ -5,6 +5,7 @@ import type { api as Native, OwnershipState } from "./api";
 import type { MemberVisit } from "./Membership";
 import type { Channel } from "./chat";
 import type { createMentionAlerts } from "./mentionAlert";
+import type { EmojiView } from "./emojiList";
 import type { Names } from "./mentions";
 import type { DraftAttachment } from "./draft";
 import type { createDirectoryTimer } from "./directoryTimer";
@@ -25,6 +26,7 @@ export type Room = {
     readThreads?: (change: (news: NewThreads) => NewThreads) => void;
     // Whom a mention can name. Only for hosts with mentions.
     names?: Names;
+    emoji?: EmojiView;
     alerts?: Pick<ReturnType<typeof createMentionAlerts>, "page">;
     avatarReceipts?: Set<string>;
     attachmentReceipts?: WeakMap<DraftAttachment, string>;

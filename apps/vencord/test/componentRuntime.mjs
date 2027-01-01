@@ -154,6 +154,7 @@ export function createRuntime({ commit = () => {}, globals: extra } = {}) {
             const globals = {
                 document, crypto, performance, URL, Error, window: { innerWidth: 500, document, addEventListener: stub, removeEventListener: stub },
                 requestAnimationFrame: stub, cancelAnimationFrame: stub,
+                IntersectionObserver: class { observe() {} disconnect() {} },
                 setInterval: stub, clearInterval: stub, setTimeout: stub, clearTimeout: stub,
                 React: { createElement, Fragment: children }, ...extra
             };

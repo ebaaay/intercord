@@ -90,6 +90,6 @@ export function TextChannel(props: ConversationProps) {
     return <Conversation {...props} threads={enabled && <ThreadsButton room={room} open={setOpen} focused={focusButton}
         create={channel.type === "text" && (mayOpen || mayStartPrivate(server, channel)) ? () => setOpen("new") : undefined} />}
         messageThreads={enabled && server.messageThreads ? {
-            open: setOpen, start: mayOpen ? message => setOpen({ message, name: threadName(message, mentionNames(server, session?.memberId)) }) : undefined
+            open: setOpen, start: mayOpen ? message => setOpen({ message, name: threadName(message, mentionNames(server, session?.memberId, room.emoji)) }) : undefined
         } : undefined} />;
 }

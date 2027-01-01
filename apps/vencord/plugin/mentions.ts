@@ -2,6 +2,7 @@
 // itself. The host decides which of them take effect and says so with each
 // message. A name is only ever text, taken from the member directory.
 import type { Member, Role } from "./chat";
+import type { EmojiView } from "./emojiList";
 import { validMember } from "./membershipFeature";
 import { record } from "./validation";
 
@@ -14,6 +15,8 @@ export interface Names {
     self?: Member;
     members: Map<string, Member>;
     roles: Map<string, Role>;
+    // Only for hosts with custom emoji.
+    emoji?: EmojiView;
 }
 
 export type Suggestion = { kind: "member"; id: string; name: string; token: string; member: Member; } |
@@ -31,8 +34,9 @@ export function parseMentions(value: unknown): Mentions {
     return { everyone: value.everyone, members: value.members, roles: value.roles };
 }
 
-export function mentionNames({ members, roles = [] }: { members: Member[]; roles?: Role[]; }, self?: string): Names {
+export function mentionNames({ members, roles = [] }: { members: Member[]; roles?: Role[]; }, self?: string, emoji?: EmojiView): Names {
     return {
+        ...emoji && { emoji },
         self: members.find(member => member.id === self),
         members: new Map(members.flatMap(member => member.discordId ? [[member.discordId, member]] : [])),
         roles: new Map(roles.flatMap(role => role.discordId && role.id !== "everyone" ? [[role.discordId, role]] : []))
@@ -78,6 +82,8 @@ const outsideCode = (text: string, change: (text: string) => string) =>
 
 export const mentionToken = /<@([!&]?)(\d+)>/;
 const tokens = new RegExp(mentionToken, "g");
+export const emojiToken = /<a?:(\w{2,32}):(\d+)>/;
+const emojiTokens = new RegExp(emojiToken, "g");
 
 function known(names: Names, sign: string, id: string) {
     return sign === "&" ? names.roles.get(id)?.name : names.members.get(id)?.name;
@@ -89,8 +95,12 @@ export function mentionName(names: Names, sign: string, id: string) {
 
 // For places that show plain text, such as a quote, a pin or a search result.
 export function namedText(text: string, names: Names | undefined) {
-    if (!names || !mentionToken.test(text)) return text;
-    return outsideCode(text, part => part.replace(tokens, (_token, sign, id) => mentionName(names, sign, id)));
+    const emoji = names?.emoji, custom = emoji && emojiToken.test(text);
+    if (!names || !custom && !mentionToken.test(text)) return text;
+    return outsideCode(text, part => {
+        const shown = part.replace(tokens, (_token, sign, id) => mentionName(names, sign, id));
+        return emoji ? shown.replace(emojiTokens, (_token, name, id) => `:${emoji.byId.get(id)?.name ?? name}:`) : shown;
+    });
 }
 
 // A poll's question is nobody's mention.

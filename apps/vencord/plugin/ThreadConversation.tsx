@@ -38,7 +38,7 @@ export interface ThreadViewProps {
 export function useThreadRoom(room: Room, id: string, name: string, canSend: boolean) {
     const { channel, server, session } = room;
     const { members, roles, memberMentions } = server, self = session?.memberId;
-    const names = useMemo(() => memberMentions && mentionNames({ members, roles }, self), [!!memberMentions, members, roles, self]);
+    const names = useMemo(() => memberMentions && mentionNames({ members, roles }, self, room.emoji), [!!memberMentions, members, roles, self, room.emoji]);
     // Writing here is a right of its own, apart from writing in the channel.
     const place: Channel = useMemo(() => ({ ...channel, id, name, topic: "", type: "text", canSend }), [channel, id, name, canSend]);
     const inside: Room = { ...room, names, channel: place, server: { ...server, messageAttachments: undefined, memberTyping: undefined } };

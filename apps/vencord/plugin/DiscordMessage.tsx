@@ -17,7 +17,7 @@ import type { Member, Message } from "./chat";
 import { type FindMessages, MemberRoles, openMemberMenu } from "./MemberRoles";
 import { pictureAddress } from "./memberProfile";
 import { mentionContent } from "./MentionText";
-import { mentionDraft, mentionsReader, mentionWire, messageText, type Names } from "./mentions";
+import { emojiToken, mentionDraft, mentionsReader, mentionWire, messageText, type Names } from "./mentions";
 import { authorColor } from "./nameColor";
 import { openMessageMenu } from "./MessageMenu";
 import { escapeFirst, handleSubmitKey, messageAction, quickDelete } from "./messageKeys";
@@ -193,7 +193,7 @@ function useRecord(ids: ViewIds, channel: ChannelRecord, message?: Message, memb
         });
         if (message.poll && as === "preview") record.customRenderedContent = { content: [message.content], hasSpoilerEmbeds: false, hasBailedAst: false };
         else if (names && as !== "quote" && !message.poll) {
-            if (/<@[!&]?\d+>|@(?:everyone|here)/.test(message.content)) record.customRenderedContent = {
+            if (/<@[!&]?\d+>|@(?:everyone|here)/.test(message.content) || names.emoji && emojiToken.test(message.content)) record.customRenderedContent = {
                 content: mentionContent(plainMarkup(message.content, as === "row", true), message.content, names, message.mentions, { channelId: channel.id, messageId: id }),
                 hasSpoilerEmbeds: false, hasBailedAst: false
             };

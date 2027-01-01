@@ -32,6 +32,7 @@ import { guardHeldKeys, scrollPage } from "./messageKeys";
 import { focusView } from "./rowFocus";
 import { createDirectoryRefresh, reconcileDirectory, withNewest } from "./directoryRefresh";
 import { createDirectoryTimer } from "./directoryTimer";
+import { createEmojiList, type EmojiView } from "./emojiList";
 import { createSpread } from "./liveSpread";
 import { iconSource, rememberIcon } from "./CommunityIcon";
 import { refreshWhenShown } from "./shownRefresh";
@@ -129,6 +130,21 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
         reads.set(address, read);
         return () => { reads.delete(address); };
     }, [reads, address, read, server]);
+    // The list and its pictures go with this visit. Messages do not wait for either.
+    const [emoji, setEmoji] = useState<EmojiView>();
+    const emojiList = useRef<ReturnType<typeof createEmojiList> | undefined>(undefined);
+    const emojiGuild = server?.expressions?.emoji && server.expressions.guildId;
+    useLayoutEffect(() => {
+        if (!session || !emojiGuild) return;
+        const list = emojiList.current = createEmojiList(session, setEmoji);
+        setEmoji(list.view());
+        void list.refresh(emojiGuild);
+        return () => {
+            list.stop();
+            emojiList.current = undefined;
+            setEmoji(undefined);
+        };
+    }, [session, emojiGuild]);
     const unread = read.loaded === true && [...read.unread].some(id => !read.muted.has(id));
     // Also those in muted channels, as in Discord.
     const mentions = read.mentions?.values().reduce((sum, count) => sum + count, 0) ?? 0;
@@ -171,7 +187,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
         room(id) {
             const server = visible.current;
             return server?.memberMentionCounts && server.channels.some(channel => channel.id === id)
-                ? { names: mentionNames(server, session.memberId), muted: now.current.read.muted.has(id) } : undefined;
+                ? { names: mentionNames(server, session.memberId, emojiList.current?.view()), muted: now.current.read.muted.has(id) } : undefined;
         },
         open: id => now.current.channel?.id === id && !covered.current,
         hidden: () => document.hidden,
@@ -191,7 +207,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
             showMention({
                 accountId, address, community: server.name, channel, message, number: messageNumber(message.id)!,
                 author: { name: forumMemberName(server.members, message.authorId), discordId: server.members.find(({ id }) => id === message.authorId)?.discordId },
-                names: mentionNames(server, session.memberId), icon: iconSource(accountId, address, server)
+                names: mentionNames(server, session.memberId, emojiList.current?.view()), icon: iconSource(accountId, address, server)
             });
         }
     }), [accountId, address, session]);
@@ -227,6 +243,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
         return refreshWhenShown(() => {
             refreshDirectory.current();
             reloadReads.current?.();
+            void emojiList.current?.refresh();
         });
     }, [publicWeb]);
 
@@ -337,6 +354,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
                             // The directory does not say who owns the community.
                             readOwnership(true);
                             refreshDirectory.current();
+                            void emojiList.current?.refresh();
                             messageRefresh.current();
                         });
                     }
@@ -575,7 +593,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
         }
     }}>
             {view && server && channel && draftKey && owner ? channel.type === "forum"
-                ? <ForumConversation key={draftKey} room={{ ids, server, address, channel, session, refreshDirectory,
+                ? <ForumConversation key={draftKey} room={{ ids, server, address, channel, session, emoji, refreshDirectory,
                     forumRefresh,
                     beginDelete: read.beginDelete,
                     revoked() {
@@ -599,7 +617,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
                         accountId, address, visit: session.visit, origin: server.origin, id: server.id
                     }, channel, title))} />
                 : <TextChannel markRead={read.markRead} key={draftKey} arrived={read.arrived} newAfter={read.newAfter} room={{ ids, server, address, channel, session, refreshDirectory,
-                avatarReceipts, attachmentReceipts, liveKey, messageRefresh, forumRefresh, covered, leaveThread, threadNews, readThreads: setThreadNews, alerts: server.memberMentionCounts && alerts,
+                avatarReceipts, attachmentReceipts, emoji, liveKey, messageRefresh, forumRefresh, covered, leaveThread, threadNews, readThreads: setThreadNews, alerts: server.memberMentionCounts && alerts,
                 publicDirectory: publicHistory ? directoryTimer : undefined,
                 beginDelete: read.beginDelete,
                 revoked: session && !server.memberMessageActions ? session.disconnect : closeChannel
