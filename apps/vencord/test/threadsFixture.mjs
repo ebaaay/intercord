@@ -63,7 +63,7 @@ export function threads({ server, session, room: more, channel, answers = {}, st
             element("button", { onClick: () => check?.() !== false && modules["./draft"].deliverDraft(draft, update, send) }, "send"),
             draft.failedNonce && element("p", { "aria-label": "failed" }, draft.refused ? "refused" : "unclear")
         ],
-        ...stubs
+        ...typeof stubs === "function" ? stubs(ui) : stubs
     });
     const room = {
         address: "community.test", channel: { id: "general", name: "general", type: "text", canSend: true, ...channel }, liveKey: "live",

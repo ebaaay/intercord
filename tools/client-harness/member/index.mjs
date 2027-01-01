@@ -21,6 +21,7 @@ export const required = [
   "member-role-management",
   "member-forum",
   "member-private-threads",
+  "member-message-threads",
   "member-ownership",
   "member-icon",
   "member-media",

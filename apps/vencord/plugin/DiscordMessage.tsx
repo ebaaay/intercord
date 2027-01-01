@@ -29,6 +29,7 @@ import type { ReactionDetails } from "./ReactionsDialog";
 import type { Polling } from "./PollCard";
 import { useEndPoll } from "./EndPoll";
 import { hasRoom } from "./membershipReactions";
+import { createThread, type MessageThreads, ThreadIcon, viewThread } from "./MessageThread";
 
 const ChannelMessage = findComponentByCodeLazy("childrenExecutedCommand:", ".hideAccessories");
 const ReplyQuote = findComponentByCodeLazy("isReplyAuthorBlocked:", ".onClickReply", "repliedAuthor:");
@@ -96,6 +97,7 @@ interface Props {
         reactions?: ReactionDetails;
         pins?: PinActions;
         polls?: Polling;
+        threads?: MessageThreads;
     };
 }
 
@@ -293,6 +295,8 @@ function MessageActions({ handlers, menu, limitTabs }: Pick<Props, "limitTabs"> 
         {handlers.react && <Action label={addReaction()} icon={ReactionIcon} onClick={handlers.react} />}
         {handlers.edit && <Action label={getIntlMessage("EDIT_MESSAGE")} icon={Edit} onClick={handlers.edit} />}
         {handlers.reply && <Action label={getIntlMessage("MESSAGE_ACTION_REPLY")} icon={Reply} onClick={handlers.reply} />}
+        {handlers.startThread && <Action label={createThread()} icon={ThreadIcon} onClick={handlers.startThread} />}
+        {handlers.viewThread && <Action label={viewThread()} icon={ThreadIcon} onClick={handlers.viewThread} />}
         {shift && handlers.remove
             ? <Action label={getIntlMessage("DELETE_MESSAGE")} icon={Delete} dangerous onClick={handlers.remove} />
             : <Action label={getIntlMessage("MORE")} icon={More} onClick={menu} />}
@@ -365,6 +369,8 @@ export function DiscordMessage(props: Props) {
         reactions: actions?.reactions && { details: actions.reactions, message },
         pin: actions?.pins && { actions: actions.pins, message },
         endPoll,
+        startThread: actions?.threads?.start && !message.thread ? () => actions.threads?.start?.(message) : undefined,
+        viewThread: actions?.threads && message.thread ? () => actions.threads?.open(message.thread!) : undefined,
         reply: actions?.reply && ((event?: { shiftKey?: boolean; }) => actions.reply?.(message, event)),
         copy: () => copy(message.content),
         copyId: () => copy(message.id)

@@ -1626,6 +1626,47 @@
     font-size: 12px;
 }
 
+.ic-thread-card {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    box-sizing: border-box;
+    width: fit-content;
+    max-width: min(480px, calc(100% - 88px));
+    margin: 4px 16px 4px 72px;
+    padding: 8px;
+    border: 1px solid var(--border-subtle);
+    border-radius: 8px;
+    background: var(--background-surface-higher);
+    color: var(--text-default);
+    font: inherit;
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.ic-thread-card:hover {
+    background: var(--background-modifier-hover);
+}
+
+.ic-thread-see {
+    flex: none;
+    color: var(--text-link);
+}
+
+.ic-thread-source {
+    display: -webkit-box;
+    margin: 0;
+    padding-inline-start: 12px;
+    border-inline-start: 4px solid var(--border-subtle);
+    overflow: hidden;
+    overflow-wrap: anywhere;
+    color: var(--text-default);
+    line-height: 1.375;
+    -webkit-line-clamp: 4;
+    -webkit-box-orient: vertical;
+}
+
 .ic-thread-form {
     display: grid;
     gap: 16px;

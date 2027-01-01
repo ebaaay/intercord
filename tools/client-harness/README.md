@@ -70,6 +70,8 @@ The Client harness workflow runs these scenarios once a day in four parts, and w
 
 `member-private-threads` lets a member start a private thread, whose answer gets lost once, and invite a second one with the picker and later with a mention. The second one sees the mark, reads and answers live, and reads again after a lost connection. The author closes the thread, the fixture owner locks it, and the author removes the second member while that one is writing: the page must lose the thread, its texts and the draft, and the socket must stay silent about it. Before the invite and after the removal, each route must answer that member exactly as for a thread that never was. A third member without a screen follows every notice from the start to the end and must hear of no thread.
 
+`member-message-threads` starts a thread from a message with its toolbar, in a text channel and with an answer that gets lost, and from an announcement with its menu. Both members find it at the message and in the list, no second one is offered, and it outlives the deleted message.
+
 `member-admin-catalog` uses two signed-in Vesktop profiles to check category and announcement management, announcement posting rights, category permission inheritance, and permissions when moving a channel. The owner makes changes through Server Settings and the member sees their effects live and after reconnecting.
 
 `member-roles` opens two signed-in Vesktop profiles. The owner uses Server Settings for category, channel and member overwrites and the signed-in fixture for role changes. It compares both screens with direct history and post requests, checks the owner-only role command, and exercises live revocation, missed revocation on reconnect, and member-list order and colors.

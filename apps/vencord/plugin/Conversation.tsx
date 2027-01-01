@@ -25,6 +25,7 @@ import { focusHeading } from "./rowFocus";
 import { Transcript } from "./Transcript";
 import { useMemberSearch } from "./SearchPanel";
 import { Composer } from "./Composer";
+import type { MessageThreads } from "./MessageThread";
 import { usePins } from "./PinsPopout";
 import { useReactionDetails } from "./ReactionsDialog";
 
@@ -37,9 +38,10 @@ export interface ConversationProps {
     restoreAdmissionFocus?: (title: HTMLElement | null) => void;
     // The button for the threads of the channel.
     threads?: ReactNode;
+    messageThreads?: MessageThreads;
 }
 
-export function Conversation({ threads, markRead, arrived, newAfter, room: visited, draft, update, expanded, toggle, restoreAdmissionFocus }: ConversationProps) {
+export function Conversation({ threads, messageThreads, markRead, arrived, newAfter, room: visited, draft, update, expanded, toggle, restoreAdmissionFocus }: ConversationProps) {
     const { memberMentions, members, roles } = visited.server, self = visited.session?.memberId;
     const names = useMemo(() => memberMentions && mentionNames({ members, roles }, self), [!!memberMentions, members, roles, self]);
     const room = { ...visited, names };
@@ -97,6 +99,7 @@ export function Conversation({ threads, markRead, arrived, newAfter, room: visit
     const actions = room.session ? server.memberMessageActions && {
         edit: server.timedOutUntil === undefined ? edit : undefined, holdRows, remove, reply, self: room.session.memberId, removeOthers: canManage, pins: pins.menu,
         polls: server.memberPolls && { vote, end: endPoll, allowed: server.timedOutUntil === undefined },
+        threads: messageThreads,
         reactions: server.memberMessageReactions && reactions,
         react: server.memberMessageReactions && {
             set: react, join: server.timedOutUntil === undefined,

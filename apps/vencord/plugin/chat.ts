@@ -19,7 +19,7 @@ import { color, identifier, label, nameColor, record, snowflake } from "./valida
 import {
     type ForumThread, forumListQuery, parseForumConfig, parseForumList, parseForumListOptions, parseForumPostAck,
     parseForumPostBody, parseForumReplyAck, parseForumReplyBody, parseForumThreadDetail,
-    parseForumThreadPage, parseForumThreadCursor, parseForumUpdateAck, parseForumUpdateBody, parseThreadId, type ForumConfig, type ForumVisibility
+    parseForumThreadPage, parseForumThreadCursor, parseMessageThread, parseForumUpdateAck, parseForumUpdateBody, parseThreadId, type ForumConfig, type ForumVisibility
 } from "./forum";
 
 export interface Role {
@@ -111,6 +111,8 @@ export interface Message {
     mentions?: Mentions;
     // Its content is the question, as far as the author has not edited it with an older host.
     poll?: Poll;
+    // The public thread that started from it. Only its ID and title are sure to be current.
+    thread?: ForumThread;
 }
 
 export type AttachmentReference = ReturnType<typeof parseAttachmentReference>;
@@ -478,8 +480,14 @@ function ascending(ids: string[]) {
     return ids.every((id, i) => i === 0 || memberMessageSequence(ids[i - 1]) < memberMessageSequence(id));
 }
 
-export function parseMessagePage(doc: unknown, before?: bigint, since?: string, reactions = false, pins = false, mentions = false, polls = false): HistoryPage {
-    const bare = reactions ? parseReactedMessage : parseMemberMessage;
+export function parseMessagePage(doc: unknown, before?: bigint, since?: string, reactions = false, pins = false, mentions = false, polls = false, threadsOf?: string): HistoryPage {
+    const reacted = reactions ? parseReactedMessage : parseMemberMessage;
+    const bare = (row: unknown): Message => {
+        if (threadsOf === undefined || !record(row) || !("thread" in row)) return reacted(row);
+        const { thread: started, ...rest } = row, message = reacted(rest), thread = parseMessageThread(started, message.id);
+        if (thread.channelId !== threadsOf) throw new Error("Invalid message thread");
+        return { ...message, thread };
+    };
     const plain = (row: unknown): Message => {
         if (!polls || !record(row) || !("poll" in row)) return bare(row);
         const { poll, ...rest } = row;
@@ -883,9 +891,10 @@ export function createChat(connect: (address: string) => Connection) {
         const memberPins = memberActions && !!data.memberPins;
         const memberMentions = memberActions && !!data.memberMentions;
         const memberPolls = memberActions && !!data.memberPolls;
+        const memberThreads = memberActions && !!data.messageThreads;
         const base = `/v1/communities/${data.id}/channels/${channel.id}`;
         const scoped = base + "/messages";
-        const extras = [memberReactions && "reactions", memberPins && "pins", memberMentions && "mentions", memberPolls && "polls"].filter(Boolean).join(",");
+        const extras = [memberReactions && "reactions", memberPins && "pins", memberMentions && "mentions", memberPolls && "polls", memberThreads && "threads"].filter(Boolean).join(",");
         const readable = canRead(channel);
         function pinsPath() {
             if (!memberPins || !readable) throw new Error("Unsupported member pins");
@@ -926,7 +935,7 @@ export function createChat(connect: (address: string) => Connection) {
                     }
                     // The page authors are authoritative for this page, including
                     // departed authors who are not in the active directory.
-                    if (memberActions) return parseMessagePage(doc, before, since, memberReactions, memberPins, memberMentions, memberPolls);
+                    if (memberActions) return parseMessagePage(doc, before, since, memberReactions, memberPins, memberMentions, memberPolls, memberThreads ? channel.id : undefined);
                     return parseHistoryPage(doc, before, memberAttachments);
                 }
                 if (cursor !== undefined && !channel.discordId) throw new Error("Pagination requires Discord history");
@@ -1077,10 +1086,13 @@ export function createChat(connect: (address: string) => Connection) {
         const directory = currentDirectory(session, saved.data);
         const channel = directory.channels.find(entry => entry.id === channelId);
         // Threads of a text channel have no tags and no pins. Its private ones have members.
-        const inText = channel?.type === "text" && !!directory.privateThreads;
+        // In an announcement channel each thread starts from a message, so all are public.
+        const news = channel?.type === "announcement" && !!directory.messageThreads;
+        const inText = news || channel?.type === "text" && !!directory.privateThreads;
         if (!channel || !inText && (channel.type !== "forum" || !channel.forum)) throw new Error("Unknown forum channel");
         const fits = (thread: ForumThread) => thread.channelId === channel.id &&
-            (thread.invitable !== undefined) === (inText && thread.visibility === "private") && !(inText && (thread.tags.length || thread.pinned));
+            (thread.invitable !== undefined) === (inText && thread.visibility === "private") && !(inText && (thread.tags.length || thread.pinned)) &&
+            !(news && thread.visibility === "private");
         const host = new URL(directory.origin).hostname;
         const base = `/v1/communities/${id}`;
         async function read<T>(path: string, parse: (doc: unknown) => T, errorLabel: string) {
@@ -1196,9 +1208,13 @@ export function createChat(connect: (address: string) => Connection) {
                 const body = parseForumPostBody(input);
                 ready(channel.canPost);
                 if (inText ? body.tags.length : body.invitable !== undefined) throw new Error("Invalid forum post");
+                if (body.source === undefined ? news : !inText || !directory.messageThreads) throw new Error("Invalid thread source");
                 return write(`${base}/forums/${channel.id}/threads`, "POST", body, doc =>
                     parseForumPostAck(doc, { ...body, channelId: channel.id, memberId: connection.member!.memberId })).catch(error => {
                     if (inText && error instanceof FullResponse) return "full" as const;
+                    // Another thread of this message, or another start with this nonce.
+                    if (body.source !== undefined && error instanceof NonceConflict) return "taken" as const;
+                    if (body.source !== undefined && error instanceof NotFoundResponse) return "missing" as const;
                     throw error;
                 });
             },

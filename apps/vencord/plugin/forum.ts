@@ -28,6 +28,9 @@ export interface ForumThread {
     visibility: ForumVisibility;
     // Only a private thread of a text channel says whether every member of it may invite.
     invitable?: boolean;
+    // The message that a public thread of a text or announcement channel started from,
+    // where the host says it.
+    sourceId?: string;
     createdAt: string;
     activityAt: string;
 }
@@ -78,6 +81,7 @@ export interface ForumPostInput {
     content: string;
     visibility?: ForumVisibility;
     invitable?: boolean;
+    source?: string;
 }
 
 export interface ForumReplyInput {
@@ -223,6 +227,22 @@ export function parseForumThread(doc: unknown): ForumThread {
     return thread as ForumThread;
 }
 
+// A channel message names its host ID, for example msg-7.
+export function channelMessageId(value: unknown) {
+    const number = typeof value === "string" ? /^msg-([1-9][0-9]{0,18})$/.exec(value)?.[1] : undefined;
+    if (number === undefined || BigInt(number) > maxSignedI64) throw new Error("Invalid thread source");
+    return value as string;
+}
+
+// The thread below a message of the channel. Private ones never start from a message.
+export function parseMessageThread(doc: unknown, messageId: string): ForumThread {
+    if (!record(doc)) throw new Error("Invalid message thread");
+    const { sourceId, autoArchive, ...rest } = doc, thread = parseForumThread(rest);
+    if (channelMessageId(sourceId) !== messageId || thread.visibility !== "public" || thread.tags.length || thread.pinned ||
+        "autoArchive" in doc && ![60, 1440, 4320, 10080].includes(autoArchive as number)) throw new Error("Invalid message thread");
+    return { ...thread, sourceId: messageId };
+}
+
 export function parseForumMessage(doc: unknown): ForumMessage {
     if (!record(doc) || Object.keys(doc).length !== 4 || !("id" in doc) || !("authorId" in doc) ||
         !("content" in doc) || !("createdAt" in doc)) throw new Error("Invalid forum message");
@@ -318,8 +338,8 @@ export function parseForumPostBody(doc: unknown): ForumPostInput {
         throw new Error("Invalid forum post");
     }
     const keys = Object.keys(doc);
-    if (keys.length < 4 || keys.length > 6 ||
-        keys.some(key => !["nonce", "title", "tags", "content", "visibility", "invitable"].includes(key))) {
+    if (keys.length < 4 || keys.length > 7 ||
+        keys.some(key => !["nonce", "title", "tags", "content", "visibility", "invitable", "source"].includes(key))) {
         throw new Error("Invalid forum post");
     }
     const post: ForumPostInput = {
@@ -330,6 +350,10 @@ export function parseForumPostBody(doc: unknown): ForumPostInput {
     if ("invitable" in doc) {
         if (typeof doc.invitable !== "boolean" || post.visibility !== "private") throw new Error("Invalid forum post");
         post.invitable = doc.invitable;
+    }
+    if ("source" in doc) {
+        if (post.visibility === "private") throw new Error("Invalid forum post");
+        post.source = channelMessageId(doc.source);
     }
     return post;
 }

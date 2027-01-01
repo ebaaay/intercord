@@ -7,7 +7,9 @@ import type { ForumThread } from "./forum";
 import { focusView } from "./rowFocus";
 import { ThreadsButton } from "./ThreadList";
 import { ThreadConversation } from "./ThreadConversation";
-import { type NewThread, ThreadCreate } from "./ThreadCreate";
+import { type NewThread, ThreadCreate, type ThreadSource } from "./ThreadCreate";
+import { mentionNames } from "./mentions";
+import { threadName } from "./MessageThread";
 import { only } from "./threadNews";
 
 const blank: NewThread = { name: "", isPrivate: false };
@@ -17,12 +19,13 @@ const changed = (draft: Draft, change: DraftChange) => typeof change === "functi
 // Discord's full view. The host watches one of both for a client as well.
 export function TextChannel(props: ConversationProps) {
     const { room } = props, { channel, server, session, covered } = room;
-    const enabled = !!privateThreads && !!session && !!server.privateThreads && channel.type === "text";
-    const [open, setOpen] = useState<ForumThread | "new">();
+    const enabled = !!privateThreads && !!session && (channel.type === "announcement" ? !!server.messageThreads : !!server.privateThreads && channel.type === "text");
+    const [open, setOpen] = useState<ForumThread | ThreadSource | "new">();
     // Kept while the channel is open, so that going back loses no text.
     const [drafts, setDrafts] = useState<Record<string, Draft>>({});
     // With its text: a text for a private thread must not come back in a public form.
-    const [form, setForm] = useState(blank);
+    // Each message that a thread starts from has its own.
+    const [forms, setForms] = useState<Record<string, NewThread>>({});
     const shown = enabled ? open : undefined;
     const view = useRef<HTMLElement | null>(null);
     const focusButton = useRef(false);
@@ -37,7 +40,7 @@ export function TextChannel(props: ConversationProps) {
         return () => { covered.current = false; };
     }, [covered, !!shown]);
     // Whatever is new in an open thread is on the screen.
-    const reading = typeof shown === "object" ? shown.id : undefined;
+    const reading = typeof shown === "object" && "id" in shown ? shown.id : undefined;
     const fresh = reading !== undefined && room.threadNews?.has(reading);
     useLayoutEffect(() => { if (fresh) room.readThreads?.(news => only(news, id => id !== reading)); }, [fresh, reading]);
     // A thread that closes by itself takes the focus with it.
@@ -58,20 +61,28 @@ export function TextChannel(props: ConversationProps) {
         focusButton.current = true;
         setOpen(undefined);
     }
-    if (shown === "new") return <ThreadCreate room={room} expanded={props.expanded} toggle={props.toggle} back={back}
-        draft={drafts.new ?? { text: "" }} update={change => update("new", change)} form={form} change={next => setForm(old => ({ ...old, ...next }))}
-        created={thread => {
-            setForm(blank);
-            forget("new");
-            // Whoever went on meanwhile stays there.
-            setOpen(current => current === "new" ? thread : current);
-        }} />;
+    if (shown === "new" || shown && "message" in shown) {
+        const source = shown === "new" ? undefined : shown, place = source?.message.id ?? "new";
+        return <ThreadCreate key={place} room={room} expanded={props.expanded} toggle={props.toggle} back={back} source={source}
+            draft={drafts[place] ?? { text: "" }} update={change => update(place, change)} form={forms[place] ?? blank}
+            change={next => setForms(old => ({ ...old, [place]: { ...old[place] ?? blank, ...next } }))}
+            created={thread => {
+                setForms(({ [place]: _done, ...rest }) => rest);
+                forget(place);
+                // Whoever went on meanwhile stays there.
+                setOpen(current => current === shown ? thread : current);
+            }} />;
+    }
     if (shown) return <ThreadConversation key={shown.id} room={room} opened={shown} expanded={props.expanded} toggle={props.toggle} back={back}
         draft={drafts[shown.id] ?? { text: "" }} update={change => update(shown.id, change)}
         lost={() => {
             forget(shown.id);
             setOpen(undefined);
         }} />;
+    const allowed = server.timedOutUntil === undefined;
     return <Conversation {...props} threads={enabled && <ThreadsButton room={room} open={setOpen} focused={focusButton}
-        create={server.timedOutUntil === undefined ? () => setOpen("new") : undefined} />} />;
+        create={allowed && channel.type === "text" ? () => setOpen("new") : undefined} />}
+        messageThreads={enabled && server.messageThreads ? {
+            open: setOpen, start: allowed ? message => setOpen({ message, name: threadName(message, mentionNames(server, session?.memberId)) }) : undefined
+        } : undefined} />;
 }
