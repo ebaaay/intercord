@@ -10,35 +10,43 @@
 //! so a number never tells of a channel that is hidden from them.
 use super::{
     access::{Access, AnyMember, Policy},
+    audit_changes::field,
+    audit_log::{Action, Change},
     catalog::listed,
+    change_request::Request,
     corrupt,
     discord_guild::guild_id,
     dispatch::{member, Context, Feature, MemberCommand},
-    rows, valid_id,
-    wire::{request, Digest},
+    rows,
+    schema::optional,
+    valid_id,
+    verify::survey::read,
+    wire::{optional_non_null, request, Digest},
     wire_ids::scoped_id,
     ClientSession, Document, Failure, MongoResult, Reply, Store, MAX_GENERATION,
 };
-use crate::valid_discord_id;
+use crate::{changed, valid_discord_id};
 use intercord_storage::{
     admission::Scope,
     channels::MAX_CHANNELS,
     roles::{self, Channel, Config},
 };
-use mongodb::bson::{from_document, to_document};
+use mongodb::bson::{doc, from_document, to_document};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest as _, Sha256};
 use std::collections::{HashMap, HashSet};
 
-const ONBOARDING: &str = "onboarding";
+pub(super) const ONBOARDING: &str = "onboarding";
+pub(super) const EVENT: &str = "onboarding_changed";
 /// Discord's numbers for switching onboarding on.
 const MIN_CHANNELS: usize = 7;
 const MIN_WRITABLE: usize = 5;
 
 pub(super) const FEATURE: Feature = Feature {
-    commands: &[member::<Onboarding>()],
-    // Nothing writes one yet. The save brings its checks and its place here.
-    collections: &[],
+    commands: &[member::<Onboarding>(), member::<OnboardingSet>()],
+    // Starts empty, and MongoDB creates it with the first save.
+    collections: &[optional(ONBOARDING, read::onboarding)],
 };
 
 /// What a save sets.
@@ -88,6 +96,11 @@ impl Setup {
         let writable = self.defaults.iter().filter(|id| view.open[id.as_str()]);
         self.defaults.len() >= MIN_CHANNELS && writable.count() >= MIN_WRITABLE
     }
+
+    /// For the receipt, which `--verify` compares with the row.
+    fn digest(&self) -> String {
+        hex::encode(Sha256::digest(json!(self).to_string()))
+    }
 }
 
 /// For the worker and for `--verify`.
@@ -100,6 +113,23 @@ pub(super) fn stored(scope: Scope, row: &Document) -> MongoResult<Stored> {
         && (1..=MAX_GENERATION).contains(&found.revision)
         && found.setup.valid();
     sound.then_some(found).ok_or_else(corrupt)
+}
+
+impl Stored {
+    pub(super) fn digest(&self) -> String {
+        self.setup.digest()
+    }
+}
+
+/// The revision that a save made, and the digest of what it stored.
+pub(super) fn receipt(row: &Document) -> MongoResult<(i64, &str)> {
+    let revision = row.get_i64("revision").map_err(|_| corrupt())?;
+    let content = row.get_str("sha256").map_err(|_| corrupt())?;
+    let sound = row.len() == 9
+        && (1..=MAX_GENERATION).contains(&revision)
+        && super::digest(content).is_some()
+        && row.get_str("action") == Ok("saved");
+    sound.then_some((revision, content)).ok_or_else(corrupt)
 }
 
 /// Whether `@everyone` sees a channel, and if so, whether they can write in it.
@@ -121,6 +151,8 @@ fn open_to_everyone(config: &Config, channel: &Channel) -> Option<bool> {
 /// The channels as one member sees them.
 pub(super) struct View<'a> {
     scope: Scope<'a>,
+    /// What the member sees, in the order of the list and without categories.
+    pub(super) listed: Vec<&'a Channel>,
     /// Those that `@everyone` sees too, and whether they can write in them.
     open: HashMap<&'a str, bool>,
 }
@@ -137,18 +169,42 @@ impl<'a> View<'a> {
         let seen = |channel: &&Channel| {
             channel.kind != "category" && listed(own, ctx.actor, &owner, channel)
         };
-        let listed = config.channels.iter().filter(seen);
+        let mut listed: Vec<_> = config.channels.iter().filter(seen).collect();
+        listed.sort_by_key(|channel| channel.position);
         let open = listed
+            .iter()
             .filter_map(|channel| Some((channel.id.as_str(), open_to_everyone(config, channel)?)));
         Ok(Self {
             scope: ctx.store.scope,
             open: open.collect(),
+            listed,
         })
     }
 
     pub(super) fn wire<'b>(&self, ids: impl IntoIterator<Item = &'b String>) -> Vec<String> {
         let wire = |id| scoped_id(self.scope, "channel", id);
         ids.into_iter().map(|id| wire(id)).collect()
+    }
+
+    /// The channels that these IDs in Discord's form name, each once, in the
+    /// order of the list. One that the member does not see is as unknown as none.
+    pub(super) fn named(&self, ids: &[String]) -> Result<Vec<String>, Failure> {
+        let wanted: HashSet<_> = ids.iter().collect();
+        let mut found: Vec<_> = self
+            .listed
+            .iter()
+            .map(|channel| channel.id.clone())
+            .collect();
+        found.retain(|id| wanted.contains(&scoped_id(self.scope, "channel", id)));
+        (found.len() == ids.len())
+            .then_some(found)
+            .ok_or(Failure::Invalid)
+    }
+
+    pub(super) fn open_ones(&self, ids: &[String]) -> Result<Vec<String>, Failure> {
+        let named = self.named(ids)?;
+        let open = named.iter().all(|id| self.open.contains_key(id.as_str()));
+        open.then_some(named).ok_or(Failure::Invalid)
     }
 }
 
@@ -252,4 +308,177 @@ impl MemberCommand for Onboarding {
         let editor = Editors.check(ctx)?.is_ok();
         Ok(Ok(json!({"ok": true, "onboarding": reply(ctx, editor)?})))
     }
+}
+
+/// The fields of Discord's `PUT`, each of which may be left out.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct OnboardingSet {
+    #[serde(skip_serializing)]
+    session: Digest,
+    guild: String,
+    request_id: String,
+    /// The revision that was read, to refuse a save from an old page.
+    #[serde(default, deserialize_with = "optional_non_null")]
+    revision: Option<i64>,
+    #[serde(default, deserialize_with = "optional_non_null")]
+    enabled: Option<bool>,
+    /// Discord can also count the channels of questions. Here only 0 is known.
+    #[serde(default, deserialize_with = "optional_non_null")]
+    mode: Option<i32>,
+    #[serde(default, deserialize_with = "optional_non_null")]
+    default_channel_ids: Option<Vec<String>>,
+}
+
+request!(
+    OnboardingSet,
+    "onboarding_set",
+    optional: ["revision", "enabled", "mode", "default_channel_ids"],
+    example: { "session": "b".repeat(64), "guild": "1", "request_id": "req-1", "revision": 0,
+        "enabled": false, "mode": 0, "default_channel_ids": ["2"] }
+);
+
+/// For the audit log.
+fn channel_name(config: &Config, id: &str) -> String {
+    let mut channels = config.channels.iter();
+    let found = channels.find(|channel| channel.id == id);
+    found.map_or(id, |channel| &channel.name).to_owned()
+}
+
+fn setup_changes(config: &Config, before: Option<&Setup>, after: &Setup) -> Vec<Change> {
+    let old = before.map_or(&[][..], |before| &before.defaults);
+    let mut changes: Vec<_> = [field("enabled", (before, Some(after)), |one| {
+        Some(one.enabled)
+    })]
+    .into_iter()
+    .flatten()
+    .collect();
+    let gone = old.iter().filter(|id| !after.defaults.contains(id));
+    let fresh = after.defaults.iter().filter(|id| !old.contains(id));
+    let change = |id: &String, was: bool| {
+        let name = channel_name(config, id);
+        let (old, new) = if was {
+            (Some(name), None)
+        } else {
+            (None, Some(name))
+        };
+        Change::new("default_channel_ids", old, new).about(id)
+    };
+    changes.extend(gone.map(|id| change(id, true)));
+    changes.extend(fresh.map(|id| change(id, false)));
+    changes
+}
+
+impl OnboardingSet {
+    fn valid(&self) -> bool {
+        valid_id(&self.request_id)
+            && valid_discord_id(&self.guild)
+            && self.mode.is_none_or(|mode| mode == 0)
+            && self
+                .revision
+                .is_none_or(|revision| (0..MAX_GENERATION).contains(&revision))
+    }
+
+    /// Everything after the save, or why it is refused.
+    fn after(&self, before: &Setup, view: &View<'_>) -> Result<Setup, Failure> {
+        let mut after = before.clone();
+        after.enabled = self.enabled.unwrap_or(before.enabled);
+        if let Some(ids) = &self.default_channel_ids {
+            after.defaults = view.open_ones(ids)?;
+        }
+        // Only what the editor sees counts, so that a refusal tells nothing else.
+        if after.enabled && !after.seen(view).enough(view) {
+            return Err(Failure::BelowRequirements);
+        }
+        Ok(after)
+    }
+}
+
+impl MemberCommand for OnboardingSet {
+    type Input = Self;
+    type Policy = Editors;
+    const NEEDS_SETTLED: bool = false;
+    /// This is about lists of channels, and no right depends on it.
+    const MAY_TAKE_RIGHTS: bool = false;
+
+    fn prepare(self) -> Result<(Digest, Self), Failure> {
+        if !self.valid() {
+            return Err(Failure::Invalid);
+        }
+        Ok((self.session, self))
+    }
+
+    fn policy(_: &Self) -> Editors {
+        Editors
+    }
+
+    fn run(input: &Self, ctx: &mut Context<'_>, (): ()) -> MongoResult<Reply> {
+        let store = ctx.store;
+        if input.guild != guild_id(store.scope) {
+            return Ok(Err(Failure::NotFound));
+        }
+        let request = Request::new(&input.request_id, EVENT, "saved", &json!(input));
+        // The answer has what is stored now, which others may have changed since.
+        let earlier = request.completed(ctx, |row| receipt(row).map(|_| Value::Null))?;
+        if let Some(refused) = earlier {
+            return match refused {
+                Ok(_) => answer(ctx, false, true),
+                Err(failure) => Ok(Err(failure)),
+            };
+        }
+        let found = store.onboarding(ctx.session)?;
+        let seen = found.as_ref().map_or(0, |found| found.revision);
+        if input.revision.is_some_and(|revision| revision != seen) {
+            return Ok(Err(Failure::Conflict));
+        }
+        let config = store.roles(ctx.session)?;
+        let view = View::new(ctx, &config, &config)?;
+        let before = found.as_ref().map(|found| &found.setup);
+        let empty = Setup::default();
+        let after = match input.after(before.unwrap_or(&empty), &view) {
+            Ok(after) => after,
+            Err(failure) => return Ok(Err(failure)),
+        };
+        if !after.valid() || seen >= MAX_GENERATION {
+            return Ok(Err(Failure::Invalid));
+        }
+        if after == *before.unwrap_or(&empty) {
+            return answer(ctx, false, false);
+        }
+        if let Err(limited) = request.check_limit(ctx)? {
+            return Ok(Err(limited));
+        }
+        // Everything that can take a right away or hide a channel moves this row
+        // too, and so does every answer. One of them runs again and sees the other.
+        store.departure_fence(ctx.session)?;
+        let action = before.map_or(Action::OnboardingCreate, |_| Action::OnboardingUpdate);
+        let entry = (action, None, setup_changes(&config, before, &after));
+        let row = Stored {
+            key: rows::key(store.scope),
+            revision: seen + 1,
+            setup: after,
+        };
+        request.record(ctx, doc! {"revision": row.revision, "sha256": row.digest()})?;
+        let rows = store.db.collection::<Document>(ONBOARDING);
+        let row = to_document(&row).map_err(|_| corrupt())?;
+        if seen == 0 {
+            rows.insert_one(row).session(&mut *ctx.session).run()?;
+        } else {
+            let old = doc! {"_id": rows::key(store.scope), "revision": seen};
+            changed(
+                rows.replace_one(old, row)
+                    .session(&mut *ctx.session)
+                    .run()?,
+            )?;
+        }
+        store.log_changes(ctx.session, &ctx.actor.member, entry)?;
+        answer(ctx, true, false)
+    }
+}
+
+fn answer(ctx: &mut Context<'_>, changed: bool, retry: bool) -> MongoResult<Reply> {
+    let onboarding = reply(ctx, true)?;
+    Ok(Ok(
+        json!({"ok": true, "changed": changed, "retry": retry, "onboarding": onboarding}),
+    ))
 }

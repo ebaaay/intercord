@@ -9,6 +9,7 @@ use crate::worker::{
     custom_emoji::MAX_OF_A_KIND,
     init::Refusal,
     mentions::MENTIONS,
+    onboarding::ONBOARDING,
     pins::MAX_PINS,
     polls::{POLLS, VOTES},
     scheduled_events::MAX_EVENTS,
@@ -84,6 +85,7 @@ impl Survey<'_> {
             self.emojis(),
             self.role_icons(),
             self.automod(),
+            self.onboarding(),
             self.events(),
             self.roles(),
             self.people(),
@@ -430,6 +432,21 @@ impl Survey<'_> {
             }
         }
         found
+    }
+
+    /// Every save has its receipt, and the row is what the last one stored.
+    fn onboarding(&self) -> Vec<Problem> {
+        let mut saves = self.onboarding_saves.clone();
+        saves.sort_unstable();
+        let revisions = saves.iter().map(|(revision, _)| *revision);
+        let mut problems = Vec::new();
+        if !revisions.eq(1..=saves.len() as i64) {
+            problems.push(("audit", "changes of the onboarding that are missing"));
+        }
+        if saves.last() != self.onboarding.as_ref() && !self.unread(ONBOARDING) {
+            problems.push((ONBOARDING, "questions that differ from their last change"));
+        }
+        problems
     }
 
     /// Every save has its receipt. Rules that are lost would let everything pass.

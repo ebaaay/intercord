@@ -117,6 +117,8 @@ enum Failure {
     /// A limit on how many may exist. Waiting alone does not help.
     TooMany,
     SearchTooManyWords,
+    /// Onboarding needs more channels that everybody sees.
+    BelowRequirements,
     Invalid,
     Unavailable,
     Unknown,

@@ -470,7 +470,8 @@ mod tests {
     use super::super::dispatch::commands;
 
     /// Fields that hold an ID, a number, a choice or a file.
-    const NO_TEXT: &str = "accept action actor after archived assignments attachment attachments auto_archive \
+    const NO_TEXT: &str = "default_channel_ids enabled mode \
+        accept action actor after archived assignments attachment attachments auto_archive \
         author before bucket channel color contentType current cursor data digest direct discord_id \
         duration_seconds emoji event expires generation generations give guild hoist hours interested invitable invite known limit locked marks \
         max_age max_uses member mentionAuthor mentions message messages multiple next nonce parent permissions pinned post present private profiles \

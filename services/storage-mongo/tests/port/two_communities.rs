@@ -34,7 +34,7 @@ pub const WORKER_RIGHTS: &[&str] = &[
 
 /// Everything a community stores. The second community must have a row in each,
 /// or an unchanged snapshot would say nothing about that collection.
-const COLLECTIONS: [&str; 44] = [
+const COLLECTIONS: [&str; 45] = [
     "attachment_dimensions",
     "attachment_nonces",
     "attachments",
@@ -61,6 +61,7 @@ const COLLECTIONS: [&str; 44] = [
     "message_search",
     "messages",
     "nonces",
+    "onboarding",
     "outbox",
     "ownership",
     "ownership_consents",
@@ -772,6 +773,13 @@ fn communities_sharing_a_database_stay_separate() {
         "not_found",
     );
 
+    // Each has a draft of its own.
+    for (port, n, community) in [(&mut one, "1", COMMUNITY), (&mut two, "2", SECOND)] {
+        let request = onboarding::draft(&format!("ann-{n}"), community, "draft", &["general"]);
+        let reply = port.send(request);
+        assert_eq!(reply["changed"], true, "{reply}");
+    }
+
     keep_proofs(&db);
     let second = snapshot(&fixture, &db, SECOND);
     for name in COLLECTIONS {
@@ -829,6 +837,10 @@ fn communities_sharing_a_database_stay_separate() {
     let cancel = (1, "cancelled");
     let cancel = scheduled_events::update("ann-1", &event_one, cancel, &party, "cancel");
     assert_eq!(one.send(cancel)["revision"], 2);
+    let fewer = onboarding::draft("ann-1", COMMUNITY, "fewer", &[]);
+    assert_eq!(one.send(fewer)["changed"], true);
+    let other = onboarding::draft("ann-1", SECOND, "other", &[]);
+    one.reject(other, "not_found");
     // Its row went with the end, so another event takes its place.
     scheduled_events::created(&mut one, scheduled_events::create("ann-1", &party, "next"));
     let mut seen = json!({"op":"message_page","session":hash("ann-2"),"channel":"news"});

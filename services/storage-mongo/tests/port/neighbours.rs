@@ -264,6 +264,7 @@ fn no_command_reads_the_rows_of_other_communities() {
     let mut shown = say("b", "general", "shown", "");
     shown["attachments"] = json!([file]);
     ok(shown);
+    ok(onboarding::draft("a", COMMUNITY, "q-1", &["general"]));
     add_neighbours(&db);
     let with_icons = |mut request: Value| {
         request["roleIcons"] = json!(true);
@@ -310,6 +311,7 @@ fn no_command_reads_the_rows_of_other_communities() {
         scheduled_events::update("a", event, (1, "active"), &party, "e-2"),
         scheduled_events::create("a", &party, "e-3"),
         onboarding::read("b"),
+        onboarding::draft("a", COMMUNITY, "q-2", &[]),
         json!({"op":"channel_read","session":hash("b"),"channel":"general"}),
         json!({"op":"channel_readers","channel":"general","sessions":[hash("a"),hash("b"),hash("c")]}),
         edit(
@@ -449,7 +451,7 @@ fn no_command_reads_the_rows_of_other_communities() {
         logged.join(" "),
         "apply_timeout automod_save ban create_channel delete_channel emoji_add emoji_remove \
          emoji_rename event_create event_update forum_update icon_set invite_create \
-         invite_revoke kick member_role message_delete move_channel pin remove_timeout \
+         invite_revoke kick member_role message_delete move_channel onboarding_set pin remove_timeout \
          replace_channels replace_roles role_create role_delete role_icon_set role_move role_update \
          sync_channel_permissions thread_member transfer_ownership unban update_channel \
          update_channel_permissions update_settings webhook_create webhook_delete webhook_renew \

@@ -972,6 +972,7 @@ mod tests {
                 "message_page",
                 "message_window",
                 "move_channel",
+                "onboarding_set",
                 "pin",
                 "pins",
                 "poll_create",

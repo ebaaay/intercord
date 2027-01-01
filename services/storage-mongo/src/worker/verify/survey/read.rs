@@ -15,7 +15,8 @@ use crate::{
         corrupt, custom_emoji as emoji,
         forum::{self, Visibility, POST_CREATED, REPLY_CREATED, THREAD_UPDATED},
         grants::stored as sign_ins,
-        invites, message_actions, message_changes, message_reactions as reactions, pairwise, pins,
+        invites, message_actions, message_changes, message_reactions as reactions, onboarding,
+        pairwise, pins,
         profiles::Profile,
         read_state, role_commands, role_icon, scheduled_events, search_index,
         thread_archive::{self, AutoArchive},
@@ -369,6 +370,7 @@ pub(in crate::worker) fn audit(survey: &mut Survey<'_>, row: &Document) -> Mongo
         emoji::EVENT => emoji_event(survey, row)?,
         role_icon::EVENT => role_icon_event(survey, row)?,
         automod::EVENT => automod_event(survey, row)?,
+        onboarding::EVENT => onboarding_event(survey, row)?,
         channel_commands::EVENT => channel_event(survey, row)?,
         webhooks::EVENT => webhook_event(survey, row)?,
         role_commands::EVENT => role_event(survey, row)?,
@@ -486,6 +488,20 @@ fn automod_event(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
             && attachment::digest_text(text(row, "intent")?),
     )?;
     survey.automod_saves.push(revision);
+    Ok(())
+}
+
+fn onboarding_event(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
+    requested(survey, row, onboarding::EVENT)?;
+    require(attachment::digest_text(text(row, "intent")?))?;
+    let (revision, content) = onboarding::receipt(row)?;
+    survey.onboarding_saves.push((revision, content.to_owned()));
+    Ok(())
+}
+
+pub(in crate::worker) fn onboarding(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
+    let found = onboarding::stored(survey.layout.scope, row)?;
+    survey.onboarding = Some((found.revision, found.digest()));
     Ok(())
 }
 

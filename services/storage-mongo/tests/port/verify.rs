@@ -403,6 +403,15 @@ pub fn populate(fixture: &Fixture) -> Port {
         send(request);
     }
 
+    // Questions for new members that were saved twice.
+    send(super::onboarding::draft(
+        "ann",
+        COMMUNITY,
+        "draft-1",
+        &["general"],
+    ));
+    send(super::onboarding::draft("ann", COMMUNITY, "draft-2", &[]));
+
     // One invite that works, and one that was revoked.
     for request in ["keep", "drop"] {
         send(
@@ -1596,6 +1605,7 @@ fn changed_details_are_found() {
     changed_messages(&fixture, &db);
     changed_settings(&fixture, &db);
     changed_events(&fixture, &db);
+    changed_onboarding(&fixture, &db);
     let role = event("role_changed");
     let unreadable = "audit: rows that the worker cannot read: 1";
     for (field, value) in [
@@ -2403,6 +2413,42 @@ fn changed_events(fixture: &Fixture, db: &Database) {
     let gap = "audit: changes of events that are missing: 1";
     spoil(fixture, db, "audit", gap, |rows| {
         rows.retain(|row| row.get_document("_id").unwrap().get_str("request") != Ok("event-1"));
+    });
+}
+
+/// The questions, compared with their receipts.
+fn changed_onboarding(fixture: &Fixture, db: &Database) {
+    let unreadable = "rows that the worker cannot read";
+    let questions = "onboarding";
+    let setup = |problem: &str, field: &str, to: Bson| {
+        let problem = format!("{questions}: {problem}: 1");
+        spoil(fixture, db, questions, &problem, |rows| {
+            let setup = rows[0].get_document_mut("setup").unwrap();
+            setup.insert(field, to.clone());
+        });
+    };
+    let differ = "questions that differ from their last change";
+    setup(differ, "enabled", true.into());
+    setup(differ, "defaults", vec!["one"].into());
+    setup(unreadable, "defaults", vec!["one", "one"].into());
+    setup(unreadable, "enabled", 1.into());
+    setup(unreadable, "more", 1.into());
+    for (problem, revision) in [(differ, 1_i64), (unreadable, 0)] {
+        let problem = format!("{questions}: {problem}: 1");
+        spoil(fixture, db, questions, &problem, |rows| {
+            rows[0].insert("revision", revision);
+        });
+    }
+    spoil(
+        fixture,
+        db,
+        questions,
+        &format!("{questions}: {differ}: 1"),
+        Vec::clear,
+    );
+    let gap = "audit: changes of the onboarding that are missing: 1";
+    spoil(fixture, db, "audit", gap, |rows| {
+        rows.retain(|row| row.get_document("_id").unwrap().get_str("request") != Ok("draft-1"));
     });
 }
 
