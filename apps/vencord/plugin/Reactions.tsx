@@ -31,11 +31,12 @@ export interface Reacting {
 
 export const addReaction = () => discordText("lfIHs4", "Add Reaction");
 
+export function reactionError(error: unknown) {
+    return error instanceof RateLimitedResponse ? discordText("Whhv4w", "You are being rate limited.") : getIntlMessage("INLINE_NOTICE_GENERIC_ERROR");
+}
+
 export function setReaction({ set }: Reacting, message: Message, emoji: string, reacted: boolean) {
-    set(message, emoji, reacted).catch(error => showToast({
-        text: error instanceof RateLimitedResponse ? discordText("Whhv4w", "You are being rate limited.") : getIntlMessage("INLINE_NOTICE_GENERIC_ERROR"),
-        variant: "critical"
-    }));
+    set(message, emoji, reacted).catch(error => showToast({ text: reactionError(error), variant: "critical" }));
 }
 
 function label({ emoji, count, me }: Reaction) {

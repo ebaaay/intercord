@@ -6,7 +6,7 @@ import { readAttachmentFile, uploadName } from "./attachment";
 import { refusedByHost, uploadDraftAttachments, type Draft } from "./draft";
 import { type NewPoll, type Poll, PollClosed, PollPosted } from "./membershipPolls";
 import { applyWishes, createWishes, grant, sameEmoji, withReactions, type Wish } from "./membershipReactions";
-import { applyHistoryChanges, createHistorySync, guardHistoryWrite, memberHistoryRefreshHasGap, mergeHistoryPages, refreshHistory } from "./historySync";
+import { applyHistoryChanges, createHistorySync, guardHistoryWrite, memberHistoryRefreshHasGap, mergeHistoryPages, refreshHistory, type TouchedMessages, touchMessages } from "./historySync";
 import { AutoModBlock } from "./autoModBlock";
 import { mentionWire } from "./mentions";
 import { unlessLimited } from "./rateLimit";
@@ -40,6 +40,7 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
     const [pinState, setPinState] = useState<{ allowed: boolean; change: string; }>();
     const [canPoll, setCanPoll] = useState(false);
     const [canManage, setCanManage] = useState(false);
+    const [touched, setTouched] = useState<TouchedMessages>({ messages: {} });
     const people = useRef(members);
     people.current = members;
     const loaded = useRef<Message[] | undefined>(undefined);
@@ -164,6 +165,7 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
                 const changes = Array.isArray(result) ? undefined : result.changes;
                 if (changes) {
                     lastChange.current = changes.latest;
+                    setTouched(old => touchMessages(old, changes, since));
                     setCanManage(changes.canManage);
                     setCanPoll(changes.canPoll === true);
                     setPinState(changes.canPin === undefined ? undefined : { allowed: changes.canPin, change: changes.latest });
@@ -494,6 +496,36 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
             throw error;
         }
     }
+    const changeOf = (message: string) => touched.messages[message] ?? touched.any;
+    async function reactors(message: Message, emoji: string, after?: string) {
+        try {
+            return unlessLimited(await Native.reactors(address, origin, id, channel.id, message.id, emoji, after, session?.visit));
+        } catch (error) {
+            session?.check();
+            // The message or the channel may be gone.
+            refresh();
+            throw error;
+        }
+    }
+    async function removeReactions(message: Message, emoji?: string, member?: string) {
+        try {
+            // Once the reactions or the channel have changed after a failed try, this is
+            // a new request. Somebody may have reacted again, which can look the same,
+            // and with the old nonce the host would leave that reaction there.
+            await sync.write(
+                () => attempt(["reactions", message.id, emoji, member, message.reactions, lastChange.current], async nonce =>
+                    unlessLimited(await Native.removeReactions(address, origin, id, channel.id, message.id, nonce, emoji, member, session?.visit))),
+                reactions => setMessages(old => old?.map(m => m.id === message.id ? withReactions(m, reactions) : m)),
+                refresh
+            );
+        } catch (error) {
+            if (viewOpen.current) {
+                if (refusedByHost(error)) refreshDirectory.current();
+                refresh();
+            }
+            throw error;
+        }
+    }
     // Nothing is shown before the host has it. After an unclear answer the next page tells.
     async function changePoll<T>(run: (api: NonNullable<typeof pollApi>, visit: string) => Promise<T>, apply: (saved: T) => void, again?: boolean) {
         try {
@@ -543,10 +575,11 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
         confirmDeleted();
     }
     return {
-        messages: shown, offline, refresh, addRefused, older, loadOlder, holdRows, authors: pageAuthors, canManage, pinState, canPoll,
+        messages: shown, offline, refresh, addRefused, older, loadOlder, holdRows, authors: pageAuthors, canManage, pinState, canPoll, changeOf, reactors,
         send: guardHistoryWrite(viewOpen, send),
         edit: guardHistoryWrite(viewOpen, edit),
         react: guardHistoryWrite(viewOpen, react),
+        removeReactions: guardHistoryWrite(viewOpen, removeReactions),
         vote: guardHistoryWrite(viewOpen, vote),
         endPoll: guardHistoryWrite(viewOpen, endPoll),
         createPoll: guardHistoryWrite(viewOpen, createPoll),
