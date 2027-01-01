@@ -81,6 +81,15 @@ export async function audit(client) {
     await page.keyboard.press("Escape");
     await dialog.waitFor({state: "hidden"});
   });
+  const settings = label => modal(label, async () => {
+    const shortcut = await client.pin().getAttribute("aria-label");
+    assert.ok(shortcut, "The community shortcut must have a label");
+    await client.pin().click({button: "right"});
+    await client.choose("Server Settings");
+    await page.getByLabel("Server name").waitFor();
+    // Discord can keep the faded tooltip of the shortcut in the page for half a second more. It has no role.
+    await page.getByText(shortcut, {exact: true}).waitFor({state: "hidden"});
+  });
   const invite = (room, {checkChoices = false} = {}) => modal("invite window", async () => {
     await client.room(room).click({button: "right"});
     await client.choose("Invite to Server");
@@ -116,13 +125,13 @@ export async function audit(client) {
     if (ignored.size) console.log("Discord baseline axe matches: " + [...ignored].sort().join(", "));
     assert.ok(!findings.length, findings.join("\n"));
   }
-  return {scan, surface, menu, modal, invite, finish};
+  return {scan, surface, menu, settings, invite, finish};
 }
 
 export async function run({client, bridge}) {
   const {page} = client;
   const memberFixture = !!bridge?.calls;
-  const {scan, surface, menu, modal, invite, finish} = await audit(client);
+  const {scan, surface, menu, settings, invite, finish} = await audit(client);
   if (memberFixture) await client.signIn();
   else await client.pin().evaluate(pin => pin.click());
   await client.rows.first().waitFor();
@@ -134,11 +143,7 @@ export async function run({client, bridge}) {
   await menu("message menu", client.lastRow);
   await invite("nintendo");
   if (memberFixture) {
-    await modal("community settings", async () => {
-      await client.pin().click({button: "right"});
-      await client.choose("Server Settings");
-      await page.getByLabel("Server name").waitFor();
-    });
+    await settings("community settings");
     await surface("forum", async () => {
       await client.room("hardware").click();
       await page.locator(".ic-forum-thread").first().waitFor();

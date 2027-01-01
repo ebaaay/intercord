@@ -17,7 +17,7 @@ export async function run({client, session, operators: [operator]}) {
   await operator.post(general.id, "Member accessibility fixture");
 
   const {page} = client;
-  const {scan, surface, menu, modal, invite, finish} = await audit(client);
+  const {scan, surface, menu, settings, invite, finish} = await audit(client);
   const heading = name => page.getByRole("heading", {name, exact: true});
   const button = name => page.getByRole("button", {name, exact: true});
   const actor = "alice";
@@ -51,11 +51,7 @@ export async function run({client, session, operators: [operator]}) {
   });
   await menu("channel menu", client.room("general"));
   await menu("message menu", client.lastRow);
-  await modal("server settings", async () => {
-    await client.pin().click({button: "right"});
-    await client.choose("Server Settings");
-    await page.getByLabel("Server name").waitFor();
-  });
+  await settings("server settings");
   await invite("general", {checkChoices: true});
   await surface("forum", async () => {
     await client.room(forum).click();
