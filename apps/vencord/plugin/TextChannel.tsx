@@ -8,6 +8,7 @@ import { focusView } from "./rowFocus";
 import { ThreadsButton } from "./ThreadList";
 import { ThreadConversation } from "./ThreadConversation";
 import { type NewThread, ThreadCreate } from "./ThreadCreate";
+import { only } from "./threadNews";
 
 const blank: NewThread = { name: "", isPrivate: false };
 const changed = (draft: Draft, change: DraftChange) => typeof change === "function" ? change(draft) : change;
@@ -35,6 +36,10 @@ export function TextChannel(props: ConversationProps) {
         covered.current = !!shown;
         return () => { covered.current = false; };
     }, [covered, !!shown]);
+    // Whatever is new in an open thread is on the screen.
+    const reading = typeof shown === "object" ? shown.id : undefined;
+    const fresh = reading !== undefined && room.threadNews?.has(reading);
+    useLayoutEffect(() => { if (fresh) room.readThreads?.(news => only(news, id => id !== reading)); }, [fresh, reading]);
     // A thread that closes by itself takes the focus with it.
     const was = useRef(shown);
     useLayoutEffect(() => {

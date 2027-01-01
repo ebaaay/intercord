@@ -90,6 +90,12 @@ Discord updates can break the plugin's component bindings. Run `npm run check:si
 | [Composer.tsx](plugin/Composer.tsx) | Editor, replies, attachments and ownership prompts |
 | [ForumConversation.tsx](plugin/ForumConversation.tsx) | Thread list and new threads |
 | [ForumThreadView.tsx](plugin/ForumThreadView.tsx) | One open thread |
+| [TextChannel.tsx](plugin/TextChannel.tsx) | A text channel, or one of its threads in place of it |
+| [ThreadList.tsx](plugin/ThreadList.tsx), [ThreadCreate.tsx](plugin/ThreadCreate.tsx) | The Threads button, its list, and the form for a new thread |
+| [ThreadConversation.tsx](plugin/ThreadConversation.tsx), [threadView.ts](plugin/threadView.ts) | One open thread of a text channel, and its loading, notices and replies |
+| [ThreadMembers.tsx](plugin/ThreadMembers.tsx), [ThreadRemoval.tsx](plugin/ThreadRemoval.tsx), [threadMemberChanges.ts](plugin/threadMemberChanges.ts) | Who is in a private thread: list, invite, remove and leave |
+| [threadRights.ts](plugin/threadRights.ts), [threadNews.ts](plugin/threadNews.ts) | Who is offered to close and lock, and which private threads have something new |
+| [membershipThreads.ts](plugin/membershipThreads.ts) | The host's requests and answers about the members of a private thread |
 | [rateLimit.ts](plugin/rateLimit.ts), [RateLimitNotice.tsx](plugin/RateLimitNotice.tsx) | Reading and showing the wait after a refused message |
 | [LoadOlder.tsx](plugin/LoadOlder.tsx) | The button for older rows and its messages |
 | [forumThreadPages.ts](plugin/forumThreadPages.ts) | Joining the pages of a thread |
