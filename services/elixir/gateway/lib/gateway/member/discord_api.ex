@@ -228,6 +228,8 @@ defmodule Intercord.Gateway.Member.DiscordApi do
     |> json(%{message: "You are being rate limited.", retry_after: wait / 1000, global: false})
   end
 
+  @doc "An error as the clients of Discord's API know it."
+  def error(conn, {:discord, status, message, code}), do: error(conn, status, message, code)
   def error(conn, 429), do: error(conn, {:rate_limited, 1000, false})
   def error(conn, 401), do: error(conn, 401, "401: Unauthorized", 0, MemberStore.removal())
   def error(conn, :banned), do: error(conn, 403, "Missing Access", 50001, "banned")

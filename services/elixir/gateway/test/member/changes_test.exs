@@ -41,6 +41,7 @@ defmodule Intercord.Gateway.Member.ChangesTest do
     {"POST", {:community, "/moderation/kicks"}, :ends_member},
     {"POST", {:community, "/bans"}, :ends_member},
     {"POST", {:community, "/bans/removals"}, :keeps_voice},
+    {"PUT", {:discord, "guilds/:id/onboarding"}, :keeps_voice},
     {"POST", {:community, "/ownership/transfer"}, :transfers},
     {"POST", {:community, "/ownership/consent"}, :keeps_voice},
     {"POST", {:community, "/read-state"}, :keeps_voice},
@@ -227,6 +228,7 @@ defmodule Intercord.Gateway.Member.ChangesTest do
     reacted = %{changed: true, reactions: [%{emoji: "👍", count: 1, me: true}]}
     reactions = "/channels/:id/messages/:id/reactions"
     pin_replies = [%{changed: true}]
+    questions = %{guild_id: "9", mode: 0, enabled: false, intercord_revision: 1, prompts: [], default_channel_ids: []}
     poll = %{question: "Hi", answers: [%{id: 1, text: "Yes", count: 0, me: false}],
              multiple: false, endsAt: "2026-01-03T03:04:05.000Z", ended: false, voters: 0}
 
@@ -290,6 +292,8 @@ defmodule Intercord.Gateway.Member.ChangesTest do
        [%{changed: false, poll: poll}], :not_told},
       {"POST", {:community, "/channels/:id/polls/:id/end"}, nil,
        [%{changed: false, poll: %{poll | ended: true}}], :not_told},
+      {"PUT", {:discord, "guilds/:id/onboarding"}, %{enabled: false},
+       [%{onboarding: questions, changed: true, retry: false}], :told},
       {"PUT", @pin_route, nil, pin_replies, :not_told},
       {"DELETE", @pin_route, nil, pin_replies, :not_told},
       {"PUT", {:community, reactions <> "/:id/@me"}, nil, [reacted], :not_told},
@@ -384,6 +388,8 @@ defmodule Intercord.Gateway.Member.ChangesTest do
 
     :persistent_term.put({MemberStore, :expressions}, true)
     on_exit(fn -> :persistent_term.erase({MemberStore, :expressions}) end)
+    :persistent_term.put({MemberStore, :onboarding}, true)
+    on_exit(fn -> :persistent_term.erase({MemberStore, :onboarding}) end)
     thumbnail_service(context.config)
 
     for {method, route, body, replies, :told} <- keeping(context) do
@@ -592,6 +598,8 @@ defmodule Intercord.Gateway.Member.ChangesTest do
   end
 
   test "a join, a forum post and every other route that takes no rights keeps calls alive", context do
+    :persistent_term.put({MemberStore, :onboarding}, true)
+    on_exit(fn -> :persistent_term.erase({MemberStore, :onboarding}) end)
     start_supervised!({SearchLimit, []})
     {:ok, _, _} = LiveFeed.subscribe_catalog("https://intercord.test", id(), nil)
     :persistent_term.put({MemberStore, :community_icon}, true)

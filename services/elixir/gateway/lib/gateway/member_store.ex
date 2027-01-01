@@ -54,7 +54,9 @@ defmodule Intercord.Gateway.MemberStore do
     "invalid" => 422,
     "unavailable" => :not_committed,
     # Too many exist already, so there is no time to wait for.
-    "too_many" => 429
+    "too_many" => 429,
+    # Onboarding needs more channels that everybody sees.
+    "below_requirements" => :below_requirements
   }
 
   def start_link(config), do: GenServer.start_link(__MODULE__, config, name: __MODULE__)
@@ -70,6 +72,9 @@ defmodule Intercord.Gateway.MemberStore do
 
   @doc "Whether the worker keeps pins. `:unknown` until a worker has said so, also while it restarts."
   def pins?, do: :persistent_term.get({__MODULE__, :pins}, :unknown)
+
+  @doc "Whether the worker keeps questions for new members. `:unknown` as for pins."
+  def onboarding?, do: :persistent_term.get({__MODULE__, :onboarding}, :unknown)
 
   def polls?, do: :persistent_term.get({__MODULE__, :polls}, :unknown)
 
@@ -254,6 +259,7 @@ defmodule Intercord.Gateway.MemberStore do
   @impl true
   def init(config) do
     :persistent_term.erase({__MODULE__, :community_icon})
+    :persistent_term.erase({__MODULE__, :onboarding})
     :persistent_term.erase({__MODULE__, :pins})
     :persistent_term.erase({__MODULE__, :polls})
     :persistent_term.erase({__MODULE__, :private_threads})
@@ -436,6 +442,7 @@ defmodule Intercord.Gateway.MemberStore do
                 :erlang.map_get("historyPagination", ping) == 1) ->
         :persistent_term.put({__MODULE__, :profiles}, ping["profiles"] == 1)
         :persistent_term.put({__MODULE__, :community_icon}, ping["communityIcon"] === 1)
+        :persistent_term.put({__MODULE__, :onboarding}, ping["onboarding"] === 1)
         :persistent_term.put({__MODULE__, :pins}, ping["messagePins"] === 1 and ping["messageActions"] === 1)
         :persistent_term.put({__MODULE__, :polls}, ping["messagePolls"] === 1 and ping["messageActions"] === 1)
         :persistent_term.put({__MODULE__, :private_threads}, match?(%{"version" => 1, "private" => 1}, ping["textThreads"]))
@@ -539,6 +546,7 @@ defmodule Intercord.Gateway.MemberStore do
   # The current command may have been carried out. The waiting ones were not.
   defp disconnect(state, retry \\ @retry) do
     :persistent_term.erase({__MODULE__, :community_icon})
+    :persistent_term.erase({__MODULE__, :onboarding})
     :persistent_term.erase({__MODULE__, :pins})
     :persistent_term.erase({__MODULE__, :polls})
     :persistent_term.erase({__MODULE__, :private_threads})

@@ -544,6 +544,7 @@ defmodule Intercord.Gateway.MemberStoreTest do
   test "each worker connection announces whether it keeps pictures, pins, polls and mentions" do
     on_exit(fn ->
       :persistent_term.erase({MemberStore, :community_icon})
+      :persistent_term.erase({MemberStore, :onboarding})
       :persistent_term.erase({MemberStore, :pins})
       :persistent_term.erase({MemberStore, :polls})
       :persistent_term.erase({MemberStore, :message_threads})
@@ -561,6 +562,7 @@ defmodule Intercord.Gateway.MemberStoreTest do
       Enum.all?(
         [
           MemberStore.community_icon?(),
+          MemberStore.onboarding?(),
           MemberStore.pins?(),
           MemberStore.polls?(),
           MemberStore.private_threads?(),
@@ -591,6 +593,7 @@ defmodule Intercord.Gateway.MemberStoreTest do
     assert MemberStore.pins?() == :unknown
     assert MemberStore.polls?() == :unknown
     assert MemberStore.private_threads?() == :unknown
+    assert MemberStore.onboarding?() == :unknown
     assert MemberStore.thread_rights?() == :unknown
     assert MemberStore.message_threads?() == :unknown
     assert eventually(fn -> all?.(false) end, @start)

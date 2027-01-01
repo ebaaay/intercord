@@ -68,6 +68,7 @@ defmodule Intercord.Gateway.MemberGateway do
     MemberDirectory,
     Messages,
     Moderation,
+    Onboarding,
     Ownership,
     Pictures,
     Pins,
@@ -272,7 +273,7 @@ defmodule Intercord.Gateway.MemberGateway do
   end
 
   defp feature("/.well-known/communities"), do: {:ok, Directory}
-  defp feature({:discord, _}), do: {:ok, DiscordApi}
+  defp feature({:discord, path}), do: {:ok, if(Onboarding.path?(path), do: Onboarding, else: DiscordApi)}
   defp feature(_), do: {:ok, Messages}
 
   defp channel_feature(path) do
