@@ -1,7 +1,7 @@
 import { getUserSettingLazy } from "@api/UserSettings";
 import { Button } from "@components/Button";
 import { openImageModal } from "@utils/discord";
-import { closeModal, useLayoutEffect, useRef, useState } from "@webpack/common";
+import { AccessibilityStore, closeModal, useLayoutEffect, useRef, useState, useStateFromStores, WindowStore } from "@webpack/common";
 
 import { decodeAttachment } from "./attachment";
 import type { AttachmentReference } from "./chat";
@@ -19,6 +19,18 @@ function usePicturesShown() {
         return showPictures.useSetting() !== false;
     } catch {
         return true;
+    }
+}
+
+// "Automatically play GIFs when Discord is focused". Less motion counts as off, and so does
+// a Discord without the setting, because the picture still plays on request.
+const playPictures = getUserSettingLazy<boolean>("textAndImages", "gifAutoPlay")!;
+function usePicturesPlay() {
+    const calm = useStateFromStores([AccessibilityStore, WindowStore], () => AccessibilityStore.useReducedMotion || !WindowStore.isFocused());
+    try {
+        return playPictures.useSetting() === true && !calm;
+    } catch {
+        return false;
     }
 }
 
@@ -85,7 +97,15 @@ function Picture({ file, load, alone, limitTabs }: AttachmentProps & { alone: bo
     // Only before the first load, so that the box never changes its size on screen.
     const [size] = useState(() => alone ? knownSize(file) : undefined);
     const button = useRef<HTMLButtonElement>(null);
-    useLayoutEffect(() => { limitTabs?.(); }, [picture.state]);
+    const plays = usePicturesPlay();
+    const [pointed, setPointed] = useState(false);
+    const [focused, setFocused] = useState(false);
+    const still = picture.state === "ready" && !plays && !pointed && !focused ? picture.still : undefined;
+    useLayoutEffect(() => {
+        limitTabs?.();
+        // The button is gone, and React reports no blur for that.
+        if (!button.current) setFocused(false);
+    }, [picture.state]);
 
     function open() {
         if (picture.state !== "ready") return;
@@ -114,13 +134,17 @@ function Picture({ file, load, alone, limitTabs }: AttachmentProps & { alone: bo
 
     return <div className="ic-picture" ref={box} data-state={picture.state} style={size && {
         inlineSize: Math.min(size.width, 550, size.width * 350 / size.height), blockSize: "auto", aspectRatio: size.width + "/" + size.height
-    }}>
+    }} onMouseEnter={() => setPointed(true)} onMouseLeave={() => setPointed(false)}>
         {picture.state === "failed" ? <div className="ic-picture-failed">
             <span role="status">Couldn’t show <bdi>{file.filename}</bdi>.</span>
             <Button size="small" variant="secondary" onClick={retry}>Try again</Button>
+        </div> : picture.state === "costly" ? <div className="ic-picture-failed">
+            <span role="status"><bdi>{file.filename}</bdi> is too large to play here.</span>
         </div> : <button type="button" ref={button} className="ic-picture-open" aria-label={"Open picture " + file.filename}
-            aria-disabled={picture.state !== "ready"} onClick={open}>
-            {picture.state === "ready" && <img src={picture.url} alt="" decoding="async" draggable={false} onError={broken} />}
+            aria-disabled={picture.state !== "ready"} onClick={open}
+            onFocus={event => setFocused(event.currentTarget.matches(":focus-visible"))} onBlur={() => setFocused(false)}>
+            {picture.state === "ready" && <img src={still ?? picture.url} alt="" decoding="async" draggable={false} onError={broken} />}
+            {still && <span className="ic-picture-gif" aria-hidden="true">GIF</span>}
         </button>}
         <AttachmentDownload file={file} load={load} />
     </div>;

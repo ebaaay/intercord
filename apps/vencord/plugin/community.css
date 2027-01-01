@@ -647,6 +647,20 @@
     object-fit: cover;
 }
 
+/* Discord's mark on an animated picture that is not playing. */
+.ic-picture-gif {
+    position: absolute;
+    inset-block-start: 4px;
+    inset-inline-start: 4px;
+    padding: 2px 6px;
+    border-radius: var(--radius-sm, 8px);
+    background: rgb(0 0 0 / 60%);
+    color: #fff;
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 16px;
+}
+
 .ic-picture .ic-attachment {
     position: absolute;
     inset-block-start: 4px;
@@ -667,7 +681,7 @@
 }
 
 /* As in Discord, a picture's own button shows only while it is in use. */
-.ic-picture:not([data-state="failed"], :hover, :focus-within) .ic-attachment {
+.ic-picture:not([data-state="failed"], [data-state="costly"], :hover, :focus-within) .ic-attachment {
     opacity: 0;
 }
 

@@ -68,8 +68,13 @@ dimensions. It releases a picture that is far away or whose conversation closed.
 Hosts store the dimensions of new pictures and [send them to clients that ask](server-design.md),
 but the client does not ask yet, so a picture that was not shown before in this
 session gets a box of fixed height. Discord's setting for showing uploaded
-pictures applies. Animated pictures and all other attachments
-remain available through the download control. Object storage, retention of
+pictures applies. Animated GIF, WebP and PNG attachments show in the same way.
+They play by themselves if Discord's setting for that is on, its window has focus
+and reduced motion is off. Otherwise the client shows the first frame with a "GIF"
+mark and plays it under the pointer or with keyboard focus. It counts the frames
+before it shows one. An animation with more than 2,000 frames, or with more than
+256 Mi pixels in all its frames together, stays a download, as do all other
+attachments. Object storage, retention of
 unused uploads, a dedicated media gallery, server-generated thumbnails and
 embeds remain open. The private object-directory backend is now available for new uploads when the operator configures `INTERCORD_ATTACHMENT_OBJECT_DIR`. A separate [link preview fetcher](../services/unfurl/README.md) exists, and the gateway can ask it for a preview, but it is off by default and no message uses it yet.
 
