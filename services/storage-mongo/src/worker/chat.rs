@@ -2,7 +2,7 @@
 //! together. A retry never advances the counter. `message_actions.rs` edits and
 //! deletes messages, and a deleted one keeps its sequence number for good.
 use super::{
-    attachment, changed, corrupt, mentions, message_reactions::Reaction, pairwise, rows,
+    attachment, changed, corrupt, mentions, message_reactions::Reaction, pairwise, polls, rows,
     ClientSession, DateTime, Document, Failure, Layout, Member, Membership, MongoResult, Reply,
     Store, MAX_MEMBERS,
 };
@@ -88,6 +88,8 @@ pub(super) struct Message {
     pub(super) pinned: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) mentions: Option<mentions::Mentions>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) poll: Option<polls::Shown>,
 }
 
 impl Message {
@@ -106,6 +108,7 @@ impl Message {
             reactions: Vec::new(),
             pinned: false,
             mentions: None,
+            poll: None,
         }
     }
 
@@ -154,6 +157,16 @@ impl<'de> Deserialize<'de> for MessageId {
     }
 }
 
+/// Where a run of messages starts, and the direction it is read in.
+#[derive(Clone, Copy)]
+pub(super) enum Start {
+    Newest,
+    /// Older ones, the newest of them first.
+    Before(i64),
+    /// Newer ones, the oldest of them first.
+    After(i64),
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct PostRequest<'a> {
     pub(super) channel: &'a str,
@@ -167,6 +180,8 @@ pub(super) struct PostRequest<'a> {
     /// an older worker could not tell, and a retry gets the first result.
     pub(super) mention_author: bool,
     pub(super) writer: mentions::Writer<'a>,
+    /// The poll whose question is the content.
+    pub(super) poll: Option<&'a polls::Asked>,
     pub(super) current: bool,
     pub(super) max_files: usize,
     pub(super) slowmode_seconds: u32,
@@ -346,7 +361,7 @@ impl Store<'_> {
         session: &mut ClientSession,
         channel: &str,
     ) -> MongoResult<Option<(i64, Document)>> {
-        let (existing, newest_first) = self.live_messages(channel, None);
+        let (existing, newest_first) = self.live_messages(channel, Start::Newest);
         self.highest_message(session, channel, existing, newest_first)
     }
 
@@ -451,26 +466,30 @@ impl Store<'_> {
     /// The filter and order for the messages of a channel that still exist. A
     /// deleted one has no author. The partial index can serve only a query on
     /// the parts of the key, and the index on `_id` only one on whole keys.
-    fn live_messages(&self, channel: &str, before: Option<i64>) -> (Document, Document) {
+    fn live_messages(&self, channel: &str, start: Start) -> (Document, Document) {
+        let order = match start {
+            Start::Newest | Start::Before(_) => -1,
+            Start::After(_) => 1,
+        };
         if !self.live_index.load(Relaxed) {
-            let mut filter = self.message_bounds(channel);
-            if let Some(before) = before {
-                let first = self.message_key(channel, 1);
-                filter.insert(
-                    "_id",
-                    doc! {"$gte":first, "$lt":self.message_key(channel, before)},
-                );
-            }
+            let key = |seq| self.message_key(channel, seq);
+            let mut filter = match start {
+                Start::Newest => self.message_bounds(channel),
+                Start::Before(seq) => doc! {"_id":{"$gte":key(1), "$lt":key(seq)}},
+                Start::After(seq) => doc! {"_id":{"$gt":key(seq), "$lte":key(i64::MAX)}},
+            };
             filter.insert("author", doc! {"$exists":true});
-            return (filter, doc! {"_id":-1});
+            return (filter, doc! {"_id":order});
         }
         let mut filter = self.scope_filter();
         filter.insert("_id.channel", channel);
         filter.insert("author", doc! {"$exists":true});
-        if let Some(before) = before {
-            filter.insert("_id.seq", doc! {"$lt":before});
-        }
-        (filter, doc! {"_id.seq":-1})
+        match start {
+            Start::Newest => None,
+            Start::Before(seq) => filter.insert("_id.seq", doc! {"$lt":seq}),
+            Start::After(seq) => filter.insert("_id.seq", doc! {"$gt":seq}),
+        };
+        (filter, doc! {"_id.seq":order})
     }
 
     fn highest_message(
@@ -587,6 +606,7 @@ impl Layout<'_> {
             reactions: Vec::new(),
             pinned: false,
             mentions: None,
+            poll: None,
         })
     }
 }
@@ -600,15 +620,31 @@ impl Store<'_> {
         before: Option<i64>,
         limit: i64,
     ) -> MongoResult<Vec<(i64, Message)>> {
-        if before.is_some_and(|before| before <= 0) {
+        self.messages_from(
+            session,
+            channel,
+            before.map_or(Start::Newest, Start::Before),
+            limit,
+        )
+    }
+
+    /// The messages that still exist, from `start` on in its direction.
+    pub(super) fn messages_from(
+        &self,
+        session: &mut ClientSession,
+        channel: &str,
+        start: Start,
+        limit: i64,
+    ) -> MongoResult<Vec<(i64, Message)>> {
+        if matches!(start, Start::Before(seq) | Start::After(seq) if seq <= 0) {
             return Err(corrupt());
         }
-        let (filter, newest_first) = self.live_messages(channel, before);
+        let (filter, order) = self.live_messages(channel, start);
         let mut cursor = self
             .db
             .collection::<Document>("messages")
             .find(filter)
-            .sort(newest_first)
+            .sort(order)
             .limit(limit)
             .session(&mut *session)
             .run()?;
@@ -616,7 +652,11 @@ impl Store<'_> {
         let mut previous = None;
         for row in cursor.iter(session) {
             let (seq, msg) = self.load_message(&row?, channel)?;
-            if previous.is_some_and(|last| seq >= last) {
+            let in_order = |last| match start {
+                Start::Newest | Start::Before(_) => seq < last,
+                Start::After(_) => seq > last,
+            };
+            if !previous.is_none_or(in_order) {
                 return Err(corrupt());
             }
             previous = Some(seq);
@@ -750,6 +790,7 @@ impl Store<'_> {
             reply_to,
             mention_author,
             writer,
+            poll,
             current,
             max_files,
             slowmode_seconds,
@@ -801,7 +842,7 @@ impl Store<'_> {
             {
                 return Err(corrupt());
             }
-            if stored != hash {
+            if stored != hash || !self.asked_again(session, channel, &mut msg, (content, poll))? {
                 return Ok(Err(Failure::Conflict));
             }
             if current {
@@ -859,7 +900,8 @@ impl Store<'_> {
             references.push(Bson::Document(reference));
         }
         // After every other refusal, so that none of them can be used to try words.
-        if let Some(refusal) = self.automod(session, (author, generation), channel, &[content])? {
+        let texts = poll.map_or(vec![content], |poll| poll.texts(content));
+        if let Some(refusal) = self.automod(session, (author, generation), channel, &texts)? {
             return Ok(Err(refusal));
         }
         let mut row = doc! {"_id":self.message_key(channel, seq),"author":author,"content":content,
@@ -870,7 +912,7 @@ impl Store<'_> {
         if let Some(parent) = reply_to {
             row.insert("replyTo", parent.0);
         }
-        let msg = self.message(&row, channel, seq)?;
+        let mut msg = self.message(&row, channel, seq)?;
         self.advance(session, seen, doc! {"next":1_i64})?;
         self.db
             .collection::<Document>("messages")
@@ -878,7 +920,11 @@ impl Store<'_> {
             .session(&mut *session)
             .run()?;
         self.index_words(session, channel, seq, &msg)?;
-        self.mention(session, (channel, seq), &msg, writer, answered)?;
+        match poll {
+            // A question is no text that notifies somebody.
+            Some(poll) => self.ask(session, channel, &mut msg, poll)?,
+            None => self.mention(session, (channel, seq), &msg, writer, answered)?,
+        }
         self.mark_attached(session, attachments)?;
         self.db
             .collection::<Document>("nonces")

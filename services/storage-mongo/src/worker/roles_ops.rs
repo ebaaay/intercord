@@ -186,6 +186,7 @@ impl Store<'_> {
             return Err(Error::custom(StoreError::Invalid));
         }
         self.departure_fence(session)?;
+        self.remove_role_icons(session, config, next)?;
         let mut stored = next.clone();
         stored.revision = config
             .revision
@@ -202,6 +203,7 @@ impl Store<'_> {
                 .session(&mut *session)
                 .run()?,
         )?;
+        self.drop_events_without_channel(session, &next.channels)?;
         self.db
             .collection::<Document>("audit")
             .insert_one(

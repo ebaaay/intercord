@@ -1,6 +1,9 @@
 use super::{
-    attachment_objects::AttachmentObjects, corrupt, dispatch::Context, valid_id, ClientSession,
-    Failure, MongoResult, Reply, Scope, Store,
+    attachment_dimensions::{measure, Dimensions},
+    attachment_objects::AttachmentObjects,
+    corrupt,
+    dispatch::Context,
+    valid_id, ClientSession, Failure, MongoResult, Reply, Scope, Store,
 };
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use intercord_storage::roles::Config;
@@ -40,6 +43,9 @@ pub(super) struct Reference {
     pub(super) content_type: String,
     pub(super) size: i64,
     pub(super) sha256: String,
+    /// Only in a page whose reader asked for them, and only if they are known.
+    #[serde(flatten)]
+    pub(super) dimensions: Option<Dimensions>,
 }
 
 impl Reference {
@@ -64,6 +70,7 @@ impl Reference {
             content_type: content_type.to_owned(),
             size,
             sha256: sha256.to_owned(),
+            dimensions: None,
         })
     }
 }
@@ -306,6 +313,7 @@ struct File {
     digest: String,
     /// Of the whole request, to recognize an exact retry.
     hash: String,
+    dimensions: Option<Dimensions>,
 }
 
 impl Upload {
@@ -347,6 +355,7 @@ impl Upload {
                         self.request.scoped,
                     )
                     .ok()?,
+                    dimensions: measure(&self.request.content_type, &bytes),
                     bytes,
                 })
             })
@@ -403,6 +412,7 @@ pub(super) fn upload(ctx: &mut Context<'_>, upload: &Upload) -> MongoResult<Repl
         bytes,
         digest,
         hash,
+        dimensions,
     }) = upload.file()
     else {
         return Ok(Err(Failure::Invalid));
@@ -517,6 +527,9 @@ pub(super) fn upload(ctx: &mut Context<'_>, upload: &Upload) -> MongoResult<Repl
         .insert_one(row.clone())
         .session(&mut *ctx.session)
         .run()?;
+    if let Some(dimensions) = dimensions {
+        ctx.store.store_dimensions(ctx.session, &id, *dimensions)?;
+    }
     write_receipt(ctx.session)?;
     Ok(Ok(
         json!({"ok":true,"attachment":attachment_value(&row, encoded)?,"replay":false}),

@@ -31,10 +31,18 @@ pub const MENTION_EVERYONE: u64 = 1 << 17;
 pub const CONNECT: u64 = 1 << 20;
 pub const SPEAK: u64 = 1 << 21;
 pub const MANAGE_ROLES: u64 = 1 << 28;
+pub const MANAGE_WEBHOOKS: u64 = 1 << 29;
+pub const MANAGE_GUILD_EXPRESSIONS: u64 = 1 << 30;
+pub const MANAGE_EVENTS: u64 = 1 << 33;
 pub const MANAGE_THREADS: u64 = 1 << 34;
 pub const CREATE_PUBLIC_THREADS: u64 = 1 << 35;
+pub const CREATE_PRIVATE_THREADS: u64 = 1 << 36;
 pub const SEND_MESSAGES_IN_THREADS: u64 = 1 << 38;
 pub const MODERATE_MEMBERS: u64 = 1 << 40;
+/// Adds emoji and changes one's own. `MANAGE_GUILD_EXPRESSIONS` is for all others.
+pub const CREATE_GUILD_EXPRESSIONS: u64 = 1 << 43;
+pub const CREATE_EVENTS: u64 = 1 << 44;
+pub const SEND_POLLS: u64 = 1 << 49;
 /// Needed to pin since 23 February 2026, when Discord took it out of `MANAGE_MESSAGES`.
 pub const PIN_MESSAGES: u64 = 1 << 51;
 // Its own permission since 23 February 2026. On that day `MANAGE_MESSAGES`,
@@ -60,10 +68,17 @@ const ROLE_EDITOR_BITS: u64 = CREATE_INSTANT_INVITE
     | CONNECT
     | SPEAK
     | MANAGE_ROLES
+    | MANAGE_WEBHOOKS
+    | MANAGE_GUILD_EXPRESSIONS
+    | MANAGE_EVENTS
     | MANAGE_THREADS
     | CREATE_PUBLIC_THREADS
+    | CREATE_PRIVATE_THREADS
     | SEND_MESSAGES_IN_THREADS
     | MODERATE_MEMBERS
+    | CREATE_GUILD_EXPRESSIONS
+    | CREATE_EVENTS
+    | SEND_POLLS
     | PIN_MESSAGES
     | BYPASS_SLOWMODE;
 
@@ -72,14 +87,8 @@ pub const STREAM: u64 = 1 << 9;
 pub const EMBED_LINKS: u64 = 1 << 14;
 pub const MUTE_MEMBERS: u64 = 1 << 22;
 pub const MOVE_MEMBERS: u64 = 1 << 24;
-pub const MANAGE_WEBHOOKS: u64 = 1 << 29;
-pub const MANAGE_GUILD_EXPRESSIONS: u64 = 1 << 30;
 pub const USE_APPLICATION_COMMANDS: u64 = 1 << 31;
 pub const REQUEST_TO_SPEAK: u64 = 1 << 32;
-pub const MANAGE_EVENTS: u64 = 1 << 33;
-pub const CREATE_PRIVATE_THREADS: u64 = 1 << 36;
-pub const CREATE_GUILD_EXPRESSIONS: u64 = 1 << 43;
-pub const CREATE_EVENTS: u64 = 1 << 44;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Role {
@@ -478,6 +487,16 @@ pub fn can_attach(
     may_write(config, member, owner, channel, ATTACH_FILES)
 }
 
+/// Whether a member may also start polls in one channel.
+pub fn can_poll(
+    config: &Config,
+    member: Option<(&str, i64)>,
+    owner: Option<&str>,
+    channel: &str,
+) -> Result<bool, &'static str> {
+    may_write(config, member, owner, channel, SEND_POLLS)
+}
+
 /// Whether a member may read the messages of one channel and the files in them.
 /// Only text and announcement channels hold messages, so changing a channel's
 /// type closes both.
@@ -842,7 +861,7 @@ mod tests {
                 .can_change_bits(0, bits)
         };
         assert!(may(&config, owner, VIEW_AUDIT_LOG));
-        assert!(!may(&config, owner, MANAGE_WEBHOOKS));
+        assert!(!may(&config, owner, MUTE_MEMBERS));
         config.roles[1].permissions |= MANAGE_ROLES;
         assert!(!may(&config, member, VIEW_AUDIT_LOG));
         config.roles[1].permissions |= VIEW_AUDIT_LOG;
@@ -1350,6 +1369,7 @@ mod tests {
             (SEND_MESSAGES_IN_THREADS, 38),
             (CREATE_GUILD_EXPRESSIONS, 43),
             (CREATE_EVENTS, 44),
+            (SEND_POLLS, 49),
             (PIN_MESSAGES, 51),
         ] {
             assert_eq!(permission, 1 << bit);

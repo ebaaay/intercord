@@ -6,10 +6,11 @@ if [[ ${RUNNER_ENVIRONMENT:-} != github-hosted || ${RUNNER_OS:-} != Linux || ${R
     exit 1
 fi
 
-# CI splits the port tests over several machines. Without this, run all of them.
+# CI splits the port tests over several machines, and part 0 runs everything else.
+# Without this, run all of it.
 part=${PORT_TESTS_PART:-1} parts=${PORT_TESTS_PARTS:-1}
-if ! [[ $parts =~ ^[1-9]$ && $part =~ ^[1-9]$ ]] || (( part > parts )); then
-    echo 'PORT_TESTS_PART must be a number from 1 to PORT_TESTS_PARTS.' >&2
+if ! [[ $parts =~ ^[1-9]$ && $part =~ ^[0-9]$ ]] || (( part > parts )); then
+    echo 'PORT_TESTS_PART must be a number from 0 to PORT_TESTS_PARTS.' >&2
     exit 1
 fi
 
@@ -82,8 +83,8 @@ run_phase() {
     pids=()
 }
 
-# Once is enough, so only the first machine does this.
-if (( part == 1 )); then
+# Once is enough, so only one machine does this.
+if (( part == 0 || parts == 1 )); then
     run_phase source last_invite_transaction
     run_phase target fresh_replica_restore
     run_phase adapter adapter::atomic_admission
@@ -95,6 +96,8 @@ if (( part == 1 )); then
     grep -Fxq 'test adapter::atomic_admission ... ok' "$work/adapter.result"
     grep -Fxq 'test adapter::canonical_discord_binding ... ok' "$work/binding.result"
 fi
+
+(( part > 0 )) || exit 0
 
 # Exercise the gateway's real executable against isolated authenticated
 # single-member replicas. Each test owns its database and verifies the worker

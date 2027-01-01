@@ -4,7 +4,9 @@ import { parseMemberForumRequest } from "./forum";
 import { allowedDirectoryPath } from "./memberDirectory";
 import { type MemberRequest, noBody, requestTable, type RequestRule, route, validRequestId } from "./membershipFeature";
 import { allowedPinRequest } from "./membershipPins";
-import { reactionTarget } from "./membershipReactions";
+import { allowedPollRequest } from "./membershipPolls";
+import { reactionTarget, reactorsTarget, removalTarget } from "./membershipReactions";
+import { allowedThreadRequest } from "./membershipThreads";
 import { record } from "./validation";
 
 // The directory, history, messages, attachments and forums are built by chat.ts.
@@ -49,7 +51,7 @@ function pageQuery(body: unknown, query?: string) {
     if (extras) {
         // Each once and in the order in which chat.ts names them.
         const asked = extras[2].split(",");
-        if (["reactions", "pins", "mentions"].filter(name => asked.includes(name)).join(",") !== extras[2]) return false;
+        if (["reactions", "pins", "mentions", "polls"].filter(name => asked.includes(name)).join(",") !== extras[2]) return false;
         query = extras[1];
     }
     if (query === undefined) return true;
@@ -95,9 +97,12 @@ export const chatRequests = requestTable(
     messageRoute("DELETE", /^\/msg-[1-9][0-9]{0,18}$/, writeBody(["nonce"])),
     messageRoute("PUT", /^(\/.+\/@me)$/s, ownReaction),
     messageRoute("DELETE", /^(\/.+\/@me)$/s, ownReaction),
+    messageRoute("GET", /^(\/.+)$/s, (body, rest = "") => body === undefined && reactorsTarget(rest)),
+    messageRoute("DELETE", /^(\/.+\/reactions(?:\/.+)?)$/s, (body, rest = "") => writeBody(["nonce"])(body) && removalTarget(rest)),
     ...(["GET", "PUT", "DELETE"] as const).map(method => ({
         method, allows: (id: string, path: string, body: unknown) => allowedPinRequest(id, method, path, body)
     })),
+    ...(["PUT", "POST"] as const).map(method => ({ method, allows: (id: string, path: string, body: unknown) => allowedPollRequest(id, method, path, body) })),
     route("GET", "/channels", noBody),
     { method: "GET", allows: (communityId, path, body) => body === undefined && allowedDirectoryPath(communityId, path) },
     { method: "GET", allows: (_communityId, path, body) => body === undefined && historyPath(path) },
@@ -133,5 +138,8 @@ export const forumRequests = requestTable(
             return forum === "forum-post" || forum === "forum-reply";
         }
     },
-    { method: "PATCH", allows: (communityId, path, body) => parseMemberForumRequest(communityId, "PATCH", path, body) === "forum-update" }
+    { method: "PATCH", allows: (communityId, path, body) => parseMemberForumRequest(communityId, "PATCH", path, body) === "forum-update" },
+    ...(["GET", "PUT", "DELETE"] as const).map(method => ({
+        method, allows: (id: string, path: string, body: unknown) => allowedThreadRequest(id, method, path, body)
+    }))
 );

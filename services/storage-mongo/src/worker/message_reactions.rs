@@ -57,16 +57,20 @@ pub(super) const FEATURE: Feature = Feature {
 /// One emoji in the one spelling that is stored. Others for the same emoji,
 /// such as a heart without its variation selector, are accepted and replaced.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-pub(super) struct Emoji(&'static str);
+pub(super) struct Emoji(pub(super) &'static str);
 
 impl Emoji {
     fn parse(raw: &str) -> Option<Self> {
         emojis::get(raw).map(|emoji| Self(emoji.as_str()))
     }
 
+    pub(super) fn as_str(self) -> &'static str {
+        self.0
+    }
+
     /// A stored emoji. A newer worker may know more of them than this one, so
     /// its rows are read as text, and only their shape is checked.
-    fn stored(row: &Document) -> MongoResult<&str> {
+    pub(super) fn stored(row: &Document) -> MongoResult<&str> {
         let emoji = row.get_str("emoji").map_err(|_| corrupt())?;
         if emoji.is_empty() || emoji.len() > 64 || emoji.is_ascii() {
             return Err(corrupt());
@@ -500,8 +504,8 @@ impl Store<'_> {
         i64::try_from(gone.deleted_count).map_err(|_| corrupt())
     }
 
-    /// Take one from the member's allowance.
-    fn spend_reaction(
+    /// Take one from the member's allowance, which votes and interest in events share.
+    pub(super) fn spend_reaction(
         &self,
         session: &mut ClientSession,
         member: &str,

@@ -2,13 +2,20 @@
 //! nonce receipt, audit event and outbox event commit together. Exact retries
 //! never advance the scope counter. All forum IDs are host-local strings.
 use super::chat::{self, valid_content, MessageId};
-use super::text_threads;
 use super::{
     audit_log, changed, corrupt, forum_numbers, pairwise, rows, Channel, ClientSession, Config,
     DateTime, Document, Failure, Layout, MongoResult, Reply, Store,
 };
+use super::{
+    text_threads,
+    thread_archive::{self, AutoArchive},
+    thread_members::AT_ONCE,
+};
 use intercord_storage::roles::{self, Action};
-use mongodb::bson::{doc, Bson};
+use mongodb::{
+    bson::{doc, Bson},
+    sync::SessionCursor,
+};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
@@ -125,6 +132,7 @@ pub(super) struct PostRequest<'a> {
     pub(super) content: &'a str,
     pub(super) visibility: Visibility,
     pub(super) source: Option<MessageId>,
+    pub(super) invitable: Option<bool>,
 }
 
 pub(super) struct ListRequest<'a> {
@@ -149,6 +157,7 @@ pub(super) struct UpdateRequest<'a> {
     pub(super) pinned: Option<bool>,
     pub(super) locked: Option<bool>,
     pub(super) archived: Option<bool>,
+    pub(super) invitable: Option<bool>,
 }
 
 pub(super) fn valid_title(value: &str) -> bool {
@@ -233,18 +242,23 @@ fn can_send(config: &Config, access: &Access<'_>, channel: &Channel) -> MongoRes
 }
 
 pub(super) struct ThreadRow {
-    id: String,
+    pub(super) id: String,
     pub(super) channel: String,
     pub(super) visibility: Visibility,
     pub(super) text: bool,
     pub(super) source: Option<MessageId>,
+    /// Only a private thread of a text channel has it: whether everyone in it may
+    /// add others.
+    pub(super) invitable: Option<bool>,
     title: String,
     pub(super) author: String,
     tags: Vec<String>,
     pub(super) starter_seq: i64,
     pinned: bool,
-    locked: bool,
+    pub(super) locked: bool,
     archived: bool,
+    /// Never in a forum, nor in a thread from before `--upgrade`.
+    pub(super) auto_archive: Option<AutoArchive>,
     pub(super) created_order: i64,
     pub(super) activity_order: i64,
     pub(super) created_at: DateTime,
@@ -258,6 +272,19 @@ pub(super) struct MessageRow {
     content: String,
     pub(super) created_at: DateTime,
     starter: bool,
+}
+
+impl ThreadRow {
+    /// Show the thread as it is at this time. What the row says about it only
+    /// changes with the next write.
+    fn close_by(&mut self, now: DateTime) {
+        self.archived |= self.auto_archive.is_some_and(|auto| auto.passed(now));
+    }
+
+    fn restart(&mut self, now: DateTime) {
+        let minutes = self.auto_archive.map(|auto| auto.minutes);
+        self.auto_archive = minutes.map(|minutes| AutoArchive::after(minutes, now));
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -280,6 +307,13 @@ fn exact_key(row: &Document, expected: &Document) -> MongoResult<()> {
     } else {
         Err(corrupt())
     }
+}
+
+fn rows_of(
+    mut cursor: SessionCursor<Document>,
+    session: &mut ClientSession,
+) -> MongoResult<Vec<Document>> {
+    cursor.iter(session).collect()
 }
 
 fn string_field<'a>(row: &'a Document, name: &str) -> MongoResult<&'a str> {
@@ -336,6 +370,7 @@ pub(super) fn post_hash(
     title: &str,
     visibility: Option<Visibility>,
     source: Option<MessageId>,
+    invitable: Option<bool>,
 ) -> MongoResult<String> {
     let mut request = json!({
         "channel": channel,
@@ -348,6 +383,9 @@ pub(super) fn post_hash(
     }
     if let Some(source) = source {
         request["source"] = json!(source);
+    }
+    if let Some(invitable) = invitable {
+        request["invitable"] = json!(invitable);
     }
     request_hash(&request)
 }
@@ -362,6 +400,7 @@ pub(super) fn update_hash(
     pinned: Option<bool>,
     locked: Option<bool>,
     archived: Option<bool>,
+    invitable: Option<bool>,
 ) -> MongoResult<String> {
     let mut request = Map::new();
     request.insert("thread".to_owned(), json!(thread));
@@ -369,6 +408,7 @@ pub(super) fn update_hash(
         ("pinned", pinned),
         ("locked", locked),
         ("archived", archived),
+        ("invitable", invitable),
     ] {
         if let Some(value) = value {
             request.insert(name.to_owned(), json!(value));
@@ -635,7 +675,7 @@ impl Layout<'_> {
         rows::key(self.scope)
     }
 
-    fn thread_key(&self, thread: &str) -> Document {
+    pub(super) fn thread_key(&self, thread: &str) -> Document {
         let mut key = self.forum_key();
         key.insert("thread", thread);
         key
@@ -667,7 +707,20 @@ impl Layout<'_> {
             Some(Bson::Int64(seq)) if *seq > 0 => Some(MessageId(*seq)),
             _ => return Err(corrupt()),
         };
-        let visibility = match row.len() {
+        let invitable = match row.get("invitable") {
+            None => None,
+            Some(Bson::Boolean(invitable)) => Some(*invitable),
+            _ => return Err(corrupt()),
+        };
+        let auto_archive = AutoArchive::stored(row)?;
+        let visibility = match row.len() - 2 * usize::from(auto_archive.is_some()) {
+            17 if text
+                && source.is_none()
+                && invitable.is_some()
+                && row.get_str("visibility") == Ok("private") =>
+            {
+                Visibility::Private
+            }
             16 if text && row.get_str("visibility") == Ok("public") => Visibility::Public,
             14 if !text => Visibility::Public,
             15 if !text => {
@@ -708,6 +761,7 @@ impl Layout<'_> {
             || unique.len() != tags.len()
             || !valid_message_id(&format!("fmsg-{starter_seq}"))
             || (text && (pinned || !tags.is_empty()))
+            || (!text && auto_archive.is_some())
             || created_order < 1
             || starter_seq != created_order.checked_add(1).unwrap_or(i64::MIN)
             || activity_order < starter_seq
@@ -723,6 +777,7 @@ impl Layout<'_> {
             visibility,
             text,
             source,
+            invitable,
             title,
             author,
             tags,
@@ -730,6 +785,7 @@ impl Layout<'_> {
             pinned,
             locked,
             archived,
+            auto_archive,
             created_order,
             activity_order,
             created_at,
@@ -795,6 +851,12 @@ impl Layout<'_> {
         if let Some(source) = thread.source {
             value["sourceId"] = json!(source);
         }
+        if let Some(invitable) = thread.invitable {
+            value["invitable"] = json!(invitable);
+        }
+        if let Some(auto) = thread.auto_archive {
+            value["autoArchive"] = json!(auto.minutes);
+        }
         Ok(value)
     }
 }
@@ -820,18 +882,28 @@ impl Store<'_> {
         access: &Access<'_>,
         thread: &str,
     ) -> MongoResult<Result<ThreadRow, Failure>> {
-        let Some(thread) = self.load_thread(session, thread)? else {
+        let Some(mut thread) = self.load_thread(session, thread)? else {
             return Ok(Err(Failure::NotFound));
         };
-        let private = thread.visibility == Visibility::Private
-            && thread.author != access.member
-            && !access.is_moderator();
-        // Nor does a thread exist for someone who cannot read its channel.
+        thread.close_by(DateTime::now());
+        // A thread does not exist for someone who cannot read its channel.
         let readable = self.found_channel(access.config, &thread.channel, access, false)?;
-        if private || !readable.is_ok_and(|entry| text_threads::parent(entry) == thread.text) {
-            return Ok(Err(Failure::NotFound));
-        }
-        Ok(Ok(thread))
+        let entry = match readable {
+            Ok(entry) if text_threads::parent(entry) == thread.text => entry,
+            _ => return Ok(Err(Failure::NotFound)),
+        };
+        let seen = match thread.visibility {
+            Visibility::Public => true,
+            Visibility::Private if thread.text => {
+                self.sees_private(session, access, entry, &thread)?
+            }
+            Visibility::Private => thread.author == access.member || access.is_moderator(),
+        };
+        Ok(if seen {
+            Ok(thread)
+        } else {
+            Err(Failure::NotFound)
+        })
     }
 
     fn load_forum_message(
@@ -1092,6 +1164,14 @@ impl Store<'_> {
                     .map_or(Bson::Null, |source| Bson::Int64(source.0)),
             );
         }
+        if let Some(invitable) = thread.invitable {
+            row.insert("invitable", invitable);
+        }
+        row.extend(
+            thread
+                .auto_archive
+                .map_or_else(Document::new, AutoArchive::fields),
+        );
         row
     }
 
@@ -1110,16 +1190,22 @@ impl Store<'_> {
             return Ok(Err(Failure::Invalid));
         }
         let text = text_threads::parent(entry);
-        if text {
-            if request.visibility != Visibility::Public || !request.tags.is_empty() {
-                return Ok(Err(Failure::Invalid));
-            }
-            if !text_threads::holds(access, entry, roles::CREATE_PUBLIC_THREADS)? {
-                return Ok(Err(Failure::Denied));
-            }
-        } else if request.source.is_some() {
+        let private = text && request.visibility == Visibility::Private;
+        if request.invitable.is_some() && !private
+            || request.source.is_some() && (private || !text)
+            || text && !request.tags.is_empty()
+        {
             return Ok(Err(Failure::Invalid));
         }
+        let needed = if private {
+            roles::CREATE_PRIVATE_THREADS
+        } else {
+            roles::CREATE_PUBLIC_THREADS
+        };
+        if text && !text_threads::holds(access, entry, needed)? {
+            return Ok(Err(Failure::Denied));
+        }
+        let invitable = private.then(|| request.invitable.unwrap_or(true));
         let hashed = |visibility| {
             post_hash(
                 request.channel,
@@ -1128,6 +1214,7 @@ impl Store<'_> {
                 request.title,
                 visibility,
                 request.source,
+                invitable,
             )
         };
         let hash = hashed(Some(request.visibility))?;
@@ -1148,6 +1235,10 @@ impl Store<'_> {
             }
             let thread_id = response["thread"]["id"].as_str().ok_or_else(corrupt)?;
             let thread = self.load_thread(session, thread_id)?.ok_or_else(corrupt)?;
+            // Whoever left the thread, or the community since, has lost it.
+            if thread.invitable.is_some() && !self.sees_private(session, access, entry, &thread)? {
+                return Ok(Err(Failure::NotFound));
+            }
             let starter = self.starter(session, &thread)?;
             let stored_tags = thread
                 .tags
@@ -1192,8 +1283,13 @@ impl Store<'_> {
             },
             None => None,
         };
+        let minutes = if text {
+            self.minutes_for_new(session)?
+        } else {
+            None
+        };
         let tags = match if text {
-            if !self.thread_has_room(session, &entry.id)? {
+            if !self.thread_has_room(session, &entry.id, private.then_some(access))? {
                 return Ok(Err(Failure::TooMany));
             }
             Ok(Vec::new())
@@ -1232,6 +1328,7 @@ impl Store<'_> {
             visibility: request.visibility,
             text,
             source: request.source,
+            invitable,
             title: request.title.to_owned(),
             author: access.member.to_owned(),
             tags,
@@ -1239,6 +1336,7 @@ impl Store<'_> {
             pinned: false,
             locked: false,
             archived: false,
+            auto_archive: minutes.map(|minutes| AutoArchive::after(minutes, now)),
             created_order,
             activity_order: starter_seq,
             created_at: now,
@@ -1273,6 +1371,16 @@ impl Store<'_> {
             .session(&mut *session)
             .run()?;
         self.write_nonce(session, nonce_key, &hash, &core)?;
+        let mut detail = doc! {
+            "starterId": &starter.id, "visibility": request.visibility.as_str()
+        };
+        if let Some(invitable) = invitable {
+            self.open_private(session, access, entry, &thread, &starter.content, now)?;
+            detail.insert("invitable", invitable);
+        }
+        if let Some(minutes) = minutes {
+            detail.insert("autoArchive", minutes);
+        }
         let mut audit_id = self.forum_key();
         audit_id.insert("event", POST_CREATED);
         audit_id.insert("thread", &thread_id);
@@ -1285,7 +1393,7 @@ impl Store<'_> {
             access.generation,
             &entry.id,
             &thread_id,
-            doc! {"starterId": &starter.id, "visibility": request.visibility.as_str()},
+            detail,
             now,
             now,
         )?;
@@ -1305,9 +1413,6 @@ impl Store<'_> {
             return Ok(Err(Failure::Invalid));
         }
         let text = text_threads::parent(entry);
-        if text && request.visibility == Visibility::Private {
-            return Ok(Err(Failure::Invalid));
-        }
         if let Some(tag) = request.tag {
             if !entry
                 .forum
@@ -1333,8 +1438,14 @@ impl Store<'_> {
             }
             None => None,
         };
-        let private_author_only =
-            request.visibility == Visibility::Private && !access.is_moderator();
+        let private = request.visibility == Visibility::Private;
+        let private_author_only = private && !text && !access.is_moderator();
+        let joined =
+            if private && text && !text_threads::holds(access, entry, roles::MANAGE_THREADS)? {
+                Some(self.joined_threads(session, access, &entry.id)?)
+            } else {
+                None
+            };
         let visibility = match request.visibility {
             Visibility::Public => doc! {"$or": [
                 {"visibility": "public"},
@@ -1345,11 +1456,7 @@ impl Store<'_> {
         let _ = self.counter(session)?;
         let mut conditions = vec![
             self.scope_filter(),
-            doc! {
-                "channel": request.channel,
-                "archived": request.archived,
-                "source": {"$exists": text}
-            },
+            doc! {"channel": request.channel, "source": {"$exists": text}},
             visibility,
         ];
         if private_author_only {
@@ -1361,29 +1468,54 @@ impl Store<'_> {
         if let Some(cursor) = &cursor {
             conditions.push(keyset(cursor, request.sort));
         }
-        let filter = doc! {"$and": conditions};
-        let mut cursor = self
-            .db
-            .collection::<Document>("forum_threads")
-            .find(filter)
-            .sort(doc! {
-                "pinned": -1,
-                request.sort.field(): -1,
-                "_id.thread": -1
-            })
-            .limit(i64::try_from(request.limit + 1).map_err(|_| corrupt())?)
-            .session(&mut *session)
-            .run()?;
+        let now = DateTime::now();
+        let states = match (text, request.archived) {
+            (false, archived) => vec![doc! {"archived": archived}],
+            (true, false) => vec![thread_archive::open(now)],
+            (true, true) => thread_archive::closed(now).to_vec(),
+        };
+        let parts: Vec<_> = match &joined {
+            // Among many, the first ones are found along the index of the list,
+            // which holds the ID too.
+            Some(joined) if joined.len() > AT_ONCE => joined
+                .chunks(100 * AT_ONCE)
+                .map(|ids| doc! {"_id.thread": {"$in": ids}})
+                .collect(),
+            Some(joined) => {
+                let keys: Vec<_> = joined.iter().map(|id| self.thread_key(id)).collect();
+                vec![doc! {"_id": {"$in": keys}}]
+            }
+            None => vec![doc! {}],
+        };
+        let mut found = Vec::new();
+        let parts = parts.iter();
+        for (part, state) in parts.flat_map(|part| states.iter().map(move |state| (part, state))) {
+            let mut conditions = conditions.clone();
+            conditions.extend([part.clone(), state.clone()]);
+            let cursor = self
+                .db
+                .collection::<Document>("forum_threads")
+                .find(doc! {"$and": conditions})
+                .sort(doc! {
+                    "pinned": -1,
+                    request.sort.field(): -1,
+                    "_id.thread": -1
+                })
+                .limit(i64::try_from(request.limit + 1).map_err(|_| corrupt())?)
+                .session(&mut *session)
+                .run()?;
+            found.extend(rows_of(cursor, session)?);
+        }
         let mut thread_rows = Vec::new();
-        while let Some(row) = cursor.next(session) {
-            let row = row?;
+        for row in found {
             let key = row
                 .get_document("_id")
                 .map_err(|_| corrupt())?
                 .get_str("thread")
                 .map_err(|_| corrupt())?
                 .to_owned();
-            let thread = self.parse_thread(&row, &key)?;
+            let mut thread = self.parse_thread(&row, &key)?;
+            thread.close_by(now);
             if thread.text != text
                 || thread.archived != request.archived
                 || thread.channel != request.channel
@@ -1393,6 +1525,16 @@ impl Store<'_> {
                 return Err(corrupt());
             }
             thread_rows.push(thread);
+        }
+        if text {
+            // Text threads are never pinned.
+            thread_rows.sort_by(|a, b| {
+                let place = |thread: &ThreadRow| match request.sort {
+                    Sort::Latest => thread.activity_order,
+                    Sort::Created => thread.created_order,
+                };
+                (place(b), &b.id).cmp(&(place(a), &a.id))
+            });
         }
         let has_more = thread_rows.len() > request.limit;
         thread_rows.truncate(request.limit);
@@ -1538,7 +1680,7 @@ impl Store<'_> {
             return Ok(Err(Failure::Denied));
         }
         if thread.archived {
-            if !self.thread_has_room(session, &entry.id)? {
+            if !self.can_reopen(session, access, &thread)? {
                 return Ok(Err(Failure::TooMany));
             }
             thread.archived = false;
@@ -1562,6 +1704,7 @@ impl Store<'_> {
         );
         thread.activity_order = seq;
         thread.activity_at = now;
+        thread.restart(now);
         thread.revision = thread.revision.checked_add(1).ok_or_else(corrupt)?;
         let message = MessageRow {
             id: format!("fmsg-{seq}"),
@@ -1599,6 +1742,7 @@ impl Store<'_> {
             .session(&mut *session)
             .run()?;
         self.write_nonce(session, nonce_key, &hash, &core)?;
+        self.add_mentioned(session, access, entry, &thread, request.content, clock)?;
         let mut audit_id = self.forum_key();
         audit_id.insert("event", REPLY_CREATED);
         audit_id.insert("thread", &thread.id);
@@ -1629,8 +1773,14 @@ impl Store<'_> {
     ) -> MongoResult<Reply> {
         if !valid_thread_id(request.thread)
             || !super::valid_id(request.nonce)
-            || (request.pinned.is_none() && request.locked.is_none() && request.archived.is_none())
+            || (request.pinned.is_none()
+                && request.locked.is_none()
+                && request.archived.is_none()
+                && request.invitable.is_none())
         {
+            return Ok(Err(Failure::Invalid));
+        }
+        if request.invitable.is_some() && thread.invitable.is_none() {
             return Ok(Err(Failure::Invalid));
         }
         let mut manages = false;
@@ -1639,7 +1789,8 @@ impl Store<'_> {
                 return Ok(Err(Failure::Invalid));
             }
             manages = text_threads::holds(access, entry, roles::MANAGE_THREADS)?;
-            if !manages && (request.locked.is_some() || thread.author != access.member) {
+            let moderates = request.locked.is_some() || request.invitable.is_some();
+            if !manages && (moderates || thread.author != access.member) {
                 return Ok(Err(Failure::Denied));
             }
         }
@@ -1648,6 +1799,7 @@ impl Store<'_> {
             request.pinned,
             request.locked,
             request.archived,
+            request.invitable,
         )?;
         let nonce_key = self.nonce_key("update", request.thread, access.member, request.nonce);
         let seen = self.counter(session)?;
@@ -1676,6 +1828,9 @@ impl Store<'_> {
                 || request
                     .archived
                     .is_some_and(|value| response["thread"]["archived"].as_bool() != Some(value))
+                || request
+                    .invitable
+                    .is_some_and(|value| response["thread"]["invitable"].as_bool() != Some(value))
             {
                 return Err(corrupt());
             }
@@ -1689,7 +1844,7 @@ impl Store<'_> {
         if thread.text
             && thread.archived
             && request.archived == Some(false)
-            && !self.thread_has_room(session, &entry.id)?
+            && !self.can_reopen(session, access, &thread)?
         {
             return Ok(Err(Failure::TooMany));
         }
@@ -1710,6 +1865,8 @@ impl Store<'_> {
         if let Some(archived) = request.archived {
             thread.archived = archived;
         }
+        let invited = thread.invitable;
+        thread.invitable = request.invitable.or(thread.invitable);
         thread.revision = thread.revision.checked_add(1).ok_or_else(corrupt)?;
         let order = seen.checked_add(1).ok_or_else(corrupt)?;
         let clock = DateTime::now();
@@ -1718,6 +1875,9 @@ impl Store<'_> {
                 .timestamp_millis()
                 .max(thread.activity_at.timestamp_millis()),
         );
+        if before[2] && !thread.archived {
+            thread.restart(now);
+        }
         let summary = self.thread_value(&thread)?;
         let core = json!({"ok": true, "thread": summary});
         self.advance(session, seen, doc! {"next": 1_i64})?;
@@ -1739,6 +1899,20 @@ impl Store<'_> {
         audit_id.insert("event", THREAD_UPDATED);
         audit_id.insert("thread", &thread.id);
         audit_id.insert("revision", thread.revision);
+        let mut detail = doc! {
+            "pinned": thread.pinned,
+            "locked": thread.locked,
+            "archived": thread.archived,
+            "visibility": thread.visibility.as_str()
+        };
+        if let Some(invitable) = thread.invitable {
+            detail.insert("invitable", invitable);
+        }
+        detail.extend(
+            thread
+                .auto_archive
+                .map_or_else(Document::new, AutoArchive::fields),
+        );
         self.write_audit_outbox(
             session,
             audit_id,
@@ -1748,23 +1922,30 @@ impl Store<'_> {
             access.generation,
             &entry.id,
             &thread.id,
-            doc! {
-                "pinned": thread.pinned,
-                "locked": thread.locked,
-                "archived": thread.archived,
-                "visibility": thread.visibility.as_str()
-            },
+            detail,
             clock,
             now,
         )?;
         let after = [thread.pinned, thread.locked, thread.archived];
-        let changes = ["pinned", "locked", "archived"]
+        let mut changes = ["pinned", "locked", "archived"]
             .into_iter()
             .zip(before.into_iter().zip(after))
             .filter(|(_, (old, new))| old != new)
             .map(|(key, (old, new))| audit_log::Change::new(key, Some(old), Some(new)))
             .collect::<Vec<_>>();
-        if !changes.is_empty() {
+        if thread.invitable.is_some() {
+            if thread.invitable != invited {
+                changes.push(audit_log::Change::new(
+                    "invitable",
+                    invited,
+                    thread.invitable,
+                ));
+            }
+            if manages && thread.author != access.member {
+                let place = (entry.id.as_str(), thread.id.as_str());
+                self.log_private(session, access.member, place, changes)?;
+            }
+        } else if !changes.is_empty() {
             let entry = audit_log::Entry {
                 action: audit_log::Action::ThreadUpdate,
                 actor: Some(access.member),

@@ -11,7 +11,7 @@ use super::{
     ClientSession, Document, Failure, Member, MongoResult, Reply, Scope, Store,
 };
 use crate::valid_discord_id;
-use intercord_storage::admission::Membership;
+use intercord_storage::{admission::Membership, roles::Config};
 use mongodb::bson::doc;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -30,18 +30,22 @@ pub(super) struct DiscordMessages {
     limit: i64,
     #[serde(default, deserialize_with = "optional_non_null")]
     before: Option<String>,
+    /// A gateway that can pass on whom a message mentions asks for it. An older
+    /// one gets the empty fields that it knows.
+    #[serde(default)]
+    mentions: bool,
 }
 
-request!(DiscordMessages, "discord_messages", optional: ["before"],
-    example: {"session":"b".repeat(64), "channel":"123", "limit":4, "before":"456"});
+request!(DiscordMessages, "discord_messages", optional: ["before", "mentions"],
+    example: {"session":"b".repeat(64), "channel":"123", "limit":4, "before":"456", "mentions":true});
 
 pub(super) struct DiscordChannel(String);
 
 impl Policy for DiscordChannel {
     const ACCESS: Access = Access::Permission;
-    type Granted = String;
+    type Granted = (String, Config);
 
-    fn check(&self, ctx: &mut Context<'_>) -> MongoResult<Result<String, Failure>> {
+    fn check(&self, ctx: &mut Context<'_>) -> MongoResult<Result<(String, Config), Failure>> {
         let config = ctx.roles()?;
         let mut matched = config
             .channels
@@ -55,7 +59,7 @@ impl Policy for DiscordChannel {
         };
         Ok(TextChannel::read(&channel)
             .check_channel(ctx, config)?
-            .map(|_| channel))
+            .map(|granted| (channel, granted.config)))
     }
 }
 
@@ -84,7 +88,11 @@ impl MemberCommand for DiscordMessages {
         DiscordChannel(input.channel.clone())
     }
 
-    fn run(input: &Self, ctx: &mut Context<'_>, channel: String) -> MongoResult<Reply> {
+    fn run(
+        input: &Self,
+        ctx: &mut Context<'_>,
+        (channel, config): (String, Config),
+    ) -> MongoResult<Reply> {
         let ids = MessageIds::new(ctx.store.scope, &channel);
         let before = match &input.before {
             Some(raw) => {
@@ -96,30 +104,37 @@ impl MemberCommand for DiscordMessages {
             }
             None => None,
         };
-        let page = ctx
+        let mut page = ctx
             .store
             .newest_messages(ctx.session, &channel, before, input.limit)?;
-        let authors = ctx.store.discord_authors(ctx.session, &page)?;
+        if input.mentions {
+            let numbered = page.iter_mut().map(|(seq, message)| (*seq, message));
+            ctx.store
+                .add_mentions(ctx.session, &channel, &config, numbered.collect())?;
+        }
+        let people = ctx.store.discord_people(ctx.session, &page)?;
         let parents = ctx
             .store
             .discord_parents(ctx.session, &channel, &ids, &page)?;
+        let sequences = page.iter().map(|(seq, _)| *seq).collect();
+        let pinned = ctx.store.pinned_among(ctx.session, &channel, &sequences)?;
         let messages = page
             .into_iter()
-            .map(|(seq, message)| {
-                let author = authors.get(&message.author_id).ok_or_else(corrupt)?;
+            .map(|(seq, mut message)| {
+                message.pinned = pinned.contains(&seq);
                 let parent = message
                     .reply_to
                     .map(|parent| parents.get(&parent.0).copied().ok_or_else(corrupt))
                     .transpose()?;
                 let id = ids.id(message.created, seq)?;
-                Ok(discord_message(
+                discord_message(
                     ctx.store.scope,
                     &input.channel,
                     id,
                     message,
-                    author,
+                    &people,
                     parent,
-                ))
+                )
             })
             .collect::<MongoResult<Vec<_>>>()?;
         Ok(Ok(json!({"ok":true, "messages":messages})))
@@ -156,16 +171,21 @@ impl Store<'_> {
         Ok(tombstone.filter(|_| !ambiguous))
     }
 
-    fn discord_authors(
+    /// The authors and the members whom the page mentions.
+    fn discord_people(
         &self,
         session: &mut ClientSession,
         page: &[(i64, Message)],
     ) -> MongoResult<BTreeMap<String, Value>> {
-        let authors: BTreeSet<_> = page
+        let mentions = page
             .iter()
-            .map(|(_, message)| message.author_id.as_str())
+            .filter_map(|(_, message)| message.mentions.as_ref());
+        let ids: BTreeSet<_> = page
+            .iter()
+            .map(|(_, message)| &message.author_id)
+            .chain(mentions.flat_map(|mentions| &mentions.members))
             .collect();
-        let keys: Vec<_> = authors
+        let keys: Vec<_> = ids
             .iter()
             .map(|id| {
                 rows::member_key(Member {
@@ -258,9 +278,19 @@ fn discord_message(
     channel: &str,
     id: u64,
     message: Message,
-    author: &Value,
+    people: &BTreeMap<String, Value>,
     parent: Option<(u64, bool)>,
-) -> Value {
+) -> MongoResult<Value> {
+    let person = |id: &String| people.get(id).ok_or_else(corrupt);
+    let author = person(&message.author_id)?;
+    let named = message.mentions.unwrap_or_default();
+    let mentions = named.members.iter().map(person);
+    let mentions = mentions.collect::<MongoResult<Vec<_>>>()?;
+    let roles = named
+        .roles
+        .iter()
+        .map(|role| scoped_id(scope, "role", role));
+    let roles: Vec<_> = roles.collect();
     let attachments: Vec<_> = message.attachments.iter().map(|file| json!({
         "id":scoped_id(scope, "attachment", &file.id), "filename":file.filename,
         "size":file.size, "content_type":file.content_type, "intercord_id":file.id,
@@ -268,8 +298,8 @@ fn discord_message(
     })).collect();
     let mut row = json!({"id":id.to_string(), "channel_id":channel, "author":author,
         "content":message.content, "timestamp":message.created_at, "edited_timestamp":message.edited_at,
-        "tts":false, "type":0, "flags":0, "pinned":false, "mentions":[], "mention_roles":[],
-        "mention_everyone":false, "embeds":[], "attachments":attachments, "intercord_id":message.id});
+        "tts":false, "type":0, "flags":0, "pinned":message.pinned, "mentions":mentions, "mention_roles":roles,
+        "mention_everyone":named.everyone, "embeds":[], "attachments":attachments, "intercord_id":message.id});
     if let Some((parent_id, deleted)) = parent {
         row["type"] = json!(19);
         row["message_reference"] = json!({"type":0, "guild_id":scoped_id(scope, "community", scope.community_id),
@@ -278,15 +308,16 @@ fn discord_message(
             row["referenced_message"] = Value::Null;
         }
     }
-    row
+    Ok(row)
 }
 
 #[cfg(test)]
 #[test]
-fn widest_discord_page_fits_under_900_kib() {
+fn widest_discord_page_fits_its_reply_limits() {
     use super::{
         attachment,
         chat::{MessageId, MAX_CONTENT_CHARS},
+        mentions::Mentions,
         DateTime,
     };
 
@@ -304,31 +335,36 @@ fn widest_discord_page_fits_under_900_kib() {
     let widest = serde_json::from_value(json!({"username":"a".repeat(32),
         "global_name":"🟩".repeat(32), "avatar":format!("a_{}", "0".repeat(32))}))
     .unwrap();
-    let author = person(
-        scope,
-        &format!("m_{}", "a".repeat(43)),
-        Some(u64::MAX.to_string()),
-        Some(&widest),
-    );
-    let messages: Vec<_> = (0..PAGE).map(|n| {
+    let member = format!("m_{}", "a".repeat(43));
+    let person = person(scope, &member, Some(u64::MAX.to_string()), Some(&widest));
+    let people = BTreeMap::from([(member.clone(), person)]);
+    // Discord's IDs have 17 digits or more, so `<@id>` takes 20 characters. A
+    // reply mentions one more member.
+    let members = MAX_CONTENT_CHARS / 20 + 1;
+    let page = |named: usize| {
+        (0..PAGE).map(|n| {
         let seq = i64::MAX - n;
         let at = "2154-05-15T07:35:11.999Z";
         let message = Message {
-            id:format!("msg-{seq}"), author_id:String::new(), content:"🟩".repeat(MAX_CONTENT_CHARS),
+            id:format!("msg-{seq}"), author_id:member.clone(), content:"🟩".repeat(MAX_CONTENT_CHARS),
             created_at:at.into(), created:DateTime::from_millis(0), edited_at:Some(at.into()),
-            reply_to:Some(MessageId(seq - 1)), parent_deleted:true, reactions:vec![], pinned:false, mentions:None,
+            reply_to:Some(MessageId(seq - 1)), parent_deleted:true, reactions:vec![], pinned:false, poll:None,
+            mentions:Some(Mentions { everyone:true, members:vec![member.clone(); named], roles:vec![] }),
             attachments:(0..attachment::MAX_REFERENCES).map(|file| attachment::Reference::from_document(&doc! {
                 "id":format!("att-{file:0>64}"), "filename":"🟩".repeat(attachment::MAX_FILENAME),
                 "contentType":"🟩".repeat(attachment::MAX_CONTENT_TYPE), "size":attachment::MAX_BYTES as i64,
                 "sha256":"f".repeat(64)
             }).unwrap()).collect(),
         };
-        discord_message(scope, "1152921504606846976", u64::MAX, message, &author, Some((u64::MAX, true)))
-    }).collect();
-    let bytes = serde_json::to_vec(&json!({"ok":true, "messages":messages}))
-        .unwrap()
-        .len();
-    assert!(bytes < 900 * 1024, "{bytes} bytes");
+        discord_message(scope, "1152921504606846976", u64::MAX, message, &people, Some((u64::MAX, true))).unwrap()
+    }).collect::<Vec<_>>()
+    };
+    // A gateway that does not ask for mentions takes 1 MiB, others take 5 MiB.
+    for (named, limit) in [(0, 900 * 1024), (members, 3 * 1024 * 1024)] {
+        let reply = json!({"ok":true, "messages":page(named)});
+        let bytes = serde_json::to_vec(&reply).unwrap().len();
+        assert!(bytes < limit, "{bytes} bytes with {named} mentions");
+    }
 }
 
 #[cfg(test)]

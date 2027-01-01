@@ -7,8 +7,10 @@ import { MAX_MESSAGE_ATTACHMENTS } from "./attachment";
 import { type Connection, createChat } from "./chat";
 import { createDesktopMembership, type Sender } from "./desktopMembership";
 import { publicLookup, requestJson, TIMEOUT_MS } from "./hostTransport";
+import { validThreadId } from "./forum";
 import { identityLab } from "./identityLab";
 import { lab } from "./lab";
+import { threadTarget } from "./live";
 import { liveBridge } from "./liveBridge";
 import type { AuditQuery } from "./membershipAudit";
 import type { SearchQuery } from "./membershipSearch";
@@ -139,13 +141,13 @@ export async function memberSearch({ sender }: Event, visit: string, fields: Sea
     return membership.search(sender, visit, fields);
 }
 
-export async function readState({ sender }: Event, visit: string) {
-    return membership.readState(sender, visit);
+export async function readState({ sender }: Event, visit: string, mentions?: boolean) {
+    return membership.readState(sender, visit, mentions === true);
 }
 
 // The core checks the revision and every mark before it sends them.
-export async function markRead({ sender }: Event, visit: string, revision: number, marks: unknown) {
-    return membership.markRead(sender, visit, revision, marks as ReadMark[]);
+export async function markRead({ sender }: Event, visit: string, revision: number, marks: unknown, mentions?: boolean) {
+    return membership.markRead(sender, visit, revision, marks as ReadMark[], mentions === true);
 }
 
 export async function ownerChannels({ sender }: Event, visit: string) {
@@ -359,7 +361,7 @@ export function unwatch({ sender }: { sender: Sender; }, key: string) {
 }
 
 export function watchDirectory({ sender }: { sender: Sender; }, key: string, visit: string,
-    origin: string, id: string, follow: { reads?: boolean; unread?: boolean; typing?: boolean; } = {}) {
+    origin: string, id: string, follow: { reads?: boolean; unread?: boolean; mentions?: boolean; typing?: boolean; threads?: boolean; } = {}) {
     if (typeof key !== "string" || !/^[a-f0-9-]{36}$/.test(key) || typeof visit !== "string" ||
         !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(visit) ||
         typeof origin !== "string" || typeof id !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(id) || !record(follow)) {
@@ -368,7 +370,7 @@ export function watchDirectory({ sender }: { sender: Sender; }, key: string, vis
     if (new URL(origin).protocol !== "https:") throw new Error("Invalid directory origin");
     const bridge = liveBridge((query, handlers) => membership.watch(sender, visit,
         `/v1/communities/${id}/channels/live${query}`, handlers), {
-        reads: follow.reads === true, unread: follow.unread === true, typing: follow.typing === true
+        reads: follow.reads === true, unread: follow.unread === true, mentions: follow.mentions === true, typing: follow.typing === true, threads: follow.threads === true
     });
     let lease: ReturnType<typeof setTimeout>;
     function stop() {
@@ -412,6 +414,24 @@ export async function nextMessages({ sender }: { sender: Sender; }, key: string,
 
 export function unwatchMessages({ sender }: { sender: Sender; }, key: string, channel: string) {
     directoryWatches.get(sender)?.get(key)?.unwatchMessages(channel);
+}
+
+// The same for a private thread that is open in place of its channel.
+function watchedThread(thread: string) {
+    if (!validThreadId(thread)) throw new Error("Invalid thread subscription");
+    return threadTarget(thread);
+}
+
+export async function watchThread({ sender }: { sender: Sender; }, key: string, thread: string) {
+    return directoryWatches.get(sender)?.get(key)?.watchMessages(watchedThread(thread)) ?? "closed" as const;
+}
+
+export async function nextThread({ sender }: { sender: Sender; }, key: string, thread: string) {
+    return directoryWatches.get(sender)?.get(key)?.nextMessages(watchedThread(thread)) ?? "closed" as const;
+}
+
+export async function unwatchThread({ sender }: { sender: Sender; }, key: string, thread: string) {
+    directoryWatches.get(sender)?.get(key)?.unwatchMessages(watchedThread(thread));
 }
 
 // Who types in the open channel, on the same socket, and that this member does.
@@ -475,7 +495,26 @@ export async function forumUpdate(event: Event, address: string, origin: string,
     if (visit !== undefined && (typeof visit !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(visit))) {
         throw new Error("Invalid forum update request");
     }
-    return client(event, visit, address).forumUpdate(address, origin, id, channelId, threadId, input);
+    return reportLimit(client(event, visit, address).forumUpdate(address, origin, id, channelId, threadId, input));
+}
+
+export async function threadMembers(event: Event, address: string, origin: string, id: string, channelId: string, threadId: string, visit: string) {
+    return reportLimit(membership.chat(event.sender, visit, address).threadMembers(address, origin, id, channelId, threadId));
+}
+
+export async function threadMembership(event: Event, address: string, origin: string, id: string, channelId: string, threadId: string, visit: string, member: string) {
+    return reportLimit(membership.chat(event.sender, visit, address).threadMembership(address, origin, id, channelId, threadId, member));
+}
+
+export async function threadMember(event: Event, address: string, origin: string, id: string, channelId: string, threadId: string, visit: string, member: string,
+    present: boolean, change: unknown) {
+    // Anything else must not turn an invite into a removal.
+    if (typeof present !== "boolean") throw new Error("Invalid thread member change");
+    return reportLimit(membership.chat(event.sender, visit, address).threadMember(address, origin, id, channelId, threadId, member, present, change));
+}
+
+export async function threadLeave(event: Event, address: string, origin: string, id: string, channelId: string, threadId: string, visit: string, requestId: string) {
+    return reportLimit(membership.chat(event.sender, visit, address).threadLeave(address, origin, id, channelId, threadId, requestId));
 }
 
 export async function attachmentUpload(event: Event, address: string, origin: string, id: string, channelId: string, input: unknown, visit?: string) {
@@ -521,8 +560,28 @@ export async function pin(event: Event, address: string, origin: string, id: str
     return reportLimit(client(event, visit, address).pin(address, origin, id, channelId, messageId, pinned));
 }
 
+export async function pollCreate(event: Event, address: string, origin: string, id: string, channelId: string, visit: string, poll: unknown, nonce: string) {
+    return reportLimit(client(event, visit, address).pollCreate(address, origin, id, channelId, poll, nonce));
+}
+
+export async function pollEnd(event: Event, address: string, origin: string, id: string, channelId: string, visit: string, messageId: string) {
+    return reportLimit(client(event, visit, address).pollEnd(address, origin, id, channelId, messageId));
+}
+
+export async function pollVote(event: Event, address: string, origin: string, id: string, channelId: string, visit: string, messageId: string, answers: unknown) {
+    return reportLimit(client(event, visit, address).pollVote(address, origin, id, channelId, messageId, answers));
+}
+
 export async function react(event: Event, address: string, origin: string, id: string, channelId: string, messageId: string, emoji: unknown, reacted: boolean, visit?: string) {
     return reportLimit(client(event, visit, address).react(address, origin, id, channelId, messageId, emoji, reacted === true));
+}
+
+export async function reactors(event: Event, address: string, origin: string, id: string, channelId: string, messageId: string, emoji: unknown, after?: string, visit?: string) {
+    return reportLimit(client(event, visit, address).reactors(address, origin, id, channelId, messageId, emoji, after));
+}
+
+export async function removeReactions(event: Event, address: string, origin: string, id: string, channelId: string, messageId: string, nonce: string, emoji?: unknown, member?: unknown, visit?: string) {
+    return reportLimit(client(event, visit, address).removeReactions(address, origin, id, channelId, messageId, nonce, emoji, member));
 }
 
 export async function remove(event: Event, address: string, origin: string, id: string, channelId: string, messageId: string, messageDiscordId?: string, visit?: string, nonce?: string) {
