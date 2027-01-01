@@ -30,6 +30,7 @@ defmodule Intercord.Gateway.Member.DiscordApi do
   def dispatch(conn, config, method, {:discord, "guilds/" <> path}) do
     case {method, String.split(path, "/")} do
       {"GET", [guild]} -> DiscordGuild.read(conn, config, guild)
+      {"PATCH", [guild]} -> DiscordGuild.change(conn, config, guild)
       {_, [guild, "emojis" | ids]} -> Emoji.dispatch(conn, config, method, guild, ids)
       {_, [guild, "stickers" | ids]} -> Stickers.dispatch(conn, config, method, guild, ids)
       {"PATCH", [guild, "roles", role]} -> RoleIcons.change(conn, config, guild, role)
@@ -44,7 +45,7 @@ defmodule Intercord.Gateway.Member.DiscordApi do
   def query?(_, _), do: false
 
   @impl true
-  def changes, do: Emoji.changes() ++ RoleIcons.changes() ++ Stickers.changes()
+  def changes, do: Emoji.changes() ++ RoleIcons.changes() ++ Stickers.changes() ++ [{"PATCH", {:discord, "guilds/:id"}, :keeps_voice}]
 
   defp page(conn, config, channel) do
     with {:ok, session} <- bearer(conn),

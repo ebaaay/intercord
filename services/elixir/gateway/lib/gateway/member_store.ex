@@ -96,6 +96,9 @@ defmodule Intercord.Gateway.MemberStore do
   @doc "Whether messages can have stickers. `:unknown` as for pins."
   def message_stickers?, do: :persistent_term.get({__MODULE__, :message_stickers}, :unknown)
 
+  @doc "Whether the worker keeps a banner. `:unknown` as for pins."
+  def banner?, do: :persistent_term.get({__MODULE__, :banner}, :unknown)
+
   def message_mentions?, do: :persistent_term.get({__MODULE__, :message_mentions}, :unknown)
   def mention_counts?, do: :persistent_term.get({__MODULE__, :mention_counts}, :unknown)
   def message_window?, do: :persistent_term.get({__MODULE__, :message_window}, :unknown)
@@ -279,6 +282,7 @@ defmodule Intercord.Gateway.MemberStore do
     :persistent_term.erase({__MODULE__, :expressions})
     :persistent_term.erase({__MODULE__, :stickers})
     :persistent_term.erase({__MODULE__, :message_stickers})
+    :persistent_term.erase({__MODULE__, :banner})
     Process.flag(:trap_exit, true)
     send(self(), :connect)
 
@@ -464,6 +468,7 @@ defmodule Intercord.Gateway.MemberStore do
         :persistent_term.put({__MODULE__, :expressions}, ping["expressions"] === 1)
         :persistent_term.put({__MODULE__, :stickers}, ping["stickers"] === 1)
         :persistent_term.put({__MODULE__, :message_stickers}, ping["messageStickers"] === 1)
+        :persistent_term.put({__MODULE__, :banner}, ping["communityBanner"] === 1)
         {:noreply, next(%{state | deadlines: ping["deadlines"] == 1, told: nil})}
 
       _ ->
@@ -539,7 +544,7 @@ defmodule Intercord.Gateway.MemberStore do
   defp request_limit(%{op: op}) when op in ["attachment_upload", "attachment_get"],
     do: @max_attachment_request
 
-  defp request_limit(%{op: "icon_set"}), do: 2 * 1024 * 1024
+  defp request_limit(%{op: op}) when op in ["icon_set", "banner_set"], do: 2 * 1024 * 1024
   # The largest picture as base64, and the words.
   defp request_limit(%{op: "sticker_add"}), do: 768 * 1024
 
@@ -552,7 +557,7 @@ defmodule Intercord.Gateway.MemberStore do
 
   defp reply_limit(%{op: op}) when op in ["directory", "discord_guild"], do: @max_directory_reply
   defp reply_limit(%{op: "discord_messages"}), do: @max_discord_page
-  defp reply_limit(%{op: "icon_get"}), do: 2 * 1024 * 1024
+  defp reply_limit(%{op: op}) when op in ["icon_get", "banner_get"], do: 2 * 1024 * 1024
   defp reply_limit(_), do: @max_reply
 
   # The current command may have been carried out. The waiting ones were not.
@@ -572,6 +577,7 @@ defmodule Intercord.Gateway.MemberStore do
     :persistent_term.erase({__MODULE__, :expressions})
     :persistent_term.erase({__MODULE__, :stickers})
     :persistent_term.erase({__MODULE__, :message_stickers})
+    :persistent_term.erase({__MODULE__, :banner})
     if state.port && Port.info(state.port), do: Port.close(state.port)
 
     state =

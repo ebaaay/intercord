@@ -1,6 +1,6 @@
 defmodule Intercord.Gateway.Member.Expressions do
   @moduledoc """
-  What changes of emoji, stickers and role icons have in common.
+  What changes of emoji, stickers, role icons and the banner have in common.
 
   There is one thumbnail process for everybody. So the worker says first whether
   the member may make the change, and only then is a picture read and cleaned. The
@@ -9,7 +9,7 @@ defmodule Intercord.Gateway.Member.Expressions do
 
   alias Intercord.Gateway.{LiveFeed, MemberStore, Thumbnails, UploadSlots}
   alias Intercord.Gateway.Member.{Mentions, Pictures}
-  import Intercord.Gateway.MemberGateway, only: [announce_change: 2, bearer: 1, body: 2, expression_body: 1]
+  import Intercord.Gateway.MemberGateway, only: [announce_change: 2, bearer: 1, body: 2, expression_body: 1, banner_body: 1]
   import Intercord.Gateway.MemberProof, only: [snowflake?: 1]
 
   # As Discord, for the file of an emoji or a role icon.
@@ -68,6 +68,9 @@ defmodule Intercord.Gateway.Member.Expressions do
   @doc "As `body/1`, for a request without a picture, which takes no upload place."
   def small_body(conn, most \\ @max_fields), do: conn |> body(most) |> fields()
 
+  @doc "As `body/1`, for the picture of a banner."
+  def large_body(conn), do: conn |> banner_body() |> fields()
+
   defp fields({:error, code}) when code in [415, 422], do: {:error, 400}
   defp fields(result), do: result
 
@@ -75,15 +78,22 @@ defmodule Intercord.Gateway.Member.Expressions do
   The cleaned picture of Discord's `data:` text, as the worker takes it, and the
   SHA-256 of the upload. Nothing else of the upload is kept.
   """
-  def picture(data, change, config) do
-    with {:ok, bytes} <- upload(data, @max_upload), do: file(bytes, change, config, {@max_upload, @side})
+  def picture(data, change, config, {most, side} \\ {@max_upload, @side}) do
+    with {:ok, bytes} <- upload(data, most), do: file(bytes, change, config, {most, side})
   end
 
-  @doc "As `picture/3`, for an upload that came as a file."
+  @doc "As `picture/4`, for an upload that came as a file."
   def file(bytes, change, config, {most, side}) do
     with true <- byte_size(bytes) in 1..most || {:error, 400},
-         {:ok, %{type: type, bytes: output}} <- clean(bytes, change, config, side) do
-      {:ok, %{type: type, data: Base.encode64(output), source: digest(bytes)}}
+         {:ok, %{type: type, bytes: output} = made} <- clean(bytes, change, config, side) do
+      {:ok,
+       %{
+         type: type,
+         width: made.width,
+         height: made.height,
+         data: Base.encode64(output),
+         source: digest(bytes)
+       }}
     else
       # Refused, or no result although the service had it.
       {:error, 422} -> {:error, 400}

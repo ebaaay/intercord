@@ -32,6 +32,7 @@ defmodule Intercord.Gateway.Member.ChangesTest do
     {"POST", {:discord, "guilds/:id/stickers"}, :keeps_voice},
     {"PATCH", {:discord, "guilds/:id/stickers/:id"}, :keeps_voice},
     {"DELETE", {:discord, "guilds/:id/stickers/:id"}, :keeps_voice},
+    {"PATCH", {:discord, "guilds/:id"}, :keeps_voice},
     {"PUT", {:community, "/automod"}, :keeps_voice},
     {"POST", {:community, "/channel-settings"}, :keeps_voice},
     {"PATCH", {:community, "/channel-settings/:id"}, :channels},
@@ -231,6 +232,7 @@ defmodule Intercord.Gateway.Member.ChangesTest do
     emojis = %{emojis: [%{id: "123", name: "retro", animated: false}], canAdd: true, me: user}
     sticker = %{id: "123", name: "Cat", tags: "cat", description: nil}
     stickers = %{stickers: [sticker], canAdd: true, me: user}
+    settings = %{revision: 1, name: "Retro", description: nil, direct: true, banner: sha("old") |> binary_part(0, 32)}
     reacted = %{changed: true, reactions: [%{emoji: "👍", count: 1, me: true}]}
     reactions = "/channels/:id/messages/:id/reactions"
     pin_replies = [%{changed: true}]
@@ -280,6 +282,8 @@ defmodule Intercord.Gateway.Member.ChangesTest do
        asked ++ [stickers, %{sticker: "123", changed: true, retry: false}], :told},
       {"DELETE", {:discord, "guilds/:id/stickers/:id"}, nil,
        asked ++ [stickers, %{sticker: "123", changed: false, retry: false}], :not_told},
+      {"PATCH", {:discord, "guilds/:id"}, %{banner: nil},
+       asked ++ [settings, %{banner: nil, changed: true, retry: false}], :told},
       {"PUT", {:community, "/automod"}, %{revision: 1, rules: [], request_id: "r"},
        asked ++ [%{revision: 2, retry: false}], :not_told},
       {"POST", {:community, "/channel-settings"}, %{name: "News", type: "text", parent: nil, request_id: "c"},
@@ -332,7 +336,7 @@ defmodule Intercord.Gateway.Member.ChangesTest do
   # Another member is in a call while the request runs. Each reply is a worker
   # answer, or `nil` when it never comes.
   defp offer_pictures do
-    names = [:expressions, :stickers]
+    names = [:expressions, :stickers, :banner]
     for name <- names, do: :persistent_term.put({MemberStore, name}, true)
     on_exit(fn -> for name <- names, do: :persistent_term.erase({MemberStore, name}) end)
   end

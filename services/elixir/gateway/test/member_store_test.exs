@@ -206,13 +206,16 @@ defmodule Intercord.Gateway.MemberStoreTest do
     fake(store(), true)
     # 1,100,000 bytes as base64, with the other fields.
     size = 4 * div(1_100_000 + 2, 3) + 500
-    assert {:ok, %{"fill" => fill}} = MemberStore.request(%{op: "icon_get", bytes: size})
-    assert byte_size(fill) > size - 100
 
-    command = %{op: "icon_set", image: String.duplicate("A", size)}
-    assert {:ok, %{"length" => length}} = MemberStore.request(command)
-    assert length > size
-    assert MemberStore.request(%{command | op: "echo"}) == {:error, 413}
+    for {get, set} <- [{"icon_get", "icon_set"}, {"banner_get", "banner_set"}] do
+      assert {:ok, %{"fill" => fill}} = MemberStore.request(%{op: get, bytes: size})
+      assert byte_size(fill) > size - 100
+
+      command = %{op: set, image: String.duplicate("A", size)}
+      assert {:ok, %{"length" => length}} = MemberStore.request(command)
+      assert length > size
+      assert MemberStore.request(%{command | op: "echo"}) == {:error, 413}
+    end
   end
 
   test "the largest sticker fits" do
@@ -566,6 +569,7 @@ defmodule Intercord.Gateway.MemberStoreTest do
       :persistent_term.erase({MemberStore, :expressions})
       :persistent_term.erase({MemberStore, :stickers})
       :persistent_term.erase({MemberStore, :message_stickers})
+      :persistent_term.erase({MemberStore, :banner})
     end)
     started("icon")
 
@@ -587,7 +591,8 @@ defmodule Intercord.Gateway.MemberStoreTest do
           MemberStore.message_window?(),
           MemberStore.expressions?(),
           MemberStore.stickers?(),
-          MemberStore.message_stickers?()
+          MemberStore.message_stickers?(),
+          MemberStore.banner?()
         ],
         &(&1 == known)
       )
@@ -606,6 +611,7 @@ defmodule Intercord.Gateway.MemberStoreTest do
     assert MemberStore.expressions?() == :unknown
     assert MemberStore.stickers?() == :unknown
     assert MemberStore.message_stickers?() == :unknown
+    assert MemberStore.banner?() == :unknown
     assert MemberStore.pins?() == :unknown
     assert MemberStore.polls?() == :unknown
     assert MemberStore.private_threads?() == :unknown

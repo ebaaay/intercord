@@ -169,11 +169,12 @@ defmodule Intercord.Gateway.WorkerLineTest do
     a = String.duplicate("a", 64)
 
     lanes = %{
-      long: ~w(attachment_get attachment_upload audit_log directory discord_guild emoji_add emoji_get) ++ ~w(role_icon_get role_icon_set search),
+      long: ~w(attachment_get attachment_upload audit_log banner_get banner_set directory discord_guild emoji_add emoji_get) ++
+          ~w(role_icon_get role_icon_set search sticker_add sticker_get),
       read:
         ~w(bans channel_permissions channel_settings channels discord_messages editable_settings emojis forum_list) ++
           ~w(forum_thread forum_thread_page history history_page invites message_page message_window ownership reactors) ++
-          ~w(read_state role_settings roles timeouts),
+          ~w(read_state role_settings roles stickers timeouts),
       short:
         ~w(auth emoji_remove emoji_rename forum_post forum_reply leave mark_read message_delete message_edit post react renew revoke) ++
           ~w(transfer_ownership voice_admit)

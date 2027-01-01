@@ -264,7 +264,7 @@ defmodule Intercord.Gateway.MemberGateway do
       ["", "role-settings" | _] -> {:ok, RoleChanges}
       ["", "settings", "icon"] -> {:ok, Icon}
       ["", "icon" | _] -> {:ok, Icon}
-      ["", name | _] when name in ["emojis", "role-icons", "stickers"] -> {:ok, Pictures}
+      ["", name | _] when name in ["banner", "emojis", "role-icons", "stickers"] -> {:ok, Pictures}
       ["", "settings" | _] -> {:ok, Settings}
       ["", "voice" | _] -> {:ok, Voice}
       ["", "attachments" | _] -> {:ok, Attachments}
@@ -703,7 +703,10 @@ defmodule Intercord.Gateway.MemberGateway do
   @doc "An emoji or a role icon: 256 KiB as base64 and a few more fields. nginx has the same limit."
   def expression_body(conn), do: read(conn, &RequestBody.read_slowly(&1, 512 * 1024, 45_000))
 
-  @doc "The fields of a form with a file, which has at most 512 KiB. nginx has the same limit."
+  @doc "A banner: 512 KiB as base64. nginx has the same limit, also for the form of a sticker."
+  def banner_body(conn), do: read(conn, &RequestBody.read_slowly(&1, 720 * 1024, 45_000))
+
+  @doc "The fields of a form with a file, which has at most 512 KiB."
   def form_body(conn) do
     with [type] <- get_req_header(conn, "content-type"),
          {:ok, "multipart", "form-data", %{"boundary" => boundary}} <- Plug.Conn.Utils.media_type(type) do

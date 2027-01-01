@@ -153,6 +153,23 @@ defmodule Intercord.Gateway.Member.DiscordGuildTest do
     assert another |> ask() |> respond_guild(%{guild: full}) |> json_response(200) == full
   end
 
+  test "the guild has a banner if the worker has one" do
+    key = {Intercord.Gateway.MemberStore, :banner}
+    :persistent_term.put(key, true)
+    on_exit(fn -> :persistent_term.erase(key) end)
+    member = "m_" <> random()
+
+    for {banner, status} <- [{%{"banner" => nil}, 200}, {%{"banner" => String.duplicate("a", 32)}, 200}, {%{}, 503}, {%{"banner" => "x"}, 503}] do
+      snap = Map.merge(fixture(member), banner)
+      :sys.replace_state(UploadSlots, &%{&1 | snapshots: %{}})
+      {task, digest} = ask(member)
+      answer(%{"op" => "discord_guild", "session" => digest, "guild" => "123", "banner" => true}, %{guild: snap})
+      body = json_response(Task.await(task), status)
+      if status == 200, do: assert(body == snap)
+      :sys.get_state(UploadSlots)
+    end
+  end
+
   test "roles have Discord's icon fields if the worker has them" do
     key = {Intercord.Gateway.MemberStore, :expressions}
     :persistent_term.put(key, true)

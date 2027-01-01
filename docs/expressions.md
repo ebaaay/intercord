@@ -1,4 +1,4 @@
-# Custom emoji, stickers and role icons
+# Custom emoji, stickers, role icons and the banner
 
 ## Emoji
 
@@ -119,16 +119,34 @@ there may send them.
 - A name mentions nobody and is not checked by automatic moderation, because the
   sender did not write it. The search finds a message without a text by the names.
 
+## The banner
+
+- `PATCH /api/v10/guilds/{guild}` with `banner`, an upload as for an emoji of at most
+  512 KiB, or null to remove it. It needs `MANAGE_GUILD`, before and after the picture
+  is made. Any other field is refused with 400, because the name, the description
+  and the picture beside the name have [routes of their own](server-design.md).
+- The answer has `id`, `name`, `description`, `icon` (null), `banner` and `intercord_id`.
+- What is kept has at most 512 by 512 pixels and the shape of the upload. Clients
+  show it about 240 pixels wide.
+- `banner`, its hash or null, is in `GET /api/v10/guilds/{guild}` and in the head of the
+  [member directory](member-directory.md).
+- `GET /v1/communities/{community}/banner/{hash}` answers members with the picture. Any
+  hash but the present one is a 404. Unlike the picture beside the name, strangers
+  do not get it.
+- `memberBanner` in the metadata has the same form as `memberEmoji`. Boosts are not
+  needed.
+
 ## What the host keeps
 
 Of each upload only the new picture, without metadata such as the place where a photo
-was taken, its SHA-256 and who added or changed it. The
-names, tags and descriptions of stickers stay in the audit rows. A removed picture is deleted from the community at once. Backups made before
+was taken, its SHA-256 and who added or changed it. The banner's SHA-256 before and
+after a change, and the names, tags and descriptions of stickers, stay in the audit
+rows. A removed picture is deleted from the community at once. Backups made before
 that still have it. Everything here stays when the member who added it leaves.
 
 ## In the desktop client
 
-The client does not offer stickers yet.
+The client does not offer stickers and the banner yet.
 
 - **When.** Only with `memberDiscordApi`, `memberMentions` and `memberEmoji` or
   `memberRoleIcons` in the metadata. Without them nothing changes.

@@ -200,7 +200,9 @@ const steps = {
             assert.equal(s.seen.at(-1), "community GET " + path);
             assert.equal(await reaches(signIn, "GET " + path), 404);
             for (const method of ["HEAD", "POST", "PATCH", "DELETE", "OPTIONS"]) {
-                assert.equal(await reaches(community, method + " " + path), 404);
+                // The banner.
+                if (method === "PATCH" && path.endsWith("/guilds/123")) assert.equal(await reaches(community, method + " " + path), "community");
+                else assert.equal(await reaches(community, method + " " + path), 404);
             }
         }
         for (const path of ["/api/v10/guilds/123/emojis", "/api/v10/guilds/123/emojis/7", "/api/v10/guilds/123/stickers", "/api/v10/guilds/123/stickers/7"]) {
@@ -515,7 +517,7 @@ const steps = {
         assert.equal((await call(community, base + "/icon/" + "a".repeat(32))).status, 200);
         assert.equal(s.seen.filter(line => line === "community PUT " + base + "/settings/icon").length, 1);
         for (const [method, path, most] of [["POST", "/api/v10/guilds/123/emojis", 512], ["PATCH", "/api/v10/guilds/123/roles/7", 512],
-            ["POST", "/api/v10/guilds/123/stickers", 720]]) {
+            ["POST", "/api/v10/guilds/123/stickers", 720], ["PATCH", "/api/v10/guilds/123", 720]]) {
             const add = size => call(community, path, { method, headers: { "content-length": size }, body: Buffer.alloc(size) });
             assert.equal((await add(most * 1024)).status, 200);
             assert.equal((await add(most * 1024 + 1)).status, 413);

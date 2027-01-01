@@ -26,7 +26,7 @@ function answer(text) {
             ...(mode === "icon" && { onboarding: 1 }),
             ...(["icon", "older"].includes(mode) && { messageActions: 1 }),
             ...(mode === "older" && { textThreads: { version: 1 } }),
-            ...(mode === "icon" && { communityIcon: 1, messagePins: 1, messagePolls: 1, textThreads: { version: 1, private: 1, rights: 1, messages: 1 }, messageMentions: 1, mentionCounts: 1, expressions: 1, stickers: 1, messageStickers: 1, attachmentDimensions: 1, discordMentions: 1, messageWindow: 1 })
+            ...(mode === "icon" && { communityIcon: 1, messagePins: 1, messagePolls: 1, textThreads: { version: 1, private: 1, rights: 1, messages: 1 }, messageMentions: 1, mentionCounts: 1, expressions: 1, stickers: 1, messageStickers: 1, communityBanner: 1, attachmentDimensions: 1, discordMentions: 1, messageWindow: 1 })
         });
     if (op === "exit") process.exit();
     if (["echo", "voice_admit", "post", "history", "directory", "roles", "read_state", "ownership"].includes(op)) reply({ ok: true, received: text, turn: ++turns });
@@ -35,8 +35,8 @@ function answer(text) {
         const { member, sign_in, active = true } = frame.command ?? frame;
         reply({ ok: true, active, member, ...(sign_in && { sign_in }) });
     }
-    if (["icon_set", "sticker_add"].includes(op)) reply({ ok: true, length: text.length });
-    if (["size", "icon_get", "discord_messages"].includes(op)) {
+    if (["icon_set", "banner_set", "sticker_add"].includes(op)) reply({ ok: true, length: text.length });
+    if (["size", "icon_get", "banner_get", "discord_messages"].includes(op)) {
         const empty = JSON.stringify({ ok: true, fill: "" }).length;
         reply({ ok: true, fill: "x".repeat((frame.command ?? frame).bytes - empty) });
     }

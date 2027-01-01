@@ -146,6 +146,26 @@ defmodule Intercord.Gateway.Member.MemberDirectoryTest do
     assert json_response(ask.(older), 200) == older
   end
 
+  test "the banner is asked for and checked only if the worker has one" do
+    key = {Intercord.Gateway.MemberStore, :banner}
+    on_exit(fn -> :persistent_term.erase(key) end)
+    plain = full(member())
+    shown = &put_in(plain, ["head", "banner"], &1)
+    token = random()
+
+    ask = fn reply ->
+      task = Task.async(fn -> get(auth(token), path(nil)) end)
+      answer(%{"op" => "directory", "session" => sha(token), "banner" => true}, reply)
+      Task.await(task)
+    end
+
+    :persistent_term.put(key, false)
+    assert read(token, nil, shown.(nil)).status == 503
+    :persistent_term.put(key, true)
+    for good <- [nil, String.duplicate("a", 32)], do: assert(json_response(ask.(shown.(good)), 200) == shown.(good))
+    for bad <- [plain, shown.("a"), shown.(1)], do: assert(ask.(bad).status == 503)
+  end
+
   test "the icons of roles are asked for and checked only if the worker has them" do
     key = {Intercord.Gateway.MemberStore, :expressions}
     on_exit(fn -> :persistent_term.erase(key) end)

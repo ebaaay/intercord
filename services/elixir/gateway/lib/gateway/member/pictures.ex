@@ -1,6 +1,6 @@
 defmodule Intercord.Gateway.Member.Pictures do
   @moduledoc """
-  The pictures of custom emoji, stickers and role icons, for active members, and the cleaning of uploads.
+  The pictures of custom emoji, stickers, role icons and the banner, for active members, and the cleaning of uploads.
 
   The worker checks the session for every picture, so an ID or a hash that
   someone kept opens nothing. Unknown ones and those of another community get the
@@ -26,6 +26,29 @@ defmodule Intercord.Gateway.Member.Pictures do
   def dispatch(conn, _, "GET", {:community, "/stickers/" <> id}),
     do: by_id(conn, id, MemberStore.stickers?(), %{op: "sticker_get", sticker: id}, {524_288, 320})
 
+  # As for a role: the hash says which one is meant.
+  def dispatch(conn, _, "GET", {:community, "/banner/" <> hash}) do
+    with {:ok, session} <- bearer(conn),
+         true <- CommunityIcon.hash?(hash),
+         :ok <- Mentions.available(MemberStore.banner?(), true),
+         {:ok, %{"banner" => banner} = reply} when map_size(reply) == 1 <-
+           MemberStore.request(%{op: "banner_get", session: session}) do
+      case banner do
+        %{"hash" => ^hash, "width" => width, "height" => height} ->
+          with {:ok, type, bytes} <- checked(Map.drop(banner, ["hash", "width", "height"]), {1_100_000, 512}),
+               true <- CommunityIcon.hash(bytes) == hash and {type, width, height} == Thumbnails.measure(bytes),
+               do: show(conn, type, bytes),
+               else: (_ -> {:error, 503})
+
+        _ ->
+          {:error, 404}
+      end
+    else
+      {:error, _} = error -> error
+      {:ok, _} -> {:error, 503}
+      _ -> {:error, 404}
+    end
+  end
   # A role keeps its ID when its icon changes, so the hash says which one is meant.
   def dispatch(conn, _, "GET", {:community, "/role-icons/" <> path}) do
     with {:ok, session} <- bearer(conn),

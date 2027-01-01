@@ -607,7 +607,8 @@ the fields, answers, limits and rules of the picture above, with `banner` in pla
   `editable_settings`. Older gateways do not ask, and get what they always got.
 - The audit row is `banner_changed` and the change in the audit log `banner_hash`.
 
-`ping` names it as `communityBanner`. No gateway route uses it yet.
+`ping` names it as `communityBanner`. The gateway's route is in
+[the document on expressions](../../docs/expressions.md#the-banner).
 
 ### Custom emoji
 

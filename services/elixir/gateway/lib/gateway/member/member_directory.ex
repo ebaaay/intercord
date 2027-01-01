@@ -15,7 +15,7 @@ defmodule Intercord.Gateway.Member.MemberDirectory do
   @behaviour Intercord.Gateway.MemberGateway
 
   alias Intercord.Gateway.{MemberProof, MemberStore}
-  alias Intercord.Gateway.Member.{Directory, Fields, Mentions, Profile, RoleIcons}
+  alias Intercord.Gateway.Member.{Directory, DiscordGuild, Fields, Mentions, Profile, RoleIcons}
   import Intercord.Gateway.Member.Fields, only: [valid_id?: 1, strictly_increasing?: 1, valid_stored_text?: 2]
   import Intercord.Gateway.MemberGateway, only: [bearer: 1]
 
@@ -43,11 +43,12 @@ defmodule Intercord.Gateway.Member.MemberDirectory do
          rights = "threadRights=true" in flags,
          asked = MemberStore.profiles?(),
          icons = RoleIcons.ask?(),
-         command = session |> command(known, asked, role_ids) |> RoleIcons.asking(icons),
+         banner = MemberStore.banner?(),
+         command = session |> command(known, asked, role_ids) |> RoleIcons.asking(icons) |> DiscordGuild.asking(banner),
          command = if(rights, do: Map.put(command, :threadRights, true), else: command),
          {:ok, reply} <- read(command, @attempts),
          {:ok, rest} <- check_thread_rights(reply, rights),
-         true <- rest |> without_icons(icons) |> valid?(known, role_ids) and (asked or bare?(reply)) do
+         true <- rest |> without_banner(banner) |> without_icons(icons) |> valid?(known, role_ids) and (asked or bare?(reply)) do
       {:ok, reply}
     else
       {:error, _} = error -> error
@@ -154,6 +155,9 @@ defmodule Intercord.Gateway.Member.MemberDirectory do
     command = if profiles, do: Map.put(command, :profiles, true), else: command
     if role_ids, do: Map.put(command, :roleIds, true), else: command
   end
+
+  defp without_banner(%{"head" => head} = reply, asked), do: %{reply | "head" => DiscordGuild.without_banner(head, asked)}
+  defp without_banner(reply, _), do: reply
 
   # The worker adds the icons and the rights to emoji only if it was asked.
   defp without_icons(%{"head" => %{"roles" => roles} = head} = reply, true) do

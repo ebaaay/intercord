@@ -77,6 +77,8 @@ They do not say whether a thread is locked, and whoever started a thread may clo
 
 Each role also has `icon`, the hash of a picture, and `emoji`, a Unicode emoji. At least one of them is null. [Role icons](expressions.md#role-icons) says where the picture is. A gateway sends them if the metadata has `memberRoleIcons`.
 
+The head has `banner`, the hash of the [banner](expressions.md#the-banner) or null, if the metadata has `memberBanner`.
+
 `can` says what the host accepts from this member today. It helps a client decide which controls to show. The host checks every change again.
 
 `editChannels` allows changing single channels, and `manageChannels` replacing the whole list, which only the owner may do. A client from before `editChannels` expects a `revision` with `manageChannels` and refuses the directory without it, so the two stay apart.

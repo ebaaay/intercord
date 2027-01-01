@@ -48,6 +48,7 @@ defmodule Intercord.Gateway.MemberCommunityTest do
     {:put, "/settings/icon"},
     {:get, "/emojis/1585000000000000000"},
     {:get, "/stickers/1585000000000000000"},
+    {:get, "/banner/" <> String.duplicate("a", 32)},
     {:get, "/role-icons/helper/" <> String.duplicate("a", 32)},
     {:get, "/forums/help/threads"},
     {:post, "/forums/help/threads"},
