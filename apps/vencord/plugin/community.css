@@ -1136,6 +1136,7 @@
 
 .ic-search-results {
     background: var(--background-base-lower);
+    color: var(--text-default);
     padding: 12px;
     overflow-wrap: anywhere;
 }
