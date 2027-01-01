@@ -171,6 +171,15 @@ export async function run({operators: [host, garden], openSecond, ...primary}) {
         row.path.split("?")[0] === base[index] + "/directory" && row.status === 200), "The selected community must load");
       await view.client.room("general").waitFor();
     };
+    // The community on the screen goes on by itself. A click on its icon would load nothing, and often
+    // comes after the reading that is checked here. So count from before the restart, without a click.
+    const resumed = async (view, {socket, events}) => {
+      await view.wait(() => !!view.socket() && view.socket() !== socket && !!view.notice(events, "ready"), "The open community must connect again by itself");
+      await view.wait(() => host.received.slice(view.notice(events, "ready").requests).some(row => view.reads(row) &&
+        row.path.split("?")[0] === base[0] + "/directory" && row.status === 200), "The open community must read the directory again by itself");
+      await view.client.room("general").waitFor();
+      for (const name of ["Check again", "Sign in to join"]) assert.equal(await button(view.page, name).count(), 0, "A restart must sign nobody out");
+    };
     async function memberMenu(view, target, isOwner) {
       await view.openMenu(target);
       const ids = await view.client.menu.locator(staff).evaluateAll(items => items.map(item =>
@@ -451,6 +460,8 @@ export async function run({operators: [host, garden], openSecond, ...primary}) {
       stage = command;
       const previous = users.map(view => [view.auth(), view.auth(1)]);
       const beforeRestart = [host, garden].map(line => line.received.length);
+      const open = users.map(view => ({socket: view.socket(), events: host.events.length}));
+      assert.ok(open.every(({socket}) => socket), "Both members must have the first community open before the host stops");
       await host.restart(command);
       const [primary, secondary, receipts] = await host.ownershipState();
       assert.deepEqual([primary, secondary], stored.slice(0, 2), "A " + command + " must retain the stored data of both communities");
@@ -463,7 +474,8 @@ export async function run({operators: [host, garden], openSecond, ...primary}) {
           const kept = command === "restart" || index === 1;
           await request(token, "/directory", "GET", undefined, kept ? 200 : 401, index);
           if (kept) {
-            await connect(view, index);
+            if (index) await connect(view, index);
+            else await resumed(view, open[position]);
             continue;
           }
           await button(view.page, "Check again").or(button(view.page, "Sign in to join")).first().waitFor();
