@@ -1,0 +1,76 @@
+import { Button } from "@components/Button";
+import { Clickable, ContextMenuApi, useLayoutEffect, useMemo, useRef } from "@webpack/common";
+import type { ComponentType } from "react";
+
+import { Announcements } from "./Announcements";
+import type { Channel } from "./chat";
+import { ChannelView, useChannelRecord } from "./ChannelView";
+import { chat, Header, MembersIcon, TextIcon } from "./discordParts";
+import { discordText } from "./discordText";
+import type { ForumThread } from "./forum";
+import { MemberList } from "./MemberList";
+import { mentionNames } from "./mentions";
+import type { Room } from "./room";
+import { focusView } from "./rowFocus";
+import { LockIcon, ThreadIcon } from "./ThreadList";
+import { useThread } from "./threadView";
+import { Transcript } from "./Transcript";
+
+export interface ThreadViewProps {
+    room: Room; expanded: boolean; toggle: () => void; back: () => void;
+}
+
+// The parts of a room that a thread shares with its channel. It has no files,
+// polls or marks of who is typing.
+export function useThreadRoom(room: Room, id: string, name: string) {
+    const { channel, server, session } = room;
+    const { members, roles, memberMentions } = server, self = session?.memberId;
+    const names = useMemo(() => memberMentions && mentionNames({ members, roles }, self), [!!memberMentions, members, roles, self]);
+    // Whether this member may write here is a right of its own, which the host does not tell.
+    const place: Channel = useMemo(() => ({ ...channel, id, name, topic: "", type: "text", canSend: server.timedOutUntil === undefined }),
+        [channel, id, name, server.timedOutUntil]);
+    const inside: Room = { ...room, names, channel: place, server: { ...server, messageAttachments: undefined, memberTyping: undefined } };
+    return { room: inside, record: useChannelRecord(place, room.ids) };
+}
+
+export function ThreadHeader({ room, title, icon: Icon, back, expanded, toggle }: {
+    room: Room; title: string; icon: ComponentType; back: () => void; expanded: boolean; toggle: () => void;
+}) {
+    const { name } = room.channel;
+    return <Header className={chat.title} aria-label={discordText("Pwe8tN", "Thread header")} toolbar={<>
+        <span className="ic-member-toggle">
+            <Header.Icon icon={MembersIcon} selected={expanded} onClick={toggle}
+                aria-expanded={expanded} tooltip={expanded ? "Hide Member List" : "Show Member List"} />
+        </span>
+    </>}>
+        <Header.ChannelIcon icon={TextIcon} />
+        <Clickable className="ic-thread-parent" aria-label={`Back to #${name}`} onClick={back}><bdi className="ic-ellipsis">{name}</bdi></Clickable>
+        <span className="ic-thread-caret" aria-hidden>›</span>
+        <Header.ChannelIcon icon={Icon} />
+        <Header.Title wrapperClassName="ic-channel-title"><bdi className="ic-ellipsis">{title}</bdi></Header.Title>
+    </Header>;
+}
+
+export function ThreadConversation({ room, opened, expanded, toggle, back, lost }: ThreadViewProps & { opened: ForumThread; lost: () => void; }) {
+    const { server, session, ids } = room, self = session?.memberId;
+    const { thread, messages, offline, older, loadOlder, reload } = useThread(room, opened, lost);
+    const { room: place, record } = useThreadRoom(room, "thread:" + thread.id, thread.title);
+    const page = useRef<HTMLDivElement>(null);
+    useLayoutEffect(() => focusView(page.current?.closest<HTMLElement>(".ic-community") ?? null), []);
+    // A menu is outside the view, and its Copy Text still has a message of the thread.
+    useLayoutEffect(() => () => ContextMenuApi.closeContextMenu(), []);
+
+    const note = thread.locked ? thread.archived ? discordText("rEeodK", "This thread has been closed and locked. Only moderators can reopen it.")
+        : discordText("V/JF2N", "This thread has been locked. Only moderators can send messages.")
+        : thread.archived && discordText("96UEzi", "This thread is archived.");
+    const header = <ThreadHeader room={room} title={thread.title} icon={thread.visibility === "private" ? LockIcon : ThreadIcon} {...{ back, expanded, toggle }} />;
+    return <ChannelView record={record} header={header} members={expanded && <MemberList channel={record} ids={ids} find={() => {}} people={server.members} />}
+        chat={<div className={chat.chatContent} role="region" ref={page} aria-label={thread.title + " (thread)"}>
+            {offline && <div className="ic-status" role="alert">Can’t refresh this thread. <Button size="small" onClick={() => void reload()}>Retry</Button></div>}
+            {messages ? <Transcript thread ids={ids} names={place.names} markRead={() => {}} record={record} find={() => {}} actions={undefined} messages={messages}
+                channel={place.channel} people={server.members} filter="" older={older} loadOlder={loadOlder} />
+                : <div className="ic-loading" role="status">{!offline && "Loading thread…"}</div>}
+            <div className="ic-status ic-thread-note" role="status">{note}</div>
+            <Announcements messages={messages} people={server.members} own={self ?? "guest"} names={place.names} />
+        </div>} />;
+}

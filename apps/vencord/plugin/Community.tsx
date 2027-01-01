@@ -36,7 +36,7 @@ import { iconSource, rememberIcon } from "./CommunityIcon";
 import { refreshWhenShown } from "./shownRefresh";
 import { useTimeoutEnd } from "./TimeoutNotice";
 import type { Directory, OwnershipSummary, OwnershipView } from "./room";
-import { Conversation } from "./Conversation";
+import { TextChannel } from "./TextChannel";
 import { VoiceConversation } from "./VoiceConversation";
 import { ForumConversation } from "./ForumConversation";
 
@@ -135,6 +135,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
     useLayoutEffect(() => {
         if (server && read.isRead) closeReadAlerts(accountId, address, read.isRead);
     }, [accountId, address, server, read]);
+    const covered = useRef(false);
     const now = useRef({ read, channel });
     now.current = { read, channel };
     const alerts = useMemo(() => session && createMentionAlerts({
@@ -148,10 +149,10 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
             return server?.memberMentionCounts && server.channels.some(channel => channel.id === id)
                 ? { names: mentionNames(server, session.memberId), muted: now.current.read.muted.has(id) } : undefined;
         },
-        open: id => now.current.channel?.id === id,
+        open: id => now.current.channel?.id === id && !covered.current,
         hidden: () => document.hidden,
         allowed: mayAlert,
-        attended: id => now.current.channel?.id === id && !unattended(),
+        attended: id => now.current.channel?.id === id && !covered.current && !unattended(),
         isRead: (id, number) => now.current.read.isRead?.(id, number) ?? false,
         counted(id, newest, numbers) {
             setView(current => {
@@ -527,8 +528,8 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
                     restoreAdmissionFocus={session?.admissionFocus && (title => session.admissionFocus?.restore({
                         accountId, address, visit: session.visit, origin: server.origin, id: server.id
                     }, channel, title))} />
-                : <Conversation markRead={read.markRead} key={draftKey} arrived={read.arrived} newAfter={read.newAfter} room={{ ids, server, address, channel, session, refreshDirectory,
-                avatarReceipts, attachmentReceipts, liveKey, messageRefresh, alerts: server.memberMentionCounts && alerts,
+                : <TextChannel markRead={read.markRead} key={draftKey} arrived={read.arrived} newAfter={read.newAfter} room={{ ids, server, address, channel, session, refreshDirectory,
+                avatarReceipts, attachmentReceipts, liveKey, messageRefresh, forumRefresh, covered, alerts: server.memberMentionCounts && alerts,
                 publicDirectory: publicHistory ? directoryTimer : undefined,
                 beginDelete: read.beginDelete,
                 revoked: session && !server.memberMessageActions ? session.disconnect : closeChannel

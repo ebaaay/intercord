@@ -1,0 +1,141 @@
+import { Button } from "@components/Button";
+import { findExportedComponentLazy } from "@webpack";
+import { Popout, ScrollerAuto, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "@webpack/common";
+import type { ReactNode } from "react";
+
+import { Header } from "./discordParts";
+import { discordText } from "./discordText";
+import type { ForumThread, ForumVisibility } from "./forum";
+import { useForum } from "./forumList";
+import { RowList, useListItem } from "./listNavigator";
+import { forumMemberName } from "./memberProfile";
+import { escapeFirst } from "./messageKeys";
+import type { Room } from "./room";
+
+export const ThreadIcon = findExportedComponentLazy("ThreadIcon");
+export const LockIcon = findExportedComponentLazy("LockIcon");
+
+const privateLabel = () => discordText("BTLTAs", "Private");
+
+function Row({ thread, author, open }: { thread: ForumThread; author: string; open: () => void; }) {
+    return <li><button {...useListItem(thread.id)} role={undefined} className="ic-thread-row" onClick={open}>
+        <span className="ic-thread-title"><bdi className="ic-ellipsis">{thread.title}</bdi>
+            {thread.visibility === "private" && <LockIcon size="xxs" color="currentColor" aria-label={privateLabel()} />}</span>
+        <span className="ic-thread-sub"><bdi>{author}</bdi> · <time dateTime={thread.activityAt}>{new Date(thread.activityAt).toLocaleString()}</time></span>
+    </button></li>;
+}
+
+const PRIVATE_MS = 5000;
+
+export type Readers = Set<(idle?: boolean) => void>;
+
+function Section({ room, visibility, archived, readers, open, tell }: {
+    room: Room; visibility: ForumVisibility; archived: boolean; readers: Readers; open: (thread: ForumThread) => void;
+    // How many threads it shows, undefined while it asks, and -1 if nobody answers.
+    tell: (section: string, count?: number) => void;
+}) {
+    const { page, offline, loading, loadingMore, reload, loadMore } = useForum(room, "", "latest", visibility, archived, true);
+    const id = visibility + (archived ? "-older" : ""), count = page?.threads.length ?? (offline ? -1 : undefined);
+    useLayoutEffect(() => {
+        const read = (idle?: boolean) => reload.current(idle);
+        readers.add(read);
+        return () => { readers.delete(read); };
+    }, [readers]);
+    useLayoutEffect(() => {
+        tell(id, count);
+        return () => tell(id);
+    }, [count]);
+    // Nobody tells a member that they were removed, so an open list asks often. A title must
+    // not stay for longer than that.
+    const secret = visibility === "private" && !!page?.threads.length;
+    useEffect(() => {
+        if (!secret) return;
+        const timer = setInterval(() => reload.current(true), PRIVATE_MS);
+        return () => clearInterval(timer);
+    }, [secret]);
+    const label = visibility === "private" ? discordText("CVdeIk", "Private Threads") : discordText("nzn8pk", "Public Threads");
+    if (!count && !offline) return null;
+    return <section className="ic-thread-section" aria-label={label}>
+        <h3>{label}</h3>
+        {offline && <div className="ic-status" role="alert">Can’t refresh threads. <Button size="small" onClick={() => reload.current()}>Retry</Button></div>}
+        {!!page?.threads.length && <RowList id={"intercord-threads-" + id} label={label} className="ic-thread-rows">
+            {page.threads.map(({ thread }) => <Row key={thread.id} thread={thread} author={forumMemberName(room.server.members, thread.authorId)} open={() => open(thread)} />)}
+        </RowList>}
+        {page?.nextCursor && <Button size="small" variant="secondary" disabled={loading || loadingMore} onClick={() => void loadMore()}>
+            {loadingMore ? "Loading…" : "Load more threads"}
+        </Button>}
+    </section>;
+}
+
+function Threads({ room, readers, open, close }: {
+    room: Room; readers: Readers; open: (thread: ForumThread) => void; close: () => void;
+}) {
+    const [counts, setCounts] = useState<Record<string, number | undefined>>({});
+    const [older, setOlder] = useState(false);
+    const tell = useCallback((section: string, count?: number) => setCounts(old => ({ ...old, [section]: count })), []);
+    const heading = useRef<HTMLHeadingElement>(null);
+    useLayoutEffect(() => { heading.current?.focus(); }, []);
+    // The loaders start again with a new function, so give them the same one each time.
+    const revoked = useRef(room.revoked);
+    revoked.current = room.revoked;
+    const lost = useCallback(() => revoked.current(), []);
+    const place = { ...room, revoked: lost };
+    const section = (visibility: ForumVisibility, archived = false) => <Section key={visibility + archived} {...{ readers, open, tell, visibility, archived }} room={place} />;
+    const shown = [counts.private, counts.public, ...older ? [counts["private-older"], counts["public-older"]] : []];
+    return <section role="dialog" aria-label={discordText("B2panI", "Threads")} className="ic-threads ic-search-results" onKeyDown={event => {
+        if (event.key !== "Escape") return;
+        event.preventDefault();
+        event.stopPropagation();
+        close();
+    }}>
+        <header>
+            <ThreadIcon size="md" color="currentColor" aria-hidden />
+            <h2 ref={heading} tabIndex={-1}>{discordText("E3H5lE", "Threads")}</h2>
+        </header>
+        <ScrollerAuto className="ic-threads-list ic-scroller">
+            {section("private")}{section("public")}
+            {older && <>
+                <h2 className="ic-thread-older">{discordText("XsgrjS", "Older Threads")}</h2>
+                {section("private", true)}{section("public", true)}
+            </>}
+            <p role="status">{shown.includes(undefined) ? "Loading threads…" : shown.every(count => count === 0) && <>
+                <strong>{discordText("HgTQ8p", "There are no threads.")}</strong><br />
+                {discordText("jmq9GC", "Stay focused on a conversation with a thread - a temporary text channel.")}
+            </>}</p>
+            {!older && <Button size="small" variant="secondary" onClick={() => setOlder(true)}>{discordText("XsgrjS", "Older Threads")}</Button>}
+        </ScrollerAuto>
+    </section>;
+}
+
+// The button in the channel's header, with Discord's list of threads below it.
+export function ThreadsButton({ room, open, focused }: {
+    room: Room; open: (thread: ForumThread) => void;
+    // Whoever comes back from a thread goes on where they opened it.
+    focused: { current: boolean; };
+}): ReactNode {
+    const anchor = useRef<HTMLSpanElement>(null);
+    const [shown, setShown] = useState(false);
+    const readers: Readers = useMemo(() => new Set(), []);
+    const restore = () => anchor.current?.querySelector<HTMLElement>('button, [role="button"]')?.focus();
+    const close = (focus = true) => {
+        setShown(false);
+        if (focus) restore();
+    };
+    useLayoutEffect(() => {
+        if (focused.current) restore();
+        focused.current = false;
+    }, []);
+    useLayoutEffect(() => shown ? escapeFirst("pins", close) : undefined, [shown]);
+    const { forumRefresh } = room;
+    useEffect(() => {
+        if (!forumRefresh) return;
+        forumRefresh.current = idle => readers.forEach(read => read(idle));
+        return () => { forumRefresh.current = () => {}; };
+    }, [forumRefresh]);
+    return <span ref={anchor}>
+        <Header.Icon icon={ThreadIcon} selected={shown} tooltip={discordText("B2panI", "Threads")} aria-expanded={shown} aria-haspopup="dialog"
+            onClick={() => shown ? close() : setShown(true)} />
+        {shown && <Popout targetElementRef={anchor} shouldShow position="bottom" align="right" nudgeAlignIntoViewport animation={Popout.Animation.NONE}
+            onRequestClose={() => close(false)} renderPopout={() => <Threads {...{ room, readers, open }} close={close} />}>{() => null}</Popout>}
+    </span>;
+}
