@@ -1,7 +1,7 @@
 import test, { mock } from "node:test";
 import assert from "node:assert/strict";
 import vectors from "../../../packages/protocol/voice-signal-vectors.json" with { type: "json" };
-import { CY, ME, person, settle, setup, turn } from "./voiceEngineFixture.mjs";
+import { CY, ME, person, resumeToken, settle, setup, turn } from "./voiceEngineFixture.mjs";
 
 test("no microphone before a click, and none for a listener", async t => {
     const world = setup(t);
@@ -40,7 +40,7 @@ test("a dropped socket keeps the microphone, the connection and the sound", asyn
     assert.equal(world.mic().enabled, false);
     await world.wait(500);
     assert.deepEqual(world.wire().sent, [{
-        version: 1, seq: 1, type: "join", channel_id: "lounge", seat: "publish", muted: true, deafened: false, takeover: false, resume: true
+        version: 1, seq: 1, type: "join", channel_id: "lounge", seat: "publish", muted: true, deafened: false, takeover: false, resume: resumeToken
     }]);
     world.wire().ready({ resumed: true });
     assert.equal(world.state().phase, "connected");
@@ -197,7 +197,7 @@ for (const { name, outcome } of vectors.resume) {
         const original = world.peer();
         world.wire().drop();
         await world.wait(500);
-        assert.equal(world.wire().sent[0].resume, true);
+        assert.equal(world.wire().sent[0].resume, resumeToken);
 
         if (outcome === "refuse") {
             world.wire().drop();
@@ -219,6 +219,19 @@ for (const { name, outcome } of vectors.resume) {
         }
     });
 }
+
+test("a resume shows the token of the last ready, and a fresh join shows none", async t => {
+    const world = setup(t);
+    await world.connect();
+    const next = "n".repeat(42) + "A";
+    world.wire().ready({ resumed: true, resume_token: next });
+    world.wire().drop();
+    await world.wait(500);
+    assert.equal(world.wire().sent[0].resume, next);
+    world.wire().give("closed", { reason: "expired" });
+    await world.wait(1500);
+    assert.equal(world.wire().sent[0].resume, false);
+});
 
 test("closing the old socket as replaced does not touch the resumed call", async t => {
     const world = setup(t);

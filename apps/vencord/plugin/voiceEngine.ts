@@ -2,7 +2,7 @@ import { stopVoiceCapture, voicePeerConfiguration, wireVoiceMedia } from "./voic
 import { createVoiceTimers } from "./voiceEngineTimers.ts";
 import { MAX_VOICE_PARTICIPANTS, MAX_VOICE_SLOTS } from "./voiceSignal.ts";
 import type { Call, Link, VoiceDevices, VoiceEnd, VoicePhase, VoiceSnapshot } from "./voiceEngineTypes";
-import type { VoiceParticipant, VoiceSeat, VoiceTurn } from "./voiceSignal";
+import type { GatewayVoiceSignal, VoiceParticipant, VoiceSeat } from "./voiceSignal";
 
 const ANSWER_MS = 10_000;
 /** The gateway holds a seat this long after its socket dropped. */
@@ -190,7 +190,7 @@ export function createVoiceEngine(devices: VoiceDevices, changed: (snapshot: Voi
             if (!active()) return wire.close();
             link.wire = wire;
             told = { muted, deafened };
-            send(link, "join", { channel_id: current.channelId, seat: current.seat, muted, deafened, takeover, resume });
+            send(link, "join", { channel_id: current.channelId, seat: current.seat, muted, deafened, takeover, resume: resume && current.resumeToken || false });
         } catch {
             if (active()) lost(current, link);
         }
@@ -271,13 +271,14 @@ export function createVoiceEngine(devices: VoiceDevices, changed: (snapshot: Voi
         }
     }
 
-    function ready(current: Call, link: Link, { expires_in_ms: expires, turn, resumed }: { expires_in_ms: number; turn: VoiceTurn; resumed: boolean; }) {
+    function ready(current: Call, link: Link, { expires_in_ms: expires, turn, resumed, resume_token: resumeToken }: GatewayVoiceSignal & { type: "ready"; }) {
         const first = !link.ready;
         // Only the first `ready` of a connection can bring a new seat, and only a resume can keep one.
         if (first ? resumed && !link.resume : !resumed) throw new Error("Unexpected seat");
         link.ready = true;
         if (first) link.readyAt = devices.now();
         current.turn = turn;
+        current.resumeToken = resumeToken;
         // Counted from now on this side, so a wrong clock does not matter.
         after(current, "lease", expires, () => finish("expired"));
         const now = devices.now();

@@ -21,6 +21,9 @@ defmodule Intercord.Gateway.VoiceSignal do
   @max_lease_ms 60_000
   @max_seq 9_007_199_254_740_991
 
+  # 32 random bytes. The last character has only sixteen canonical values.
+  @token ~r/\A[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]\z/
+
   @closed_reasons ~w(leave session denied expired authority full replaced unavailable protocol)
 
   @doc """
@@ -88,8 +91,10 @@ defmodule Intercord.Gateway.VoiceSignal do
          } = fields
        )
        when map_size(fields) == 6 and is_boolean(muted) and is_boolean(deafened) and
-              is_boolean(takeover) and is_boolean(resume) and not (takeover and resume),
-       do: matches?(channel, ~r/\A[A-Za-z0-9_-]{1,128}\z/) and seat in ["listen", "publish"]
+              is_boolean(takeover) and (resume == false or not takeover),
+       do:
+         matches?(channel, ~r/\A[A-Za-z0-9_-]{1,128}\z/) and seat in ["listen", "publish"] and
+           (resume == false or matches?(resume, @token))
 
   defp valid?(from, type, %{"sdp" => sdp} = fields)
        when {from, type} in [{:client, "offer"}, {:gateway, "answer"}] and map_size(fields) == 1,
@@ -116,10 +121,10 @@ defmodule Intercord.Gateway.VoiceSignal do
   defp valid?(
          :gateway,
          "ready",
-         %{"expires_in_ms" => expires, "resumed" => resumed, "turn" => turn} = fields
+         %{"expires_in_ms" => expires, "resumed" => resumed, "resume_token" => token, "turn" => turn} = fields
        )
-       when map_size(fields) == 3 and is_boolean(resumed),
-       do: integer?(expires, 1, @max_lease_ms) and valid_turn?(turn, expires)
+       when map_size(fields) == 4 and is_boolean(resumed),
+       do: integer?(expires, 1, @max_lease_ms) and matches?(token, @token) and valid_turn?(turn, expires)
 
   defp valid?(:gateway, "participants", %{"set" => set, "left" => left} = fields)
        when map_size(fields) == 2 do

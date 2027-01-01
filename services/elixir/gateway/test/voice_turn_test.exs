@@ -48,7 +48,7 @@ defmodule Intercord.Gateway.VoiceTurnTest do
         seq: 1,
         type: "ready",
         expires_in_ms: 60_000,
-        resumed: false,
+        resumed: false, resume_token: Base.url_encode64(:crypto.strong_rand_bytes(32), padding: false),
         turn: turn
       }
 

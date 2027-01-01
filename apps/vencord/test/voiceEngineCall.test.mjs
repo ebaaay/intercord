@@ -1,6 +1,6 @@
 import test, { mock } from "node:test";
 import assert from "node:assert/strict";
-import { BO, CY, person, settle, setup } from "./voiceEngineFixture.mjs";
+import { BO, CY, person, resumeToken, settle, setup } from "./voiceEngineFixture.mjs";
 
 test("a click joins, offers one sending and 16 receiving sections, and connects", async t => {
     const world = setup(t);
@@ -229,7 +229,7 @@ test("losing the socket while an answer is applied keeps the call", async t => {
     assert.equal(world.state().microphone, true);
     await world.wait(500);
     assert.equal(world.wires.length, 2);
-    assert.equal(world.wire().sent[0].resume, true);
+    assert.equal(world.wire().sent[0].resume, resumeToken);
     world.wire().ready({ resumed: true });
     await settle();
     assert.equal(world.state().phase, "connected");

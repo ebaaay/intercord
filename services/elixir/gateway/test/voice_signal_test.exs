@@ -8,7 +8,7 @@ defmodule Intercord.Gateway.VoiceSignalTest do
   @vectors @path |> File.read!() |> Jason.decode!()
 
   test "classifies each shared resume outcome after decoding join" do
-    seat = %{session: "one", member: "one", generation: 1, channel_id: "voice", seat: "publish"}
+    seat = %{session: "one", member: "one", generation: 1, channel_id: "voice", seat: "publish", token: "one"}
 
     join = %{
       version: 1,
@@ -17,7 +17,7 @@ defmodule Intercord.Gateway.VoiceSignalTest do
       muted: false,
       deafened: false,
       takeover: false,
-      resume: true
+      resume: String.duplicate("r", 42) <> "A"
     }
 
     for %{"name" => name, "changes" => changes, "outcome" => expected} <- @vectors["resume"] do
@@ -31,7 +31,7 @@ defmodule Intercord.Gateway.VoiceSignalTest do
         |> Map.merge(request)
         |> Map.take(Map.keys(join) ++ [:channel_id, :seat])
 
-      assert {:ok, %{"resume" => true} = decoded} =
+      assert {:ok, %{"resume" => "rrr" <> _} = decoded} =
                VoiceSignal.decode(Jason.encode!(wire), :client, 1)
 
       assert decoded["channel_id"] == wire.channel_id

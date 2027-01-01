@@ -21,6 +21,8 @@ const MAX_LEASE_MS = 60_000;
 const MAX_DEPTH = 3;
 
 const memberPattern = /^m_[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;
+/** 32 random bytes. The last character has only sixteen canonical values. */
+const tokenPattern = /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;
 const turnUrlPattern = /^(turns?):([a-z0-9.-]{1,253}):([1-9][0-9]{0,4})\?transport=(udp|tcp)$/;
 const hostLabelPattern = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
 const turnUsernamePattern = /^[0-9]{10}:[A-Za-z0-9_-]{1,64}$/;
@@ -50,7 +52,7 @@ export interface VoiceParticipant {
 type Signal<Type extends string, Fields = unknown> = { version: 1; seq: number; type: Type; } & Fields;
 
 export type ClientVoiceSignal =
-    | Signal<"join", { channel_id: string; seat: VoiceSeat; muted: boolean; deafened: boolean; takeover: boolean; resume: boolean; }>
+    | Signal<"join", { channel_id: string; seat: VoiceSeat; muted: boolean; deafened: boolean; takeover: boolean; resume: string | false; }>
     | Signal<"offer", { sdp: string; }>
     | Signal<"candidate", { candidate: string; sdp_mid?: string; sdp_mline_index?: number; }>
     | Signal<"mute", { muted: boolean; }>
@@ -59,7 +61,7 @@ export type ClientVoiceSignal =
     | Signal<"leave">;
 
 export type GatewayVoiceSignal =
-    | Signal<"ready", { expires_in_ms: number; resumed: boolean; turn: VoiceTurn; }>
+    | Signal<"ready", { expires_in_ms: number; resumed: boolean; resume_token: string; turn: VoiceTurn; }>
     | Signal<"answer", { sdp: string; }>
     | Signal<"candidate", { candidate: string; sdp_mid?: string; sdp_mline_index?: number; }>
     | Signal<"participants", { set: VoiceParticipant[]; left: string[]; }>
@@ -167,7 +169,7 @@ function validBody(value: Record<string, unknown>, from: keyof VoiceSignals): bo
             return fields("channel_id", "seat", "muted", "deafened", "takeover", "resume") && matches(value.channel_id, /^[A-Za-z0-9_-]{1,128}$/) &&
                 (value.seat === "listen" || value.seat === "publish") &&
                 typeof value.muted === "boolean" && typeof value.deafened === "boolean" && typeof value.takeover === "boolean" &&
-                typeof value.resume === "boolean" && !(value.takeover && value.resume);
+                (value.resume === false || !value.takeover && matches(value.resume, tokenPattern));
         case "client offer":
         case "gateway answer":
             return fields("sdp") && boundedText(value.sdp, MAX_VOICE_SDP_BYTES);
@@ -182,7 +184,7 @@ function validBody(value: Record<string, unknown>, from: keyof VoiceSignals): bo
         case "client leave":
             return fields();
         case "gateway ready":
-            return fields("expires_in_ms", "resumed", "turn") && typeof value.resumed === "boolean" &&
+            return fields("expires_in_ms", "resumed", "resume_token", "turn") && typeof value.resumed === "boolean" && matches(value.resume_token, tokenPattern) &&
                 integer(value.expires_in_ms, 1, MAX_LEASE_MS) && validTurn(value.turn, value.expires_in_ms);
         case "gateway participants":
             return fields("set", "left") && validParticipants(value.set, value.left);
