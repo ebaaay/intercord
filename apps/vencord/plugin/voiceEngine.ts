@@ -13,7 +13,15 @@ const DISCONNECTED_MS = 2000;
 const OFFER_GAP_MS = 6000;
 const RENEW_GAP_MS = 15_000;
 const STEADY_MS = 60_000;
-const MAX_RETRIES = 10;
+/**
+ * How long a lost call tries to come back. A host that has restarted gives no seat for its first 95 seconds, see
+ * docs/voice-chat.md, "Failure and recovery".
+ */
+const RETURN_MS = 5 * 60_000;
+/** The longest wait between two tries, before its random part. */
+const MAX_RETRY_MS = 10_000;
+/** How late the last try may start on a busy computer. */
+const LATE_MS = 5000;
 const MAX_CANDIDATES = 32;
 // Let UDP allocation retry before an early TCP pair can stop Chromium's gathering.
 const UDP_RELAY_GRACE_MS = 2000;
@@ -40,6 +48,7 @@ export function createVoiceEngine(devices: VoiceDevices, changed: (snapshot: Voi
     let ended: VoiceEnd | undefined;
     let error: unknown;
     let retries = 0;
+    let lostAt: { monotonic: number; wall: number; } | undefined;
     let authorityRetried = false;
     const { after, clear, has, reset } = createVoiceTimers(() => call);
 
@@ -75,6 +84,8 @@ export function createVoiceEngine(devices: VoiceDevices, changed: (snapshot: Voi
     }
 
     function finish(reason: VoiceEnd, cause?: unknown) {
+        // A computer that slept in a call hears of the loss only now.
+        if (call && slept(call)) lostAt = call.seenAt;
         release();
         ended = reason;
         error = cause;
@@ -85,20 +96,37 @@ export function createVoiceEngine(devices: VoiceDevices, changed: (snapshot: Voi
         } else {
             phase = "waiting";
             const { channelId, seat } = place;
-            after(undefined, "retry", wait, () => void begin(channelId, seat, false));
+            const from = lostAt ?? clocks();
+            after(undefined, "retry", wait, () => {
+                // The computer may have slept during the wait, and the microphone must not open long after the loss.
+                if (lostFor(from) > RETURN_MS + LATE_MS) finish(reason, cause);
+                else void begin(channelId, seat, false);
+            });
         }
         notify();
     }
+
+    const clocks = () => ({ monotonic: devices.now(), wall: Date.now() });
+    // The first clock may stand still while the computer sleeps.
+    const lostFor = (at: ReturnType<typeof clocks>) => Math.max(devices.now() - at.monotonic, Date.now() - at.wall);
+
+    /** A seat ends within a minute of its last `ready`, so this one was lost long ago. */
+    const slept = ({ seenAt }: Call) => !!seenAt && lostFor(seenAt) > RETURN_MS;
 
     function retryDelay(reason: VoiceEnd): number | undefined {
         if (reason === "authority" && !authorityRetried) {
             authorityRetried = true;
             return 500 + devices.random() * 2500;
         }
-        if (reason !== "unavailable" && reason !== "expired" || retries >= MAX_RETRIES) return undefined;
-        const delay = Math.min(1000 * 2 ** retries, 30_000);
+        if (reason !== "unavailable" && reason !== "expired") return undefined;
+        lostAt ??= clocks();
+        // Nobody expects a call back hours later.
+        const left = RETURN_MS - lostFor(lostAt);
+        if (left <= 0) return undefined;
+        // A restart loses every call in the same moment, so the longest wait is three times the shortest.
+        const delay = Math.min(2000 * 2 ** retries, MAX_RETRY_MS) * (0.5 + devices.random());
         retries += 1;
-        return delay + devices.random() * delay / 2;
+        return Math.min(delay, left);
     }
 
     async function begin(channelId: string, seat: VoiceSeat, takeover: boolean) {
@@ -212,7 +240,9 @@ export function createVoiceEngine(devices: VoiceDevices, changed: (snapshot: Voi
         clear("answer");
         if (status === 401) return finish("session");
         if (status === 403) return finish("denied");
-        if (!current.answered) return finish("unavailable");
+        // The host has no voice any more.
+        if (status === 404) return finish("unsupported");
+        if (!current.answered || slept(current)) return finish("unavailable");
         // The gateway forgets an offer without an answer, so this connection must offer again.
         if (current.offering) current.unanswered = true;
         current.offering = false;
@@ -227,7 +257,7 @@ export function createVoiceEngine(devices: VoiceDevices, changed: (snapshot: Voi
         const base = RESUME_MS[Math.min(current.resumes, RESUME_MS.length - 1)];
         const wait = current.resumes === 0 ? devices.random() * 500 : base * (0.5 + devices.random());
         current.resumes += 1;
-        after(current, "resume", wait, () => open(current, true, false));
+        after(current, "resume", wait, () => slept(current) ? finish("unavailable") : open(current, true, false));
         notify();
     }
 
@@ -276,6 +306,7 @@ export function createVoiceEngine(devices: VoiceDevices, changed: (snapshot: Voi
         // Only the first `ready` of a connection can bring a new seat, and only a resume can keep one.
         if (first ? resumed && !link.resume : !resumed) throw new Error("Unexpected seat");
         link.ready = true;
+        current.seenAt = clocks();
         if (first) link.readyAt = devices.now();
         current.turn = turn;
         current.resumeToken = resumeToken;
@@ -288,6 +319,7 @@ export function createVoiceEngine(devices: VoiceDevices, changed: (snapshot: Voi
         clear("answer", "hold", "resume");
         after(current, "steady", STEADY_MS, () => {
             retries = 0;
+            lostAt = undefined;
             authorityRetried = false;
         });
         syncControls(link);
@@ -478,6 +510,7 @@ export function createVoiceEngine(devices: VoiceDevices, changed: (snapshot: Voi
             if (place) leave();
             place = { channelId, seat };
             retries = 0;
+            lostAt = undefined;
             authorityRetried = false;
             ended = error = undefined;
             return begin(channelId, seat, true);

@@ -21,7 +21,7 @@ const ends: Record<VoiceEnd, string | undefined> = {
     protocol: "The call ended because of an error.",
     microphone: undefined,
     discord: "The call ended because you joined one in Discord.",
-    unsupported: "The call couldn’t start. This community has voice calls turned off, or you’re no longer signed in."
+    unsupported: "This community has voice calls turned off, or you’re no longer signed in."
 };
 
 const removals = { kicked: "You were kicked from this community.", banned: "You were banned from this community." };

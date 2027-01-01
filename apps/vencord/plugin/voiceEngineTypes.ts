@@ -76,6 +76,8 @@ export interface Call {
     answered: boolean;
     offeredAt: number;
     renewedAt: number;
+    /** When the host last confirmed the seat, on both clocks. */
+    seenAt?: { monotonic: number; wall: number; };
     restart: boolean;
     turn?: VoiceTurn;
     /** From the last `ready`. Only this call can resume its seat. */
