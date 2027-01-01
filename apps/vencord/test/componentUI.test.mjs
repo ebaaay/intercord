@@ -41,7 +41,7 @@ function setup(globals) {
 async function openForum(forum, globals) {
     const view = setup(globals);
     const { ui, room } = view;
-    const { ForumConversation } = ui.load("ForumConversation.tsx", "ForumConversation", { forum });
+    const ForumConversation = ui.drafted(ui.load("ForumConversation.tsx", "ForumConversation", { forum }).ForumConversation);
     const show = channel => ui.render(ForumConversation, { room: room(channel), expanded: false, toggle() {} });
     show(forumChannel());
     await ui.settle();

@@ -311,12 +311,12 @@ test("going back from a thread returns to it, and threads are one named list", a
             }
         }
     });
-    const { ForumConversation } = ui.load("ForumConversation.tsx", "ForumConversation", {
+    const ForumConversation = ui.drafted(ui.load("ForumConversation.tsx", "ForumConversation", {
         forum: {
             forumList: async () => ({ threads: [1, 2].map(number => ({ thread: thread(number), starter: starter(number) })), nextCursor: null }),
             forumThread: async () => ({ thread: thread(2), messages: [starter(2)] })
         }
-    });
+    }).ForumConversation);
     const channel = { id: "help", name: "Help", type: "forum", canPost: false, canModerate: false, forum: { tags: [] } };
     ui.render(ForumConversation, { expanded: false, toggle() {}, room: {
         ids: {}, address: "host.test", channel, session: { visit: "visit", memberId: author, check() {} }, revoked: assert.fail,

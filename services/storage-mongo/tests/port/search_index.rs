@@ -391,7 +391,10 @@ fn a_repair_that_stops_halfway_does_not_look_complete() {
 #[ignore = "supply a pinned local mongod for the private temporary server"]
 fn the_upgrade_finishes_in_a_busy_community() {
     use std::{
-        sync::atomic::{AtomicBool, Ordering},
+        sync::{
+            atomic::{AtomicBool, Ordering},
+            Mutex,
+        },
         thread,
         time::{Duration, Instant},
     };
@@ -402,6 +405,10 @@ fn the_upgrade_finishes_in_a_busy_community() {
     seed(&db, "general", 1..=5_000);
     set_counter(&db, COMMUNITY, 5_000);
     let stop = AtomicBool::new(false);
+    // The busy members and Bob take turns. Only the upgrade may be in his way:
+    // on a slow machine a write every 20 ms would always come between the read
+    // and the write of a post, and it would run again until its time is over.
+    let turn = Mutex::new(());
     let (took, writes) = thread::scope(|scope| {
         let busy = scope.spawn(|| {
             // Every write moves this counter. The limits of the worker would
@@ -410,7 +417,9 @@ fn the_upgrade_finishes_in_a_busy_community() {
             let mut writes = 0;
             while !stop.load(Ordering::Relaxed) {
                 let one = doc! {"$inc":{"next":1_i64}};
+                let mine = turn.lock().unwrap();
                 counters.update_one(doc! {"_id":key()}, one).run().checked();
+                drop(mine);
                 writes += 1;
                 thread::sleep(Duration::from_millis(20));
             }
@@ -426,6 +435,7 @@ fn the_upgrade_finishes_in_a_busy_community() {
         // Members notice nothing.
         for n in 0..8 {
             let text = say("bob", "general", &format!("p{n}"), "Busy");
+            let _mine = turn.lock().unwrap();
             sent(&mut port, text);
         }
         (filling.join().unwrap(), busy.join().unwrap())

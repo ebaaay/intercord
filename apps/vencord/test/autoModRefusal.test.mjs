@@ -41,11 +41,11 @@ async function forum(answers) {
     const thread = n => ({ id: "thread-" + n, channelId: "help", title: "T" + n, authorId: alice, tags: [], starterId: "fmsg-" + n + "0", pinned: false, locked: false, archived: false, visibility: "public", createdAt: at, activityAt: at });
     const starter = n => ({ id: "fmsg-" + n + "0", authorId: alice, content: "D", createdAt: at });
     const write = (kind, make) => async (...args) => { const input = args.find(v => v?.nonce); calls.push({ kind, ...input }); const a = answers.shift(); return a ? a() : make(input); };
-    const { ForumConversation } = load(ui, "ForumConversation.tsx", { forum: {
+    const ForumConversation = ui.drafted(load(ui, "ForumConversation.tsx", { forum: {
         forumList: async () => ({ threads: [{ thread: thread(1), starter: starter(1) }], nextCursor: null }),
         forumThread: async () => ({ thread: thread(1), messages: [starter(1)] }),
         forumReply: write("reply", ({ content }) => ({ thread: thread(1), message: { id: "fmsg-11", authorId: alice, content, createdAt: at } })),
-        forumPost: write("post", ({ title, content }) => ({ thread: { ...thread(3), title }, starter: { ...starter(3), content } })) } });
+        forumPost: write("post", ({ title, content }) => ({ thread: { ...thread(3), title }, starter: { ...starter(3), content } })) } }).ForumConversation);
     const show = async (s = session, more) => { ui.render(ForumConversation, { room: { ids: {}, address: "h.test", server: { ...server, ...more }, session: s, revoked: () => assert.fail("revoked"),
         channel: { id: "help", name: "Help", type: "forum", canPost: true, forum: { guidelines: "", tags: [{ id: "bug", name: "Bug", required: false, restricted: false }] } } }, expanded: false, toggle() {} }); await ui.settle(); };
     await show();

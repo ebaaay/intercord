@@ -10,6 +10,7 @@ import { ColoredName } from "./ColoredName";
 import type { ViewIds } from "./viewIds";
 import type { Member } from "./chat";
 import { canChangeOwnership, ownershipItem } from "./Ownership";
+import { canRemoveFromThread, threadRemovalItem } from "./ThreadRemoval";
 import { type MenuOrigin, useCanModerate, useMemberRoleItems, useModerationItems } from "./ModerationMenu";
 
 // The invite view renders Discord's read-only role pills from supplied data.
@@ -56,7 +57,7 @@ export function MemberRoles({ ids, member, avatar, find, from }: Props) {
         {!!roleItems.length && <Button size="small" variant="secondary" aria-haspopup="menu" onClick={event =>
             ContextMenuApi.openContextMenu(event, () => <MemberMenu ids={ids} member={member} find={find} from={from} rolesOnly />)
         }>Roles</Button>}
-        {(moderates || canChangeOwnership(ids, member.id)) && <Button size="small" variant="secondary" aria-haspopup="menu"
+        {(moderates || canChangeOwnership(ids, member.id) || canRemoveFromThread(ids, member.id)) && <Button size="small" variant="secondary" aria-haspopup="menu"
             onClick={event => openMemberMenu(event, member, find, ids, from)}>{moderates ? "Moderate" : "More"}</Button>}
     </Dialog>;
 }
@@ -80,6 +81,7 @@ function MemberMenu({ ids, member, find, from, rolesOnly }: Omit<Props, "avatar"
         <Menu.MenuItem id="filter" label={`Messages by ${member.name}`} action={() => find({ authorId: member.id })} />
         <Menu.MenuItem id="copy-name" label="Copy name" action={() => copyWithToast(member.name)} />
         <Menu.MenuItem id="copy-id" label="Copy Intercord ID" action={() => copyWithToast(member.id)} />
+        {threadRemovalItem(ids, member, from)}
         {moderation}
         {ownershipItem(ids, member, from)}
         {!!roles.length && <Menu.MenuItem id="ic-member-roles" label="Roles">{roles}</Menu.MenuItem>}

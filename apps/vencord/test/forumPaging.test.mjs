@@ -444,9 +444,9 @@ test("the thread list and a thread fill the chat area with a scroller, and the r
     assert.match(css, /\.ic-forum-footer \{\s*flex: 0 1 auto;\s*max-height: 60%;\s*overflow-y: auto;/);
     assert.match(css, /\.ic-forum-composer textarea \{[^}]*max-height: 40vh;/);
     const ui = createRuntime(), scrollers = [];
-    const { ForumConversation } = ui.load("ForumConversation.tsx", "ForumConversation", {
+    const ForumConversation = ui.drafted(ui.load("ForumConversation.tsx", "ForumConversation", {
         ScrollerAuto: ({ className, children }) => { scrollers.push(className); return children; }, forum: { forumList: () => new Promise(() => {}) }
-    });
+    }).ForumConversation);
     ui.render(ForumConversation, { expanded: false, toggle() {}, room: {
         ids: {}, address, channel: { id: "help", name: "Help", type: "forum", forum: { tags: [] } }, session: { visit: "visit", memberId: alice },
         server: { id, origin: example.origin, members: [] }, revoked: assert.fail
