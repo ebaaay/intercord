@@ -461,19 +461,26 @@ function onPageEnd(sender: Sender, run: () => void) {
 export function createDesktopMembership(driver: Driver) {
     type Session = ReturnType<typeof session>;
     // `release` gives up the visit without ending its session.
-    type Slot = Owner & { release: () => void; close: (told?: boolean) => void; session?: Session;
-        // A call ends with the view that started it, whatever becomes of the session.
-        call?: { key: string; line: VoiceLine; }; };
+    type Slot = Owner & { release: () => void; close: (told?: boolean) => void; session?: Session; };
     type Kept = { accountId: string; address: string; session: Session; };
     const owners = new WeakMap<Sender, Slot>();
     const kept = new WeakMap<Sender, { entries: Map<string, Kept>; stopWatching: () => void; }>();
+    // A call belongs to a sign-in, not to its view, so it goes on while another one is open.
+    const calls = new WeakMap<Sender, { key: string; line: VoiceLine; session: Session; }>();
     const keptKey = (accountId: string, { domain, origin, id }: CommunityLocation) => JSON.stringify([accountId, domain, origin, id]);
 
     // The end of a sign-in on this device. The host hears of it once, if it can.
     // Otherwise its session ends within 15 minutes, because nobody renews it.
-    function finish(session: Session | undefined, told = false) {
+    function finish(sender: Sender, session: Session | undefined, told = false) {
+        // While the sign-in still works, so that the host hears of it.
+        if (session && calls.get(sender)?.session === session) endCall(sender);
         if (!told) void session?.revoke("device")?.catch(() => {});
         session?.stop("disconnected");
+    }
+
+    function endCall(sender: Sender) {
+        calls.get(sender)?.line.stop();
+        calls.delete(sender);
     }
 
     // Takes a kept session out of the list, without ending it.
@@ -490,7 +497,7 @@ export function createDesktopMembership(driver: Driver) {
     function endKept(sender: Sender, match: (entry: Kept, key: string) => boolean) {
         for (const [key, entry] of [...kept.get(sender)?.entries ?? []]) if (match(entry, key)) {
             take(sender, key);
-            finish(entry.session);
+            finish(sender, entry.session);
         }
     }
 
@@ -501,10 +508,10 @@ export function createDesktopMembership(driver: Driver) {
         if (!owner || !session || session.status().state !== "active") return owner?.close();
         owner.release();
         const key = keptKey(accountId!, session.target);
-        finish(take(sender, key)?.session);
-        // The first one was left the longest ago. Only that one makes room.
-        const [oldest] = kept.get(sender)?.entries.keys() ?? [];
-        if ((kept.get(sender)?.entries.size ?? 0) >= maxKept) finish(take(sender, oldest)?.session);
+        finish(sender, take(sender, key)?.session);
+        // The first one was left the longest ago. Only that one makes room, and never the one with the call.
+        const [oldest] = [...kept.get(sender)?.entries ?? []].find(([, entry]) => entry.session !== calls.get(sender)?.session) ?? [];
+        if (oldest !== undefined && (kept.get(sender)?.entries.size ?? 0) >= maxKept) finish(sender, take(sender, oldest)?.session);
         let mine = kept.get(sender);
         // One set of listeners for all of them.
         if (!mine) kept.set(sender, mine = { entries: new Map(), stopWatching: onPageEnd(sender, () => endKept(sender, () => true)) });
@@ -541,8 +548,6 @@ export function createDesktopMembership(driver: Driver) {
         const controller = new AbortController();
         let stopWatching = () => {};
         function release() {
-            owner.call?.line.stop();
-            owner.call = undefined;
             if (owners.get(sender) === owner) owners.delete(sender);
             stopWatching();
         }
@@ -550,7 +555,7 @@ export function createDesktopMembership(driver: Driver) {
         function close(told = false) {
             if (owners.get(sender) !== owner) return;
             release();
-            finish(owner.session, told);
+            finish(sender, owner.session, told);
             controller.abort();
         }
         const owner: Slot = { sender, visit, accountId, address, controller, release, close };
@@ -589,6 +594,9 @@ export function createDesktopMembership(driver: Driver) {
             const status = earlier?.session.status();
             if (earlier && status?.state === "active") {
                 owner.session = earlier.session;
+                // The host may have changed this since the last visit.
+                earlier.session.target.voice = destination.voice;
+                if (!destination.voice && calls.get(sender)?.session === earlier.session) endCall(sender);
                 return { state: "active", memberId: status.memberId, ...destination };
             }
             owner.session = session(driver, owner, destination);
@@ -734,12 +742,15 @@ export function createDesktopMembership(driver: Driver) {
             const owner = find(sender, visit);
             const session = owner?.session;
             if (!owner || !session?.target.voice || session.status().state !== "active") throw new Error("No voice here");
-            owner.call?.line.stop();
-            owner.call = { key, line: createVoiceLine(channelId, seat, session.voice) };
+            endCall(sender);
+            calls.set(sender, { key, session, line: createVoiceLine(channelId, seat, session.voice) });
         },
         call(sender: Sender, key: string): VoiceLine | undefined {
-            const call = owners.get(sender)?.call;
+            const call = calls.get(sender);
             return call?.key === key ? call.line : undefined;
+        },
+        stopCall(sender: Sender, key: string) {
+            if (calls.get(sender)?.key === key) endCall(sender);
         },
         watch(sender: Sender, visit: string, path: string, handlers: MemberLiveHandlers) {
             const owner = find(sender, visit);

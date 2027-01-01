@@ -828,19 +828,32 @@ test("leaving the view keeps a working session, and coming back opens the commun
     assert.equal(early.calls.at(-1)[0], "close");
 });
 
-test("every way out of the open view ends its voice call at once, and no other call", async () => {
+test("a voice call outlives its view, and ends at once with the sign-in", async () => {
     for (const [name, end] of Object.entries({
-        "leaving the view": ui => ui.close(),
         "signing out": ui => ui.screen.session.signOut(),
         "leaving the community": ui => { ui.screen.session.leave(); ui.action("Confirm leave")(); },
         "an ended session": ui => ui.screen.session.disconnect()
     })) for (const mine of [true, false]) {
         const ui = fixture({ observe: () => ({ ...destination, state: "active", memberId: alice }), status: () => active, leave: () => true });
         await setImmediate();
-        ui.voice.call = { visit: mine ? ui.screen.session.visit : "another" };
+        // The call may have begun in an earlier view of the same community.
+        ui.voice.call = { visit: "earlier", accountId: "123", address: mine ? address : "other.example" };
         // Without waiting, because the microphone is open until then.
         void end(ui);
         assert.equal(!!ui.voice.call, !mine, name);
+    }
+    const mine = { visit: "earlier", accountId: "123", address };
+    const left = fixture({ observe: () => ({ ...destination, state: "active", memberId: alice }), status: () => active });
+    await setImmediate();
+    left.voice.call = mine;
+    left.close();
+    assert.ok(left.voice.call, "leaving the view");
+    // What the next visit finds. Only an answer that the sign-in is gone ends the call.
+    for (const [state, goesOn] of [["active", true], ["failed", true], ["ready", false], ["unavailable", false], ["unsupported", false], ["untrusted", false]]) {
+        const ui = fixture({ observe: () => ({ ...destination, state, ...state === "active" && { memberId: alice } }), status: () => active });
+        ui.voice.call = mine;
+        await setImmediate();
+        assert.equal(!!ui.voice.call, goesOn, state);
     }
 });
 

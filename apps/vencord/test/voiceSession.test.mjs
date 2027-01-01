@@ -25,7 +25,7 @@ async function signedIn({ voice = voiceChat } = {}) {
         async request(_host, path) {
             const host = address.split("/")[0];
             if (path === "/.well-known/communities") return { version: 1, origin: "https://" + host, default: "retro", communities: { retro: "retro" } };
-            return { id: "retro", name: "Retro", membership: { version: 1, direct: true }, signIn: { version: 1, issuer: "https://signin.example" }, ...voice && { voiceChat: voice } };
+            return { id: "retro", name: "Retro", membership: { version: 1, direct: true }, signIn: { version: 1, issuer: "https://signin.example" }, ...(state.voice ?? voice) && { voiceChat: state.voice ?? voice } };
         }
     });
     const membership = createDesktopMembership({
@@ -97,8 +97,6 @@ test("no call without a host that offers voice, a sign-in, the open view and the
 });
 
 const ends = {
-    "leaving the view": s => s.membership.hide(s.sender, s.visit),
-    "another community": s => s.open("second.example"),
     "closing": s => s.membership.close(s.sender, s.visit),
     "signing out": s => s.membership.signOut(s.sender, s.visit),
     "leaving the community": s => s.membership.leave(s.sender, s.visit),
@@ -124,6 +122,60 @@ for (const [name, end] of Object.entries(ends)) {
         assert.equal(s.sockets.length, 1);
     });
 }
+
+test("a call goes on while other views are open, and ends with the sign-in that is left behind", async () => {
+    const s = await inCall();
+    s.membership.hide(s.sender, s.visit);
+    await s.open("second.example");
+    assert.deepEqual([s.sockets[0].sent, s.sockets[0].open], [["join"], true]);
+    s.sockets[0].message(JSON.stringify({ version: 1, seq: 2, type: "speaking", members: [] }));
+    assert.equal((await s.news).frames.length, 1);
+    // A lost socket opens again with the kept sign-in.
+    s.line.connect();
+    assert.equal(s.sockets[1].origin, "https://good.example");
+    // Coming back takes over the same call, and signing out there ends it.
+    const back = await s.open();
+    assert.ok(s.line === s.membership.call(s.sender, s.key) && s.sockets[1].open);
+    await s.membership.signOut(s.sender, back);
+    assert.equal(s.sockets[1].open, false);
+    assert.equal(s.membership.call(s.sender, s.key), undefined);
+});
+
+const endsBehind = {
+    "another Discord account": s => s.membership.account(s.sender, "102"),
+    "logging out of Discord": s => s.membership.account(s.sender),
+    "removing the community": s => s.membership.forget(s.sender, "good.example"),
+    "a reload": s => s.sender.emit("did-navigate"),
+    "a second call": (s, visit) => s.start(visit, randomUUID(), "other", "listen")
+};
+for (const [name, end] of Object.entries(endsBehind)) {
+    test(name + " ends a call whose view is closed", async () => {
+        const s = await inCall();
+        end(s, await s.open("second.example"));
+        assert.deepEqual([s.sockets[0].sent, s.sockets[0].open], [["join", "leave"], false]);
+        assert.equal((await s.news).over, true);
+        assert.equal(s.membership.call(s.sender, s.key), undefined);
+    });
+}
+
+test("the community with the call keeps its place among those that stay signed in", async () => {
+    const s = await inCall();
+    for (let n = 0; n < 20; n++) await s.open(`host${n}.example`);
+    assert.equal(s.sockets[0].open, true);
+    assert.equal(s.membership.signedIn(s.sender).filter(({ address }) => address === "good.example").length, 1);
+});
+
+test("a host that no longer offers voice ends the call when its view opens again", async () => {
+    const s = await inCall();
+    await s.open("second.example");
+    s.state.voice = { version: 2 };
+    const back = await s.open();
+    assert.equal(s.sockets[0].open, false);
+    assert.throws(() => s.start(back, randomUUID(), "lounge", "publish"), /No voice here/);
+    s.state.voice = voiceChat;
+    await s.open("second.example");
+    s.start(await s.open(), randomUUID(), "lounge", "publish");
+});
 
 test("the end of the sign-in by the host ends the call as `session`", async () => {
     const s = await inCall();

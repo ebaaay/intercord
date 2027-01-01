@@ -247,7 +247,7 @@ export async function auditLog({ sender }: Event, visit: string, query?: AuditQu
     return reportLimit(membership.auditLog(sender, visit, query));
 }
 
-// A voice call belongs to the view that started it. The page names it by a key of
+// A voice call belongs to the sign-in of the view that started it. The page names it by a key of
 // its own. It gets the signaling of this call, and never the bearer.
 export async function voiceStart(event: Event, visit: string, key: string, channelId: string, seat: "listen" | "publish") {
     if (arguments.length !== 5 || !validVisit(event, visit) || !validVisit(event, key) || typeof channelId !== "string" ||
@@ -272,7 +272,7 @@ export async function voiceDisconnect({ sender }: Event, key: string) {
 }
 
 export async function voiceStop({ sender }: Event, key: string) {
-    membership.call(sender, key)?.stop();
+    membership.stopCall(sender, key);
 }
 
 export async function consentOwnership(event: Event, visit: string, origin: string, id: string) {

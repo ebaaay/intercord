@@ -835,7 +835,7 @@ const clientChecks = {
     async every_way_out_closes_the_microphone_and_the_seat() {
         const window = signaling.window("a");
         const ends = {
-            "leaving the call": () => controls.leave("a"), "leaving the view": () => window.act("hide"), "signing out": () => window.act("signOut")
+            "leaving the call": () => controls.leave("a"), "signing out": () => window.act("signOut")
         };
         const took = [];
         for (const [what, end] of Object.entries(ends)) {
