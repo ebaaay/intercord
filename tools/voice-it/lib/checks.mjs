@@ -28,11 +28,6 @@ export const IMPLEMENTED = [
 // What the milestone also needs and no run shows. Each one keeps it from being accepted. To implement one, move its name
 // to its group below, add its function and add a fault that it catches.
 export const NOT_IMPLEMENTED = [
-    "speaking_indicators_follow_the_audio",
-    "a_second_join_replaces_the_earlier_seat",
-    "an_automatic_retry_never_takes_the_seat_of_another_device",
-    "a_full_room_reuses_slots_correctly",
-    "a_freed_slot_never_plays_another_speaker",
     "join_is_denied_after_role_loss",
     "join_is_denied_after_channel_deny",
     "a_listen_seat_cannot_publish",
@@ -90,6 +85,15 @@ export const ACCEPTANCE = {
         "an_own_address_never_leaves_the_client",
         "the_page_never_got_a_bearer",
         "a_client_that_hears_nothing_of_its_kick_is_silent_too"
+    ],
+    // A full room, and two devices of one member
+    room: [
+        "speaking_indicators_follow_the_audio",
+        "a_second_join_replaces_the_earlier_seat",
+        "an_automatic_retry_never_takes_the_seat_of_another_device",
+        "a_full_room_refuses_the_next_one",
+        "a_full_room_reuses_slots_correctly",
+        "a_freed_slot_never_plays_another_speaker"
     ]
 };
 

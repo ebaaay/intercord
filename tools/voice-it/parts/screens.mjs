@@ -57,11 +57,11 @@ export function installScreens(sources, voice, { channel, members }) {
     const panel = document.body.appendChild(document.createElement("aside")), view = document.body.appendChild(document.createElement("main"));
     const server = { members, voiceChat: {} };
     const place = { visit: "", accountId: "", address: "", channelId: channel.id, channelName: channel.name, communityName: "voice-it" };
-    let open = true;
+    let open = true, seat = "publish";
     function refresh() {
         panel.replaceChildren(...draw(React.createElement(VoicePanel)));
         view.replaceChildren(...open ? draw(React.createElement(VoiceConversation, {
-            room: { channel, server, ids: {}, session: {}, address: "" }, accountId: "", join: () => joinVoice(place, "publish")
+            room: { channel, server, ids: {}, session: {}, address: "" }, accountId: "", join: () => joinVoice(place, seat)
         })) : []);
     }
     voice.subscribe(refresh);
@@ -74,6 +74,13 @@ export function installScreens(sources, voice, { channel, members }) {
         },
         text: where => ({ panel, view })[where].textContent,
         people: () => [...view.querySelectorAll("li")].map(item => ({ text: item.textContent, ring: item.classList.contains("ic-voice-speaking") })),
+        /** The view of another channel, for somebody who may speak there or only listen. */
+        open(id, wanted = "publish") {
+            seat = wanted;
+            Object.assign(channel, { id, name: id, canSpeak: seat === "publish" });
+            Object.assign(place, { channelId: id, channelName: id });
+            refresh();
+        },
         show(shown) { open = shown; refresh(); },
         know(list) { server.members = list; refresh(); },
         discordCall(id) { discord.call = id; for (const run of [...discord.listeners]) run(); }
