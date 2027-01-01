@@ -286,7 +286,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
                         notice = await live.nextDirectoryUpdate(key);
                         continue;
                     }
-                    if (typeof notice === "object") {
+                    if (typeof notice === "object" && "unread" in notice) {
                         const { unread } = notice;
                         setView(current => {
                             const server = current && withNewest(current.server, unread);

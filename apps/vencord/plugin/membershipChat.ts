@@ -6,6 +6,7 @@ import { type MemberRequest, noBody, requestTable, type RequestRule, route, vali
 import { allowedPinRequest } from "./membershipPins";
 import { allowedPollRequest } from "./membershipPolls";
 import { reactionTarget, reactorsTarget, removalTarget } from "./membershipReactions";
+import { allowedThreadRequest } from "./membershipThreads";
 import { record } from "./validation";
 
 // The directory, history, messages, attachments and forums are built by chat.ts.
@@ -137,5 +138,8 @@ export const forumRequests = requestTable(
             return forum === "forum-post" || forum === "forum-reply";
         }
     },
-    { method: "PATCH", allows: (communityId, path, body) => parseMemberForumRequest(communityId, "PATCH", path, body) === "forum-update" }
+    { method: "PATCH", allows: (communityId, path, body) => parseMemberForumRequest(communityId, "PATCH", path, body) === "forum-update" },
+    ...(["GET", "PUT", "DELETE"] as const).map(method => ({
+        method, allows: (id: string, path: string, body: unknown) => allowedThreadRequest(id, method, path, body)
+    }))
 );

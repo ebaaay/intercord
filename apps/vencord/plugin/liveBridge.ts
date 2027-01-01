@@ -1,19 +1,24 @@
-import { createLive, type LiveConnect } from "./live";
+import { createLive, type LiveConnect, threadTarget } from "./live";
 
 // `unread` has the newest message of each channel that got one, and how many
 // messages since the last notice mention the member, if any do.
 export type Unread = { unread: [channel: string, message: string, mentions?: number][]; };
-type Notice = Unread | "refresh" | "resync" | "offline" | "reads" | "idle" | "closed" | "revoked";
+// The private threads that have a new message, or that the member was added to.
+export type ThreadNews = { threads: [thread: string, channel: string, message?: string][]; };
+type Notice = Unread | ThreadNews | "refresh" | "resync" | "offline" | "reads" | "idle" | "closed" | "revoked";
 // "refresh": read the messages now, and the next change will be announced.
 // "offline": no change will be announced, so keep polling.
-type MessageNotice = "refresh" | "offline" | "idle" | "closed";
+// "gone": the member has lost the watched thread. It comes for threads only.
+type MessageNotice = "refresh" | "offline" | "gone" | "idle" | "closed";
 
 const MAX_CHANNELS = 200;
 const MAX_TYPISTS = 50;
+// A member can be in more. The lists of threads have the others.
+const MAX_THREADS = 100;
 
 // Vencord native helpers use request/response IPC. Hold one request until
 // something changes and coalesce bursts while the renderer fetches history.
-export function liveBridge(connect: LiveConnect, follow: { reads?: boolean; unread?: boolean; mentions?: boolean; typing?: boolean; } = {}) {
+export function liveBridge(connect: LiveConnect, follow: { reads?: boolean; unread?: boolean; mentions?: boolean; typing?: boolean; threads?: boolean; } = {}) {
     let pending: Notice | undefined;
     let waiting: ((value: Notice) => void) | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -25,6 +30,12 @@ export function liveBridge(connect: LiveConnect, follow: { reads?: boolean; unre
         const unread = Array.from(news, ([name, rest]): Unread["unread"][number] => [name, ...rest]);
         news.clear();
         return { unread };
+    }
+    const threadNews = new Map<string, [channel: string, message?: string]>();
+    function takeThreads(): ThreadNews {
+        const threads = Array.from(threadNews, ([id, rest]): ThreadNews["threads"][number] => [id, ...rest]);
+        threadNews.clear();
+        return { threads };
     }
     // An open forum is read again only when idle, because its posts send no notice.
     // Reads and unread notices say nothing about it, so they leave the wait running.
@@ -144,6 +155,14 @@ export function liveBridge(connect: LiveConnect, follow: { reads?: boolean; unre
             }
             if (waiting) notify(takeNews());
         } : undefined,
+        threads: follow.threads ? (thread, name, message) => {
+            if (threadNews.size < MAX_THREADS || threadNews.has(thread)) {
+                // Somebody added who then got a message has both to look at.
+                const last = message ?? threadNews.get(thread)?.[1];
+                threadNews.set(thread, last ? [name, last] : [name]);
+            }
+            if (waiting) notify(takeThreads());
+        } : undefined,
         typing: follow.typing ? members => {
             if (channel !== typingIn) return;
             if (typingWaiting) answerTyping(members);
@@ -151,9 +170,10 @@ export function liveBridge(connect: LiveConnect, follow: { reads?: boolean; unre
         } : undefined,
         messages(notice) {
             if (channel === undefined) return;
-            tell(notice === "watching" || notice === "changed" ? "refresh" : "offline");
+            const thread = channel.startsWith(threadTarget(""));
+            tell(notice === "watching" || notice === "changed" ? "refresh" : notice === "refused" && thread ? "gone" : "offline");
             // The channel may be gone or hidden. The directory knows.
-            if (notice === "refused") {
+            if (notice === "refused" && !thread) {
                 resetTyping();
                 notify("refresh");
             }
@@ -185,6 +205,7 @@ export function liveBridge(connect: LiveConnect, follow: { reads?: boolean; unre
                 return Promise.resolve("reads");
             }
             if (news.size) return Promise.resolve(takeNews());
+            if (threadNews.size) return Promise.resolve(takeThreads());
             return new Promise(resolve => {
                 waiting = resolve;
                 // Every client gets a live notice at the same moment. With one fixed
