@@ -3,6 +3,7 @@ import {
     ATTACHMENT_RESPONSE_LIMIT, MAX_MESSAGE_ATTACHMENTS, attachmentSize, parseAttachmentIds, parseAttachmentReference,
     parseAttachmentUpload, validAttachmentDigest, validAttachmentId, verifyAttachmentDigest
 } from "./attachment";
+import { parseSent, parseStickerIds, type SentSticker, stickerNames } from "./expressions";
 import { resolveCommunity } from "./discover";
 import { type Category, DIRECTORY_LIMIT, type DirectoryRights, type DirectoryState, readMemberDirectory } from "./memberDirectory";
 import { type Mentions, parseMentions } from "./mentions";
@@ -127,6 +128,8 @@ export interface Message {
     mentions?: Mentions;
     // Its content is the question, as far as the author has not edited it with an older host.
     poll?: Poll;
+    // Without a text, the content is empty.
+    stickers?: SentSticker[];
     // The public thread that started from it. Only its ID and title are sure to be current.
     thread?: ForumThread;
 }
@@ -461,8 +464,15 @@ function parseMemberHistoryMessage(doc: unknown, allowAttachments: boolean): Mes
     };
 }
 
+// Stickers come only for a client that asks, and only they leave a message without a text or a file.
+export function parseMemberMessage(doc: unknown, stickers = false): Message {
+    if (!stickers || !record(doc) || !("stickers" in doc)) return parseWrittenMessage(doc);
+    const { stickers: list, ...rest } = doc, sent = parseSent(list);
+    return { ...parseWrittenMessage(rest.content === "" ? { ...rest, content: "-" } : rest), content: rest.content as string, stickers: sent };
+}
+
 // A message with the optional fields for replies and edits.
-export function parseMemberMessage(doc: unknown): Message {
+function parseWrittenMessage(doc: unknown): Message {
     if (!record(doc)) throw new Error("Invalid member history message");
     const { editedAt, replyTo, parentDeleted, ...plain } = doc;
     const message = parseMemberHistoryMessage(plain, true);
@@ -484,20 +494,20 @@ export function parseMemberMessage(doc: unknown): Message {
 }
 
 // Hosts add reactions only for a client that asks, and only to messages that have some.
-function parseReactedMessage(doc: unknown): Message {
-    if (!record(doc) || !("reactions" in doc)) return parseMemberMessage(doc);
+function parseReactedMessage(doc: unknown, stickers: boolean): Message {
+    if (!record(doc) || !("reactions" in doc)) return parseMemberMessage(doc, stickers);
     const { reactions: list, ...plain } = doc;
     const reactions = parseReactions(list);
     if (!reactions.length) throw new Error("Invalid reactions");
-    return { ...parseMemberMessage(plain), reactions };
+    return { ...parseMemberMessage(plain, stickers), reactions };
 }
 
 function ascending(ids: string[]) {
     return ids.every((id, i) => i === 0 || memberMessageSequence(ids[i - 1]) < memberMessageSequence(id));
 }
 
-export function parseMessagePage(doc: unknown, before?: bigint, since?: string, reactions = false, pins = false, mentions = false, polls = false, threadsOf?: string): HistoryPage {
-    const reacted = reactions ? parseReactedMessage : parseMemberMessage;
+export function parseMessagePage(doc: unknown, before?: bigint, since?: string, reactions = false, pins = false, mentions = false, polls = false, threadsOf?: string, stickers = false): HistoryPage {
+    const reacted = (row: unknown) => (reactions ? parseReactedMessage : parseMemberMessage)(row, stickers);
     const bare = (row: unknown): Message => {
         if (threadsOf === undefined || !record(row) || !("thread" in row)) return reacted(row);
         const { thread: started, ...rest } = row, message = reacted(rest), thread = parseMessageThread(started, message.id);
@@ -649,7 +659,7 @@ export type Write =
     | { method: "POST"; body: ReturnType<typeof parseSend> | {
         content: string; nonce: string; enforce_nonce: true; message_reference?: { channel_id: string; message_id: string; };
     }; }
-    | { method: "PATCH"; messageId?: string; body: { content: string; nonce?: string; } | { nonce: string; pinned?: boolean; locked?: boolean; archived?: boolean; }; }
+    | { method: "PATCH"; messageId?: string; body: { content: string; nonce?: string; with?: string[]; } | { nonce: string; pinned?: boolean; locked?: boolean; archived?: boolean; }; }
     | { method: "DELETE"; messageId: string; body?: { nonce: string; }; }
     // Who is in a private thread.
     | { method: "PUT" | "DELETE"; messageId?: undefined; body: { membership?: string; requestId: string; }; }
@@ -659,7 +669,7 @@ export type Write =
     | { method: "POST"; body?: undefined; }
     | { method: "POST"; body: NewPoll & { nonce: string; }; }
     | { method: "POST"; body: { nonce: string; title: string; tags: string[]; content: string; visibility?: ForumVisibility; } |
-        { nonce: string; content: string; attachments: string[]; replyTo?: string; mentionAuthor?: boolean; } | { nonce: string; content: string; } |
+        { nonce: string; content: string; attachments?: string[]; stickers?: string[]; replyTo?: string; mentionAuthor?: boolean; } | { nonce: string; content: string; } |
         { channel: string; nonce: string; filename: string; contentType: string; data: string; scoped?: true; } };
 
 // Keep the transport signal distinct from response JSON and network error text.
@@ -910,9 +920,10 @@ export function createChat(connect: (address: string) => Connection) {
         const memberMentions = memberActions && !!data.memberMentions;
         const memberPolls = memberActions && !!data.memberPolls;
         const memberThreads = memberActions && !!data.messageThreads;
+        const memberStickers = memberActions && !!data.memberMessageStickers;
         const base = `/v1/communities/${data.id}/channels/${channel.id}`;
         const scoped = base + "/messages";
-        const extras = [memberReactions && "reactions", memberPins && "pins", memberMentions && "mentions", memberPolls && "polls", memberThreads && "threads"].filter(Boolean).join(",");
+        const extras = [memberReactions && "reactions", memberPins && "pins", memberMentions && "mentions", memberPolls && "polls", memberStickers && "stickers", memberThreads && "threads"].filter(Boolean).join(",");
         const readable = canRead(channel);
         function pinsPath() {
             if (!memberPins || !readable) throw new Error("Unsupported member pins");
@@ -928,7 +939,7 @@ export function createChat(connect: (address: string) => Connection) {
             return parseReactions(doc.reactions);
         }
         return {
-            wire, memberAttachments, memberActions, memberMentions,
+            wire, memberAttachments, memberActions, memberMentions, memberStickers,
             async history(cursor?: string, since?: string) {
                 if (since !== undefined && (!memberActions || !changeMarker(since))) throw new Error("Invalid message change");
                 if (memberPagination) {
@@ -953,7 +964,7 @@ export function createChat(connect: (address: string) => Connection) {
                     }
                     // The page authors are authoritative for this page, including
                     // departed authors who are not in the active directory.
-                    if (memberActions) return parseMessagePage(doc, before, since, memberReactions, memberPins, memberMentions, memberPolls, memberThreads ? channel.id : undefined);
+                    if (memberActions) return parseMessagePage(doc, before, since, memberReactions, memberPins, memberMentions, memberPolls, memberThreads ? channel.id : undefined, memberStickers);
                     return parseHistoryPage(doc, before, memberAttachments);
                 }
                 if (cursor !== undefined && !channel.discordId) throw new Error("Pagination requires Discord history");
@@ -985,9 +996,10 @@ export function createChat(connect: (address: string) => Connection) {
                 return page;
             },
             async pins(before?: string) {
-                const path = pinsPath() + (before === undefined ? "" : "?before=" + encodeURIComponent(pinTime(before)));
+                const query = [memberStickers && "with=stickers", before !== undefined && "before=" + encodeURIComponent(pinTime(before))].filter(Boolean).join("&");
+                const path = pinsPath() + (query && "?" + query);
                 try {
-                    return parsePins(await connection.request(host, path, 1024 * 1024), before);
+                    return parsePins(await connection.request(host, path, 1024 * 1024), before, memberStickers);
                 } catch (error) {
                     if (error instanceof ForbiddenResponse) return "revoked" as const;
                     throw error;
@@ -1077,7 +1089,7 @@ export function createChat(connect: (address: string) => Connection) {
             },
             acknowledgement(doc: unknown): Message {
                 if (!wire) {
-                    const message = memberActions ? parseMemberMessage(doc) : memberAttachments ? parseMemberHistoryMessage(doc, true) :
+                    const message = memberActions ? parseMemberMessage(doc, memberStickers) : memberAttachments ? parseMemberHistoryMessage(doc, true) :
                         parseMessage(doc, currentDirectory(session, data).members);
                     if (connection.member && (message.authorId !== connection.member.memberId ||
                         !memberActions && (message.editedAt || message.replyTo))) {
@@ -1358,16 +1370,18 @@ export function createChat(connect: (address: string) => Connection) {
             return memberAttachment(address, origin, id).get(attachment);
         },
         async send(address: string, origin: string, id: string, channelId: string, content: string, nonce: string,
-            replyTo?: string, replyDiscordId?: string, attachmentIds?: unknown, mentionAuthor?: boolean) {
+            replyTo?: string, replyDiscordId?: string, attachmentIds?: unknown, mentionAuthor?: boolean, stickerIds?: unknown) {
             const attachments = attachmentIds === undefined ? undefined : parseAttachmentIds(attachmentIds);
-            const local = attachments ? {
-                content: content === "" ? "" : messageContent(content), nonce: identifier(nonce), attachments,
+            const stickers = stickerIds === undefined ? undefined : parseStickerIds(stickerIds);
+            const local = attachments || stickers ? {
+                content: content === "" ? "" : messageContent(content), nonce: identifier(nonce), ...attachments && { attachments }, ...stickers && { stickers },
                 ...replyTo !== undefined && { replyTo: identifier(replyTo) }
             } : parseSend(content, nonce, replyTo);
             const room = await messages(address, origin, id, channelId);
             if (attachments && (!room.memberAttachments || replyTo !== undefined && !room.memberActions || replyDiscordId !== undefined)) {
                 throw new Error("Message attachments unavailable");
             }
+            if (stickers && !room.memberStickers) throw new Error("Message stickers unavailable");
             if (room.memberActions && replyTo !== undefined) room.target(replyTo);
             if (room.wire && !replyTo && replyDiscordId !== undefined) throw new Error("Unexpected reply target");
             const body = room.wire ? {
@@ -1376,10 +1390,13 @@ export function createChat(connect: (address: string) => Connection) {
             } : room.memberMentions && replyTo !== undefined && mentionAuthor !== undefined ? { ...local, mentionAuthor: mentionAuthor === true } : local;
             const doc = await room.write({ method: "POST", body });
             const message = room.acknowledgement(doc);
-            const received = message.attachments ?? [];
+            const received = message.attachments ?? [], shown = message.stickers ?? [];
+            // A text that is only the names of the stickers counts as none.
+            const same = message.content === content || !message.content && stickerNames(shown) === content;
             // Replaying a nonce after an edit returns the current version.
             if (received.length !== (attachments?.length ?? 0) || received.some((item, i) => item.id !== attachments?.[i]) ||
-                message.replyTo !== replyTo || (!message.editedAt && message.content !== content) ||
+                shown.length !== (stickers?.length ?? 0) || shown.some((item, i) => item.id !== stickers?.[i]) ||
+                message.replyTo !== replyTo || (!message.editedAt && !same) ||
                 (room.wire && replyTo && (!record(doc) || !record(doc.message_reference) || doc.message_reference.message_id !== replyDiscordId))) {
                 throw new Error("Unexpected message acknowledgement");
             }
@@ -1389,11 +1406,11 @@ export function createChat(connect: (address: string) => Connection) {
         async edit(address: string, origin: string, id: string, channelId: string, messageId: string, content: string, messageDiscordId?: string,
             nonce?: string) {
             const room = await messages(address, origin, id, channelId);
-            // Only the host knows whether the message has files, which allow no text.
+            // Only the host knows whether the message has files or stickers, which allow no text.
             const text = room.memberActions && content === "" ? "" : messageContent(content);
             const doc = await room.write({
                 method: "PATCH", messageId: room.target(messageId, messageDiscordId),
-                body: room.memberActions ? { content: text, nonce: identifier(nonce) } : { content: text }
+                body: room.memberActions ? { content: text, nonce: identifier(nonce), ...room.memberStickers && { with: ["stickers"] } } : { content: text }
             });
             const message = room.acknowledgement(doc);
             if (room.memberActions && message.id === messageId && message.editedAt) {

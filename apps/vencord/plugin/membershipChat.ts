@@ -2,6 +2,7 @@ import { allowedAttachmentUpload, parseAttachmentIds, validAttachmentId } from "
 import { parseMemberHistoryCursor, parseMemberHistoryPath } from "./chat";
 import { parseMemberForumRequest } from "./forum";
 import { allowedDirectoryPath } from "./memberDirectory";
+import { parseStickerIds } from "./expressions";
 import { type MemberRequest, noBody, requestTable, type RequestRule, route, validRequestId } from "./membershipFeature";
 import { allowedPinRequest } from "./membershipPins";
 import { allowedPollRequest } from "./membershipPolls";
@@ -51,7 +52,7 @@ function pageQuery(body: unknown, query?: string) {
     if (extras) {
         // Each once and in the order in which chat.ts names them.
         const asked = extras[2].split(",");
-        if (["reactions", "pins", "mentions", "polls", "threads"].filter(name => asked.includes(name)).join(",") !== extras[2]) return false;
+        if (["reactions", "pins", "mentions", "polls", "stickers", "threads"].filter(name => asked.includes(name)).join(",") !== extras[2]) return false;
         query = extras[1];
     }
     if (query === undefined) return true;
@@ -76,9 +77,11 @@ function writeBody(required: string[], optional: string[] = []) {
             !Object.keys(body).every(name => required.includes(name) || optional.includes(name)) ||
             "content" in body && typeof body.content !== "string" ||
             "replyTo" in body && !(typeof body.replyTo === "string" && messageId.test(body.replyTo)) ||
+            "with" in body && !(Array.isArray(body.with) && body.with.length === 1 && body.with[0] === "stickers") ||
             "mentionAuthor" in body && !(typeof body.mentionAuthor === "boolean" && "replyTo" in body)) return false;
         try {
             if ("attachments" in body) parseAttachmentIds(body.attachments);
+            if ("stickers" in body) parseStickerIds(body.stickers);
             return true;
         } catch {
             return false;
@@ -92,8 +95,8 @@ function ownReaction(body: unknown, rest = "") {
 
 export const chatRequests = requestTable(
     messageRoute("GET", /^(?:\?(.+))?$/, pageQuery),
-    messageRoute("POST", /^$/, writeBody(["content", "nonce"], ["attachments", "replyTo", "mentionAuthor"])),
-    messageRoute("PATCH", /^\/msg-[1-9][0-9]{0,18}$/, writeBody(["content", "nonce"])),
+    messageRoute("POST", /^$/, writeBody(["content", "nonce"], ["attachments", "stickers", "replyTo", "mentionAuthor"])),
+    messageRoute("PATCH", /^\/msg-[1-9][0-9]{0,18}$/, writeBody(["content", "nonce"], ["with"])),
     messageRoute("DELETE", /^\/msg-[1-9][0-9]{0,18}$/, writeBody(["nonce"])),
     messageRoute("PUT", /^(\/.+\/@me)$/s, ownReaction),
     messageRoute("DELETE", /^(\/.+\/@me)$/s, ownReaction),

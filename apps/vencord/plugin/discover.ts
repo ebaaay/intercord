@@ -124,6 +124,8 @@ export async function resolveCommunity(address: string, getJson: GetJson) {
     const expressions = memberMentions ? parseExpressions(metadata) : undefined;
     // Its channels are those of the member directory.
     const onboarding = memberDirectory ? parseOnboardingCapability(metadata) : undefined;
+    // A message only names its stickers. Their list says the rest.
+    const memberMessageStickers = !!expressions?.stickers && capable("memberMessageStickers");
     let memberTyping: { version: 1; } | undefined;
     if (record(metadata) && record(metadata.memberTyping) && metadata.memberTyping.version === 1 &&
         Object.keys(metadata.memberTyping).length === 1 && membership) {
@@ -148,6 +150,7 @@ export async function resolveCommunity(address: string, getJson: GetJson) {
         // Names come only with the member directory.
         ...memberMentions && { memberMentions: { version: 1 as const } }, ...memberMentionCounts && { memberMentionCounts: { version: 1 as const } },
         ...memberMessageReactions && { memberMessageReactions }, ...expressions && { expressions }, ...onboarding && { onboarding },
+        ...memberMessageStickers && { memberMessageStickers: { version: 1 as const } },
         ...invites && { invites },
         ...membership && record(metadata) && record(metadata.memberSearch) && metadata.memberSearch.version === 1 &&
             Object.keys(metadata.memberSearch).length === 1 && { memberSearch: { version: 1 as const } },

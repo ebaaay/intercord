@@ -17,8 +17,9 @@ export function allowedPinRequest(id: string, method: MemberRequest["method"], p
     const tail = match[1];
     try {
         if (method === "GET") {
-            if (!tail) return true;
-            return tail.startsWith("?before=") && tail === "?before=" + encodeURIComponent(pinTime(decodeURIComponent(tail.slice(8))));
+            if (!tail || tail === "?with=stickers") return true;
+            const start = tail.startsWith("?with=stickers&before=") ? "?with=stickers&before=" : "?before=";
+            return tail.startsWith(start) && tail === start + encodeURIComponent(pinTime(decodeURIComponent(tail.slice(start.length))));
         }
         if ((method !== "PUT" && method !== "DELETE") || !tail.startsWith("/")) return false;
         memberMessageSequence(tail.slice(1));
@@ -28,7 +29,7 @@ export function allowedPinRequest(id: string, method: MemberRequest["method"], p
     }
 }
 
-export function parsePins(doc: unknown, before?: string) {
+export function parsePins(doc: unknown, before?: string, stickers = false) {
     if (!record(doc) || Object.keys(doc).length !== 2 || typeof doc.more !== "boolean" ||
         !Array.isArray(doc.pins) || doc.pins.length > 50 || doc.more && !doc.pins.length) {
         throw new Error("Invalid pins page");
@@ -38,7 +39,7 @@ export function parsePins(doc: unknown, before?: string) {
     const pins = doc.pins.map(row => {
         if (!record(row) || Object.keys(row).length !== 3 || !validMember(row.by)) throw new Error("Invalid pin");
         const pinnedAt = pinTime(row.pinnedAt);
-        const message = parseMemberMessage(row.message);
+        const message = parseMemberMessage(row.message, stickers);
         if (previous !== undefined && pinnedAt >= previous || ids.has(message.id)) throw new Error("Invalid pin order");
         previous = pinnedAt;
         ids.add(message.id);

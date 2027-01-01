@@ -5,7 +5,9 @@ import { RateLimitedResponse } from "./rateLimit";
 import { record } from "./validation";
 
 type Place = { at: number; channel: string; message: string; };
-export type SearchQuery = { content?: string; author?: string; channel?: string; before?: Place; };
+export type SearchQuery = { content?: string; author?: string; channel?: string; before?: Place;
+    // Only on hosts with stickers in messages.
+    with?: ["stickers"]; };
 type Hit = ReturnType<typeof parseMemberMessage> & { channel: string; };
 export type SearchResult = { messages: Hit[]; next: Place | null; } | { error: "words"; } | { wait: number; };
 
@@ -24,6 +26,7 @@ function query(value: unknown): value is SearchQuery {
                 case "author": return validMember(field);
                 case "channel": return validRequestId(field);
                 case "before": return place(field);
+                case "with": return Array.isArray(field) && field.length === 1 && field[0] === "stickers";
                 default: return false;
             }
         });
@@ -45,7 +48,7 @@ export function searchPage(value: unknown, asked: SearchQuery): SearchResult {
     const messages = value.messages.map(item => {
         if (!record(item) || !validRequestId(item.channel) || asked.channel && asked.channel !== item.channel) throw bad();
         const { channel, ...fields } = item;
-        const message = parseMemberMessage(fields);
+        const message = parseMemberMessage(fields, !!asked.with);
         const current = { at: Date.parse(message.createdAt), channel, message: message.id };
         const key = channel + ":" + message.id;
         if (!place(current) || asked.author && asked.author !== message.authorId || seen.has(key) ||

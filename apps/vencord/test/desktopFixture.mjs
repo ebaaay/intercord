@@ -80,6 +80,9 @@ function fixture(t, options = {}) {
         ...options.memberPins && { memberPins: { version: 1 } },
         ...options.memberPolls && { memberPolls: { version: 1 } },
         ...options.memberMentions && { memberMentions: { version: 1 }, memberDirectory: { version: 1 } },
+        ...options.stickers && {
+            memberDiscordApi: { version: 1, guildId: "123456789012345678" }, memberStickers: { version: 1, change: true }, memberMessageStickers: { version: 1 }
+        },
         ...options.threads && { privateThreads: { version: 1 }, privateThreadNotices: { version: 1 }, forumPagination: { version: 1 }, memberDirectory: { version: 1 } },
         ...options.memberReactions && { memberMessageReactions: { version: 1 } },
         ...options.messageAttachments && { messageAttachments: { version: 1 } },
