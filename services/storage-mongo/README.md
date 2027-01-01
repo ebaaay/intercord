@@ -596,7 +596,7 @@ someone joins. No gateway route uses either yet.
 
 Members with the right to do so add, rename and remove the community's own emoji.
 The rules are Discord's for [emoji](https://docs.discord.com/developers/resources/emoji).
-No gateway route uses these commands yet, and messages and reactions cannot
+The gateway has [routes](../../docs/expressions.md) for them. Messages and reactions cannot
 contain such an emoji. `ping` names them as `customEmoji`.
 
 | Command | Fields besides `session` | Answer |
@@ -738,7 +738,7 @@ routes for them yet.
 
 A role can have one icon: a picture or one Unicode emoji, never both, as in
 Discord. `role_icon_set` sets, replaces or removes it, and `role_icon_get`
-returns it. `ping` has `"roleIcons": 1`. No gateway route uses either yet.
+returns it. `ping` has `"roleIcons": 1`. The gateway has [routes](../../docs/expressions.md#role-icons) for both.
 
 | Command | Fields | Answer |
 | --- | --- | --- |

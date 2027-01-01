@@ -24,6 +24,7 @@ mod directory;
 mod discord_api;
 mod discord_guild;
 mod discord_history;
+mod expressions;
 mod faults;
 mod fixture;
 mod forum;
