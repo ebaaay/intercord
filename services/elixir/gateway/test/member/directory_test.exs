@@ -651,6 +651,31 @@ defmodule Intercord.Gateway.Member.DirectoryTest do
     end
   end
 
+  test "dimensions are announced only with the pages and attachments that carry them" do
+    base = %{origin: @origin, communityId: id(), direct: true, historyPagination: 1}
+    capable = Map.merge(base, %{messageAttachments: 1, messageActions: 1})
+
+    for {ping, expected} <- [
+          {capable, nil},
+          {Map.put(capable, :attachmentDimensions, 1), %{"version" => 1}},
+          {Map.put(capable, :attachmentDimensions, 1.0), :invalid},
+          {Map.put(capable, :attachmentDimensions, 2), :invalid},
+          {Map.merge(base, %{messageActions: 1, attachmentDimensions: 1}), :invalid},
+          {Map.merge(base, %{messageAttachments: 1, attachmentDimensions: 1}), :invalid}
+        ] do
+      task = Task.async(fn -> get(request(), community()) end)
+      answer(%{"op" => "ping"}, ping)
+
+      if expected == :invalid do
+        assert Task.await(task).status == 503
+        refute_received {:"$gen_call", _, _}
+      else
+        answer(%{"op" => "settings"}, %{name: "Retro Games", branding: %{version: 1}})
+        assert json_response(Task.await(task), 200)["attachmentDimensions"] == expected
+      end
+    end
+  end
+
   test "a live socket waits out a busy store without losing order or authorization" do
     session = sha(random())
     member = "m_" <> random()

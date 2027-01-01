@@ -90,6 +90,7 @@ jobs:
           package-manager-cache: false
       - run: MIX_ENV=prod mix compile --warnings-as-errors
       - run: node tools/check-actions.mjs
+      - run: node tools/check-client.mjs
   storage:
     runs-on: ubuntu-latest
     timeout-minutes: 15

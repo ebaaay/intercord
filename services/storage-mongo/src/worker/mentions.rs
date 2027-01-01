@@ -443,6 +443,29 @@ impl Store<'_> {
         Ok(found)
     }
 
+    /// The members whom a text in a private thread names, and those of each role
+    /// if the writer may mention roles.
+    pub(super) fn mentioned_groups(
+        &self,
+        session: &mut ClientSession,
+        config: &Config,
+        content: &str,
+        all: bool,
+    ) -> MongoResult<Vec<BTreeSet<String>>> {
+        let (mut alone, mut groups) = (Vec::new(), Vec::new());
+        for target in self.resolve(session, content, Writer { config, all })? {
+            if let Some(role) = target.strip_prefix(ROLE) {
+                let holders = config.assignments.iter();
+                let holders = holders.filter(|held| held.role_ids.iter().any(|id| id == role));
+                groups.push(holders.map(|held| held.member.clone()).collect());
+            } else if target != EVERYONE {
+                alone.push(BTreeSet::from([target]));
+            }
+        }
+        alone.append(&mut groups);
+        Ok(alone)
+    }
+
     fn active_among(
         &self,
         session: &mut ClientSession,

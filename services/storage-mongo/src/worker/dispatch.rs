@@ -866,6 +866,10 @@ mod tests {
                 "directory",
                 "discord_guild",
                 "discord_messages",
+                "emoji_get",
+                "emojis",
+                "event_members",
+                "events",
                 "forum_list",
                 "forum_thread",
                 "forum_thread_page",
@@ -881,7 +885,10 @@ mod tests {
                 "reactors",
                 "read_state",
                 "renew",
-                "search"
+                "role_icon_get",
+                "search",
+                "thread_leave",
+                "thread_members"
             ]
         );
     }
@@ -910,11 +917,17 @@ mod tests {
                 "consent_ownership",
                 "directory",
                 "discord_guild",
+                "emoji_get",
+                "emojis",
+                "event_interest",
+                "event_members",
+                "events",
                 "leave",
                 "mark_read",
                 "ownership",
                 "read_state",
-                "renew"
+                "renew",
+                "role_icon_get"
             ]
         );
         // Every other command needs a permission or the owner. Moving one of
@@ -946,6 +959,11 @@ mod tests {
                 "delete_channel",
                 "discord_messages",
                 "editable_settings",
+                "emoji_add",
+                "emoji_remove",
+                "emoji_rename",
+                "event_create",
+                "event_update",
                 "forum_list",
                 "forum_post",
                 "forum_reply",
@@ -976,17 +994,26 @@ mod tests {
                 "remove_timeout",
                 "role_create",
                 "role_delete",
+                "role_icon_set",
                 "role_move",
                 "role_settings",
                 "role_update",
                 "search",
                 "sync_channel_permissions",
+                "thread_leave",
+                "thread_member",
+                "thread_members",
                 "timeouts",
                 "unban",
                 "update_channel",
                 "update_channel_permissions",
                 "update_settings",
-                "voice_admit"
+                "voice_admit",
+                "webhook_create",
+                "webhook_delete",
+                "webhook_renew",
+                "webhook_update",
+                "webhooks"
             ]
         );
     }

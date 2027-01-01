@@ -159,7 +159,8 @@ async function ready(route, name) {
         memberTyping: { version: 1 },
         memberSearch: { version: 1 },
         communityIcon: { version: 1, hash: null, change: false },
-        attachmentLimits: { version: 1, maxFileBytes: 1048576, maxFilesPerMessage: 2 }
+        attachmentLimits: { version: 1, maxFileBytes: 1048576, maxFilesPerMessage: 2 },
+        attachmentDimensions: { version: 1 }
     });
 }
 

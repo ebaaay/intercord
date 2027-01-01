@@ -1,5 +1,6 @@
 //! The worker process, request builders and checks that several tests share.
 use super::fixture::{key, Checked, Fixture, COMMUNITY, ORIGIN};
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use mongodb::{
     bson::{doc, Bson, DateTime, Document},
     sync::{Client, Database},
@@ -72,10 +73,10 @@ impl Port {
         assert!(
             ping == json!({
                 "ok":true,"origin":ORIGIN,"communityId":COMMUNITY,"direct":true,
-                "historyPagination":1, "deadlines":1, "profiles":1, "invites":1, "messageAttachments":1,
+                "historyPagination":1, "deadlines":1, "profiles":1, "invites":1, "messageAttachments":1, "attachmentDimensions":1,
                 "forumPagination":1, "memberDirectory":1, "messageActions":1, "messageReactions":1,
                 "messagePins":1, "messageMentions":1, "mentionCounts":1, "messagePolls":1, "discordMentions":1,
-                "readState":1, "textThreads":{"version":1}, "auditLog":1, "autoModeration":1, "typing":1, "communityIcon":1, "memberRoles":{"version":1},
+                "readState":1, "textThreads":{"version":1,"private":1}, "auditLog":1, "autoModeration":1, "typing":1, "communityIcon":1, "roleIcons":1, "customEmoji":1, "memberRoles":{"version":1},
                 "discordApi":{"version":1,"guildId":super::discord_guild::id(COMMUNITY)},
                 "attachmentLimits":{"version":1,"maxFileBytes":max_file_bytes,"maxFilesPerMessage":max_files}
             })
@@ -420,6 +421,13 @@ pub fn attachment_upload(
         "op":"attachment_upload","session":hash(seed),"channel":channel,"nonce":nonce,
         "filename":filename,"contentType":content_type,"data":data
     })
+}
+
+/// The header of a PNG and nothing else, as base64.
+pub fn png(width: u32, height: u32) -> String {
+    let start = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR";
+    let (width, height) = (width.to_be_bytes(), height.to_be_bytes());
+    STANDARD.encode([&start[..], &width, &height, &[8, 6, 0, 0, 0, 0, 0, 0, 0]].concat())
 }
 
 pub fn attachment_get(seed: &str, attachment: &str) -> Value {
