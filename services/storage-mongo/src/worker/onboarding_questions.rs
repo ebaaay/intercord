@@ -1,12 +1,16 @@
-//! The questions of onboarding: what they may say and how a save changes them.
+//! The questions of onboarding: what they may say, how a save changes them, and
+//! their entries in the audit log.
 use super::{
+    audit_changes::{field, Pair},
+    audit_log::{Action, Change},
     custom_emoji,
     message_reactions::Emoji,
-    onboarding::{channel_ids, unique, View},
+    onboarding::{channel_ids, channel_name, unique, View},
     wire::optional_non_null,
     ClientSession, Failure, MongoResult, Store,
 };
 use crate::display::displayable;
+use intercord_storage::roles::Config;
 use mongodb::bson::doc;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -297,4 +301,105 @@ pub(super) fn numbered(mut questions: Vec<Question>) -> MongoResult<Vec<Question
         }
     }
     Ok(questions)
+}
+
+/// What a save did to the questions. Each one that is made, changed or deleted has
+/// an entry of its own, as in Discord.
+pub(super) fn entries(
+    (config, emojis): (&Config, &Emojis),
+    before: &[Question],
+    after: &[Question],
+) -> Vec<(Action, Option<String>, Vec<Change>)> {
+    let log = Log { config, emojis };
+    let find = |all: &'_ [Question], id| all.iter().position(|one| one.id == id);
+    let mut entries = Vec::new();
+    for new in after {
+        let was = find(before, new.id).map(|n| &before[n]);
+        let action = was.map_or(Action::PromptCreate, |_| Action::PromptUpdate);
+        let changes = log.question((was, Some(new)));
+        entries.push((action, Some(new.id.to_string()), changes));
+    }
+    for gone in before.iter().filter(|old| find(after, old.id).is_none()) {
+        let changes = log.question((Some(gone), None));
+        entries.push((Action::PromptDelete, Some(gone.id.to_string()), changes));
+    }
+    entries
+}
+
+/// Whether the questions that stayed are in another order.
+pub(super) fn order(before: &[Question], after: &[Question]) -> Option<Change> {
+    let [old, new] = [before, after].map(|all| {
+        let titles = all.iter().map(|one| (one.id, one.title.clone()));
+        titles.collect()
+    });
+    reordered("prompts", old, new)
+}
+
+struct Log<'a> {
+    config: &'a Config,
+    emojis: &'a Emojis,
+}
+
+impl Log<'_> {
+    fn option(&self, option: &Choice) -> String {
+        let emoji = match &option.emoji {
+            Some(Mark::Unicode(emoji)) => format!("{emoji} "),
+            Some(Mark::Custom(id)) => match self.emojis.get(id) {
+                Some((name, _)) => format!(":{name}: "),
+                None => format!("{id} "),
+            },
+            None => String::new(),
+        };
+        let channels: Vec<_> = option
+            .channels
+            .iter()
+            .map(|id| channel_name(self.config, id))
+            .collect();
+        let text = option.description.as_ref();
+        let text = text.map(|text| format!(" ({text})")).unwrap_or_default();
+        format!("{emoji}{}: {}{text}", option.title, channels.join(", "))
+    }
+
+    fn question(&self, pair: Pair<'_, Question>) -> Vec<Change> {
+        let [old, new] = [pair.0, pair.1].map(|one| one.map_or(&[][..], |one| &one.options));
+        let named = |list: &[Choice]| list.iter().map(|one| (one.id, one.title.clone())).collect();
+        let mut changes: Vec<_> = [
+            field("title", pair, |one| Some(one.title.clone())),
+            field("type", pair, |one| Some(i64::from(one.kind))),
+            field("single_select", pair, |one| Some(one.single)),
+            field("required", pair, |one| Some(one.required)),
+            field("in_onboarding", pair, |one| Some(one.joining)),
+            reordered("options", named(old), named(new)),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        let kept = new
+            .iter()
+            .map(|new| (old.iter().find(|old| old.id == new.id), Some(new)));
+        let gone = old
+            .iter()
+            .filter(|old| !new.iter().any(|new| new.id == old.id));
+        for pair in kept.chain(gone.map(|old| (Some(old), None))) {
+            let id = pair.1.or(pair.0).map_or(0, |option| option.id).to_string();
+            let change = field("options", pair, |option| Some(self.option(option)));
+            changes.extend(change.map(|change| change.about(&id)));
+        }
+        changes
+    }
+}
+
+/// The names in both orders, if what stayed is in another one.
+fn reordered(key: &str, old: Vec<(i64, String)>, new: Vec<(i64, String)>) -> Option<Change> {
+    let kept = |one: &[(i64, String)], other: &[(i64, String)]| {
+        let ids = one.iter().map(|(id, _)| *id);
+        let kept = ids.filter(|id| other.iter().any(|(other, _)| other == id));
+        kept.collect::<Vec<_>>()
+    };
+    let names = |list: Vec<(i64, String)>| {
+        let names: Vec<_> = list.into_iter().map(|(_, name)| name).collect();
+        names.join(", ")
+    };
+    (kept(&old, &new) != kept(&new, &old))
+        .then(|| Change::new(key, Some(names(old)), Some(names(new))))
 }

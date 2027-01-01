@@ -368,7 +368,7 @@ request!(
 );
 
 /// For the audit log.
-fn channel_name(config: &Config, id: &str) -> String {
+pub(super) fn channel_name(config: &Config, id: &str) -> String {
     let mut channels = config.channels.iter();
     let found = channels.find(|channel| channel.id == id);
     found.map_or(id, |channel| &channel.name).to_owned()
@@ -376,9 +376,11 @@ fn channel_name(config: &Config, id: &str) -> String {
 
 fn setup_changes(config: &Config, before: Option<&Setup>, after: &Setup) -> Vec<Change> {
     let old = before.map_or(&[][..], |before| &before.defaults);
-    let mut changes: Vec<_> = [field("enabled", (before, Some(after)), |one| {
-        Some(one.enabled)
-    })]
+    let questions = before.map_or(&[][..], |before| &before.questions);
+    let mut changes: Vec<_> = [
+        field("enabled", (before, Some(after)), |one| Some(one.enabled)),
+        questions::order(questions, &after.questions),
+    ]
     .into_iter()
     .flatten()
     .collect();
@@ -489,8 +491,10 @@ impl MemberCommand for OnboardingSet {
         // Everything that can take a right away or hide a channel moves this row
         // too, and so does every answer. One of them runs again and sees the other.
         store.departure_fence(ctx.session)?;
+        let old = before.map_or(&[][..], |before| &before.questions);
+        let mut entries = questions::entries((&config, &emojis), old, &after.questions);
         let action = before.map_or(Action::OnboardingCreate, |_| Action::OnboardingUpdate);
-        let entry = (action, None, setup_changes(&config, before, &after));
+        entries.push((action, None, setup_changes(&config, before, &after)));
         let row = Stored {
             key: rows::key(store.scope),
             revision: seen + 1,
@@ -509,7 +513,9 @@ impl MemberCommand for OnboardingSet {
                     .run()?,
             )?;
         }
-        store.log_changes(ctx.session, &ctx.actor.member, entry)?;
+        for entry in entries {
+            store.log_changes(ctx.session, &ctx.actor.member, entry)?;
+        }
         answer(ctx, true, false)
     }
 }
