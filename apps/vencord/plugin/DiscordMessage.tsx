@@ -84,6 +84,8 @@ interface Props {
     limitTabs?: () => void;
     actions?: {
         edit?: (message: Message, content: string) => Promise<void>;
+        // Keeps the loaded rows while an editor is open. The lab's guest has no such thing.
+        holdRows?: () => () => void;
         remove: (message: Message) => Promise<void>;
         reply?: (message: Message, event?: { shiftKey?: boolean; }) => void;
         // Whose messages these controls edit and remove. The lab has one guest.
@@ -311,6 +313,7 @@ export function DiscordMessage(props: Props) {
     useLayoutEffect(() => {
         if (editRequested && !edit) setEditRequested(false);
     }, [editRequested, !edit]);
+    useLayoutEffect(() => editing ? actions?.holdRows?.() : undefined, [editing]);
     const root = useRef<HTMLDivElement>(null);
     const { avatarReceipts } = props;
     const picture = avatar(message.authorId, member);

@@ -38,7 +38,7 @@ export function Conversation({ markRead, arrived, newAfter, room: visited, draft
     const room = { ...visited, names };
     const { channel, server, ids } = room;
     const record = useChannelRecord(channel, ids);
-    const { messages, offline, send, refresh, edit, remove, react, vote, endPoll, createPoll, canPoll, addRefused, older, loadOlder, authors = [], canManage, pinState } = useHistory(room);
+    const { messages, offline, send, refresh, edit, remove, react, vote, endPoll, createPoll, canPoll, addRefused, older, loadOlder, holdRows, authors = [], canManage, pinState } = useHistory(room);
     const titleText = useRef<HTMLElement>(null);
     useLayoutEffect(() => { restoreAdmissionFocus?.(titleText.current); }, [restoreAdmissionFocus]);
     const historyAlert = useRef<HTMLDivElement | null>(null);
@@ -85,7 +85,7 @@ export function Conversation({ markRead, arrived, newAfter, room: visited, draft
     const [query, setFilter] = useState<MessageQuery>("");
     const pins = usePins(room, messages, !offline && pinState?.allowed === true, pinState?.change, refresh, () => setFilter(""));
     const actions = room.session ? server.memberMessageActions && {
-        edit: server.timedOutUntil === undefined ? edit : undefined, remove, reply, self: room.session.memberId, removeOthers: canManage, pins: pins.menu,
+        edit: server.timedOutUntil === undefined ? edit : undefined, holdRows, remove, reply, self: room.session.memberId, removeOthers: canManage, pins: pins.menu,
         polls: server.memberPolls && { vote, end: endPoll, allowed: server.timedOutUntil === undefined },
         react: server.memberMessageReactions && {
             set: react, join: server.timedOutUntil === undefined,
