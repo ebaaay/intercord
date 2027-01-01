@@ -7,16 +7,19 @@ import { categoryKey, type ViewIds } from "./viewIds";
 import { Category } from "./Category";
 import { type ManageChannels, openCategoryMenu } from "./ChannelAdminMenu";
 import { openChannelMenu } from "./ChannelMenu";
-import type { Channel } from "./chat";
+import type { Channel, Member } from "./chat";
 import type { Category as CategoryEntry } from "./memberDirectory";
 import { RowNavigatorProvider, useKeptFocus, useRowNavigator } from "./listNavigator";
 import type { Reads } from "./memberReads";
+import { useCallIn } from "./voiceJoin";
+import { peopleHeight, VoicePeople } from "./VoicePeople";
 import { mentionCount, mentionLabel } from "./unreadBadge";
 
 const BasicChannelRow = findComponentByCodeLazy("renderIcon:", "showUnread:", "trailing:");
 const modes = findCssClassesLazy("modeMuted", "modeUnreadImportant", "modeSelected");
 const TextIcon = findExportedComponentLazy("TextIcon");
 const AnnouncementsIcon = findExportedComponentLazy("AnnouncementsIcon");
+const VoiceIcon = findExportedComponentLazy("VoiceNormalIcon");
 const PinIcon = findExportedComponentLazy("PinIcon");
 const ThreadIcon = findExportedComponentLazy("ThreadIcon");
 
@@ -32,6 +35,7 @@ export const channelCurrentPatch = {
 
 interface Props {
     ids: ViewIds;
+    accountId: string;
     address: string;
     onInvite: () => void;
     read: Reads;
@@ -41,6 +45,7 @@ interface Props {
     selected: string;
     select: (channel: Channel) => void;
     manage?: ManageChannels;
+    members?: Member[];
     // Channels with something new in a private thread of this member.
     newThreads?: ReadonlySet<string>;
 }
@@ -105,7 +110,9 @@ function sections(channels: Channel[], categories?: CategoryEntry[]) {
     return [...Array.from(groups, ([key, items]) => ({ key, name: items[0].category, items })), ...listed];
 }
 
-export function GuildChannels({ ids, address, onInvite, read, channels, categories, selected, select, manage, newThreads }: Props) {
+export function GuildChannels({ ids, accountId, address, onInvite, read, channels, categories, selected, select, manage, members = [], newThreads }: Props) {
+    // The host names nobody in the other channels.
+    const call = useCallIn(accountId, address);
     const [collapsed, setCollapsed] = useState(new Set<string>());
     const groups = sections(channels, categories).map(({ key, name, items }) => ({
         key, name, // As in Discord, a channel with a mention stays in a closed category, also when muted.
@@ -164,6 +171,7 @@ export function GuildChannels({ ids, address, onInvite, read, channels, categori
         // Before Discord's own handler, whose menu is for its servers.
         return <div key={key} onContextMenuCapture={event => openCategoryMenu(event, key, manage)}>{header}</div>;
     };
+    const hasPeople = (channel: Channel) => channel.type === "voice" && channel.id === call?.place?.channelId && call.participants.size > 0;
     const renderRow = ({ section, row }: Position) => {
         const channel = groups[section].items[row];
         if (!channel) return null;
@@ -171,8 +179,8 @@ export function GuildChannels({ ids, address, onInvite, read, channels, categori
         const unread = read.unread.has(channel.id);
         const mentions = read.mentions?.get(channel.id) ?? 0;
         const showUnread = unread && channel.id !== selected && !muted;
-        const Icon = channel.type === "announcement" ? AnnouncementsIcon : TextIcon;
-        return <BasicChannelRow key={channel.id} id={"ic-channel-" + channel.id} selected={channel.id === selected}
+        const Icon = channel.type === "announcement" ? AnnouncementsIcon : channel.type === "voice" ? VoiceIcon : TextIcon;
+        const entry = <BasicChannelRow key={channel.id} id={"ic-channel-" + channel.id} selected={channel.id === selected}
             text={channel.name} aria-label={`${mentions ? mentionLabel(mentions) + ", " : showUnread ? "unread, " : ""}${newThreads?.has(channel.id) ? "new messages in a thread, " : ""}${channel.name} (${kinds[channel.type] ?? "text"} channel)`}
             aria-current={channel.id === selected ? "page" : undefined} className={classes("ic-channel", muted && modes.modeMuted, showUnread && modes.modeUnreadImportant)}
             showUnread={showUnread}
@@ -184,6 +192,12 @@ export function GuildChannels({ ids, address, onInvite, read, channels, categori
             onContextMenu={(event: MouseEvent) => openChannelMenu(event, { address, channel, read, unread, onInvite, manage })}
             renderIcon={(className: string) => <Icon size="custom" width={20} height={20} className={className} color="currentColor" aria-hidden />}
             onClick={() => select(channel)} />;
+        if (!call || !hasPeople(channel)) return entry;
+        // The rows are list items of one list, so the people are one more item.
+        return <React.Fragment key={channel.id}>
+            {entry}
+            <div role="listitem"><VoicePeople call={call} members={members} name={channel.name} /></div>
+        </React.Fragment>;
     };
     useKeptFocus(navigator, "data-list-item-id", groups.flatMap(({ key, items }) => [ids.category(key), ...items.map(c => "ic-channel-" + c.id)])
         .map(id => navigator.id + "___" + id));
@@ -197,7 +211,10 @@ export function GuildChannels({ ids, address, onInvite, read, channels, categori
             ref.current = list?.getScrollerNode?.() ?? null;
         },
         renderSection, renderRow,
-        getSectionHeight: () => 40, getRowHeight: (section: number) => groups[section].items.length ? 34 : 0, getSectionFooterHeight: () => 0,
+        getSectionHeight: () => 40, getRowHeight: (section: number, row = 0) => {
+            const channel = groups[section].items[row];
+            return channel ? 34 + (call && hasPeople(channel) ? peopleHeight(call) : 0) : 0;
+        }, getSectionFooterHeight: () => 0,
         renderSectionFooter: () => null,
         getAnchorId: (section: number, row?: number) => row == null ? groups[section]?.key : groups[section]?.items[row]?.id
     });
