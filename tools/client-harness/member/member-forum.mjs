@@ -433,7 +433,7 @@ async function verifyForum({operators: [host], openSecond, ...primary}) {
     await member.wait(() => !!applied(), true, "The channel permission change must succeed");
     const notice = () => host.events.slice(after).find(event => event.via === member.via && event.op === "event" && event.kind === "update");
     await member.wait(() => !!notice(), true, "The forum permission change must send a live catalog notice");
-    const fresh = await read(member, "/directory?roleIds=true");
+    const fresh = await read(member, "/directory?roleIds=true&threadRights=true");
     assert.ok(fresh.digests && fresh.head?.channels.every(({id}) => id !== channel.id),
       "The host directory must omit the revoked forum");
     const directories = () => host.received.filter(row => row.via === member.via &&

@@ -136,6 +136,7 @@ export async function resolveCommunity(address: string, getJson: GetJson) {
             Object.keys(metadata.memberPolls).length === 1 && { memberPolls: { version: 1 as const } },
         ...privateThreads && { privateThreads: { version: 1 as const } },
         ...privateThreads && memberMessageActions && capable("messageThreads") && { messageThreads: { version: 1 as const } },
+        ...privateThreads && capable("threadRights") && { threadRights: { version: 1 as const } },
         ...privateThreads && capable("privateThreadNotices") && { privateThreadNotices: { version: 1 as const } },
         // Names come only with the member directory.
         ...memberMentions && { memberMentions: { version: 1 as const } }, ...memberMentionCounts && { memberMentionCounts: { version: 1 as const } },

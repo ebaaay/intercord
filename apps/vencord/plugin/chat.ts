@@ -42,7 +42,7 @@ export interface PermissionOverwrite {
     deny: string;
 }
 
-export interface Channel {
+export interface Channel extends ThreadRights {
     id: string;
     discordId?: string;
     name: string;
@@ -80,6 +80,15 @@ export interface Member {
     generation?: number;
     // What the community says the member's sign-in told it.
     profile?: Profile;
+}
+
+// What this member may do with the threads of a text or announcement channel.
+// Hosts that do not tell it leave all four out.
+export interface ThreadRights {
+    canCreatePublicThreads?: boolean;
+    canCreatePrivateThreads?: boolean;
+    canSendInThreads?: boolean;
+    canManageThreads?: boolean;
 }
 
 export interface Directory {
@@ -818,7 +827,7 @@ export function createChat(connect: (address: string) => Connection) {
                 connection.request(host, `/v1/communities/${info.id}/directory${query}`, DIRECTORY_LIMIT), state => {
                 if (state) unfinished.set(key, { info, state });
                 else unfinished.delete(key);
-            }, !!info.memberMentions) : undefined;
+            }, !!info.memberMentions, !!info.threadRights) : undefined;
             const directory = read ? undefined : info.guildSnapshot
                 ? normalizeSnapshot(await connection.request(host, `/api/v10/guilds/${info.guildSnapshot.id}`, 1024 * 1024),
                     info.guildSnapshot, info.id, info.name)

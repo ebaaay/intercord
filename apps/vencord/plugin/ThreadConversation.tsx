@@ -21,7 +21,7 @@ import { LockIcon } from "./ThreadList";
 import { ThreadMemberList } from "./ThreadMembers";
 import { useThreadRemoval } from "./ThreadRemoval";
 import { unclearChange, useThreadMembers } from "./threadMemberChanges";
-import { mayCloseThread, mayManageThread } from "./threadRights";
+import { mayCloseThread, mayManageThread, mayWriteInThreads } from "./threadRights";
 import { useThread, useThreadUpdate } from "./threadView";
 import { Transcript } from "./Transcript";
 
@@ -34,13 +34,12 @@ export interface ThreadViewProps {
 
 // The parts of a room that a thread shares with its channel. It has no files,
 // polls or marks of who is typing.
-export function useThreadRoom(room: Room, id: string, name: string) {
+export function useThreadRoom(room: Room, id: string, name: string, canSend: boolean) {
     const { channel, server, session } = room;
     const { members, roles, memberMentions } = server, self = session?.memberId;
     const names = useMemo(() => memberMentions && mentionNames({ members, roles }, self), [!!memberMentions, members, roles, self]);
-    // Whether this member may write here is a right of its own, which the host does not tell.
-    const place: Channel = useMemo(() => ({ ...channel, id, name, topic: "", type: "text", canSend: server.timedOutUntil === undefined }),
-        [channel, id, name, server.timedOutUntil]);
+    // Writing here is a right of its own, apart from writing in the channel.
+    const place: Channel = useMemo(() => ({ ...channel, id, name, topic: "", type: "text", canSend }), [channel, id, name, canSend]);
     const inside: Room = { ...room, names, channel: place, server: { ...server, messageAttachments: undefined, memberTyping: undefined } };
     return { room: inside, record: useChannelRecord(place, room.ids) };
 }
@@ -83,9 +82,9 @@ export function ThreadConversation({ room, opened, expanded, toggle, back, lost,
     const { thread, messages, offline, older, loadOlder, send, reload, reads, changed } = useThread(room, opened, lost);
     const { list, change, leave } = useThreadMembers(room, thread, reads, lost);
     useThreadRemoval(room, list, change);
-    const { room: place, record } = useThreadRoom(room, "thread:" + thread.id, thread.title);
+    const { room: place, record } = useThreadRoom(room, "thread:" + thread.id, thread.title, mayWriteInThreads(server, room.channel));
     const save = useThreadUpdate(room, thread);
-    const manage = mayManageThread(server, self, thread, list);
+    const manage = mayManageThread(server, room.channel, self, thread, list);
     const inside = !!list?.members.some(({ id }) => id === self);
     const close = mayCloseThread(server, self, thread, manage);
     const page = useRef<HTMLDivElement>(null);
