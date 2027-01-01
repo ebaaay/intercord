@@ -94,6 +94,10 @@ fn every_command_during_a_timeout() {
     ));
     let emoji = added["emoji"].clone();
 
+    let event = scheduled_events::outside("Party", DateTime::now().timestamp_millis() + 3_600_000);
+    let event = scheduled_events::create("owner", &event, "party");
+    let event = json!(scheduled_events::created(&mut port, event));
+
     let head = |port: &mut Port| port.send(session("directory", "muted"))["head"].clone();
     let before = head(&mut port);
     assert!(before.get("timedOutUntil").is_none());
@@ -155,7 +159,11 @@ fn every_command_during_a_timeout() {
             continue;
         }
         let mut request = (command.example)();
-        for (field, value) in [("thread", &thread), ("attachment", &file)] {
+        for (field, value) in [
+            ("thread", &thread),
+            ("attachment", &file),
+            ("event", &event),
+        ] {
             if request.get(field).is_some() {
                 request[field] = value.clone();
             }
@@ -212,7 +220,7 @@ fn every_command_during_a_timeout() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:?}");
-    assert_eq!(works.len(), 26, "{works:?}");
+    assert_eq!(works.len(), 28, "{works:?}");
 
     // The session renews, and they may leave. Coming back does not help.
     let mut renew = session("renew", "muted");

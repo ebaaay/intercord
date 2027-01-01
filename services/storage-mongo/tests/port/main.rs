@@ -56,6 +56,7 @@ mod restore_removal;
 mod role_commands;
 mod role_icons;
 mod roles;
+mod scheduled_events;
 mod schema;
 mod search;
 mod search_index;

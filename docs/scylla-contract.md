@@ -301,6 +301,16 @@ member writes. A save replaces it only at the revision that was read, in one
 transaction with its receipt, the audit log entries and the shared write fence.
 An adapter must refuse texts while it cannot read the row.
 
+## Scheduled events
+
+One partition per community with a row for each of the at most 100 events that
+have not ended. A list reads the whole partition. A change replaces the row only at
+the revision that was read, in one transaction with its receipt, the audit log
+entry and the shared write fence. Interested members can be a set in the row,
+because a community has at most 256 members. An adapter without a transaction over
+the channels and members must leave out events of a deleted channel and the
+interest of former members when it reads.
+
 ## Audit log
 
 An entry for people to read, beside the receipt of the action. Partition by scope

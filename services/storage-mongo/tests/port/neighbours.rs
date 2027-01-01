@@ -12,7 +12,7 @@ const DESCRIPTION: &str = "A community for classic games, hardware and high scor
 /// What members do for themselves. `reactions_remove` is a moderator's, but
 /// Discord's audit log has no entry for it either.
 const NOT_LOGGED: &str = "\
-    attachment_upload consent_ownership forum_post forum_reply join leave mark_read \
+    attachment_upload consent_ownership event_interest forum_post forum_reply join leave mark_read \
     message_edit poll_create poll_end poll_vote post react reactions_remove resume thread_leave";
 
 fn id(ch: char) -> String {
@@ -242,6 +242,10 @@ fn no_command_reads_the_rows_of_other_communities() {
     let on_hook = |op: &str, request: &str| json!({"op":op,"session":hash("a"),"webhook":hook,"request_id":request});
     let mut rename_hook = on_hook("webhook_update", "h-3");
     rename_hook["changes"] = json!({"name":{"from":"Builds","to":"Releases"}});
+    let soon = DateTime::now().timestamp_millis() + 3_600_000;
+    let party = scheduled_events::outside("Party", soon);
+    let event = ok(scheduled_events::create("a", &party, "e-1"))["event"].clone();
+    let event = event.as_str().unwrap();
     let mut two_roles = role_replace("a", 2, json!([]), json!([]));
     two_roles["roles"].as_array_mut().unwrap().push(
         json!({"id":"helper","name":"Helper","position":2,"color":null,"hoist":false,
@@ -286,6 +290,11 @@ fn no_command_reads_the_rows_of_other_communities() {
         super::polls::end("a", asked),
         poll(),
         json!({"op":"pins","session":hash("b"),"channel":"general"}),
+        scheduled_events::events("b"),
+        scheduled_events::interest("b", event, true),
+        scheduled_events::interested("b", event),
+        scheduled_events::update("a", event, (1, "active"), &party, "e-2"),
+        scheduled_events::create("a", &party, "e-3"),
         json!({"op":"channel_read","session":hash("b"),"channel":"general"}),
         json!({"op":"channel_readers","channel":"general","sessions":[hash("a"),hash("b"),hash("c")]}),
         edit(
@@ -424,7 +433,7 @@ fn no_command_reads_the_rows_of_other_communities() {
     assert_eq!(
         logged.join(" "),
         "apply_timeout automod_save ban create_channel delete_channel emoji_add emoji_remove \
-         emoji_rename forum_update icon_set invite_create \
+         emoji_rename event_create event_update forum_update icon_set invite_create \
          invite_revoke kick member_role message_delete move_channel pin remove_timeout \
          replace_channels replace_roles role_create role_delete role_icon_set role_move role_update \
          sync_channel_permissions thread_member transfer_ownership unban update_channel \

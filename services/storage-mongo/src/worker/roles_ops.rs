@@ -203,6 +203,7 @@ impl Store<'_> {
                 .session(&mut *session)
                 .run()?,
         )?;
+        self.drop_events_without_channel(session, &next.channels)?;
         self.db
             .collection::<Document>("audit")
             .insert_one(
