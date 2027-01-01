@@ -72,11 +72,11 @@ These steps need root, except where noted. Run them from the root of an Intercor
 
 3. Edit `/etc/intercord-turn/turn.env`. Set the public address, which the host must already have, the DNS name and a private /30 that nothing else on the host uses. The link refuses to start on a network that the host already has an address in or a route to.
 
-4. Create the shared secret. Coturn and the gateway each need a copy that only their own user can read. This assumes that the gateway runs as `intercord`.
+4. Create the shared secret. Coturn and the gateway each need a copy that only their own user can read. This is for a gateway from the [host guide](../deploy/host/README.md), which runs as `intercord-host`. If yours runs as another user, put that name in the second line.
 
    ```sh
    (umask 077; openssl rand -hex 32 > /etc/intercord-turn/secret)
-   install -o intercord -m 400 /etc/intercord-turn/secret /etc/intercord-turn/gateway-secret
+   install -o intercord-host -m 400 /etc/intercord-turn/secret /etc/intercord-turn/gateway-secret
    ```
 
 5. Add the [certificate](#certificate). The DNS name does not point at this host before step 8, so ask your CA for a DNS-01 challenge. It proves control of the name with a TXT record and needs no open port.
@@ -96,7 +96,8 @@ These steps need root, except where noted. Run them from the root of an Intercor
    1. Create the DNS record for the name in `INTERCORD_TURN_REALM`. It must point straight at the public address. A record that goes through a proxy, such as Cloudflare's orange cloud, does not work.
    2. Open the public [ports](#ports).
    3. Let the relay start with the host: `systemctl enable intercord-turn-link intercord-turn`.
-   4. Set the two [gateway variables](#gateway-settings) and restart the gateway.
+   4. Install and start the [voice service](#install-the-voice-service).
+   5. Set the three [gateway variables](#gateway-settings) and restart the gateway.
 
 The relay refuses to start if a setting, the secret or the certificate is missing. That is deliberate: coturn itself would start without a password when it finds no configuration. The journal names the setting.
 
@@ -111,7 +112,7 @@ The relay refuses to start if a setting, the secret or the certificate is missin
 INTERCORD_TURN_URLS=turn:turn.example.org:3478?transport=udp,turn:turn.example.org:3478?transport=tcp,turns:turn.example.org:5349?transport=tcp
 ```
 
-Each URL needs its port and transport. The secret file must have mode `0400` and must not be a symbolic link. The gateway also needs `INTERCORD_SFU_SOCKET`, the path of the [SFU's socket](sfu-protocol.md). If one of the three is missing or wrong, voice stays off, the gateway says so once in its log, and the rest of it keeps working.
+With the host guide, these lines go into `/etc/intercord-host/host.env`. Each URL needs its port and transport. The secret file must have mode `0400` and must not be a symbolic link. The gateway also needs `INTERCORD_SFU_SOCKET=/run/intercord-sfu/control.sock`, the path of the [voice service's socket](sfu-protocol.md). If one of the three is missing or wrong, voice stays off, the gateway says so once in its log, and the rest of it keeps working.
 
 ## Certificate
 
@@ -147,7 +148,7 @@ Someone who has the secret can make their own credentials and use your bandwidth
 
 Go in this order, so that nobody is sent to a relay that is gone and no open port outlives it.
 
-1. Remove both `INTERCORD_TURN_` variables from the gateway and restart it. Voice is now off.
+1. Remove both `INTERCORD_TURN_` variables and `INTERCORD_SFU_SOCKET` from the gateway and restart it. Voice is now off. Then remove the voice service with `deploy/sfu/intercord-sfu.sh remove`.
 2. Close the public ports in the firewall and the NAT, and remove the DNS record.
 3. Stop the relay, then its link. Stopping the link also stops an SFU that is bound to it.
 
@@ -205,22 +206,29 @@ The SFU sees only the relay's address, never a member's.
   | Another program removes the routing rules, such as systemd-networkd without the file from step 2 | Calls stop, and the SFU stays closed. Run `systemctl reload intercord-turn-link` |
   | The address of `icturn0` is removed | Run `systemctl restart intercord-turn-link`. This ends current calls. A reload is not enough |
 
-## The SFU's side of the link
+## Install the voice service
 
-The unit of the SFU must join the namespace and stop with the link.
+The voice service, or SFU, passes the sound of a call on to the others in it. Build it as a normal user. It needs Rust 1.96 and a C compiler:
 
-```ini
-[Unit]
-BindsTo=intercord-turn-link.service
-After=intercord-turn-link.service
-
-[Service]
-NetworkNamespacePath=/run/netns/intercord-sfu
+```sh
+cargo build --release --locked --manifest-path services/sfu/Cargo.toml
 ```
 
-It binds its media socket to the third address of the /30, `10.213.77.2` by default. Its Unix socket to the gateway is a file, so the namespace does not affect it.
+Then install it as root, after the [community host](../deploy/host/README.md) and after step 4 above:
 
-**Nothing else may listen on that address.** Coturn lets a member send UDP to every port of it, so any other service in the namespace would be open to all members.
+```sh
+deploy/sfu/intercord-sfu.sh install services/sfu/target/release/intercord-sfu
+systemctl enable --now intercord-sfu
+```
+
+`install` makes the user `intercord-sfu` and writes `/etc/intercord-sfu/config.json` from the settings of the host and the relay. It asks the gateway for its public key, which the service needs to check who may speak. The private key stays with the gateway. Run the same command again for an update, and after a change of the community's address, its keys or `INTERCORD_TURN_LINK`. **An update ends current calls.** The apps come back by themselves.
+
+`install` also puts the gateway's user into the group `intercord-voice`, which may enter the folder of the socket. A gateway that runs already learns that only when it starts again. Put nobody else into that group.
+
+- **Its only network is the private link.** It has one address, `10.213.77.2` by default, and no way to this host or the internet. It stops with the link and starts again with it.
+- **Nothing else may listen on that address.** Coturn lets a member send UDP to every port of it, so any other service in the namespace would be open to all members.
+- **It gets 256 MB.** A full room of 64 took about 40 MB. If you raise `seats` in the settings, [measure](../services/sfu/README.md#capacity) and raise `MemoryMax` with `systemctl edit intercord-sfu`. `install` writes the settings anew, so repeat your change after it.
+- It writes the sound of calls neither to disk nor to the journal, also when it crashes.
 
 ## Repeat the checks
 
@@ -231,4 +239,4 @@ mix deps.get --check-locked
 deploy/coturn/test/run.sh /path/to/coturn-build/turnserver
 ```
 
-`deploy/coturn/test/units.sh` installs the systemd units and checks them. It refuses to run anywhere except on a disposable CI runner. No real browser, member or public network is part of either check.
+`deploy/coturn/test/units.sh` installs the systemd units of the relay and checks them. `deploy/sfu/test/units.sh` does the same for the voice service, beside a real community host and the private link, without coturn and without a call. Both refuse to run anywhere except on a disposable CI runner. No real browser, member or public network is part of these checks.

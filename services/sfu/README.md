@@ -2,9 +2,11 @@
 
 This service forwards voice audio between the members of a room on one Intercord host. It is one small process with one thread, built on [str0m](https://github.com/algesten/str0m). The [protocol document](../../docs/sfu-protocol.md) defines what it accepts and guarantees, and the [voice contract](../../docs/voice-chat.md) defines the system around it.
 
-**It is not part of a working voice feature yet.** The gateway can connect to it, but no client can ask for a seat, and no TURN server or client audio is in place.
+**No host offers voice to its members yet.** The gateway and the app work with this service in a [test with real browsers](../../tools/voice-it/README.md), and the release step that switches voice on is missing.
 
 ## Run it
+
+On a community host, [deploy/sfu](../../docs/voice-turn.md#install-the-voice-service) installs it as a systemd service with its own user, limits and network, and writes its settings. This is what it needs without that.
 
 It needs Unix sockets, so it runs on Linux. Building needs a C compiler, because str0m uses AWS-LC for encryption.
 

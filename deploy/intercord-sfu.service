@@ -1,0 +1,76 @@
+[Unit]
+Description=Intercord voice forwarding (SFU)
+Documentation=https://github.com/ebaaay/intercord/blob/main/docs/sfu-protocol.md
+# Its only network is the private link of the TURN relay. Without the link it has
+# none, and it starts again with it.
+BindsTo=intercord-turn-link.service
+After=intercord-turn-link.service
+# Never give up.
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+User=intercord-sfu
+# Only for the socket. The gateway's user is in this group and may enter the folder.
+Group=intercord-voice
+NetworkNamespacePath=/run/netns/intercord-sfu
+RuntimeDirectory=intercord-sfu
+RuntimeDirectoryMode=0750
+ExecStart=/opt/intercord-sfu/intercord-sfu /etc/intercord-sfu/config.json
+# Every call ends with it, and the apps come back by themselves.
+Restart=always
+RestartSec=1
+
+# A full room of 64 took 40 MB and three of them 101 MB, see services/sfu/README.md.
+MemoryMax=256M
+# It handles the sound of calls, which must not reach a disk.
+MemorySwapMax=0
+# With exactly 1 the kernel makes no dump of a crash. With 0 it still hands one
+# to a program such as Ubuntu's apport. If one was made anyway, the filter
+# leaves the memory out.
+LimitCORE=1
+CoredumpFilter=0
+# One thread, one media socket, and one connection of the gateway.
+TasksMax=8
+LimitNOFILE=64
+
+UMask=0077
+CapabilityBoundingSet=
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectProc=invisible
+ProtectClock=true
+ProtectControlGroups=true
+ProtectHostname=true
+ProtectKernelLogs=true
+ProtectKernelModules=true
+ProtectKernelTunables=true
+PrivateDevices=true
+PrivateTmp=true
+PrivateIPC=true
+ProcSubset=pid
+# PrivateUsers is missing. With it the kernel names every other user "nobody", and
+# this program lets in only the gateway's user.
+# "/" leaves out every folder that this unit can write to, so name them.
+NoExecPaths=/ /tmp /var/tmp /dev/shm /run/intercord-sfu
+ExecPaths=/opt/intercord-sfu /usr/lib -/usr/lib64
+# ExecPaths alone would make these writable again, in spite of ProtectSystem.
+# With ReadOnlyPaths instead, systemd 255 would forget ExecPaths.
+BindReadOnlyPaths=/opt/intercord-sfu /usr/lib -/usr/lib64
+InaccessiblePaths=-/run/dbus -/var/lib -/var/log -/etc/ssh -/etc/intercord -/etc/intercord-host -/etc/intercord-id -/etc/intercord-turn
+RemoveIPC=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+RestrictAddressFamilies=AF_UNIX AF_INET
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+# io_uring opens sockets without the calls that RestrictAddressFamilies checks.
+SystemCallFilter=~@privileged @resources io_uring_setup io_uring_enter io_uring_register
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target
