@@ -233,6 +233,23 @@ defmodule Intercord.Gateway.VoiceSfuServiceTest do
     assert {:ok, %{seats: 62}} = VoiceSfu.health()
   end
 
+  test "a seat of the real SFU goes on while its client is away" do
+    calls()
+    ann = call(:ann)
+    assert_receive {:ann, {:answer, _, _}}, 5_000
+    bob = call(:bob)
+    assert_receive {:bob, {:answer, _, _}}, 5_000
+    token = :sys.get_state(VoiceCalls).seats[bob.lease.seat_id].token
+    VoiceClient.stop(bob.pid)
+    pid = VoiceClient.start(:again)
+    id = bob.lease.seat_id
+    assert {:resumed, %{seat_id: ^id}, _, %{people: people}} = VoiceClient.enter(pid, @scope, bob, %{resume: token, muted: true})
+    assert people[bob.member].muted and people[ann.member].slot == 0
+    VoiceClient.run(pid, fn -> VoiceCalls.offer(id, sdp("publish")) end)
+    assert_receive {:again, {:answer, "v=0" <> _, nil}}, 5_000
+    assert {:ok, %{seats: 2}} = VoiceSfu.health()
+  end
+
   defp until(done?) do
     unless done?.() do
       Process.sleep(1)

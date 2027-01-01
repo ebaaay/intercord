@@ -18,13 +18,15 @@ defmodule Intercord.Gateway.VoiceCalls do
   A view is `%{people: %{member => %{muted, deafened, slot}}, speaking: [member]}`.
   It leaves out a speaker whose slot is not known yet.
 
-  A client process that leaves `:changed` without a `view/1` for too long is killed:
-  its reader is too slow.
+  A seat outlives its client process for ten seconds if it has had its first answer.
+  The audio uses another connection, and the client comes back with the token that
+  each `ready` of the seat has. A client process that leaves `:changed` without a
+  `view/1` for too long is killed: its reader is too slow. That is a lost client too.
   """
 
   use GenServer
 
-  alias Intercord.Gateway.{VoiceGrant, VoiceLeases, VoiceSfu, VoiceTurn}
+  alias Intercord.Gateway.{VoiceGrant, VoiceLeases, VoiceResume, VoiceSfu, VoiceTurn}
 
   # All calls share one queue to the SFU, so a client may not fill it with offers.
   @offer_gap 5_000
@@ -33,7 +35,8 @@ defmodule Intercord.Gateway.VoiceCalls do
   @offers_at_once 8
   # A seat without its first offer keeps a place from somebody else.
   @first_offer 10_000
-  # Joins of one member: this many at once, then one each time.
+  @hold 10_000
+  # Joins, and apart from them resumes: this many at once, then one each time.
   @budget 10
   @refill 6_000
   # An update may wait for two seconds. The socket asks for one every 250 ms.
@@ -58,16 +61,26 @@ defmodule Intercord.Gateway.VoiceCalls do
   Take the seat that the worker has just authorized for the client process `pid`.
 
   `reservation` is from `VoiceLeases.reserve/3` before the worker was asked, and `seat`
-  what `VoiceLeases.admit/3` takes. `options` has `muted`, `deafened` and `takeover`.
-  Returns the lease and the first `ready`, or a reason of `docs/voice-chat.md`.
+  what `VoiceLeases.admit/3` takes. `options` has `muted`, `deafened`, `takeover`,
+  `session`, which is the digest of the bearer, and `resume`, which is `false` or a
+  token. Returns one of these:
+
+  - `{:ok, lease, ready}`: a new seat
+  - `{:resumed, lease, ready, view}`: the seat goes on, and its earlier client is told
+    `replaced` if it is still there
+  - `{:error, :refused}`: end the connection without a word. The member's seat goes on
+  - `{:error, reason}`: with a reason of `docs/voice-chat.md`
   """
   def enter(reservation, seat, options, pid \\ self()), do: call({:enter, reservation, seat, options, pid})
 
   @doc """
-  Count one `:join` of a member. Call it before the worker is asked. Returns `:ok`, or
-  an error as `enter/4` does.
+  Count one `:join` or `:resume` of a member. Call it before the worker is asked.
+  Returns `:ok`, or an error as `enter/4` does.
   """
-  def spend(:join, member), do: call({:spend, :join, member})
+  def spend(kind, member) when kind in [:join, :resume], do: call({:spend, kind, member})
+
+  @doc "Whether the member has a seat that still runs. An attempt that fails may not end it."
+  def seat?(member), do: call({:seat?, member}) == true
 
   @doc "The lease of the seat was renewed. Returns the next `ready`."
   def renewed(lease, pid \\ self()), do: call({:renewed, lease, pid})
@@ -136,7 +149,40 @@ defmodule Intercord.Gateway.VoiceCalls do
   def handle_call({:spend, kind, member}, _from, state) do
     case count(state, {kind, member}) do
       {true, state} -> {:reply, :ok, state}
-      {false, state} -> {:reply, {:error, :unavailable}, state}
+      {false, state} -> {:reply, {:error, if(kind == :resume and runs?(state, member), do: :refused, else: :unavailable)}, state}
+    end
+  end
+
+  def handle_call({:seat?, member}, _from, state), do: {:reply, runs?(state, member), state}
+
+  def handle_call({:enter, reservation, seat, %{resume: token} = options, pid}, from, state) when token != false do
+    id = state.members[seat.member]
+
+    case resume(state, id, seat, options) do
+      :admit ->
+        # The time of the earlier seat is over, even if the message that says so is
+        # not read yet. So this is a join, and counts as one.
+        state = end_seat(state, id, :expired)
+
+        case count(state, {:join, seat.member}) do
+          {true, state} ->
+            handle_call({:enter, reservation, seat, %{options | resume: false}, pid}, from, state)
+
+          {false, state} ->
+            VoiceLeases.release(reservation)
+            {:reply, {:error, :unavailable}, state}
+        end
+
+      decision ->
+        VoiceLeases.release(reservation)
+
+        with :resume <- decision, {:ok, ready, state} <- ready(state, state.seats[id].lease, true) do
+          state = move(state, id, pid, Map.take(options, [:muted, :deafened]))
+          {:reply, {:resumed, state.seats[id].lease, ready, view_of(state, id)}, state}
+        else
+          :replaced -> {:reply, {:error, :replaced}, state}
+          _ -> {:reply, {:error, :refused}, state}
+        end
     end
   end
 
@@ -207,6 +253,9 @@ defmodule Intercord.Gateway.VoiceCalls do
   def handle_info({:no_offer, id}, state),
     do: {:noreply, if(match?(%{^id => %{stage: :new}}, state.seats), do: end_seat(state, id, :protocol), else: state)}
 
+  def handle_info({:held, id, ref}, state),
+    do: {:noreply, if(match?(%{^id => %{socket: {nil, ^ref}}}, state.seats), do: end_seat(state, id, nil), else: state)}
+
   # It may hang in a write to its socket, so nothing gentler reaches it.
   def handle_info(:pace, state) do
     Process.send_after(self(), :pace, @pace)
@@ -227,7 +276,7 @@ defmodule Intercord.Gateway.VoiceCalls do
   def handle_info({:DOWN, ref, :process, pid, _} = message, state) do
     cond do
       ref in state.needs -> {:stop, {:shutdown, :voice_stopped}, state}
-      found = Enum.find(state.seats, fn {_, seat} -> seat.socket == {pid, ref} end) -> {:noreply, end_seat(state, elem(found, 0), nil)}
+      found = Enum.find(state.seats, fn {_, seat} -> seat.socket == {pid, ref} end) -> {:noreply, detach(state, elem(found, 0))}
       true -> receive_answer(message, state)
     end
   end
@@ -275,6 +324,8 @@ defmodule Intercord.Gateway.VoiceCalls do
       muted: options.muted,
       deafened: options.deafened,
       socket: {pid, Process.monitor(pid)},
+      # The end of the wait for a client that is gone.
+      hold_until: nil,
       # :new until the first offer, :opening until the SFU has answered it
       stage: :new,
       before: before,
@@ -318,6 +369,72 @@ defmodule Intercord.Gateway.VoiceCalls do
     if full_at - now <= @budget * @refill,
       do: {true, put_in(state.budgets[key], full_at)},
       else: {false, state}
+  end
+
+  ## Resuming
+
+  defp runs?(state, member) do
+    case state.seats[state.members[member]] do
+      nil -> false
+      seat -> seat.lease.expires_at > wall() and (seat.hold_until == nil or seat.hold_until > wall())
+    end
+  end
+
+  defp resume(_, nil, _, _), do: :admit
+
+  defp resume(state, id, wanted, options) do
+    %{lease: lease} = seat = state.seats[id]
+
+    held = %{
+      session: lease.session,
+      member: lease.member,
+      generation: lease.generation,
+      channel_id: lease.channel,
+      seat: lease.seat,
+      token: seat.token,
+      answered: seat.stage == :open,
+      lease_until: lease.expires_at,
+      hold_until: seat.hold_until
+    }
+
+    # The lease keeps the first digest of its sign-in, and only the lease process
+    # knows whether the bearer belongs to it.
+    session =
+      case VoiceLeases.lookup(state.scope, lease.token, options.session) do
+        {:ok, %{session: session}} -> session
+        {:error, :expired} -> nil
+        _ -> :unknown
+      end
+
+    request =
+      wanted
+      |> Map.take([:member, :generation, :seat])
+      |> Map.merge(%{session: session, channel_id: wanted.channel, token: options.resume, bearer_until: wanted.session_expires})
+
+    if session == :unknown, do: :refuse, else: VoiceResume.decision(held, request, wall())
+  end
+
+  # The audio goes on without a client, once there is any.
+  defp detach(state, id) do
+    case state.seats[id] do
+      %{stage: :open, socket: {_, ref}} = seat ->
+        Process.send_after(self(), {:held, id, ref}, @hold)
+        put_in(state.seats[id], %{seat | socket: {nil, ref}, hold_until: wall() + @hold})
+
+      _ ->
+        end_seat(state, id, nil)
+    end
+  end
+
+  # In one step, so nobody sees the seat without an owner. Whatever still comes from
+  # the earlier client, or answers it, no longer matters.
+  defp move(state, id, pid, flags) do
+    seat = state.seats[id]
+    Process.demonitor(elem(seat.socket, 1), [:flush])
+    tell(seat, {:closed, :replaced})
+    alone = %{seat | socket: {nil, nil}, offer: nil, offered_at: nil, hold_until: nil, told: nil}
+    state = state |> put_in([:seats, id], alone) |> set_flags(id, flags)
+    put_in(state.seats[id].socket, {pid, Process.monitor(pid)})
   end
 
   ## Changing
@@ -455,6 +572,11 @@ defmodule Intercord.Gateway.VoiceCalls do
         state
     end
   end
+
+  # A client that has come back does not know of this offer any more.
+  defp answered({:restart, id, offer}, {:error, _}, %{seats: seats} = state)
+       when :erlang.map_get(:offer, :erlang.map_get(id, seats)) != offer,
+       do: state
 
   defp answered(_, result, state) when result == :ok or elem(result, 0) == :ok, do: state
 
