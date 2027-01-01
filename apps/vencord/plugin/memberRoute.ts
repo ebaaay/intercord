@@ -1,6 +1,7 @@
 // How a signed-in member reaches the sign-in service and a community's host.
 // The public route below is the only one in an ordinary build.
 import type https from "node:https";
+import type { LookupFunction } from "node:net";
 
 import { identify } from "./desktopIdentity";
 import type { MemberLiveHandlers, MemberLiveSocket, Sender } from "./desktopMembership";
@@ -30,6 +31,8 @@ export interface MemberRoute {
     watch: (origin: string, path: string, credential: string, signal: AbortSignal,
         handlers: MemberLiveHandlers) => MemberLiveSocket;
     voice: (origin: string, path: string, credential: string, signal: AbortSignal, handlers: VoiceSocketHandlers) => VoiceSocket;
+    // Decides which TURN addresses of a host the page may use.
+    turnLookup: LookupFunction;
 }
 
 type PairingBrowser = Pick<typeof import("./pairingBrowser"), "openPairing" | "forgetCode" | "confirmAccount">;
@@ -44,7 +47,8 @@ export const noMemberRoute: MemberRoute = {
     identify: async () => unavailable(),
     request: async () => unavailable(),
     watch: unavailable,
-    voice: unavailable
+    voice: unavailable,
+    turnLookup: unavailable
 };
 
 // Port 443 with ordinary public certificate checks. publicLookup is the only
@@ -120,6 +124,7 @@ export function createMemberRoute(origin: string | undefined, browser: PairingBr
             return voiceSocket(`wss://${hostname}${path}`, {
                 lookup: publicLookup, headers: { Authorization: `Bearer ${credential}` }
             }, signal, handlers);
-        }
+        },
+        turnLookup: publicLookup
     };
 }

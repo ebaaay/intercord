@@ -38,6 +38,7 @@ async function signedIn({ voice = voiceChat } = {}) {
             return { metadata: { origin, community_id: "retro", member_id: member, remaining_ms: 900_000 }, credential: String(++serial).padStart(43, "A") };
         },
         watch() {},
+        turnLookup: (_host, _options, done) => done(null, [{ address: "1.1.1.1", family: 4 }]),
         voice(origin, path, credential, signal, handlers) {
             const socket = { origin, path, credential, signal, sent: [], open: true, ...handlers };
             sockets.push(socket);
@@ -69,7 +70,8 @@ async function inCall() {
     line.send(JSON.stringify({ version: 1, seq: 1, type: "join", channel_id: "lounge", seat: "publish", muted: false, deafened: false, takeover: true, resume: false }));
     s.sockets[0].message(JSON.stringify({ version: 1, seq: 1, type: "ready", expires_in_ms: 60_000, resumed: false, resume_token: token, turn }));
     const { frames } = await line.next();
-    assert.equal(frames.length, 1);
+    // The address that the route's own lookup gave, not the host's name.
+    assert.deepEqual(frames.map(text => JSON.parse(text).turn.urls), [["turn:1.1.1.1:3478?transport=udp"]]);
     return { ...s, line, news: line.next() };
 }
 

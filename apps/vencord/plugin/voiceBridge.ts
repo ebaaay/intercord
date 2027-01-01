@@ -5,7 +5,8 @@
 // Both directions pass the strict decoder here. What the page sends must also
 // belong to the call that the member started, and may name only relay addresses.
 import type { Removal } from "./chat";
-import { type ClientVoiceSignal, parseVoiceSignalJson, type VoiceSeat } from "./voiceSignal.ts";
+import { type ClientVoiceSignal, type GatewayVoiceSignal, parseVoiceSignalJson, type VoiceSeat } from "./voiceSignal.ts";
+import type { TurnCheck } from "./voiceTurn";
 
 export interface VoiceSocket {
     send(text: string): void;
@@ -50,7 +51,7 @@ function hidesAddresses(signal: ClientVoiceSignal) {
 }
 
 /** One call: a room, a seat and one socket after another. */
-export function createVoiceLine(channelId: string, seat: VoiceSeat, open: (handlers: VoiceSocketHandlers) => VoiceSocket) {
+export function createVoiceLine(channelId: string, seat: VoiceSeat, open: (handlers: VoiceSocketHandlers) => VoiceSocket, checkTurn: TurnCheck) {
     let over = false;
     // The member clicked once, so only the first join may take the seat of another device.
     let takeover = true;
@@ -66,7 +67,9 @@ export function createVoiceLine(channelId: string, seat: VoiceSeat, open: (handl
 
     function connect() {
         let frames: string[] = [];
-        let bytes = 0;
+        let bytes = 0, passed = 0;
+        // What waits for the check of a `ready`, which is the first of them.
+        let held: { text: string; signal: GatewayVoiceSignal; checking?: true; }[] = [];
         let end: Omit<VoiceNews, "frames"> | undefined;
         let waiting: ((news: VoiceNews) => void) | undefined;
         let timer = setTimeout(() => finish(), PAGE_MS);
@@ -81,13 +84,14 @@ export function createVoiceLine(channelId: string, seat: VoiceSeat, open: (handl
             waiting = undefined;
             const news = { frames, ...end, ...over && { over } };
             frames = [];
-            bytes = 0;
+            bytes = held.reduce((sum, { text }) => sum + Buffer.byteLength(text), 0);
             if (!end) timer = setTimeout(() => finish(), PAGE_MS);
             resolve(news);
         }
         function finish(status?: number, removal?: Removal) {
             if (end) return;
             end = { closed: true, ...status !== undefined && { status }, ...removal && { removal } };
+            held = [];
             clearTimeout(timer);
             socket?.close();
             answer();
@@ -97,15 +101,46 @@ export function createVoiceLine(channelId: string, seat: VoiceSeat, open: (handl
             frames.push(REFUSED);
             finish();
         }
+        function pass(text: string) {
+            passed += 1;
+            frames.push(text);
+        }
+        // In order, and a `ready` only with the TURN addresses that passed the check.
+        function passHeld() {
+            for (let next = held[0]; next && !next.checking; next = held[0]) {
+                if (next.signal.type === "ready") {
+                    next.checking = true;
+                    void checkReady(next, next.signal);
+                    break;
+                }
+                held.shift();
+                pass(next.text);
+            }
+            if (frames.length) answer();
+        }
+        async function checkReady(mine: typeof held[0], ready: GatewayVoiceSignal & { type: "ready"; }) {
+            const start = Date.now();
+            const urls = await checkTurn(ready.turn.urls).catch(() => []);
+            // The call may have ended meanwhile.
+            if (held[0] !== mine) return;
+            if (!urls.length) return finish();
+            const left = (ms: number) => Math.max(1, ms - (Date.now() - start));
+            held.shift();
+            pass(JSON.stringify({
+                ...ready, expires_in_ms: left(ready.expires_in_ms), turn: { ...ready.turn, urls, expires_in_ms: left(ready.turn.expires_in_ms) }
+            }));
+            passHeld();
+        }
 
         try {
             const opened = open({
                 message(text) {
                     if (end) return;
                     const size = Buffer.byteLength(text);
-                    if (frames.length >= MAX_WAITING_FRAMES || bytes + size > MAX_WAITING_BYTES) return finish();
+                    if (frames.length + held.length >= MAX_WAITING_FRAMES || bytes + size > MAX_WAITING_BYTES) return finish();
+                    let signal: GatewayVoiceSignal;
                     try {
-                        const signal = parseVoiceSignalJson(text, "gateway", received += 1);
+                        signal = parseVoiceSignalJson(text, "gateway", received += 1);
                         if (signal.type === "ready") {
                             seated = true;
                             resumeToken = signal.resume_token;
@@ -113,9 +148,15 @@ export function createVoiceLine(channelId: string, seat: VoiceSeat, open: (handl
                     } catch {
                         return refuse();
                     }
-                    frames.push(text);
                     bytes += size;
-                    answer();
+                    if (signal.type === "closed" && held.length) {
+                        // The end waits for nothing. It takes the number of the first one that it overtakes.
+                        held = [];
+                        pass(JSON.stringify({ ...signal, seq: passed + 1 }));
+                        return answer();
+                    }
+                    held.push({ text, signal });
+                    passHeld();
                 },
                 close: finish
             });

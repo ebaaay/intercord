@@ -9,7 +9,7 @@ export const voice = voiceNative && createVoiceCall({
     native: voiceNative,
     newKey: () => crypto.randomUUID(),
     clicked: () => navigator.userActivation.isActive,
-    decode: (text, seq) => parseVoiceSignalJson(text, "gateway", seq),
+    decode: (text, seq) => parseVoiceSignalJson(text, "gateway", seq, true),
     capture: captureChosen,
     play: playChosen,
     peer: configuration => new RTCPeerConnection(configuration),
