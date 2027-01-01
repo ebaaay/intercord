@@ -1,9 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from "@webpack/common";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "@webpack/common";
 
 import { forum as ForumApi, privateThreads } from "./api";
+import type { Draft } from "./draft";
 import type { ForumMessage, ForumThread } from "./forum";
 import { isThreadPage, type LoadedThread, prependReplies, refreshThread } from "./forumThreadPages";
 import type { OlderState } from "./LoadOlder";
+import { mentionWire } from "./mentions";
 import { RateLimitedResponse, unlessLimited } from "./rateLimit";
 import type { Room } from "./room";
 
@@ -125,11 +127,66 @@ export function useThread({ address, server, channel, session, liveKey, forumRef
         }
     }
 
+    async function send({ text, picked }: Draft, nonce: string) {
+        const content = mentionWire(text, picked);
+        try {
+            const { thread, message } = unlessLimited(await ForumApi!.forumReply(...place, { nonce, content }, visit));
+            if (message.authorId !== session?.memberId) {
+                session?.disconnect();
+                throw new Error("Unexpected sender");
+            }
+            if (!reader.open) return;
+            setLoaded(old => old && {
+                ...old, thread, replies: old.replies.some(reply => reply.id === message.id) ? old.replies : [...old.replies, message]
+            });
+        } catch (error) {
+            session?.check();
+            throw error;
+        } finally {
+            // Also so that a read from before the reply can't take it away again.
+            void load();
+        }
+    }
     const thread = loaded?.thread ?? opened;
     // The first message has its place above the oldest reply, once that is here.
     const messages: ForumMessage[] | undefined = useMemo(() => loaded && (loaded.nextCursor === null ? [loaded.starter, ...loaded.replies] : loaded.replies), [loaded]);
     return {
-        thread, messages, offline, older, reload: load,
-        loadOlder: cursor !== undefined || paged.current && older === "end" ? loadOlder : undefined
+        thread, messages, offline, older, send, reload: load,
+        loadOlder: cursor !== undefined || paged.current && older === "end" ? loadOlder : undefined,
+        changed(next: ForumThread) {
+            setLoaded(old => old && { ...old, thread: next });
+            void load();
+        }
+    };
+}
+
+// The same change again after a lost answer keeps its nonce, so the host makes it once.
+export function useThreadUpdate({ address, server, channel, session }: Room, thread: ForumThread) {
+    const attempt = useRef<{ key: string; nonce: string; changes: Partial<ForumThread>; } | undefined>(undefined);
+    const busy = useRef(false);
+    const open = useRef(false);
+    useLayoutEffect(() => {
+        open.current = true;
+        return () => { open.current = false; };
+    }, []);
+    useLayoutEffect(() => {
+        // What an unclear answer asked for has happened, so the same change later is a new
+        // one. The old nonce would only bring back the old answer.
+        const wanted = attempt.current?.changes;
+        if (wanted && (["locked", "archived", "invitable"] as const).every(key => wanted[key] === undefined || wanted[key] === thread[key])) attempt.current = undefined;
+    }, [thread]);
+    return async (changes: { locked?: boolean; archived?: boolean; invitable?: boolean; }, done: (thread: ForumThread) => void) => {
+        if (busy.current || !ForumApi || !session) return;
+        busy.current = true;
+        const key = JSON.stringify(changes);
+        const nonce = attempt.current?.key === key ? attempt.current.nonce : crypto.randomUUID();
+        attempt.current = { key, nonce, changes };
+        try {
+            const result = unlessLimited(await ForumApi.forumUpdate(address, server.origin, server.id, channel.id, thread.id, { nonce, ...changes }, session.visit));
+            attempt.current = undefined;
+            if (open.current) done(result.thread);
+        } finally {
+            busy.current = false;
+        }
     };
 }
