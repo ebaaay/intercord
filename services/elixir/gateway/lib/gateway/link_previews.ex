@@ -366,9 +366,11 @@ defmodule Intercord.Gateway.LinkPreviews do
   # The thumbnail, and whether another try would give the same.
   defp thumbnail(nil, _, _), do: {nil, true}
 
-  # A place of its own, so that a link does not take the member's place.
+  # A place of its own, so that a link does not take the member's place. A card
+  # shows a small one, and only a service from before that makes it larger.
   defp thumbnail(bytes, caller, deadline) do
-    task = Task.async(fn -> Thumbnails.make(bytes, {__MODULE__, caller}, %{priority: :low}) end)
+    limits = if Thumbnails.sides?(), do: %{priority: :low, side: 128}, else: %{priority: :low}
+    task = Task.async(fn -> Thumbnails.make(bytes, {__MODULE__, caller}, limits) end)
 
     case Task.yield(task, remaining(deadline)) || Task.shutdown(task, :brutal_kill) do
       {:ok, {:ok, thumbnail}} -> {thumbnail, true}

@@ -259,7 +259,12 @@ fn no_command_reads_the_rows_of_other_communities() {
         linked.as_str().unwrap().to_owned()
     });
     let linked = linked.as_str();
-    ok(super::message_embeds::card("a", &carded, link));
+    ok(super::message_embeds::pictured(
+        "a",
+        &carded,
+        link,
+        &super::message_embeds::picture(),
+    ));
     let webhook = |request: &str| {
         json!({"op":"webhook_create","session":hash("a"),"channel":"general","name":"Builds",
             "request_id":request})
@@ -318,6 +323,7 @@ fn no_command_reads_the_rows_of_other_communities() {
             "from":{"around":hello},"limit":50,"with":["reactions", "pins", "mentions", "polls", "stickers", "embeds"]}),
         json!({"op":"search","session":hash("b"),"content":"Hello","author":id('b')}),
         discord_history::page("b", COMMUNITY, "general", 4),
+        super::message_embeds::picture_of("b", &carded, &super::message_embeds::picture()),
         super::message_embeds::wanted("a", linked),
         super::message_embeds::card("a", linked, link),
         reaction,

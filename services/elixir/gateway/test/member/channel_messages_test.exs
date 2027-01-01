@@ -194,6 +194,7 @@ defmodule Intercord.Gateway.Member.ChannelMessagesTest do
 
     :persistent_term.put(key, true)
     card = %{"type" => "link", "url" => "https://one.example/a?b", "title" => "<b>", "description" => "B", "provider" => %{"name" => "C"}}
+    thumbnail = %{"hash" => String.duplicate("a", 32), "width" => 128, "height" => 1}
 
     ask = fn query, with, embeds ->
       task = Task.async(fn -> get(auth(context.token), path(query)) end)
@@ -206,7 +207,8 @@ defmodule Intercord.Gateway.Member.ChannelMessagesTest do
 
     page = &ask.("?with=embeds", %{"with" => ["embeds"]}, &1)
 
-    for good <- [card, Map.take(card, ["type", "url", "title"]), Map.take(card, ["type", "url", "provider"])] do
+    for good <- [card, Map.take(card, ["type", "url", "title"]), Map.take(card, ["type", "url", "provider"]),
+                 Map.put(card, "thumbnail", thumbnail)] do
       assert [%{"embeds" => [^good]}] = json_response(page.([good]), 200)["messages"]
     end
 
@@ -229,7 +231,12 @@ defmodule Intercord.Gateway.Member.ChannelMessagesTest do
       %{card | "description" => 1},
       %{card | "provider" => %{"name" => "C", "url" => "https://one.example/"}},
       Map.put(card, "image", %{"url" => "https://one.example/a.png"}),
-      Map.take(card, ["type", "url"])
+      Map.take(card, ["type", "url"]),
+      Map.put(Map.take(card, ["type", "url"]), "thumbnail", thumbnail),
+      Map.put(card, "thumbnail", nil),
+      Map.put(card, "thumbnail", %{thumbnail | "width" => 129}),
+      Map.put(card, "thumbnail", %{thumbnail | "hash" => "https://one.example/a.png"}),
+      Map.put(card, "thumbnail", Map.put(thumbnail, "url", "https://one.example/a.png"))
     ]
 
     # A wrong card goes alone: its message stays, and so do the others with their cards.

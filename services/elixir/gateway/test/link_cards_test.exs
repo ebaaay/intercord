@@ -2,7 +2,7 @@ defmodule Intercord.Gateway.LinkCardsTest do
   use ExUnit.Case, async: false
   use Intercord.Gateway.MemberCase
 
-  alias Intercord.Gateway.{LinkCards, LinkPreviews, LiveFeed, MemberStore}
+  alias Intercord.Gateway.{LinkCards, LinkPreviews, LiveFeed, MemberStore, Thumbnails}
   import ExUnit.CaptureLog
 
   @moduletag skip: match?({:win32, _}, :os.type()) && "Windows has no Unix sockets here"
@@ -51,10 +51,23 @@ defmodule Intercord.Gateway.LinkCardsTest do
     end
   end
 
-  defp page(texts \\ %{}) do
+  # The thumbnail service, for one picture.
+  defp shrink(listener, bytes, {width, height}, test) do
+    {:ok, socket} = :gen_tcp.accept(listener)
+    :ok = :gen_tcp.send(socket, ~s({"version":1,"status":"ready"}))
+    {:ok, header} = :gen_tcp.recv(socket, 0, 5_000)
+    {:ok, image} = :gen_tcp.recv(socket, 0, 5_000)
+    send(test, {:shrink, header, image})
+    size = %{type: "image/png", width: width, height: height}
+    made = %{version: 1, status: "ok", original: size, thumbnail: size, length: byte_size(bytes)}
+    for frame <- [Jason.encode!(made), bytes], do: :gen_tcp.send(socket, frame)
+    :gen_tcp.recv(socket, 0, 1_000)
+  end
+
+  defp page(texts \\ %{}, picture \\ nil) do
     untrusted = Map.merge(%{title: "<b>T</b>", description: "Words", siteName: nil, image: nil}, texts)
     frame = Jason.encode!(%{version: 1, status: "ok", untrusted: untrusted})
-    fn socket, _ -> :gen_tcp.send(socket, frame) end
+    fn socket, _ -> for frame <- [frame | List.wrap(picture)], do: :gen_tcp.send(socket, frame) end
   end
 
   defp held(script) do
@@ -119,6 +132,32 @@ defmodule Intercord.Gateway.LinkCardsTest do
     idle()
     assert notices() == ["create", "update"]
     refute_received {:"$gen_call", _, _}
+  end
+
+  test "a small thumbnail goes with the card, and a large one does not", context do
+    on_exit(fn -> Thumbnails.put_sides(false) end)
+
+    # The last is from a thumbnail service that makes only large ones.
+    for {side, {width, height} = size} <- [{128, {128, 72}}, {nil, {128, 128}}, {nil, {129, 3}}] do
+      bytes = <<0x89, "PNG\r\n", 0x1A, "\n", 13::32, "IHDR", width::32, height::32, 8, 6, 0, 0, 0>>
+      {:ok, listener} = :gen_tcp.listen(0, [:binary, packet: 4, active: false, ip: {127, 0, 0, 1}])
+      {:ok, port} = :inet.port(listener)
+      test = self()
+      start_supervised!({Task, fn -> shrink(listener, bytes, size, test) end}, id: :media)
+      start_supervised!({Thumbnails, address: {127, 0, 0, 1}, port: port})
+      Thumbnails.put_sides(side != nil)
+      start(context, page(%{image: %{type: "image/png", length: 5}}, "image"))
+      say(context, 1, @link)
+      answer(embed(context, "embed_wanted", 1), %{url: @link})
+      assert_receive {:shrink, header, "image"}, 1_000
+      assert Jason.decode!(header)["side"] == side
+      card = %{"url" => @link, "title" => "<b>T</b>", "description" => "Words"}
+      card = if width <= 128, do: Map.put(card, "image", %{"data" => Base.encode64(bytes)}), else: card
+      answer(embed(context, "embed_set", 1, card), %{stored: true})
+      idle()
+      for id <- [LinkCards, LinkPreviews, Thumbnails, :media, Task], do: stop_supervised(id)
+      File.rm(context.socket)
+    end
   end
 
   test "an edit asks again, and a card that came too late tells nobody", context do

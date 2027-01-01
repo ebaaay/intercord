@@ -189,6 +189,7 @@ fn readers_and_moderators_get_no_more_than_their_rights() {
         "attachment_get",
         "channel_read",
         "discord_messages",
+        "embed_picture",
         "forum_thread",
         "forum_thread_page",
         "history",

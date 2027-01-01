@@ -47,8 +47,9 @@ export const expressionRequests = requestTable(
     {
         method: "GET", allows(community, path, body) {
             const base = "/v1/communities/" + community;
-            const [, kind, first, hash] = path.startsWith(base) ? path.slice(base.length).split("/") : [];
-            const name = kind === "emojis" ? { emoji: first } : kind === "stickers" ? { sticker: first } : kind === "banner" ? { banner: first } : { role: first, hash };
+            const [, kind, first, second, hash] = path.startsWith(base) ? path.slice(base.length).split("/") : [];
+            const name = kind === "emojis" ? { emoji: first } : kind === "stickers" ? { sticker: first } : kind === "banner" ? { banner: first } :
+                kind === "card-pictures" ? { channel: first, message: second, hash } : { role: first, hash: second };
             return body === undefined && !!picturePath(name) && path === base + picturePath(name);
         }
     }

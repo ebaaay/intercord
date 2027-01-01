@@ -201,7 +201,8 @@ export function Transcript({ ids, record, messages, channel, people, filter, aut
                     {loadAttachment && message.attachments && <MessageAttachments id={attachmentsId} files={message.attachments} load={loadAttachment}
                         limitTabs={limitTabsSoon} />}
                     {/* Discord has the card between the files and the stickers. */}
-                    {message.embeds && <LinkCards cards={message.embeds} limitTabs={limitTabsSoon} />}
+                    {message.embeds && <LinkCards cards={message.embeds} channel={channel.id} message={message.id} pictures={names?.emoji?.pictures}
+                        limitTabs={limitTabsSoon} />}
                     {stickers && message.stickers && <MessageStickers id={stickersId} stickers={message.stickers} view={stickers}
                         alone={!message.content && !message.editedAt && !message.attachments} />}
                     {message.poll && <PollCard id={attachmentsId} message={message} poll={message.poll} polling={actions?.polls} limitTabs={limitTabsSoon} />}

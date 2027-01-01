@@ -75,6 +75,14 @@ fn every_command_during_a_timeout() {
     opened["visibility"] = json!("private");
     let own = port.send(opened)["thread"]["id"].clone();
     assert!(own.is_string());
+    let link = "https://one.example/a";
+    let mut linked = say("owner");
+    linked["content"] = json!(link);
+    let linked = port.send(linked)["message"]["id"].clone();
+    let linked = linked.as_str().unwrap();
+    let small = message_embeds::picture();
+    let card = port.send(message_embeds::pictured("owner", linked, link, &small));
+    assert_eq!(card["stored"], true, "{card}");
     let upload = attachment_upload(
         "owner",
         "general",
@@ -181,6 +189,9 @@ fn every_command_during_a_timeout() {
         if command.op == "sticker_get" {
             request["sticker"] = json!(sticker);
         }
+        if command.op == "embed_picture" {
+            request = message_embeds::picture_of("muted", linked, &small);
+        }
         // The example asks for the archive.
         if command.op == "forum_list" {
             request = forum_list("muted", "help");
@@ -235,7 +246,7 @@ fn every_command_during_a_timeout() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:?}");
-    assert_eq!(works.len(), 35, "{works:?}");
+    assert_eq!(works.len(), 36, "{works:?}");
 
     // The session renews, and they may leave. Coming back does not help.
     let mut renew = session("renew", "muted");

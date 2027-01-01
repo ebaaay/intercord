@@ -290,6 +290,12 @@ own word, so a client shows it as plain text. The card comes after the message, 
 a change of it, and is no edit. The author needs `EMBED_LINKS`. A card that
 the host or a client cannot accept is left out, and its message stays.
 
+A card can have a `thumbnail` with a `hash`, `width` and `height`. It has no
+address, because a client must never load anything from the linked site. The bytes
+are at `/v1/communities/{community}/card-pictures/{channel}/{message}/{hash}` for
+whoever can read the message at that moment: a PNG or JPEG of at most 128 by 128
+pixels and 70 KiB. Any other hash than that of the present card is a 404.
+
 The authenticated member API exposes forum threads through
 `/v1/communities/{community}/forums/{channel}/threads` for listing and creating
 posts, `/v1/communities/{community}/threads/{thread}` for a thread detail or

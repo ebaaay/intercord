@@ -10,6 +10,7 @@ use super::{
     polls::poll_of,
     stickers, *,
 };
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use std::thread;
 
 const EMBED: u64 = 1 << 14;
@@ -25,6 +26,22 @@ pub fn wanted(seed: &str, message: &str) -> Value {
 pub fn card(seed: &str, message: &str, url: &str) -> Value {
     json!({"op":"embed_set","session":hash(seed),"channel":"general","message":message,
         "url":url,"title":"<b>Title</b>","description":"Text","site":"One"})
+}
+
+/// A small picture that has its header only.
+pub fn picture() -> String {
+    png(128, 72)
+}
+
+pub fn pictured(seed: &str, message: &str, url: &str, data: &str) -> Value {
+    with(card(seed, message, url), "image", json!({"data":data}))
+}
+
+pub fn picture_of(seed: &str, message: &str, data: &str) -> Value {
+    let bytes = STANDARD.decode(data).unwrap();
+    let name = &hex::encode(Sha256::digest(&bytes))[..32];
+    json!({"op":"embed_picture","session":hash(seed),"channel":"general","message":message,
+        "hash":name})
 }
 
 fn shown(url: &str) -> Value {
@@ -417,10 +434,8 @@ fn a_card_that_was_left_behind_is_not_shown() {
     let collection = db.collection::<Document>("message_embeds");
     for n in 1..=2 {
         sent(&mut port, say("ann", "general", &format!("p{n}"), LINK));
-        assert_eq!(
-            port.send(card("ann", &format!("msg-{n}"), LINK))["stored"],
-            true
-        );
+        let set = pictured("ann", &format!("msg-{n}"), LINK, &picture());
+        assert_eq!(port.send(set)["stored"], true);
     }
     let kept = rows(&db);
     sent(&mut port, edit("ann", "general", "msg-1", "e", OTHER));
@@ -437,6 +452,9 @@ fn a_card_that_was_left_behind_is_not_shown() {
     let seen = port.send(embeds(page("bob", "general")));
     assert_eq!(seen["messages"].as_array().unwrap().len(), 1);
     assert!(seen["messages"][0].get("embeds").is_none());
+    for message in ["msg-1", "msg-2"] {
+        port.reject(picture_of("bob", message, &picture()), "not_found");
+    }
     // The new link still gets its card.
     assert_eq!(port.send(wanted("ann", "msg-1"))["url"], OTHER);
     assert_eq!(port.send(card("ann", "msg-1", OTHER))["stored"], true);
@@ -470,4 +488,111 @@ fn a_card_that_was_left_behind_is_not_shown() {
         .checked();
     let problem = "PROBLEM message_embeds: cards of a message that is gone: 1";
     assert!(report().contains(problem), "{}", report());
+}
+
+/// The picture is open to whoever can read the message, as long as it has this card.
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn a_picture_follows_its_card_and_the_channel() {
+    let fixture = Fixture::create();
+    fixture.skip_final_check("it damages a picture by hand");
+    let db = fixture.database();
+    let (mut port, mut other) = open(&fixture);
+    sent(&mut port, say("ann", "general", "p1", LINK));
+    let refuse = |port: &mut Port, data: String| {
+        port.reject(pictured("ann", "msg-1", LINK, &data), "invalid");
+    };
+    let bytes = |size: usize| {
+        let mut bytes = STANDARD.decode(png(128, 128)).unwrap();
+        bytes.resize(size, 0);
+        STANDARD.encode(bytes)
+    };
+    for data in [
+        String::new(),
+        "not base64".into(),
+        STANDARD.encode("GIF89a"),
+        png(129, 1),
+        png(1, 129),
+        png(0, 1),
+        bytes(70 * 1024 + 1),
+        bytes(200 * 1024),
+    ] {
+        refuse(&mut port, data);
+    }
+    assert_eq!(rows(&db).len(), 0);
+    let largest = bytes(70 * 1024);
+    let set = port.send(pictured("ann", "msg-1", LINK, &largest));
+    assert_eq!(set["stored"], true, "{set}");
+
+    // A page names it and holds nothing of it.
+    let seen = other.send(embeds(page("bob-2", "general")));
+    let of = |data: &str| picture_of("bob", "msg-1", data);
+    let name = of(&largest)["hash"].clone();
+    let thumbnail = json!({"hash":name,"width":128,"height":128});
+    assert_eq!(seen["messages"][0]["embeds"][0]["thumbnail"], thumbnail);
+    assert!(seen.to_string().len() < 2_000);
+    let whole = json!({"ok":true,"type":"image/png","data":largest});
+    assert_eq!(port.send(of(&largest)), whole);
+    for wrong in [
+        of(&picture()),
+        with(of(&largest), "message", json!("msg-2")),
+    ] {
+        port.reject(wrong, "not_found");
+    }
+    port.reject(with(of(&largest), "hash", json!("../x")), "invalid");
+    port.reject(
+        with(of(&largest), "session", json!(hash("nobody"))),
+        "unauthorized",
+    );
+
+    // One that differs from its hash is not shown, and --verify says so.
+    let collection = db.collection::<Document>("message_embeds");
+    let good = rows(&db).remove(0);
+    let other_bytes = Binary {
+        subtype: BinarySubtype::Generic,
+        bytes: STANDARD.decode(picture()).unwrap(),
+    };
+    let damage = doc! {"$set":{"image.data":other_bytes}};
+    collection.update_one(doc! {}, damage).run().checked();
+    port.reject(of(&largest), "not_found");
+    let report = command(&fixture).arg("--verify").output().unwrap();
+    let report = String::from_utf8(report.stdout).unwrap();
+    assert!(report.contains("PROBLEM message_embeds: rows that the worker cannot read: 1"));
+    collection.replace_one(doc! {}, good).run().checked();
+
+    // Hidden, and open again. While timed out a member still reads.
+    let rights = |revision, deny: &str| {
+        let rule = json!([{"type":"role","id":"mod","generation":null,"allow":"0","deny":deny}]);
+        roles(revision, READ | SEND | EMBED, 0, rule)
+    };
+    assert_eq!(port.send(rights(2, "1024"))["ok"], true);
+    port.reject(of(&largest), "denied");
+    other.reject(picture_of("bob-2", "msg-1", &largest), "denied");
+    assert_eq!(port.send(rights(3, "0"))["ok"], true);
+    assert_eq!(
+        port.send(apply_timeout("owner", BOB, 1, 600, "t"))["ok"],
+        true
+    );
+    assert_eq!(port.send(of(&largest)), whole);
+
+    // Another card, a deletion and a kick close it.
+    sent(&mut port, edit("ann", "general", "msg-1", "e", OTHER));
+    port.reject(of(&largest), "not_found");
+    assert_eq!(
+        port.send(pictured("ann", "msg-1", OTHER, &picture()))["stored"],
+        true
+    );
+    port.reject(of(&largest), "not_found");
+    assert_eq!(port.send(of(&picture()))["ok"], true);
+    sent(&mut port, say("ann", "general", "p2", LINK));
+    assert_eq!(
+        port.send(pictured("ann", "msg-2", LINK, &picture()))["stored"],
+        true
+    );
+    let gone = port.send(delete("ann", "general", "msg-1", "d"));
+    assert_eq!(gone["ok"], true, "{gone}");
+    port.reject(of(&picture()), "not_found");
+    assert_eq!(port.send(kick("owner", BOB, 1, "k"))["ok"], true);
+    let kicked = port.send(picture_of("bob", "msg-2", &picture()));
+    assert_eq!(kicked["error"], "unauthorized", "{kicked}");
 }

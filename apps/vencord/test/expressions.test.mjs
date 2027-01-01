@@ -99,8 +99,9 @@ test("a picture comes by its name, and a missing one differs from a failure", as
 test("the transport takes only a small still picture, an icon only with its own hash", async t => {
     const bytes = picture(), hash = createHash("sha256").update(bytes).digest("hex").slice(0, 32), type = { "content-type": "image/png" };
     answering(t, 200, type, bytes);
-    for (const path of ["/emojis/1", "/role-icons/mods/" + hash]) assert.deepEqual(await send("GET", base + path), { type: "image/png", data });
+    for (const path of ["/emojis/1", "/role-icons/mods/" + hash, "/card-pictures/general/msg-1/" + hash]) assert.deepEqual(await send("GET", base + path), { type: "image/png", data });
     await assert.rejects(send("GET", base + "/role-icons/mods/" + "a".repeat(32)));
+    await assert.rejects(send("GET", base + "/card-pictures/general/msg-1/" + "a".repeat(32)));
     await assert.rejects(send("GET", base + "/directory"));
     // A whole still WebP, which the host never stores.
     const webp = Buffer.concat([Buffer.from("RIFF"), Buffer.from([18, 0, 0, 0]), Buffer.from("WEBPVP8L"), Buffer.from([5, 0, 0, 0, 0x2f, 0, 0, 0, 0, 0])]);

@@ -17,6 +17,10 @@ defmodule Intercord.Gateway.LinkCards do
 
   alias Intercord.Gateway.{LinkPreviews, LiveFeed, MemberStore}
 
+  # As in the worker. A larger one comes only from an older thumbnail service.
+  @max_side 128
+  @max_picture 70 * 1024
+
   @most 16
   @each 3
 
@@ -75,10 +79,16 @@ defmodule Intercord.Gateway.LinkCards do
          {:ok, preview} <- LinkPreviews.fetch(url, author),
          texts = %{title: preview.title, description: preview.description, site: preview.site_name},
          texts when texts != %{} <- Map.reject(texts, fn {_, text} -> is_nil(text) end),
-         card = command |> Map.merge(texts) |> Map.merge(%{op: "embed_set", url: url}),
+         card = command |> Map.merge(texts) |> Map.merge(picture(preview.image)) |> Map.merge(%{op: "embed_set", url: url}),
          result when result in [{:ok, %{"stored" => true}}, {:error, 503}] <- MemberStore.request(card) do
       # After an unclear answer the card may be there, so clients look again.
       LiveFeed.publish_message(origin, community, channel, :update)
     end
   end
+
+  defp picture(%{width: width, height: height, bytes: bytes})
+       when width <= @max_side and height <= @max_side and byte_size(bytes) <= @max_picture,
+       do: %{image: %{data: Base.encode64(bytes)}}
+
+  defp picture(_), do: %{}
 end

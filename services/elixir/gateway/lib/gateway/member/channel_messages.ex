@@ -9,7 +9,7 @@ defmodule Intercord.Gateway.Member.ChannelMessages do
 
   @behaviour Intercord.Gateway.MemberGateway
 
-  alias Intercord.Gateway.{LinkCards, LiveFeed, MemberGateway, MemberHistory, MemberStore, UnreadFeed}
+  alias Intercord.Gateway.{CommunityIcon, LinkCards, LiveFeed, MemberGateway, MemberHistory, MemberStore, UnreadFeed}
   alias Intercord.Gateway.Member.{CommunityText, Directory, Fields, Forum, Mentions, Messages, Polls, Reactions, Stickers}
   import Intercord.Gateway.Member.Fields, only: [valid_id?: 1, valid_content?: 1, strictly_increasing?: 1]
   import MemberGateway, only: [bearer: 1, body: 1]
@@ -411,9 +411,9 @@ defmodule Intercord.Gateway.Member.ChannelMessages do
   # The worker takes a card only from this host. A mistake there must not become a
   # link of another kind in a client.
   defp valid_embed?(%{"type" => "link", "url" => url} = embed) do
-    texts = Map.drop(embed, ["type", "url"])
+    {thumbnail, texts} = embed |> Map.drop(["type", "url"]) |> Map.pop("thumbnail", :none)
 
-    is_binary(url) and byte_size(url) <= @max_url and url =~ @card_url and texts != %{} and
+    is_binary(url) and byte_size(url) <= @max_url and url =~ @card_url and texts != %{} and valid_thumbnail?(thumbnail) and
       Enum.all?(texts, fn
         {"title", title} -> CommunityText.showable?(title, 256)
         {"description", description} -> CommunityText.showable?(description, 512)
@@ -423,6 +423,14 @@ defmodule Intercord.Gateway.Member.ChannelMessages do
   end
 
   defp valid_embed?(_), do: false
+
+  # It names a picture of this host, and never an address.
+  defp valid_thumbnail?(:none), do: true
+
+  defp valid_thumbnail?(%{"hash" => hash, "width" => width, "height" => height} = thumbnail),
+    do: map_size(thumbnail) == 3 and CommunityIcon.hash?(hash) and width in 1..128 and height in 1..128
+
+  defp valid_thumbnail?(_), do: false
 
   # Wrong ones stay, and then the message has a field too many.
   defp without_dimensions(%{"attachments" => files} = message) when is_list(files) do

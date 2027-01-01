@@ -193,7 +193,9 @@ pub fn populate(fixture: &Fixture) -> Port {
     // A message with a card, whose change left no receipt.
     let link = "https://one.example/a";
     let linked = send(say("ann", "general", "v8", link))["message"]["id"].clone();
-    send(message_embeds::card("ann", linked.as_str().unwrap(), link));
+    let picture = message_embeds::picture();
+    let linked = linked.as_str().unwrap();
+    send(message_embeds::pictured("ann", linked, link, &picture));
     // The last change in this channel is one that left a receipt.
     let last = send(say("ann", "general", "v9", "A draft"))["message"]["id"].clone();
     send(edit(

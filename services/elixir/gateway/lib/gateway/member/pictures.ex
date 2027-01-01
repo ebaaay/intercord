@@ -1,6 +1,7 @@
 defmodule Intercord.Gateway.Member.Pictures do
   @moduledoc """
-  The pictures of custom emoji, stickers, role icons and the banner, for active members, and the cleaning of uploads.
+  The pictures of custom emoji, stickers, role icons, link cards and the banner, for active
+  members, and the cleaning of uploads.
 
   The worker checks the session for every picture, so an ID or a hash that
   someone kept opens nothing. Unknown ones and those of another community get the
@@ -14,7 +15,7 @@ defmodule Intercord.Gateway.Member.Pictures do
   import Intercord.Gateway.Member.Fields, only: [valid_id?: 1]
 
   alias Intercord.Gateway.{CommunityIcon, MemberStore, Thumbnails}
-  alias Intercord.Gateway.Member.Mentions
+  alias Intercord.Gateway.Member.{ChannelMessages, Mentions}
 
   # As in the worker.
   @max_bytes 262_144
@@ -49,6 +50,7 @@ defmodule Intercord.Gateway.Member.Pictures do
       _ -> {:error, 404}
     end
   end
+
   # A role keeps its ID when its icon changes, so the hash says which one is meant.
   def dispatch(conn, _, "GET", {:community, "/role-icons/" <> path}) do
     with {:ok, session} <- bearer(conn),
@@ -71,6 +73,25 @@ defmodule Intercord.Gateway.Member.Pictures do
     else
       {:error, _} = error -> error
       {:ok, _} -> {:error, 503}
+      _ -> {:error, 404}
+    end
+  end
+
+  # For whoever can read the message now. It can have another card by the next
+  # request, so the hash says which picture is meant.
+  def dispatch(conn, _, "GET", {:community, "/card-pictures/" <> path}) do
+    with {:ok, session} <- bearer(conn),
+         [channel, message, hash] <- String.split(path, "/"),
+         true <- valid_id?(channel) and ChannelMessages.message_id?(message) and CommunityIcon.hash?(hash),
+         :ok <- Mentions.available(MemberStore.link_previews?(), true),
+         command = %{op: "embed_picture", session: session, channel: channel, message: message, hash: hash},
+         {:ok, reply} <- MemberStore.request(command) do
+      with {:ok, type, bytes} <- checked(reply, {71_680, 128}),
+           true <- CommunityIcon.hash(bytes) == hash,
+           do: show(conn, type, bytes),
+           else: (_ -> {:error, 503})
+    else
+      {:error, _} = error -> error
       _ -> {:error, 404}
     end
   end

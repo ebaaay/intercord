@@ -16,10 +16,12 @@ const { keptCards, parseLinkCards, shortened } = await import("../plugin/linkCar
 const { parseMessagePage } = await import("../plugin/chat.ts");
 const { refreshHistory } = await import("../plugin/historySync.ts");
 const { plainMarkup } = await import("../plugin/links.ts");
+const { picturePath } = await import("../plugin/expressions.ts");
 hooks.deregister();
 
 const url = "https://one.example/a?b=c", time = "2026-12-01T12:00:00.000Z";
 const embed = more => ({ type: "link", url, title: "Title", description: "Words", provider: { name: "One" }, ...more });
+const thumbnail = { hash: "a".repeat(32), width: 128, height: 64 };
 const card = { url, title: "Title", description: "Words", site: "One" };
 const row = (number, more) => ({ id: "msg-" + number, authorId: alice, content: "See " + url, createdAt: time, ...more });
 const page = (messages, more) => ({
@@ -29,6 +31,7 @@ const page = (messages, more) => ({
 test("a card is one https link with plain text, and everything else is refused", () => {
     assert.deepEqual(parseLinkCards([embed()]), [card]);
     assert.deepEqual(parseLinkCards([{ type: "link", url, title: "<b>x</b>" }]), [{ url, title: "<b>x</b>" }]);
+    assert.deepEqual(parseLinkCards([embed({ thumbnail })]), [{ ...card, picture: thumbnail }]);
     assert.deepEqual(parseLinkCards([embed({ title: "😀".repeat(256) })])[0].title.length, 512);
     for (const bad of [
         undefined, null, {}, [], [embed(), embed()], [null], [embed({ type: "rich" })], [embed({ extra: 1 })], [{ type: "link", url }],
@@ -36,7 +39,8 @@ test("a card is one https link with plain text, and everything else is refused",
             "//one.example/", "https://one.example/" + "a".repeat(2029), 1].map(url => [embed({ url })]),
         ...["", " ", "a\nb", "a\u202eb", "a".repeat(257), 1, null].map(title => [embed({ title })]),
         [embed({ description: "a".repeat(513) })], [embed({ provider: "One" })], [embed({ provider: { name: "One", url } })], [embed({ provider: { name: "a".repeat(101) } })],
-        [embed({ thumbnail: { url: "https://one.example/a.png" } })]
+        ...[{ url: "https://one.example/a.png" }, null, { ...thumbnail, url }, { ...thumbnail, hash: "https://one.example/a.png" }, { ...thumbnail, width: 129 }, { ...thumbnail, height: 0.5 }]
+            .map(thumbnail => [embed({ thumbnail })]), [{ type: "link", url, thumbnail }]
     ]) assert.throws(() => parseLinkCards(bad), /Invalid/, JSON.stringify(bad)?.slice(0, 200));
 });
 
@@ -99,9 +103,10 @@ function shown(cards, setting = true, more = {}) {
             if (setting === "gone") throw new Error("no such setting");
             return setting;
         } }),
-        ErrorBoundary: ({ children }) => children, MaskedLink: "discord-link"
+        ErrorBoundary: ({ children }) => children, MaskedLink: "discord-link",
+        useOnScreen: () => more.onScreen ?? true, useExpressionPicture: (pictures, name, onScreen) => pictures.show(name, onScreen)
     });
-    const draw = () => ui.render(LinkCards, { cards, ...more });
+    const draw = () => ui.render(LinkCards, { cards, channel: "general", message: "msg-7", ...more });
     draw();
     return Object.assign(ui, { draw });
 }
@@ -138,6 +143,27 @@ test("a message shows its text, files, card and stickers in Discord's order", ()
         filter: "", stickers: { byId: new Map() }, loadAttachment() {}, actions: {}, find() {}, markRead() {},
         messages: [{ ...message, attachments: [{ id: "att" }], reactions: [{}] }] });
     assert.deepEqual(seen, ["text", "files", "card", "stickers", "reactions"]);
+});
+
+test("the picture comes from the community's host under the message's name, and leaves the text when it is gone", () => {
+    const asked = [], hash = thumbnail.hash, src = "data:image/png;base64,AAAA";
+    const view = (state, onScreen = true) => shown([{ ...card, picture: thumbnail }], true, { onScreen, pictures: { show: (...args) => { asked.push(args); return state; } } });
+    const images = ui => ui.all(({ type }) => type === "img");
+    const [image] = images(view({ state: "ready", src }));
+    assert.deepEqual([image.props.src, image.props.alt], [src, ""]);
+    assert.deepEqual(JSON.parse(JSON.stringify(asked[0])), [{ channel: "general", message: "msg-7", hash }, true]);
+    assert.equal(picturePath({ channel: "general", message: "msg-7", hash }), "/card-pictures/general/msg-7/" + hash);
+    for (const bad of [{ channel: "a/b", message: "msg-7", hash }, { channel: "a", message: "msg-0", hash }, { channel: "a", message: "msg-7", hash: "x" }, { channel: "a", message: "msg-7", hash, more: 1 }])
+        assert.equal(picturePath(bad), undefined, JSON.stringify(bad));
+    const box = ui => ui.all(({ props }) => props.className === "ic-link-picture").map(({ props }) => JSON.stringify(props.style));
+    const size = '{"inlineSize":80,"blockSize":40}';
+    for (const [state, sizes] of [["waiting", [size]], ["missing", []], ["failed", []]]) {
+        const ui = view({ state }, false);
+        assert.deepEqual([images(ui).length, box(ui)], [0, sizes], state);
+        assert.equal(ui.all(({ type }) => type === "discord-link").length, 1);
+    }
+    // A host without emoji pictures, or an older view of it.
+    assert.equal(images(shown([{ ...card, picture: thumbnail }])).length, 0);
 });
 
 test("Discord's setting for previews of links hides the card", () => {

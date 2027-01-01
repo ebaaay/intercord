@@ -264,7 +264,7 @@ defmodule Intercord.Gateway.MemberGateway do
       ["", "role-settings" | _] -> {:ok, RoleChanges}
       ["", "settings", "icon"] -> {:ok, Icon}
       ["", "icon" | _] -> {:ok, Icon}
-      ["", name | _] when name in ["banner", "emojis", "role-icons", "stickers"] -> {:ok, Pictures}
+      ["", name | _] when name in ["banner", "card-pictures", "emojis", "role-icons", "stickers"] -> {:ok, Pictures}
       ["", "settings" | _] -> {:ok, Settings}
       ["", "voice" | _] -> {:ok, Voice}
       ["", "attachments" | _] -> {:ok, Attachments}

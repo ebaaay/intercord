@@ -109,8 +109,8 @@ function sendPieces(request: ClientRequest, body: Buffer, moved: Transfer["moved
     next();
 }
 
-// A member's emoji, sticker, role icon or banner. The name of the last two is a hash.
-const picturePath = /^\/v1\/communities\/[^/]+\/(?:emojis\/[0-9]+|(stickers)\/[0-9]+|(?:(banner)|role-icons\/[^/]+)\/([0-9a-f]{32}))$/;
+// A member's emoji, sticker, role icon or banner, or the picture of a link's card. The last three are named by their hash.
+const picturePath = /^\/v1\/communities\/[^/]+\/(?:emojis\/[0-9]+|(stickers)\/[0-9]+|(?:(banner)|(?:role-icons|card-pictures\/[^/]+)\/[^/]+)\/([0-9a-f]{32}))$/;
 function picture(bytes: Buffer, type: string | undefined, [, sticker, banner, hash]: RegExpExecArray) {
     if (type !== "image/png" && type !== "image/jpeg" || bytes.length > (sticker || banner ? MAX_LARGE_BYTES : MAX_PICTURE_BYTES) ||
         hash && createHash("sha256").update(bytes).digest("hex").slice(0, 32) !== hash) throw new Error("Invalid picture");

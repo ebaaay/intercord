@@ -39,7 +39,7 @@ defmodule Intercord.Gateway.WorkerLine do
               ~w(onboarding onboarding_mine ownership pins reactors read_state role_settings roles stickers thread_members timeouts)
   # A command that can take much longer than a page of messages belongs here.
   @long_ops ~w(attachment_get attachment_upload audit_log automod_rules automod_save banner_get banner_set directory discord_guild) ++
-              ~w(emoji_add emoji_get) ++
+              ~w(embed_picture emoji_add emoji_get) ++
               ~w(icon_set role_icon_get role_icon_set search sticker_add sticker_get)
 
   @type lane :: :host | :short | :read | :long | :unknown

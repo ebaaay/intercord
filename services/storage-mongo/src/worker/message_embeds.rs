@@ -9,9 +9,14 @@
 //! `message_embeds` has one row for each card, under the message's own key. An edit
 //! that changes the link and a deletion remove it. An older worker does not, so a
 //! card is shown only while its link is the one of the message.
+//!
+//! The row also holds the site's picture, as small as the thumbnail service made
+//! it. Whoever can read the message at that moment can fetch it.
 use super::{
     access::{Access, Policy},
     chat::{exact_key, Message, MessageId},
+    chat_commands::{TextChannel, TextGrant},
+    community_icon::{is_hash, measure, public_hash, sha256},
     corrupt,
     dispatch::{member, Context, Feature, MemberCommand},
     links::first_link,
@@ -23,10 +28,12 @@ use super::{
     ClientSession, DateTime, Document, Failure, Layout, MongoResult, Reply, Store,
 };
 use crate::display::showable;
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use intercord_storage::roles;
-use mongodb::bson::{doc, Bson};
+use mongodb::bson::{doc, spec::BinarySubtype, Binary, Bson};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use sha2::{Digest as _, Sha256};
 use std::collections::HashMap;
 
 pub(super) const EMBEDS: &str = "message_embeds";
@@ -34,9 +41,17 @@ pub(super) const EMBEDS: &str = "message_embeds";
 const MAX_TITLE: usize = 256;
 const MAX_DESCRIPTION: usize = 512;
 const MAX_SITE: usize = 100;
+/// Discord shows it with 80 pixels, so this is sharp on most screens.
+const MAX_SIDE: u32 = 128;
+/// A PNG of that size without any compression takes 66 KB.
+const MAX_PICTURE: usize = 70 * 1024;
 
 pub(super) const FEATURE: Feature = Feature {
-    commands: &[member::<EmbedWanted>(), member::<EmbedSet>()],
+    commands: &[
+        member::<EmbedWanted>(),
+        member::<EmbedSet>(),
+        member::<EmbedPicture>(),
+    ],
     // Starts empty, and MongoDB creates it with the first card.
     collections: &[optional(EMBEDS, read::message_embeds)],
 };
@@ -71,14 +86,43 @@ pub(super) struct EmbedSet {
     pub description: Option<String>,
     #[serde(default, deserialize_with = "optional_non_null")]
     pub site: Option<String>,
+    #[serde(default, deserialize_with = "optional_non_null")]
+    pub image: Option<Image>,
+}
+
+/// The type and the sides come from the bytes.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Image {
+    pub data: String,
 }
 
 request!(
     EmbedSet,
     "embed_set",
-    optional: ["title", "description", "site"],
+    optional: ["title", "description", "site", "image"],
     example: { "session": "b".repeat(64), "channel": "general", "message": "msg-1",
-        "url": "https://example.org/", "title": "A", "description": "B", "site": "C" }
+        "url": "https://example.org/", "title": "A", "description": "B", "site": "C",
+        "image": { "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg==" } }
+);
+
+/// The picture of a card. A message keeps its ID when it gets another card, so the
+/// hash says which one is meant.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct EmbedPicture {
+    pub session: Digest,
+    pub channel: String,
+    pub message: MessageId,
+    pub hash: String,
+}
+
+request!(
+    EmbedPicture,
+    "embed_picture",
+    optional: [],
+    example: { "session": "b".repeat(64), "channel": "general", "message": "msg-1",
+        "hash": "0123456789abcdef0123456789abcdef" }
 );
 
 /// May post in the channel and show cards there, at this moment.
@@ -107,6 +151,15 @@ pub(super) struct Card {
     title: Option<String>,
     description: Option<String>,
     site: Option<String>,
+    picture: Option<Picture>,
+}
+
+struct Picture {
+    sha256: String,
+    kind: &'static str,
+    sides: [u32; 2],
+    /// Missing where a page reads the row.
+    data: Option<Vec<u8>>,
 }
 
 /// In the shape of Discord's embeds.
@@ -121,11 +174,86 @@ pub(super) struct Shown {
     description: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     provider: Option<Provider>,
+    /// Without an address, because it comes from this host alone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    thumbnail: Option<Thumbnail>,
+}
+
+#[derive(Clone, Serialize)]
+struct Thumbnail {
+    hash: String,
+    width: u32,
+    height: u32,
 }
 
 #[derive(Clone, Serialize)]
 struct Provider {
     name: String,
+}
+
+impl Picture {
+    fn new(data: Vec<u8>) -> Option<Self> {
+        let (kind, width, height) = measure(&data)?;
+        let sides = [width, height];
+        let fits =
+            data.len() <= MAX_PICTURE && sides.iter().all(|side| (1..=MAX_SIDE).contains(side));
+        fits.then(|| Self {
+            sha256: hex::encode(Sha256::digest(&data)),
+            kind,
+            sides,
+            data: Some(data),
+        })
+    }
+
+    fn from_row(row: &Document) -> MongoResult<Self> {
+        if row.contains_key("data") {
+            let data = row.get_binary_generic("data").map_err(|_| corrupt())?;
+            let picture = Self::new(data.clone()).ok_or_else(corrupt)?;
+            return (picture.row() == *row)
+                .then_some(picture)
+                .ok_or_else(corrupt);
+        }
+        let side = |name| {
+            let side = row
+                .get_i32(name)
+                .ok()
+                .and_then(|side| u32::try_from(side).ok());
+            side.filter(|side| (1..=MAX_SIDE).contains(side))
+                .ok_or_else(corrupt)
+        };
+        let hash = row.get_str("sha256").map_err(|_| corrupt())?;
+        let kind = match row.get_str("type") {
+            Ok("image/png") => "image/png",
+            Ok("image/jpeg") => "image/jpeg",
+            _ => return Err(corrupt()),
+        };
+        if row.len() != 4 || !sha256(hash) {
+            return Err(corrupt());
+        }
+        Ok(Self {
+            sha256: hash.to_owned(),
+            kind,
+            sides: [side("width")?, side("height")?],
+            data: None,
+        })
+    }
+
+    fn row(&self) -> Document {
+        let [width, height] = self.sides.map(u32::cast_signed);
+        let mut row =
+            doc! {"sha256":&self.sha256, "type":self.kind, "width":width, "height":height};
+        if let Some(data) = &self.data {
+            let subtype = BinarySubtype::Generic;
+            row.insert(
+                "data",
+                Binary {
+                    subtype,
+                    bytes: data.clone(),
+                },
+            );
+        }
+        row
+    }
 }
 
 impl Card {
@@ -150,6 +278,9 @@ impl Card {
                 row.insert(name, text);
             }
         }
+        if let Some(picture) = &self.picture {
+            row.insert("image", picture.row());
+        }
         row
     }
 
@@ -172,13 +303,19 @@ impl Card {
             title: text("title")?,
             description: text("description")?,
             site: text("site")?,
+            picture: match row.get("image") {
+                None => None,
+                Some(Bson::Document(image)) => Some(Picture::from_row(image)?),
+                Some(_) => return Err(corrupt()),
+            },
         };
         let texts = card
             .texts()
             .iter()
             .filter(|(_, text)| text.is_some())
             .count();
-        if row.len() != 3 + texts || row.get_datetime("createdAt").is_err() || !card.sound() {
+        let fields = 3 + texts + usize::from(card.picture.is_some());
+        if row.len() != fields || row.get_datetime("createdAt").is_err() || !card.sound() {
             return Err(corrupt());
         }
         Ok(card)
@@ -191,6 +328,11 @@ impl Card {
             title: self.title,
             description: self.description,
             provider: self.site.map(|name| Provider { name }),
+            thumbnail: self.picture.map(|Picture { sha256, sides, .. }| Thumbnail {
+                hash: public_hash(&sha256).to_owned(),
+                width: sides[0],
+                height: sides[1],
+            }),
         }
     }
 }
@@ -205,6 +347,12 @@ impl Shown {
             title: text(MAX_TITLE),
             description: text(MAX_DESCRIPTION),
             site: text(MAX_SITE),
+            picture: Some(Picture {
+                sha256: "f".repeat(64),
+                kind: "image/jpeg",
+                sides: [MAX_SIDE; 2],
+                data: None,
+            }),
         };
         assert!(card.sound());
         vec![card.shown()]
@@ -295,6 +443,7 @@ impl Store<'_> {
             .db
             .collection::<Document>(EMBEDS)
             .find(doc! {"_id":{"$in":keys}})
+            .projection(doc! {"image.data":0})
             .session(&mut *session)
             .run()?;
         let mut cards = HashMap::new();
@@ -310,6 +459,29 @@ impl Store<'_> {
             message.embeds = card.cloned().into_iter().collect();
         }
         Ok(())
+    }
+
+    /// The picture with this hash, if the message still has its card.
+    fn embed_picture(
+        &self,
+        session: &mut ClientSession,
+        channel: &str,
+        seq: i64,
+        hash: &str,
+    ) -> MongoResult<Option<Picture>> {
+        let Some(row) = self.live_row(session, channel, seq)? else {
+            return Ok(None);
+        };
+        let message = self.message(&row, channel, seq)?;
+        let Some(row) = self.read(session, EMBEDS, self.message_key(channel, seq))? else {
+            return Ok(None);
+        };
+        let Ok((_, card)) = self.embed(&row, channel) else {
+            return Ok(None);
+        };
+        let current = first_link(&message.content) == Some(&card.url);
+        let picture = card.picture.filter(|_| current);
+        Ok(picture.filter(|picture| public_hash(&picture.sha256) == hash))
     }
 
     /// Remove the card of a message that is being edited or deleted, unless the
@@ -376,6 +548,16 @@ impl MemberCommand for EmbedSet {
             title: self.title,
             description: self.description,
             site: self.site,
+            picture: match self.image {
+                None => None,
+                Some(Image { data }) => {
+                    if data.len() > MAX_PICTURE.div_ceil(3) * 4 {
+                        return Err(Failure::Invalid);
+                    }
+                    let data = STANDARD.decode(data).map_err(|_| Failure::Invalid)?;
+                    Some(Picture::new(data).ok_or(Failure::Invalid)?)
+                }
+            },
         };
         if !valid_id(&self.channel) || !card.sound() {
             return Err(Failure::Invalid);
@@ -396,5 +578,35 @@ impl MemberCommand for EmbedSet {
         let author = &ctx.actor.member;
         let stored = (ctx.store).set_embed(ctx.session, (channel, *seq), card, author)?;
         Ok(Ok(json!({"ok":true, "stored":stored})))
+    }
+}
+
+impl MemberCommand for EmbedPicture {
+    type Input = Self;
+    type Policy = TextChannel;
+    const NEEDS_SETTLED: bool = false;
+    const MAY_TAKE_RIGHTS: bool = false;
+    const DURING_TIMEOUT: bool = true;
+
+    fn prepare(self) -> Result<(Digest, Self), Failure> {
+        if !valid_id(&self.channel) || !is_hash(&self.hash) {
+            return Err(Failure::Invalid);
+        }
+        Ok((self.session, self))
+    }
+
+    fn policy(input: &Self) -> TextChannel {
+        TextChannel::read(&input.channel)
+    }
+
+    fn run(input: &Self, ctx: &mut Context<'_>, _: TextGrant) -> MongoResult<Reply> {
+        let MessageId(seq) = input.message;
+        let found = (ctx.store).embed_picture(ctx.session, &input.channel, seq, &input.hash)?;
+        let Some((kind, data)) = found.and_then(|found| Some((found.kind, found.data?))) else {
+            return Ok(Err(Failure::NotFound));
+        };
+        Ok(Ok(
+            json!({"ok":true, "type":kind, "data":STANDARD.encode(data)}),
+        ))
     }
 }

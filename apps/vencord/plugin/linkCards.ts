@@ -1,3 +1,4 @@
+import { iconHash } from "./protocol";
 import { label, record } from "./validation";
 
 // What the host found behind the first link of a message. It is the site's own word
@@ -7,6 +8,8 @@ export interface LinkCard {
     title?: string;
     description?: string;
     site?: string;
+    // The host's own small copy of the site's picture, by its hash.
+    picture?: { hash: string; width: number; height: number; };
 }
 
 const address = /^https:\/\/[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:[/?#\\][^\s<>]*)?$/i;
@@ -14,7 +17,7 @@ const address = /^https:\/\/[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:[/?#\\][^\s<>]*)?$/i;
 // A list with one card, in the shape of Discord's embeds.
 export function parseLinkCards(value: unknown): LinkCard[] {
     if (!Array.isArray(value) || value.length !== 1 || !record(value[0])) throw new Error("Invalid link card");
-    const { type, url, title, description, provider, ...more } = value[0];
+    const { type, url, title, description, provider, thumbnail, ...more } = value[0];
     if (type !== "link" || Object.keys(more).length || typeof url !== "string" || url.length > 2048 || !address.test(url)) throw new Error("Invalid link card");
     const card: LinkCard = { url };
     if (title !== undefined) card.title = label(title, 256);
@@ -24,6 +27,14 @@ export function parseLinkCards(value: unknown): LinkCard[] {
         card.site = label(provider.name, 100);
     }
     if (Object.keys(card).length < 2) throw new Error("Invalid link card");
+    if (thumbnail !== undefined) {
+        if (!record(thumbnail) || Object.keys(thumbnail).length !== 3 || !iconHash(thumbnail.hash)) throw new Error("Invalid link card");
+        const [width, height] = [thumbnail.width, thumbnail.height].map(side => {
+            if (!Number.isInteger(side) || (side as number) < 1 || (side as number) > 128) throw new Error("Invalid link card");
+            return side as number;
+        });
+        card.picture = { hash: thumbnail.hash, width, height };
+    }
     return [card];
 }
 

@@ -69,11 +69,13 @@ export type ExpressionResult =
     // `unread`: the list could not be read again either.
     | { state: "unclear"; unread?: boolean; };
 
-export type PictureName = { emoji: string; } | { sticker: string; } | { banner: string; } | { role: string; hash: string; };
+// The last is the picture in the card of a link.
+export type PictureName = { emoji: string; } | { sticker: string; } | { banner: string; } | { role: string; hash: string; } |
+    { channel: string; message: string; hash: string; };
 // "missing": the host answered and has no such picture any more. Without an answer there is nothing.
 export type PictureAnswer = IconImage | "missing" | { waitMs: number; } | undefined;
 export const pictureKey = (name: PictureName) => "emoji" in name ? "emoji:" + name.emoji : "sticker" in name ? "sticker:" + name.sticker
-    : "banner" in name ? "banner:" + name.banner : name.role + ":" + name.hash;
+    : "banner" in name ? "banner:" + name.banner : ("role" in name ? name.role : name.channel + "/" + name.message) + ":" + name.hash;
 export const pictureLimit = (name: PictureName) => "sticker" in name || "banner" in name ? MAX_LARGE_BYTES : MAX_PICTURE_BYTES;
 
 // The picture's name below the community, or nothing for what no host names.
@@ -87,6 +89,10 @@ export function picturePath(name: unknown) {
     }
     if (Object.keys(name).length === 2 && typeof name.role === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(name.role) && iconHash(name.hash)) {
         return `/role-icons/${name.role}/${name.hash}`;
+    }
+    if (Object.keys(name).length === 3 && typeof name.channel === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(name.channel) &&
+        typeof name.message === "string" && /^msg-[1-9][0-9]{0,18}$/.test(name.message) && iconHash(name.hash)) {
+        return `/card-pictures/${name.channel}/${name.message}/${name.hash}`;
     }
 }
 

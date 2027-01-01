@@ -134,6 +134,7 @@ export const requests = [
     ["expressions", "PATCH", guild, { banner: "data:image/jpeg;base64,AAAA" }],
     ["expressions", "GET", base + "/stickers/18446744073709551615"],
     ["expressions", "GET", base + "/banner/" + "a".repeat(32)],
+    ["expressions", "GET", base + "/card-pictures/general/msg-7/" + "a".repeat(32)],
     ["icon", "PUT", base + "/settings/icon", { from: null, request_id: "r", data: null }],
     ["roles", "GET", base + "/role-settings"],
     ["roles", "POST", base + "/role-settings", { name: "Helper", color: null, hoist: false, permissions: "0", requestId: "r" }],
