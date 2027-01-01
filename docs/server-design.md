@@ -248,6 +248,15 @@ messages. Uploads are bounded to 8 MiB, stored with scoped metadata and an
 `att-` identifier of their own, and returned only through an authenticated
 retrieval route. The wire contract does not expose object-store credentials.
 
+A host with `"attachmentDimensions": {"version": 1}` in the community metadata
+accepts `dimensions` in the `with` list of `GET /messages`. An attachment whose
+dimensions are known then also has `width` and `height`, in pixels as the
+picture is shown, after its EXIF orientation. Chromium does not turn a WebP, so
+its orientation does not count. Without `with`, nothing mentions them. Pictures
+from before this, and those that the host could not measure, have none, so a
+client must do without them. Dimensions do not say that a client can show the
+picture: animated ones and ones above the client's own limits have them too.
+
 The authenticated member API exposes forum threads through
 `/v1/communities/{community}/forums/{channel}/threads` for listing and creating
 posts, `/v1/communities/{community}/threads/{thread}` for a thread detail or

@@ -40,7 +40,7 @@ pub(super) const FEATURE: Feature = Feature {
 pub(super) const EVENT: &str = "role_changed";
 pub(super) const MEMBER_EVENT: &str = "member_role_changed";
 
-struct ManageRoles;
+pub(super) struct ManageRoles;
 
 impl Policy for ManageRoles {
     const ACCESS: Access = Access::Permission;
@@ -333,7 +333,7 @@ impl Create {
     }
 }
 
-fn target(next: &Config, editor: &RoleEditor, id: &str) -> Result<usize, Failure> {
+pub(super) fn target(next: &Config, editor: &RoleEditor, id: &str) -> Result<usize, Failure> {
     if !valid_id(id) {
         return Err(Failure::Invalid);
     }

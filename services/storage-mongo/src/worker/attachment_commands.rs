@@ -2,10 +2,11 @@
 use super::{
     access::{Access, Policy},
     attachment,
+    attachment_dimensions::DIMENSIONS,
     attachment_objects::AttachmentObjects,
     corrupt,
     dispatch::{member, Context, Feature, MemberCommand},
-    schema::collection,
+    schema::{collection, optional},
     verify::survey::read,
     wire::{request, Digest},
     Failure, Reply,
@@ -54,6 +55,8 @@ request!(
 pub(super) const FEATURE: Feature = Feature {
     commands: &[member::<AttachmentGet>(), member::<AttachmentUpload>()],
     collections: &[
+        // Starts empty, and MongoDB creates it with the first picture.
+        optional(DIMENSIONS, read::attachment_dimensions),
         collection("attachment_nonces", read::attachment_nonces),
         collection("attachments", read::attachments),
     ],

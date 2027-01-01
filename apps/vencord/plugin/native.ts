@@ -475,7 +475,7 @@ export async function forumUpdate(event: Event, address: string, origin: string,
     if (visit !== undefined && (typeof visit !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(visit))) {
         throw new Error("Invalid forum update request");
     }
-    return client(event, visit, address).forumUpdate(address, origin, id, channelId, threadId, input);
+    return reportLimit(client(event, visit, address).forumUpdate(address, origin, id, channelId, threadId, input));
 }
 
 export async function attachmentUpload(event: Event, address: string, origin: string, id: string, channelId: string, input: unknown, visit?: string) {
@@ -519,6 +519,10 @@ export async function pins(event: Event, address: string, origin: string, id: st
 export async function pin(event: Event, address: string, origin: string, id: string, channelId: string, visit: string, messageId: string, pinned: boolean) {
     if (typeof pinned !== "boolean") throw new Error("Invalid pin action");
     return reportLimit(client(event, visit, address).pin(address, origin, id, channelId, messageId, pinned));
+}
+
+export async function pollVote(event: Event, address: string, origin: string, id: string, channelId: string, visit: string, messageId: string, answers: unknown) {
+    return reportLimit(client(event, visit, address).pollVote(address, origin, id, channelId, messageId, answers));
 }
 
 export async function react(event: Event, address: string, origin: string, id: string, channelId: string, messageId: string, emoji: unknown, reacted: boolean, visit?: string) {

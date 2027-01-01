@@ -4,7 +4,9 @@
 //! are written beside them, in the transaction of the action, and go after 45
 //! days. An entry never holds message text, an invite code or a file name.
 //! Whoever holds `VIEW_AUDIT_LOG` sees every entry, as in Discord also those
-//! about channels that are private.
+//! about channels that are private. Only what moderators do in private threads
+//! is for those who see the thread. It has a collection of its own, because a
+//! worker from before it would show such an entry to everybody.
 use super::{
     access::{Access, Policy},
     corrupt,
@@ -30,6 +32,7 @@ use serde_json::{json, Value};
 use std::num::NonZeroU16;
 
 const LOG: &str = "audit_log";
+pub(super) const PRIVATE_LOG: &str = "private_audit_log";
 /// As long as Discord keeps its own.
 const KEPT_MS: i64 = 45 * 24 * 60 * 60 * 1_000;
 /// How many entries past that time one new entry removes.
@@ -47,7 +50,10 @@ pub(super) const MESSAGE_ID: &str = "message_id";
 
 pub(super) const FEATURE: Feature = Feature {
     commands: &[member::<AuditLog>()],
-    collections: &[optional(LOG, read::audit_log)],
+    collections: &[
+        optional(LOG, read::audit_log),
+        optional(PRIVATE_LOG, read::private_audit_log),
+    ],
 };
 
 /// What was done, with Discord's number for it.
@@ -74,9 +80,18 @@ pub(super) enum Action {
     RoleOrder = 33,
     InviteCreate = 40,
     InviteDelete = 42,
+    WebhookCreate = 50,
+    WebhookUpdate = 51,
+    WebhookDelete = 52,
+    EmojiCreate = 60,
+    EmojiUpdate = 61,
+    EmojiDelete = 62,
     MessageDelete = 72,
     MessagePin = 74,
     MessageUnpin = 75,
+    EventCreate = 100,
+    /// Also an event that starts, ends or is cancelled.
+    EventUpdate = 101,
     ThreadUpdate = 111,
     AutomodCreate = 140,
     AutomodUpdate = 141,
@@ -86,7 +101,7 @@ pub(super) enum Action {
 }
 
 fn known_action(number: i64) -> bool {
-    matches!(number, 1 | 10..=16 | 20 | 22..=25 | 30..=33 | 40 | 42 | 72 | 74 | 75 | 111 | 140..=143)
+    matches!(number, 1 | 10..=16 | 20 | 22..=25 | 30..=33 | 40 | 42 | 50..=52 | 60..=62 | 72 | 74 | 75 | 100 | 101 | 111 | 140..=143)
 }
 
 /// A value in the type that Discord uses for its key.
@@ -191,7 +206,7 @@ struct Row {
 
 /// The number of an entry has the layout of Discord's IDs: milliseconds since
 /// 2015, then 22 random bits. So it does not tell how many entries there are.
-fn number(at: DateTime, random: u32) -> Option<i64> {
+pub(super) fn number(at: DateTime, random: u32) -> Option<i64> {
     let time = at.timestamp_millis().checked_sub(DISCORD_EPOCH)?;
     (0..=i64::MAX >> SHIFT)
         .contains(&time)
@@ -337,12 +352,40 @@ impl Store<'_> {
     /// Write the entry of an action that this transaction has carried out, and
     /// remove some that are too old. Never call it for a repeated request.
     pub(super) fn log(&self, session: &mut ClientSession, entry: Entry<'_>) -> MongoResult<()> {
+        self.log_in(LOG, session, entry)
+    }
+
+    /// The same for what a moderator did in somebody else's private thread, the
+    /// target of the entry.
+    pub(super) fn log_private(
+        &self,
+        session: &mut ClientSession,
+        actor: &str,
+        (channel, thread): (&str, &str),
+        changes: Vec<Change>,
+    ) -> MongoResult<()> {
+        if changes.is_empty() {
+            return Ok(());
+        }
+        let entry = Entry {
+            action: Action::ThreadUpdate,
+            actor: Some(actor),
+            target: Some(thread),
+            channel: Some(channel),
+            reason: None,
+            count: None,
+            changes,
+        };
+        self.log_in(PRIVATE_LOG, session, entry)
+    }
+
+    fn log_in(&self, name: &str, session: &mut ClientSession, entry: Entry<'_>) -> MongoResult<()> {
         let mut random = [0; 4];
         getrandom::fill(&mut random).map_err(|_| Error::custom(StoreError::Unavailable))?;
         let row = entry.row(self.scope, DateTime::now(), u32::from_be_bytes(random))?;
         // One that cannot be read would close the log for everybody.
         shown(self.scope, &row)?;
-        let log = self.db.collection::<Document>(LOG);
+        let log = self.db.collection::<Document>(name);
         log.insert_one(row)
             .session(&mut *session)
             .run()
@@ -354,6 +397,15 @@ impl Store<'_> {
                     error
                 }
             })?;
+        // Both, because entries of one kind can be rare.
+        for name in [LOG, PRIVATE_LOG] {
+            self.remove_expired(name, session)?;
+        }
+        Ok(())
+    }
+
+    fn remove_expired(&self, name: &str, session: &mut ClientSession) -> MongoResult<()> {
+        let log = self.db.collection::<Document>(name);
         let mut cursor = log
             .find(
                 doc! { "_id": { "$gte": rows::key(self.scope), "$lt": key(self.scope, oldest()) } },
@@ -377,29 +429,77 @@ impl Store<'_> {
 
     /// One page, newest first. `next` is the last entry looked at while there are
     /// more, also if a filter left nothing of this page.
-    fn log_page(&self, session: &mut ClientSession, input: &AuditLog) -> MongoResult<Value> {
+    /// Entries about private threads that the reader does not see are left out by
+    /// the query, before the limit and `next`, so nothing shows that they exist.
+    fn log_page(&self, ctx: &mut Context<'_>, input: &AuditLog) -> MongoResult<Value> {
         let before = match input.before.as_deref() {
             Some(before) => Bson::Int64(entry_id(before).ok_or_else(corrupt)?),
             None => Bson::MaxKey,
         };
         let filtered = input.actor.is_some() || input.action.is_some();
         let most = if filtered { MAX_LOOKED_AT } else { input.limit };
+        let range = doc! { "$gte": key(self.scope, oldest()), "$lt": key(self.scope, before) };
+        let views = self.private_views(ctx, &range)?;
+        let session = &mut *ctx.session;
+        let mut private = Vec::new();
+        for mut filter in views {
+            filter.insert("_id", range.clone());
+            if let Some(actor) = &input.actor {
+                filter.insert("actor", actor);
+            }
+            if let Some(action) = input.action {
+                filter.insert("action", i32::from(action.get()));
+            }
+            let mut cursor = self
+                .db
+                .collection::<Document>(PRIVATE_LOG)
+                .find(filter)
+                .sort(doc! { "_id": -1 })
+                .limit(input.limit as i64 + 1)
+                .session(&mut *session)
+                .run()?;
+            for row in cursor.iter(session) {
+                private.push(shown(self.scope, &row?)?);
+            }
+        }
+        // The newest at the end.
+        private.sort_unstable_by_key(|(id, _)| *id);
         let mut cursor = self
             .db
             .collection::<Document>(LOG)
-            .find(doc! { "_id": { "$gte": key(self.scope, oldest()), "$lt": key(self.scope, before) } })
+            .find(doc! { "_id": range })
             .sort(doc! { "_id": -1 })
             .limit(most as i64 + 1)
             .session(&mut *session)
             .run()?;
+        let mut public = None;
         let (mut entries, mut bytes) = (Vec::new(), 0);
         let (mut looked_at, mut last, mut next) = (0, None, None);
-        while let Some(row) = cursor.next(&mut *session) {
+        loop {
+            if public.is_none() {
+                public = cursor.next(&mut *session).transpose()?;
+            }
+            let older = |id: i64| private.last().is_some_and(|(newest, _)| id < *newest);
+            // Read a public entry only once its turn has come.
+            let found = match &public {
+                Some(row) if !older(place(row)?) => Err(row),
+                _ => match private.pop() {
+                    Some(found) => Ok(found),
+                    None => break,
+                },
+            };
             if entries.len() == input.limit || looked_at == most {
                 next = last;
                 break;
             }
-            let (id, entry) = shown(self.scope, &row?)?;
+            let (id, entry) = match found {
+                Ok(found) => found,
+                Err(row) => {
+                    let found = shown(self.scope, row)?;
+                    public = None;
+                    found
+                }
+            };
             let wanted = input
                 .actor
                 .as_deref()
@@ -422,7 +522,12 @@ impl Store<'_> {
     }
 }
 
-fn entry_id(value: &str) -> Option<i64> {
+fn place(row: &Document) -> MongoResult<i64> {
+    let key = row.get_document("_id").map_err(|_| corrupt())?;
+    key.get_i64("entry").map_err(|_| corrupt())
+}
+
+pub(super) fn entry_id(value: &str) -> Option<i64> {
     let id = value.parse::<i64>().ok()?;
     (id > 0 && id.to_string() == value).then_some(id)
 }
@@ -495,7 +600,7 @@ impl MemberCommand for AuditLog {
     }
 
     fn run(input: &Self, ctx: &mut Context<'_>, (): ()) -> MongoResult<Reply> {
-        Ok(Ok(ctx.store.log_page(ctx.session, input)?))
+        Ok(Ok(ctx.store.log_page(ctx, input)?))
     }
 }
 

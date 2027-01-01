@@ -10,7 +10,7 @@ import { forumMemberName } from "./memberProfile";
 import { escapeFirst } from "./messageKeys";
 import type { PinsPage } from "./membershipPins";
 import { type Names, namedText } from "./mentions";
-import { RateLimitedResponse, unlessLimited } from "./rateLimit";
+import { limitText, RateLimitedResponse, unlessLimited } from "./rateLimit";
 import { whenPopupsClosed } from "./rowFocus";
 import type { Room } from "./room";
 import { jumpToMessage } from "./searchQuery";
@@ -33,10 +33,7 @@ function Preview({ message, people, pictures, names }: { message: Message; peopl
 }
 
 function pinError(error: unknown) {
-    if (error instanceof RateLimitedResponse) {
-        const seconds = Math.ceil(error.limited.retryAfterMs / 1000);
-        return `Too many requests. Try again in ${seconds} ${seconds === 1 ? "second" : "seconds"}.`;
-    }
+    if (error instanceof RateLimitedResponse) return limitText(error);
     return "Couldn’t confirm the pin change. Check pinned messages and try again.";
 }
 

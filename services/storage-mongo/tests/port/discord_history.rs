@@ -1,4 +1,4 @@
-use super::{message_actions as chat, two_communities, *};
+use super::{mentions, message_actions as chat, two_communities, *};
 
 pub(super) fn scoped_id(community: &str, kind: &str, local: &str) -> String {
     let body = json!(["intercord-id-v1", ORIGIN, community, kind, local]);
@@ -319,4 +319,105 @@ fn clock_back_keeps_ids_rising() {
         port.send(general("bob", Some(&page[0]["id"])))["messages"],
         json!(page[1..])
     );
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn pinned_messages_say_so_in_both_pages() {
+    let fixture = Fixture::create();
+    let mut port = chat::community(&fixture);
+    for name in ["one", "two", "three"] {
+        chat::sent(&mut port, chat::say("ann", "general", name, name));
+    }
+    let mut check = |pinned: bool, expected: [bool; 3]| {
+        let pin = json!({"op":"pin","session":hash("owner"),"channel":"general",
+            "message":"msg-2","pinned":pinned});
+        assert_eq!(port.send(pin), json!({"ok":true,"changed":true}));
+        let mut local = chat::page("bob", "general");
+        local["with"] = json!(["pins"]);
+        let local = port.send(local);
+        let local = local["messages"].as_array().unwrap().iter().rev();
+        let local: Vec<_> = local.map(|row| row["pinned"] == true).collect();
+        assert_eq!(local, expected, "message_page");
+        let discord = port.send(page("bob", COMMUNITY, "general", 50));
+        let discord = discord["messages"].as_array().unwrap().iter();
+        let discord: Vec<_> = discord.map(|row| row["pinned"] == true).collect();
+        assert_eq!(discord, expected, "discord_messages");
+    };
+    check(true, [false, true, false]);
+    check(false, [false; 3]);
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn mentions_are_those_of_the_v1_page_and_only_if_asked() {
+    let fixture = Fixture::create();
+    let mut port = chat::community(&fixture);
+    let rights = mentions::rights("owner", 1, &[], 0, 0);
+    assert_eq!(port.send(rights)["ok"], true);
+    let role = mentions::role_id(&mut port, "mod");
+    let text = format!(
+        "{} {} <@&{role}> @everyone",
+        mentions::user(chat::BOB),
+        mentions::user(chat::ANN)
+    );
+    chat::sent(&mut port, chat::say("owner", "general", "m1", &text));
+    // Ann may not mention everyone. Her reply mentions the owner.
+    let reply = chat::reply("ann", "general", "m2", "@everyone", "msg-1");
+    chat::sent(&mut port, mentions::pinging(reply, true));
+    chat::sent(&mut port, chat::say("ann", "general", "m3", "nobody"));
+
+    let person = |member: &str| {
+        json!({"id":canonical(member), "username":member, "global_name":null, "avatar":null,
+            "discriminator":"0", "intercord_id":member})
+    };
+    let check = |port: &mut Port, members: &[&str], roles: &[&str]| {
+        let mut local = chat::page("owner", "general");
+        local["with"] = json!(["mentions"]);
+        let local = port.send(local);
+        let expected = json!({"everyone":true, "members":members, "roles":roles});
+        assert_eq!(local["messages"][0]["mentions"], expected, "message_page");
+
+        let mut request = page("owner", COMMUNITY, "general", 50);
+        let plain = port.send(request.clone());
+        request["mentions"] = json!(true);
+        let mut asked = port.send(request);
+        let fields = |row: &Value| {
+            ["mentions", "mention_roles", "mention_everyone"].map(|name| row[name].clone())
+        };
+        let people: Vec<_> = members.iter().map(|member| person(member)).collect();
+        let roles: Vec<_> = (roles.iter())
+            .map(|role| scoped_id(COMMUNITY, "role", role))
+            .collect();
+        let rows = asked["messages"].as_array_mut().unwrap();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(fields(&rows[0]), [json!([]), json!([]), json!(false)]);
+        let owner = json!([person(chat::OWNER)]);
+        assert_eq!(fields(&rows[1]), [owner, json!([]), json!(false)]);
+        assert_eq!(fields(&rows[2]), [json!(people), json!(roles), json!(true)]);
+        // An older gateway does not ask and accepts only empty fields.
+        for row in rows {
+            row["mentions"] = json!([]);
+            row["mention_roles"] = json!([]);
+            row["mention_everyone"] = json!(false);
+        }
+        assert_eq!(plain, asked);
+    };
+    check(&mut port, &[chat::ANN, chat::BOB], &["mod"]);
+    // Who has left and a deleted role are no longer named, as on the v1 page.
+    let gone = port.send(kick("owner", chat::BOB, 1, "k"));
+    assert_eq!(gone["ok"], true, "{gone}");
+    check(&mut port, &[chat::ANN], &["mod"]);
+    let gone = port.send(
+        json!({"op":"role_delete","session":hash("owner"),"role":"mod",
+        "request_id":"r"}),
+    );
+    assert_eq!(gone["ok"], true, "{gone}");
+    check(&mut port, &[chat::ANN], &[]);
+
+    let mut denied = page("bob", COMMUNITY, "general", 50);
+    denied["mentions"] = json!(true);
+    assert_eq!(port.send(denied.clone())["error"], "unauthorized");
+    denied["mentions"] = json!(["members"]);
+    port.reject(denied, "invalid");
 }

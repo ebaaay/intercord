@@ -4,7 +4,7 @@ use super::{
     corrupt, directory,
     dispatch::{member, After, Context, Feature, MemberCommand},
     profiles::Profile,
-    rows,
+    role_icon, rows,
     wire::{request, Digest},
     wire_ids::{person, scoped_id, MessageIds},
     Failure, MongoResult, Reply, Scope,
@@ -30,10 +30,13 @@ type People<'a> = HashMap<&'a str, (String, i64)>;
 pub(super) struct DiscordGuild {
     session: Digest,
     guild: String,
+    /// A gateway from before the icons of roles refuses a role with them.
+    #[serde(default, rename = "roleIcons")]
+    role_icons: bool,
 }
 
-request!(DiscordGuild, "discord_guild", optional: [],
-    example: {"session":"b".repeat(64), "guild":"1"});
+request!(DiscordGuild, "discord_guild", optional: ["roleIcons"],
+    example: {"session":"b".repeat(64), "guild":"1", "roleIcons":true});
 
 pub(super) const FEATURE: Feature = Feature {
     commands: &[member::<DiscordGuild>()],
@@ -129,8 +132,13 @@ impl MemberCommand for DiscordGuild {
             };
             channels.push(channel_row(scope, &input.guild, channel, position, last)?);
         }
+        let icons = if input.role_icons {
+            Some(store.role_icons(ctx.session, &config)?)
+        } else {
+            None
+        };
         let mut guild = json!({"id":input.guild,"name":name,"icon":null,"owner_id":owner_id,
-            "intercord_id":scope.community_id,"intercord_version":1,"roles":role_rows(scope, &config)?,
+            "intercord_id":scope.community_id,"intercord_version":1,"roles":role_rows(scope, &config, icons.as_ref())?,
             "members":members,"channels":channels,"intercord_overwrites":"all"});
         if !fill_overwrites(
             &mut guild,
@@ -148,16 +156,26 @@ impl MemberCommand for DiscordGuild {
     }
 }
 
-fn role_rows(scope: Scope<'_>, config: &Config) -> MongoResult<Vec<Value>> {
+fn role_rows(
+    scope: Scope<'_>,
+    config: &Config,
+    icons: Option<&HashMap<String, String>>,
+) -> MongoResult<Vec<Value>> {
     let mut roles: Vec<_> = config.roles.iter().collect();
     roles.sort_by_key(|role| Reverse(role.position));
     roles.into_iter().map(|role| {
         let color = role.color.as_deref().map_or(Ok(0), |color| {
             u32::from_str_radix(&color[1..], 16).map_err(|_| corrupt())
         })?;
-        Ok(json!({"id":scoped_id(scope,"role",&role.id),"name":role.name,"position":role.position,
+        let mut row = json!({"id":scoped_id(scope,"role",&role.id),"name":role.name,"position":role.position,
             "color":color,"hoist":role.hoist,"permissions":role.permissions.to_string(),"managed":false,
-            "mentionable":false,"intercord_id":role.id,"intercord_color":role.color}))
+            "mentionable":false,"intercord_id":role.id,"intercord_color":role.color});
+        if let Some(icons) = icons {
+            let [icon, emoji] = role_icon::shown(icons.get(&role.id).map(String::as_str));
+            row["icon"] = json!(icon);
+            row["unicode_emoji"] = json!(emoji);
+        }
+        Ok(row)
     }).collect()
 }
 

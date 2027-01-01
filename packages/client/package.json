@@ -1,0 +1,12 @@
+{
+  "name": "@intercord/client",
+  "license": "AGPL-3.0-only",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./client.ts"
+  },
+  "devDependencies": {
+    "@intercord/protocol": "*"
+  }
+}

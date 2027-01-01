@@ -78,6 +78,7 @@ function fixture(t, options = {}) {
         ...options.historyPagination !== undefined && { historyPagination: options.historyPagination === true ? { version: 1 } : options.historyPagination },
         ...options.memberMessages && { memberMessageActions: { version: 1 } },
         ...options.memberPins && { memberPins: { version: 1 } },
+        ...options.memberPolls && { memberPolls: { version: 1 } },
         ...options.memberMentions && { memberMentions: { version: 1 }, memberDirectory: { version: 1 } },
         ...options.memberReactions && { memberMessageReactions: { version: 1 } },
         ...options.messageAttachments && { messageAttachments: { version: 1 } },
@@ -469,6 +470,9 @@ function fixture(t, options = {}) {
         }
         if (options.memberPins && path.startsWith(base + "/channels/general/pins")) {
             return options.memberPins({ path, method, body });
+        }
+        if (options.memberPolls && path.startsWith(base + "/channels/general/polls")) {
+            return options.memberPolls({ path: path.slice((base + "/channels/general/polls").length), method, body });
         }
         if (options.memberMessages && path.startsWith(base + "/channels/general/messages")) {
             return options.memberMessages({ path: path.slice((base + "/channels/general/messages").length), method, body, member });

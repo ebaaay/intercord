@@ -14,6 +14,8 @@ defmodule Intercord.Gateway.Member.DiscordApi do
   @max_sequence Fields.max_sequence()
   @max_attachment_bytes Fields.max_attachment_bytes()
   @max_files Fields.max_message_attachments()
+  # A text of 2,000 characters names at most 500, and a reply mentions one more.
+  @max_mentions 501
 
   @impl true
   def dispatch(conn, config, "GET", {:discord, "channels/" <> path}) do
@@ -40,6 +42,7 @@ defmodule Intercord.Gateway.Member.DiscordApi do
          {:ok, limit, before} <- query(conn.query_string),
          command = %{op: "discord_messages", session: session, channel: channel, limit: limit},
          command = if(before, do: Map.put(command, :before, before), else: command),
+         {:ok, command} <- with_mentions(command, MemberStore.discord_mentions?()),
          {:ok, %{"messages" => messages} = reply} <- MemberStore.request(command),
          true <- map_size(reply) == 1 and is_list(messages) and length(messages) <= limit,
          true <- rows?(messages, @max_sequence + 1, channel, config) do
@@ -52,6 +55,11 @@ defmodule Intercord.Gateway.Member.DiscordApi do
       _ -> {:error, 503}
     end
   end
+
+  # An older worker refuses the field. Its pages mention nobody.
+  defp with_mentions(command, true), do: {:ok, Map.put(command, :mentions, true)}
+  defp with_mentions(command, false), do: {:ok, command}
+  defp with_mentions(_, :unknown), do: {:error, :not_sent}
 
   defp query(""), do: {:ok, 50, nil}
 
@@ -96,9 +104,9 @@ defmodule Intercord.Gateway.Member.DiscordApi do
            "type" => type,
            "flags" => 0,
            "pinned" => pinned,
-           "mentions" => [],
-           "mention_roles" => [],
-           "mention_everyone" => false,
+           "mentions" => mentions,
+           "mention_roles" => roles,
+           "mention_everyone" => everyone,
            "embeds" => [],
            "attachments" => files,
            "intercord_id" => _
@@ -108,6 +116,8 @@ defmodule Intercord.Gateway.Member.DiscordApi do
          config
        ) do
     snowflake?(id) and is_boolean(pinned) and person?(author) and valid_time?(time) and
+      is_boolean(everyone) and different?(mentions, &person?/1, & &1["id"]) and
+      different?(roles, &snowflake?/1, & &1) and
       (is_nil(edited) or (valid_time?(edited) and edited >= time)) and
       attachments?(files, config) and
       (Fields.valid_content?(content) or (content == "" and files != [])) and
@@ -115,6 +125,11 @@ defmodule Intercord.Gateway.Member.DiscordApi do
   end
 
   defp row?(_, _, _, _), do: false
+
+  defp different?(named, valid?, id) when is_list(named) and length(named) <= @max_mentions,
+    do: Enum.all?(named, valid?) and length(Enum.uniq_by(named, id)) == length(named)
+
+  defp different?(_, _, _), do: false
 
   defp sequence("msg-" <> digits) when byte_size(digits) in 1..19 do
     case Integer.parse(digits) do

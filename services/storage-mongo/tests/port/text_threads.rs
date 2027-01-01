@@ -53,7 +53,7 @@ fn rights_and_lifecycle() {
     ];
     for (channel, kind, bits) in rights {
         let list = channels.as_array_mut().unwrap();
-        let deny = (READ | SEND | CREATE | REPLY) & !bits;
+        let deny = (READ | SEND | CREATE | REPLY | 1 << 36) & !bits;
         list.push(json!({"id":channel,"type":kind,"name":channel,"position":list.len(),
             "overwrites":[{"type":"role","id":"everyone","allow":bits.to_string(),"deny":deny.to_string()}]}));
     }
@@ -100,18 +100,11 @@ fn rights_and_lifecycle() {
         start("owner", "help", &test_nonce(), Some("msg-1")),
         "invalid",
     );
-    port.reject(
-        forum_post_visibility(
-            "ann",
-            "public",
-            &test_nonce(),
-            "Private",
-            &[],
-            "Body",
-            "private",
-        ),
-        "invalid",
-    );
+    let private = |channel| {
+        let nonce = test_nonce();
+        forum_post_visibility("ann", channel, &nonce, "Private", &[], "Body", "private")
+    };
+    port.reject(private("public"), "denied");
     assert_eq!(
         port.send(forum_list("ann", "hidden")),
         port.send(forum_list("ann", "missing"))
