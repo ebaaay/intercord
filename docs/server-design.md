@@ -281,6 +281,45 @@ that the member cannot read all return the same 404 instead of a session-revokin
 marker is consumed inside the gateway contract. Malformed query, request or
 worker data fails closed before any response is returned.
 
+A host whose metadata has `privateThreads.version` 1 also has private threads in
+text channels, on the same routes: `forums/{channel}/threads` with
+`"visibility": "private"`, `"tags": []` and optionally `"invitable": false`. Such
+a thread has `invitable`, which `PATCH` changes like `locked` and `archived`. Only
+its members and whoever has `MANAGE_THREADS` see it. For everybody else each route
+answers the 404 of a thread that does not exist. Below `threads/{thread}`:
+
+| Route | Body | Answer |
+| --- | --- | --- |
+| `GET members` | | `members` with `id` and `addedAt`, `canAdd`, `canRemove` |
+| `GET members/{member}` | | `id` and `membership`. 403 for whoever may change nobody |
+| `PUT members/{member}` | `membership`, `requestId` | `changed` |
+| `DELETE members/{member}` | `membership`, `requestId` | `changed` |
+| `DELETE members/@me` | `requestId` | `changed` |
+
+`membership` names the person's present membership of the community. Read it when
+somebody is chosen and send it with the invite: 409 means that they left and came
+back since. It is opaque, only valid for this thread and person, and different
+each time, because the number inside says how often somebody has left. After a
+lost answer, repeat the same body. The first answer comes again. 429 without a wait
+means that the thread has its 100 members.
+
+With `privateThreadNotices.version` 1 the live socket at `channels/live` tells the
+members of a private thread about it, and nobody else:
+
+- `{"op":"threads"}`, once on each connection, asks for
+  `{"op":"thread","thread":"thread-1","channel":"general","message":"fmsg-2"}` after
+  a new message. Without `message` the member was added. The writer's own devices and
+  moderators who are not in the thread hear nothing. It does not say whether the
+  message mentions the member.
+- `{"op":"watch","thread":"thread-1"}` watches a thread in place of a channel. The
+  host answers `watching` or `unwatched` with `thread`, and then sends
+  `{"op":"message","thread":"thread-1","kind":"create"}` for a reply, or `update` when
+  its state or members changed. `unwatched` is also the answer for a thread that does
+  not exist, and comes when the member has lost it. A moderator can watch as well.
+
+The host asks the database who may hear of it before each notice. Notices can get
+lost or come twice, so clients also read the list now and then.
+
 A message, forum post or reply that the write limit or slowmode refuses
 answers 429 with `{"error": "Too Many Requests", "retryAfterMs", "reason"}`.
 `retryAfterMs` is the wait in milliseconds, at most six hours. It is too short

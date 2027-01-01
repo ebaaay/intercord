@@ -146,6 +146,8 @@ async function ready(route, name) {
         memberMessageReactions: { version: 1 },
         memberPins: { version: 1 },
         memberPolls: { version: 1 },
+        privateThreads: { version: 1 },
+        privateThreadNotices: { version: 1 },
         memberMentions: { version: 1 },
         memberMentionCounts: { version: 1 },
         memberMessageWindow: { version: 1 },

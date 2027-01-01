@@ -35,7 +35,8 @@ defmodule Intercord.Gateway.NoticeTurns do
   def start_link(_opts), do: GenServer.start_link(__MODULE__, :shared, name: __MODULE__)
 
   @doc """
-  Have the calling socket's channel checked once for `who`, the sign-in and its
+  Have the calling socket's channel, or `{:thread, id}` for a private thread,
+  checked once for `who`, the sign-in and its
   member. The answer is the message `{:notice_checked, channel, result, began}`
   with the result of the worker's command and the monotonic time at which the
   check began. Ask again only after it.
@@ -145,13 +146,21 @@ defmodule Intercord.Gateway.NoticeTurns do
   defp next(state), do: state
 
   defp check(state, pid, %{kind: kind, channel: channel, who: {sign_in, _}} = turn) do
-    command = %{op: "channel_read", session: sign_in, channel: channel}
+    command = command(sign_in, channel)
     command = if match?({_, :post}, pid), do: Map.put(command, :post, true), else: command
     {round, served} = state.rounds[kind]
-    check = {Task.async(fn -> MemberStore.request(command) end), pid, channel, now()}
+    check = {Task.async(fn -> command |> MemberStore.check() |> seen(channel) end), pid, channel, now()}
     rounds = %{state.rounds | kind => {round, MapSet.union(served, MapSet.new(keys(turn)))}}
     %{state | asked: Map.delete(state.asked, pid), rounds: rounds, last: kind, check: check}
   end
+
+  defp command(sign_in, {:thread, thread}), do: %{op: "thread_members", session: sign_in, thread: thread}
+  defp command(sign_in, channel), do: %{op: "channel_read", session: sign_in, channel: channel}
+
+  # Whoever gets the list of its members sees the thread.
+  defp seen({:ok, %{"members" => _}}, {:thread, _}), do: {:ok, %{}}
+  defp seen({:ok, _}, {:thread, _}), do: {:error, 503}
+  defp seen(result, _), do: result
 
   defp waits?({pid, :post}), do: Process.alive?(pid)
   defp waits?(pid), do: Process.alive?(pid)

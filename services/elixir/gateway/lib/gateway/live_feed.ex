@@ -34,6 +34,13 @@ defmodule Intercord.Gateway.LiveFeed do
     GenServer.cast(__MODULE__, {:message, {origin, community}, channel, kind})
   end
 
+  @doc """
+  The same for a private thread. Only sockets that watch it use this, and each asks
+  the worker again before its client hears of it.
+  """
+  def publish_thread(origin, community, thread, kind) when kind in [:create, :update],
+    do: GenServer.cast(__MODULE__, {:message, {origin, community}, {:thread, thread}, kind})
+
   @doc "Join poll changes in one channel into a single content-free update."
   def publish_poll_update(origin, community, channel),
     do: GenServer.cast(__MODULE__, {:poll_update, {origin, community}, channel})
