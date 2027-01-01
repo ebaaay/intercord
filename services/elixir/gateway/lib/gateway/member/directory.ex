@@ -71,7 +71,11 @@ defmodule Intercord.Gateway.Member.Directory do
       metadata = if policy.message_mentions, do: Map.put(metadata, :memberMentions, %{version: 1}), else: metadata
       metadata = if policy.mention_counts, do: Map.put(metadata, :memberMentionCounts, %{version: 1}), else: metadata
       metadata = if policy.message_polls, do: Map.put(metadata, :memberPolls, %{version: 1}), else: metadata
-      metadata = if policy.private_threads, do: Map.put(metadata, :privateThreads, %{version: 1}), else: metadata
+      metadata =
+        if policy.private_threads,
+          do: Map.merge(metadata, %{privateThreads: %{version: 1}, privateThreadNotices: %{version: 1}}),
+          else: metadata
+
       metadata = if policy.message_pins, do: Map.put(metadata, :memberPins, %{version: 1}), else: metadata
 
       metadata =

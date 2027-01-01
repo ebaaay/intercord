@@ -284,6 +284,23 @@ each time, because the number inside says how often somebody has left. After a
 lost answer, repeat the same body. The first answer comes again. 429 without a wait
 means that the thread has its 100 members.
 
+With `privateThreadNotices.version` 1 the live socket at `channels/live` tells the
+members of a private thread about it, and nobody else:
+
+- `{"op":"threads"}`, once on each connection, asks for
+  `{"op":"thread","thread":"thread-1","channel":"general","message":"fmsg-2"}` after
+  a new message. Without `message` the member was added. The writer's own devices and
+  moderators who are not in the thread hear nothing. It does not say whether the
+  message mentions the member.
+- `{"op":"watch","thread":"thread-1"}` watches a thread in place of a channel. The
+  host answers `watching` or `unwatched` with `thread`, and then sends
+  `{"op":"message","thread":"thread-1","kind":"create"}` for a reply, or `update` when
+  its state or members changed. `unwatched` is also the answer for a thread that does
+  not exist, and comes when the member has lost it. A moderator can watch as well.
+
+The host asks the database who may hear of it before each notice. Notices can get
+lost or come twice, so clients also read the list now and then.
+
 A message, forum post or reply that the write limit or slowmode refuses
 answers 429 with `{"error": "Too Many Requests", "retryAfterMs", "reason"}`.
 `retryAfterMs` is the wait in milliseconds, at most six hours. It is too short
