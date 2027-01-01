@@ -25,10 +25,13 @@ defmodule Intercord.Gateway.VoiceCallsCase do
 
   def options, do: [config: @config, turn: @turn]
 
-  setup do
+  # A stand-in does not ask for its changes by itself. With the tag `:real_pace` it is
+  # cut off for that, as a real client is.
+  setup context do
     start_supervised!(VoiceLeases)
     sfu = start_sfu(self(), :sfu)
-    calls = start_supervised!({VoiceCalls, options()}, restart: :temporary)
+    options = if context[:real_pace], do: options(), else: [{:slow_ms, 600_000} | options()]
+    calls = start_supervised!({VoiceCalls, options}, restart: :temporary)
     {:ok, calls: calls, sfu: sfu}
   end
 
@@ -51,6 +54,7 @@ defmodule Intercord.Gateway.VoiceCallsCase do
     receive do
       {:"$gen_call", from, :subscribe} -> GenServer.reply(from, {:ok, self()})
       {:"$gen_call", from, {:request, request}} -> send(test, {:sfu, from, request})
+      {:sync, from, ref} -> send(from, {:synced, ref})
       _ -> :ok
     end
 
@@ -58,7 +62,16 @@ defmodule Intercord.Gateway.VoiceCallsCase do
   end
 
   def event(calls, event), do: send(calls, {:voice_sfu, event})
-  def settle(calls), do: :sys.get_state(calls)
+
+  @doc "The state, after every request so far has reached the test."
+  def settle(calls) do
+    state = :sys.get_state(calls)
+    ref = make_ref()
+    send(VoiceSfu, {:sync, self(), ref})
+    assert_receive {:synced, ^ref}
+    state
+  end
+
   def nothing_asked(calls), do: settle(calls) && refute_received({:sfu, _, _})
 
   # A person in the room, with the slots at the SFU. `hears` and `heard_by` are

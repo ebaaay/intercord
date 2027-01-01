@@ -17,6 +17,9 @@ defmodule Intercord.Gateway.VoiceCalls do
 
   A view is `%{people: %{member => %{muted, deafened, slot}}, speaking: [member]}`.
   It leaves out a speaker whose slot is not known yet.
+
+  A client process that leaves `:changed` without a `view/1` for too long is killed:
+  its reader is too slow.
   """
 
   use GenServer
@@ -25,6 +28,17 @@ defmodule Intercord.Gateway.VoiceCalls do
 
   # All calls share one queue to the SFU, so a client may not fill it with offers.
   @offer_gap 5_000
+  # The SFU drops the connection when too many answers wait there to be read. So no
+  # more than this many offers are on their way at once, and the others wait here.
+  @offers_at_once 8
+  # A seat without its first offer keeps a place from somebody else.
+  @first_offer 10_000
+  # Joins of one member: this many at once, then one each time.
+  @budget 10
+  @refill 6_000
+  # An update may wait for two seconds. The socket asks for one every 250 ms.
+  @slow 2_250
+  @pace 500
   # A new seat needs a sign-in that lasts longer than its first answers take.
   @least_session 2_000
   # How long to wait before a renewal is sent again that found no connection.
@@ -34,7 +48,10 @@ defmodule Intercord.Gateway.VoiceCalls do
   @relay_memory 900_000
   @sweep 60_000
 
-  @doc "`config` has the origin, community and key of the community, and `turn` is from `VoiceTurn.load/1`."
+  @doc """
+  `config` has the origin, community and key of the community, and `turn` is from
+  `VoiceTurn.load/1`. Tests give their stand-ins more time with `slow_ms`.
+  """
   def start_link(options), do: GenServer.start_link(__MODULE__, Map.new(options), name: __MODULE__)
 
   @doc """
@@ -45,6 +62,12 @@ defmodule Intercord.Gateway.VoiceCalls do
   Returns the lease and the first `ready`, or a reason of `docs/voice-chat.md`.
   """
   def enter(reservation, seat, options, pid \\ self()), do: call({:enter, reservation, seat, options, pid})
+
+  @doc """
+  Count one `:join` of a member. Call it before the worker is asked. Returns `:ok`, or
+  an error as `enter/4` does.
+  """
+  def spend(:join, member), do: call({:spend, :join, member})
 
   @doc "The lease of the seat was renewed. Returns the next `ready`."
   def renewed(lease, pid \\ self()), do: call({:renewed, lease, pid})
@@ -70,7 +93,7 @@ defmodule Intercord.Gateway.VoiceCalls do
   end
 
   @impl true
-  def init(%{config: config, turn: turn}) do
+  def init(%{config: config, turn: turn} = options) do
     scope = {config.origin, config.community}
 
     # Seats of an earlier process have no owner any more.
@@ -78,11 +101,13 @@ defmodule Intercord.Gateway.VoiceCalls do
          {:ok, _, leases} <- VoiceLeases.subscribe(scope),
          :ok <- VoiceLeases.cancel_authority(scope) do
       Process.send_after(self(), :sweep, @sweep)
+      Process.send_after(self(), :pace, @pace)
 
       {:ok,
        %{
          config: config,
          turn: turn,
+         slow_ms: Map.get(options, :slow_ms, @slow),
          scope: scope,
          # Without one of them every seat has ended.
          needs: [Process.monitor(sfu), Process.monitor(leases)],
@@ -93,6 +118,11 @@ defmodule Intercord.Gateway.VoiceCalls do
          slots: %{},
          # The relay ID of each member, and when it was last used.
          relays: %{},
+         # When each budget is full again, which says everything about it.
+         budgets: %{},
+         # Offers that wait for their turn, and how many the SFU has now.
+         line: :queue.new(),
+         offers: 0,
          requests: :gen_server.reqids_new()
        }}
     else
@@ -103,6 +133,13 @@ defmodule Intercord.Gateway.VoiceCalls do
   ## From clients
 
   @impl true
+  def handle_call({:spend, kind, member}, _from, state) do
+    case count(state, {kind, member}) do
+      {true, state} -> {:reply, :ok, state}
+      {false, state} -> {:reply, {:error, :unavailable}, state}
+    end
+  end
+
   def handle_call({:enter, reservation, seat, options, pid}, _from, state) do
     seat = Map.put(seat, :takeover, options.takeover)
 
@@ -139,7 +176,7 @@ defmodule Intercord.Gateway.VoiceCalls do
 
   def handle_call({:view, id, pid}, _from, state) do
     if owns?(state, id, pid) and state.seats[id].stage == :open,
-      do: {:reply, {:ok, view_of(state, id)}, put_in(state.seats[id].told, false)},
+      do: {:reply, {:ok, view_of(state, id)}, put_in(state.seats[id].told, nil)},
       else: {:reply, {:error, :unavailable}, state}
   end
 
@@ -167,11 +204,24 @@ defmodule Intercord.Gateway.VoiceCalls do
   def handle_info({:voice_sfu, event}, state), do: {:noreply, sfu(event, state)}
   def handle_info({:extend, id}, state), do: {:noreply, extend(state, id)}
 
+  def handle_info({:no_offer, id}, state),
+    do: {:noreply, if(match?(%{^id => %{stage: :new}}, state.seats), do: end_seat(state, id, :protocol), else: state)}
+
+  # It may hang in a write to its socket, so nothing gentler reaches it.
+  def handle_info(:pace, state) do
+    Process.send_after(self(), :pace, @pace)
+    late = now() - state.slow_ms
+    for {_, %{told: told, socket: {pid, _}}} <- state.seats, is_pid(pid), told != nil, told < late, do: Process.exit(pid, :kill)
+    {:noreply, state}
+  end
+
   def handle_info(:sweep, state) do
     Process.send_after(self(), :sweep, @sweep)
-    old = now() - @relay_memory
+    now = now()
+    old = now - @relay_memory
     keep = fn {member, {_, used}} -> is_map_key(state.members, member) or used > old end
-    {:noreply, %{state | relays: Map.filter(state.relays, keep)}}
+    budgets = Map.filter(state.budgets, fn {_, full_at} -> full_at > now end)
+    {:noreply, %{state | relays: Map.filter(state.relays, keep), budgets: budgets}}
   end
 
   def handle_info({:DOWN, ref, :process, pid, _} = message, state) do
@@ -187,9 +237,11 @@ defmodule Intercord.Gateway.VoiceCalls do
   defp receive_answer(message, state) do
     case :gen_server.check_response(message, state.requests, true) do
       {{:reply, result}, label, requests} ->
-        state = %{state | requests: requests}
+        offer? = elem(label, 0) in [:open, :restart]
+        state = %{state | requests: requests, offers: state.offers - if(offer?, do: 1, else: 0)}
         # A seat can end while the SFU is still busy with it.
-        {:noreply, if(is_map_key(state.seats, elem(label, 1)), do: answered(label, result, state), else: state)}
+        state = if is_map_key(state.seats, elem(label, 1)), do: answered(label, result, state), else: state
+        {:noreply, next_offer(state)}
 
       _ ->
         {:noreply, state}
@@ -214,6 +266,8 @@ defmodule Intercord.Gateway.VoiceCalls do
 
     state = if old, do: drop_seat(state, old.lease.seat_id, :replaced, before), else: state
 
+    Process.send_after(self(), {:no_offer, lease.seat_id}, @first_offer)
+
     seat = %{
       lease: lease,
       # Names this call to its own client, which needs it to come back.
@@ -231,7 +285,8 @@ defmodule Intercord.Gateway.VoiceCalls do
       offer: nil,
       offered_at: nil,
       speaking: false,
-      told: false
+      # Since when the client knows of a change and has not asked for it.
+      told: nil
     }
 
     %{
@@ -255,6 +310,16 @@ defmodule Intercord.Gateway.VoiceCalls do
     end
   end
 
+  # The time at which the budget is full again is all there is to remember.
+  defp count(state, key) do
+    now = now()
+    full_at = max(Map.get(state.budgets, key, now), now) + @refill
+
+    if full_at - now <= @budget * @refill,
+      do: {true, put_in(state.budgets[key], full_at)},
+      else: {false, state}
+  end
+
   ## Changing
 
   defp owns?(state, id, pid), do: match?(%{^id => %{socket: {^pid, _}}}, state.seats)
@@ -267,14 +332,37 @@ defmodule Intercord.Gateway.VoiceCalls do
         end_seat(state, id, :protocol)
 
       seat.stage == :new ->
-        open(put_in(state.seats[id], %{seat | stage: :opening, offer: sdp, offered_at: now()}), id, 1)
+        state = put_in(state.seats[id], %{seat | stage: :opening, offer: sdp, offered_at: now()})
+        line_up(state, {:open, id, 1})
 
       true ->
         offer = make_ref()
         state = put_in(state.seats[id], %{seat | offer: offer, offered_at: now()})
-        ask(state, {:restart, id, sdp}, {:restart, id, offer})
+        line_up(state, {:restart, id, offer, sdp})
     end
   end
+
+  defp line_up(state, offer), do: next_offer(%{state | line: :queue.in(offer, state.line)})
+
+  defp next_offer(%{offers: offers} = state) when offers >= @offers_at_once, do: state
+
+  defp next_offer(state) do
+    case :queue.out(state.line) do
+      {{:value, offer}, line} -> next_offer(send_offer(offer, %{state | line: line}))
+      {:empty, _} -> state
+    end
+  end
+
+  # Its seat may have ended while it waited, or moved to another client.
+  defp send_offer({:open, id, attempt}, state) when is_map_key(state.seats, id), do: open(state, id, attempt)
+
+  defp send_offer({:restart, id, offer, sdp}, state) do
+    if match?(%{^id => %{offer: ^offer}}, state.seats),
+      do: %{state | offers: state.offers + 1} |> ask({:restart, id, sdp}, {:restart, id, offer}),
+      else: state
+  end
+
+  defp send_offer(_, state), do: state
 
   defp open(state, id, attempt) do
     seat = state.seats[id]
@@ -289,7 +377,7 @@ defmodule Intercord.Gateway.VoiceCalls do
         sdp: seat.offer
       }
 
-      state
+      %{state | offers: state.offers + 1}
       |> put_in([:seats, id], %{seat | sent: {seat.muted, seat.deafened}, granted: expires_at})
       |> ask({:open, request}, {:open, id, attempt})
     else
@@ -355,7 +443,7 @@ defmodule Intercord.Gateway.VoiceCalls do
 
   # A grant from the same millisecond as the last end of a community, or from
   # before it, is refused although the seat was never open. The next one counts.
-  defp answered({:open, id, 1}, {:error, {:refused, :ended}}, state), do: open(state, id, 2)
+  defp answered({:open, id, 1}, {:error, {:refused, :ended}}, state), do: line_up(state, {:open, id, 2})
 
   defp answered({:restart, id, offer}, {:ok, sdp}, state) do
     case state.seats[id] do
@@ -457,9 +545,9 @@ defmodule Intercord.Gateway.VoiceCalls do
 
   defp tell_change(state, id) do
     case state.seats[id] do
-      %{stage: :open, told: false, socket: {pid, _}} = seat when is_pid(pid) ->
+      %{stage: :open, told: nil, socket: {pid, _}} = seat when is_pid(pid) ->
         tell(seat, :changed)
-        put_in(state.seats[id].told, true)
+        put_in(state.seats[id].told, now())
 
       _ ->
         state

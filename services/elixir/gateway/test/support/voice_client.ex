@@ -8,13 +8,19 @@ defmodule Intercord.Gateway.VoiceClient do
 
   def start(name) do
     test = self()
-    spawn_link(fn -> loop(name, test) end)
+
+    # Not linked, because `VoiceCalls` kills a client that is too slow.
+    spawn(fn ->
+      Process.monitor(test)
+      loop(name, test)
+    end)
   end
 
   defp loop(name, test) do
     receive do
       {:voice, message} -> send(test, {name, message})
       {:run, from, fun} -> send(from, {:ran, self(), fun.()})
+      {:DOWN, _, :process, ^test, _} -> exit(:normal)
     end
 
     loop(name, test)
@@ -32,7 +38,6 @@ defmodule Intercord.Gateway.VoiceClient do
   end
 
   def stop(pid) do
-    Process.unlink(pid)
     monitor = Process.monitor(pid)
     Process.exit(pid, :kill)
     receive do: ({:DOWN, ^monitor, _, _, _} -> :ok)
@@ -42,6 +47,11 @@ defmodule Intercord.Gateway.VoiceClient do
 
   @doc "Join as the worker has allowed it. `changes` overrides the seat and the options."
   def enter(pid, scope, person, changes \\ %{}) do
+    with :ok <- VoiceCalls.spend(:join, person.member),
+         do: admitted(pid, scope, person, changes)
+  end
+
+  defp admitted(pid, scope, person, changes) do
     {:ok, reservation} = VoiceLeases.reserve(scope, person.session)
     expires = System.system_time(:millisecond) + 900_000
     seat = %{member: person.member, generation: 3, channel: "voice", seat: "publish", session_expires: expires}
