@@ -1549,3 +1549,99 @@
 .ic-poll-pick:hover {
     color: var(--interactive-text-active);
 }
+
+.ic-threads {
+    display: flex;
+    flex-direction: column;
+    width: min(480px, 90vw);
+    max-height: min(560px, 70vh);
+    border: 1px solid var(--border-subtle);
+    border-radius: 8px;
+    color: var(--text-default);
+    box-shadow: var(--shadow-high);
+}
+
+.ic-threads header {
+    gap: 8px;
+}
+
+/* It only holds the focus for the list below. */
+.ic-threads header h2 {
+    flex: 1;
+    font-weight: 600;
+    outline: none;
+}
+
+.ic-threads-list {
+    min-height: 0;
+    padding: 8px;
+}
+
+.ic-threads-list h3,
+.ic-thread-older {
+    margin: 8px;
+    color: var(--text-muted);
+    font-size: 12px;
+    font-weight: 600;
+}
+
+.ic-thread-rows {
+    display: grid;
+    gap: 8px;
+    margin: 0 0 8px;
+    padding: 0;
+    list-style: none;
+}
+
+.ic-thread-row {
+    display: grid;
+    gap: 4px;
+    box-sizing: border-box;
+    width: 100%;
+    padding: 12px;
+    border: 1px solid var(--border-subtle);
+    border-radius: 8px;
+    background: var(--background-surface-higher);
+    color: var(--text-default);
+    font: inherit;
+    text-align: start;
+    cursor: pointer;
+}
+
+.ic-thread-row:hover {
+    background: var(--background-modifier-hover);
+}
+
+.ic-thread-title {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+    font-weight: 600;
+}
+
+.ic-thread-sub {
+    margin: 4px 0 0;
+    color: var(--text-muted);
+    font-size: 12px;
+}
+
+.ic-thread-parent {
+    display: flex;
+    min-width: 2rem;
+    color: var(--text-muted);
+    cursor: pointer;
+}
+
+.ic-thread-parent:hover {
+    color: var(--text-default);
+}
+
+.ic-thread-caret {
+    padding-inline: 8px;
+    color: var(--text-muted);
+}
+
+.ic-thread-note:empty {
+    display: none;
+}
