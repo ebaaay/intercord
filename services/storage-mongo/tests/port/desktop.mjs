@@ -124,7 +124,7 @@ function network({ gatewayCA, gatewayPort }) {
     };
 }
 
-async function ready(route, name) {
+async function ready(route, name, voice) {
     assert.deepEqual(await inspect(route, "/.well-known/communities"), {
         version: 1, origin: "https://" + host, default: "retro", communities: { retro: id }
     });
@@ -167,7 +167,8 @@ async function ready(route, name) {
         memberSearch: { version: 1 },
         communityIcon: { version: 1, hash: null, change: false },
         attachmentLimits: { version: 1, maxFileBytes: 1048576, maxFilesPerMessage: 2 },
-        attachmentDimensions: { version: 1 }
+        attachmentDimensions: { version: 1 },
+        ...voice && { voiceChat: { version: 1, transport: "sfu", encryption: "dtls-srtp", audioOnly: true } }
     });
 }
 
@@ -203,7 +204,7 @@ async function run() {
             assert.equal(match?.[1], phase);
             traffic.backend = Number(match[2]);
             assert.ok(traffic.backend <= 65535);
-            await ready(route, phase === "moderated" ? "Arcade \u{1f3ae}" : "Retro Games");
+            await ready(route, phase === "moderated" ? "Arcade \u{1f3ae}" : "Retro Games", phase === "after");
             process.stdout.write("discovery\n");
             if (phase === "before") {
                 await desktop.beforeRestart();

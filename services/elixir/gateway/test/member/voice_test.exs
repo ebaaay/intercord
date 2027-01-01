@@ -51,6 +51,23 @@ defmodule Intercord.Gateway.Member.VoiceTest do
     refute_received {:"$gen_call", _, _}
   end
 
+  defp offered(config) do
+    Application.put_env(:gateway, :membership, config)
+    task = Task.async(fn -> get(request(), community()) end)
+    answer(%{"op" => "ping"}, %{origin: config.origin, communityId: id(), direct: true})
+    answer(%{"op" => "settings"}, %{name: "Retro Games", branding: %{version: 1}})
+    Map.fetch(json_response(Task.await(task), 200), "voiceChat")
+  end
+
+  # Clients that find another value have no voice. Without the key they end a call that runs.
+  # So neither the SFU nor the calls have to run here: a short loss must not end a call for good.
+  test "the community says that it has voice only by the operator's setting", %{config: config} do
+    exact = %{"version" => 1, "transport" => "sfu", "encryption" => "dtls-srtp", "audioOnly" => true}
+    assert Process.whereis(Intercord.Gateway.VoiceSfu) == nil and Process.whereis(Intercord.Gateway.VoiceCalls) == nil
+    assert offered(config) == {:ok, exact}
+    for config <- [Map.delete(config, :voice_enabled), %{config | voice_enabled: false}, %{config | voice_enabled: nil}], do: assert(offered(config) == :error)
+  end
+
   test "without the operator's setting there is no voice, also for a member", %{config: config} do
     for config <- [Map.delete(config, :voice_enabled), %{config | voice_enabled: false}] do
       Application.put_env(:gateway, :membership, config)

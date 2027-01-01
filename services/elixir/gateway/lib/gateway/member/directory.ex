@@ -14,6 +14,9 @@ defmodule Intercord.Gateway.Member.Directory do
   @max_message_attachments Fields.max_message_attachments()
   @invalid_forum_text ~r/[\p{Cc}\p{Cs}\p{Zl}\p{Zp}\x{061C}\x{200E}\x{200F}\x{202A}-\x{202E}\x{2066}-\x{2069}]/u
 
+  # Clients take exactly this value, see docs/voice-chat.md. Another version gets a key of its own.
+  @voice_chat %{version: 1, transport: "sfu", encryption: "dtls-srtp", audioOnly: true}
+
   @impl true
   def dispatch(conn, config, "GET", {:community, "/channels/live"}) do
     with {:ok, session} <- bearer(conn),
@@ -61,6 +64,13 @@ defmodule Intercord.Gateway.Member.Directory do
       metadata =
         if policy.message_attachments,
           do: Map.put(metadata, :messageAttachments, %{version: 1}),
+          else: metadata
+
+      # By the operator's settings, not by whether the SFU answers now. A client ends its
+      # call when this is gone, and would not come back after a short loss of the SFU.
+      metadata =
+        if Map.get(config, :voice_enabled) == true,
+          do: Map.put(metadata, :voiceChat, @voice_chat),
           else: metadata
 
       metadata =

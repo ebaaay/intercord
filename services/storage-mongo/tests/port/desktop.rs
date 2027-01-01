@@ -535,6 +535,41 @@ pub(super) fn start_gateway_with(
     process_ids: bool,
     community: &str,
 ) -> (Service, u16) {
+    let cmd = gateway_command(host, origin, issuer, max_file_bytes, process_ids, community);
+    start_command(host, cmd)
+}
+
+fn start_command(host: &Fixture, command: Command) -> (Service, u16) {
+    let mut gateway = Service::start(command, &host.dir);
+    let port = gateway.gateway_port();
+    (gateway, port)
+}
+
+/// The operator's settings for voice. The voice service itself does not run.
+fn voice_settings(host: &Fixture, command: &mut Command) {
+    use std::{fs, os::unix::fs::PermissionsExt};
+    let secret = host.dir.join("turn-secret");
+    if !secret.exists() {
+        fs::write(&secret, "a".repeat(64)).unwrap();
+        fs::set_permissions(&secret, fs::Permissions::from_mode(0o400)).unwrap();
+    }
+    command
+        .env("INTERCORD_SFU_SOCKET", host.dir.join("no-sfu.sock"))
+        .env("INTERCORD_TURN_SECRET_FILE", secret)
+        .env(
+            "INTERCORD_TURN_URLS",
+            "turn:turn.intercord.test:3478?transport=udp",
+        );
+}
+
+fn gateway_command(
+    host: &Fixture,
+    origin: &str,
+    issuer: &str,
+    max_file_bytes: &str,
+    process_ids: bool,
+    community: &str,
+) -> Command {
     let mut cmd = runner("gateway");
     if process_ids {
         cmd.env("INTERCORD_HARNESS_PROCESS_IDS", "1");
@@ -556,9 +591,7 @@ pub(super) fn start_gateway_with(
     host.configure(&mut cmd);
     cmd.env("INTERCORD_ORIGIN", origin)
         .env("INTERCORD_COMMUNITY_ID", community);
-    let mut gateway = Service::start(cmd, &host.dir);
-    let port = gateway.gateway_port();
-    (gateway, port)
+    cmd
 }
 
 fn phase(host: &Fixture, desktop: &mut Service, name: &str) {
@@ -576,7 +609,12 @@ fn phase_with(
     (origin, issuer): (&str, &str),
     during: impl FnOnce(&mut Service),
 ) {
-    let (gateway, port) = gateway_at(host, origin, issuer);
+    let mut cmd = gateway_command(host, origin, issuer, "1048576", false, super::COMMUNITY);
+    // The host offers calls from the second phase on, and only then says so.
+    if name == "after" {
+        voice_settings(host, &mut cmd);
+    }
+    let (gateway, port) = start_command(host, cmd);
     desktop.send(&format!("{name} {port}"));
     desktop.expect("discovery\n", 30);
     during(desktop);

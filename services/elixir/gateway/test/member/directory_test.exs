@@ -407,7 +407,8 @@ defmodule Intercord.Gateway.Member.DirectoryTest do
              "name" => "Retro Games",
              "branding" => %{"version" => 1},
              "membership" => %{"version" => 1, "direct" => true},
-             "signIn" => %{"version" => 1, "issuer" => "https://id.intercord.test"}
+             "signIn" => %{"version" => 1, "issuer" => "https://id.intercord.test"},
+             "voiceChat" => %{"version" => 1, "transport" => "sfu", "encryption" => "dtls-srtp", "audioOnly" => true}
            }
   end
 
@@ -432,7 +433,8 @@ defmodule Intercord.Gateway.Member.DirectoryTest do
                "description" => "Stored description"
              },
              "membership" => %{"version" => 1, "direct" => true},
-             "signIn" => %{"version" => 1, "issuer" => "https://id.intercord.test"}
+             "signIn" => %{"version" => 1, "issuer" => "https://id.intercord.test"},
+             "voiceChat" => %{"version" => 1, "transport" => "sfu", "encryption" => "dtls-srtp", "audioOnly" => true}
            }
   end
 

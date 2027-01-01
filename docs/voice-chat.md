@@ -31,6 +31,8 @@ A member-capable community may advertise this exact optional capability.
 
 A client offers voice only when `voiceChat` has exactly this value. Any other value means that the community has no voice for this client. It does not affect the rest of the community or the member session.
 
+The gateway sends it when the operator has set up both the SFU and the relay, and then it also runs the calls. It does not depend on whether the SFU answers now, neither at the start nor later. A client ends its call for good when the capability is gone, so a short restart of the SFU would otherwise throw everybody out. While the SFU is away, a `join` is `closed` as `unavailable`, and the client tries again. Without the settings, or with a wrong one, the key is missing and the voice socket answers 404.
+
 `voiceChat` always describes version 1. A later version is advertised under its own key beside it, for example `voiceChatV2`, so a host can offer both and each client uses the newest key it knows. A host must not put another version under `voiceChat`, because clients released before this rule fail the whole community lookup when they see one.
 
 A host must not expose voice routes solely because a public metadata document contains an identifier. Room and admission requests still require the member session.
@@ -338,7 +340,7 @@ An admission reserves its place before the worker is asked. A revocation that ha
 
 These parts are still open:
 
-- Voice is off unless the operator has set `INTERCORD_SFU_SOCKET` and both [TURN settings](voice-turn.md#gateway-settings). Then the socket works, but the host does not advertise `voiceChat` yet, so no client uses it. The release step adds that.
+- Voice is off unless the operator has set `INTERCORD_SFU_SOCKET` and both [TURN settings](voice-turn.md#gateway-settings). Only then does the host advertise `voiceChat`.
 - A worker can commit a change after the gateway's five-second limit, when the seats were already ended. While such a change is open, a worker that knows deadlines gives and renews no seat, or for 90 seconds if it never learns the result. A seat can still slip in through a second worker, after a worker restart, or if MongoDB is stuck for longer than that. It is then noticed only at its next renewal, within one minute.
 - A change made without this gateway, such as by a second gateway or directly in the database, is noticed at the next renewal, within one minute.
 
