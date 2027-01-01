@@ -1,6 +1,6 @@
 defmodule Intercord.Gateway.Member.Pictures do
   @moduledoc """
-  The pictures of custom emoji, for active members.
+  The pictures of custom emoji, for active members, and the cleaning of uploads.
 
   The worker checks the session for every picture, so an ID or a hash that
   someone kept opens nothing. Unknown ones and those of another community get the
@@ -42,6 +42,34 @@ defmodule Intercord.Gateway.Member.Pictures do
 
   @impl true
   def changes, do: []
+
+  # Together these have to fit the 15 seconds that nginx waits. The worker needs up
+  # to five of them after the thumbnail.
+  @thumbnail_limits %{turn_ms: 2_000, accept_ms: 2_000, result_ms: 4_000}
+  @thumbnail_ms 8_000
+
+  @doc """
+  What the thumbnail service makes of an upload. Ask the worker first whether the
+  member may use it. `deadline` is for the whole request.
+
+  Each member has one place in the service, whatever the pictures are for.
+  """
+  def clean(bytes, member, config, deadline, limits \\ %{}) do
+    left = deadline - System.monotonic_time(:millisecond)
+
+    # Without time for all three limits a good picture could look like a bad one.
+    if Map.get(config, :media_socket) && left >= @thumbnail_ms do
+      case Thumbnails.make(bytes, member, Map.merge(@thumbnail_limits, limits)) do
+        {:error, :busy} -> {:error, 429}
+        {:error, :unavailable} -> {:error, 503}
+        # Refused, or no result although the service had it.
+        {:error, _} -> {:error, 422}
+        made -> made
+      end
+    else
+      {:error, 503}
+    end
+  end
 
   defp show(conn, type, bytes) do
     {:reply,

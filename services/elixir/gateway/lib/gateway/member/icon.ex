@@ -10,14 +10,10 @@ defmodule Intercord.Gateway.Member.Icon do
     CommunityIcon,
     LiveFeed,
     MemberStore,
-    Thumbnails,
     UploadSlots
   }
 
-  # The whole answer must fit the 15 seconds that nginx waits. The worker needs
-  # up to five of them after the thumbnail.
-  @thumbnail_limits %{turn_ms: 2_000, accept_ms: 2_000, result_ms: 4_000, priority: :high}
-  @thumbnail_ms 8_000
+  alias Intercord.Gateway.Member.Pictures
 
   @impl true
   def dispatch(conn, _, "GET", {:community, "/icon/" <> hash}) do
@@ -103,33 +99,14 @@ defmodule Intercord.Gateway.Member.Icon do
   defp thumbnail(data, member, config, deadline) do
     with {:ok, bytes} when byte_size(bytes) > 0 <- Base.decode64(data),
          true <- Base.encode64(bytes) == data,
-         :ok <- available(config, deadline) do
-      case Thumbnails.make(bytes, member, @thumbnail_limits) do
-        {:ok, %{type: type, width: width, height: height, bytes: output}} ->
-          image = %{type: type, width: width, height: height, data: Base.encode64(output)}
-          {:ok, CommunityIcon.digest(bytes), image, {CommunityIcon.hash(output), type, output}}
-
-        {:error, :busy} ->
-          {:error, 429}
-
-        {:error, :unavailable} ->
-          {:error, 503}
-
-        # Refused, or no result although the service had it.
-        {:error, _} ->
-          {:error, 422}
-      end
+         {:ok, %{type: type, width: width, height: height, bytes: output}} <-
+           Pictures.clean(bytes, member, config, deadline, %{priority: :high}) do
+      image = %{type: type, width: width, height: height, data: Base.encode64(output)}
+      {:ok, CommunityIcon.digest(bytes), image, {CommunityIcon.hash(output), type, output}}
     else
       {:error, _} = error -> error
       _ -> {:error, 422}
     end
-  end
-
-  # Without time for all three limits a good picture could look like a bad one.
-  defp available(config, deadline) do
-    if Map.get(config, :media_socket) && deadline - now() >= @thumbnail_ms,
-      do: :ok,
-      else: {:error, 503}
   end
 
   defp now, do: System.monotonic_time(:millisecond)
