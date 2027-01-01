@@ -11,9 +11,11 @@ import { connect, createServer } from "node:net";
 import { createInterface } from "node:readline";
 import { json } from "node:stream/consumers";
 import { fileURLToPath } from "node:url";
+import WebSocket from "ws";
 import { admissionKey, as, COMMUNITY, GATEWAY_GROUP, GATEWAY_USER, ISSUER, ORIGIN } from "../lib/host.mjs";
 import { TURN_ADDRESS } from "../lib/net.mjs";
 import { deadline, sleep, until } from "../lib/util.mjs";
+import { startWeb } from "../lib/web.mjs";
 
 const hooks = registerHooks({
     resolve: (specifier, context, next) => next(context.parentURL?.includes("/vencord/plugin/") && /^\.\/\w+$/.test(specifier) ? specifier + ".ts" : specifier, context)
@@ -23,16 +25,21 @@ const { createDesktopMembership } = await plugin("desktopMembership");
 const { ForbiddenResponse, UnauthorizedResponse, UnavailableResponse } = await plugin("chat");
 const { voiceHeader } = await plugin("membershipFeature");
 const { voiceSocket } = await plugin("voiceTransport");
+// The plugin's own route, for the check of HTTPS. The stand-in for the sign-in makes the proofs.
+const route = (await plugin("memberRoute")).createMemberRoute(ISSUER, {});
 hooks.deregister();
 
 export const stub = false;
 
 const ROOT = fileURLToPath(new URL("../../..", import.meta.url));
+const HTTPS_PORT = 8443;
 const BASE = `/v1/communities/${COMMUNITY}`;
 const ADDRESS = "intercord.test/retro";
 const HOST = { host: "intercord.test", "x-forwarded-proto": "https" };
-// View, send, read, connect and speak.
-const EVERYONE = [10n, 11n, 16n, 20n, 21n].reduce((bits, bit) => bits | 1n << bit, 0n).toString();
+const bits = (...numbers) => numbers.reduce((sum, bit) => sum | 1n << BigInt(bit), 0n).toString();
+/** What a member needs for a call. */
+export const RIGHTS = { view: 10, connect: 20, speak: 21 };
+const READER = [RIGHTS.view, 11, 16];
 const CHANNEL = "voice-it";
 // After its start the gateway waits this long with voice, see docs/voice-chat.md, "Cancellation".
 const QUIET_MS = 95_000;
@@ -51,12 +58,14 @@ function proofOf({ id, discord }) {
     return `${payload}.${sign(null, Buffer.from(payload), privateKey).toString("base64url")}`;
 }
 
-export default function createSignaling({ turnSecret, turnUrls, work, log }, sfu) {
+export default function createSignaling({ turnSecret, turnUrls, work, log, kill }, sfu) {
     const directory = `${work}/gateway`;
     const windows = new Map();
     let port = 0;
     let people = 0n;
-    let gateway = null;
+    let gateway = null, worker = null;
+    // Until then the gateway takes no voice decision.
+    let quietUntil = 0;
 
     async function call(method, path, body, credential, more) {
         const text = body && JSON.stringify(body);
@@ -69,34 +78,61 @@ export default function createSignaling({ turnSecret, turnUrls, work, log }, sfu
         return { status: answer.statusCode, body: await json(answer).catch(() => undefined) };
     }
 
-    // Between a client and the gateway, so that a check can cut the line of one client.
-    async function createLine() {
+    // Between a client and the gateway, so that a check can cut the line of one client, keep it down, or hold back what
+    // the gateway says.
+    async function createLine(https) {
         const open = new Set();
+        const answers = new Set();
+        let down = false, held = false;
         const server = createServer(client => {
-            const host = connect(port, "127.0.0.1");
+            if (down) return client.destroy();
+            const host = connect(https ? HTTPS_PORT : port, "127.0.0.1");
+            answers.add(host);
+            host.on("close", () => answers.delete(host));
+            if (held) queueMicrotask(() => host.pause());
             for (const [one, two] of [[client, host], [host, client]]) {
                 open.add(one);
                 one.pipe(two);
                 one.on("error", () => {}).on("close", () => { open.delete(one); two.destroy(); });
             }
         });
-        await new Promise(done => server.listen(0, "127.0.0.1", done));
-        return { port: server.address().port, cut: () => { for (const socket of [...open]) socket.destroy(); } };
+        // The plugin's own route knows only port 443 of the name.
+        await new Promise(done => server.listen(https ? 443 : 0, https ? TURN_ADDRESS : "127.0.0.1", done));
+        return {
+            port: server.address().port,
+            stop() { server.close(); this.cut(); },
+            cut() { for (const socket of [...open]) socket.destroy(); },
+            set down(value) { down = value; },
+            /** The gateway goes on hearing the client. */
+            hold() {
+                held = true;
+                for (const host of answers) host.pause();
+            },
+            release() {
+                held = false;
+                for (const host of answers) host.resume();
+            }
+        };
     }
 
-    async function createWindow(name) {
+    const newMember = () => ({ id: `m_${randomBytes(32).toString("base64url")}`, discord: String(810000000000000001n + (people += 1n)) });
+
+    // A new window for the client `name`, with a new member unless one is given.
+    async function createWindow(name, member = newMember(), { https = false } = {}) {
         const sender = new EventEmitter();
-        const member = { id: `m_${randomBytes(32).toString("base64url")}`, discord: String(810000000000000001n + (people += 1n)) };
-        const line = await createLine();
+        const line = await createLine(https);
         // What the socket carried, without its secrets, and whether anything went where it must not.
-        const window = { member, line, sockets: [], direct: 0, leaked: 0, bearers: new Set() };
+        const window = { member, line, offered: true, deaf: false, sockets: [], direct: 0, leaked: 0, bearers: new Set() };
         const membership = createDesktopMembership({
-            anonymous: { discover: async () => community }, connect: () => { throw new Error("No public route"); },
+            anonymous: { discover: async () => window.offered ? community : { ...community, voiceChat: undefined } }, connect: () => { throw new Error("No public route"); },
             issuer: ISSUER, configured: () => true, trusts: () => true, watch: () => { throw new Error("No live socket"); },
             identify: async () => ({ memberId: member.id, proof: proofOf(member), format: "icp2", discordId: member.discord }),
-            async request(_origin, { method, path, body, credential, endsVoice }) {
+            async request(_origin, { method, path, body, credential, signal, endsVoice }) {
                 if (credential) window.bearers.add(window.bearer = credential);
+                if (https) return await route.request(ORIGIN, { method, path, body, credential, signal, endsVoice });
+                window.answered = "none";
                 const answer = await call(method, path, body, credential, voiceHeader({ endsVoice }));
+                window.answered = answer.status;
                 if (answer.status === 200 || answer.status === 204) return answer.body;
                 throw new ({ 401: UnauthorizedResponse, 403: ForbiddenResponse }[answer.status] ?? UnavailableResponse)(`HTTP ${answer.status}`,
                     ["kicked", "banned"].includes(answer.body?.code) ? answer.body.code : undefined);
@@ -108,16 +144,19 @@ export default function createSignaling({ turnSecret, turnUrls, work, log }, sfu
                 window.bearers.add(window.bearer = credential);
                 const seen = { joined: undefined, resumed: undefined, readies: 0, closed: undefined };
                 window.sockets.push(seen);
-                const socket = voiceSocket(`ws://127.0.0.1:${line.port}${path}`, {
-                    lookup: undefined, headers: { ...HOST, Authorization: `Bearer ${credential}` }
-                }, signal, {
+                const open = https ? (abort, told) => route.voice(ORIGIN, path, credential, abort, told)
+                    : (abort, told) => voiceSocket(`ws://127.0.0.1:${line.port}${path}`, {
+                        lookup: undefined, headers: { ...HOST, Authorization: `Bearer ${credential}` }
+                    }, abort, told);
+                const socket = open(signal, {
                     message(text) {
+                        if (window.deaf) return;
                         const { type, resumed, reason } = JSON.parse(text);
                         if (type === "ready") { seen.resumed ??= resumed; seen.readies += 1; }
                         if (type === "closed") seen.closed = reason;
                         handlers.message(text);
                     },
-                    close(status, removal) { seen.closed ??= status ?? "lost"; handlers.close(status, removal); }
+                    close(status, removal) { if (window.deaf) return; seen.closed ??= status ?? "lost"; handlers.close(status, removal); }
                 });
                 return {
                     send(text) {
@@ -134,14 +173,15 @@ export default function createSignaling({ turnSecret, turnUrls, work, log }, sfu
         const of = key => membership.call(sender, key);
         Object.assign(window, {
             native: {
-                voiceStart: (_visit, key, channel, seat) => membership.startCall(sender, window.visit, key, channel, seat),
+                voiceStart: (_visit, key, channel, seat) => membership.startCall(sender, window.visit, window.key = key, channel, seat),
                 voiceConnect: key => of(key)?.connect(),
                 voiceNext: key => of(key)?.next() ?? { frames: [], closed: true, over: true },
                 voiceSend: (key, text) => of(key)?.send(text),
                 voiceDisconnect: key => of(key)?.disconnect(),
                 voiceStop: key => membership.stopCall(sender, key)
             },
-            async signIn() {
+            // Again if the host was busy, as a member would try again.
+            async signIn(tries = 3) {
                 window.visit = randomUUID();
                 const seen = await membership.observe({ sender }, window.visit, member.discord, ADDRESS);
                 const settled = () => until(`${name} signing in`, 10_000, () => membership.status(sender, window.visit).state !== "pending");
@@ -154,13 +194,67 @@ export default function createSignaling({ turnSecret, turnUrls, work, log }, sfu
                     }
                 }
                 const { state } = membership.status(sender, window.visit);
-                if (state !== "active") throw new Error(`${name} could not sign in: ${state}`);
+                if (state === "active") return;
+                if (tries === 1) throw new Error(`${name} could not sign in: ${state}, the last answer was ${window.answered}`);
+                await sleep(1000);
+                await window.signIn(tries - 1);
             },
-            act: (action, ...values) => membership[action](sender, window.visit, ...values)
+            act: (action, ...values) => membership[action](sender, window.visit, ...values),
+            /** The main process ends the call, and the page need not know. */
+            endCall: () => membership.stopCall(sender, window.key),
+            /** In place of the main process, one that checks nothing. The result puts the real one back. */
+            changeClient() {
+                const real = window.native;
+                window.native = uncheckedNative(window);
+                return () => { window.native = real; };
+            }
         });
         await window.signIn();
+        // The first request with the bearer, which the checks need for a changed client.
+        await window.act("readState");
         windows.set(name, window);
         return window;
+    }
+
+    // What a changed client would use: the page's words go to the host as they are.
+    function uncheckedNative(window) {
+        let socket = null, frames = [], closed = false;
+        return {
+            voiceStart() {},
+            voiceConnect() {
+                frames = [];
+                closed = false;
+                const early = [];
+                const mine = new WebSocket(`ws://127.0.0.1:${port}${BASE}/voice/live`, { headers: { ...HOST, Authorization: `Bearer ${window.bearer}` } });
+                socket = { send: text => mine.readyState === WebSocket.OPEN ? mine.send(text) : early.push(text), close: () => mine.terminate() };
+                mine.on("open", () => { for (const text of early) mine.send(text); });
+                mine.on("message", data => { frames.push(data.toString()); });
+                mine.on("error", () => {}).on("close", () => { if (socket?.mine === mine) closed = true; });
+                socket.mine = mine;
+            },
+            async voiceNext() {
+                while (!frames.length && !closed) await sleep(20);
+                return { frames: frames.splice(0), ...closed && { closed: true } };
+            },
+            voiceSend(_key, text) {
+                if (/ typ (?!relay)/.test(text)) window.direct += 1;
+                socket.send(text);
+            },
+            voiceDisconnect() { closed = true; socket?.close(); },
+            voiceStop() { closed = true; socket?.close(); }
+        };
+    }
+
+    // The web server of deploy/web with this certificate. The name leads to a line that leads to it.
+    let web = null;
+    async function serveHttps(certificate) {
+        await web?.stop();
+        web = await startWeb({ certificate, gateway: port, port: HTTPS_PORT, name: new URL(ORIGIN).hostname, work, output: log("nginx") });
+        return async () => {
+            await web.stop();
+            web = null;
+            windows.get("a").line.stop();
+        };
     }
 
     async function startDatabase() {
@@ -179,7 +273,9 @@ export default function createSignaling({ turnSecret, turnUrls, work, log }, sfu
         }));
     }
 
-    async function startGateway(database) {
+    let database;
+    async function startGateway() {
+        await sfu.startTap();
         gateway = spawn(...as(GATEWAY_USER, "elixir", "-pa", "_build/dev/lib/*/ebin", "services/storage-mongo/tests/port/gateway.exs"), {
             cwd: ROOT, stdio: ["pipe", "pipe", log("gateway")],
             env: {
@@ -188,15 +284,101 @@ export default function createSignaling({ turnSecret, turnUrls, work, log }, sfu
                 INTERCORD_MEMBER_STORE: process.env.VOICE_IT_STORE, INTERCORD_MONGO_URI_FILE: `${database}/uri`,
                 INTERCORD_ATTACHMENT_OBJECT_DIR: `${database}/objects`, INTERCORD_ATTACHMENT_MAX_BYTES: "1048576", INTERCORD_ATTACHMENT_MAX_FILES: "2",
                 INTERCORD_ID_PUBLIC_KEY_FILE: `${directory}/public`, INTERCORD_MEMBER_KEY_FILE: `${directory}/admission`,
-                INTERCORD_TURN_URLS: turnUrls.join(), INTERCORD_TURN_SECRET_FILE: `${directory}/turn`, INTERCORD_SFU_SOCKET: sfu.socket
+                INTERCORD_TURN_URLS: turnUrls.join(), INTERCORD_TURN_SECRET_FILE: `${directory}/turn`, INTERCORD_SFU_SOCKET: sfu.socket, INTERCORD_HARNESS_PROCESS_IDS: "1"
             }
         });
         port = await deadline("the gateway", 30_000, new Promise((resolve, reject) => {
-            createInterface({ input: gateway.stdout }).on("line", text => { if (text.startsWith("ready ")) resolve(Number(text.slice(6))); });
+            createInterface({ input: gateway.stdout }).on("line", text => {
+                if (text.startsWith("ready ")) resolve(Number(text.slice(6)));
+                else if (/^\d+ \d+$/.test(text)) worker = Number(text.split(" ")[1]);
+            });
             gateway.on("exit", code => reject(new Error(`the gateway stopped with ${code}`)));
         }));
+        quietUntil = Date.now() + QUIET_MS;
         await until("a connected worker", 20_000, async () => (await call("GET", "/health")).status === 200);
         await sfu.connected();
+    }
+
+    async function restoreOwner() {
+        const owner = windows.get("owner");
+        // It learns that its sign-in is over only from the first refusal.
+        await owner.act("timeouts").catch(() => {});
+        if (owner.act("status").state !== "active") await owner.signIn();
+        await owner.act("timeouts");
+    }
+
+    async function change(method, path, body) {
+        const { status, body: answer } = await call(method, BASE + path, body, windows.get("owner").bearer);
+        if (status !== 200) throw new Error(`${method} ${path} answered ${status}`);
+        return answer;
+    }
+
+    // By the owner. Resolves with the gateway's answer, as the moderator's client understands it.
+    async function moderate(name, kind, more = {}) {
+        const owner = windows.get("owner"), { member } = windows.get(name);
+        const { generation } = (await owner.act("timeouts")).members.find(entry => entry.member === member.id) ?? {};
+        const answer = await owner.act("moderate", { kind, target: member.id, ...kind !== "ban" && kind !== "unban" && { generation }, ...more }, randomUUID());
+        if (answer.state !== "done") throw new Error(`the ${kind} was ${answer.state}`);
+        return answer;
+    }
+
+    // One text channel and these voice channels.
+    let rooms = [];
+    async function setChannels(names, topic = null) {
+        const channel = (id, type, position) => ({ id, name: id, type, parentId: null, position, topic: type === "text" ? topic : null, slowmode: 0 });
+        rooms = ["general", ...names];
+        const { revision } = await change("GET", "/roles");
+        await change("PUT", "/channels", { revision, channels: rooms.map((id, index) => channel(id, index ? "voice" : "text", index)) });
+    }
+
+    // Who may do what. `everyone` are the rights that all have, `roles` the rights of more roles, `holders` the windows
+    // that have each role, and `deny` what a role must not do in a channel.
+    async function setRights({ everyone = Object.values(RIGHTS), roles = {}, holders = {}, deny = {} }) {
+        const ids = Object.keys(roles);
+        const generations = new Map((await windows.get("owner").act("timeouts")).members.map(({ member, generation }) => [member, generation]));
+        const has = new Map();
+        for (const [role, names] of Object.entries(holders)) {
+            for (const name of names) {
+                const { member } = windows.get(name);
+                if (generations.has(member.id)) has.set(member.id, [...has.get(member.id) ?? [], role]);
+            }
+        }
+        const role = (id, position, rights) => ({ id, name: id, position, color: null, hoist: false, permissions: bits(...rights) });
+        const { revision } = await change("GET", "/roles");
+        await change("PUT", "/roles", {
+            revision, roles: [{ ...role("everyone", 0, [...READER.slice(1), ...everyone]), name: "@everyone" }, ...ids.map((id, index) => role(id, index + 1, roles[id]))],
+            assignments: [...has].map(([member, roleIds]) => ({ member, generation: generations.get(member), roleIds })),
+            channels: rooms.map(id => ({
+                id, overwrites: Object.entries(deny[id] ?? {}).map(([to, rights]) => ({ type: "role", id: to, generation: null, allow: "0", deny: bits(...rights) }))
+            }))
+        });
+    }
+
+    // A changed client: only a socket and a bearer, without any check of the plugin. Resolves once the host has decided.
+    function knock(name, { channel = CHANNEL, seat = "publish", resume = false, takeover = true, community = COMMUNITY, bearer = windows.get(name).bearer } = {}) {
+        const socket = new WebSocket(`ws://127.0.0.1:${port}/v1/communities/${community}/voice/live`, { headers: { ...HOST, Authorization: `Bearer ${bearer}` } });
+        const said = [];
+        let sent = 0;
+        const knocked = {
+            said,
+            send(type, fields) { socket.send(JSON.stringify({ version: 1, seq: sent += 1, type, ...fields })); },
+            close: () => socket.terminate(),
+            /** An HTTP status, `ready`, or the reason of a `closed`. */
+            answer: deadline("an answer to a changed client", 8000, new Promise(resolve => {
+                socket.on("open", () => knocked.send("join", { channel_id: channel, seat, muted: false, deafened: false, takeover, resume }));
+                socket.on("message", data => {
+                    const signal = JSON.parse(data.toString());
+                    said.push(signal);
+                    if (signal.type === "ready") resolve("ready");
+                    if (signal.type === "closed") resolve(signal.reason);
+                });
+                socket.on("unexpected-response", (_request, response) => { response.destroy(); resolve(response.statusCode); });
+                socket.on("close", () => resolve("lost"));
+                socket.on("error", () => resolve("lost"));
+            })),
+            ended: () => said.findLast(({ type }) => type === "closed")?.reason ?? (socket.readyState === WebSocket.CLOSED ? "lost" : null)
+        };
+        return knocked;
     }
 
     return {
@@ -208,26 +390,31 @@ export default function createSignaling({ turnSecret, turnUrls, work, log }, sfu
                 chownSync(`${directory}/${name}`, GATEWAY_USER, GATEWAY_GROUP);
             }
             chownSync(directory, GATEWAY_USER, GATEWAY_GROUP);
-            await startGateway(await startDatabase());
-            const quiet = sleep(QUIET_MS + 1000);
+            database = await startDatabase();
+            await startGateway();
             // The first member of all becomes the owner.
             const owner = await createWindow("owner");
             await owner.act("timeouts");
-            const change = async (method, path, body) => {
-                const { status, body: answer } = await call(method, BASE + path, body, owner.bearer);
-                if (status !== 200) throw new Error(`${method} ${path} answered ${status}`);
-                return answer;
-            };
-            const channel = (id, type, position) => ({ id, name: id, type, parentId: null, position, topic: null, slowmode: 0 });
-            const channels = [channel("general", "text", 0), channel(CHANNEL, "voice", 1)];
-            const { revision } = await change("PUT", "/channels", { revision: (await change("GET", "/roles")).revision, channels });
-            await change("PUT", "/roles", {
-                revision, assignments: [], channels: channels.map(({ id }) => ({ id, overwrites: [] })),
-                roles: [{ id: "everyone", name: "@everyone", position: 0, color: null, hoist: false, permissions: EVERYONE }]
-            });
-            await Promise.all([createWindow("a"), createWindow("b")]);
-            await quiet;
+            await setChannels([CHANNEL]);
+            await setRights({});
+            await Promise.all([createWindow("a"), createWindow("b"), createWindow("c")]);
+            await this.decides();
         },
+        setChannels, setRights, createWindow, knock, serveHttps,
+        /** Like SIGKILL for the gateway. Its worker ends with it, and the database stays. */
+        async kill() { if (gateway) await kill(gateway); },
+        /** The sign-ins of everybody are over, because the host never stores them. */
+        async restart() {
+            await startGateway();
+            await restoreOwner();
+        },
+        restoreOwner,
+        killWorker() {
+            process.kill(worker, "SIGKILL");
+            quietUntil = Date.now() + QUIET_MS;
+        },
+        /** Joins before that are refused and would use up the limit of the member. */
+        decides: () => sleep(Math.max(0, quietUntil + 1000 - Date.now())),
         get pid() { return gateway?.pid ?? null; },
         window: name => windows.get(name),
         // One line for all calls of a page. Only the names of `native` can be called.
@@ -235,8 +422,8 @@ export default function createSignaling({ turnSecret, turnUrls, work, log }, sfu
             return {
                 async receive(text) {
                     // The page opens its line before its member has signed in.
-                    const window = windows.get(user);
-                    const { id, name, args } = JSON.parse(text);
+                    const { id, name, args, as } = JSON.parse(text);
+                    const window = windows.get(as ?? user);
                     let answer;
                     try {
                         answer = { id, result: await window.native[name](...args) };
@@ -248,13 +435,8 @@ export default function createSignaling({ turnSecret, turnUrls, work, log }, sfu
                 close() {}
             };
         },
-        // A kick by the owner. Resolves with the gateway's answer, as the moderator's client understands it.
-        async remove(name) {
-            const owner = windows.get("owner"), { member } = windows.get(name);
-            const { generation } = (await owner.act("timeouts")).members.find(entry => entry.member === member.id);
-            const answer = await owner.act("moderate", { kind: "kick", target: member.id, generation }, randomUUID());
-            if (answer.state !== "done") throw new Error(`the kick was ${answer.state}`);
-            return answer;
-        }
+        // A kick.
+        remove: name => moderate(name, "kick"),
+        moderate
     };
 }
