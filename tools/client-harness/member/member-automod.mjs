@@ -4,7 +4,7 @@ import {join} from "node:path";
 import {results} from "../lib/config.mjs";
 import {api, closeSettings, compareLog, openSettings, sessionOf} from "./audit-log.mjs";
 import {startMemberOperator} from "./operator.mjs";
-import {approveSignIn, signIn} from "./sign-in.mjs";
+import {signIn, staysSignedIn} from "./sign-in.mjs";
 
 export const title = "AutoMod rules, exemptions and private refusals in two signed-in Vesktop windows";
 export const limit = 300_000;
@@ -240,12 +240,7 @@ export async function run({operators: [host], openSecond, ...owner}) {
 
     stage = "restart";
     const stored = await direct(tokens.alice(), "/automod", "GET", undefined, 200);
-    await host.restart();
-    for (const [view, actor] of [[owner, "alice"], [second, "bob"]]) {
-      await button(view.client.page, "Check again").click();
-      await approveSignIn({...view, operator: host, actor});
-      await view.client.room("general").waitFor();
-    }
+    await staysSignedIn(host, [owner, second], () => host.restart());
     assert.deepEqual(await direct(tokens.alice(), "/automod", "GET", undefined, 200), stored, "A restart must keep the rules");
     const after = bad();
     await member.room("general").click();
