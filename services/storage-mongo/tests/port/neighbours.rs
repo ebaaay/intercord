@@ -12,8 +12,8 @@ const DESCRIPTION: &str = "A community for classic games, hardware and high scor
 /// What members do for themselves. `reactions_remove` is a moderator's, but
 /// Discord's audit log has no entry for it either.
 const NOT_LOGGED: &str = "\
-    attachment_upload consent_ownership forum_post forum_reply join leave mark_read \
-    message_edit poll_create post react reactions_remove resume";
+    attachment_upload consent_ownership event_interest forum_post forum_reply join leave mark_read \
+    message_edit poll_create poll_end poll_vote post react reactions_remove resume thread_leave";
 
 fn id(ch: char) -> String {
     format!("m_{}", ch.to_string().repeat(43))
@@ -106,7 +106,15 @@ fn no_command_reads_the_rows_of_other_communities() {
     let upload = |nonce: &str, data: &str| {
         attachment_upload("b", "general", nonce, "a.txt", "text/plain", data)
     };
-    let file = ok(upload(&test_nonce(), "YQ=="))["attachment"]["id"].clone();
+    let picture = attachment_upload(
+        "b",
+        "general",
+        &test_nonce(),
+        "a.png",
+        "image/png",
+        &png(640, 480),
+    );
+    let file = ok(picture)["attachment"]["id"].clone();
     let thread = ok(forum_post(
         "b",
         "help",
@@ -125,6 +133,27 @@ fn no_command_reads_the_rows_of_other_communities() {
         &test_nonce(),
         Some(hello),
     ));
+    let mut private = forum_post("b", "general", &test_nonce(), "Private", &[], "Text");
+    private["visibility"] = json!("private");
+    let private = ok(private)["thread"]["id"].clone();
+    let id_of = private.as_str().unwrap();
+    ok(forum_update(
+        "a",
+        id_of,
+        &test_nonce(),
+        None,
+        None,
+        Some(true),
+    ));
+    let in_thread = |op: &str| json!({"op":op,"session":hash("b"),"thread":private});
+    let mut add = in_thread("thread_member");
+    add["session"] = json!(hash("a"));
+    add["member"] = json!(id('c'));
+    add["generation"] = json!(1);
+    add["present"] = json!(true);
+    add["request_id"] = json!("t-1");
+    let mut go = in_thread("thread_leave");
+    go["request_id"] = json!("t-2");
     // The first edit, deletion and ban each create a collection.
     let slip = ok(say("b", "general", "slip", "Slip"))["message"]["id"].clone();
     ok(edit(
@@ -153,7 +182,12 @@ fn no_command_reads_the_rows_of_other_communities() {
         "max_uses":1,"request_id":code})
     };
     ok(community_icon::set("a", None, Some("one"), "p-1"));
+    role_icons::add_writer(&db);
+    ok(role_icons::set("a", "writer", None, Some("one"), "o-1"));
     let made = ok(invite("i-1"))["invite"]["id"].clone();
+    let emoji = |name: &str| custom_emoji::add("a", name, &custom_emoji::still(name), name);
+    let old = ok(emoji("old"))["emoji"].clone();
+    let old = old.as_str().unwrap();
 
     let by = |op: &str, seed: &str| json!({"op":op,"session":hash(seed)});
     let mut again = post("b", &format!("Again <@{}> @everyone", canonical(&id('a'))));
@@ -205,23 +239,44 @@ fn no_command_reads_the_rows_of_other_communities() {
     };
     ok(pin("a", true));
     let poll = || super::polls::poll("a", "general", &test_nonce(), &["Yes", "No"]);
-    ok(poll());
+    let asked = ok(poll())["message"]["id"].clone();
+    let asked = asked.as_str().unwrap();
+    ok(super::polls::vote("b", asked, &[1]));
+    let webhook = |request: &str| {
+        json!({"op":"webhook_create","session":hash("a"),"channel":"general","name":"Builds",
+            "request_id":request})
+    };
+    let hook = ok(webhook("h-1"))["webhook"].clone();
+    let on_hook = |op: &str, request: &str| json!({"op":op,"session":hash("a"),"webhook":hook,"request_id":request});
+    let mut rename_hook = on_hook("webhook_update", "h-3");
+    rename_hook["changes"] = json!({"name":{"from":"Builds","to":"Releases"}});
+    let soon = DateTime::now().timestamp_millis() + 3_600_000;
+    let party = scheduled_events::outside("Party", soon);
+    let event = ok(scheduled_events::create("a", &party, "e-1"))["event"].clone();
+    let event = event.as_str().unwrap();
     let mut two_roles = role_replace("a", 2, json!([]), json!([]));
     two_roles["roles"].as_array_mut().unwrap().push(
         json!({"id":"helper","name":"Helper","position":2,"color":null,"hoist":false,
             "permissions":"0"}),
     );
     channels[0]["topic"] = json!("Another topic");
+    let mut shown = say("b", "general", "shown", "");
+    shown["attachments"] = json!([file]);
+    ok(shown);
     add_neighbours(&db);
+    let with_icons = |mut request: Value| {
+        request["roleIcons"] = json!(true);
+        request
+    };
     let mut everything = page("b", "general");
-    everything["with"] = json!(["reactions", "pins", "mentions", "polls"]);
+    everything["with"] = json!(["reactions", "pins", "mentions", "dimensions", "polls"]);
     let requests = [
         json!({"op":"ping"}),
         json!({"op":"settings"}),
         by("auth", "b"),
         by("channels", "b"),
-        by("directory", "b"),
-        discord_guild::request("b", COMMUNITY),
+        with_icons(by("directory", "b")),
+        with_icons(discord_guild::request("b", COMMUNITY)),
         by("ownership", "a"),
         by("roles", "a"),
         json!({"op":"read_state","session":hash("b")}),
@@ -231,14 +286,28 @@ fn no_command_reads_the_rows_of_other_communities() {
         history_page("b", None),
         again,
         everything,
+        json!({"op":"message_window","session":hash("b"),"channel":"general",
+            "from":{"around":hello},"limit":50,"with":["reactions", "pins", "mentions", "polls"]}),
         json!({"op":"search","session":hash("b"),"content":"Hello","author":id('b')}),
         discord_history::page("b", COMMUNITY, "general", 4),
         reaction,
         reactors,
         reaction_remove,
+        webhook("h-2"),
+        json!({"op":"webhooks","session":hash("a"),"channel":"general"}),
+        rename_hook,
+        on_hook("webhook_renew", "h-4"),
+        on_hook("webhook_delete", "h-5"),
         pin("a", false),
+        super::polls::vote("b", asked, &[2]),
+        super::polls::end("a", asked),
         poll(),
         json!({"op":"pins","session":hash("b"),"channel":"general"}),
+        scheduled_events::events("b"),
+        scheduled_events::interest("b", event, true),
+        scheduled_events::interested("b", event),
+        scheduled_events::update("a", event, (1, "active"), &party, "e-2"),
+        scheduled_events::create("a", &party, "e-3"),
         json!({"op":"channel_read","session":hash("b"),"channel":"general"}),
         json!({"op":"channel_readers","channel":"general","sessions":[hash("a"),hash("b"),hash("c")]}),
         edit(
@@ -257,6 +326,9 @@ fn no_command_reads_the_rows_of_other_communities() {
         forum_thread("b", &thread),
         forum_thread_page("b", &thread, None),
         forum_update("a", &thread, &test_nonce(), Some(true), None, None),
+        add,
+        in_thread("thread_members"),
+        go,
         observe_timeouts("a"),
         admit,
         json!({"op":"voice_review","seats":[
@@ -276,6 +348,8 @@ fn no_command_reads_the_rows_of_other_communities() {
             "from":{"name":"Writer"},"to":{"name":"Author"}}),
         json!({"op":"member_role","session":hash("a"),"member":id('b'),"generation":1,
             "role":"writer","give":true,"request_id":"r-1"}),
+        json!({"op":"role_icon_get","session":hash("b"),"role":"writer"}),
+        role_icons::set("a", "writer", Some("one"), Some("🎉"), "o-2"),
         json!({"op":"role_delete","session":hash("a"),"role":"writer","request_id":"r-3"}),
         read("channel_settings"),
         read("channel_permissions"),
@@ -289,6 +363,11 @@ fn no_command_reads_the_rows_of_other_communities() {
         by("editable_settings", "a"),
         json!({"op":"icon_get"}),
         community_icon::set("a", Some("one"), Some("two"), "p-2"),
+        by("emojis", "b"),
+        custom_emoji::get("b", old),
+        emoji("new"),
+        custom_emoji::rename("a", old, "old", "older", "e-3"),
+        custom_emoji::remove("a", old, "e-4"),
         json!({"op":"update_settings","session":hash("a"),"revision":0,
             "from":{"name":"Retro Games","description":DESCRIPTION,"direct":true},
             "name":"Arcade","description":DESCRIPTION,"direct":true,"request_id":"s-1"}),
@@ -349,7 +428,10 @@ fn no_command_reads_the_rows_of_other_communities() {
         };
         let mut written = entries.iter().filter(writes).peekable();
         if written.peek().is_some() {
-            let log = |entry: &Document| entry.get_str("ns") == Ok("intercord.audit_log");
+            let log = |entry: &Document| {
+                let ns = entry.get_str("ns").unwrap();
+                ["intercord.audit_log", "intercord.private_audit_log"].contains(&ns)
+            };
             let list = if written.any(log) {
                 &mut logged
             } else {
@@ -363,11 +445,13 @@ fn no_command_reads_the_rows_of_other_communities() {
     not_logged.sort_unstable();
     assert_eq!(
         logged.join(" "),
-        "apply_timeout automod_save ban create_channel delete_channel forum_update icon_set invite_create \
+        "apply_timeout automod_save ban create_channel delete_channel emoji_add emoji_remove \
+         emoji_rename event_create event_update forum_update icon_set invite_create \
          invite_revoke kick member_role message_delete move_channel pin remove_timeout \
-         replace_channels replace_roles role_create role_delete role_move role_update \
-         sync_channel_permissions transfer_ownership unban update_channel \
-         update_channel_permissions update_settings"
+         replace_channels replace_roles role_create role_delete role_icon_set role_move role_update \
+         sync_channel_permissions thread_member transfer_ownership unban update_channel \
+         update_channel_permissions update_settings webhook_create webhook_delete webhook_renew \
+         webhook_update"
     );
     assert_eq!(
         not_logged.join(" "),

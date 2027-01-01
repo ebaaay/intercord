@@ -345,7 +345,7 @@ impl Store<'_> {
     /// Whether everyone whom the audit log calls banned still has their ban. The
     /// worker cannot tell a lost row from a lifted ban, so `--check` asks this.
     pub(super) fn bans_are_kept(&self) -> MongoResult<bool> {
-        let mut session = self.client.start_session().snapshot(true).run()?;
+        let mut session = self.snapshot()?;
         // Bans and removals of one person take turns, so the last one was a ban
         // if there is one more of them. Receipts hold no time to sort by.
         let mut open = BTreeMap::<String, i64>::new();

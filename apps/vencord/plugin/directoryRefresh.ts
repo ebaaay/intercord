@@ -18,8 +18,8 @@ export function reconcileDirectory(started: Directory, current: Directory, next:
 const messageNumber = (id = "msg-0") => BigInt(id.slice(4));
 
 // The same directory with the messages that the host has announced since.
-export function withNewest(directory: Directory, news: [channel: string, message: string][]): Directory {
-    const newest = new Map(news);
+export function withNewest(directory: Directory, news: [channel: string, message: string, ...unknown[]][]): Directory {
+    const newest = new Map(news.map(([channel, message]) => [channel, message]));
     let changed = false;
     const channels = directory.channels.map(channel => {
         const message = newest.get(channel.id);

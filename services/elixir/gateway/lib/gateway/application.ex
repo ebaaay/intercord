@@ -28,9 +28,11 @@ defmodule Intercord.Gateway.Application do
             Intercord.Gateway.CommunityIcon,
             NoticeTurns,
             UnreadFeed,
+            Intercord.Gateway.ThreadFeed,
             LiveFrames,
             LiveFeed,
-            Endpoint,
+            Endpoint
+          ] ++ voice_sfu(config) ++ [
             # Last, so that its end takes nothing else down.
             {Intercord.Gateway.Thumbnails,
              address: config.media_socket && {:local, config.media_socket}, port: 0}
@@ -53,6 +55,13 @@ defmodule Intercord.Gateway.Application do
       {:ok, pid}
     end
   end
+
+  # Its end takes down the thumbnails only. If they came first, their end would
+  # cost every seat in a call.
+  defp voice_sfu(%{sfu_socket: nil}), do: []
+
+  defp voice_sfu(config),
+    do: [{Intercord.Gateway.VoiceSfu, path: config.sfu_socket, scope: {config.origin, config.community}}]
 
   defp demo_children do
     directory = Retro.load!(Application.get_env(:gateway, :retro_roles_path))

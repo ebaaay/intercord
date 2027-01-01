@@ -191,6 +191,73 @@ defmodule Intercord.Gateway.Member.MemberDirectoryTest do
     assert read(random(), nil, older) |> json_response(200) == older
   end
 
+  test "what a member may do with threads comes only to whoever asks, and is checked" do
+    key = {MemberStore, :thread_rights}
+    on_exit(fn -> :persistent_term.erase(key) end)
+    token = random()
+    both = path() <> "?threadRights=true"
+
+    # An older worker refuses the field, so it is never asked.
+    for {known, status} <- [{false, 404}, {:unknown, 503}] do
+      :persistent_term.put(key, known)
+      assert get(auth(token), both).status == status
+    end
+
+    :persistent_term.put(key, true)
+    reply = full(member())
+    rights = %{"canCreatePublicThreads" => true, "canCreatePrivateThreads" => false, "canSendInThreads" => true, "canManageThreads" => false}
+    [category, text | rest] = reply["head"]["channels"]
+    with_channels = &put_in(reply, ["head", "channels"], &1)
+    news = Map.merge(text, %{"id" => "news", "type" => "announcement"})
+    told = with_channels.([category, Map.merge(text, rights), Map.merge(news, rights) | rest])
+
+    ask = fn query, fields, reply ->
+      task = Task.async(fn -> get(auth(token), path() <> "?" <> query) end)
+      answer(Map.merge(%{"op" => "directory", "session" => sha(token)}, fields), reply)
+      Task.await(task)
+    end
+
+    asked = %{"threadRights" => true}
+    assert ask.("threadRights=true", asked, told) |> json_response(200) == told
+    unchanged = %{"version" => 1, "unchanged" => true}
+    known = digests([0])
+
+    for query <- ["known=#{known}&threadRights=true", "threadRights=true&known=#{known}"],
+        do: assert(ask.(query, Map.put(asked, "known", known), unchanged).status == 200)
+
+    # Nobody asked, so no client gets a field that it does not know.
+    assert read(token, nil, told).status == 503
+
+    # Together with the IDs of roles, which have a field of their own in each channel.
+    mentions = {MemberStore, :message_mentions}
+    on_exit(fn -> :persistent_term.erase(mentions) end)
+    :persistent_term.put(mentions, true)
+    older = digests([0], "c")
+    roles = Enum.zip_with(reply["head"]["roles"], ["1", "2"], &Map.put(&1, "discordId", &2))
+    add = fn channels, fields -> Enum.map(channels, &if(&1["type"] in ["text", "announcement"], do: Map.merge(&1, fields), else: &1)) end
+    all = told |> put_in(["head", "roles"], roles) |> update_in(["head", "channels"], &add.(&1, %{"canMentionAll" => true}))
+    fields = Map.merge(asked, %{"roleIds" => true, "known" => older})
+
+    for query <- ["known=#{older}&roleIds=true&threadRights=true", "threadRights=true&known=#{older}&roleIds=true"],
+        do: assert(ask.(query, fields, all) |> json_response(200) == all)
+
+    assert ask.("roleIds=true&threadRights=true", Map.delete(fields, "known"), put_in(all, ["head", "channels"], add.(reply["head"]["channels"], %{"canMentionAll" => true}))).status == 503
+
+    wrong =
+      [with_channels.([category, Map.merge(text, rights), news | rest]), with_channels.([category, text | rest])] ++
+        for({name, _} <- rights, do: with_channels.([category, text |> Map.merge(rights) |> Map.delete(name) | rest])) ++
+        for({name, _} <- rights, do: with_channels.([category, text |> Map.merge(rights) |> Map.put(name, 1) | rest])) ++
+        for(other <- [category | rest], do: with_channels.([category, Map.merge(text, rights) | rest] |> Enum.map(&if(&1 == other, do: Map.merge(&1, rights), else: &1)))) ++
+        [with_channels.([category, text |> Map.merge(rights) |> Map.put("canPinThreads", true) | rest])]
+
+    for reply <- wrong, do: assert(ask.("threadRights=true", asked, reply).status == 503)
+
+    for query <- ["threadRights=true&threadRights=true", "roleIds=true&threadRights=true&threadRights=true", "threadRights=1",
+                  "threadRights", "threadRights=true&", "threadRights=true&known=", "threadRights=true&other=true",
+                  "known=#{known}&known=#{known}", "roleIds=true&roleIds=true"],
+        do: assert(get(auth(token), path() <> "?" <> query).status == 400, query)
+  end
+
   defp replace(digests, section, letter) do
     rest = (section + 1) * 16
 

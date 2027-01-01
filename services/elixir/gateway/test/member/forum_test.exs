@@ -80,6 +80,119 @@ defmodule Intercord.Gateway.Member.ForumTest do
            }
   end
 
+  test "only clients that ask learn after how many minutes a thread closes" do
+    member = "m_" <> random()
+    token = random()
+    at = "2026-01-02T03:04:05.000Z"
+
+    thread = %{
+      "id" => "thread-1",
+      "channelId" => "general",
+      "title" => "Title",
+      "authorId" => member,
+      "tags" => [],
+      "starterId" => "fmsg-2",
+      "pinned" => false,
+      "locked" => false,
+      "archived" => false,
+      "visibility" => "public",
+      "createdAt" => at,
+      "activityAt" => at
+    }
+
+    starter = %{"id" => "fmsg-2", "authorId" => member, "content" => "Starter", "createdAt" => at}
+    reply = %{starter | "id" => "fmsg-3"}
+    threads = &(community() <> "/forums/general/threads" <> &1)
+    one = &(community() <> "/threads/thread-1" <> &1)
+    start = Jason.encode!(%{nonce: "n", title: "Title", tags: [], content: "Starter"})
+    text = Jason.encode!(%{nonce: "n", content: "Starter"})
+    both = %{"thread" => thread, "starter" => starter}
+    next = %{"thread" => %{thread | "id" => "thread-7", "starterId" => "fmsg-8"}, "starter" => %{starter | "id" => "fmsg-8"}}
+
+    for {op, auth?, ask, expected} <- [
+          {"forum_post", true, &post(&1, threads.(&2), start), both},
+          {"forum_list", false, &get(&1, threads.(&2)), %{"threads" => [both, next], "nextCursor" => nil}},
+          {"forum_thread", false, &get(&1, one.(&2)), %{"thread" => thread, "messages" => [starter]}},
+          {"forum_reply", true, &post(&1, one.("/messages" <> &2), text), %{"thread" => thread, "message" => reply}},
+          {"forum_update", false, &patch(&1, one.(&2), ~s({"nonce":"n","archived":false})), %{"thread" => thread}},
+          {"forum_thread_page", true, &get(&1, one.(if(&2 == "", do: "?limit=50", else: &2 <> "&limit=50"))),
+           Map.merge(both, %{"messages" => [], "nextCursor" => nil})}
+        ],
+        {minutes, status} <- [{60, 200}, {10_080, 200}, {61, 503}, {nil, 503}, {60.0, 503}, {:none, 200}],
+        query <- ["", "?autoArchive=true"] do
+      task = Task.async(fn -> ask.(auth(token), query) end)
+      if auth?, do: answer(%{"op" => "auth", "session" => sha(token)}, active(member))
+      # A thread from before the host's upgrade has none.
+      long = &if(minutes == :none, do: &1, else: Map.put(&1, "autoArchive", minutes))
+
+      full =
+        case expected do
+          %{"threads" => items} -> %{expected | "threads" => Enum.map(items, &%{&1 | "thread" => long.(&1["thread"])})}
+          _ -> %{expected | "thread" => long.(thread)}
+        end
+
+      reply =
+        case op do
+          "forum_thread" -> full
+          "forum_thread_page" -> full |> Map.delete("nextCursor") |> Map.put("nextBefore", nil)
+          _ -> Map.put(full, "replay", false)
+        end
+
+      assert {from, %{"op" => ^op}} = command()
+      respond(from, reply)
+      body = Task.await(task) |> json_response(status)
+      if status == 200, do: assert(body == if(query == "", do: expected, else: full))
+    end
+  end
+
+  test "a duration reaches the worker, and its answer must have the same one" do
+    member = "m_" <> random()
+    token = random()
+    at = "2026-01-02T03:04:05.000Z"
+    starter = %{"id" => "fmsg-2", "authorId" => member, "content" => "Starter", "createdAt" => at}
+
+    thread = %{
+      "id" => "thread-1", "channelId" => "general", "title" => "Title", "authorId" => member, "tags" => [],
+      "starterId" => "fmsg-2", "pinned" => false, "locked" => false, "archived" => false,
+      "visibility" => "public", "createdAt" => at, "activityAt" => at
+    }
+
+    threads = community() <> "/forums/general/threads?autoArchive=true"
+    one = community() <> "/threads/thread-1?autoArchive=true"
+    start = %{"nonce" => "n", "title" => "Title", "tags" => [], "content" => "Starter"}
+
+    for minutes <- [60, 1_440, 4_320, 10_080], {told, status} <- [{minutes, 200}, {61, 503}, {if(minutes == 60, do: 1_440, else: 60), 503}, {nil, 503}] do
+      long = if told, do: Map.put(thread, "autoArchive", told), else: thread
+
+      task = Task.async(fn -> post(auth(token), threads, Jason.encode!(Map.put(start, "autoArchive", minutes))) end)
+      answer(%{"op" => "auth", "session" => sha(token)}, active(member))
+      command = Map.merge(start, %{"op" => "forum_post", "session" => sha(token), "channel" => "general", "auto_archive" => minutes})
+      answer(command, %{thread: long, starter: starter, replay: false})
+      assert Task.await(task).status == status
+
+      task = Task.async(fn -> patch(auth(token), one, Jason.encode!(%{nonce: "n", locked: false, autoArchive: minutes})) end)
+      command = %{"op" => "forum_update", "session" => sha(token), "thread" => "thread-1", "nonce" => "n", "locked" => false, "auto_archive" => minutes}
+      answer(command, %{thread: long, replay: false})
+      result = Task.await(task)
+      assert result.status == status
+      if status == 200, do: assert(json_response(result, 200) == %{"thread" => long})
+    end
+
+    # Before the host's upgrade, and from a worker that does not know the field.
+    task = Task.async(fn -> patch(auth(token), one, ~s({"nonce":"n","autoArchive":60})) end)
+    answer(%{"op" => "forum_update", "session" => sha(token), "thread" => "thread-1", "nonce" => "n", "auto_archive" => 60}, %{ok: false, error: "invalid"})
+    assert Task.await(task).status == 422
+
+    for wrong <- [nil, 0, 61, 1_441, 60.0, "60", true, [60]] do
+      task = Task.async(fn -> post(auth(token), threads, Jason.encode!(Map.put(start, "autoArchive", wrong))) end)
+      answer(%{"op" => "auth", "session" => sha(token)}, active(member))
+      assert Task.await(task).status == 422
+      assert patch(auth(token), one, Jason.encode!(%{nonce: "n", autoArchive: wrong})).status == 422
+    end
+
+    refute_received {:"$gen_call", _, _}
+  end
+
   test "forum routes forward visibility and bind public and private responses" do
     member = "m_" <> random()
     token = random()
@@ -1040,6 +1153,17 @@ defmodule Intercord.Gateway.Member.ForumTest do
     for path <- ["/threads/thread-1", "/threads", "/forums/help", "/forums/help/threads/", "/forums/a.b/threads"],
         query <- ["limit=10", "x=1"] do
       assert get(auth(random()), community() <> path <> "?" <> query).status == 400, path
+    end
+
+    # A write takes one parameter, and nothing takes it twice.
+    asked = "autoArchive=true"
+
+    for query <- [asked <> "&" <> asked, asked <> "&", "&" <> asked, asked <> "&x=1", "autoArchive=1", "autoArchive", "limit=50"],
+        {method, path} <- [get: "/threads/thread-1", get: "/forums/general/threads", post: "/forums/general/threads",
+                           post: "/threads/thread-1/messages", patch: "/threads/thread-1"],
+        method != :get or query != "limit=50" do
+      conn = auth(random()) |> dispatch(@endpoint, method, community() <> path <> "?" <> query, "{}")
+      assert conn.status == 400, "#{method} #{path}?#{query}"
     end
 
     refute_received {:"$gen_call", _, _}

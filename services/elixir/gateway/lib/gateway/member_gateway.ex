@@ -68,6 +68,7 @@ defmodule Intercord.Gateway.MemberGateway do
     Moderation,
     Ownership,
     Pins,
+    Polls,
     Profile,
     Reactions,
     ReadState,
@@ -75,6 +76,7 @@ defmodule Intercord.Gateway.MemberGateway do
     Roles,
     Search,
     Settings,
+    ThreadMembers,
     Voice
   }
 
@@ -242,6 +244,7 @@ defmodule Intercord.Gateway.MemberGateway do
       ["", "channels", rest] -> {:ok, channel_feature(rest)}
       ["", "channels"] -> {:ok, Directory}
       ["", "directory" | _] -> {:ok, MemberDirectory}
+      ["", "threads", rest] -> {:ok, if(ThreadMembers.path?(rest), do: ThreadMembers, else: Forum)}
       ["", name | _] when name in ["forums", "threads"] -> {:ok, Forum}
       ["", "invites" | _] -> {:ok, Invites}
       ["", "moderation" | _] -> {:ok, Moderation}
@@ -269,6 +272,7 @@ defmodule Intercord.Gateway.MemberGateway do
   defp channel_feature(path) do
     cond do
       Pins.path?(path) -> Pins
+      Polls.path?(path) -> Polls
       Reactions.path?(path) -> Reactions
       path =~ "/" -> ChannelMessages
       true -> Directory

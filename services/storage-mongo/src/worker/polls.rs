@@ -1,17 +1,22 @@
 //! Polls in text and announcement channels.
 //!
-//! `SEND_POLLS` and the right to post start a poll, and nobody can edit it, as
-//! in Discord.
+//! `SEND_POLLS` and the right to post start a poll. Everyone who can read the
+//! channel votes, changes their vote and takes it back until the poll ends. Its
+//! author can end it earlier, and nobody can edit it. All of this is as in
+//! Discord.
 //!
 //! The question is also the text of the message, so a worker from before polls
 //! shows it as an ordinary one. `polls` has one row for each poll, with the
-//! counts. Nothing is written when the time of a poll is over: every worker
-//! looks at its clock.
+//! counts, and `poll_votes` one for each member who voted. So a page reads two
+//! rows for each poll, however many people voted. Nothing is written when the
+//! time of a poll is over: every worker looks at its clock.
 use super::{
-    chat::{exact_key, field, timestamp, Message},
+    changed,
+    chat::{exact_key, field, timestamp, Message, MessageId},
     chat_commands::{Post, TextChannel, TextGrant},
     corrupt,
     dispatch::{member, Context, Feature, MemberCommand},
+    message_changes::Change,
     message_reactions::Emoji,
     schema::optional,
     valid_id,
@@ -23,9 +28,11 @@ use crate::display::showable;
 use intercord_storage::roles;
 use mongodb::bson::{doc, Bson};
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) const POLLS: &str = "polls";
+pub(super) const VOTES: &str = "poll_votes";
 /// Discord's limits.
 const MAX_ANSWERS: usize = 10;
 const MAX_QUESTION: usize = 300;
@@ -34,9 +41,16 @@ const MAX_HOURS: i64 = 32 * 24;
 const HOUR_MS: i64 = 3_600_000;
 
 pub(super) const FEATURE: Feature = Feature {
-    commands: &[member::<PollCreate>()],
-    // Starts empty, and MongoDB creates it with the first poll.
-    collections: &[optional(POLLS, read::polls)],
+    commands: &[
+        member::<PollCreate>(),
+        member::<PollVote>(),
+        member::<PollEnd>(),
+    ],
+    // Both start empty, and MongoDB creates them with the first poll and vote.
+    collections: &[
+        optional(POLLS, read::polls),
+        optional(VOTES, read::poll_votes),
+    ],
 };
 
 /// Start a poll. It is a message, with the limits and the nonce of one.
@@ -67,6 +81,40 @@ request!(
     example: { "session": "b".repeat(64), "channel": "general", "nonce": "n1",
         "question": "Which one?", "answers": [{ "text": "This", "emoji": "👍" }],
         "multiple": false, "hours": 24 }
+);
+
+/// The member's whole choice. None at all takes the vote back. Afterwards the
+/// vote is as the request says, so a repeated one changes nothing.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct PollVote {
+    session: Digest,
+    channel: String,
+    message: MessageId,
+    answers: Vec<i32>,
+}
+
+request!(
+    PollVote,
+    "poll_vote",
+    optional: [],
+    example: { "session": "b".repeat(64), "channel": "general", "message": "msg-1",
+        "answers": [1] }
+);
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct PollEnd {
+    session: Digest,
+    channel: String,
+    message: MessageId,
+}
+
+request!(
+    PollEnd,
+    "poll_end",
+    optional: [],
+    example: { "session": "b".repeat(64), "channel": "general", "message": "msg-1" }
 );
 
 /// What a new poll asks. Its question is the text of the post.
@@ -154,6 +202,66 @@ impl MemberCommand for PollCreate {
         }
         post.write(Some(asked), ctx, &granted)
     }
+}
+
+impl MemberCommand for PollVote {
+    type Input = Self;
+    type Policy = TextChannel;
+    /// The write moves the counter, as for a reaction.
+    const NEEDS_SETTLED: bool = false;
+    const MAY_TAKE_RIGHTS: bool = false;
+
+    fn prepare(mut self) -> Result<(Digest, Self), Failure> {
+        let named = self.answers.len();
+        self.answers.sort_unstable();
+        self.answers.dedup();
+        if !valid_id(&self.channel) || self.answers.len() != named || !known(&self.answers) {
+            return Err(Failure::Invalid);
+        }
+        Ok((self.session, self))
+    }
+
+    fn policy(input: &Self) -> TextChannel {
+        TextChannel::read(&input.channel)
+    }
+
+    fn run(input: &Self, ctx: &mut Context<'_>, _: TextGrant) -> MongoResult<Reply> {
+        ctx.store.vote(ctx.session, input, &ctx.actor.member)
+    }
+}
+
+impl MemberCommand for PollEnd {
+    type Input = Self;
+    type Policy = TextChannel;
+    const NEEDS_SETTLED: bool = false;
+    const MAY_TAKE_RIGHTS: bool = false;
+
+    fn prepare(self) -> Result<(Digest, Self), Failure> {
+        if !valid_id(&self.channel) {
+            return Err(Failure::Invalid);
+        }
+        Ok((self.session, self))
+    }
+
+    /// Reading is enough, as for an edit of one's own message.
+    fn policy(input: &Self) -> TextChannel {
+        TextChannel::read(&input.channel)
+    }
+
+    fn run(input: &Self, ctx: &mut Context<'_>, _: TextGrant) -> MongoResult<Reply> {
+        ctx.store.end_poll(ctx.session, input, &ctx.actor.member)
+    }
+}
+
+/// Whether some poll can have these answers, each named once and in order.
+fn known(ids: &[i32]) -> bool {
+    ids.iter().all(|id| (1..=MAX_ANSWERS as i32).contains(id))
+        && ids.windows(2).all(|pair| pair[0] < pair[1])
+}
+
+/// The place of an answer in the lists of its poll.
+fn place(id: i32) -> usize {
+    id as usize - 1
 }
 
 impl Asked {
@@ -318,14 +426,30 @@ impl Poll {
         self.ended.is_some() || now >= self.ends
     }
 
-    fn shown(&self, now: DateTime) -> MongoResult<Shown> {
+    /// Whether these answers can be somebody's vote.
+    pub(super) fn allows(&self, ids: &[i32]) -> bool {
+        ids.last().is_none_or(|id| place(*id) < self.answers.len())
+            && (self.multiple || ids.len() <= 1)
+    }
+
+    /// Put another vote of the same member in place of the old one.
+    fn replace(&mut self, old: &[i32], new: &[i32]) {
+        for (ids, by) in [(old, -1), (new, 1)] {
+            for id in ids {
+                self.counts[place(*id)] += by;
+            }
+            self.voters += if ids.is_empty() { 0 } else { by };
+        }
+    }
+
+    fn shown(&self, own: &[i32], now: DateTime) -> MongoResult<Shown> {
         let answers = self.answers.iter().zip(&self.counts).zip(1_i32..);
         let answers = answers.map(|((answer, count), id)| ShownAnswer {
             id: id as usize,
             text: answer.text.clone(),
             emoji: answer.emoji.clone(),
             count: *count,
-            me: false,
+            me: own.contains(&id),
         });
         Ok(Shown {
             question: self.question.clone(),
@@ -343,6 +467,18 @@ impl Layout<'_> {
         exact_key(row, self.message_key(channel, seq))?;
         Poll::from_row(row)
     }
+
+    /// The answers in a member's row, of which there is at least one.
+    pub(super) fn voted(&self, row: &Document, key: Document) -> MongoResult<Vec<i32>> {
+        exact_key(row, key)?;
+        let ids = row.get_array("answers").map_err(|_| corrupt())?.iter();
+        let ids = ids.map(|id| id.as_i32().ok_or_else(corrupt));
+        let ids: Vec<_> = ids.collect::<MongoResult<_>>()?;
+        if row.len() != 3 || row.get_datetime("at").is_err() || ids.is_empty() || !known(&ids) {
+            return Err(corrupt());
+        }
+        Ok(ids)
+    }
 }
 
 impl Store<'_> {
@@ -354,6 +490,20 @@ impl Store<'_> {
     ) -> MongoResult<Option<Poll>> {
         let row = self.read(session, POLLS, self.message_key(channel, seq))?;
         row.map(|row| self.poll(&row, channel, seq)).transpose()
+    }
+
+    fn own_vote(
+        &self,
+        session: &mut ClientSession,
+        poll: &Poll,
+        key: &Document,
+    ) -> MongoResult<Vec<i32>> {
+        let Some(row) = self.read(session, VOTES, key.clone())? else {
+            return Ok(Vec::new());
+        };
+        let own = self.voted(&row, key.clone())?;
+        counted(poll, &own)?;
+        Ok(own)
     }
 
     /// Store the poll of a new message.
@@ -371,7 +521,7 @@ impl Store<'_> {
             .insert_one(poll.row(key))
             .session(session)
             .run()?;
-        message.poll = Some(poll.shown(DateTime::now())?);
+        message.poll = Some(poll.shown(&[], DateTime::now())?);
         Ok(())
     }
 
@@ -394,37 +544,53 @@ impl Store<'_> {
         if !stored.asked(&asked.poll(question, message.created)) {
             return Ok(false);
         }
-        message.poll = Some(stored.shown(DateTime::now())?);
+        let key = self.reaction_key(channel, seq, message.author_id.as_str());
+        let own = self.own_vote(session, &stored, &key)?;
+        message.poll = Some(stored.shown(&own, DateTime::now())?);
         Ok(true)
     }
 
-    /// Put the polls below these messages. The same message may be there twice: in
-    /// the page and among what changed.
+    /// Put the polls below these messages, as this member sees them. The same
+    /// message may be there twice: in the page and among what changed.
     pub(super) fn add_polls(
         &self,
         session: &mut ClientSession,
         channel: &str,
+        member: &str,
         mut messages: Vec<(i64, &mut Message)>,
     ) -> MongoResult<()> {
         let sequences: BTreeSet<_> = messages.iter().map(|(seq, _)| *seq).collect();
-        if sequences.is_empty() {
-            return Ok(());
-        }
+        let mut found = |name, keys: Vec<Document>| -> MongoResult<BTreeMap<i64, Document>> {
+            if keys.is_empty() {
+                return Ok(BTreeMap::new());
+            }
+            let rows = self.db.collection::<Document>(name);
+            let mut cursor = rows
+                .find(doc! {"_id":{"$in":keys}})
+                .session(&mut *session)
+                .run()?;
+            let rows = cursor.iter(session).map(|row| {
+                let row = row?;
+                let key = row.get_document("_id").map_err(|_| corrupt())?;
+                Ok((key.get_i64("seq").map_err(|_| corrupt())?, row))
+            });
+            rows.collect()
+        };
         let keys = sequences.iter().map(|seq| self.message_key(channel, *seq));
-        let keys: Vec<_> = keys.collect();
-        let mut cursor = self
-            .db
-            .collection::<Document>(POLLS)
-            .find(doc! {"_id":{"$in":keys}})
-            .session(&mut *session)
-            .run()?;
+        let polls = found(POLLS, keys.collect())?;
+        let keys = polls.keys();
+        let keys = keys.map(|seq| self.reaction_key(channel, *seq, member));
+        let votes = found(VOTES, keys.collect())?;
         let now = DateTime::now();
         let mut shown = BTreeMap::new();
-        for row in cursor.iter(session) {
-            let row = row?;
-            let key = row.get_document("_id").map_err(|_| corrupt())?;
-            let seq = key.get_i64("seq").map_err(|_| corrupt())?;
-            shown.insert(seq, self.poll(&row, channel, seq)?.shown(now)?);
+        for (seq, row) in &polls {
+            let poll = self.poll(row, channel, *seq)?;
+            let own = match votes.get(seq) {
+                Some(row) => self.voted(row, self.reaction_key(channel, *seq, member))?,
+                None => Vec::new(),
+            };
+            counted(&poll, &own)?;
+            shown.insert(*seq, poll.shown(&own, now)?);
         }
         for (seq, message) in &mut messages {
             message.poll = shown.get(seq).cloned();
@@ -432,20 +598,142 @@ impl Store<'_> {
         Ok(())
     }
 
-    /// Erase the poll of a message that is being deleted.
+    /// Erase the poll of a message that is being deleted, with all votes.
     pub(super) fn drop_poll(
         &self,
         session: &mut ClientSession,
         channel: &str,
         seq: i64,
     ) -> MongoResult<()> {
-        self.db
-            .collection::<Document>(POLLS)
+        let polls = self.db.collection::<Document>(POLLS);
+        let gone = polls
             .delete_one(doc! {"_id":self.message_key(channel, seq)})
-            .session(session)
+            .session(&mut *session)
             .run()?;
+        if gone.deleted_count > 0 {
+            let votes = self.db.collection::<Document>(VOTES);
+            votes
+                .delete_many(doc! {"_id":{
+                    "$gt":self.reaction_key(channel, seq, ""),
+                    "$lt":self.reaction_key(channel, seq, Bson::MaxKey)
+                }})
+                .session(session)
+                .run()?;
+        }
         Ok(())
     }
+
+    fn vote(
+        &self,
+        session: &mut ClientSession,
+        request: &PollVote,
+        member: &str,
+    ) -> MongoResult<Reply> {
+        let (channel, MessageId(seq)) = (request.channel.as_str(), request.message);
+        if self.live_row(session, channel, seq)?.is_none() {
+            return Ok(Err(Failure::NotFound));
+        }
+        let Some(mut poll) = self.poll_of(session, channel, seq)? else {
+            return Ok(Err(Failure::NotFound));
+        };
+        if !poll.allows(&request.answers) {
+            return Ok(Err(Failure::Invalid));
+        }
+        let key = self.reaction_key(channel, seq, member);
+        let own = self.own_vote(session, &poll, &key)?;
+        let now = DateTime::now();
+        if own == request.answers {
+            // This retry may be seeing the vote of the same request, also when the
+            // poll has ended since.
+            return answer(&poll, &own, now, self.commit_was_unclear());
+        }
+        if poll.over(now) {
+            return Ok(Err(Failure::Conflict));
+        }
+        if let Some(limit) = self.spend_reaction(session, member, now)? {
+            return Ok(Err(Failure::RateLimited(limit)));
+        }
+        poll.replace(&own, &request.answers);
+        let votes = self.db.collection::<Document>(VOTES);
+        if request.answers.is_empty() {
+            votes
+                .delete_one(doc! {"_id":key})
+                .session(&mut *session)
+                .run()?;
+        } else {
+            let row = doc! {"_id":&key, "answers":request.answers.clone(), "at":now};
+            votes
+                .replace_one(doc! {"_id":&key}, row)
+                .upsert(true)
+                .session(&mut *session)
+                .run()?;
+        }
+        let counts = doc! {"counts":poll.counts.clone(), "voters":poll.voters};
+        self.change_poll(session, (channel, seq), counts, now)?;
+        answer(&poll, &request.answers, now, true)
+    }
+
+    fn end_poll(
+        &self,
+        session: &mut ClientSession,
+        request: &PollEnd,
+        actor: &str,
+    ) -> MongoResult<Reply> {
+        let (channel, MessageId(seq)) = (request.channel.as_str(), request.message);
+        let Some(row) = self.live_row(session, channel, seq)? else {
+            return Ok(Err(Failure::NotFound));
+        };
+        let message = self.message(&row, channel, seq)?;
+        let Some(mut poll) = self.poll_of(session, channel, seq)? else {
+            return Ok(Err(Failure::NotFound));
+        };
+        if message.author_id != actor {
+            return Ok(Err(Failure::Denied));
+        }
+        let own = self.own_vote(session, &poll, &self.reaction_key(channel, seq, actor))?;
+        let now = DateTime::now();
+        if poll.over(now) {
+            return answer(&poll, &own, now, self.commit_was_unclear());
+        }
+        poll.ended = Some(now);
+        self.change_poll(session, (channel, seq), doc! {"endedAt":now}, now)?;
+        answer(&poll, &own, now, true)
+    }
+
+    /// A vote, the end, a deletion and everything that takes a right away move the
+    /// same counter. One of them runs again and sees the other.
+    fn change_poll(
+        &self,
+        session: &mut ClientSession,
+        (channel, seq): (&str, i64),
+        fields: Document,
+        now: DateTime,
+    ) -> MongoResult<()> {
+        let seen = self.counter(session)?;
+        self.advance(session, seen, doc! {"next":1_i64})?;
+        let polls = self.db.collection::<Document>(POLLS);
+        let key = doc! {"_id":self.message_key(channel, seq)};
+        changed(
+            polls
+                .update_one(key, doc! {"$set":fields})
+                .session(&mut *session)
+                .run()?,
+        )?;
+        self.record_change(session, channel, seq, Change::Update, now)
+    }
+}
+
+/// Refuse a vote that the counts of its poll cannot contain.
+fn counted(poll: &Poll, own: &[i32]) -> MongoResult<()> {
+    if poll.allows(own) && own.iter().all(|id| poll.counts[place(*id)] > 0) {
+        return Ok(());
+    }
+    Err(corrupt())
+}
+
+fn answer(poll: &Poll, own: &[i32], now: DateTime, changed: bool) -> MongoResult<Reply> {
+    let poll = poll.shown(own, now)?;
+    Ok(Ok(json!({"ok":true, "changed":changed, "poll":poll})))
 }
 
 #[cfg(test)]

@@ -51,6 +51,11 @@ export class RateLimitedResponse extends Error {
     }
 }
 
+export function limitText({ limited }: RateLimitedResponse) {
+    const seconds = Math.ceil(limited.retryAfterMs / 1000);
+    return `Too many requests. Try again in ${seconds} ${seconds === 1 ? "second" : "seconds"}.`;
+}
+
 // A limit whose end the host did not say, or that is further off than any wait.
 export class UntimedLimitResponse extends Error {}
 

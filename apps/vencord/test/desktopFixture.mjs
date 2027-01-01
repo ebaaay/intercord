@@ -78,7 +78,9 @@ function fixture(t, options = {}) {
         ...options.historyPagination !== undefined && { historyPagination: options.historyPagination === true ? { version: 1 } : options.historyPagination },
         ...options.memberMessages && { memberMessageActions: { version: 1 } },
         ...options.memberPins && { memberPins: { version: 1 } },
+        ...options.memberPolls && { memberPolls: { version: 1 } },
         ...options.memberMentions && { memberMentions: { version: 1 }, memberDirectory: { version: 1 } },
+        ...options.threads && { privateThreads: { version: 1 }, privateThreadNotices: { version: 1 }, forumPagination: { version: 1 }, memberDirectory: { version: 1 } },
         ...options.memberReactions && { memberMessageReactions: { version: 1 } },
         ...options.messageAttachments && { messageAttachments: { version: 1 } },
         ...options.forumPage && { forumPagination: { version: 1 } } };
@@ -334,6 +336,7 @@ function fixture(t, options = {}) {
             return [200, "kickResponse" in options ? options.kickResponse : response];
         }
         if (options.directory && path.startsWith(base + "/directory")) return options.directory({ path, member });
+        if (options.threads && /^\/v1\/communities\/retro\/(?:forums\/general\/)?threads/.test(path)) return options.threads({ path: path.slice(base.length), method, body });
         if (path === base + "/channels") {
             const channels = [{ id: "general", name: "general", category: "Text channels", topic: "", type: "text" }];
             if (options.attachment || options.memberMessages) channels[0].canSend = true;
@@ -469,6 +472,9 @@ function fixture(t, options = {}) {
         }
         if (options.memberPins && path.startsWith(base + "/channels/general/pins")) {
             return options.memberPins({ path, method, body });
+        }
+        if (options.memberPolls && path.startsWith(base + "/channels/general/polls")) {
+            return options.memberPolls({ path: path.slice((base + "/channels/general/polls").length), method, body });
         }
         if (options.memberMessages && path.startsWith(base + "/channels/general/messages")) {
             return options.memberMessages({ path: path.slice((base + "/channels/general/messages").length), method, body, member });

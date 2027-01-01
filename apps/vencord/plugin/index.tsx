@@ -34,7 +34,8 @@ import { bindChannelView, channelExperimentPatch } from "./ChannelView";
 import { bindGuildMenu, openGuildMenu } from "./GuildMenu";
 import { returnToRow } from "./rowFocus";
 import type { Reads } from "./memberReads";
-import { hasUnreadBadge, subscribeUnreadBadges } from "./unreadBadge";
+import { subscribePlaces, wantedPlace } from "./openPlace";
+import { hasUnreadBadge, mentionBadge, mentionCount, mentionLabel, subscribeUnreadBadges } from "./unreadBadge";
 import { CommunityIcon, forgetIcon } from "./CommunityIcon";
 import { Accounts } from "./Accounts";
 import { mayLeave, settingsFor } from "./SettingsScreen";
@@ -239,6 +240,7 @@ function serverMenu(event: MouseEvent, pin: Pin) {
 
 function Icon({ accountId, pin, active, open }: { accountId: string; pin: Pin; active: boolean; open: () => void; }) {
     const unread = React.useSyncExternalStore(subscribeUnreadBadges, () => hasUnreadBadge(accountId, pin.address));
+    const mentions = React.useSyncExternalStore(subscribeUnreadBadges, () => mentionBadge(accountId, pin.address));
     const label = pin.name + " · Intercord · " + pin.address;
     // Join Discord's rail list. Its arrow keys would otherwise skip this server.
     const item = useRailItem("intercord-" + pin.address);
@@ -247,13 +249,14 @@ function Icon({ accountId, pin, active, open }: { accountId: string; pin: Pin; a
             <Tooltip text={label} position="right">
                 {props => (
                     <button {...props} {...item} role="treeitem" className="ic-rail-icon" aria-label={label} aria-selected={active}
-                        aria-description={unread ? "Unread messages" : undefined} data-unread={unread || undefined} onClick={open}
+                        aria-description={mentions ? mentionLabel(mentions) : unread ? "Unread messages" : undefined} data-unread={unread || undefined} onClick={open}
                         onFocus={() => { props.onFocus?.(); item.onFocus?.(); }}
                         onContextMenu={event => serverMenu(event, pin)}>
                         <CommunityIcon rail account={accountId} address={pin.address} name={pin.name} />
                         <svg aria-hidden="true" viewBox="0 0 16 16">
                             <path d="M4 12 12 4M5 4h7v7" fill="none" stroke="currentColor" strokeWidth="2" />
                         </svg>
+                        {mentions > 0 && <span className="ic-mention-count" aria-hidden="true">{mentionCount(mentions)}</span>}
                     </button>
                 )}
             </Tooltip>
@@ -288,6 +291,11 @@ function Rail({ entries }: { entries: ReactNode[]; }) {
     }, [pins, address, accountId]);
     useLayoutEffect(close, [location, close]);
     useLayoutEffect(() => keepOnlyAccount(accountId || undefined), [accountId]);
+    // A clicked alert opens its community. That view then opens the channel.
+    useLayoutEffect(() => subscribePlaces(() => {
+        const place = wantedPlace();
+        if (place?.accountId === accountId && pins.some(pin => pin.address === place.address)) select(place.address);
+    }), [accountId, pins]);
     useLayoutEffect(() => { if (!active) close(); }, [!!active, close]);
     return <>
         {interleave(entries, pins, pin => <Icon key={"intercord:" + pin.address} accountId={accountId} pin={pin}

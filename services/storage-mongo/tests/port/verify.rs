@@ -86,6 +86,14 @@ pub fn populate(fixture: &Fixture) -> Port {
     );
     let inline = send(inline)["attachment"]["id"].clone();
     let inline = name_by_content(&db, &inline);
+    send(attachment_upload(
+        "early",
+        "general",
+        &test_nonce(),
+        "p.png",
+        "image/png",
+        &png(640, 480),
+    ));
     drop(port);
     // An upload in a channel where nobody has posted yet.
     sound(fixture);
@@ -103,6 +111,10 @@ pub fn populate(fixture: &Fixture) -> Port {
     let mut join = proof(&cara, "cara", Some(0));
     join["invite"] = json!(hash("an invite"));
     send(join);
+    // A private thread of a text channel, while everybody may start one.
+    let mut hidden = forum_post("bob", "general", &test_nonce(), "Private", &[], CONTENT);
+    hidden["visibility"] = json!("private");
+    let hidden = send(hidden)["thread"]["id"].clone();
     // Eve leaves, joins again and leaves.
     send(json!({"op":"leave","session":hash("eve")}));
     send(proof(&eve, "eve-2", Some(2)));
@@ -165,12 +177,18 @@ pub fn populate(fixture: &Fixture) -> Port {
         send(with_file);
     }
 
-    send(super::polls::poll(
-        "ann",
-        "general",
-        &test_nonce(),
-        &["a", "b"],
-    ));
+    // Two polls: bob and cara vote in both, once for two answers, and one ends.
+    for (multiple, choices) in [(false, [&[1][..], &[2]]), (true, [&[1, 3], &[3]])] {
+        let mut asked = super::polls::poll("ann", "general", &test_nonce(), &["a", "b", "c"]);
+        asked["multiple"] = json!(multiple);
+        let message = send(asked)["message"]["id"].as_str().unwrap().to_owned();
+        for (seed, answers) in ["bob", "cara"].into_iter().zip(choices) {
+            send(super::polls::vote(seed, &message, answers));
+        }
+        if multiple {
+            send(super::polls::end("ann", &message));
+        }
+    }
 
     // The last change in this channel is one that left a receipt.
     let last = send(say("ann", "general", "v9", "A draft"))["message"]["id"].clone();
@@ -219,6 +237,18 @@ pub fn populate(fixture: &Fixture) -> Port {
         "private",
     ));
 
+    // The owner brings a guest into the private thread and closes invitations.
+    send(
+        json!({"op":"thread_member","session":hash("ann"),"thread":hidden,"member":cara,
+        "generation":1,"present":true,"request_id":"guest"}),
+    );
+    send(
+        json!({"op":"forum_update","session":hash("ann"),"thread":hidden,"invitable":false,
+        "nonce":test_nonce()}),
+    );
+    let hidden = hidden.as_str().unwrap();
+    send(forum_reply("ann", hidden, &test_nonce(), CONTENT));
+
     // One channel is deleted. In the other one, messages are answered, edited
     // and deleted, by their author and by the owner.
     let create = |name: &str| {
@@ -226,6 +256,12 @@ pub fn populate(fixture: &Fixture) -> Port {
         "parent":null,"request_id":name})
     };
     let gone = send(create("gone"))["channel"].clone();
+    let webhook = |channel: &str, name: &str| {
+        json!({"op":"webhook_create","session":hash("ann"),"channel":channel,"name":name,
+        "request_id":name})
+    };
+    // It goes with its channel.
+    send(webhook(gone.as_str().unwrap(), "Short"));
     send(
         json!({"op":"delete_channel","session":hash("ann"),"channel":gone,"name":"gone",
         "request_id":"delete-gone"}),
@@ -291,6 +327,18 @@ pub fn populate(fixture: &Fixture) -> Port {
         send(super::community_icon::set("ann", from, Some(to), to));
     }
 
+    // One emoji is renamed, and another one is removed.
+    let picture = super::custom_emoji::still("one");
+    let add = |name: &str| super::custom_emoji::add("ann", name, &picture, name);
+    let kept = send(add("kept"))["emoji"].clone();
+    let gone = send(add("gone"))["emoji"].clone();
+    for request in [
+        super::custom_emoji::rename("ann", kept.as_str().unwrap(), "kept", "named", "e-1"),
+        super::custom_emoji::remove("ann", gone.as_str().unwrap(), "e-2"),
+    ] {
+        send(request);
+    }
+
     let mut named = proof(&bob, "bob-named", None);
     named["profile"] = json!({"username":"bob.b","global_name":"Bob the Builder"});
     send(named);
@@ -299,6 +347,15 @@ pub fn populate(fixture: &Fixture) -> Port {
     let helper = send(role_create("ann", "Helper", "1"))["role"].clone();
     send(role_update("ann", &helper, json!({"name":"Guide"}), "2"));
     let other = send(role_create("ann", "Other", "3"))["role"].clone();
+    // One gets a picture and then an emoji. The other one's goes with its role.
+    for (role, from, to, request) in [
+        (&helper, None, "guide", "8"),
+        (&helper, Some("guide"), "🎉", "9"),
+        (&other, None, "other", "10"),
+    ] {
+        let role = role["id"].as_str().unwrap();
+        send(super::role_icons::set("ann", role, from, Some(to), request));
+    }
     send(role_delete("ann", &other, "4"));
 
     // The roles change places, and Cara gets one of them and loses it again.
@@ -316,6 +373,34 @@ pub fn populate(fixture: &Fixture) -> Port {
     for (revision, word) in [(0, "bad"), (1, "worse")] {
         let rules = json!([super::automod::words(&[word])]);
         send(super::automod::save("ann", revision, word, rules));
+    }
+
+    // Two webhooks stay, one of them with another name and channel. One is
+    // deleted.
+    send(webhook("general", "Builds"));
+    let moved = send(webhook("general", "Alerts"))["webhook"].clone();
+    send(
+        json!({"op":"webhook_update","session":hash("ann"),"webhook":moved,"request_id":"moved",
+        "changes":{"name":{"from":"Alerts","to":"Alarms"},"channel":{"from":"general","to":news}}}),
+    );
+    let ended = send(webhook("general", "Ended"))["webhook"].clone();
+    send(json!({"op":"webhook_delete","session":hash("ann"),"webhook":ended,"request_id":"ended"}));
+
+    // An event that somebody changed and two look forward to, and one that was cancelled.
+    let party = scheduled_events::outside("Party", DateTime::now().timestamp_millis() + 86_400_000);
+    let event = send(scheduled_events::create("ann", &party, "event-1"))["event"].clone();
+    let event = event.as_str().unwrap();
+    let gone = send(scheduled_events::create("ann", &party, "event-2"))["event"].clone();
+    let gone = gone.as_str().unwrap();
+    let mut later = party.clone();
+    later["end"] = json!(party["end"].as_i64().unwrap() + 1);
+    for request in [
+        scheduled_events::update("ann", event, (1, "scheduled"), &later, "event-3"),
+        scheduled_events::interest("bob", event, true),
+        scheduled_events::interest("cara", event, true),
+        scheduled_events::update("ann", gone, (1, "cancelled"), &party, "event-4"),
+    ] {
+        send(request);
     }
 
     // One invite that works, and one that was revoked.
@@ -469,7 +554,7 @@ fn spoil(
 
 /// The same for each matching row on its own.
 #[track_caller]
-fn spoil_each(
+pub fn spoil_each(
     fixture: &Fixture,
     db: &Database,
     name: &str,
@@ -503,7 +588,7 @@ fn a_community_in_use_is_sound() {
     unchecked(verify(&fixture), "This community does not exist.");
     assert!(fixture.open(COMMUNITY, "Retro Games"));
     // Nobody has joined yet.
-    assert!(sound(&fixture).starts_with("Checked 8 rows and 0 attachment files."));
+    assert!(sound(&fixture).starts_with("Checked 10 rows and 0 attachment files."));
     let mut port = populate(&fixture);
     let db = fixture.database();
     for collection in collections() {
@@ -679,6 +764,7 @@ fn each_kind_of_damage_is_found() {
             rows[0].insert("extra", 1);
         });
         let unrecorded = [
+            "attachment_dimensions",
             "audit_log",
             "community_icons",
             "invites",
@@ -687,10 +773,11 @@ fn each_kind_of_damage_is_found() {
             "message_mentions",
             "message_search",
             "ownership_consents",
-            "polls",
+            "private_audit_log",
             "proofs",
             "reaction_limits",
             "read_states",
+            "role_icons",
         ];
         // Reactions come and go, so nothing says that all of them are lost.
         // The word index is made anew from the messages.
@@ -726,9 +813,12 @@ fn each_kind_of_damage_is_found() {
                 || found.get_str("event") == Ok("settings_changed")
                 || found.get_str("event") == Ok("channel_changed")
                 || found.get_str("event") == Ok("role_changed")
+                // This webhook went with its channel.
+                || found.get_document("_id").unwrap().get_str("request") == Ok("Short")
                 || found.get_str("event") == Ok("member_role_changed")
                 // A picture that was replaced since. Losing its row is a note.
                 || found.get_str("event") == Ok("icon_changed") && found.is_null("before")
+                || found.get_str("event") == Ok("role_icon_changed") && found.is_null("before")
                 // Only the message counter showed these, before forum numbers
                 // followed the clock.
                 || found.get_str("event") == Ok("reactions_removed")
@@ -1009,11 +1099,14 @@ fn each_kind_of_damage_is_found() {
 
     // What upgrades did. The worker refuses to start as well.
     let upgrades = db.collection::<Document>("upgrades");
-    let finished = upgrades.find_one(doc! {}).run().checked().unwrap();
+    let steps = upgrades.find(doc! {}).run().checked();
+    let mut steps: Vec<_> = steps.map(Checked::checked).collect();
+    let finished = steps.remove(0);
     let change = |row: Option<Document>| {
         upgrades.delete_many(doc! {}).run().checked();
         if let Some(row) = row {
             upgrades.insert_one(row).run().checked();
+            upgrades.insert_many(&steps).run().checked();
         }
         verify(&fixture)
     };
@@ -1222,6 +1315,7 @@ fn changed_details_are_found() {
         "messages",
         "nonces",
         "outbox",
+        "poll_votes",
         "polls",
     ] {
         let problem = format!("{collection}: rows that the worker cannot read: 1");
@@ -1291,7 +1385,7 @@ fn changed_details_are_found() {
     for (name, problem, lost) in [
         (
             "forum_messages",
-            "forum_messages: first messages that are missing: 3",
+            "forum_messages: first messages that are missing: 4",
             &starter as &dyn Fn(&Document) -> bool,
         ),
         (
@@ -1308,7 +1402,7 @@ fn changed_details_are_found() {
         ),
         (
             "members",
-            "forum_threads: threads of an unknown member: 1",
+            "forum_threads: threads of an unknown member: 2",
             &bobs,
         ),
         (
@@ -1415,7 +1509,9 @@ fn changed_details_are_found() {
 
     // Uploads: two in files, one of them with an ID of its own.
     let whole = |row: &Document| row.contains_key("filename");
-    let posted = |row: &Document| whole(row) && row.get_str("filename") != Ok("c.txt");
+    let waiting = ["c.txt", "p.png"];
+    let posted =
+        |row: &Document| whole(row) && !waiting.contains(&row.get_str("filename").unwrap());
     let shown = "attachments: uploads that differ from their message";
     each("attachments", shown, &posted, &set("filename", "x".into()));
     each(
@@ -1498,6 +1594,7 @@ fn changed_details_are_found() {
     });
     changed_messages(&fixture, &db);
     changed_settings(&fixture, &db);
+    changed_events(&fixture, &db);
     let role = event("role_changed");
     let unreadable = "audit: rows that the worker cannot read: 1";
     for (field, value) in [
@@ -1633,6 +1730,103 @@ fn changed_details_are_found() {
         created(row) && row.get_document("_id").unwrap().get_str("request") == Ok("keep")
     };
     each("audit", gone, &kept, &set("actorGeneration", 9_i64.into()));
+    // Webhooks, compared with the requests that changed them.
+    {
+        let differs = "webhooks: webhooks that differ from the audit history: 1";
+        each("webhooks", differs, &all, &set("name", "Other".into()));
+        each("webhooks", differs, &all, &set("channel", "help".into()));
+        // The list would send people to the tokens of the wrong member.
+        each(
+            "webhooks",
+            differs,
+            &all,
+            &set("creator", member('b').into()),
+        );
+        // An old row came back, with a name and channel that it once had.
+        let renamed = |row: &Document| row.get_str("name") == Ok("Alarms");
+        each("webhooks", differs, &renamed, &|row| {
+            row.insert("name", "Alerts");
+            row.insert("channel", "general");
+        });
+        let unknown = "webhooks: webhooks by an unknown member: 1";
+        each(
+            "webhooks",
+            unknown,
+            &all,
+            &set("creator", member('z').into()),
+        );
+        let unreadable_hook = "webhooks: rows that the worker cannot read: 1";
+        for (field, value) in [
+            ("name", Bson::from(" ")),
+            ("creator", "x".into()),
+            ("digest", "x".into()),
+            (
+                "digest",
+                Binary {
+                    subtype: BinarySubtype::Generic,
+                    bytes: vec![7; 31],
+                }
+                .into(),
+            ),
+            ("createdAt", 1.into()),
+        ] {
+            each("webhooks", unreadable_hook, &all, &set(field, value));
+        }
+        let full = "webhooks: channels with more than 15 webhooks: 1";
+        spoil(&fixture, &db, "webhooks", full, |rows| {
+            for n in 0..15 {
+                let mut another = rows[0].clone();
+                set_key("webhook", &format!("webhook-{n:032x}"))(&mut another);
+                rows.push(another);
+            }
+        });
+        let missing = "webhooks: webhooks that are missing: 2";
+        spoil(&fixture, &db, "webhooks", missing, |rows| rows.clear());
+        let hooks = db.collection::<Document>("audit");
+        let hooked = |action: &str| {
+            let row = hooks.find_one(doc! {"event":"webhook_changed","action":action});
+            row.run().checked().unwrap()
+        };
+        let ended = hooked("deleted").get_str("target").unwrap().to_owned();
+        spoil(
+            &fixture,
+            &db,
+            "webhooks",
+            "webhooks: webhooks that were deleted: 1",
+            |rows| {
+                let mut back = rows[0].clone();
+                set_key("webhook", &ended)(&mut back);
+                rows.push(back);
+            },
+        );
+        let lost = "audit: changes of webhooks that are missing: 1";
+        spoil(&fixture, &db, "audit", lost, |rows| {
+            rows.retain(|row| row.get_document("_id").unwrap().get_str("request") != Ok("Builds"));
+        });
+        // Only a renewal is left of a webhook that works. It was not deleted.
+        let builds = |row: &Document| {
+            row.get_str("event") == Ok("webhook_changed")
+                && row.get_document("_id").unwrap().get_str("request") == Ok("Builds")
+        };
+        each("audit", lost, &builds, &|row| {
+            row.insert("action", "renewed");
+            row.insert("before", row.get("after").unwrap().clone());
+        });
+        let gone = hooks.find_one(doc! {"event":"webhook_changed","_id.request":"Short"});
+        let gone = gone.run().checked().unwrap();
+        let row = gone.get_document("after").unwrap();
+        let left = doc! {"_id":{"origin":ORIGIN,"community":COMMUNITY,
+            "webhook":gone.get_str("target").unwrap()},
+        "channel":row.get_str("channel").unwrap(),"name":"Short",
+        "digest":Binary { subtype: BinarySubtype::Generic, bytes: vec![7; 32] },
+        "creator":member('a'),"createdAt":DateTime::now()};
+        let rows = db.collection::<Document>("webhooks");
+        rows.insert_one(&left).run().checked();
+        assert!(sound(&fixture).contains("Note webhooks: webhooks that an older worker left"));
+        let left = doc! {"_id":left.get("_id")};
+        assert_eq!(rows.delete_one(left).run().checked().deleted_count, 1);
+    }
+
     let differs = "bans: bans that differ from their receipt";
     each("bans", differs, &all, &set("actor", member('c').into()));
     each("bans", differs, &all, &set("reason", "other".into()));
@@ -2011,21 +2205,66 @@ fn changed_messages(fixture: &Fixture, db: &Database) {
     };
     spoil_each(fixture, db, mentions, gone, |_| true, change);
 
-    // Polls: each is asked by its message.
-    let polls = "polls";
-    let differ = "polls: polls that differ from their message: 1";
-    spoil(fixture, db, polls, differ, |rows| {
-        rows[0].insert("question", "Another one?");
+    let gone = "attachment_dimensions: dimensions of a file that is gone: 1";
+    spoil(fixture, db, "attachment_dimensions", gone, |rows| {
+        let id = rows[0].get_document_mut("_id").unwrap();
+        id.insert("attachment", format!("att-{}", hash("x")));
     });
-    let gone = "polls: polls of a message that is gone: 1";
-    spoil(fixture, db, polls, gone, |rows| {
-        let key = rows[0].get_document_mut("_id").unwrap();
-        key.insert("seq", 40_i64);
+
+    // Polls: the counts, the votes and the message with the question.
+    let (polls, votes) = ("polls", "poll_votes");
+    let each = |name: &str, problem: &str, change: &dyn Fn(&mut Document)| {
+        spoil_each(fixture, db, name, problem, |_| true, change);
+    };
+    each(
+        polls,
+        "polls: counts that differ from the votes: 1",
+        &|row| {
+            let counts = row.get_array_mut("counts").unwrap();
+            counts.rotate_left(1);
+        },
+    );
+    each(
+        polls,
+        "polls: polls that differ from their message: 1",
+        &|row| {
+            row.insert("question", "Another one?");
+        },
+    );
+    let renumber = |row: &mut Document| {
+        row.get_document_mut("_id").unwrap().insert("seq", 40_i64);
+    };
+    each(
+        polls,
+        "polls: polls of a message that is gone: 1",
+        &renumber,
+    );
+    each(polls, "poll_votes: votes without their poll: 1", &renumber);
+    each(votes, "poll_votes: votes without their poll: 1", &renumber);
+    each(
+        votes,
+        "poll_votes: votes that the poll does not allow: 1",
+        &|row| {
+            row.insert("answers", vec![1, 4]);
+        },
+    );
+    each(votes, "poll_votes: votes of an unknown member: 1", &|row| {
+        row.get_document_mut("_id")
+            .unwrap()
+            .insert("member", member('z'));
     });
-    let bad = format!("{polls}: {unreadable}: 1");
-    spoil(fixture, db, polls, &bad, |rows| {
-        rows[0].insert("voters", 9_i64);
-    });
+    for (name, field, value) in [
+        (polls, "voters", Bson::from(9_i64)),
+        (polls, "endedAt", 1.into()),
+        (votes, "answers", Vec::<i32>::new().into()),
+        (votes, "at", 1.into()),
+        (votes, "more", 1.into()),
+    ] {
+        let problem = format!("{name}: {unreadable}: 1");
+        each(name, &problem, &|row| {
+            row.insert(field, value.clone());
+        });
+    }
 
     // Files that a deletion withdrew, and who may open the others.
     let withdrawn = |row: &Document| row.get_bool("revoked") == Ok(true);
@@ -2105,6 +2344,64 @@ fn changed_messages(fixture: &Fixture, db: &Database) {
     let others = |row: &Document| !bob(row);
     spoil_each(fixture, db, "read_states", left, others, |row| {
         row.insert("revision", 1_i64);
+    });
+}
+
+/// Events, compared with their receipts, the members and the channels.
+fn changed_events(fixture: &Fixture, db: &Database) {
+    let events = "scheduled_events";
+    let unreadable = "rows that the worker cannot read";
+    let zoe = || Bson::from(vec![member('z')]);
+    for (problem, field, value) in [
+        (
+            "events that name an unknown member",
+            "creator",
+            member('z').into(),
+        ),
+        ("events that name an unknown member", "interested", zoe()),
+        (
+            "events that differ from their last change",
+            "revision",
+            1_i64.into(),
+        ),
+        (
+            "events that differ from their last change",
+            "status",
+            "active".into(),
+        ),
+        (unreadable, "status", "completed".into()),
+        (unreadable, "creator", "x".into()),
+        (unreadable, "revision", 2.into()),
+        (
+            unreadable,
+            "interested",
+            vec![member('c'), member('b')].into(),
+        ),
+    ] {
+        let problem = format!("{events}: {problem}: 1");
+        spoil(fixture, db, events, &problem, |rows| {
+            rows[0].insert(field, value.clone());
+        });
+    }
+    let detail = |problem: &str, changes: &[(&str, Bson)]| {
+        let problem = format!("{events}: {problem}: 1");
+        spoil(fixture, db, events, &problem, |rows| {
+            let details = rows[0].get_document_mut("details").unwrap();
+            for (field, value) in changes {
+                details.insert(*field, value.clone());
+            }
+        });
+    };
+    let differ = "events that differ from their last change";
+    detail(differ, &[("name", "Another party".into())]);
+    detail(unreadable, &[("channel", "nowhere".into())]);
+    let elsewhere = [("channel", "nowhere".into()), ("location", Bson::Null)];
+    detail("events in an unknown channel", &elsewhere);
+    let missing = "scheduled_events: events that are missing: 1";
+    spoil(fixture, db, events, missing, Vec::clear);
+    let gap = "audit: changes of events that are missing: 1";
+    spoil(fixture, db, "audit", gap, |rows| {
+        rows.retain(|row| row.get_document("_id").unwrap().get_str("request") != Ok("event-1"));
     });
 }
 
