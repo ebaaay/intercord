@@ -71,7 +71,7 @@ impl GatewayCommand for ChannelReaders {
             return Err(Failure::Invalid);
         }
         store.stored_nothing();
-        let grants = worker.live(&self.sessions);
+        let grants = worker.live(store, &self.sessions)?;
         let people: BTreeSet<_> = grants
             .iter()
             .flatten()
