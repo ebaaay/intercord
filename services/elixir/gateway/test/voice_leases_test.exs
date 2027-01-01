@@ -324,6 +324,12 @@ defmodule Intercord.Gateway.VoiceLeasesTest do
     assert_receive {:DOWN, ^ref, _, _, _}
     assert map_size(:sys.get_state(VoiceLeases).subscribers) == 0
 
+    # A second snapshot does not double the events.
+    for _ <- 1..2, do: {:ok, _, _} = VoiceLeases.subscribe(@scope)
+    :ok = VoiceLeases.cancel_authority(@scope)
+    assert_received {:voice_cancel, _}
+    refute_received {:voice_cancel, _}
+
     lease = admit(@scope, "session-a", 1_000)
     {:ok, _, server} = VoiceLeases.subscribe(@scope)
     monitor = Process.monitor(server)

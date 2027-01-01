@@ -2,7 +2,7 @@
 
 This service forwards voice audio between the members of a room on one Intercord host. It is one small process with one thread, built on [str0m](https://github.com/algesten/str0m). The [protocol document](../../docs/sfu-protocol.md) defines what it accepts and guarantees, and the [voice contract](../../docs/voice-chat.md) defines the system around it.
 
-**It is not part of a working voice feature yet.** The gateway does not connect to it, and no TURN server or client audio is in place.
+**It is not part of a working voice feature yet.** The gateway can connect to it, but no client can ask for a seat, and no TURN server or client audio is in place.
 
 ## Run it
 
@@ -38,6 +38,8 @@ target/release/intercord-sfu /etc/intercord/sfu.json
 - `public_key` is the unpadded base64url form of `Intercord.Gateway.VoiceGrant.public_key/1`. It is not secret, but whoever can change it can admit anyone.
 - `limits` is optional.
 
+Then set `INTERCORD_SFU_SOCKET=/run/intercord-sfu/control.sock` for the gateway and restart it. Without this setting the gateway never connects. The setting does not turn on voice for members.
+
 ## Check it
 
 ```sh
@@ -45,6 +47,8 @@ cargo fmt --all -- --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 ```
+
+`services/elixir/gateway/test/voice_sfu_service_test.exs` runs the gateway's side against the program. Build it with `cargo build --locked`, set `INTERCORD_TEST_SFU` to the absolute path of `target/debug/intercord-sfu` and run `mix test test/voice_sfu_service_test.exs` in `services/elixir/gateway`.
 
 The tests start the service and connect real WebRTC clients to it over loopback UDP. str0m plays the client. On Windows a loopback TCP connection replaces the Unix socket, and the tests of the program itself are skipped.
 
