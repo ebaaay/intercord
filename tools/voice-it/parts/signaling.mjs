@@ -2,6 +2,7 @@
 // each client. The page reaches it only through the calls of native.ts, here carried by the harness.
 import { spawn } from "node:child_process";
 import { generateKeyPairSync, randomBytes, randomUUID, sign } from "node:crypto";
+import { lookup } from "node:dns";
 import { EventEmitter } from "node:events";
 import { chownSync, mkdirSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
@@ -11,6 +12,7 @@ import { createInterface } from "node:readline";
 import { json } from "node:stream/consumers";
 import { fileURLToPath } from "node:url";
 import { admissionKey, as, COMMUNITY, GATEWAY_GROUP, GATEWAY_USER, ISSUER, ORIGIN } from "../lib/host.mjs";
+import { TURN_ADDRESS } from "../lib/net.mjs";
 import { deadline, sleep, until } from "../lib/util.mjs";
 
 const hooks = registerHooks({
@@ -99,6 +101,9 @@ export default function createSignaling({ turnSecret, turnUrls, work, log }, sfu
                 throw new ({ 401: UnauthorizedResponse, 403: ForbiddenResponse }[answer.status] ?? UnavailableResponse)(`HTTP ${answer.status}`,
                     ["kicked", "banned"].includes(answer.body?.code) ? answer.body.code : undefined);
             },
+            // The relay of this harness has a private address. Only it gets through, and only here.
+            turnLookup: (host, options, done) => lookup(host, options, (error, found) =>
+                error || !found.every(({ address }) => address === TURN_ADDRESS) ? done(new Error("Not the relay"), []) : done(null, found)),
             voice(_origin, path, credential, signal, handlers) {
                 window.bearers.add(window.bearer = credential);
                 const seen = { joined: undefined, resumed: undefined, readies: 0, closed: undefined };

@@ -31,6 +31,7 @@ import { type FailureReason, SignInFailure } from "./signInFailure";
 import { createUploads } from "./uploads";
 import { createVoiceLine, type VoiceLine, type VoiceSocket, type VoiceSocketHandlers } from "./voiceBridge";
 import type { VoiceSeat } from "./voiceSignal";
+import { createTurnCheck } from "./voiceTurn";
 
 type CommunityLocation = { domain: string; origin: string; id: string; name: string; };
 // `issuer` is the sign-in service the person will use. The lab has none to name.
@@ -743,7 +744,7 @@ export function createDesktopMembership(driver: Driver) {
             const session = owner?.session;
             if (!owner || !session?.target.voice || session.status().state !== "active") throw new Error("No voice here");
             endCall(sender);
-            calls.set(sender, { key, session, line: createVoiceLine(channelId, seat, session.voice) });
+            calls.set(sender, { key, session, line: createVoiceLine(channelId, seat, session.voice, createTurnCheck(driver.turnLookup)) });
         },
         call(sender: Sender, key: string): VoiceLine | undefined {
             const call = calls.get(sender);

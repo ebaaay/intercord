@@ -24,6 +24,8 @@ const memberPattern = /^m_[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;
 /** 32 random bytes. The last character has only sixteen canonical values. */
 const tokenPattern = /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;
 const turnUrlPattern = /^(turns?):([a-z0-9.-]{1,253}):([1-9][0-9]{0,4})\?transport=(udp|tcp)$/;
+/** Only from the main process, which puts checked addresses in place of names. */
+const turnUrl6Pattern = /^turn:\[[0-9a-f:.]{2,45}\]:([1-9][0-9]{0,4})\?transport=(udp|tcp)$/;
 const hostLabelPattern = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
 const turnUsernamePattern = /^[0-9]{10}:[A-Za-z0-9_-]{1,64}$/;
 const turnCredentialPattern = /^[A-Za-z0-9+/=_-]{16,128}$/;
@@ -130,9 +132,9 @@ function validTurnUrl(value: unknown): boolean {
         parts[2].split(".").every(label => hostLabelPattern.test(label));
 }
 
-function validTurn(value: unknown, leaseMs: number): boolean {
+function validTurn(value: unknown, leaseMs: number, checked: boolean): boolean {
     return exact(value, ["urls", "username", "credential", "expires_in_ms"]) &&
-        uniqueList(value.urls, 1, MAX_TURN_URLS, validTurnUrl) &&
+        uniqueList(value.urls, 1, checked ? 2 * MAX_TURN_URLS : MAX_TURN_URLS, url => validTurnUrl(url) || checked && matches(url, turnUrl6Pattern)) &&
         matches(value.username, turnUsernamePattern) && matches(value.credential, turnCredentialPattern) &&
         integer(value.expires_in_ms, 1, leaseMs);
 }
@@ -161,7 +163,7 @@ function validCandidate(value: Record<string, unknown>): boolean {
         (!optional.includes("sdp_mline_index") || integer(value.sdp_mline_index, 0, MAX_VOICE_SLOTS));
 }
 
-function validBody(value: Record<string, unknown>, from: keyof VoiceSignals): boolean {
+function validBody(value: Record<string, unknown>, from: keyof VoiceSignals, checked: boolean): boolean {
     const fields = (...keys: string[]) => exact(value, ["version", "seq", "type", ...keys]);
     if (typeof value.type !== "string") return false;
     switch (`${from} ${value.type}`) {
@@ -185,7 +187,7 @@ function validBody(value: Record<string, unknown>, from: keyof VoiceSignals): bo
             return fields();
         case "gateway ready":
             return fields("expires_in_ms", "resumed", "resume_token", "turn") && typeof value.resumed === "boolean" && matches(value.resume_token, tokenPattern) &&
-                integer(value.expires_in_ms, 1, MAX_LEASE_MS) && validTurn(value.turn, value.expires_in_ms);
+                integer(value.expires_in_ms, 1, MAX_LEASE_MS) && validTurn(value.turn, value.expires_in_ms, checked);
         case "gateway participants":
             return fields("set", "left") && validParticipants(value.set, value.left);
         case "gateway speaking":
@@ -263,9 +265,9 @@ function jsonArrayEnd(value: string, start: number, depth: number): number {
 /**
  * Decode one text frame. `from` is the sender and `seq` the next number expected
  * from it: 1 for its first frame, then one more each time. Close the connection
- * on any error.
+ * on any error. `checked` is for the page, whose frames come from the main process.
  */
-export function parseVoiceSignalJson<From extends keyof VoiceSignals>(value: unknown, from: From, seq: number): VoiceSignals[From] {
+export function parseVoiceSignalJson<From extends keyof VoiceSignals>(value: unknown, from: From, seq: number, checked = false): VoiceSignals[From] {
     if (typeof value !== "string" || value === "" || !fits(value, MAX_VOICE_SIGNAL_BYTES)) invalid();
     const end = jsonValueEnd(value, whitespace(value, 0), 0);
     if (whitespace(value, end) !== value.length) invalid();
@@ -273,6 +275,6 @@ export function parseVoiceSignalJson<From extends keyof VoiceSignals>(value: unk
     // The gateway has no negative zero.
     try { parsed = JSON.parse(value, (_, item: unknown) => item === 0 ? 0 : item); } catch { invalid(); }
     if (!record(parsed) || parsed.version !== 1 || !integer(seq, 1, Number.MAX_SAFE_INTEGER) ||
-        parsed.seq !== seq || !validBody(parsed, from)) invalid();
+        parsed.seq !== seq || !validBody(parsed, from, checked)) invalid();
     return parsed as unknown as VoiceSignals[From];
 }

@@ -5,7 +5,7 @@ import { X509Certificate } from "node:crypto";
 
 import type { Connection } from "../plugin/chat";
 import { identify } from "../plugin/desktopIdentity";
-import { memberSocket, requestJson, TIMEOUT_MS } from "../plugin/hostTransport";
+import { memberSocket, publicLookup, requestJson, TIMEOUT_MS } from "../plugin/hostTransport";
 import type { IdentityLab } from "../plugin/identityLab";
 import { readCommunityIcon } from "../plugin/nativeCommunityIcon";
 import { ENDS_VOICE_MS, type MemberRequest, voiceHeader } from "../plugin/membershipFeature";
@@ -108,7 +108,8 @@ function createRoute(lab: TestPins): MemberRoute {
                 ca: gateway.ca, servername: LAB_HOST,
                 headers: { Authorization: `Bearer ${credential}`, Host: LAB_HOST }
             }, signal, handlers);
-        }
+        },
+        turnLookup: publicLookup
     };
 }
 

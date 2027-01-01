@@ -12,7 +12,7 @@ const refused = { frames: [""], closed: true };
 
 // The page's side has its own numbers, as the engine does.
 function call(t, open) {
-    mock.timers.enable({ apis: ["setTimeout"] });
+    mock.timers.enable({ apis: ["setTimeout", "Date"] });
     t.after(() => mock.timers.reset());
     const sockets = [];
     const line = createVoiceLine("lounge", "publish", open ?? (handlers => {
@@ -26,7 +26,7 @@ function call(t, open) {
         };
         sockets.push(socket);
         return { send: text => socket.sent.push(JSON.parse(text)), close: () => { socket.closed += 1; } };
-    }));
+    }), async urls => urls);
     let seq = 0;
     return {
         line, sockets, socket: () => sockets.at(-1),
