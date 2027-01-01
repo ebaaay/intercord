@@ -5,13 +5,10 @@ import { useEffect, useRef, useState } from "@webpack/common";
 import { readAttachmentFile } from "./attachment";
 import { CommunityIcon, loadIconNow, useLoadedIcon } from "./CommunityIcon";
 import type { SettingsPageProps } from "./SettingsParts";
+import { MAX_FILE_BYTES, MAX_PIXELS, pixelsOf } from "./smallPicture";
 
 const SIDE = 512;
 const types = ["image/png", "image/jpeg", "image/webp", "image/gif", "image/avif"];
-// Nothing of the file itself is sent. These only spare this computer: a small
-// file can unpack to gigabytes. Large phone photos have 108 million pixels.
-const MAX_FILE_BYTES = 20 * 1024 * 1024;
-const MAX_PIXELS = 120_000_000;
 
 export interface Said { text: string; saved?: boolean; ended?: "denied" | "unauthorized"; }
 // Null removes the picture. `seen` is the one that it was chosen to replace.
@@ -19,21 +16,6 @@ interface Draft { data: string | null; seen: string | null; }
 // A change that was sent, and in which turn of the directory. If it is unclear
 // whether it was stored, sending exactly this again is safe.
 interface Attempt { id: string; from: string | null; data: string | null; turn: number; unclear?: boolean; }
-
-// An image element reads the sides without unpacking the pixels.
-async function pixelsOf(file: Blob) {
-    const image = new Image(), url = URL.createObjectURL(file);
-    try {
-        await new Promise((resolve, reject) => {
-            image.onload = resolve;
-            image.onerror = reject;
-            image.src = url;
-        });
-        return image.naturalWidth * image.naturalHeight;
-    } finally {
-        URL.revokeObjectURL(url);
-    }
-}
 
 // The middle square, drawn again. Metadata, other frames and everything outside
 // the square stay on this computer.

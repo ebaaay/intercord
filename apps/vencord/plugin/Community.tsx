@@ -133,18 +133,21 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
     // The list and its pictures go with this visit. Messages do not wait for either.
     const [emoji, setEmoji] = useState<EmojiView>();
     const emojiList = useRef<ReturnType<typeof createEmojiList> | undefined>(undefined);
-    const emojiGuild = server?.expressions?.emoji && server.expressions.guildId;
+    const emojiGuild = server?.expressions?.guildId, hasEmoji = !!server?.expressions?.emoji;
     useLayoutEffect(() => {
         if (!session || !emojiGuild) return;
-        const list = emojiList.current = createEmojiList(session, setEmoji);
-        setEmoji(list.view());
-        void list.refresh(emojiGuild);
+        const list = emojiList.current = createEmojiList(session, emojiGuild, hasEmoji);
+        if (hasEmoji) {
+            setEmoji(list.view());
+            list.subscribe(setEmoji);
+            void list.refresh();
+        }
         return () => {
             list.stop();
             emojiList.current = undefined;
             setEmoji(undefined);
         };
-    }, [session, emojiGuild]);
+    }, [session, emojiGuild, hasEmoji]);
     const unread = read.loaded === true && [...read.unread].some(id => !read.muted.has(id));
     // Also those in muted channels, as in Discord.
     const mentions = read.mentions?.values().reduce((sum, count) => sum + count, 0) ?? 0;
@@ -406,7 +409,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
     const loaded = !!server;
     useEffect(() => {
         if (!session || !visible.current) return;
-        const source = settings.current = createSettingsSource(session, visible.current, () => refreshDirectory.current(), address);
+        const source = settings.current = createSettingsSource(session, visible.current, () => refreshDirectory.current(), address, () => emojiList.current);
         const withdraw = [offerSettings(address, source), offerModeration(ids, source), offerOwnership(ids, {
             source, agreed, current: () => shownOwnership.current,
             changed() {

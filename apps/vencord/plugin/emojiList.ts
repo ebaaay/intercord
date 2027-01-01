@@ -32,15 +32,17 @@ export function emojiLabels(list: CustomEmoji[] = []) {
     });
 }
 
-export function createEmojiList({ expressions, expressionPicture }: Visit, changed: (view: EmojiView) => void) {
+// Without `listed` the host has only the icons of roles, whose pictures come from here too.
+export function createEmojiList({ expressions, expressionPicture }: Visit, guildId: string, listed = true) {
+    const listeners = new Set<(view: EmojiView) => void>();
     const pictures = createPictures(expressionPicture, () => void refresh());
     let view: EmojiView = { byId: new Map(), pictures };
-    let guildId: string | undefined, running: Promise<boolean> | undefined, again = false, stopped = false, tries = 0;
+    let running: Promise<boolean> | undefined, again = false, stopped = false, tries = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
 
     async function read(): Promise<boolean> {
         clearTimeout(timer);
-        const result: ExpressionResult = await expressions({ action: "list", guildId: guildId! }).catch(() => ({ state: "unclear" }));
+        const result: ExpressionResult = await expressions({ action: "list", guildId }).catch(() => ({ state: "unclear" }));
         if (stopped || result.state === "unauthorized") return false;
         if (again) {
             // This answer may be older than the notice that came meanwhile.
@@ -55,13 +57,15 @@ export function createEmojiList({ expressions, expressionPicture }: Visit, chang
         tries = 0;
         const list = result.emojis;
         // The same view for the same list, so that no message is drawn again.
-        if (JSON.stringify(list) !== JSON.stringify(view.list)) changed(view = { list, pictures, byId: new Map(list.map(emoji => [emoji.id, emoji])) });
+        if (JSON.stringify(list) !== JSON.stringify(view.list)) {
+            view = { list, pictures, byId: new Map(list.map(emoji => [emoji.id, emoji])) };
+            for (const changed of listeners) changed(view);
+        }
         return true;
     }
     // Whether the list is now as the host has it.
-    function refresh(guild = guildId) {
-        if (!guild || stopped) return Promise.resolve(false);
-        guildId = guild;
+    function refresh() {
+        if (!listed || stopped) return Promise.resolve(false);
         if (running) again = true;
         return running ??= read().finally(() => { running = undefined; });
     }
@@ -69,18 +73,21 @@ export function createEmojiList({ expressions, expressionPicture }: Visit, chang
     return {
         view: () => view,
         refresh,
+        subscribe(changed: (view: EmojiView) => void) {
+            listeners.add(changed);
+            return () => { listeners.delete(changed); };
+        },
         // The list is read again whatever the answer, because an unclear one may have changed it.
         async change(action: Change): Promise<ExpressionResult> {
-            if (!guildId || stopped) return { state: "unauthorized" };
+            if (stopped) return { state: "unauthorized" };
             const result: ExpressionResult = await expressions({ ...action, guildId } as ExpressionAction).catch(() => ({ state: "unclear" }));
             if (action.action !== "roleIcon" && result.state !== "invalid") await refresh();
             return result;
         },
-        // For the icons of roles, on a host without emoji of its own.
-        bind(guild: string) { guildId = guild; },
         stop() {
             stopped = true;
             clearTimeout(timer);
+            listeners.clear();
             pictures.stop();
         }
     };

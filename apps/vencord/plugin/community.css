@@ -1877,3 +1877,37 @@ span.ic-emoji {
     width: 24px;
     height: 24px;
 }
+
+.ic-emoji-list {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.ic-emoji-row {
+    display: grid;
+    min-height: 48px;
+    align-items: center;
+    gap: 12px;
+    grid-template-columns: 32px minmax(0, 1fr) minmax(0, 1fr) auto;
+    padding-block: 6px;
+    border-bottom: 1px solid var(--border-subtle);
+    overflow-wrap: anywhere;
+}
+
+.ic-emoji-row > .ic-emoji {
+    width: 32px;
+    height: 32px;
+}
+
+.ic-emoji-by {
+    display: block;
+    color: var(--text-muted);
+    font-size: 12px;
+}
+
+.ic-emoji-question .ic-emoji {
+    width: 32px;
+    height: 32px;
+    vertical-align: middle;
+}

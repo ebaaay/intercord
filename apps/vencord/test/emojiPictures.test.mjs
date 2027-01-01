@@ -121,14 +121,15 @@ function host(...answers) {
     const asked = [], views = [];
     const list = createEmojiList({
         expressions: async action => { asked.push(action); return answers.length > 1 ? answers.shift() : answers[0]; }, expressionPicture: async () => undefined
-    }, view => views.push(view));
+    }, "9");
+    list.subscribe(view => views.push(view));
     return { asked, views, list };
 }
 const listed = (...emojis) => ({ state: "list", emojis });
 
 test("the list is read again after every change and a notice, and the same list draws nothing again", async () => {
     const { asked, views, list } = host(listed(frog), listed({ ...frog }), { state: "unclear" }, listed(frog, toad));
-    await list.refresh("9");
+    await list.refresh();
     await list.refresh();
     assert.equal(views.length, 1);
     assert.deepEqual(await list.change({ action: "add", name: "toad", data: "AAAA" }), { state: "unclear" });
@@ -139,7 +140,7 @@ test("the list is read again after every change and a notice, and the same list 
 test("a notice during a read asks once more, a failed read is tried again, and nothing comes after the end", async t => {
     t.mock.timers.enable({ apis: ["setTimeout"] });
     const { asked, views, list } = host(listed(frog), listed(toad), { state: "limited", seconds: 60 }, listed());
-    await Promise.all([list.refresh("9"), list.refresh(), list.refresh()]);
+    await Promise.all([list.refresh(), list.refresh(), list.refresh()]);
     assert.equal(asked.length, 2);
     assert.deepEqual(views.map(view => view.list[0].name), ["toad"], "the older answer is not shown");
     assert.equal(await list.refresh(), false);
