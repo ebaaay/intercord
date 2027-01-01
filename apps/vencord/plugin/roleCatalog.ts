@@ -6,6 +6,7 @@ export const channelPermissions = [
     { bit: 38n, name: "Send Messages in Threads", detail: "Reply in threads of text and announcement channels." },
     { bit: 35n, name: "Create Public Threads", detail: "Start threads that everyone who sees the channel can read." },
     { bit: 36n, name: "Create Private Threads", detail: "Start threads in text channels that only invited members and moderators can read." },
+    { bit: 14n, name: "Embed Links", detail: "Show a card below messages with a link, if the host makes link previews. This needs Send Messages too." },
     { bit: 15n, name: "Attach Files", detail: "Add files to messages in text and announcement channels. This needs Send Messages too." },
     { bit: 16n, name: "Read Message History", detail: "Without this, text channels and forums stay closed." },
     { bit: 6n, name: "Add Reactions", detail: "Add an emoji that nobody has used on the message yet." },

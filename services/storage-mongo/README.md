@@ -953,6 +953,12 @@ A member who may post in a text or announcement channel sends one to three diffe
 - A worker from before stickers can run beside this one and shows the names. It lets the author edit the text, and the stickers stay. It leaves the row when it deletes the message, which `--verify` notes. Its own `--verify` calls the collection damage and its `--backup` refuses, so use this version for both.
 - Forum posts, threads and webhooks cannot have stickers.
 
+### Link cards
+
+A message with a link can have a card with what the site says about itself, as in Discord. This process never opens a link. `embed_wanted` tells the gateway which link of one's own message to fetch. It needs the author's sign-in, the right to post in the channel and `EMBED_LINKS` (bit 14) at that moment. The link is always the one in the stored message, so nobody can have another one fetched.
+
+It is the first `https` link to a site by its name. A link in `<…>`, in code or in a spoiler has no card, and neither has Discord's own address. [The shared cases](../../packages/protocol/link-vectors.json) say what counts.
+
 ### Message reply limits
 
 The complete reply of `message_page` or `message_window` is at most 1,047,552 JSON bytes (1,023 KiB),

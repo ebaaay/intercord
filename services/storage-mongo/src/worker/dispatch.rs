@@ -959,6 +959,7 @@ mod tests {
                 "delete_channel",
                 "discord_messages",
                 "editable_settings",
+                "embed_wanted",
                 "emoji_add",
                 "emoji_remove",
                 "emoji_rename",

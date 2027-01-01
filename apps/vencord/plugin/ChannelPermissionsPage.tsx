@@ -15,14 +15,14 @@ const settings: [Setting, string][] = [["deny", "Deny"], ["inherit", "Default"],
 const VIEW = 10n, SEND = 11n;
 // Threads of text and announcement channels. Forums do not look at these.
 const threads = [34n, 35n, 36n, 38n];
-const voiceOnly = [20n, 21n, 33n, 44n], textOnly = [SEND, 15n, 16n, 17n, 49n, 52n, 13n, 6n, 51n, 29n, ...threads];
+const voiceOnly = [20n, 21n, 33n, 44n], textOnly = [SEND, 14n, 15n, 16n, 17n, 49n, 52n, 13n, 6n, 51n, 29n, ...threads];
 const notYours = "You can’t do this. Either it changes a permission that you don’t have here yourself, or you can no longer change permissions. Nothing was saved.";
 const unreachable = "Couldn’t reach the community. Your changes are still here.";
 const gone = "This is gone, or you can no longer change its permissions.";
 
 // What this kind of channel can use. A category passes everything on.
 export function permissionsFor(type: string) {
-    const other = type === "category" ? [] : type === "voice" ? textOnly : type === "forum" ? [...voiceOnly, 13n, 15n, 17n, 49n, 6n, 51n, 29n, ...threads] : type === "announcement" ? [...voiceOnly, 36n] : voiceOnly;
+    const other = type === "category" ? [] : type === "voice" ? textOnly : type === "forum" ? [...voiceOnly, 13n, 14n, 15n, 17n, 49n, 6n, 51n, 29n, ...threads] : type === "announcement" ? [...voiceOnly, 36n] : voiceOnly;
     return channelPermissions.filter(({ bit }) => !other.includes(bit));
 }
 

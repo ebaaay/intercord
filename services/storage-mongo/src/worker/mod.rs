@@ -36,10 +36,12 @@ mod grants;
 mod host;
 mod init;
 mod invites;
+mod links;
 mod mention_counts;
 mod mentions;
 mod message_actions;
 mod message_changes;
+mod message_embeds;
 mod message_reactions;
 mod message_stickers;
 mod moderation;
@@ -234,6 +236,7 @@ const FEATURES: &[Feature] = &[
     message_actions::FEATURE,
     discord_history::FEATURE,
     discord_guild::FEATURE,
+    message_embeds::FEATURE,
     message_reactions::FEATURE,
     message_stickers::FEATURE,
     moderation_commands::FEATURE,

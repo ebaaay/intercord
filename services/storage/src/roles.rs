@@ -25,6 +25,8 @@ pub const VIEW_AUDIT_LOG: u64 = 1 << 7;
 pub const VIEW_CHANNEL: u64 = 1 << 10;
 pub const SEND_MESSAGES: u64 = 1 << 11;
 pub const MANAGE_MESSAGES: u64 = 1 << 13;
+/// Lets links in one's own messages have a card.
+pub const EMBED_LINKS: u64 = 1 << 14;
 pub const ATTACH_FILES: u64 = 1 << 15;
 pub const READ_MESSAGE_HISTORY: u64 = 1 << 16;
 pub const MENTION_EVERYONE: u64 = 1 << 17;
@@ -80,11 +82,11 @@ const ROLE_EDITOR_BITS: u64 = CREATE_INSTANT_INVITE
     | CREATE_EVENTS
     | SEND_POLLS
     | PIN_MESSAGES
-    | BYPASS_SLOWMODE;
+    | BYPASS_SLOWMODE
+    | EMBED_LINKS;
 
 // Named for later features. Nothing checks these yet.
 pub const STREAM: u64 = 1 << 9;
-pub const EMBED_LINKS: u64 = 1 << 14;
 pub const MUTE_MEMBERS: u64 = 1 << 22;
 pub const MOVE_MEMBERS: u64 = 1 << 24;
 pub const USE_APPLICATION_COMMANDS: u64 = 1 << 31;
@@ -485,6 +487,16 @@ pub fn can_attach(
     channel: &str,
 ) -> Result<bool, &'static str> {
     may_write(config, member, owner, channel, ATTACH_FILES)
+}
+
+/// Whether links in what a member posts in one channel may also have a card.
+pub fn can_embed(
+    config: &Config,
+    member: Option<(&str, i64)>,
+    owner: Option<&str>,
+    channel: &str,
+) -> Result<bool, &'static str> {
+    may_write(config, member, owner, channel, EMBED_LINKS)
 }
 
 /// Whether a member may also start polls in one channel.

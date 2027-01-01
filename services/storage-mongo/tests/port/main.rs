@@ -40,6 +40,7 @@ mod member_lookup;
 mod mention_counts;
 mod mentions;
 mod message_actions;
+mod message_embeds;
 mod message_reactions;
 mod message_stickers;
 mod message_window;

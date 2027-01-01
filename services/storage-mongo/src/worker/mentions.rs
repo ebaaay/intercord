@@ -97,7 +97,7 @@ impl<'a> Named<'a> {
 /// The parts of a text that are not in `code` or a block of it. As many
 /// backticks as began it end it, and three or more end a block. Without an end
 /// they are only characters, and so is one after a backslash.
-fn outside_code(text: &str) -> Vec<&str> {
+pub(super) fn outside_code(text: &str) -> Vec<&str> {
     let bytes = text.as_bytes();
     let ticks = |at: usize| bytes[at..].iter().take_while(|b| **b == b'`').count();
     let (mut parts, mut start, mut at) = (Vec::new(), 0, 0);
