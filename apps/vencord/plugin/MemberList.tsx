@@ -10,6 +10,7 @@ import { MemberAvatar } from "./DiscordMessage";
 import { ColoredName } from "./ColoredName";
 import { RowNavigatorProvider, useKeptFocus, useListItem, useRowNavigator } from "./listNavigator";
 import { type FindMessages, MemberRoles, openMemberMenu } from "./MemberRoles";
+import { MemberIcon } from "./RoleIcon";
 import { returnToRow } from "./rowFocus";
 
 export const memberListPatch = {
@@ -58,6 +59,7 @@ function MemberRow({ ids, person, index, find }: Pick<Props, "ids" | "find"> & {
             className={classes(members.member, rowStyle.member, isShown && rowState.selected)} innerClassName={rowStyle.memberInner}
             onContextMenu={(event: MouseEvent) => openMemberMenu(event, person, find, ids, { restoreFocus })}
             avatar={<MemberAvatar member={person} size={32} />}
+            decorators={<MemberIcon ids={ids} member={person} />}
             name={<bdi className={rowStyle.username}><ColoredName member={person} /></bdi>} />}
     </Popout>;
 }

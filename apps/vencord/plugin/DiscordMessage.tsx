@@ -22,6 +22,8 @@ import { authorColor } from "./nameColor";
 import { openMessageMenu } from "./MessageMenu";
 import { escapeFirst, handleSubmitKey, messageAction, quickDelete } from "./messageKeys";
 import { plainMarkup, webLink } from "./links";
+import { iconRole, useMemberIcon } from "./RoleIcon";
+import { useOnScreen } from "./CustomEmoji";
 import { ChatMessage } from "./nativeMessage";
 import { addReaction, ReactionIcon, ReactionPicker, setReaction, type Reacting } from "./Reactions";
 import type { PinActions } from "./PinsPopout";
@@ -203,15 +205,16 @@ function useRecord(ids: ViewIds, channel: ChannelRecord, message?: Message, memb
     }, [ids, channel, message, member?.name, names, as]);
 }
 
-function NativeMessage({ ids, channel, message, member, parent, parentMember, groupId, attachmentsId, buttons, editor, preview, find, names }: Pick<Props,
+function NativeMessage({ ids, channel, message, member, parent, parentMember, groupId, attachmentsId, buttons, editor, preview, find, names, onScreen }: Pick<Props,
     "names" | "ids" | "attachmentsId" | "channel" | "message" | "member" | "groupId" | "parent" | "parentMember" | "find"> & {
-    buttons?: ReactNode; editor?: ReactNode; preview?: boolean;
+    buttons?: ReactNode; editor?: ReactNode; preview?: boolean; onScreen?: boolean;
 }) {
     const compact = compactMode.useSetting();
     const record = useRecord(ids, channel, message, member, names, preview ? "preview" : "row");
     const quoted = useRecord(ids, channel, parent, parentMember, names, "quote");
     // The header is memoized, so keep the author between renders.
     const author = useMemo(() => ({ nick: member?.name ?? "Unknown member", ...authorColor(member) }), [member]);
+    const roleIcon = useMemberIcon(ids, member, onScreen);
     const quote = useRef<HTMLDivElement>(null);
     function jumpToParent() {
         function jump() {
@@ -247,7 +250,7 @@ function NativeMessage({ ids, channel, message, member, parent, parentMember, gr
     return <ChatMessage id={"ic-message-" + record.id} channel={channel} message={record}
         compact={compact} groupId={ids.message(channel.id, groupId)}
         intercord={{
-            buttons, editor, reply, author,
+            buttons, editor, reply, author, roleIcon,
             describedBy: [quoted && "message-reply-context-" + record.id, attachmentsId, message.pinned && "ic-pinned-" + message.id].filter(Boolean).join(" ") || undefined
         }} />;
 }
@@ -321,6 +324,8 @@ export function DiscordMessage(props: Props) {
     }, [editRequested, !edit]);
     useLayoutEffect(() => editing ? actions?.holdRows?.() : undefined, [editing]);
     const root = useRef<HTMLDivElement>(null);
+    // A page of messages has many rows, and only some of them are in sight.
+    const onScreen = useOnScreen(root, !!iconRole(member)?.icon);
     const { avatarReceipts } = props;
     const picture = avatar(message.authorId, member);
     useLayoutEffect(() => {
@@ -427,7 +432,7 @@ export function DiscordMessage(props: Props) {
             <ErrorBoundary fallback={() => <div className="ic-message-fallback">
                 <strong>{props.member?.name}</strong> {messageText(props.message, props.names)}
             </div>}>
-                <NativeMessage {...props} buttons={editing ? null : <MessageActions handlers={handlers} menu={menu} limitTabs={props.limitTabs} />}
+                <NativeMessage {...props} onScreen={onScreen} buttons={editing ? null : <MessageActions handlers={handlers} menu={menu} limitTabs={props.limitTabs} />}
                     editor={editing ? <InlineEdit message={message} names={props.names} save={edit}
                         close={() => {
                             setEditRequested(false);

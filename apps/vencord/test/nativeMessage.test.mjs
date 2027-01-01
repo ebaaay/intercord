@@ -6,10 +6,10 @@ test("the chat row's header gets the local author, and the preview and Discord's
     const patch = nativeMessagePatches[0].replacement.find(p => p.match.source.startsWith("(childrenHeader:"));
     assert.ok(patch, "the local chat row needs an author override");
     const pattern = new RegExp(patch.match.source.replaceAll("\\i", "[$\\w]+"));
-    const header = author => `render({messageProps:e,setPopout:m,messagePopouts:n,replyReference:i,author:${author},repliedMessage:v,roleIcon:r})`;
+    const header = (author, icon = "r") => `render({messageProps:e,setPopout:m,messagePopouts:n,replyReference:i,author:${author},repliedMessage:v,roleIcon:${icon}})`;
     const preview = "childrenHeader:" + header("w") + ",";
     assert.equal((preview + "childrenHeader:c?void 0:" + header("en")).replace(pattern, patch.replace),
-        preview + "childrenHeader:c?void 0:" + header("icLocal?icLocal.author:en"));
+        preview + "childrenHeader:c?void 0:" + header("icLocal?icLocal.author:en", "icLocal?icLocal.roleIcon:r"));
 });
 
 test("reply injection only targets the chat row, leaving the preview and Discord path intact", () => {

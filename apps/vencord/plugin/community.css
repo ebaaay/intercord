@@ -1911,3 +1911,15 @@ span.ic-emoji {
     height: 32px;
     vertical-align: middle;
 }
+
+.ic-role-icon {
+    flex: none;
+    margin-inline-start: 4px;
+    object-fit: contain;
+}
+
+.ic-role-icon-now {
+    display: inline-flex;
+    min-width: 24px;
+    align-items: center;
+}

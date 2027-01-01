@@ -32,6 +32,7 @@ import { guardHeldKeys, scrollPage } from "./messageKeys";
 import { focusView } from "./rowFocus";
 import { createDirectoryRefresh, reconcileDirectory, withNewest } from "./directoryRefresh";
 import { createDirectoryTimer } from "./directoryTimer";
+import { offerRoleIcons } from "./RoleIcon";
 import { createEmojiList, type EmojiView } from "./emojiList";
 import { createSpread } from "./liveSpread";
 import { iconSource, rememberIcon } from "./CommunityIcon";
@@ -133,10 +134,14 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
     // The list and its pictures go with this visit. Messages do not wait for either.
     const [emoji, setEmoji] = useState<EmojiView>();
     const emojiList = useRef<ReturnType<typeof createEmojiList> | undefined>(undefined);
+    // Draws the rows again, which find the pictures by the community's IDs.
+    const [, setIconsReady] = useState<object>();
     const emojiGuild = server?.expressions?.guildId, hasEmoji = !!server?.expressions?.emoji;
     useLayoutEffect(() => {
         if (!session || !emojiGuild) return;
         const list = emojiList.current = createEmojiList(session, emojiGuild, hasEmoji);
+        offerRoleIcons(ids, list.view().pictures);
+        setIconsReady(list);
         if (hasEmoji) {
             setEmoji(list.view());
             list.subscribe(setEmoji);
@@ -147,7 +152,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
             emojiList.current = undefined;
             setEmoji(undefined);
         };
-    }, [session, emojiGuild, hasEmoji]);
+    }, [session, emojiGuild, hasEmoji, ids]);
     const unread = read.loaded === true && [...read.unread].some(id => !read.muted.has(id));
     // Also those in muted channels, as in Discord.
     const mentions = read.mentions?.values().reduce((sum, count) => sum + count, 0) ?? 0;

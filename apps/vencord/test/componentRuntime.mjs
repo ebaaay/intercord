@@ -62,6 +62,13 @@ export function createRuntime({ commit = () => {}, globals: extra } = {}) {
         });
     }
 
+    // React draws for ever if two reads in a row differ.
+    function useSyncExternalStore(_subscribe, read) {
+        const value = read();
+        if (!Object.is(value, read())) throw new Error("The snapshot of a store must stay the same");
+        return value;
+    }
+
     function expand(node, path, seen, effects) {
         if (Array.isArray(node)) return node.map((child, index) => expand(child, path + "/" + (child?.key ?? index), seen, effects));
         if (!node?.type) return node;
@@ -148,7 +155,7 @@ export function createRuntime({ commit = () => {}, globals: extra } = {}) {
                 useRowNavigator: ({ id }) => ({ id, setFocus: stub, containerProps: { tabIndex: 0, onKeyDown: stub, ref: {} } }), useKeptFocus: stub,
                 RowList: ({ id, label, listRef, children: rows }) => createElement("ol", { id, "aria-label": label, ref: listRef }, ...rows),
                 RowNavigatorProvider: children, useListItem: id => ({ role: "listitem", tabIndex: -1, "data-list-item-id": id }),
-                React: { createElement, cloneElement, Fragment: children, useId: () => useMemo(() => String(nextId++), []), useSyncExternalStore: (_subscribe, read) => read() }, ...overrides
+                React: { createElement, cloneElement, Fragment: children, useId: () => useMemo(() => String(nextId++), []), useSyncExternalStore }, ...overrides
             };
             const document = { hidden: false, addEventListener: stub, removeEventListener: stub, getElementById: empty };
             const globals = {

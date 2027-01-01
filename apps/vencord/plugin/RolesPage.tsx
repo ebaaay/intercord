@@ -7,6 +7,7 @@ import { problemText, TextField } from "./CommunityOverview";
 import { type Role, type RoleAction, roleColor, rolePatch, type RoleResult, type RoleSettings, type RoleValues, roleValues } from "./membershipRoles";
 import { hasPermission, knownRoleBits, rolePermissions, withPermission } from "./roleCatalog";
 import { RoleMembers } from "./RoleMembers";
+import { RoleIconField } from "./RoleIconField";
 import { SettingsForm, type SettingsPageProps, useSettingsStatus } from "./SettingsParts";
 
 type Draft =
@@ -18,7 +19,7 @@ const nameOf = (role: Role) => problemText(role.name, 100, true) ? role.id === "
 const orderOf = (settings: RoleSettings) => settings.roles.filter(role => role.id !== "everyone").map(role => role.id);
 const same = (first: string[], second: string[]) => first.join() === second.join();
 
-export function RolesPage({ session, source, guard, onSaved }: SettingsPageProps) {
+export function RolesPage({ session, source, server, guard, onSaved }: SettingsPageProps) {
     const [members, showMembers] = useState(false);
     const [base, setBase] = useState<RoleSettings>();
     const [draft, setDraft] = useState<Draft>();
@@ -188,6 +189,7 @@ export function RolesPage({ session, source, guard, onSaved }: SettingsPageProps
                         <TextInput id="ic-role-color" aria-label="Role color" value={values.color ?? ""} placeholder="#5865F2" maxLength={7}
                             readOnly={disabled || role?.editable === false} onChange={color => update({ color: color || null })} />
                     </section>
+                    {role?.editable && <RoleIconField key={role.id} {...{ id: role.id, source, server, tell, note, onSaved }} locked={dirty || disabled} />}
                     <FormSwitch title="Display role members separately" value={values.hoist}
                         disabled={disabled || role?.editable === false} onChange={hoist => update({ hoist })} /></>}
                     <h3>Permissions</h3>
