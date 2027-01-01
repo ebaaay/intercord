@@ -7,7 +7,9 @@ import type { ForumThread } from "./forum";
 import { focusView } from "./rowFocus";
 import { ThreadsButton } from "./ThreadList";
 import { ThreadConversation } from "./ThreadConversation";
+import { type NewThread, ThreadCreate } from "./ThreadCreate";
 
+const blank: NewThread = { name: "", isPrivate: false };
 const changed = (draft: Draft, change: DraftChange) => typeof change === "function" ? change(draft) : change;
 
 // A text or announcement channel, or one of its threads in place of it, as in
@@ -15,9 +17,11 @@ const changed = (draft: Draft, change: DraftChange) => typeof change === "functi
 export function TextChannel(props: ConversationProps) {
     const { room } = props, { channel, server, session, covered } = room;
     const enabled = !!privateThreads && !!session && !!server.privateThreads && channel.type === "text";
-    const [open, setOpen] = useState<ForumThread>();
+    const [open, setOpen] = useState<ForumThread | "new">();
     // Kept while the channel is open, so that going back loses no text.
     const [drafts, setDrafts] = useState<Record<string, Draft>>({});
+    // With its text: a text for a private thread must not come back in a public form.
+    const [form, setForm] = useState(blank);
     const shown = enabled ? open : undefined;
     const view = useRef<HTMLElement | null>(null);
     const focusButton = useRef(false);
@@ -49,11 +53,20 @@ export function TextChannel(props: ConversationProps) {
         focusButton.current = true;
         setOpen(undefined);
     }
+    if (shown === "new") return <ThreadCreate room={room} expanded={props.expanded} toggle={props.toggle} back={back}
+        draft={drafts.new ?? { text: "" }} update={change => update("new", change)} form={form} change={next => setForm(old => ({ ...old, ...next }))}
+        created={thread => {
+            setForm(blank);
+            forget("new");
+            // Whoever went on meanwhile stays there.
+            setOpen(current => current === "new" ? thread : current);
+        }} />;
     if (shown) return <ThreadConversation key={shown.id} room={room} opened={shown} expanded={props.expanded} toggle={props.toggle} back={back}
         draft={drafts[shown.id] ?? { text: "" }} update={change => update(shown.id, change)}
         lost={() => {
             forget(shown.id);
             setOpen(undefined);
         }} />;
-    return <Conversation {...props} threads={enabled && <ThreadsButton room={room} open={setOpen} focused={focusButton} />} />;
+    return <Conversation {...props} threads={enabled && <ThreadsButton room={room} open={setOpen} focused={focusButton}
+        create={server.timedOutUntil === undefined ? () => setOpen("new") : undefined} />} />;
 }

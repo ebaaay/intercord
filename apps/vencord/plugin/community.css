@@ -1626,6 +1626,17 @@
     font-size: 12px;
 }
 
+.ic-thread-form {
+    display: grid;
+    gap: 16px;
+    padding: 16px;
+}
+
+.ic-thread-form > [role="group"] {
+    display: grid;
+    gap: 8px;
+}
+
 .ic-thread-parent {
     display: flex;
     min-width: 2rem;
