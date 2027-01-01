@@ -15,6 +15,7 @@ function connect(signaling) {
     const send = (type, fields) => connection.receive(JSON.stringify({ version: 1, seq: ++seq, type, ...fields }));
     return {
         frames, send, get closes() { return closes; }, close: connection.close,
+        token: () => frames.find(frame => frame.type === "ready").resume_token,
         join: (resume = false, channel_id = "voice", seat = "publish") =>
             send("join", { channel_id, seat, muted: false, deafened: false, takeover: !resume, resume }),
         offer: () => send("offer", { sdp: answer.sdp })
@@ -35,18 +36,22 @@ test("a resume takes only its own seat, held or not, and the old socket cannot t
     owner.join();
     await settle();
     const early = connect(signaling);
-    early.join(true);
+    early.join(owner.token());
     await settle();
     assert.deepEqual([early.frames, early.closes, owner.closes], [[], 1, 0], "No resume before the first answer");
     owner.offer();
     await settle();
     assert.ok(owner.frames.some(frame => frame.type === "answer"));
 
-    for (const [room, seat, drop] of [["other", "publish", false], ["voice", "listen", false], ["other", "publish", true], ["voice", "listen", false]]) {
+    const token = owner.token();
+    for (const [room, seat, drop, key = token] of [
+        ["other", "publish", false], ["voice", "listen", false], ["voice", "publish", false, "x".repeat(42) + "A"],
+        ["other", "publish", true], ["voice", "listen", false], ["voice", "publish", false, "x".repeat(42) + "A"]
+    ]) {
         if (drop) owner.close();
         const before = owner.closes;
         const requester = connect(signaling);
-        requester.join(true, room, seat);
+        requester.join(key, room, seat);
         await settle();
         assert.deepEqual(requester.frames.map(({ type, reason }) => [type, reason]), [["closed", "replaced"]]);
         assert.equal(requester.closes, 1);
@@ -55,13 +60,13 @@ test("a resume takes only its own seat, held or not, and the old socket cannot t
     }
 
     const resumed = connect(signaling);
-    resumed.join(true);
+    resumed.join(token);
     await settle();
     assert.deepEqual(resumed.frames.map(frame => frame.type), ["ready", "participants", "speaking"]);
     assert.equal(resumed.frames[0].resumed, true);
 
     const newest = connect(signaling);
-    newest.join(true);
+    newest.join(token);
     await settle();
     assert.deepEqual(newest.frames.map(frame => frame.type), ["ready", "participants", "speaking"]);
     assert.equal(resumed.frames.at(-1).reason, "replaced");

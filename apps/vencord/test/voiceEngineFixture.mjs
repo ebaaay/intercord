@@ -39,6 +39,7 @@ class Peer {
     become(state) { this.connectionState = state; this.onconnectionstatechange?.(); }
 }
 
+export const resumeToken = "r".repeat(42) + "A";
 export const settle = async () => { for (let i = 0; i < 20; i += 1) await Promise.resolve(); };
 
 export function setup(t, { capture, replaceTrack, sendFails, changed, random = () => 0 } = {}) {
@@ -56,7 +57,7 @@ export function setup(t, { capture, replaceTrack, sendFails, changed, random = (
                 },
                 close() { wire.closed = true; },
                 give(type, fields) { handlers.message(JSON.stringify({ version: 1, seq: wire.received += 1, type, ...fields })); },
-                ready(fields) { wire.give("ready", { expires_in_ms: 60_000, resumed: false, turn, ...fields }); },
+                ready(fields) { wire.give("ready", { expires_in_ms: 60_000, resumed: false, resume_token: resumeToken, turn, ...fields }); },
                 raw: handlers.message,
                 drop: handlers.close,
                 types: () => wire.sent.map(signal => signal.type)

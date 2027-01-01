@@ -78,13 +78,15 @@ The signaling socket can drop while the audio still flows, because they use diff
 
 **The gateway holds the seat for 10 seconds** after it notices the lost socket, but never past the lease. The SFU seat, the slots and the audio stay as they are, and the others in the room see no change. It holds only a seat whose first `answer` it has sent. It holds nothing after `leave`, `closed`, a refused message or a passed limit. A kick or any other revocation ends a held seat at once, like any seat.
 
-**The client keeps its audio and opens a new socket** with the current bearer. Its `join` has `resume: true`, `takeover: false`, the same `channel_id` and `seat`, and the current `muted` and `deafened`. `resume` and `takeover` are never both true. A held seat can resume only for the same sign-in, member, membership generation, room and kind of seat, with a live lease. A renewed bearer from that sign-in is eligible. The replaced bearer is eligible only during the worker's 30-second overlap. An unverified bearer must go through worker authentication before it can resume. A gateway's longer record of bearer replacement identifies the sign-in but does not authorize the bearer.
+**The client keeps its audio and opens a new socket** with the current bearer. Its `join` has the `resume_token` of its last `ready` in `resume`, `takeover: false`, the same `channel_id` and `seat`, and the current `muted` and `deafened`. A `join` cannot both resume and take over. A held seat can resume only for the same sign-in, member, membership generation, room and kind of seat, with a live lease. A renewed bearer from that sign-in is eligible. The replaced bearer is eligible only during the worker's 30-second overlap. An unverified bearer must go through worker authentication before it can resume. A gateway's longer record of bearer replacement identifies the sign-in but does not authorize the bearer.
 
 This also works while the old socket still looks open to the gateway, because the client often notices a dead socket first. The gateway moves the seat to the new socket in one step: the seat is never free in between, nobody is admitted twice, and the SFU seat stays as it is. It closes the old socket as `replaced`. Whatever still arrives from there, including its loss, no longer concerns the seat. A client that gets `replaced` never resumes or joins again by itself, so two windows with the same sign-in cannot take the seat from each other in turns.
 
-A resume never takes a seat that runs for another sign-in, membership generation, room or kind of seat. The gateway closes the requester as `replaced`, and the seat goes on. A seat whose first `answer` has not been sent cannot be resumed either. Once the hold or lease has expired, or if the gateway knows no seat, a resume is a fresh join and must pass admission.
+**The token names the call.** The gateway makes it at random for each new seat, sends it in every `ready` of that seat and forgets it when the seat ends. Two windows can have the same sign-in, and without the token one of them could take the held seat of the other. It stays the same after a resume, because the `ready` that brings a new one can get lost like any other message. It is not a credential: the gateway reads it only after it has authenticated the bearer, and whoever has the bearer can take the seat anyway with `takeover`.
 
-| Answer to `resume: true` | Meaning | What the client does |
+A resume never takes a seat that runs for another sign-in, membership generation, room or kind of seat, or for another call of the same sign-in. The gateway closes the requester as `replaced`, and the seat goes on. A seat whose first `answer` has not been sent cannot be resumed either. Once the hold or lease has expired, or if the gateway knows no seat, a resume is a fresh join and must pass admission.
+
+| Answer to a resume | Meaning | What the client does |
 | --- | --- | --- |
 | `ready` with `resumed: true` | The seat goes on | Sends no offer, except as described below |
 | `ready` with `resumed: false` | The seat was over, and this is a fresh admission | Drops the old connection and all slots, then sends a first offer as after any `join` |
@@ -120,7 +122,7 @@ Video needs a new version, which a host advertises under its own capability key.
 
 | Type | Fields | Meaning |
 | --- | --- | --- |
-| `join` | `channel_id`, `seat` (`listen` or `publish`), `muted`, `deafened`, `takeover`, `resume` | Ask for one seat, or for the held one, and give its state |
+| `join` | `channel_id`, `seat` (`listen` or `publish`), `muted`, `deafened`, `takeover`, `resume` | Ask for one seat, or for the held one, and give its state. `resume` is `false` or a `resume_token` |
 | `offer` | `sdp` | The media offer, or a new one for an ICE restart. Wait for the answer before sending another |
 | `candidate` | `candidate`, and `sdp_mid`, `sdp_mline_index` or both | One ICE candidate |
 | `mute` | `muted` | Stop or resume sending |
@@ -138,7 +140,7 @@ The gateway checks each client candidate and then drops it. The SFU does not nee
 
 | Type | Fields | Meaning |
 | --- | --- | --- |
-| `ready` | `expires_in_ms`, `resumed`, `turn` | The seat is admitted or resumed, or its lease was renewed. It goes only to the connection that holds the seat |
+| `ready` | `expires_in_ms`, `resumed`, `resume_token`, `turn` | The seat is admitted or resumed, or its lease was renewed. It goes only to the connection that holds the seat |
 | `answer` | `sdp` | The answer to the last offer |
 | `candidate` | as above | One ICE candidate of the SFU. The answer already has the SFU's only address, so the gateway does not need to send this |
 | `participants` | `set`, `left` | Who is in the room |
@@ -148,6 +150,8 @@ The gateway checks each client candidate and then drops it. The SFU does not nee
 `expires_in_ms` is the time left on the lease, at most 60000. It is a duration so that a wrong client clock does not matter.
 
 `resumed` is `false` when the seat is new and needs a first offer. It is `true` when the seat goes on, so also after every renewal.
+
+`resume_token` is 32 random bytes as unpadded base64url. The client keeps the newest one in memory and sends it only to [resume](#resuming).
 
 `turn` has `urls`, `username`, `credential` and its own `expires_in_ms`. The credentials last at most five minutes and never longer than the lease in the same message. With today's leases that is at most 60000. There are one to four different URLs in the exact form `turn:host:port?transport=udp`, `turn:host:port?transport=tcp` or `turns:host:port?transport=tcp`, where the host is a lowercase DNS name or an IPv4 address. The username is the ten-digit Unix expiry time, a colon and a random label. The label must not contain or be derived from the member, session, lease or seat ID. Each renewal and each resumed seat brings new credentials, which the client uses for its next ICE restart.
 
@@ -226,7 +230,7 @@ The voice socket must enforce these. The decoders cannot, because they see one m
 | --- | --- | --- |
 | First `join` | Within 5 seconds of the upgrade | Sends it at once |
 | All `join` messages of one member in one community | A budget of 10, refilled by one every 6 seconds. Refused ones count too | |
-| All `join` messages with `resume: true` of one member in one community | A separate budget of 10, refilled by one every 6 seconds | |
+| All `join` messages of one member in one community that resume | A separate budget of 10, refilled by one every 6 seconds | |
 | First `offer` | Within 10 seconds of the first `ready`, unless it says `resumed: true` | After a click, opens the microphone before `join`. For an automatic retry, only after `ready` |
 | All messages | A budget of 100, refilled by 10 each second | Stays well below it |
 | `renew` | At least 10 seconds apart | Renews when half the lease is left, but never within 15 seconds of its last `renew`, answered or not |

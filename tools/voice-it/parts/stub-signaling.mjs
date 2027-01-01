@@ -30,6 +30,7 @@ export default function createSignaling({ turnSecret, turnUrls }, sfu) {
         #hold;
         open = true;
         seat = id(16);
+        token = id(32);
         // The slot of each other member at this seat.
         slots = new Map();
         muted = false;
@@ -50,7 +51,7 @@ export default function createSignaling({ turnSecret, turnUrls }, sfu) {
         ready(resumed) {
             const username = `${Math.floor((Date.now() + LEASE_MS) / 1000)}:${id(16)}`;
             const credential = createHmac("sha1", turnSecret).update(username).digest("base64");
-            this.emit("ready", { expires_in_ms: LEASE_MS, resumed, turn: { urls: turnUrls, username, credential, expires_in_ms: LEASE_MS } });
+            this.emit("ready", { expires_in_ms: LEASE_MS, resumed, resume_token: this.token, turn: { urls: turnUrls, username, credential, expires_in_ms: LEASE_MS } });
         }
 
         entryFor(receiver) {
@@ -77,7 +78,7 @@ export default function createSignaling({ turnSecret, turnUrls }, sfu) {
             if (this.#hold) clearTimeout(this.#hold);
             else this.#dismiss("replaced");
             this.open = false;
-            Object.assign(next, { seat: this.seat, slots: this.slots });
+            Object.assign(next, { seat: this.seat, token: this.token, slots: this.slots });
             next.#answered = true;
             calls.set(this.user, next);
         }
@@ -117,7 +118,7 @@ export default function createSignaling({ turnSecret, turnUrls }, sfu) {
             this.request = { channel_id, member: this.member, seat };
             const earlier = calls.get(this.user);
             if (resume && earlier?.open) {
-                if (earlier.request.channel_id !== channel_id || earlier.request.seat !== seat) return this.#dismiss("replaced");
+                if (earlier.request.channel_id !== channel_id || earlier.request.seat !== seat || earlier.token !== resume) return this.#dismiss("replaced");
                 if (!earlier.#answered) return this.#dismiss();
                 const changed = earlier.muted !== muted || earlier.deafened !== deafened;
                 earlier.#handOver(this);

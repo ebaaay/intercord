@@ -5,6 +5,9 @@ defmodule Intercord.Gateway.VoiceResume do
   sign-in binding. `bearer_until` comes from authentication, never from the alias
   cache. A nil hold deadline means that a socket still looks open.
 
+  `token` is the one that only the call in the seat got with its `ready`. Without it a
+  second window with the same sign-in could take the seat.
+
   - `:resume`: the caller must move the seat to the new socket in one step, before it
     returns `resumed: true`. It closes an old socket that still looks open as
     `replaced`, and nothing that comes from there later may touch the seat.
@@ -29,6 +32,8 @@ defmodule Intercord.Gateway.VoiceResume do
 
   defp same_seat?(seat, request) do
     keys = [:session, :member, :generation, :channel_id, :seat]
-    Enum.all?(keys, &(Map.fetch!(seat, &1) == Map.fetch!(request, &1)))
+
+    Enum.all?(keys, &(Map.fetch!(seat, &1) == Map.fetch!(request, &1))) and
+      Plug.Crypto.secure_compare(seat.token, request.token)
   end
 end

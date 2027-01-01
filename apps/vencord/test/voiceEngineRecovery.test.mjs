@@ -1,6 +1,6 @@
 import test, { mock } from "node:test";
 import assert from "node:assert/strict";
-import { BO, ME, person, settle, setup, turn } from "./voiceEngineFixture.mjs";
+import { BO, ME, person, resumeToken, settle, setup, turn } from "./voiceEngineFixture.mjs";
 
 for (const [reason, retried] of Object.entries({
     leave: false, session: false, denied: false, full: false, replaced: false, protocol: false,
@@ -309,7 +309,7 @@ test("a socket that fails while sending counts as lost", async t => {
     await world.wait(500);
     assert.equal(world.wires.length, 2);
     const [{ resume, muted }] = world.wire().sent;
-    assert.deepEqual({ resume, muted }, { resume: true, muted: true });
+    assert.deepEqual({ resume, muted }, { resume: resumeToken, muted: true });
 });
 
 test("leaving from inside a notice opens nothing afterwards", async t => {

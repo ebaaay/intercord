@@ -216,6 +216,8 @@ defmodule Intercord.Gateway.VoiceCalls do
 
     seat = %{
       lease: lease,
+      # Names this call to its own client, which needs it to come back.
+      token: Base.url_encode64(:crypto.strong_rand_bytes(32), padding: false),
       muted: options.muted,
       deafened: options.deafened,
       socket: {pid, Process.monitor(pid)},
@@ -245,7 +247,8 @@ defmodule Intercord.Gateway.VoiceCalls do
 
     with true <- remaining > 0,
          {:ok, turn} <- VoiceTurn.issue(state.turn, lease, relay) do
-      ready = %{expires_in_ms: remaining, resumed: resumed, turn: turn}
+      token = state.seats[lease.seat_id].token
+      ready = %{expires_in_ms: remaining, resumed: resumed, resume_token: token, turn: turn}
       {:ok, ready, put_in(state.relays[lease.member], {relay, now()})}
     else
       _ -> :error

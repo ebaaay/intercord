@@ -78,6 +78,8 @@ export interface Call {
     renewedAt: number;
     restart: boolean;
     turn?: VoiceTurn;
+    /** From the last `ready`. Only this call can resume its seat. */
+    resumeToken?: string;
     /** The next `participants` is the whole room, not a change. */
     wholeRoom: boolean;
     resumes: number;
