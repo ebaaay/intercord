@@ -1077,6 +1077,7 @@ impl<'a> Store<'a> {
                 .run()
                 .map_err(|error| member_write(error, state.discord_id.is_some()))?;
             changed(result)?;
+            self.forget_interest(session, receipt.member.id)?;
         } else {
             members
                 .insert_one(active)

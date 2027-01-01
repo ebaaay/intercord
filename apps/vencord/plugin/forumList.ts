@@ -6,7 +6,9 @@ import { parseForumList, type ForumPage, type ForumVisibility } from "./forum";
 import { RateLimitedResponse, unlessLimited } from "./rateLimit";
 import type { Room } from "./room";
 
-export function useForum(room: Room, tag: string, sort: "latest" | "created", visibility: ForumVisibility, archived: boolean) {
+// With `whole`, a quiet read takes every page that is loaded, so a longer list is read
+// again too. Otherwise it would start at the first page, and leaves the list alone.
+export function useForum(room: Room, tag: string, sort: "latest" | "created", visibility: ForumVisibility, archived: boolean, whole = false) {
     const { address, server: { origin, id }, channel, session, revoked } = room;
     const currentTag = tag || undefined;
     const queryKey = JSON.stringify([address, origin, id, channel.id, currentTag ?? null, sort, archived, visibility]);
@@ -16,17 +18,21 @@ export function useForum(room: Room, tag: string, sort: "latest" | "created", vi
     const loadingMoreRef = useRef(false);
     const reload = useRef<(idle?: boolean) => void>(() => {});
     const extended = useRef(false);
+    const pages = useRef(1);
     const requestGeneration = useRef(0);
     // Until when the host wants no more reads. Any answer from it ends that.
     const restUntil = useRef(0);
 
     useEffect(() => {
-        let stopped = false, failed = false;
+        let stopped = false, failed = false, reading = 0;
         // Nobody asked for a quiet read, so nothing shows it before its answer.
         async function load(quiet = false) {
             if (!ForumApi || !session) return;
             const generation = ++requestGeneration.current;
-            failed = extended.current = false;
+            const wanted = quiet && whole && extended.current ? pages.current : 1;
+            if (wanted === 1) extended.current = false;
+            reading = generation;
+            failed = false;
             loadingMoreRef.current = false;
             setLoadingMore(false);
             // Keep the current list visible while the same query is read again.
@@ -35,25 +41,34 @@ export function useForum(room: Room, tag: string, sort: "latest" | "created", vi
             }));
             if (!quiet) keepPage("loading");
             try {
-                const result = unlessLimited(await ForumApi.forumList(address, origin, id, channel.id, session.visit,
-                    { ...currentTag && { tag: currentTag }, sort, ...archived && { archived: true }, visibility }));
-                if (stopped || generation !== requestGeneration.current) return;
-                if (result === "revoked") return revoked();
+                let page: ForumPage | undefined, count = 0;
+                do {
+                    const result = unlessLimited(await ForumApi.forumList(address, origin, id, channel.id, session.visit,
+                        { ...currentTag && { tag: currentTag }, sort, ...archived && { archived: true }, visibility, ...page?.nextCursor && { cursor: page.nextCursor } }));
+                    if (stopped || generation !== requestGeneration.current) return;
+                    if (result === "revoked") return revoked();
+                    const next = parseForumList(result), known = new Set(page?.threads.map(({ thread }) => thread.id));
+                    // A thread can move to another page between two answers.
+                    page = { threads: [...page?.threads ?? [], ...next.threads.filter(({ thread }) => !known.has(thread.id))], nextCursor: next.nextCursor };
+                } while (++count < wanted && page.nextCursor);
+                pages.current = count;
                 restUntil.current = 0;
-                setState({ key: queryKey, status: "ready", page: parseForumList(result) });
+                setState({ key: queryKey, status: "ready", page });
             } catch (error) {
                 if (stopped || generation !== requestGeneration.current) return;
                 if (error instanceof ForbiddenResponse || error instanceof UnauthorizedResponse) return revoked();
                 if (error instanceof RateLimitedResponse) restUntil.current = error.limited.until;
                 failed = true;
                 keepPage("offline");
+            } finally {
+                if (reading === generation) reading = 0;
             }
         }
         // The host sends no notice about forum posts, so look again from time to
         // time. That starts at the first page, and must not drop loaded ones.
         reload.current = idle => {
-            if (idle && performance.now() < restUntil.current) return;
-            if (!idle || failed || !document.hidden && !extended.current && !loadingMoreRef.current) void load(idle);
+            if (idle && (reading || performance.now() < restUntil.current)) return;
+            if (!idle || failed || !document.hidden && (whole || !extended.current) && !loadingMoreRef.current) void load(idle);
         };
         void load();
         return () => {
@@ -62,7 +77,7 @@ export function useForum(room: Room, tag: string, sort: "latest" | "created", vi
             loadingMoreRef.current = false;
             reload.current = () => {};
         };
-    }, [address, origin, id, channel.id, currentTag, sort, visibility, archived, session, revoked, queryKey]);
+    }, [address, origin, id, channel.id, currentTag, sort, visibility, archived, whole, session, revoked, queryKey]);
 
     const active = state?.key === queryKey ? state : undefined;
     const page = available ? active?.page : undefined;
@@ -87,6 +102,7 @@ export function useForum(room: Room, tag: string, sort: "latest" | "created", vi
             }
             restUntil.current = 0;
             extended.current = true;
+            pages.current++;
             setState({ key: queryKey, status: "ready", page: {
                 threads: [...page.threads, ...parsed.threads], nextCursor: parsed.nextCursor
             } });

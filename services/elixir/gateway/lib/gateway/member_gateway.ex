@@ -68,6 +68,7 @@ defmodule Intercord.Gateway.MemberGateway do
     Moderation,
     Ownership,
     Pins,
+    Polls,
     Profile,
     Reactions,
     ReadState,
@@ -75,6 +76,7 @@ defmodule Intercord.Gateway.MemberGateway do
     Roles,
     Search,
     Settings,
+    ThreadMembers,
     Voice
   }
 
@@ -242,6 +244,7 @@ defmodule Intercord.Gateway.MemberGateway do
       ["", "channels", rest] -> {:ok, channel_feature(rest)}
       ["", "channels"] -> {:ok, Directory}
       ["", "directory" | _] -> {:ok, MemberDirectory}
+      ["", "threads", rest] -> {:ok, if(ThreadMembers.path?(rest), do: ThreadMembers, else: Forum)}
       ["", name | _] when name in ["forums", "threads"] -> {:ok, Forum}
       ["", "invites" | _] -> {:ok, Invites}
       ["", "moderation" | _] -> {:ok, Moderation}
@@ -269,6 +272,7 @@ defmodule Intercord.Gateway.MemberGateway do
   defp channel_feature(path) do
     cond do
       Pins.path?(path) -> Pins
+      Polls.path?(path) -> Polls
       Reactions.path?(path) -> Reactions
       path =~ "/" -> ChannelMessages
       true -> Directory
@@ -413,7 +417,9 @@ defmodule Intercord.Gateway.MemberGateway do
          when revision in 0..@max_revision <- body(conn),
          {:ok, command} <- join_command(fields, revision),
          {:ok, proof} <- MemberProof.accept(config, offer, revision) do
-      exchange(config, proof, Map.merge(command, Profile.of(conn, config, proof)))
+      config
+      |> exchange(proof, Map.merge(command, Profile.of(conn, config, proof)))
+      |> announce_change(config)
     else
       {:error, _} = error -> error
       _ -> {:error, 422}
@@ -548,10 +554,8 @@ defmodule Intercord.Gateway.MemberGateway do
     case MemberStore.request(request) do
       {:ok, %{"member" => ^member, "active" => true, "revision" => rev, "expires" => expires}}
       when rev in 1..@max_revision and is_integer(expires) ->
-        with {:ok, metadata} <- metadata(config, member, expires) do
-          if command.op == "join", do: LiveFeed.publish_catalog(config.origin, config.community)
-          {:ok, %{metadata: metadata, credential: credential}}
-        end
+        with {:ok, metadata} <- metadata(config, member, expires),
+             do: {:ok, %{metadata: metadata, credential: credential}}
 
       {:ok, %{"member" => ^member, "active" => false, "revision" => revision}}
       when command.op == "resume" and revision in 0..@max_revision ->
@@ -624,6 +628,16 @@ defmodule Intercord.Gateway.MemberGateway do
   def refusal?({:rate_limited, _, _}), do: true
   def refusal?({:automod, _}), do: true
   def refusal?(code), do: code in @refusals
+
+  @doc """
+  Tell connected clients to reload, for a route that ends no voice seat. After an
+  unclear answer the change may have been saved, so they are told as well.
+  """
+  def announce_change(result, config) do
+    refused = with {:error, code} <- result, do: refusal?(code), else: (_ -> false)
+    unless refused, do: LiveFeed.publish_catalog(config.origin, config.community)
+    result
+  end
 
   @doc "The digest of the session token, never the token itself."
   def bearer(conn) do

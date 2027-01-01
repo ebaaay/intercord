@@ -51,11 +51,23 @@ permissions:
 
 jobs:
   community-host:
+    strategy:
+      # Two machines, because each half takes long. Everything runs in one of them.
+      fail-fast: false
+      matrix:
+        half: [host, guide-container-web]
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:
       RUSTUP_TOOLCHAIN: '1.96.0'
     steps:
+      # The steps below ask for these names. Another name would skip a test silently.
+      - name: Check that each half has one machine
+        env:
+          HALF: ${{ strategy.job-index }} of ${{ strategy.job-total }} ${{ matrix.half }}
+        run: |
+          [[ $HALF == '0 of 2 host' || $HALF == '1 of 2 guide-container-web' ]] ||
+            { echo "The matrix does not fit the steps: $HALF" >&2; exit 1; }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -84,21 +96,25 @@ jobs:
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
           deploy/host/build.sh "$RUNNER_TEMP/build"
       - name: Set up, use, break, update and remove a host
+        if: matrix.half == 'host'
         run: >-
           sudo env "RUNNER_ENVIRONMENT=$RUNNER_ENVIRONMENT" "PATH=$RUNNER_TEMP/mongosh:$PATH"
           deploy/host/test/units.sh "$RUNNER_TEMP/build" "$RUNNER_TEMP/mongod/mongod" "$(command -v node)"
       - name: Every command of the guide to backups
+        if: matrix.half != 'host'
         run: >-
           sudo env "RUNNER_ENVIRONMENT=$RUNNER_ENVIRONMENT" "PATH=$RUNNER_TEMP/mongosh:$PATH"
           deploy/host/test/guide.sh "$RUNNER_TEMP/build" "$RUNNER_TEMP/mongod/mongod" "$(command -v node)"
       # As in a Proxmox container with nesting, where some limits cannot work.
       - name: The same in a container
+        if: matrix.half != 'host'
         run: |
           node=$(dirname "$(dirname "$(command -v node)")")
           CONTAINER_FOLDERS=$RUNNER_TEMP/build:$RUNNER_TEMP/mongod:$RUNNER_TEMP/mongosh:$node \
             CONTAINER_PATH=$RUNNER_TEMP/mongosh:$node/bin \
             deploy/lib/test/container.sh deploy/host/test/units.sh "$RUNNER_TEMP/build" "$RUNNER_TEMP/mongod/mongod" "$node/bin/node"
       - name: The web server in front of it, with real sessions
+        if: matrix.half != 'host'
         run: |
           sudo apt-get update -qq
           sudo apt-get install -qq --no-install-recommends nginx

@@ -15,6 +15,11 @@ pub(super) struct Request<'a> {
     intent: String,
 }
 
+/// What a request asked for. A repeat must ask for the same.
+pub(super) fn intent(action: &str, content: &Value) -> String {
+    hex::encode(Sha256::digest(json!([action, content]).to_string()))
+}
+
 impl<'a> Request<'a> {
     pub(super) fn new(
         id: &'a str,
@@ -22,12 +27,11 @@ impl<'a> Request<'a> {
         action: &'static str,
         content: &Value,
     ) -> Self {
-        let intent = hex::encode(Sha256::digest(json!([action, content]).to_string()));
         Self {
             id,
             event,
             action,
-            intent,
+            intent: intent(action, content),
         }
     }
 

@@ -43,6 +43,14 @@ test("replacing roles shows whose channel override changed and reports moved bit
     ]), ["general: Denied for Mods: View Channels"]);
 });
 
+test("what moderators do in a private thread is told with names", () => {
+    assert.deepEqual(details(111, [{ key: "member", new: actor }, { key: "invitable", old: true, new: false }]),
+        ["Added Bob", "Let only moderators and the author add others"]);
+    assert.deepEqual(details(111, [{ key: "member", old: actor }]), ["Removed Bob"]);
+    assert.deepEqual(details(111, [{ key: "auto_archive_duration", old: 1440, new: 60 }]),
+        ["Changed Auto-archive time (minutes) from 1440 to 60"]);
+});
+
 test("audit filters name message pins and unpins", () => {
     const { auditActions } = createRuntime().load("auditText.tsx", "");
     assert.equal(auditActions.get(74).label[1], "Pin Message");

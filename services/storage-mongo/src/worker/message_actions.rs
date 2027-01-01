@@ -7,7 +7,9 @@
 //! A deleted message keeps its sequence number and creation and deletion times.
 use super::{
     audit_log, changed,
-    chat::{field, tagged_hash, valid_content, valid_post_content, Message, MessageId, PAGE},
+    chat::{
+        field, tagged_hash, valid_content, valid_post_content, Message, MessageId, Start, PAGE,
+    },
     chat_commands::{TextChannel, TextGrant},
     corrupt,
     dispatch::{member, Context, Feature, MemberCommand},
@@ -33,6 +35,7 @@ pub(super) const PAGE_REPLY_BYTES: usize = 1023 * 1024;
 pub(super) const FEATURE: Feature = Feature {
     commands: &[
         member::<MessagePage>(),
+        member::<MessageWindow>(),
         member::<MessageEdit>(),
         member::<MessageDelete>(),
         member::<ChannelRead>(),
@@ -67,7 +70,9 @@ pub(super) enum Extra {
     Reactions,
     Pins,
     Mentions,
+    Dimensions,
     Polls,
+    Threads,
 }
 
 fn extras<'de, D: Deserializer<'de>>(input: D) -> Result<BTreeSet<Extra>, D::Error> {
@@ -84,8 +89,55 @@ request!(
     "message_page",
     optional: ["before", "since", "with"],
     example: { "session": "b".repeat(64), "channel": "general", "before": 50, "since": "0",
-        "with": ["reactions", "pins", "mentions", "polls"] }
+        "with": ["reactions", "pins", "mentions", "dimensions", "polls", "threads"] }
 );
+
+/// `message_page` from a place in the channel that is not its end, also towards
+/// newer messages.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct MessageWindow {
+    pub session: Digest,
+    pub channel: String,
+    pub from: WindowFrom,
+    pub limit: i64,
+    #[serde(default, deserialize_with = "optional_non_null")]
+    pub since: Option<Marker>,
+    #[serde(default, deserialize_with = "extras")]
+    pub with: BTreeSet<Extra>,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum WindowFrom {
+    /// The message itself and as many on each side of it.
+    Around(MessageId),
+    /// The ones that follow this number, which may belong to a deleted message.
+    After(i64),
+}
+
+request!(
+    MessageWindow,
+    "message_window",
+    optional: ["since", "with"],
+    example: { "session": "b".repeat(64), "channel": "general", "from": { "after": 1 }, "limit": 50,
+        "since": "0", "with": ["reactions", "pins", "mentions", "polls", "threads"] }
+);
+
+/// What both commands ask for.
+pub(super) struct PageRequest {
+    channel: String,
+    place: Place,
+    limit: i64,
+    since: Option<Marker>,
+    with: BTreeSet<Extra>,
+}
+
+#[derive(Clone, Copy)]
+enum Place {
+    From(Start),
+    Around(i64),
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -168,25 +220,32 @@ impl MemberCommand for ChannelRead {
 }
 
 impl MemberCommand for MessagePage {
-    type Input = Self;
+    type Input = PageRequest;
     type Policy = TextChannel;
     /// Like `history`: the page is shown once, and the next one asks again.
     const NEEDS_SETTLED: bool = false;
     const MAY_TAKE_RIGHTS: bool = false;
     const DURING_TIMEOUT: bool = true;
 
-    fn prepare(self) -> Result<(Digest, Self), Failure> {
+    fn prepare(self) -> Result<(Digest, PageRequest), Failure> {
         if !valid_id(&self.channel) || self.before.is_some_and(|before| before <= 0) {
             return Err(Failure::Invalid);
         }
-        Ok((self.session, self))
+        let request = PageRequest {
+            channel: self.channel,
+            place: Place::From(self.before.map_or(Start::Newest, Start::Before)),
+            limit: PAGE,
+            since: self.since,
+            with: self.with,
+        };
+        Ok((self.session, request))
     }
 
-    fn policy(input: &Self) -> TextChannel {
+    fn policy(input: &PageRequest) -> TextChannel {
         TextChannel::read(&input.channel)
     }
 
-    fn run(input: &Self, ctx: &mut Context<'_>, granted: TextGrant) -> MongoResult<Reply> {
+    fn run(input: &PageRequest, ctx: &mut Context<'_>, granted: TextGrant) -> MongoResult<Reply> {
         let manages = manages(ctx, &granted, &input.channel)?;
         let reactions = input.with.contains(&Extra::Reactions);
         let can_pin = match input.with.contains(&Extra::Pins) {
@@ -209,6 +268,41 @@ impl MemberCommand for MessagePage {
                 .then_some(&granted.config),
         };
         ctx.store.message_page(ctx.session, input, viewer)
+    }
+}
+
+impl MemberCommand for MessageWindow {
+    type Input = PageRequest;
+    type Policy = TextChannel;
+    const NEEDS_SETTLED: bool = false;
+    const MAY_TAKE_RIGHTS: bool = false;
+    const DURING_TIMEOUT: bool = true;
+
+    fn prepare(self) -> Result<(Digest, PageRequest), Failure> {
+        let place = match self.from {
+            WindowFrom::Around(MessageId(seq)) => Place::Around(seq),
+            WindowFrom::After(seq) if seq > 0 => Place::From(Start::After(seq)),
+            WindowFrom::After(_) => return Err(Failure::Invalid),
+        };
+        if !valid_id(&self.channel) || !(1..=PAGE).contains(&self.limit) {
+            return Err(Failure::Invalid);
+        }
+        let request = PageRequest {
+            channel: self.channel,
+            place,
+            limit: self.limit,
+            since: self.since,
+            with: self.with,
+        };
+        Ok((self.session, request))
+    }
+
+    fn policy(input: &PageRequest) -> TextChannel {
+        TextChannel::read(&input.channel)
+    }
+
+    fn run(input: &PageRequest, ctx: &mut Context<'_>, granted: TextGrant) -> MongoResult<Reply> {
+        MessagePage::run(input, ctx, granted)
     }
 }
 
@@ -352,26 +446,76 @@ impl Store<'_> {
         })
     }
 
+    /// The messages of a page, or `None` without the one to show around.
+    fn selected(
+        &self,
+        session: &mut ClientSession,
+        request: &PageRequest,
+    ) -> MongoResult<Option<Selected>> {
+        let PageRequest {
+            ref channel,
+            place,
+            limit,
+            ..
+        } = *request;
+        let size = usize::try_from(limit).map_err(|_| corrupt())?;
+        let center = match place {
+            Place::Around(seq) => seq,
+            Place::From(start) => {
+                let mut rows = self.messages_from(session, channel, start, limit + 1)?;
+                let more = Some(rows.len() > size);
+                rows.truncate(size);
+                let (older, newer) = match start {
+                    Start::Newest | Start::Before(_) => (more, None),
+                    Start::After(_) => (None, more),
+                };
+                return Ok(Some(Selected {
+                    messages: rows.into_iter().map(|(_, message)| message).collect(),
+                    older,
+                    newer,
+                }));
+            }
+        };
+        let Some(row) = self.live_row(session, channel, center)? else {
+            return Ok(None);
+        };
+        let mut messages = vec![self.message(&row, channel, center)?];
+        // Either side alone can fill the page, and has one more if it goes on.
+        let older = self.messages_from(session, channel, Start::Before(center), limit)?;
+        let newer = self.messages_from(session, channel, Start::After(center), limit)?;
+        let room = size - 1;
+        let after = newer
+            .len()
+            .min((room / 2).max(room.saturating_sub(older.len())));
+        let before = older.len().min(room - after);
+        let more = (older.len() > before, newer.len() > after);
+        let mut older = older.into_iter().take(before);
+        let mut newer = newer.into_iter().take(after);
+        while messages.len() <= before + after {
+            messages.extend(older.next().map(|(_, message)| message));
+            messages.extend(newer.next().map(|(_, message)| message));
+        }
+        Ok(Some(Selected {
+            messages,
+            older: Some(more.0),
+            newer: Some(more.1),
+        }))
+    }
+
     fn message_page(
         &self,
         session: &mut ClientSession,
-        request: &MessagePage,
+        request: &PageRequest,
         viewer: Viewer<'_>,
     ) -> MongoResult<Reply> {
-        let MessagePage {
-            ref channel,
-            before,
-            since,
-            ..
+        let PageRequest {
+            ref channel, since, ..
         } = *request;
-        let rows = self.newest_messages(session, channel, before, PAGE + 1)?;
-        let more = rows.len() > PAGE as usize;
-        let mut messages: Vec<_> = rows
-            .into_iter()
-            .take(PAGE as usize)
-            .map(|(_, message)| message)
-            .collect();
-        self.mark_deleted_parents(session, channel, &mut messages)?;
+        let Some(mut selected) = self.selected(session, request)? else {
+            return Ok(Err(Failure::NotFound));
+        };
+        let messages = &mut selected.messages;
+        self.mark_deleted_parents(session, channel, messages.iter_mut())?;
         let latest = self.latest_change(session, channel)?;
         let mut changes = match since {
             Some(since) => {
@@ -408,12 +552,21 @@ impl Store<'_> {
             let numbered = numbered.collect::<MongoResult<_>>()?;
             self.add_mentions(session, channel, config, numbered)?;
         }
+        if request.with.contains(&Extra::Dimensions) {
+            let shown = messages.iter_mut().chain(&mut changes.updated);
+            self.add_dimensions(session, shown)?;
+        }
+        if request.with.contains(&Extra::Threads) {
+            let shown = messages.iter_mut().chain(&mut changes.updated);
+            let numbered = shown.map(|message| Ok((message.number()?, message)));
+            let numbered = numbered.collect::<MongoResult<_>>()?;
+            self.add_threads(session, channel, numbered)?;
+        }
         if !request.with.is_empty() {
             changes = changes.bounded()?;
         }
         Ok(Ok(page_reply(
-            &messages,
-            more,
+            &selected,
             (viewer.manages, viewer.can_pin, viewer.can_poll),
             latest,
             &changes,
@@ -617,20 +770,44 @@ pub(super) fn json_bytes(value: &impl Serialize) -> MongoResult<usize> {
         .map_err(|_| corrupt())
 }
 
-/// Keep the whole reply in budget, starting with the newest messages. When the
-/// byte limit shortens a page, the cursor is the oldest message actually sent.
+/// The messages found for a page. When the byte limit shortens the page, it
+/// loses the last of them, so they stand in the order of their distance from
+/// where the reader is. `older` and `newer` say whether there are more on that
+/// side, or nothing if the page does not go there.
+struct Selected {
+    messages: Vec<Message>,
+    older: Option<bool>,
+    newer: Option<bool>,
+}
+
+/// Where a side goes on: at the outermost message sent, unless that is the
+/// outermost one found and there are no more.
+fn next_cursor(more: bool, sent: Option<i64>, found: Option<i64>) -> MongoResult<Option<i64>> {
+    if sent.is_none() && (more || found.is_some()) {
+        return Err(corrupt());
+    }
+    Ok(sent.filter(|_| more || sent != found))
+}
+
+/// Keep the whole reply in budget. When the byte limit shortens a page, the
+/// cursors are the outermost messages actually sent.
 fn page_reply(
-    messages: &[Message],
-    more: bool,
+    selected: &Selected,
     (manages, can_pin, can_poll): (bool, Option<bool>, Option<bool>),
     latest: Marker,
     changes: &Changes,
 ) -> MongoResult<serde_json::Value> {
     let mut reply = json!({
-        "ok":true, "authors":[], "messages":[], "nextBefore":i64::MAX,
+        "ok":true, "authors":[], "messages":[],
         "canManage":manages, "change":latest,
         "updated":changes.updated, "deleted":changes.deleted, "reset":changes.reset
     });
+    if selected.older.is_some() {
+        reply["nextBefore"] = json!(i64::MAX);
+    }
+    if selected.newer.is_some() {
+        reply["nextAfter"] = json!(i64::MAX);
+    }
     if let Some(can_pin) = can_pin {
         reply["canPin"] = json!(can_pin);
     }
@@ -650,8 +827,12 @@ fn page_reply(
     if bytes > PAGE_REPLY_BYTES {
         return Err(corrupt());
     }
+    let mut found = Vec::with_capacity(selected.messages.len());
+    for message in &selected.messages {
+        found.push(message.number()?);
+    }
     let mut page = Vec::new();
-    for message in messages {
+    for (seq, message) in found.iter().zip(&selected.messages) {
         let author = message.author_id.as_str();
         let author_bytes = if authors.contains(author) {
             0
@@ -663,17 +844,21 @@ fn page_reply(
             break;
         }
         authors.insert(author);
-        page.push(message);
+        page.push((*seq, message));
     }
-    let next_before = if more || page.len() < messages.len() {
-        Some(page.last().ok_or_else(corrupt)?.number()?)
-    } else {
-        None
-    };
-    page.reverse();
+    page.sort_unstable_by_key(|(seq, _)| *seq);
+    let sent = |entry: Option<&(i64, &Message)>| entry.map(|(seq, _)| *seq);
+    if let Some(more) = selected.older {
+        let oldest = found.iter().copied().min();
+        reply["nextBefore"] = json!(next_cursor(more, sent(page.first()), oldest)?);
+    }
+    if let Some(more) = selected.newer {
+        let newest = found.iter().copied().max();
+        reply["nextAfter"] = json!(next_cursor(more, sent(page.last()), newest)?);
+    }
+    let page: Vec<_> = page.into_iter().map(|(_, message)| message).collect();
     reply["authors"] = json!(authors);
     reply["messages"] = json!(page);
-    reply["nextBefore"] = json!(next_before);
     Ok(reply)
 }
 
@@ -682,19 +867,20 @@ mod tests {
     use super::*;
     use crate::worker::{mentions::Mentions, message_reactions::Reaction, polls::Shown};
 
-    /// Every message has its own author, a pin, a poll, mentions, 20 reactions, an edit and a deleted
+    /// Every message has its own author, a pin, a poll, a thread, mentions, 20 reactions, an edit and a deleted
     /// parent, so that each part of the answer counts.
     #[test]
     fn the_largest_page_ends_exactly_below_the_limit() {
         let latest = format!("{}.{}", i64::MAX, "f".repeat(24));
         let latest: Marker = serde_json::from_value(json!(latest)).unwrap();
-        let messages: Vec<_> = (0..50)
+        let messages = (0..50)
             .map(|n| Message {
                 edited_at: Some("2026-12-29T00:00:00.000Z".into()),
                 parent_deleted: true,
                 reactions: Reaction::widest(),
                 pinned: true,
                 poll: Some(Shown::widest()),
+                thread: Some(json!({"title":"🟩".repeat(100)})),
                 mentions: Some(Mentions {
                     everyone: true,
                     members: vec![format!("m_{}", "a".repeat(43)); 95],
@@ -704,15 +890,9 @@ mod tests {
             })
             .collect();
         let changes = Changes::default();
-        let sent = |messages: &[Message]| {
-            let reply = page_reply(
-                messages,
-                true,
-                (true, Some(false), Some(false)),
-                latest,
-                &changes,
-            )
-            .unwrap();
+        let sent = |selected: &Selected| {
+            let reply =
+                page_reply(selected, (true, Some(false), Some(false)), latest, &changes).unwrap();
             let count = reply["messages"].as_array().unwrap().len();
             assert_eq!(reply["authors"].as_array().unwrap().len(), count);
             assert_eq!(
@@ -721,20 +901,63 @@ mod tests {
             );
             (serde_json::to_vec(&reply).unwrap().len(), count)
         };
-        let (bytes, count) = sent(&messages);
+        let mut page = Selected {
+            messages,
+            older: Some(true),
+            newer: None,
+        };
+        let (bytes, count) = sent(&page);
         assert!((1..50).contains(&count));
 
         // Fill the rest of the budget byte by byte, over the edge.
-        let mut messages = messages;
         let room = PAGE_REPLY_BYTES - bytes;
         let mut largest = 0;
         for extra in room - 40..room + 40 {
-            messages[0].content = "🟩".repeat(6_000) + &"a".repeat(extra);
-            let (bytes, now) = sent(&messages);
+            page.messages[0].content = "🟩".repeat(6_000) + &"a".repeat(extra);
+            let (bytes, now) = sent(&page);
             assert!(bytes <= PAGE_REPLY_BYTES, "{bytes}");
             assert!(now == count || now == count - 1);
             largest = largest.max(bytes);
         }
         assert!(largest + 10 > PAGE_REPLY_BYTES, "{largest}");
+    }
+
+    /// The message that was asked for stays, and both cursors follow what was
+    /// sent, also where nothing older or newer exists.
+    #[test]
+    fn a_shortened_window_keeps_its_center_and_both_cursors() {
+        let latest: Marker = serde_json::from_value(json!("0")).unwrap();
+        let distance = |seq: &i64| ((seq - 100).abs(), *seq);
+        let mut found: Vec<i64> = (76..=125).collect();
+        found.sort_unstable_by_key(distance);
+        let messages = found
+            .iter()
+            .map(|seq| Message::sample(*seq, "🟩".repeat(16_000)))
+            .collect();
+        let selected = Selected {
+            messages,
+            older: Some(false),
+            newer: Some(false),
+        };
+        let changes = Changes::default();
+        let reply = page_reply(&selected, (false, None, None), latest, &changes).unwrap();
+        assert!(serde_json::to_vec(&reply).unwrap().len() <= PAGE_REPLY_BYTES);
+        let sent: Vec<i64> = reply["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|message| message["id"].as_str().unwrap()[4..].parse().unwrap())
+            .collect();
+        assert!((3..50).contains(&sent.len()));
+        let (first, last) = (sent[0], sent[sent.len() - 1]);
+        assert_eq!(sent, (first..=last).collect::<Vec<_>>());
+        assert!(
+            (0..=1).contains(&((100 - first) - (last - 100))),
+            "{sent:?}"
+        );
+        assert_eq!(
+            (&reply["nextBefore"], &reply["nextAfter"]),
+            (&json!(first), &json!(last))
+        );
     }
 }

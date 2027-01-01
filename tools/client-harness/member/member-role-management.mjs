@@ -518,7 +518,7 @@ export async function run({operators: [host], openSecond, ...first}) {
     await answer(await change(bob.auth(), make(0n)), 403, "A new role after the restart");
     await alice.openRoom();
     await alice.open("Roles");
-    assert.deepEqual(await alice.order(), [crown, scout, runner, "@everyone"], "The owner must see the kept order");
+    await alice.wait(() => alice.order(), [crown, scout, runner, "@everyone"], "The owner must see the kept order");
     await newWarden();
     await alice.close();
     await bob.openRoom();

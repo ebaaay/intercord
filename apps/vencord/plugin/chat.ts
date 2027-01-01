@@ -7,16 +7,19 @@ import { resolveCommunity } from "./discover";
 import { type Category, DIRECTORY_LIMIT, type DirectoryRights, type DirectoryState, readMemberDirectory } from "./memberDirectory";
 import { type Mentions, parseMentions } from "./mentions";
 import { parsePins, pinTime } from "./membershipPins";
-import { parseReactions, reactionPath, type Reaction } from "./membershipReactions";
+import { type NewPoll, newPoll, ownChoice, parsePoll, parsePollChange, type Poll, pollChoice, samePoll } from "./membershipPolls";
+import { parseReactions, parseReactors, reactionPath, reactorsPath, removalPath, type Reaction } from "./membershipReactions";
+import { parseMemberChange, parseThreadChanged, parseThreadMembers, parseThreadMembership, type ThreadChange } from "./membershipThreads";
+import { validMember } from "./membershipFeature";
 import { parseAddress } from "./protocol";
 import { RateLimitedResponse, UntimedLimitResponse } from "./rateLimit";
 import { maxSequence, parseSequenceCursor } from "./sequenceCursor";
 import { normalizeSnapshot } from "./snapshot";
 import { color, identifier, label, nameColor, record, snowflake } from "./validation";
 import {
-    forumListQuery, parseForumConfig, parseForumList, parseForumListOptions, parseForumPostAck,
+    type ForumThread, forumListQuery, parseForumConfig, parseForumList, parseForumListOptions, parseForumPostAck,
     parseForumPostBody, parseForumReplyAck, parseForumReplyBody, parseForumThreadDetail,
-    parseForumThreadPage, parseForumThreadCursor, parseForumUpdateAck, parseForumUpdateBody, parseThreadId, type ForumConfig, type ForumVisibility
+    parseForumThreadPage, parseForumThreadCursor, parseMessageThread, parseForumUpdateAck, parseForumUpdateBody, parseThreadId, type ForumConfig, type ForumVisibility
 } from "./forum";
 
 export interface Role {
@@ -106,6 +109,10 @@ export interface Message {
     pinned?: true;
     // Whom the host says it mentions. Members who left and deleted roles are left out.
     mentions?: Mentions;
+    // Its content is the question, as far as the author has not edited it with an older host.
+    poll?: Poll;
+    // The public thread that started from it. Only its ID and title are sure to be current.
+    thread?: ForumThread;
 }
 
 export type AttachmentReference = ReturnType<typeof parseAttachmentReference>;
@@ -127,6 +134,7 @@ export interface HistoryChanges {
     reset: boolean;
     canManage: boolean;
     canPin?: boolean;
+    canPoll?: boolean;
 }
 
 export interface Attachment {
@@ -472,8 +480,19 @@ function ascending(ids: string[]) {
     return ids.every((id, i) => i === 0 || memberMessageSequence(ids[i - 1]) < memberMessageSequence(id));
 }
 
-export function parseMessagePage(doc: unknown, before?: bigint, since?: string, reactions = false, pins = false, mentions = false): HistoryPage {
-    const plain = reactions ? parseReactedMessage : parseMemberMessage;
+export function parseMessagePage(doc: unknown, before?: bigint, since?: string, reactions = false, pins = false, mentions = false, polls = false, threadsOf?: string): HistoryPage {
+    const reacted = reactions ? parseReactedMessage : parseMemberMessage;
+    const bare = (row: unknown): Message => {
+        if (threadsOf === undefined || !record(row) || !("thread" in row)) return reacted(row);
+        const { thread: started, ...rest } = row, message = reacted(rest), thread = parseMessageThread(started, message.id);
+        if (thread.channelId !== threadsOf) throw new Error("Invalid message thread");
+        return { ...message, thread };
+    };
+    const plain = (row: unknown): Message => {
+        if (!polls || !record(row) || !("poll" in row)) return bare(row);
+        const { poll, ...rest } = row;
+        return { ...bare(rest), poll: parsePoll(poll) };
+    };
     const base = (row: unknown): Message => {
         if (!mentions || !record(row) || !("mentions" in row)) return plain(row);
         const { mentions: named, ...rest } = row;
@@ -485,8 +504,8 @@ export function parseMessagePage(doc: unknown, before?: bigint, since?: string, 
         if (pinned !== true) throw new Error("Invalid pinned message");
         return { ...base(plain), pinned };
     };
-    if (!record(doc) || Object.keys(doc).length !== (pins ? 9 : 8) ||
-        (pins ? typeof doc.canPin !== "boolean" : "canPin" in doc)) throw new Error("Invalid member history page");
+    if (!record(doc) || Object.keys(doc).length !== 8 + Number(pins) + Number(polls) ||
+        (pins ? typeof doc.canPin !== "boolean" : "canPin" in doc) || (polls ? typeof doc.canPoll !== "boolean" : "canPoll" in doc)) throw new Error("Invalid member history page");
     const { messages, authors, nextCursor, canManage, change, updated: changed, deleted: gone, reset } = doc;
     if (typeof canManage !== "boolean" || typeof reset !== "boolean" || !changeMarker(change) ||
         !Array.isArray(changed) || changed.length > 100 || !Array.isArray(gone) || gone.length > 100 ||
@@ -503,7 +522,7 @@ export function parseMessagePage(doc: unknown, before?: bigint, since?: string, 
     if (!ascending(updated.map(message => message.id)) || !ascending(deleted) || deleted.some(item => existing.has(item))) {
         throw new Error("Invalid message changes");
     }
-    return { ...page, changes: { latest: change, updated, deleted, reset, canManage, ...typeof doc.canPin === "boolean" && { canPin: doc.canPin } } };
+    return { ...page, changes: { latest: change, updated, deleted, reset, canManage, ...typeof doc.canPin === "boolean" && { canPin: doc.canPin }, ...typeof doc.canPoll === "boolean" && { canPoll: doc.canPoll } } };
 }
 
 // Opaque. The client only hands it back.
@@ -616,8 +635,13 @@ export type Write =
     }; }
     | { method: "PATCH"; messageId?: string; body: { content: string; nonce?: string; } | { nonce: string; pinned?: boolean; locked?: boolean; archived?: boolean; }; }
     | { method: "DELETE"; messageId: string; body?: { nonce: string; }; }
+    // Who is in a private thread.
+    | { method: "PUT" | "DELETE"; messageId?: undefined; body: { membership?: string; requestId: string; }; }
     // A reaction or pin. Its path says everything.
     | { method: "PUT" | "DELETE"; messageId?: undefined; body?: undefined; }
+    | { method: "PUT"; messageId?: undefined; body: { answers: number[]; }; }
+    | { method: "POST"; body?: undefined; }
+    | { method: "POST"; body: NewPoll & { nonce: string; }; }
     | { method: "POST"; body: { nonce: string; title: string; tags: string[]; content: string; visibility?: ForumVisibility; } |
         { nonce: string; content: string; attachments: string[]; replyTo?: string; mentionAuthor?: boolean; } | { nonce: string; content: string; } |
         { channel: string; nonce: string; filename: string; contentType: string; data: string; scoped?: true; } };
@@ -866,13 +890,24 @@ export function createChat(connect: (address: string) => Connection) {
         const memberReactions = memberActions && !!data.memberMessageReactions;
         const memberPins = memberActions && !!data.memberPins;
         const memberMentions = memberActions && !!data.memberMentions;
+        const memberPolls = memberActions && !!data.memberPolls;
+        const memberThreads = memberActions && !!data.messageThreads;
         const base = `/v1/communities/${data.id}/channels/${channel.id}`;
         const scoped = base + "/messages";
-        const extras = [memberReactions && "reactions", memberPins && "pins", memberMentions && "mentions"].filter(Boolean).join(",");
+        const extras = [memberReactions && "reactions", memberPins && "pins", memberMentions && "mentions", memberPolls && "polls", memberThreads && "threads"].filter(Boolean).join(",");
         const readable = canRead(channel);
         function pinsPath() {
             if (!memberPins || !readable) throw new Error("Unsupported member pins");
             return base + "/pins";
+        }
+        function checkReactions(messageId: string) {
+            if (!memberReactions) throw new Error("Unsupported member action");
+            memberMessageSequence(messageId);
+            if (connection.canSend !== true || !readable) throw new Error("Read-only channel");
+        }
+        function reactionsLeft(doc: unknown) {
+            if (!record(doc) || Object.keys(doc).length !== 1) throw new Error("Invalid reactions");
+            return parseReactions(doc.reactions);
         }
         return {
             wire, memberAttachments, memberActions, memberMentions,
@@ -900,7 +935,7 @@ export function createChat(connect: (address: string) => Connection) {
                     }
                     // The page authors are authoritative for this page, including
                     // departed authors who are not in the active directory.
-                    if (memberActions) return parseMessagePage(doc, before, since, memberReactions, memberPins, memberMentions);
+                    if (memberActions) return parseMessagePage(doc, before, since, memberReactions, memberPins, memberMentions, memberPolls, memberThreads ? channel.id : undefined);
                     return parseHistoryPage(doc, before, memberAttachments);
                 }
                 if (cursor !== undefined && !channel.discordId) throw new Error("Pagination requires Discord history");
@@ -953,20 +988,63 @@ export function createChat(connect: (address: string) => Connection) {
                     throw error;
                 }
             },
+            async createPoll(value: unknown, nonce: string) {
+                const asked = newPoll(value);
+                if (!memberPolls || connection.canSend !== true || !canPost(channel)) throw new Error("Unsupported member polls");
+                try {
+                    const doc = await connection.request(host, base + "/polls", 16 * 1024, { method: "POST", body: { nonce: identifier(nonce), ...asked } });
+                    if (!record(doc)) throw new Error("Invalid poll acknowledgement");
+                    const { poll: posted, ...plain } = doc;
+                    const message = parseMemberMessage(plain), poll = parsePoll(posted);
+                    if (message.authorId !== connection.member?.memberId || !samePoll(poll, asked)) throw new Error("Unexpected poll acknowledgement");
+                    return { ...message, poll };
+                } catch (error) {
+                    // This nonce posted another poll.
+                    if (error instanceof NonceConflict) return "posted" as const;
+                    throw error;
+                }
+            },
+            async endPoll(id: string) {
+                memberMessageSequence(id);
+                if (!memberPolls || connection.canSend !== true || !readable) throw new Error("Unsupported member polls");
+                const poll = parsePollChange(await connection.request(host, `${base}/polls/${id}/end`, 16 * 1024, { method: "POST" }));
+                if (!poll.ended) throw new Error("Unexpected poll acknowledgement");
+                return poll;
+            },
+            // The whole choice, so a repeated request never votes twice.
+            async vote(id: string, answers: unknown) {
+                const choice = pollChoice(answers);
+                memberMessageSequence(id);
+                if (!memberPolls || connection.canSend !== true || !readable) throw new Error("Unsupported member polls");
+                try {
+                    const poll = parsePollChange(await connection.request(host, `${base}/polls/${id}/vote`, 16 * 1024, { method: "PUT", body: { answers: choice } }));
+                    if (ownChoice(poll).join() !== choice.join()) throw new Error("Unexpected vote acknowledgement");
+                    return poll;
+                } catch (error) {
+                    if (error instanceof NonceConflict) return "closed" as const;
+                    throw error;
+                }
+            },
             target(local: string, remote?: string) {
                 if (memberActions) memberMessageSequence(local);
                 return wire ? targets.verify(channel, identifier(local), remote) : identifier(local);
             },
             // Reading rights are enough to join a reaction or take back one's own.
             async react(messageId: string, emoji: unknown, reacted: boolean) {
-                if (!memberReactions) throw new Error("Unsupported member action");
-                memberMessageSequence(messageId);
-                if (connection.canSend !== true || !canRead(channel)) throw new Error("Read-only channel");
-                const doc = await connection.request(host, reactionPath(scoped, messageId, emoji), 16 * 1024, { method: reacted ? "PUT" : "DELETE" });
-                if (!record(doc) || Object.keys(doc).length !== 1) throw new Error("Invalid reactions");
-                return parseReactions(doc.reactions);
+                checkReactions(messageId);
+                return reactionsLeft(await connection.request(host, reactionPath(scoped, messageId, emoji), 16 * 1024, { method: reacted ? "PUT" : "DELETE" }));
             },
-            write(write: Write) {
+            async reactors(messageId: string, emoji: unknown, after?: string) {
+                checkReactions(messageId);
+                return parseReactors(await connection.request(host, reactorsPath(scoped, messageId, emoji, after), 16 * 1024), after);
+            },
+            // The host asks for MANAGE_MESSAGES.
+            async removeReactions(messageId: string, nonce: string, emoji?: unknown, member?: unknown) {
+                checkReactions(messageId);
+                return reactionsLeft(await connection.request(host, removalPath(scoped, messageId, emoji, member), 16 * 1024,
+                    { method: "DELETE", messageId, body: { nonce } }));
+            },
+            write(write: Exclude<Write, { method: "POST"; body?: undefined; }>) {
                 if (connection.member && !memberActions && (write.method !== "POST" || "replyTo" in write.body)) {
                     throw new Error("Unsupported member action");
                 }
@@ -1007,7 +1085,14 @@ export function createChat(connect: (address: string) => Connection) {
         if (!saved || saved.data.origin !== origin || saved.data.id !== id) throw new Error("Unverified community");
         const directory = currentDirectory(session, saved.data);
         const channel = directory.channels.find(entry => entry.id === channelId);
-        if (!channel || channel.type !== "forum" || !channel.forum) throw new Error("Unknown forum channel");
+        // Threads of a text channel have no tags and no pins. Its private ones have members.
+        // In an announcement channel each thread starts from a message, so all are public.
+        const news = channel?.type === "announcement" && !!directory.messageThreads;
+        const inText = news || channel?.type === "text" && !!directory.privateThreads;
+        if (!channel || !inText && (channel.type !== "forum" || !channel.forum)) throw new Error("Unknown forum channel");
+        const fits = (thread: ForumThread) => thread.channelId === channel.id &&
+            (thread.invitable !== undefined) === (inText && thread.visibility === "private") && !(inText && (thread.tags.length || thread.pinned)) &&
+            !(news && thread.visibility === "private");
         const host = new URL(directory.origin).hostname;
         const base = `/v1/communities/${id}`;
         async function read<T>(path: string, parse: (doc: unknown) => T, errorLabel: string) {
@@ -1025,8 +1110,8 @@ export function createChat(connect: (address: string) => Connection) {
             }
             return parse(doc);
         }
-        function bound<T extends { thread: { id: string; channelId: string; }; }>(result: T | "revoked", threadId: string) {
-            if (result !== "revoked" && (result.thread.channelId !== channel!.id || result.thread.id !== threadId)) {
+        function bound<T extends { thread: ForumThread; }>(result: T | "revoked", threadId: string) {
+            if (result !== "revoked" && (!fits(result.thread) || result.thread.id !== threadId)) {
                 throw new Error("Invalid forum thread page");
             }
             return result;
@@ -1036,17 +1121,65 @@ export function createChat(connect: (address: string) => Connection) {
             const doc = await connection.request(host, path, 64 * 1024, { method, body } as Write);
             return parse(doc);
         }
+        function ready(allowed: boolean | undefined) {
+            if (!inText && allowed !== true) throw new Error("Read-only channel");
+            if (!connection.member?.current()) throw new Error("No member session");
+        }
+        function membersOf(threadId: string, rest = "") {
+            if (!inText) throw new Error("Unsupported private threads");
+            return `${base}/threads/${parseThreadId(threadId)}/members${rest}`;
+        }
+        // Only the text of an error reaches the view, so what it has to know is a value.
+        async function changeMember(path: string, method: "PUT" | "DELETE", body: object): Promise<ThreadChange> {
+            ready(true);
+            if (connection.canSend !== true) throw new Error("Read-only community");
+            try {
+                return parseThreadChanged(await connection.request(host, path, 4096, { method, body } as Write));
+            } catch (error) {
+                if (error instanceof NonceConflict) return "conflict";
+                if (error instanceof FullResponse) return "full";
+                if (error instanceof ForbiddenResponse) return "refused";
+                if (error instanceof NotFoundResponse) return "missing";
+                throw error;
+            }
+        }
         return {
+            async members(threadId: string) {
+                try {
+                    return await read(membersOf(threadId), parseThreadMembers, "Thread request failed");
+                } catch (error) {
+                    if (error instanceof Error && error.cause instanceof NotFoundResponse) return "missing" as const;
+                    throw error;
+                }
+            },
+            async membership(threadId: string, member: string) {
+                if (!validMember(member)) throw new Error("Invalid thread member");
+                try {
+                    return { membership: parseThreadMembership(await connection.request(host, membersOf(threadId, "/" + member), 4096), member) };
+                } catch (error) {
+                    if (error instanceof ForbiddenResponse) return "refused" as const;
+                    if (error instanceof NotFoundResponse) return "missing" as const;
+                    throw error;
+                }
+            },
+            async member(threadId: string, member: string, present: boolean, change: unknown) {
+                if (!validMember(member)) throw new Error("Invalid thread member");
+                return changeMember(membersOf(threadId, "/" + member), present ? "PUT" : "DELETE", parseMemberChange(change));
+            },
+            async leave(threadId: string, requestId: string) {
+                return changeMember(membersOf(threadId, "/@me"), "DELETE", { requestId: identifier(requestId) });
+            },
             async list(options?: unknown) {
                 const query = parseForumListOptions(options ?? {});
-                if (query.archived === true && channel.canModerate !== true) throw new Error("Moderator permission required");
+                if (inText && query.tag !== undefined) throw new Error("Invalid forum query");
+                if (query.archived === true && !inText && channel.canModerate !== true) throw new Error("Moderator permission required");
                 const result = await read(`${base}/forums/${channel.id}/threads${forumListQuery(query)}`,
                     parseForumList, "Forum request failed");
                 if (result === "revoked") return result;
                 const archived = query.archived === true;
                 const visibility = query.visibility ?? "public";
                 if (result.threads.some(({ thread: item }) =>
-                    item.channelId !== channel.id || item.archived !== archived || item.visibility !== visibility)) {
+                    !fits(item) || item.archived !== archived || item.visibility !== visibility)) {
                     throw new Error("Invalid forum page");
                 }
                 return result;
@@ -1073,24 +1206,31 @@ export function createChat(connect: (address: string) => Connection) {
             },
             post(input: unknown) {
                 const body = parseForumPostBody(input);
-                if (channel.canPost !== true) throw new Error("Read-only channel");
-                if (connection.member && !connection.member.current()) throw new Error("No member session");
+                ready(channel.canPost);
+                if (inText ? body.tags.length : body.invitable !== undefined) throw new Error("Invalid forum post");
+                if (body.source === undefined ? news : !inText || !directory.messageThreads) throw new Error("Invalid thread source");
                 return write(`${base}/forums/${channel.id}/threads`, "POST", body, doc =>
-                    parseForumPostAck(doc, { ...body, channelId: channel.id, memberId: connection.member!.memberId }));
+                    parseForumPostAck(doc, { ...body, channelId: channel.id, memberId: connection.member!.memberId })).catch(error => {
+                    if (inText && error instanceof FullResponse) return "full" as const;
+                    // Another thread of this message, or another start with this nonce.
+                    if (body.source !== undefined && error instanceof NonceConflict) return "taken" as const;
+                    if (body.source !== undefined && error instanceof NotFoundResponse) return "missing" as const;
+                    throw error;
+                });
             },
             reply(threadId: string, input: unknown) {
                 if (!parseThreadId(threadId)) return Promise.reject(new Error("Invalid forum thread"));
                 const body = parseForumReplyBody(input);
-                if (channel.canPost !== true) throw new Error("Read-only channel");
-                if (connection.member && !connection.member.current()) throw new Error("No member session");
+                ready(channel.canPost);
                 return write(`${base}/threads/${threadId}/messages`, "POST", body, doc =>
                     parseForumReplyAck(doc, { ...body, threadId, memberId: connection.member!.memberId }));
             },
             update(threadId: string, input: unknown) {
                 if (!parseThreadId(threadId)) return Promise.reject(new Error("Invalid forum thread"));
                 const body = parseForumUpdateBody(input);
-                if (channel.canModerate !== true) throw new Error("Moderator permission required");
-                if (connection.member && !connection.member.current()) throw new Error("No member session");
+                if (!inText && channel.canModerate !== true) throw new Error("Moderator permission required");
+                ready(true);
+                if ((inText ? body.pinned : body.invitable) !== undefined) throw new Error("Invalid forum update");
                 return write(`${base}/threads/${threadId}`, "PATCH", body, doc => parseForumUpdateAck(doc, { ...body, threadId }));
             }
         };
@@ -1177,6 +1317,18 @@ export function createChat(connect: (address: string) => Connection) {
         async forumUpdate(address: string, origin: string, id: string, channelId: string, threadId: string, input: unknown) {
             return memberForum(address, origin, id, channelId).update(threadId, input);
         },
+        async threadMembers(address: string, origin: string, id: string, channelId: string, threadId: string) {
+            return memberForum(address, origin, id, channelId).members(threadId);
+        },
+        async threadMembership(address: string, origin: string, id: string, channelId: string, threadId: string, member: string) {
+            return memberForum(address, origin, id, channelId).membership(threadId, member);
+        },
+        async threadMember(address: string, origin: string, id: string, channelId: string, threadId: string, member: string, present: boolean, change: unknown) {
+            return memberForum(address, origin, id, channelId).member(threadId, member, present, change);
+        },
+        async threadLeave(address: string, origin: string, id: string, channelId: string, threadId: string, requestId: string) {
+            return memberForum(address, origin, id, channelId).leave(threadId, requestId);
+        },
         async attachmentUpload(address: string, origin: string, id: string, channelId: string, input: unknown) {
             return memberAttachment(address, origin, id).upload(channelId, input);
         },
@@ -1237,8 +1389,23 @@ export function createChat(connect: (address: string) => Connection) {
         async pin(address: string, origin: string, id: string, channelId: string, messageId: string, pinned: boolean) {
             return (await messages(address, origin, id, channelId)).pin(messageId, pinned);
         },
+        async pollCreate(address: string, origin: string, id: string, channelId: string, poll: unknown, nonce: string) {
+            return (await messages(address, origin, id, channelId)).createPoll(poll, nonce);
+        },
+        async pollEnd(address: string, origin: string, id: string, channelId: string, messageId: string) {
+            return (await messages(address, origin, id, channelId)).endPoll(messageId);
+        },
+        async pollVote(address: string, origin: string, id: string, channelId: string, messageId: string, answers: unknown) {
+            return (await messages(address, origin, id, channelId)).vote(messageId, answers);
+        },
         async react(address: string, origin: string, id: string, channelId: string, messageId: string, emoji: unknown, reacted: boolean) {
             return (await messages(address, origin, id, channelId)).react(messageId, emoji, reacted);
+        },
+        async reactors(address: string, origin: string, id: string, channelId: string, messageId: string, emoji: unknown, after?: string) {
+            return (await messages(address, origin, id, channelId)).reactors(messageId, emoji, after);
+        },
+        async removeReactions(address: string, origin: string, id: string, channelId: string, messageId: string, nonce: string, emoji?: unknown, member?: unknown) {
+            return (await messages(address, origin, id, channelId)).removeReactions(messageId, identifier(nonce), emoji, member);
         },
         async remove(address: string, origin: string, id: string, channelId: string, messageId: string, messageDiscordId?: string, nonce?: string) {
             const room = await messages(address, origin, id, channelId);

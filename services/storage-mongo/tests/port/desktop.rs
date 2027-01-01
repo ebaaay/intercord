@@ -54,12 +54,21 @@ impl Service {
 
     pub(super) fn expect(&mut self, message: &str, seconds: u64) {
         let deadline = Instant::now() + Duration::from_secs(seconds);
+        let mut said = Vec::new();
         for expected in message.bytes() {
-            assert!(
-                self.byte(deadline) == Some(expected),
-                "failed phase: {}",
-                message.trim()
-            );
+            let byte = self.byte(deadline);
+            said.extend(byte);
+            if byte != Some(expected) {
+                // The rest of the line says where the script failed.
+                let soon = Instant::now() + Duration::from_secs(1);
+                while said.last() != Some(&b'\n') && said.len() < 200 {
+                    let Some(byte) = self.byte(soon) else { break };
+                    said.push(byte);
+                }
+                let said = String::from_utf8_lossy(&said);
+                let phase = message.trim();
+                panic!("failed phase: {phase}, it said {said:?}");
+            }
         }
     }
 

@@ -8,6 +8,7 @@
 //! away. The rows never hold content or an author.
 use super::{
     attachment,
+    attachment_dimensions::DIMENSIONS,
     chat::{exact_key, rate_limit, Message, MessageId, RateLimit, BURST_MS, BURST_WRITES},
     corrupt, ClientSession, DateTime, Document, Error, Layout, MongoResult, Store, StoreError,
 };
@@ -563,6 +564,11 @@ impl Store<'_> {
                     doc! {"_id":&key},
                     doc! {"$set":{"revoked":true}, "$unset":erased},
                 )
+                .session(&mut *session)
+                .run()?;
+            self.db
+                .collection::<Document>(DIMENSIONS)
+                .delete_one(doc! {"_id":&key})
                 .session(&mut *session)
                 .run()?;
             // The upload's receipt has a hash of the whole request.

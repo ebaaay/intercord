@@ -244,7 +244,9 @@ export async function run({operators: [host], openSecond, ...desktop}) {
   await edit(200, "A member may edit before the timeout");
   const checkTimeout = async (until, label) => {
     await see(notice, label + " must show a timeout notice");
-    assert.equal(Date.parse(await notice.locator("time").getAttribute("datetime")), until, label + " must show the host deadline");
+    // The date of an earlier timeout can stay until the app has read the directory again, one to two seconds after the change.
+    await client.eventually(async () => Date.parse(await notice.locator("time").getAttribute("datetime")), until,
+      label + " must show the host deadline", 5000);
     assert.equal(await client.composer.count(), 0, label + " must hide the composer");
     await send(auth(), 403, label + " must refuse a direct post");
     await edit(403, label + " must refuse an edit");

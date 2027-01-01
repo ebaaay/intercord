@@ -192,6 +192,7 @@ export async function run({operators: [host], openSecond, ...first}) {
         actions.splice(-1, 0, "Delete Message");
         actions.push("Pin Message");
       }
+      actions.splice(actions.indexOf("Copy Text"), 0, "Create Thread");
       assert.ok(JSON.stringify(await client.menuItems()) === JSON.stringify(actions), "Role message menu disagreed with the fixture");
       await client.closeMenu();
     } else {
@@ -226,7 +227,7 @@ export async function run({operators: [host], openSecond, ...first}) {
   async function hiddenControls(absent) {
     const fallback = '.ic-community [role="region"][aria-label="general (channel)"]';
     const permitted = [".ic-channel", ".ic-community .ic-members", fallback, `${fallback} :is(.ic-composer, .ic-message, [role=log])`];
-    const extra = [".ic-community :is([role=region], [role=log])", ".ic-message-menu", '[aria-label="Send message"]', '[aria-label="Attach files"]'];
+    const extra = [".ic-community :is([role=region], [role=log])", ".ic-message-menu", '[aria-label="Send message"]', '[aria-label="Attach files"], [aria-label="More message options"]'];
     const state = () => memberPageState(member.page, {absent, permitted, extra});
     await member.eventually(async () => (await state()).controls, 0,
       "Channel revocation must clear the transcript, composer and channel controls from the page", 2000);

@@ -9,6 +9,8 @@ import { createInterface } from "node:readline";
 import { json } from "node:stream/consumers";
 import { setTimeout as delay } from "node:timers/promises";
 
+import { fail } from "./failure.mjs";
+
 const id = "0194ad36-298f-7b7a-aee5-a860e50fef23";
 const community = "/v1/communities/" + id;
 const messages = "/v1/channels/general/messages";
@@ -60,6 +62,8 @@ async function flood() {
         }
         const stored = (await answers).filter(({ status }) => status === 200);
         const refused = (await answers).filter(({ status, body }) => status === 429 && body.retryAfterMs === 2_000);
+        // Everything else is a failure. Say which one.
+        for (const { status } of await answers) if (status !== 429) assert.equal(status, 200);
         assert.ok(stored.length >= 2);
         assert.equal(stored.length + refused.length, 32);
     }
@@ -163,8 +167,5 @@ async function run() {
     }
 }
 
-// Rust reports only the expected phase. Print where it failed at most.
-run().then(() => process.exit(0), error => {
-    process.stdout.write("failed " + (error.stack ?? "").match(/uploads\.mjs:\d+/)?.[0] + "\n");
-    process.exit(1);
-});
+// Rust reports the expected phase and the line that this prints.
+run().then(() => process.exit(0), error => fail(import.meta.url, error));

@@ -3,6 +3,8 @@ import { classes } from "@utils/misc";
 import { findExportedComponentLazy } from "@webpack";
 import { useLayoutEffect, useMemo, useRef, useState } from "@webpack/common";
 
+import type { ReactNode } from "react";
+
 import { ChannelView, useChannelRecord } from "./ChannelView";
 import type { Reads } from "./memberReads";
 import { MemberList } from "./MemberList";
@@ -23,22 +25,29 @@ import { focusHeading } from "./rowFocus";
 import { Transcript } from "./Transcript";
 import { useMemberSearch } from "./SearchPanel";
 import { Composer } from "./Composer";
+import type { MessageThreads } from "./MessageThread";
 import { usePins } from "./PinsPopout";
+import { useReactionDetails } from "./ReactionsDialog";
 
 const AnnouncementsIcon = findExportedComponentLazy("AnnouncementsIcon");
 const SearchIcon = findExportedComponentLazy("MagnifyingGlassIcon");
 
-export function Conversation({ markRead, arrived, newAfter, room: visited, draft, update, expanded, toggle, restoreAdmissionFocus }: {
+export interface ConversationProps {
     markRead: Reads["markRead"]; arrived?: Reads["arrived"]; newAfter?: Reads["newAfter"];
     room: Room; draft: Draft; update: (change: DraftChange) => void; expanded: boolean; toggle: () => void;
     restoreAdmissionFocus?: (title: HTMLElement | null) => void;
-}) {
+    // The button for the threads of the channel.
+    threads?: ReactNode;
+    messageThreads?: MessageThreads;
+}
+
+export function Conversation({ threads, messageThreads, markRead, arrived, newAfter, room: visited, draft, update, expanded, toggle, restoreAdmissionFocus }: ConversationProps) {
     const { memberMentions, members, roles } = visited.server, self = visited.session?.memberId;
     const names = useMemo(() => memberMentions && mentionNames({ members, roles }, self), [!!memberMentions, members, roles, self]);
     const room = { ...visited, names };
     const { channel, server, ids } = room;
     const record = useChannelRecord(channel, ids);
-    const { messages, offline, send, refresh, edit, remove, react, addRefused, older, loadOlder, authors = [], canManage, pinState } = useHistory(room);
+    const { messages, offline, send, refresh, edit, remove, react, vote, endPoll, createPoll, canPoll, addRefused, older, loadOlder, holdRows, authors = [], canManage, pinState, changeOf, reactors, removeReactions } = useHistory(room);
     const titleText = useRef<HTMLElement>(null);
     useLayoutEffect(() => { restoreAdmissionFocus?.(titleText.current); }, [restoreAdmissionFocus]);
     const historyAlert = useRef<HTMLDivElement | null>(null);
@@ -84,8 +93,14 @@ export function Conversation({ markRead, arrived, newAfter, room: visited, draft
     // Someone who is timed out may only remove them, as in Discord.
     const [query, setFilter] = useState<MessageQuery>("");
     const pins = usePins(room, messages, !offline && pinState?.allowed === true, pinState?.change, refresh, () => setFilter(""));
+    const reactions = useReactionDetails({
+        messages, members: server.members, managed: canManage && server.timedOutUntil === undefined, changeOf, reactors, remove: removeReactions
+    });
     const actions = room.session ? server.memberMessageActions && {
-        edit: server.timedOutUntil === undefined ? edit : undefined, remove, reply, self: room.session.memberId, removeOthers: canManage, pins: pins.menu,
+        edit: server.timedOutUntil === undefined ? edit : undefined, holdRows, remove, reply, self: room.session.memberId, removeOthers: canManage, pins: pins.menu,
+        polls: server.memberPolls && { vote, end: endPoll, allowed: server.timedOutUntil === undefined },
+        threads: messageThreads,
+        reactions: server.memberMessageReactions && reactions,
         react: server.memberMessageReactions && {
             set: react, join: server.timedOutUntil === undefined,
             add: server.timedOutUntil === undefined && (channel.canReact ?? !addRefused)
@@ -102,7 +117,7 @@ export function Conversation({ markRead, arrived, newAfter, room: visited, draft
     const searchName = discordText("LDZtFO", `Search #${channel.name}`, { name: "#" + channel.name });
     const Icon = channel.type === "announcement" ? AnnouncementsIcon : TextIcon;
     const header = <Header className={chat.title} aria-label={channel.name} toolbar={<>
-            {pins.header}
+            {threads}{pins.header}
             <span className="ic-member-toggle">
                 <Header.Icon icon={MembersIcon} selected={expanded} onClick={toggle}
                     aria-expanded={expanded} tooltip={expanded ? "Hide Member List" : "Show Member List"} />
@@ -141,7 +156,7 @@ export function Conversation({ markRead, arrived, newAfter, room: visited, draft
                     people={people} filter={hostSearch.enabled ? "" : filter} authorId={hostSearch.enabled || typeof query === "string" ? undefined : query.authorId}
                     older={older} loadOlder={loadOlder} loadAttachment={loadAttachment} avatarReceipts={server.memberPins || names ? room.avatarReceipts : undefined} />
                     : <div className="ic-loading" role="status">{!offline && "Loading messages…"}</div>}
-                <Composer room={room} messages={messages} people={people} draft={draft} update={update} send={send}
+                <Composer room={room} polls={room.session && server.memberPolls && { allowed: canPoll, create: createPoll }} messages={messages} people={people} draft={draft} update={update} send={send}
                     clearSearch={hasReplyTarget(draft, messages) ? () => setFilter("") : undefined}
                     sent={() => setFilter("")} />
                 {/* Lab clients share one guest, so another client's posts count as the reader's own. */}

@@ -10,7 +10,11 @@ mod compare;
 pub(in crate::worker) mod read;
 
 use super::{
-    super::{schema::Collection, Layout},
+    super::{
+        schema::Collection,
+        webhooks::{Version, Webhook},
+        Layout,
+    },
     Verdict,
 };
 use crate::rows;
@@ -42,6 +46,9 @@ pub(in crate::worker) type Problems = BTreeMap<(&'static str, &'static str), u64
 /// A member or a channel.
 type Name = u32;
 type Hash = [u8; 32];
+
+/// When a picture or a role's icon changed, and what it was before and after.
+type IconChange = (DateTime, [Option<String>; 2]);
 
 struct Person {
     active: bool,
@@ -135,6 +142,7 @@ struct Logged {
     change: i64,
     seq: i64,
     deleted: bool,
+    at: DateTime,
 }
 
 /// A deletion by someone other than the author.
@@ -226,6 +234,10 @@ struct State {
     pinned: bool,
     locked: bool,
     archived: bool,
+    /// Only of a private thread in a text channel.
+    invitable: Option<bool>,
+    /// After how many minutes it closes.
+    auto_archive: Option<i64>,
 }
 
 struct Thread {
@@ -241,8 +253,29 @@ struct Thread {
     text: bool,
     private: bool,
     state: State,
+    archives_at: Option<DateTime>,
     /// A hash of everything that never changes. Every receipt repeats it.
     facts: Hash,
+}
+
+/// Someone in a private thread.
+#[derive(PartialEq, Eq)]
+struct InThread {
+    member: Name,
+    generation: i64,
+    channel: Name,
+    thread: i64,
+    by: Name,
+    at: DateTime,
+}
+
+/// A change of the members of a private thread.
+struct MemberStep {
+    order: i64,
+    /// Whether they are in it afterwards.
+    inside: bool,
+    /// As the row then says it, or said it.
+    entry: InThread,
 }
 
 struct ForumMessage {
@@ -261,6 +294,24 @@ struct Answer {
     message: Hash,
 }
 
+/// A scheduled or active event.
+struct ScheduledEvent {
+    revision: i64,
+    /// What the receipt of its last change must say.
+    intent: String,
+    creator: Name,
+    channel: Option<Name>,
+    interested: Vec<Name>,
+}
+
+/// What the receipt of one change of an event says.
+struct EventChange {
+    intent: String,
+    /// Whether the event went on after it.
+    live: bool,
+    channel: Option<Name>,
+}
+
 /// One accepted forum write. The same transaction stores it as an audit row,
 /// an outbox row and a request receipt.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -276,8 +327,10 @@ struct Origin {
     actor_generation: i64,
     channel: Name,
     private: bool,
-    /// After an update.
+    /// After an update, and of a new private thread in a text channel.
     state: Option<State>,
+    /// When the thread closes after an update.
+    archives_at: Option<DateTime>,
 }
 
 pub(in crate::worker) struct Survey<'a> {
@@ -297,10 +350,29 @@ pub(in crate::worker) struct Survey<'a> {
     /// The SHA-256 of the community's picture.
     icon: Option<String>,
     /// The pictures before and after each change of it.
-    icon_changes: Vec<(DateTime, [Option<String>; 2])>,
+    icon_changes: Vec<IconChange>,
+    /// The icon of each role, by its SHA-256 or as an emoji, and those before
+    /// and after each change.
+    role_icons: HashMap<String, String>,
+    role_icon_changes: HashMap<String, Vec<IconChange>>,
+    /// How often the audit rows gave a custom emoji this name, less how often they
+    /// took it away and less one if it has it now. So each is zero.
+    emoji_names: HashMap<(i64, String), i64>,
+    /// Who added each emoji, by the audit rows, and what the emoji themselves
+    /// say, with whether they are animated.
+    emoji_added: HashMap<i64, Name>,
+    emojis: Vec<(i64, Name, bool)>,
     /// The revision of the rules of automatic moderation, and of each save.
     automod_revision: i64,
     automod_saves: Vec<i64>,
+    webhooks: Vec<Webhook>,
+    /// A webhook before and after each request to change it, by its ID.
+    webhook_edits: Vec<(String, Option<Version>, Option<Version>)>,
+    /// Who made each webhook, by its ID.
+    webhook_makers: HashMap<String, String>,
+    events: HashMap<String, ScheduledEvent>,
+    /// The changes of each event, by the revision that they made.
+    event_changes: HashMap<String, BTreeMap<i64, EventChange>>,
     /// The finished upgrades.
     upgrades: Vec<String>,
     /// Channels that a member made, changed or moved.
@@ -386,10 +458,14 @@ pub(in crate::worker) struct Survey<'a> {
     /// Files of deleted messages, with the content of those in a file.
     withdrawn: HashMap<String, Option<String>>,
     shown: Vec<Shown>,
+    /// The files whose dimensions are stored.
+    measured: Vec<String>,
     uploads: HashMap<String, Upload>,
     upload_receipts: Vec<UploadReceipt>,
     threads: HashMap<i64, Thread>,
     thread_sources: HashMap<(Name, i64), i64>,
+    thread_members: Vec<InThread>,
+    member_steps: Vec<MemberStep>,
     thread_updates: HashMap<i64, (i64, i64)>,
     forum_messages: Vec<ForumMessage>,
     audited: HashMap<ForumWrite, Origin>,
@@ -420,8 +496,18 @@ impl<'a> Survey<'a> {
             saves: BTreeMap::new(),
             icon: None,
             icon_changes: Vec::new(),
+            emoji_names: HashMap::new(),
+            emoji_added: HashMap::new(),
+            emojis: Vec::new(),
+            role_icons: HashMap::new(),
+            role_icon_changes: HashMap::new(),
             automod_revision: 0,
             automod_saves: Vec::new(),
+            webhooks: Vec::new(),
+            webhook_edits: Vec::new(),
+            webhook_makers: HashMap::new(),
+            events: HashMap::new(),
+            event_changes: HashMap::new(),
             upgrades: Vec::new(),
             kept_channels: Vec::new(),
             deleted_channels: Vec::new(),
@@ -473,10 +559,13 @@ impl<'a> Survey<'a> {
             limits: Vec::new(),
             withdrawn: HashMap::new(),
             shown: Vec::new(),
+            measured: Vec::new(),
             uploads: HashMap::new(),
             upload_receipts: Vec::new(),
             threads: HashMap::new(),
             thread_sources: HashMap::new(),
+            thread_members: Vec::new(),
+            member_steps: Vec::new(),
             thread_updates: HashMap::new(),
             forum_messages: Vec::new(),
             audited: HashMap::new(),
