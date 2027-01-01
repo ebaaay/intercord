@@ -31,6 +31,11 @@ defmodule Intercord.Gateway.Member.Fields do
       is_binary(value) and byte_size(value) in 1..128 and
         Regex.match?(~r/\A[A-Za-z0-9_-]+\z/, value)
 
+  def valid_thread_id?("thread-" <> number),
+    do: Regex.match?(~r/\A[1-9][0-9]{0,18}\z/, number) and String.to_integer(number) <= max_sequence()
+
+  def valid_thread_id?(_), do: false
+
   def valid_content?(content) do
     is_binary(content) and String.trim(content) != "" and
       length(String.to_charlist(content)) <= 2000 and

@@ -244,6 +244,26 @@ fn nothing_is_removed_without_a_new_backup_that_is_right() {
     assert_eq!(names(&target).len(), 2);
 }
 
+/// Nothing but the audit log says that they were there.
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn a_backup_from_before_pins_were_lost_stays() {
+    let fixture = Fixture::create();
+    fixture.skip_final_check("it removes rows by hand");
+    drop(populate(&fixture));
+    let target = target(&fixture);
+    let old = saved(&fixture, &target).0;
+    let pins = fixture.database().collection::<Document>("message_pins");
+    let lost = pins.delete_many(doc! {}).run().checked().deleted_count;
+    assert_eq!(lost, 2);
+    for _ in 0..2 {
+        let output = keeping(&fixture, &target, "1").output().unwrap();
+        ended(&output, 1, "PROBLEM message_pins: pins that are missing: 2");
+        ended(&output, 1, "Do not delete older backups.");
+        assert_eq!(rows(&old, "message_pins").len(), 2);
+    }
+}
+
 #[test]
 #[ignore = "supply a pinned local mongod for the private temporary server"]
 fn a_run_that_is_killed_while_it_removes_leaves_whole_backups() {

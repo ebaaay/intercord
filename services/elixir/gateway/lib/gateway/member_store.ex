@@ -28,6 +28,8 @@ defmodule Intercord.Gateway.MemberStore do
   @max_wait 21_600_000
   # The largest roles and channels that the worker stores, with a page of members.
   @max_directory_reply 5 * 1024 * 1024
+  # 50 messages that each mention as many members as their text can name.
+  @max_discord_page 5 * 1024 * 1024
   # The worker's exit codes when it and the community do not match. Only an
   # operator can change that, so say what to do and look again less often.
   @mismatches %{
@@ -69,8 +71,20 @@ defmodule Intercord.Gateway.MemberStore do
   @doc "Whether the worker keeps pins. `:unknown` until a worker has said so, also while it restarts."
   def pins?, do: :persistent_term.get({__MODULE__, :pins}, :unknown)
 
+  def polls?, do: :persistent_term.get({__MODULE__, :polls}, :unknown)
+
+  @doc "Whether the worker keeps private threads in text channels. `:unknown` as for pins."
+  def private_threads?, do: :persistent_term.get({__MODULE__, :private_threads}, :unknown)
+
   def message_mentions?, do: :persistent_term.get({__MODULE__, :message_mentions}, :unknown)
   def mention_counts?, do: :persistent_term.get({__MODULE__, :mention_counts}, :unknown)
+  def message_window?, do: :persistent_term.get({__MODULE__, :message_window}, :unknown)
+
+  @doc "Whether the worker tells the dimensions of pictures. `:unknown` as for pins."
+  def attachment_dimensions?, do: :persistent_term.get({__MODULE__, :attachment_dimensions}, :unknown)
+
+  @doc "Whether the worker says in Discord-shaped pages whom a message mentions. One from before refuses the field."
+  def discord_mentions?, do: :persistent_term.get({__MODULE__, :discord_mentions}, :unknown)
 
   def with_voice_authority(effect, fun) do
     Process.put(:voice_authority, {:pending, effect})
@@ -88,6 +102,12 @@ defmodule Intercord.Gateway.MemberStore do
     end
   end
 
+  @doc """
+  A question of the gateway itself in the name of a member's sign-in. It does not
+  wait behind that member's own requests, because others wait for its answer.
+  """
+  def check(%{op: op} = command), do: request(command, nil, {:host, {:host, op}})
+
   def lease_process, do: Process.get(:voice_lease_process)
 
   @doc """
@@ -103,8 +123,11 @@ defmodule Intercord.Gateway.MemberStore do
   Clients see all three as 503. `{:error, {:rate_limited, wait_ms, slowmode?}}`
   is a 429 whose wait is known. A member who already has many commands in the line
   gets it as well, and then the worker never received this one.
+
+  `place` is where the command waits, as `WorkerLine.place/1` says for a member's
+  own request.
   """
-  def request(command, deadline \\ nil) do
+  def request(command, deadline \\ nil, place \\ nil) do
     forget_removal()
     max_request = request_limit(command)
     max_reply = reply_limit(command)
@@ -119,7 +142,7 @@ defmodule Intercord.Gateway.MemberStore do
       within = if deadline, do: min(deadline - now, @timeout), else: @timeout
       wait = if deadline, do: within, else: @call_timeout
       timing = timing(command, now + within)
-      from = {:from, WorkerLine.place(command), names(command), timing}
+      from = {:from, place || WorkerLine.place(command), names(command), timing}
       wire = if wait > 0, do: GenServer.call(pid, {from, bytes, max_reply}, wait), else: :not_sent
       reply = unwrap(wire, pid, timing)
 
@@ -132,11 +155,12 @@ defmodule Intercord.Gateway.MemberStore do
           {:error, :search_too_many_words}
 
         %{"ok" => false, "error" => "blocked"} = reply
-        when :erlang.map_get(:op, command) in ["post", "message_edit", "forum_post", "forum_reply"] ->
+        when :erlang.map_get(:op, command) in ["post", "message_edit", "forum_post", "forum_reply", "poll_create"] ->
           {:error, blocked(reply)}
 
         %{"ok" => false, "error" => error} -> {:error, Map.get(@errors, error, 503)}
         :not_sent -> {:error, :not_sent}
+        :polls_unsupported -> {:error, 404}
         {:full, wait} -> {:error, {:rate_limited, wait, false}}
         _ -> {:error, 503}
       end
@@ -163,6 +187,11 @@ defmodule Intercord.Gateway.MemberStore do
   defp unwrap(reply, _, _), do: reply
 
   defp timing(%{op: op}, deadline) when op in ["voice_admit", "voice_review"], do: {:voice, deadline}
+
+  defp timing(%{op: op}, deadline) when op in ["poll_create", "poll_vote", "poll_end"], do: {:polls, deadline}
+  defp timing(%{op: "message_page", with: extras}, deadline) when is_list(extras) do
+    if "polls" in extras, do: {:polls, deadline}, else: deadline
+  end
 
   defp timing(_, deadline) do
     case Process.get(:voice_authority) do
@@ -217,8 +246,13 @@ defmodule Intercord.Gateway.MemberStore do
   def init(config) do
     :persistent_term.erase({__MODULE__, :community_icon})
     :persistent_term.erase({__MODULE__, :pins})
+    :persistent_term.erase({__MODULE__, :polls})
+    :persistent_term.erase({__MODULE__, :private_threads})
     :persistent_term.erase({__MODULE__, :message_mentions})
     :persistent_term.erase({__MODULE__, :mention_counts})
+    :persistent_term.erase({__MODULE__, :attachment_dimensions})
+    :persistent_term.erase({__MODULE__, :discord_mentions})
+    :persistent_term.erase({__MODULE__, :message_window})
     Process.flag(:trap_exit, true)
     send(self(), :connect)
 
@@ -315,6 +349,16 @@ defmodule Intercord.Gateway.MemberStore do
     end
   end
 
+  # Repeat the route's check in the process that owns the worker connection.
+  # A request can reach it after the capability it observed has changed.
+  def handle_call({{:from, place, names, {:polls, deadline}}, bytes, max_reply}, from, state) do
+    case polls?() do
+      true -> handle_call({{:from, place, names, deadline}, bytes, max_reply}, from, state)
+      false -> {:reply, :polls_unsupported, state}
+      :unknown -> {:reply, :not_sent, state}
+    end
+  end
+
   def handle_call({{:from, place, names, timing}, bytes, max_reply}, from, state) do
     if state.port == nil or remaining(deadline(timing)) <= 0 do
       {:reply, :not_sent, state}
@@ -381,8 +425,13 @@ defmodule Intercord.Gateway.MemberStore do
         :persistent_term.put({__MODULE__, :profiles}, ping["profiles"] == 1)
         :persistent_term.put({__MODULE__, :community_icon}, ping["communityIcon"] === 1)
         :persistent_term.put({__MODULE__, :pins}, ping["messagePins"] === 1 and ping["messageActions"] === 1)
+        :persistent_term.put({__MODULE__, :polls}, ping["messagePolls"] === 1 and ping["messageActions"] === 1)
+        :persistent_term.put({__MODULE__, :private_threads}, match?(%{"version" => 1, "private" => 1}, ping["textThreads"]))
         :persistent_term.put({__MODULE__, :message_mentions}, ping["messageMentions"] === 1)
         :persistent_term.put({__MODULE__, :mention_counts}, ping["mentionCounts"] === 1)
+        :persistent_term.put({__MODULE__, :attachment_dimensions}, ping["attachmentDimensions"] === 1)
+        :persistent_term.put({__MODULE__, :discord_mentions}, ping["discordMentions"] === 1)
+        :persistent_term.put({__MODULE__, :message_window}, ping["messageWindow"] === 1 and ping["messageActions"] === 1)
         {:noreply, next(%{state | deadlines: ping["deadlines"] == 1, told: nil})}
 
       _ ->
@@ -468,6 +517,7 @@ defmodule Intercord.Gateway.MemberStore do
     do: @max_attachment_reply
 
   defp reply_limit(%{op: op}) when op in ["directory", "discord_guild"], do: @max_directory_reply
+  defp reply_limit(%{op: "discord_messages"}), do: @max_discord_page
   defp reply_limit(%{op: "icon_get"}), do: 2 * 1024 * 1024
   defp reply_limit(_), do: @max_reply
 
@@ -475,8 +525,13 @@ defmodule Intercord.Gateway.MemberStore do
   defp disconnect(state, retry \\ @retry) do
     :persistent_term.erase({__MODULE__, :community_icon})
     :persistent_term.erase({__MODULE__, :pins})
+    :persistent_term.erase({__MODULE__, :polls})
+    :persistent_term.erase({__MODULE__, :private_threads})
     :persistent_term.erase({__MODULE__, :message_mentions})
     :persistent_term.erase({__MODULE__, :mention_counts})
+    :persistent_term.erase({__MODULE__, :attachment_dimensions})
+    :persistent_term.erase({__MODULE__, :discord_mentions})
+    :persistent_term.erase({__MODULE__, :message_window})
     if state.port && Port.info(state.port), do: Port.close(state.port)
 
     state =

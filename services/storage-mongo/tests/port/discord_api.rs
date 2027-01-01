@@ -1,7 +1,7 @@
 //! Signed-in HTTP parity against two communities in the same replica set.
 use super::{
     directory::{channel, everyone, role, set_roles},
-    discord_history, message_actions as chat,
+    discord_history, mentions, message_actions as chat,
     two_communities::{start_second, SECOND},
     *,
 };
@@ -82,8 +82,13 @@ fn prepare(port: &mut Port, community: &str, discord_ids: &[String; 3]) -> Value
     ));
     assert_eq!(reply["ok"], true, "{reply}");
 
+    let kept = format!(
+        "<@{}> <@&{}> @everyone A parent to keep",
+        discord_ids[1],
+        discord_history::scoped_id(community, "role", "badge")
+    );
     for (seed, channel, nonce, content) in [
-        (owner, "general", "api-0", "A parent to keep"),
+        (owner, "general", "api-0", kept.as_str()),
         (moderator, "general", "api-1", "A parent to delete"),
         (owner, "news", "api-6", "An announcement"),
         (owner, "secret", "api-7", "Private history"),
@@ -93,7 +98,10 @@ fn prepare(port: &mut Port, community: &str, discord_ids: &[String; 3]) -> Value
     }
     chat::sent(
         port,
-        chat::reply(member, "general", "api-2", "Live parent", "msg-1"),
+        mentions::pinging(
+            chat::reply(member, "general", "api-2", "Live parent", "msg-1"),
+            true,
+        ),
     );
     chat::sent(
         port,
@@ -103,7 +111,13 @@ fn prepare(port: &mut Port, community: &str, discord_ids: &[String; 3]) -> Value
         port,
         chat::edit(owner, "general", "msg-4", "api-4", "Edited reply"),
     );
-    chat::sent(port, chat::say(moderator, "general", "api-5", "Newest row"));
+    // The moderator has no right to mention everyone.
+    chat::sent(
+        port,
+        chat::say(moderator, "general", "api-5", "Newest row @everyone"),
+    );
+    let pin = json!({"op":"pin","session":hash(owner),"channel":"general","message":"msg-3","pinned":true});
+    assert_eq!(port.send(pin), json!({"ok":true,"changed":true}));
 
     let before = port.send(discord_history::page(owner, community, "general", 50));
     let parent = before["messages"][3]["id"].clone();

@@ -201,6 +201,27 @@ targets of the member counts once. The second table is written after the message
 can be left behind, so a reader ignores a row whose message is gone or has another
 edit time.
 
+## Webhooks
+
+```sql
+CREATE TABLE webhooks (
+    origin text,
+    community text,
+    webhook text,
+    channel text,
+    name text,
+    digest blob,
+    creator text,
+    created_at timestamp,
+    PRIMARY KEY ((origin, community), webhook)
+);
+```
+
+One partition holds the webhooks of a community, and a list reads all of it. The
+limit of 15 in a channel needs a conditional update on a counter for that channel.
+Removing a channel marks it first and then deletes its webhooks. Readers ignore a
+webhook of a removed channel, and a repair worker deletes what is left.
+
 ## Message search
 
 MongoDB keeps one `message_search` row per live message, with its author and
@@ -279,6 +300,16 @@ One row per community with a revision, read by its key for every text that a
 member writes. A save replaces it only at the revision that was read, in one
 transaction with its receipt, the audit log entries and the shared write fence.
 An adapter must refuse texts while it cannot read the row.
+
+## Scheduled events
+
+One partition per community with a row for each of the at most 100 events that
+have not ended. A list reads the whole partition. A change replaces the row only at
+the revision that was read, in one transaction with its receipt, the audit log
+entry and the shared write fence. Interested members can be a set in the row,
+because a community has at most 256 members. An adapter without a transaction over
+the channels and members must leave out events of a deleted channel and the
+interest of former members when it reads.
 
 ## Audit log
 

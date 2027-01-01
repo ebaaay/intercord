@@ -54,16 +54,26 @@ permissions:
 jobs:
   mongo-admission:
     strategy:
-      # Each port test runs in one of the parts, everything else in the first.
+      # Each port test runs in one of the parts 1 to 7, everything else in part 0.
       # A failure in one says nothing about the others.
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4]
+        part: [0, 1, 2, 3, 4, 5, 6, 7]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
       RUSTUP_TOOLCHAIN: '1.96.0'
+      PORT_TESTS_PART: ${{ matrix.part }}
+      PORT_TESTS_PARTS: 7
     steps:
+      # Otherwise the tests of a part without a machine would be missed by nobody.
+      - name: Check that each part has one machine
+        env:
+          INDEX: ${{ strategy.job-index }}
+          MACHINES: ${{ strategy.job-total }}
+        run: |
+          [[ $PORT_TESTS_PART == "$INDEX" && $MACHINES == $((PORT_TESTS_PARTS + 1)) ]] ||
+            { echo 'The matrix must list 0 to PORT_TESTS_PARTS in order.' >&2; exit 1; }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -86,17 +96,18 @@ jobs:
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt,clippy --no-self-update
           rustup toolchain install 1.100.1 --profile minimal --no-self-update
       - name: Check the private adapter
-        if: matrix.part == 1
+        if: matrix.part == 0
         working-directory: services/storage-mongo
         run: |
           cargo fmt --all -- --check
           cargo clippy --locked --all-targets -- -D warnings
           cargo test --locked
       - name: Build the port tests
+        if: matrix.part != 0
         working-directory: services/storage-mongo
         run: cargo test --locked --test port --no-run
       - name: Check and build the isolated test package
-        if: matrix.part == 1
+        if: matrix.part == 0
         working-directory: tools/mongo-it
         run: |
           cargo fmt --all -- --check
@@ -105,6 +116,4 @@ jobs:
       - name: Run admission, restore and adapter checks on disposable replica sets
         env:
           PORT_TESTS_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
-          PORT_TESTS_PART: ${{ matrix.part }}
-          PORT_TESTS_PARTS: 4
         run: bash tools/run-mongo-it.sh

@@ -52,7 +52,7 @@ test("cancelling the sign-in screen returns focus to the selected pin", async ()
 // Run the real click, status, history and editor callbacks with synthetic IPC.
 // No network, host credentials, Discord runtime or real timers are involved.
 function fixture(overrides = {}, api = {}, accountId = "123", room = {}) {
-    const calls = [], icons = [];
+    const calls = [], icons = [], dropped = [];
     const client = Object.fromEntries(Object.entries({
         observe: () => destination, signIn: () => inactive, join: () => active,
         status: () => active, close() {}, hide() {}, cancel() {}, signOut: () => true, ownership: () => undefined,
@@ -91,7 +91,8 @@ function fixture(overrides = {}, api = {}, accountId = "123", room = {}) {
         findExportedComponentLazy: stub, findComponentByCodeLazy: () => "editor",
         useChannelRecord: stub, classes: stub, canAttach, canPost, hasReplyTarget, record,
         createHistorySync, guardHistoryWrite, memberHistoryRefreshHasGap, refreshHistory, mergeHistoryPages, deliverDraft,
-        forgetInvite, splitInvite, waitingInvite, forgetIcon: (...args) => icons.push(args)
+        forgetInvite, splitInvite, waitingInvite, forgetIcon: (...args) => icons.push(args),
+        dropAlerts: (...args) => dropped.push(args)
     };
     const load = createLoader({ host, modules: { "./unreadBadge": unreadBadges }, globals: {
         document: { addEventListener: stub, removeEventListener: stub, activeElement: { matches: () => false } }, crypto, URL,
@@ -136,7 +137,7 @@ function fixture(overrides = {}, api = {}, accountId = "123", room = {}) {
     }
     return {
         get screen() { return screen; },
-        calls, icons, apiCalls, left, closed, chat, timers, states, ownershipSummary, ownershipView,
+        calls, icons, dropped, apiCalls, left, closed, chat, timers, states, ownershipSummary, ownershipView,
         close() { close(); display(undefined); cleanup.splice(0).forEach(fn => fn?.()); },
         directory: () => loadDirectory(address, screen.session),
         // The list of names and values above the text, as shown.
@@ -1796,5 +1797,6 @@ test("community sign-out clears the unread badge while the host reply is pending
     t.after(() => unreadBadges.keepUnreadBadgesOf());
     void ui.screen.session.signOut();
     assert.equal(ui.screen.title, "Signing out");
+    assert.deepEqual(ui.dropped, [["123", address]], "open alerts go too");
     assert.equal(unreadBadges.hasUnreadBadge("123", address), false);
 });

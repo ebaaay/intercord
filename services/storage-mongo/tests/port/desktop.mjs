@@ -12,6 +12,7 @@ import { createDesktopAcceptance } from "../../../../apps/vencord/fixtures/deskt
 import { createMessageAcceptance } from "../../../../apps/vencord/fixtures/messageAcceptance.mjs";
 import { startDiscordIssuer } from "../../../identity/fixtures/issuer/discordAcceptance.mjs";
 import { ephemeralTls } from "../../../identity/test/ephemeralTls.mjs";
+import { fail } from "./failure.mjs";
 import { createHostProxy, encode, leaks } from "./hostProxy.mjs";
 
 const host = "intercord.test";
@@ -145,8 +146,12 @@ async function ready(route, name) {
         memberMessageActions: { version: 1 },
         memberMessageReactions: { version: 1 },
         memberPins: { version: 1 },
+        memberPolls: { version: 1 },
+        privateThreads: { version: 1 },
+        privateThreadNotices: { version: 1 },
         memberMentions: { version: 1 },
         memberMentionCounts: { version: 1 },
+        memberMessageWindow: { version: 1 },
         forumPagination: { version: 1 },
         memberDirectory: { version: 1 },
         memberRoles: { version: 1 },
@@ -158,7 +163,8 @@ async function ready(route, name) {
         memberTyping: { version: 1 },
         memberSearch: { version: 1 },
         communityIcon: { version: 1, hash: null, change: false },
-        attachmentLimits: { version: 1, maxFileBytes: 1048576, maxFilesPerMessage: 2 }
+        attachmentLimits: { version: 1, maxFileBytes: 1048576, maxFilesPerMessage: 2 },
+        attachmentDimensions: { version: 1 }
     });
 }
 
@@ -216,6 +222,5 @@ async function run() {
     }
 }
 
-// Rust reports only the expected phase. Never print exceptions, assertions,
-// HTTP bodies, process output or private credentials.
-run().then(() => process.exit(0), () => process.exit(1));
+// Rust reports the expected phase and the line that this prints.
+run().then(() => process.exit(0), error => fail(import.meta.url, error));
