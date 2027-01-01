@@ -175,6 +175,9 @@ fn no_command_reads_the_rows_of_other_communities() {
     };
     ok(community_icon::set("a", None, Some("one"), "p-1"));
     let made = ok(invite("i-1"))["invite"]["id"].clone();
+    let emoji = |name: &str| custom_emoji::add("a", name, &custom_emoji::still(name), name);
+    let old = ok(emoji("old"))["emoji"].clone();
+    let old = old.as_str().unwrap();
 
     let by = |op: &str, seed: &str| json!({"op":op,"session":hash(seed)});
     let mut again = post("b", &format!("Again <@{}> @everyone", canonical(&id('a'))));
@@ -330,6 +333,11 @@ fn no_command_reads_the_rows_of_other_communities() {
         by("editable_settings", "a"),
         json!({"op":"icon_get"}),
         community_icon::set("a", Some("one"), Some("two"), "p-2"),
+        by("emojis", "b"),
+        custom_emoji::get("b", old),
+        emoji("new"),
+        custom_emoji::rename("a", old, "old", "older", "e-3"),
+        custom_emoji::remove("a", old, "e-4"),
         json!({"op":"update_settings","session":hash("a"),"revision":0,
             "from":{"name":"Retro Games","description":DESCRIPTION,"direct":true},
             "name":"Arcade","description":DESCRIPTION,"direct":true,"request_id":"s-1"}),
@@ -407,7 +415,8 @@ fn no_command_reads_the_rows_of_other_communities() {
     not_logged.sort_unstable();
     assert_eq!(
         logged.join(" "),
-        "apply_timeout automod_save ban create_channel delete_channel forum_update icon_set invite_create \
+        "apply_timeout automod_save ban create_channel delete_channel emoji_add emoji_remove \
+         emoji_rename forum_update icon_set invite_create \
          invite_revoke kick member_role message_delete move_channel pin remove_timeout \
          replace_channels replace_roles role_create role_delete role_move role_update \
          sync_channel_permissions thread_member transfer_ownership unban update_channel \
