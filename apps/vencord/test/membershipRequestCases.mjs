@@ -1,6 +1,6 @@
 // One valid example of every request in memberRequests, and requests that differ
 // from it in one way. Add an example here for every new rule.
-const base = "/v1/communities/retro", member = "m_" + "A".repeat(43), lease = { lease: "a".repeat(43) };
+const base = "/v1/communities/retro", member = "m_" + "A".repeat(43);
 const file = "att-" + "a".repeat(64), messages = "/v1/channels/general/messages";
 const scoped = base + "/channels/general/messages";
 const pins = base + "/channels/general/pins";
@@ -74,10 +74,6 @@ export const requests = [
     ["forum", "PUT", threadMembers + "/" + member, { membership: "s".repeat(48), requestId: "r" }],
     ["forum", "DELETE", threadMembers + "/" + member, { membership: "s".repeat(48), requestId: "r" }],
     ["forum", "DELETE", threadMembers + "/@me", { requestId: "r" }],
-    ["voice", "POST", base + "/voice/admit", { channel_id: "voice", seat: "listen" }],
-    ["voice", "POST", base + "/voice/grant", lease],
-    ["voice", "POST", base + "/voice/renew", lease],
-    ["voice", "DELETE", base + "/voice/lease", lease],
     ["channels", "GET", base + "/roles"],
     ["channels", "PUT", base + "/channels", { revision: 1, channels: [] }],
     ["search", "POST", base + "/search", { content: "fixture words" }],

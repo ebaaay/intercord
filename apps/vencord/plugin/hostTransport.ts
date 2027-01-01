@@ -115,7 +115,7 @@ export function requestJson(options: https.RequestOptions, signal: AbortSignal, 
             const pinWrite = member && token && (options.method === "PUT" || options.method === "DELETE") &&
                 /^\/v1\/communities\/[^/]+\/channels\/[^/]+\/pins\/msg-[1-9][0-9]{0,18}$/.test(options.path ?? "");
             if (response.statusCode === 204 && (pinWrite || options.method === "DELETE" && (options.path?.startsWith("/api/v10/") ||
-                (member && options.path?.match(/\/(?:membership(?:\/session)?|voice\/lease|channels\/[A-Za-z0-9_-]+\/messages\/msg-[0-9]+)$/))))) {
+                (member && options.path?.match(/\/(?:membership(?:\/session)?|channels\/[A-Za-z0-9_-]+\/messages\/msg-[0-9]+)$/))))) {
                 response.on("end", () => resolve(undefined));
                 response.resume();
                 return;

@@ -325,10 +325,6 @@ test("member route guard rejects arbitrary paths, wrong methods, malformed queri
     const channelMessages = "/v1/channels/general/messages";
     for (const [method, path, body] of [
         ["GET", base + "/channels", undefined],
-        ["POST", base + "/voice/admit", { channel_id: "voice", seat: "listen" }],
-        ["POST", base + "/voice/grant", { lease: "a".repeat(43) }],
-        ["POST", base + "/voice/renew", { lease: "a".repeat(43) }],
-        ["DELETE", base + "/voice/lease", { lease: "a".repeat(43) }],
         ["GET", channelMessages, undefined],
         ["POST", channelMessages, { nonce: "n", content: "c" }],
         ["GET", forumList, undefined],
@@ -381,17 +377,15 @@ test("member route guard rejects arbitrary paths, wrong methods, malformed queri
         ["DELETE", forumThread, undefined],
         ["PUT", forumList, validPost],
         ["POST", channelMessages, { nonce: "n", content: "c", replyTo: "m-1" }],
-        ["GET", "/v1/channels/general/live", undefined]
+        ["GET", "/v1/channels/general/live", undefined],
+        // Voice has one socket and no request.
+        ["POST", base + "/voice/admit", { channel_id: "voice", seat: "listen" }],
+        ["GET", base + "/voice/live", undefined]
     ]) {
         assert.equal(allowedMemberRequest(id, method, path, body), false, method + " " + path);
     }
     assert.equal(allowedMemberRequest("other", "GET", base + "/channels"), false);
     assert.equal(allowedMemberRequest("retro/../x", "GET", base + "/channels"), false);
-    assert.equal(allowedMemberRequest(id, "POST", base + "/voice/admit", { channel_id: "voice", seat: "admin" }), false);
-    assert.equal(allowedMemberRequest(id, "POST", base + "/voice/renew", { lease: "a".repeat(42) }), false);
-    assert.equal(allowedMemberRequest(id, "GET", base + "/voice/grant", { lease: "a".repeat(43) }), false);
-    assert.equal(allowedMemberRequest(id, "DELETE", base + "/voice/renew", { lease: "a".repeat(43) }), false);
-    assert.equal(allowedMemberRequest(id, "POST", base + "/voice/lease", { lease: "a".repeat(43) }), false);
 });
 
 test("invalid forum IPC arguments never consume a credential or touch the network", async t => {
