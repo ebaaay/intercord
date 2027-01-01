@@ -11,6 +11,7 @@ export const required = [
   "member-alerts",
   "member-typing",
   "member-search",
+  "member-everyday",
   "keyboard-only",
   "member-moderation",
   "member-automod",
