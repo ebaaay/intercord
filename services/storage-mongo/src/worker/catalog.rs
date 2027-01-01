@@ -321,6 +321,9 @@ impl MemberCommand for ReplaceChannels {
             assignments: current.assignments.clone(),
             channels,
         };
+        if ctx.store.event_loses_voice(ctx.session, &current, &next)? {
+            return Ok(Err(Failure::Invalid));
+        }
         ctx.store.replace_channels(ctx.session, &current, &next)?;
         let changes = audit_changes::all(&current, &next)?;
         let found = (audit_log::Action::ChannelUpdate, None, changes);

@@ -31,7 +31,7 @@ const SEEDED: [&str; 5] = [
 /// Every collection and index that a community needs, by the server's names.
 /// Written out by hand on purpose. The table in schema.rs drives `--init`, the
 /// checks and the other tests, so an entry lost there would go unnoticed.
-const EXPECTED: [(&str, &[&str]); 42] = [
+const EXPECTED: [(&str, &[&str]); 43] = [
     ("attachment_nonces", &[]),
     ("attachments", &[]),
     (
@@ -99,6 +99,7 @@ const EXPECTED: [(&str, &[&str]); 42] = [
     ("read_states", &[]),
     ("role_config", &[]),
     ("role_icons", &[]),
+    ("scheduled_events", &[]),
     (
         "thread_members",
         &["_id.origin_1__id.community_1__id.thread_1__id.member_1"],
@@ -411,8 +412,8 @@ fn the_worker_requires_all_but_five_entries() {
         // the first edit or deletion the two about messages, the first reaction
         // its two, the first mention, pin, poll and vote their own, the first mark or departure the one for read state, and the
         // first name the one for profiles. The first moderation creates the audit log,
-        // the first picture, the first role icon and the first emoji their own, the first rule the one for automatic moderation,
-        // and the first webhook its own.
+        // the first picture, the first role icon and the first emoji their own, the first rule the one for
+        // automatic moderation, and the first webhook and the first event their own.
         let later = [
             "audit_log",
             "automod_rules",
@@ -433,6 +434,7 @@ fn the_worker_requires_all_but_five_entries() {
             "reaction_limits",
             "read_states",
             "role_icons",
+            "scheduled_events",
             "thread_members",
             "thread_sources",
             "webhooks",

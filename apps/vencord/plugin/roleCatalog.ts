@@ -17,7 +17,9 @@ export const channelPermissions = [
     { bit: 29n, name: "Manage Webhooks", detail: "Make, change and delete webhooks of text and announcement channels." },
     { bit: 52n, name: "Bypass Slowmode", detail: "Post without waiting for a channel's slowmode." },
     { bit: 20n, name: "Connect", detail: "Join voice channels." },
-    { bit: 21n, name: "Speak", detail: "Talk in voice channels." }
+    { bit: 21n, name: "Speak", detail: "Talk in voice channels." },
+    { bit: 44n, name: "Create Events", detail: "Create events, and change or cancel one's own." },
+    { bit: 33n, name: "Manage Events", detail: "Change or cancel events by other members." }
 ] as const;
 
 export const rolePermissions = [
