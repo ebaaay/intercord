@@ -101,6 +101,35 @@ fn start(fixture: &Fixture, members: &[&str], bits: u64) -> Port {
     port
 }
 
+/// What a member's directory says about emoji, if the gateway asks for it.
+#[track_caller]
+fn rights(port: &mut Port, seed: &str) -> [bool; 2] {
+    let mut ask = json!({"op":"directory","session":hash(seed)});
+    let plain = port.send(ask.clone());
+    let can = &plain["head"]["can"];
+    assert!(can["editRoles"].is_boolean() && can.get("createExpressions").is_none());
+    assert!(can.get("manageExpressions").is_none(), "{can}");
+    ask["roleIcons"] = json!(true);
+    let can = port.send(ask)["head"]["can"].clone();
+    ["createExpressions", "manageExpressions"].map(|right| can[right].as_bool().unwrap())
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn the_directory_says_who_may_change_emoji() {
+    let fixture = Fixture::create();
+    let mut port = start(&fixture, &["ann", "bob"], VIEW);
+    assert_eq!(rights(&mut port, "ann"), [true, true]);
+    assert_eq!(rights(&mut port, "bob"), [false, false]);
+    for (revision, bits, expected) in [(1, CREATE, [true, false]), (2, MANAGE, [false, true])] {
+        assert_eq!(port.send(everyone("ann", revision, bits))["ok"], true);
+        assert_eq!(rights(&mut port, "bob"), expected);
+    }
+    let timeout = apply_timeout("ann", &member("bob"), 1, 600, "timeout");
+    assert_eq!(port.send(timeout)["ok"], true);
+    assert_eq!(rights(&mut port, "bob"), [false, false]);
+}
+
 #[test]
 #[ignore = "supply a pinned local mongod for the private temporary server"]
 fn emoji_follow_the_rights_and_survive_a_crash() {

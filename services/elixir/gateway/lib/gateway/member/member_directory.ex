@@ -155,8 +155,16 @@ defmodule Intercord.Gateway.Member.MemberDirectory do
     if role_ids, do: Map.put(command, :roleIds, true), else: command
   end
 
-  defp without_icons(%{"head" => %{"roles" => roles}} = reply, icons),
-    do: put_in(reply["head"]["roles"], RoleIcons.without(roles, "emoji", icons))
+  # The worker adds the icons and the rights to emoji only if it was asked.
+  defp without_icons(%{"head" => %{"roles" => roles} = head} = reply, true) do
+    with %{"createExpressions" => create, "manageExpressions" => manage} = can
+         when is_boolean(create) and is_boolean(manage) <- head["can"] do
+      can = Map.drop(can, ["createExpressions", "manageExpressions"])
+      %{reply | "head" => %{head | "roles" => RoleIcons.without(roles, "emoji", true), "can" => can}}
+    else
+      _ -> %{reply | "head" => nil}
+    end
+  end
 
   defp without_icons(reply, _), do: reply
 

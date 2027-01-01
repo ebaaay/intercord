@@ -574,6 +574,12 @@ fn directory_response(
         // Needed to save roles. For others it would reveal hidden changes.
         head["revision"] = json!(config.revision);
     }
+    // Only for a gateway that knows them. Any other one refuses the directory.
+    if role_icons {
+        let free = ctx.timed_out_until.is_none();
+        head["can"]["createExpressions"] = json!(free && holds(roles::CREATE_GUILD_EXPRESSIONS));
+        head["can"]["manageExpressions"] = json!(free && holds(roles::MANAGE_GUILD_EXPRESSIONS));
+    }
     // Only for the member themselves, and only while it runs. A gateway from
     // before this field refuses this one member's directory until it is updated.
     if let Some(until) = ctx.timed_out_until {

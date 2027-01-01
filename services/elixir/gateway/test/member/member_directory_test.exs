@@ -152,7 +152,9 @@ defmodule Intercord.Gateway.Member.MemberDirectoryTest do
     token = random()
     hash = String.duplicate("a", 32)
     plain = full(member())
-    icons = fn all -> update_in(plain, ["head", "roles"], fn roles -> Enum.map(roles, &Map.merge(&1, all)) end) end
+    rights = %{"createExpressions" => true, "manageExpressions" => false}
+    with_icons = fn all -> update_in(plain, ["head", "roles"], fn roles -> Enum.map(roles, &Map.merge(&1, all)) end) end
+    icons = fn all -> all |> with_icons.() |> update_in(["head", "can"], &Map.merge(&1, rights)) end
 
     ask = fn reply ->
       task = Task.async(fn -> get(auth(token), path(nil)) end)
@@ -163,6 +165,7 @@ defmodule Intercord.Gateway.Member.MemberDirectoryTest do
     :persistent_term.put(key, false)
     assert json_response(read(token, nil, plain), 200) == plain
     assert read(token, nil, icons.(%{"icon" => nil, "emoji" => nil})).status == 503
+    assert read(token, nil, update_in(plain, ["head", "can"], &Map.merge(&1, rights))).status == 503
     :persistent_term.put(key, true)
 
     for good <- [%{"icon" => nil, "emoji" => nil}, %{"icon" => hash, "emoji" => nil}, %{"icon" => nil, "emoji" => "🛡️"}],
@@ -178,6 +181,18 @@ defmodule Intercord.Gateway.Member.MemberDirectoryTest do
           %{"icon" => nil, "emoji" => nil, "data" => "x"}
         ],
         do: assert(ask.(icons.(bad)).status == 503)
+
+    for bad <- [
+          %{},
+          Map.delete(rights, "createExpressions"),
+          Map.delete(rights, "manageExpressions"),
+          %{rights | "createExpressions" => 1},
+          %{rights | "manageExpressions" => nil},
+          Map.put(rights, "other", true)
+        ] do
+      reply = with_icons.(%{"icon" => nil, "emoji" => nil})
+      assert ask.(update_in(reply, ["head", "can"], &Map.merge(&1, bad))).status == 503
+    end
 
     # An answer without a head has no roles.
     unchanged = Map.take(plain, ["version"]) |> Map.put("unchanged", true)
