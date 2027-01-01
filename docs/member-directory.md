@@ -83,7 +83,7 @@ Each role also has `icon`, the hash of a picture, and `emoji`, a Unicode emoji. 
 
 `viewAuditLog` allows reading the [audit log](audit-log.md). A gateway from before it refuses the directory, as with `editRoles`.
 
-`createExpressions` allows adding emoji and changing one's own, and `manageExpressions` changing those of everybody. Both are false during a timeout. A gateway asks the worker for them together with the icons of roles, so an older one is not affected. Without them, a client offers no changes.
+`createExpressions` allows adding emoji and stickers and changing one's own, and `manageExpressions` changing those of everybody. Both are false during a timeout. A gateway asks the worker for them together with the icons of roles, so an older one is not affected. Without them, a client offers no changes.
 
 `editRoles` allows scoped role changes, and `manageRoles` still identifies the owner. A gateway from before `editRoles` refuses the new directory shape, so update the gateway before or together with the worker.
 

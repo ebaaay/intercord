@@ -663,7 +663,7 @@ contain such an emoji. `ping` names them as `customEmoji`.
 
 The same members keep up to five stickers. The rules are Discord's for
 [stickers](https://docs.discord.com/developers/resources/sticker) without boosts.
-No gateway route uses these commands yet. `ping` names them as `stickers`.
+The gateway has [routes](../../docs/expressions.md#stickers) for them. `ping` names them as `stickers`.
 
 | Command | Fields besides `session` | Answer |
 | --- | --- | --- |

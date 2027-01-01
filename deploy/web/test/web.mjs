@@ -210,12 +210,16 @@ const steps = {
             }
             for (const method of ["HEAD", "PUT", "OPTIONS"]) assert.equal(await reaches(community, method + " " + path), 404);
         }
+        for (const path of ["/api/v10/guilds/123/stickers", "/api/v10/guilds/123/stickers/7"]) {
+            assert.equal(await reaches(community, "GET " + path), "community");
+            for (const method of ["HEAD", "POST", "PUT", "PATCH", "DELETE"]) assert.equal(await reaches(community, method + " " + path), 404);
+        }
         assert.equal(await reaches(community, "PATCH /api/v10/guilds/123/roles/7"), "community");
         for (const line of ["GET /api/v10/guilds/123/roles/7", "DELETE /api/v10/guilds/123/roles/7", "PATCH /api/v10/guilds/123/roles",
             "PATCH /api/v10/guilds/123/roles/07", "PATCH /api/v10/guilds/123/roles/7?a=1", "PATCH /api/v10/guilds/123/roles/%37"]) {
             assert.equal(await reaches(community, line), 404, line);
         }
-        for (const path of ["/api/v10/guilds/123/members", "/api/v10/guilds/0123", "/api/v10/guilds/123/emojis/07", "/api/v10/guilds/123/emojis/7/8", "/api/v10/guilds/123/emojis?a=1", "/api/v10/guilds/123/%65mojis", "/api/v10/channels/123/messages/7", "/api/v10/users/@me", "/api/v10/guilds/%31", "/api/v10/guilds/123/../123"]) {
+        for (const path of ["/api/v10/guilds/123/members", "/api/v10/guilds/0123", "/api/v10/guilds/123/emojis/07", "/api/v10/guilds/123/emojis/7/8", "/api/v10/guilds/123/emojis?a=1", "/api/v10/guilds/123/%65mojis", "/api/v10/guilds/123/stickers/07", "/api/v10/guilds/123/stickers/7/8", "/api/v10/guilds/123/stickers?a=1", "/api/v10/guilds/123/%73tickers", "/api/v10/channels/123/messages/7", "/api/v10/users/@me", "/api/v10/guilds/%31", "/api/v10/guilds/123/../123"]) {
             assert.equal(await reaches(community, "GET " + path), 404);
         }
         console.log(routes.length + " gateway routes");

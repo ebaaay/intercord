@@ -152,6 +152,8 @@ defmodule Intercord.Gateway.Member.Directory do
       change = Map.get(config, :media_socket) != nil and Thumbnails.sides?()
       metadata = if policy.expressions, do: Map.merge(metadata, %{memberEmoji: %{version: 1, change: change}, memberRoleIcons: %{version: 1, change: change}}), else: metadata
 
+      metadata = if policy.stickers, do: Map.put(metadata, :memberStickers, %{version: 1, change: false}), else: metadata
+
       {:ok, if(policy.discord_api, do: Map.put(metadata, :memberDiscordApi, policy.discord_api), else: metadata)}
     end
   end
@@ -292,6 +294,7 @@ defmodule Intercord.Gateway.Member.Directory do
              typing: Map.has_key?(reply, "typing"),
              # Their routes are under Discord's ID of the community.
              expressions: reply["expressions"] === 1 and discord_api != nil,
+             stickers: reply["stickers"] === 1 and discord_api != nil,
              community_icon: reply["communityIcon"] === 1,
              member_directory: directory === 1,
              member_roles: Map.has_key?(reply, "memberRoles"),

@@ -169,6 +169,7 @@ async function ready(route, name, voice) {
         communityIcon: { version: 1, hash: null, change: false },
         memberEmoji: { version: 1, change: false },
         memberRoleIcons: { version: 1, change: false },
+        memberStickers: { version: 1, change: false },
         attachmentLimits: { version: 1, maxFileBytes: 1048576, maxFilesPerMessage: 2 },
         attachmentDimensions: { version: 1 },
         ...voice && { voiceChat: { version: 1, transport: "sfu", encryption: "dtls-srtp", audioOnly: true } }

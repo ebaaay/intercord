@@ -1,4 +1,4 @@
-# Custom emoji and role icons
+# Custom emoji, stickers and role icons
 
 ## Emoji
 
@@ -67,7 +67,37 @@ A role can have a picture or one Unicode emoji, never both. The storage worker
   and after the picture is cleaned. An unknown role answers 404 with code 10011.
 - `memberRoleIcons` in the metadata has the same form as `memberEmoji`.
 
+## Stickers
+
+A community has up to five stickers, which are still pictures. The routes are those
+of Discord for [stickers](https://docs.discord.com/developers/resources/sticker), with
+the rights and the answers of emoji. Nobody can add or change one on these routes yet.
+
+| Route | Answer |
+| --- | --- |
+| `GET /api/v10/guilds/{guild}/stickers` | All stickers, the oldest first |
+| `GET /api/v10/guilds/{guild}/stickers/{id}` | One sticker, or 404 with code 10060 |
+| `GET /v1/communities/{community}/stickers/{id}` | The picture, as that of an emoji |
+
+- **Fields** are Discord's. `type` is 2, `format_type` is always 1 and `available` true.
+  `name` has 2 to 30 characters, `tags` 1 to 200 and `description` 2 to 100. An empty
+  description counts as none, which is null. `user` is there under the rule of emoji.
+- **Pictures** have at most 320 by 320 pixels, PNG or JPEG. A JPEG has `format_type` 1
+  too, because Discord has no number for it, so read the type from the answer with the
+  picture.
+- `memberStickers` in the metadata has the same form as `memberEmoji`. `change` is false.
+
+## What the host keeps
+
+Of each upload only the new picture, without metadata such as the place where a photo
+was taken, its SHA-256 and who added or changed it. The
+names, tags and descriptions of stickers stay in the audit rows. A removed picture is deleted from the community at once. Backups made before
+that still have it. Everything here stays when the member who added it leaves.
+
 ## In the desktop client
+
+The client does not offer stickers yet.
+
 
 - **When.** Only with `memberDiscordApi`, `memberMentions` and `memberEmoji` or
   `memberRoleIcons` in the metadata. Without them nothing changes.

@@ -39,12 +39,12 @@ defmodule Intercord.Gateway.Member.Expressions do
          do: {:ok, change}
   end
 
-  @doc "The checks that need no worker."
-  def access(conn, guild) do
+  @doc "The checks that need no worker. `offered` is what the worker said about the feature."
+  def access(conn, guild, offered \\ MemberStore.expressions?()) do
     with true <- snowflake?(guild) || {:error, 404},
          {:ok, session} <- bearer(conn),
          true <- conn.query_string == "" || {:error, 400},
-         :ok <- Mentions.available(MemberStore.expressions?(), true),
+         :ok <- Mentions.available(offered, true),
          do: {:ok, session}
   end
 

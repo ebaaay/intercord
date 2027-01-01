@@ -9,7 +9,7 @@ defmodule Intercord.Gateway.Member.DiscordApi do
   import Intercord.Gateway.Member.Messages, only: [valid_time?: 1]
 
   alias Intercord.Gateway.MemberStore
-  alias Intercord.Gateway.Member.{DiscordGuild, Emoji, Fields, Messages, RoleIcons}
+  alias Intercord.Gateway.Member.{DiscordGuild, Emoji, Fields, Messages, RoleIcons, Stickers}
 
   @max_sequence Fields.max_sequence()
   @max_attachment_bytes Fields.max_attachment_bytes()
@@ -31,6 +31,7 @@ defmodule Intercord.Gateway.Member.DiscordApi do
     case {method, String.split(path, "/")} do
       {"GET", [guild]} -> DiscordGuild.read(conn, config, guild)
       {_, [guild, "emojis" | ids]} -> Emoji.dispatch(conn, config, method, guild, ids)
+      {_, [guild, "stickers" | ids]} -> Stickers.dispatch(conn, config, method, guild, ids)
       {"PATCH", [guild, "roles", role]} -> RoleIcons.change(conn, config, guild, role)
       _ -> {:error, 404}
     end
@@ -236,6 +237,7 @@ defmodule Intercord.Gateway.Member.DiscordApi do
   def error(conn, 403), do: error(conn, 403, "Missing Access", 50001)
   def error(conn, :unknown_guild), do: error(conn, 404, "Unknown Guild", 10004)
   def error(conn, :unknown_emoji), do: error(conn, 404, "Unknown Emoji", 10014)
+  def error(conn, :unknown_sticker), do: error(conn, 404, "Unknown sticker", 10060)
   def error(conn, :unknown_role), do: error(conn, 404, "Unknown Role", 10011)
   def error(conn, :missing_permissions), do: error(conn, 403, "Missing Permissions", 50013)
   def error(conn, :too_many_emoji), do: error(conn, 400, "Maximum number of emojis reached (50)", 30008)

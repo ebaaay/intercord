@@ -81,7 +81,7 @@ defmodule Intercord.Gateway.Member.EmojiTest do
       assert get(auth(token), path <> "?a=1").status == 400
     end
 
-    for path <- ["/api/v10/guilds/0/emojis", @path <> "/1/2", "/api/v10/guilds/123/stickers"],
+    for path <- ["/api/v10/guilds/0/emojis", @path <> "/1/2", "/api/v10/guilds/123/webhooks"],
         do: assert(json_response(get(auth(token), path), 404) == @not_found)
 
     for path <- ["/emojis", "/emojis/", "/emojis/x", "/emojis/0", "/emojis/1/2"],

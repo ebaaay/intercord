@@ -1,6 +1,6 @@
 defmodule Intercord.Gateway.Member.Pictures do
   @moduledoc """
-  The pictures of custom emoji and role icons, for active members, and the cleaning of uploads.
+  The pictures of custom emoji, stickers and role icons, for active members, and the cleaning of uploads.
 
   The worker checks the session for every picture, so an ID or a hash that
   someone kept opens nothing. Unknown ones and those of another community get the
@@ -18,23 +18,13 @@ defmodule Intercord.Gateway.Member.Pictures do
 
   # As in the worker.
   @max_bytes 262_144
-  @max_encoded 4 * div(@max_bytes + 2, 3)
 
   @impl true
-  def dispatch(conn, _, "GET", {:community, "/emojis/" <> id}) do
-    with {:ok, session} <- bearer(conn),
-         true <- snowflake?(id),
-         :ok <- Mentions.available(MemberStore.expressions?(), true),
-         {:ok, reply} <- MemberStore.request(%{op: "emoji_get", session: session, emoji: id}),
-         {:ok, type, bytes} <- checked(reply) do
-      show(conn, type, bytes)
-    else
-      # An ID that the worker cannot read is an unknown one.
-      error when error in [false, {:error, 422}] -> {:error, 404}
-      {:error, _} = error -> error
-      _ -> {:error, 503}
-    end
-  end
+  def dispatch(conn, _, "GET", {:community, "/emojis/" <> id}),
+    do: by_id(conn, id, MemberStore.expressions?(), %{op: "emoji_get", emoji: id}, {@max_bytes, 512})
+
+  def dispatch(conn, _, "GET", {:community, "/stickers/" <> id}),
+    do: by_id(conn, id, MemberStore.stickers?(), %{op: "sticker_get", sticker: id}, {524_288, 320})
 
   # A role keeps its ID when its icon changes, so the hash says which one is meant.
   def dispatch(conn, _, "GET", {:community, "/role-icons/" <> path}) do
@@ -46,7 +36,7 @@ defmodule Intercord.Gateway.Member.Pictures do
            MemberStore.request(%{op: "role_icon_get", session: session, role: role}) do
       case icon do
         %{"hash" => ^hash} ->
-          with {:ok, type, bytes} <- checked(Map.delete(icon, "hash")),
+          with {:ok, type, bytes} <- checked(Map.delete(icon, "hash"), {@max_bytes, 512}),
                true <- CommunityIcon.hash(bytes) == hash,
                do: show(conn, type, bytes),
                else: (_ -> {:error, 503})
@@ -63,6 +53,21 @@ defmodule Intercord.Gateway.Member.Pictures do
   end
 
   def dispatch(_, _, _, _), do: {:error, 404}
+
+  defp by_id(conn, id, offered, command, limits) do
+    with {:ok, session} <- bearer(conn),
+         true <- snowflake?(id),
+         :ok <- Mentions.available(offered, true),
+         {:ok, reply} <- MemberStore.request(Map.put(command, :session, session)),
+         {:ok, type, bytes} <- checked(reply, limits) do
+      show(conn, type, bytes)
+    else
+      # An ID that the worker cannot read is an unknown one.
+      error when error in [false, {:error, 422}] -> {:error, 404}
+      {:error, _} = error -> error
+      _ -> {:error, 503}
+    end
+  end
 
   @impl true
   def query?(_, _), do: false
@@ -108,12 +113,14 @@ defmodule Intercord.Gateway.Member.Pictures do
   end
 
   # Only what the thumbnail service writes, whatever else the worker would keep.
-  defp checked(%{"type" => type, "data" => data} = picture)
-       when map_size(picture) == 2 and is_binary(data) and byte_size(data) <= @max_encoded do
-    with {:ok, bytes} when byte_size(bytes) in 1..@max_bytes <- Base.decode64(data),
-         {^type, width, height} when width in 1..512 and height in 1..512 <- Thumbnails.measure(bytes),
-         do: {:ok, type, bytes}
+  defp checked(%{"type" => type, "data" => data} = picture, {most, side})
+       when map_size(picture) == 2 and is_binary(data) and byte_size(data) <= 4 * div(most + 2, 3) do
+    with {:ok, bytes} <- Base.decode64(data),
+         true <- byte_size(bytes) in 1..most,
+         {^type, width, height} when width in 1..side//1 and height in 1..side//1 <- Thumbnails.measure(bytes),
+         do: {:ok, type, bytes},
+         else: (_ -> :error)
   end
 
-  defp checked(_), do: :error
+  defp checked(_, _), do: :error
 end
