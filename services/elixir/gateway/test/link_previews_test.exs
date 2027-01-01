@@ -28,7 +28,9 @@ defmodule Intercord.Gateway.LinkPreviewsTest do
   # and its link in a process of its own.
   defp service(path, script, options \\ []) do
     listen(path, script)
-    start_supervised!({LinkPreviews, [address: {:local, path}, port: 0] ++ options})
+    # Most tests ask for more links than one member may.
+    defaults = [address: {:local, path}, port: 0, links: 1_000]
+    start_supervised!({LinkPreviews, defaults ++ options})
   end
 
   defp listen(path, script) do
@@ -201,6 +203,22 @@ defmodule Intercord.Gateway.LinkPreviewsTest do
     wait_for(fn -> length(:sys.get_state(Thumbnails).waiting) == 1 end)
     Process.exit(own, :kill)
     assert Task.await(link) == {:ok, %{@plain | image: @thumbnail}}
+  end
+
+  test "a link waits behind pictures that came later", %{path: path} do
+    media([small(), @png])
+    service(path, fn socket, _ -> say(socket, [picture("link"), "link"]) end)
+    first = spawn(fn -> Thumbnails.make("held", "first") end)
+    assert_receive {:image, "held"}, 2_000
+    waiting = fn count -> wait_for(fn -> length(:sys.get_state(Thumbnails).waiting) == count end) end
+    link = ask(@link, 1)
+    waiting.(1)
+    picture = Task.async(fn -> Thumbnails.make("picture", 2) end)
+    waiting.(2)
+    Process.exit(first, :kill)
+    assert Task.await_many([picture, link]) == [{:ok, @thumbnail}, {:ok, %{@plain | image: @thumbnail}}]
+    order = for _ <- 1..2, do: (receive do: ({:image, image} -> image))
+    assert order == ["picture", "link"]
   end
 
   test "a slow thumbnail does not cost the text or more time", %{path: path} do
@@ -493,6 +511,40 @@ defmodule Intercord.Gateway.LinkPreviewsTest do
     assert titles == Enum.map(1..11, url)
     assert {:ok, _} = Task.await(joined)
     assert :sys.get_state(LinkPreviews).jobs == []
+  end
+
+  test "one caller gets a few new links in a minute, and others are not held up", %{path: path} do
+    service(path, fn socket, _ -> say(socket, [ok()]) end, links: 2, links_ms: 300)
+    url = &"https://news.example/#{&1}"
+    for n <- 1..2, do: assert(LinkPreviews.fetch(url.(n), 1) == {:ok, @plain})
+    assert LinkPreviews.fetch(url.(3), 1) == {:error, :busy}
+    # An answer that is kept reaches no site.
+    assert LinkPreviews.fetch(url.(1), 1) == {:ok, @plain}
+    for n <- 1..2, do: assert_received({:asked, _}, "request #{n}")
+    refute_received {:asked, _}
+    assert LinkPreviews.fetch(url.(3), 2) == {:ok, @plain}
+    Process.sleep(350)
+    assert LinkPreviews.fetch(url.(4), 1) == {:ok, @plain}
+  end
+
+  test "a request that crashes costs only its own answer", %{path: path} do
+    held(path)
+    previews = Process.whereis(LinkPreviews)
+    before = Process.info(previews, :links)
+    link = ask(@link, 1)
+    assert_receive {:holding, @link, _}, 2_000
+    {:links, links} = Process.info(previews, :links)
+    [request] = links -- elem(before, 1)
+
+    log =
+      capture_log(fn ->
+        Process.exit(request, :kill)
+        assert Task.await(link) == {:error, :unavailable}
+      end)
+
+    refute log =~ "news.example"
+    assert Process.whereis(LinkPreviews) == previews
+    assert jobs() == []
   end
 
   test "a caller who goes away or waits too long gives up the place", %{path: path} do

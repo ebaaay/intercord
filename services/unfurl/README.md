@@ -75,8 +75,9 @@ Then set `INTERCORD_UNFURL_SOCKET=/run/intercord-unfurl.sock` for the gateway an
 | Limit | Value |
 | --- | --- |
 | Links at once | 3, with 8 more waiting for at most 8 seconds |
-| Links at once for one member | 1 |
+| Links for one member | 1 at once, and 4 new ones in a minute |
 | One link, with its thumbnail | 12 seconds |
+| Thumbnails of links | After all other pictures that wait, and only while fewer than 4 wait |
 | Answers kept in memory | 256, with 8 MiB of thumbnails |
 | Kept for | 1 hour, or 5 minutes for a failure or a missing thumbnail |
 

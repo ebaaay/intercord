@@ -278,6 +278,22 @@ defmodule Intercord.Gateway.Member.IconTest do
     refute_received {:"$gen_call", _, _}
   end
 
+  test "the picture of the community goes before other pictures that wait" do
+    listener = media()
+    first = Task.async(fn -> Thumbnails.make("original", "first") end)
+    socket = original(listener)
+    other = spawn(fn -> Thumbnails.make("other", "other") end)
+    waiting(1)
+    icon = permitted(Jason.encode!(@upload))
+    waiting(2)
+    :gen_tcp.close(socket)
+    assert Task.await(first) == {:error, :no_result}
+    # Fails if the other one comes first.
+    :gen_tcp.close(original(listener))
+    assert Task.await(icon).status == 422
+    Process.exit(other, :kill)
+  end
+
   test "a media service that never gets ready is a fault of the host, and is logged" do
     listener = media()
 
@@ -298,6 +314,13 @@ defmodule Intercord.Gateway.Member.IconTest do
     capture_log(fn -> assert Task.await(permitted(Jason.encode!(@upload))).status == 503 end)
     Task.shutdown(closing, :brutal_kill)
     refute_received {:"$gen_call", _, _}
+  end
+
+  defp waiting(count) do
+    if length(:sys.get_state(Thumbnails).waiting) != count do
+      Process.sleep(5)
+      waiting(count)
+    end
   end
 
   defp path(hash \\ @hash), do: community() <> "/icon/" <> hash
