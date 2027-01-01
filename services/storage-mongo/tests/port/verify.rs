@@ -554,7 +554,7 @@ fn spoil(
 
 /// The same for each matching row on its own.
 #[track_caller]
-fn spoil_each(
+pub fn spoil_each(
     fixture: &Fixture,
     db: &Database,
     name: &str,
@@ -588,7 +588,7 @@ fn a_community_in_use_is_sound() {
     unchecked(verify(&fixture), "This community does not exist.");
     assert!(fixture.open(COMMUNITY, "Retro Games"));
     // Nobody has joined yet.
-    assert!(sound(&fixture).starts_with("Checked 9 rows and 0 attachment files."));
+    assert!(sound(&fixture).starts_with("Checked 10 rows and 0 attachment files."));
     let mut port = populate(&fixture);
     let db = fixture.database();
     for collection in collections() {
@@ -1099,11 +1099,14 @@ fn each_kind_of_damage_is_found() {
 
     // What upgrades did. The worker refuses to start as well.
     let upgrades = db.collection::<Document>("upgrades");
-    let finished = upgrades.find_one(doc! {}).run().checked().unwrap();
+    let steps = upgrades.find(doc! {}).run().checked();
+    let mut steps: Vec<_> = steps.map(Checked::checked).collect();
+    let finished = steps.remove(0);
     let change = |row: Option<Document>| {
         upgrades.delete_many(doc! {}).run().checked();
         if let Some(row) = row {
             upgrades.insert_one(row).run().checked();
+            upgrades.insert_many(&steps).run().checked();
         }
         verify(&fixture)
     };

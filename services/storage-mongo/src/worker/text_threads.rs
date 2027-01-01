@@ -5,7 +5,7 @@ use super::{
     corrupt,
     forum::{Access, ThreadRow},
     schema::{Index, Kind},
-    Channel, ClientSession, Document, Failure, MongoResult, Store,
+    thread_archive, Channel, ClientSession, DateTime, Document, Failure, MongoResult, Store,
 };
 use intercord_storage::roles;
 use mongodb::bson::doc;
@@ -30,7 +30,23 @@ macro_rules! list_index {
     };
 }
 
-pub(super) const INDEXES: &[Index] = &[list_index!("activityOrder"), list_index!("createdOrder")];
+pub(super) const INDEXES: &[Index] = &[
+    list_index!("activityOrder"),
+    list_index!("createdOrder"),
+    // Finds the open threads among many that have closed by themselves.
+    Index {
+        keys: &[
+            ("_id.origin", 1),
+            ("_id.community", 1),
+            ("channel", 1),
+            ("archived", 1),
+            ("archivesAt", 1),
+            ("_id.thread", 1),
+        ],
+        kind: Kind::Plain,
+        required: false,
+    },
+];
 
 pub(super) fn parent(entry: &Channel) -> bool {
     matches!(entry.kind.as_str(), "text" | "announcement")
@@ -74,17 +90,29 @@ impl Store<'_> {
         private_of: Option<&Access<'_>>,
     ) -> MongoResult<bool> {
         let mut filter = self.scope_filter();
-        filter.extend(doc! {"channel": channel, "archived": false, "source": {"$exists": true}});
+        filter.extend(doc! {"channel": channel, "source": {"$exists": true}});
+        filter.extend(thread_archive::open(DateTime::now()));
         let threads = self.db.collection::<Document>("forum_threads");
+        // In the order of the one index that leaves out what has closed by itself.
+        // Without it, MongoDB may choose another and read all of that too.
+        let order = doc! {"archivesAt": 1};
         let Some(author) = private_of else {
             filter.insert("visibility", "public");
-            let open = threads.count_documents(filter).limit(1000);
-            return Ok(open.session(session).run()? < 1000);
+            let mut last = threads
+                .find(filter)
+                .projection(doc! {"_id": 1})
+                .sort(order)
+                .skip(999)
+                .limit(1)
+                .session(&mut *session)
+                .run()?;
+            return Ok(last.next(session).transpose()?.is_none());
         };
         filter.extend(doc! {"visibility": "private", "author": author.member});
         let mut found = threads
             .find(filter)
             .projection(doc! {"_id": 1})
+            .sort(order)
             .session(&mut *session)
             .run()?;
         let ids = found

@@ -6,7 +6,11 @@ use super::{
     audit_log, changed, corrupt, forum_numbers, pairwise, rows, Channel, ClientSession, Config,
     DateTime, Document, Failure, Layout, MongoResult, Reply, Store,
 };
-use super::{text_threads, thread_members::AT_ONCE};
+use super::{
+    text_threads,
+    thread_archive::{self, AutoArchive},
+    thread_members::AT_ONCE,
+};
 use intercord_storage::roles::{self, Action};
 use mongodb::{
     bson::{doc, Bson},
@@ -253,6 +257,8 @@ pub(super) struct ThreadRow {
     pinned: bool,
     pub(super) locked: bool,
     archived: bool,
+    /// Never in a forum, nor in a thread from before `--upgrade`.
+    pub(super) auto_archive: Option<AutoArchive>,
     pub(super) created_order: i64,
     pub(super) activity_order: i64,
     pub(super) created_at: DateTime,
@@ -266,6 +272,19 @@ pub(super) struct MessageRow {
     content: String,
     pub(super) created_at: DateTime,
     starter: bool,
+}
+
+impl ThreadRow {
+    /// Show the thread as it is at this time. What the row says about it only
+    /// changes with the next write.
+    fn close_by(&mut self, now: DateTime) {
+        self.archived |= self.auto_archive.is_some_and(|auto| auto.passed(now));
+    }
+
+    fn restart(&mut self, now: DateTime) {
+        let minutes = self.auto_archive.map(|auto| auto.minutes);
+        self.auto_archive = minutes.map(|minutes| AutoArchive::after(minutes, now));
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -693,7 +712,8 @@ impl Layout<'_> {
             Some(Bson::Boolean(invitable)) => Some(*invitable),
             _ => return Err(corrupt()),
         };
-        let visibility = match row.len() {
+        let auto_archive = AutoArchive::stored(row)?;
+        let visibility = match row.len() - 2 * usize::from(auto_archive.is_some()) {
             17 if text
                 && source.is_none()
                 && invitable.is_some()
@@ -741,6 +761,7 @@ impl Layout<'_> {
             || unique.len() != tags.len()
             || !valid_message_id(&format!("fmsg-{starter_seq}"))
             || (text && (pinned || !tags.is_empty()))
+            || (!text && auto_archive.is_some())
             || created_order < 1
             || starter_seq != created_order.checked_add(1).unwrap_or(i64::MIN)
             || activity_order < starter_seq
@@ -764,6 +785,7 @@ impl Layout<'_> {
             pinned,
             locked,
             archived,
+            auto_archive,
             created_order,
             activity_order,
             created_at,
@@ -832,6 +854,9 @@ impl Layout<'_> {
         if let Some(invitable) = thread.invitable {
             value["invitable"] = json!(invitable);
         }
+        if let Some(auto) = thread.auto_archive {
+            value["autoArchive"] = json!(auto.minutes);
+        }
         Ok(value)
     }
 }
@@ -857,9 +882,10 @@ impl Store<'_> {
         access: &Access<'_>,
         thread: &str,
     ) -> MongoResult<Result<ThreadRow, Failure>> {
-        let Some(thread) = self.load_thread(session, thread)? else {
+        let Some(mut thread) = self.load_thread(session, thread)? else {
             return Ok(Err(Failure::NotFound));
         };
+        thread.close_by(DateTime::now());
         // A thread does not exist for someone who cannot read its channel.
         let readable = self.found_channel(access.config, &thread.channel, access, false)?;
         let entry = match readable {
@@ -1141,6 +1167,11 @@ impl Store<'_> {
         if let Some(invitable) = thread.invitable {
             row.insert("invitable", invitable);
         }
+        row.extend(
+            thread
+                .auto_archive
+                .map_or_else(Document::new, AutoArchive::fields),
+        );
         row
     }
 
@@ -1252,6 +1283,11 @@ impl Store<'_> {
             },
             None => None,
         };
+        let minutes = if text {
+            self.minutes_for_new(session)?
+        } else {
+            None
+        };
         let tags = match if text {
             if !self.thread_has_room(session, &entry.id, private.then_some(access))? {
                 return Ok(Err(Failure::TooMany));
@@ -1300,6 +1336,7 @@ impl Store<'_> {
             pinned: false,
             locked: false,
             archived: false,
+            auto_archive: minutes.map(|minutes| AutoArchive::after(minutes, now)),
             created_order,
             activity_order: starter_seq,
             created_at: now,
@@ -1340,6 +1377,9 @@ impl Store<'_> {
         if let Some(invitable) = invitable {
             self.open_private(session, access, entry, &thread, &starter.content, now)?;
             detail.insert("invitable", invitable);
+        }
+        if let Some(minutes) = minutes {
+            detail.insert("autoArchive", minutes);
         }
         let mut audit_id = self.forum_key();
         audit_id.insert("event", POST_CREATED);
@@ -1416,11 +1456,7 @@ impl Store<'_> {
         let _ = self.counter(session)?;
         let mut conditions = vec![
             self.scope_filter(),
-            doc! {
-                "channel": request.channel,
-                "archived": request.archived,
-                "source": {"$exists": text}
-            },
+            doc! {"channel": request.channel, "source": {"$exists": text}},
             visibility,
         ];
         if private_author_only {
@@ -1432,6 +1468,12 @@ impl Store<'_> {
         if let Some(cursor) = &cursor {
             conditions.push(keyset(cursor, request.sort));
         }
+        let now = DateTime::now();
+        let states = match (text, request.archived) {
+            (false, archived) => vec![doc! {"archived": archived}],
+            (true, false) => vec![thread_archive::open(now)],
+            (true, true) => thread_archive::closed(now).to_vec(),
+        };
         let parts: Vec<_> = match &joined {
             // Among many, the first ones are found along the index of the list,
             // which holds the ID too.
@@ -1446,9 +1488,10 @@ impl Store<'_> {
             None => vec![doc! {}],
         };
         let mut found = Vec::new();
-        for part in parts {
+        let parts = parts.iter();
+        for (part, state) in parts.flat_map(|part| states.iter().map(move |state| (part, state))) {
             let mut conditions = conditions.clone();
-            conditions.push(part);
+            conditions.extend([part.clone(), state.clone()]);
             let cursor = self
                 .db
                 .collection::<Document>("forum_threads")
@@ -1471,7 +1514,8 @@ impl Store<'_> {
                 .get_str("thread")
                 .map_err(|_| corrupt())?
                 .to_owned();
-            let thread = self.parse_thread(&row, &key)?;
+            let mut thread = self.parse_thread(&row, &key)?;
+            thread.close_by(now);
             if thread.text != text
                 || thread.archived != request.archived
                 || thread.channel != request.channel
@@ -1482,7 +1526,7 @@ impl Store<'_> {
             }
             thread_rows.push(thread);
         }
-        if joined.is_some() {
+        if text {
             // Text threads are never pinned.
             thread_rows.sort_by(|a, b| {
                 let place = |thread: &ThreadRow| match request.sort {
@@ -1660,6 +1704,7 @@ impl Store<'_> {
         );
         thread.activity_order = seq;
         thread.activity_at = now;
+        thread.restart(now);
         thread.revision = thread.revision.checked_add(1).ok_or_else(corrupt)?;
         let message = MessageRow {
             id: format!("fmsg-{seq}"),
@@ -1830,6 +1875,9 @@ impl Store<'_> {
                 .timestamp_millis()
                 .max(thread.activity_at.timestamp_millis()),
         );
+        if before[2] && !thread.archived {
+            thread.restart(now);
+        }
         let summary = self.thread_value(&thread)?;
         let core = json!({"ok": true, "thread": summary});
         self.advance(session, seen, doc! {"next": 1_i64})?;
@@ -1860,6 +1908,11 @@ impl Store<'_> {
         if let Some(invitable) = thread.invitable {
             detail.insert("invitable", invitable);
         }
+        detail.extend(
+            thread
+                .auto_archive
+                .map_or_else(Document::new, AutoArchive::fields),
+        );
         self.write_audit_outbox(
             session,
             audit_id,

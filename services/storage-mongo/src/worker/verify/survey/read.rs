@@ -17,6 +17,7 @@ use crate::{
         invites, message_actions, message_changes, message_reactions as reactions, pairwise, pins,
         profiles::Profile,
         read_state, role_commands, role_icon, scheduled_events, search_index,
+        thread_archive::{self, AutoArchive},
         thread_members::{self, ADDED, LEFT, MENTIONED, REMOVED, STARTED},
         upgrade, valid_id,
         webhooks::{self, Version, Webhook},
@@ -72,6 +73,7 @@ fn state(row: &Document) -> MongoResult<State> {
         locked: flag(row, "locked")?,
         archived: flag(row, "archived")?,
         invitable: invitable(row)?,
+        auto_archive: AutoArchive::stored(row)?.map(|auto| auto.minutes),
     })
 }
 
@@ -98,9 +100,13 @@ fn thread_facts(thread: &Value) -> MongoResult<(Hash, State)> {
         locked: flag("locked")?,
         archived: flag("archived")?,
         invitable: None,
+        auto_archive: None,
     };
     if let Some(value) = thread.remove("invitable") {
         state.invitable = Some(value.as_bool().ok_or_else(corrupt)?);
+    }
+    if let Some(value) = thread.remove("autoArchive") {
+        state.auto_archive = Some(value.as_i64().ok_or_else(corrupt)?);
     }
     thread.remove("activityAt").ok_or_else(corrupt)?;
     // Receipts from before private threads do not name a visibility.
@@ -885,17 +891,22 @@ fn forum_write(
     let name = text(key, "thread")?;
     let thread = local(name, "thread-")?;
     let mut fields = vec![("event", event.into()), ("thread", name.into())];
-    let mut after = None;
+    let (mut after, mut archives_at) = (None, None);
     // The write, its fields and the order it must have.
     let (write, details, place) = match event {
         POST_CREATED => {
             // One write takes a number for the thread and the next for its text.
             require(text(row, "starterId")? == format!("fmsg-{}", thread.saturating_add(1)))?;
             // What it started with, for the checks of its later state.
-            after = invitable(row)?.map(|invitable| State {
-                invitable: Some(invitable),
+            let auto_archive = row.contains_key("autoArchive");
+            let auto_archive = auto_archive.then(|| number(row, "autoArchive"));
+            let state = State {
+                invitable: invitable(row)?,
+                auto_archive: auto_archive.transpose()?,
                 ..State::default()
-            });
+            };
+            require(state.auto_archive.is_none_or(thread_archive::valid))?;
+            after = (state != State::default()).then_some(state);
             (ForumWrite::Post { thread }, 1, Some(thread))
         }
         REPLY_CREATED => {
@@ -909,6 +920,7 @@ fn forum_write(
             let revision = number(key, "revision")?;
             fields.push(("revision", revision.into()));
             after = Some(state(row)?);
+            archives_at = AutoArchive::stored(row)?.map(|auto| auto.at);
             (ForumWrite::Update { thread, revision }, 3, None)
         }
     };
@@ -927,6 +939,8 @@ fn forum_write(
         row.len()
             == 7 + details
                 + usize::from(after.is_some_and(|state| state.invitable.is_some()))
+                + usize::from(after.is_some_and(|state| state.auto_archive.is_some()))
+                + usize::from(archives_at.is_some())
                 + usize::from(visibility)
                 + usize::from(order.is_some())
             && (order.is_none() || place.is_none() || order == place)
@@ -942,6 +956,7 @@ fn forum_write(
         channel: survey.name(channel),
         private,
         state: after,
+        archives_at,
     };
     Ok((write, origin))
 }
@@ -1139,6 +1154,7 @@ pub(in crate::worker) fn forum_threads(survey: &mut Survey<'_>, row: &Document) 
         text: row.text,
         private: row.visibility == Visibility::Private,
         state,
+        archives_at: row.auto_archive.map(|auto| auto.at),
         facts,
     };
     survey.threads.insert(number, thread);
