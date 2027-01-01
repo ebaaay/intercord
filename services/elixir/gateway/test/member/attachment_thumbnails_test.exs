@@ -39,6 +39,24 @@ defmodule Intercord.Gateway.Member.AttachmentThumbnailsTest do
     unasked(listener)
   end
 
+  test "the picture of the community goes before thumbnails, also when they fill the queue", %{listener: listener} do
+    first = open(@alice, "cat")
+    socket = original(listener, "cat")
+    second = open(@bob, "dog")
+    full(1)
+    # As in `Member.Icon`: the member alone.
+    for n <- 1..7, do: Task.async(fn -> Thumbnails.make("x", n) end)
+    full(8)
+    assert json_response(Task.await(open(@carol, "bird")), 429)
+    picture = Task.async(fn -> Thumbnails.make("icon", @alice, %{turn_ms: 2_000, priority: :high}) end)
+    full(9)
+    finish(socket, "cat")
+    made(listener, "icon")
+    assert {:ok, _} = Task.await(picture)
+    made(listener, "dog")
+    assert Task.await(first).status == 200 and Task.await(second).status == 200
+  end
+
   test "a thumbnail in memory is for nobody who may not download the file", %{listener: listener} do
     first = open(@alice, "cat")
     made(listener, "cat")

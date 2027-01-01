@@ -12,6 +12,7 @@ import { createDesktopAcceptance } from "../../../../apps/vencord/fixtures/deskt
 import { createMessageAcceptance } from "../../../../apps/vencord/fixtures/messageAcceptance.mjs";
 import { startDiscordIssuer } from "../../../identity/fixtures/issuer/discordAcceptance.mjs";
 import { ephemeralTls } from "../../../identity/test/ephemeralTls.mjs";
+import { fail } from "./failure.mjs";
 import { createHostProxy, encode, leaks } from "./hostProxy.mjs";
 
 const host = "intercord.test";
@@ -90,11 +91,11 @@ async function checkDiscordHistory(route) {
     assert.equal(guild.channels.find(row => row.id === channel).last_message_id, first[0].id);
 }
 
-// Ask the host itself. Two sessions ended with the old worker and one signed
-// out just now. Only the other member's session may still be accepted.
+// Ask the host itself. One of the two sessions signed out just now. Only the
+// other member's session, from before the restart, may still be accepted.
 async function checkSessions(route) {
     const { credentials, ended } = traffic;
-    assert.ok(credentials.size === 4 && credentials.has(ended));
+    assert.ok(credentials.size === 2 && credentials.has(ended));
     const accepted = [];
     for (const authorization of [...credentials]) {
         const response = await open(route, community + "/channels", { authorization });
@@ -145,8 +146,15 @@ async function ready(route, name) {
         memberMessageActions: { version: 1 },
         memberMessageReactions: { version: 1 },
         memberPins: { version: 1 },
+        memberPolls: { version: 1 },
+        privateThreads: { version: 1 },
+        privateThreadNotices: { version: 1 },
+        threadRights: { version: 1 },
+        messageThreads: { version: 1 },
+        threadAutoArchive: { version: 1 },
         memberMentions: { version: 1 },
         memberMentionCounts: { version: 1 },
+        memberMessageWindow: { version: 1 },
         forumPagination: { version: 1 },
         memberDirectory: { version: 1 },
         memberRoles: { version: 1 },
@@ -158,7 +166,8 @@ async function ready(route, name) {
         memberTyping: { version: 1 },
         memberSearch: { version: 1 },
         communityIcon: { version: 1, hash: null, change: false },
-        attachmentLimits: { version: 1, maxFileBytes: 1048576, maxFilesPerMessage: 2 }
+        attachmentLimits: { version: 1, maxFileBytes: 1048576, maxFilesPerMessage: 2 },
+        attachmentDimensions: { version: 1 }
     });
 }
 
@@ -216,6 +225,5 @@ async function run() {
     }
 }
 
-// Rust reports only the expected phase. Never print exceptions, assertions,
-// HTTP bodies, process output or private credentials.
-run().then(() => process.exit(0), () => process.exit(1));
+// Rust reports the expected phase and the line that this prints.
+run().then(() => process.exit(0), error => fail(import.meta.url, error));

@@ -11,6 +11,7 @@ For a community that was installed with [`deploy/host`](../deploy/host/README.md
 | The key and the database password of the host | No, and you do not need them. A restore on a new machine makes new ones |
 | The short names of the community in its address, and the address of the sign-in service | No. Keep a copy of `/etc/intercord-host/host.env`. It holds no secret |
 | Changes in `/etc/intercord-host/db.env` or made with `systemctl edit` | No. Write them down |
+| Who is signed in | No. Everybody signs in again after a restore |
 | The keys of the sign-in service | No. Whoever runs it [saves them](../deploy/identity/README.md#back-up-and-restore-the-keys). **Without its `member-key`, nobody gets back into any community** |
 
 **A backup is not encrypted.** Whoever can read it can read every private message and file.

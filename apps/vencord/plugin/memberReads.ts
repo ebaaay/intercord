@@ -15,7 +15,7 @@ interface Visit {
 }
 
 // What was read comes from the host. Pins, mutes and "hide muted" stay local.
-export function useMemberReads(local: Local, server?: { channels: Channel[]; readState?: { version: 1; }; }, visit?: Visit, onBehind?: () => void): Reads {
+export function useMemberReads(local: Local, server?: { channels: Channel[]; readState?: { version: 1; }; memberMentionCounts?: { version: 1; }; }, visit?: Visit, onBehind?: () => void): Reads {
     const [version, refresh] = useState(0);
     // Once a visit has used the host's state, a gateway without it is an outage.
     const known = useMemo<{ visit?: Visit; }>(() => ({}), []);
@@ -23,7 +23,9 @@ export function useMemberReads(local: Local, server?: { channels: Channel[]; rea
     const source = visit && known.visit === visit ? visit : undefined;
     const behind = useRef(onBehind);
     behind.current = onBehind;
-    const host = useMemo(() => source && createHostReads(source.reads, () => refresh(v => v + 1), () => behind.current?.()), [source]);
+    const numbered = useRef(false);
+    numbered.current = !!server?.memberMentionCounts;
+    const host = useMemo(() => source && createHostReads(source.reads, () => refresh(v => v + 1), () => behind.current?.(), () => numbered.current), [source]);
     const channels = server?.channels;
     useLayoutEffect(() => {
         if (!host || !channels) return;

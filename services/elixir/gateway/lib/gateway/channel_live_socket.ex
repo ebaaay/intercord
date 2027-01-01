@@ -2,12 +2,13 @@ defmodule Intercord.Gateway.ChannelLiveSocket do
   @moduledoc """
   Authenticated, content-free notices: the channel catalog changed, or messages
   changed in the one channel that the client watches (`MessageWatch`). A client can
-  also ask to hear which other channel has a new message (`UnreadFeed`), and who is
-  typing in the watched one (`MemberTyping`).
+  also ask to hear which other channel (`UnreadFeed`) or private thread of theirs
+  (`ThreadFeed`) has a new message, and who is typing in the watched one
+  (`MemberTyping`).
   """
   @behaviour WebSock
 
-  alias Intercord.Gateway.{LiveFeed, MemberStore, MemberTyping, MessageWatch, NoticeTurns, ReadFeed, UnreadFeed}
+  alias Intercord.Gateway.{LiveFeed, MemberStore, MemberTyping, MessageWatch, NoticeTurns, ReadFeed, ThreadFeed, UnreadFeed}
   alias Intercord.Gateway.Member.Fields
   alias Intercord.Gateway.LiveFrames
 
@@ -72,6 +73,15 @@ defmodule Intercord.Gateway.ChannelLiveSocket do
         if Fields.valid_id?(channel),
           do: {:ok, %{state | watch: MessageWatch.watch(state.watch, channel), typing: MemberTyping.watch(state.typing, channel)}},
           else: {:stop, :normal, 1008, state}
+
+      {:ok, %{"op" => "watch", "thread" => thread} = watch} when map_size(watch) == 2 ->
+        if Fields.valid_thread_id?(thread),
+          do: {:ok, %{state | watch: MessageWatch.watch(state.watch, {:thread, thread}), typing: MemberTyping.watch(state.typing, nil)}},
+          else: {:stop, :normal, 1008, state}
+
+      {:ok, %{"op" => "threads"} = ask} when map_size(ask) == 1 ->
+        ThreadFeed.follow({state.origin, state.community}, state.sign_in, state.member)
+        {:ok, state}
 
       {:ok, %{"op" => "typing", "channel" => channel} = mark} when map_size(mark) == 2 ->
         if Fields.valid_id?(channel),
@@ -190,6 +200,14 @@ defmodule Intercord.Gateway.ChannelLiveSocket do
   # `UnreadFeed` has just asked the worker about this sign-in and the channel.
   def handle_info({:unread, channel, message}, state),
     do: {:push, [encode(%{op: "unread", channel: channel, message: message})], state}
+
+  def handle_info({:thread, thread, _, _}, %{watch: %{channel: {:thread, thread}, answer: false}} = state), do: {:ok, state}
+
+  # `ThreadFeed` has just asked the worker about this sign-in and the thread.
+  def handle_info({:thread, thread, channel, message}, state) do
+    frame = %{op: "thread", thread: thread, channel: channel}
+    {:push, [encode(if(message, do: Map.put(frame, :message, message), else: frame))], state}
+  end
 
   # The first frame says that later changes will be announced, so a client that
   # reads its state now misses none.

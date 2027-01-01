@@ -19,7 +19,7 @@ fn readiness_requires_every_listed_collection_and_index() {
     check(&fixture, true);
     for entry in collections() {
         fixture.rename(entry.name, "elsewhere");
-        if entry.name == "message_search" {
+        if ["message_search", "sign_ins"].contains(&entry.name) {
             // `--upgrade` makes it anew.
             assert_eq!(advice(&fixture).lines().count(), 1);
         } else {

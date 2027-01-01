@@ -5,7 +5,7 @@ use super::{
     verify::populate,
     *,
 };
-use intercord_storage_mongo::schema::collections;
+use intercord_storage_mongo::schema::{collections, Collection};
 use mongodb::bson::{oid::ObjectId, RawDocumentBuf};
 use std::{
     collections::BTreeMap,
@@ -118,8 +118,10 @@ impl Source {
         let long = "bG9uZ2Vy".repeat(500);
         let long = attachment_upload("bob", "general", &test_nonce(), "l", "text/plain", &long);
         assert_eq!(port.send(long)["ok"], true);
-        let rows = stored(&fixture.database());
+        let mut rows = stored(&fixture.database());
         assert!(rows.len() == collections().len() && rows.values().all(|rows| !rows.is_empty()));
+        // A restore brings nobody's sign-in back.
+        rows.get_mut("sign_ins").unwrap().clear();
         let backup = saved(&fixture, &target(&fixture)).0;
         Self {
             fixture,
@@ -361,7 +363,7 @@ fn a_refused_restore_changes_nothing() {
         refused(restore(&place, &bad), reason);
     }
     // One row of another community in any file.
-    for (at, collection) in collections().iter().enumerate() {
+    for (at, collection) in saved_collections().iter().enumerate() {
         fresh();
         reseal(&bad, collection.name, |_, rows| {
             let id = rows[0].get_document_mut("_id").unwrap();
@@ -384,7 +386,7 @@ fn a_refused_restore_changes_nothing() {
     assert!(contents(&db) == before);
 
     // A place that has one row or one file of this community.
-    for collection in collections() {
+    for collection in saved_collections() {
         let found = db.collection::<RawDocumentBuf>(collection.name);
         let row = rows(&source.backup, collection.name).remove(0);
         found.insert_one(&row).run().checked();
@@ -420,16 +422,22 @@ pub struct Trial {
     pub other: Rows,
 }
 
+/// What a backup holds.
+pub fn saved_collections() -> Vec<&'static Collection> {
+    let all = collections().into_iter();
+    all.filter(|collection| collection.saved).collect()
+}
+
 /// The last write, which opens the community. Before it come one that finds
 /// nothing, the mark, a change of the mark and the rows for each other collection,
 /// and a change of the mark for each of two files.
 pub fn last() -> i32 {
-    2 * collections().len() as i32 + 2
+    2 * saved_collections().len() as i32 + 2
 }
 
 /// The same, if only updates count.
 fn last_update() -> i32 {
-    collections().len() as i32 + 2
+    saved_collections().len() as i32 + 2
 }
 
 impl Trial {
@@ -680,7 +688,9 @@ fn all_of_it_is_compared() {
     let db = trial.place.database();
     // One more row in every collection. Those that expire are not compared, and
     // the join policy is not there yet.
-    let compared = collections().into_iter().map(|collection| collection.name);
+    let compared = saved_collections()
+        .into_iter()
+        .map(|collection| collection.name);
     let compared: Vec<_> = compared
         .filter(|name| !["policies", "proofs"].contains(name))
         .collect();

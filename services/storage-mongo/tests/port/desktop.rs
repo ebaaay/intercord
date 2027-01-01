@@ -54,12 +54,21 @@ impl Service {
 
     pub(super) fn expect(&mut self, message: &str, seconds: u64) {
         let deadline = Instant::now() + Duration::from_secs(seconds);
+        let mut said = Vec::new();
         for expected in message.bytes() {
-            assert!(
-                self.byte(deadline) == Some(expected),
-                "failed phase: {}",
-                message.trim()
-            );
+            let byte = self.byte(deadline);
+            said.extend(byte);
+            if byte != Some(expected) {
+                // The rest of the line says where the script failed.
+                let soon = Instant::now() + Duration::from_secs(1);
+                while said.last() != Some(&b'\n') && said.len() < 200 {
+                    let Some(byte) = self.byte(soon) else { break };
+                    said.push(byte);
+                }
+                let said = String::from_utf8_lossy(&said);
+                let phase = message.trim();
+                panic!("failed phase: {phase}, it said {said:?}");
+            }
         }
     }
 
@@ -303,12 +312,48 @@ fn client_harness(public_key: &Path) {
                 host.start();
                 (services, processes) = launch(&host, &processes);
             }
+            // Nobody stops anything in order. While the host is down, its owner
+            // kicks this member through another worker.
+            command if command.starts_with("crash ") => {
+                for service in services.drain(..) {
+                    drop(service);
+                }
+                for [gateway, worker, _] in &processes {
+                    // They may have ended with the supervisor already.
+                    let ids = [gateway, worker].map(ToString::to_string);
+                    let _ = Command::new("kill").arg("-9").args(ids).status();
+                }
+                kick_alone(&host, command.trim_start_matches("crash "));
+                host.stop();
+                host.start();
+                (services, processes) = launch(&host, &processes);
+            }
             _ => panic!("Unexpected harness command"),
         }
     }
     for service in services {
         service.finish();
     }
+}
+
+fn kick_alone(host: &Fixture, target: &str) {
+    use super::support::{kick, proof_with_discord, test_nonce, Port};
+    let db = host.database();
+    let owners = db.collection::<Document>("ownership");
+    let owner = owners.find_one(doc! {}).run().checked().unwrap();
+    let id = owner.get_str("member").unwrap();
+    let row = |member: &str| {
+        let rows = db.collection::<Document>("members");
+        let row = rows.find_one(doc! {"_id.member": member}).run().checked();
+        row.unwrap()
+    };
+    let discord = row(id).get_str("discord_id").unwrap().to_owned();
+    let mut port = Port::spawn(super::support::command(host));
+    let proof = proof_with_discord(id, "alone", None, &discord);
+    assert_eq!(port.send(proof)["active"], true);
+    let generation = row(target).get_i64("generation").unwrap();
+    let request = kick("alone", target, generation, &test_nonce());
+    assert_eq!(port.send(request)["ok"], true);
 }
 
 /// Save the first community, remove it and restore it beside the other one.
@@ -350,7 +395,8 @@ fn stored_state(db: &Database, community: &str) -> BTreeMap<String, String> {
         .run()
         .checked()
         .into_iter()
-        .filter(|name| name != "proofs")
+        // These change with every sign-in, and a restore brings none back.
+        .filter(|name| !["proofs", "sign_ins"].contains(&name.as_str()))
         .map(|name| {
             let mut hash = Sha256::new();
             for row in ordered_rows(db, &name, filter.clone()) {

@@ -115,6 +115,11 @@ export function createRuntime({ commit = () => {}, globals: extra } = {}) {
         text, all, element: createElement,
         find: name => all(({ props }) => props["aria-label"] === name)[0],
         button: label => all(({ type }) => type === "button").find(node => text(node).trim() === label),
+        // The forum as the community mounts it, which keeps its unsent text.
+        drafted: View => function Drafted(props) {
+            const [draft, update] = useState({ text: "" });
+            return createElement(View, { ...props, draft, update });
+        },
         render(type, props) {
             root = createElement(type, props);
             dirty = true;
@@ -132,7 +137,7 @@ export function createRuntime({ commit = () => {}, globals: extra } = {}) {
                 default: children, Button: "button", Clickable: "button", Paragraph: "p", TextInput: "input", Modal: children,
                 useState, useMemo, useCallback: (fn, deps) => useMemo(() => fn, deps), useEffect, useLayoutEffect: useEffect, useRef: value => useMemo(() => ({ current: value }), []),
                 findByCodeLazy: code => code === "toolbarClassName:" ? Header : () => ({}),
-                findByPropsLazy: () => ({}), findCssClassesLazy: () => ({}),
+                findByPropsLazy: () => ({}), findStoreLazy: () => ({}), getUserSettingLazy: () => ({ getSetting: () => undefined }), findCssClassesLazy: () => ({}),
                 findExportedComponentLazy: () => empty, findComponentByCodeLazy: () => empty,
                 classes: (...names) => names.filter(Boolean).join(" "), ReactDOM: { createPortal: node => node }, Tooltip: empty,
                 ChannelView: ({ header, chat }) => [header, chat], useChannelRecord: () => ({}),

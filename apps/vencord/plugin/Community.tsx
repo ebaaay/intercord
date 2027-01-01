@@ -7,7 +7,7 @@ import type { KeyboardEvent, MouseEvent } from "react";
 import { createViewIds } from "./viewIds";
 import { type Reads, useMemberReads } from "./memberReads";
 import { setUnreadBadge } from "./unreadBadge";
-import { trackLastChannel, useReadState } from "./readState";
+import { trackLastChannel, unattended, useReadState } from "./readState";
 import { GuildSidebar } from "./GuildSidebar";
 import { GuildChannels } from "./GuildChannels";
 import { PageTitle } from "./PageTitle";
@@ -16,21 +16,28 @@ import { offerModeration } from "./ModerationMenu";
 import { offerOwnership } from "./Ownership";
 import { createSettingsSource, offerSettings, openSettings } from "./SettingsScreen";
 import { leaveServer } from "./discordText";
-import { api as Native, directoryLive, type OwnershipState, webLive } from "./api";
+import { api as Native, directoryLive, forum as ForumApi, type OwnershipState, webLive } from "./api";
 import type { MemberVisit } from "./Membership";
 import type { Channel } from "./chat";
-import { channelDraftKey, syncChannelDrafts, updateChannelDraft, type ChannelDrafts, type DraftAttachment } from "./draft";
+import { createMentionAlerts } from "./mentionAlert";
+import { closeReadAlerts, mayAlert, showMention } from "./mentionNotice";
+import { mentionNames } from "./mentions";
+import { heard, listed, type NewThreads, only } from "./threadNews";
+import { forumMemberName } from "./memberProfile";
+import { messageNumber } from "./membershipReadState";
+import { subscribePlaces, takeChannel } from "./openPlace";
+import { channelDraftKey, syncChannelDrafts, updateChannelDraft, type ChannelDrafts, type DraftAttachment, type DraftChange } from "./draft";
 import { keepDrafts, keptDrafts } from "./draftStore";
 import { guardHeldKeys, scrollPage } from "./messageKeys";
 import { focusView } from "./rowFocus";
 import { createDirectoryRefresh, reconcileDirectory, withNewest } from "./directoryRefresh";
 import { createDirectoryTimer } from "./directoryTimer";
 import { createSpread } from "./liveSpread";
-import { rememberIcon } from "./CommunityIcon";
+import { iconSource, rememberIcon } from "./CommunityIcon";
 import { refreshWhenShown } from "./shownRefresh";
 import { useTimeoutEnd } from "./TimeoutNotice";
 import type { Directory, OwnershipSummary, OwnershipView } from "./room";
-import { Conversation } from "./Conversation";
+import { TextChannel } from "./TextChannel";
 import { VoiceConversation } from "./VoiceConversation";
 import { ForumConversation } from "./ForumConversation";
 
@@ -120,10 +127,75 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
         return () => { reads.delete(address); };
     }, [reads, address, read, server]);
     const unread = read.loaded === true && [...read.unread].some(id => !read.muted.has(id));
+    // Also those in muted channels, as in Discord.
+    const mentions = read.mentions?.values().reduce((sum, count) => sum + count, 0) ?? 0;
     useLayoutEffect(() => {
         // The icon keeps the last known state after this view closes.
-        if (server && read.loaded !== false) setUnreadBadge(accountId, address, unread);
-    }, [accountId, address, server, read.loaded, unread]);
+        if (server && read.loaded !== false) setUnreadBadge(accountId, address, unread, ...mentions ? [mentions] : []);
+    }, [accountId, address, server, read.loaded, unread, mentions]);
+    useLayoutEffect(() => {
+        if (server && read.isRead) closeReadAlerts(accountId, address, read.isRead);
+    }, [accountId, address, server, read]);
+    const covered = useRef(false);
+    const leaveThread = useRef(() => {});
+    const [threadNews, setThreadNews] = useState<NewThreads>(() => new Map());
+    // A mark goes with its channel.
+    useEffect(() => {
+        if (server) setThreadNews(news => only(news, (_id, channel) => server.channels.some(({ id }) => id === channel)));
+    }, [server?.channels]);
+    // Nobody tells a member that they were removed, so a marked channel is asked again now and then.
+    const checkThreads = useRef<() => void>(() => {});
+    const checked = useRef(new Map<string, number>());
+    checkThreads.current = () => {
+        const due = [...new Set(threadNews.values())].find(id => performance.now() - (checked.current.get(id) ?? -Infinity) >= 60_000);
+        if (!due || !session || !server?.privateThreads || document.hidden) return;
+        checked.current.set(due, performance.now());
+        const before = threadNews;
+        ForumApi?.forumList(address, server.origin, server.id, due, session.visit, { visibility: "private", limit: 50 }).then(result => {
+            const ids = typeof result === "object" && "threads" in result ? result.threads.map(({ thread }) => thread.id) : result === "revoked" ? [] : undefined;
+            // News that came meanwhile may be newer than this list.
+            if (ids) setThreadNews(news => only(news, id => !before.has(id) || listed(before, due, ids).has(id)));
+        }).catch(() => {});
+    };
+    const now = useRef({ read, channel });
+    now.current = { read, channel };
+    const alerts = useMemo(() => session && createMentionAlerts({
+        async read(id) {
+            const server = visible.current;
+            const result = server && await Native.history(address, server.origin, server.id, id, session.visit);
+            return typeof result === "object" && !Array.isArray(result) ? result.messages : undefined;
+        },
+        room(id) {
+            const server = visible.current;
+            return server?.memberMentionCounts && server.channels.some(channel => channel.id === id)
+                ? { names: mentionNames(server, session.memberId), muted: now.current.read.muted.has(id) } : undefined;
+        },
+        open: id => now.current.channel?.id === id && !covered.current,
+        hidden: () => document.hidden,
+        allowed: mayAlert,
+        attended: id => now.current.channel?.id === id && !covered.current && !unattended(),
+        isRead: (id, number) => now.current.read.isRead?.(id, number) ?? false,
+        counted(id, newest, numbers) {
+            setView(current => {
+                const server = current && withNewest(current.server, [[id, newest]]);
+                return server === current?.server ? current : { ...current!, server: server! };
+            });
+            now.current.read.mentioned?.(id, numbers);
+        },
+        show(id, message) {
+            const server = visible.current, channel = server?.channels.find(channel => channel.id === id);
+            if (!server || !channel) return;
+            showMention({
+                accountId, address, community: server.name, channel, message, number: messageNumber(message.id)!,
+                author: { name: forumMemberName(server.members, message.authorId), discordId: server.members.find(({ id }) => id === message.authorId)?.discordId },
+                names: mentionNames(server, session.memberId), icon: iconSource(accountId, address, server)
+            });
+        }
+    }), [accountId, address, session]);
+    useEffect(() => alerts?.stop, [alerts]);
+    useLayoutEffect(() => {
+        for (const { id, latestMessageId } of server?.channels ?? []) alerts?.known(id, latestMessageId);
+    }, [alerts, server?.channels]);
     const { opened, reload } = read;
     useLayoutEffect(() => {
         if (channel?.id) opened?.(channel.id);
@@ -209,7 +281,9 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
     // would read the directory a second time.
     const followReads = !!source?.readState;
     const followUnread = !!source?.unreadNotices;
+    const followMentions = !!source?.memberMentionCounts;
     const followTyping = !!source?.memberTyping;
+    const followThreads = !!source?.privateThreadNotices;
     useEffect(() => {
         const live = directoryLive;
         if (origin === undefined || communityId === undefined || !session || !live) return;
@@ -219,9 +293,9 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
         let pause = 2000;
         const next = async () => {
             try {
-                const first = followReads || followTyping
+                const first = followReads || followTyping || followThreads
                     ? live.watchDirectory(key, session.visit, origin, communityId, {
-                        ...followReads && { reads: true }, ...followUnread && { unread: true }, ...followTyping && { typing: true }
+                        ...followReads && { reads: true }, ...followUnread && { unread: true }, ...followUnread && followMentions && { mentions: true }, ...followTyping && { typing: true }, ...followThreads && { threads: true }
                     })
                     : live.watchDirectory(key, session.visit, origin, communityId);
                 // The open channel asks for its notices on this same socket.
@@ -235,17 +309,25 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
                         notice = await live.nextDirectoryUpdate(key);
                         continue;
                     }
-                    if (typeof notice === "object") {
+                    if (typeof notice === "object" && "unread" in notice) {
                         const { unread } = notice;
                         setView(current => {
                             const server = current && withNewest(current.server, unread);
                             return server === current?.server ? current : { ...current!, server: server! };
                         });
+                        for (const [id, message, count] of unread) alerts?.announced(id, message, count);
+                        notice = await live.nextDirectoryUpdate(key);
+                        continue;
+                    }
+                    if (typeof notice === "object") {
+                        const { threads } = notice;
+                        setThreadNews(news => heard(news, { threads }));
                         notice = await live.nextDirectoryUpdate(key);
                         continue;
                     }
                     const refresh = notice !== "idle" && (notice !== "offline" || healthy);
                     healthy = notice !== "offline";
+                    if (!healthy) alerts?.interrupted();
                     directoryTimer.pace(healthy);
                     if (refresh) {
                         spread.run(() => {
@@ -257,6 +339,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
                     }
                     // An idle notice comes after about 20 quiet seconds.
                     forumRefresh.current(notice === "idle");
+                    if (notice === "idle") checkThreads.current();
                     notice = await live.nextDirectoryUpdate(key);
                 }
                 if (notice === "revoked") {
@@ -274,6 +357,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
             }
             if (stopped) return;
             directoryTimer.pace(false);
+            alerts?.interrupted();
             // The open channel's notices ended with it. It asks again on the new one.
             setLiveKey(undefined);
             // The native side ends a watch that nobody asked about for a minute,
@@ -288,7 +372,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
             setLiveKey(current => current === key ? undefined : current);
             live.unwatchDirectory(key);
         };
-    }, [address, origin, communityId, session, directoryTimer, followReads, followUnread, followTyping, accountId]);
+    }, [address, origin, communityId, session, directoryTimer, followReads, followUnread, followMentions, followTyping, followThreads, accountId, alerts]);
 
     // The sign-in screens, the leave dialog and the sidebar still have the name
     // from the start of the visit.
@@ -370,6 +454,21 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
         if (channelId) document.getElementById("ic-channel-" + channelId)?.scrollIntoView({ block: "nearest" });
     }, [channelId]);
 
+    // Somebody clicked an alert, in this view or before it opened.
+    useEffect(() => {
+        if (!loaded) return;
+        const go = () => {
+            const wanted = takeChannel(accountId, address), next = visible.current?.channels.find(({ id }) => id === wanted);
+            if (!next) return;
+            chosen.current = next.id;
+            // The alert was about a message of the channel, which its thread covers.
+            if (next.id === now.current.channel?.id) leaveThread.current();
+            setView(current => current && { ...current, channel: current.server.channels.find(({ id }) => id === next.id) ?? current.channel });
+        };
+        go();
+        return subscribePlaces(go);
+    }, [accountId, address, loaded]);
+
     // A live notice reads the ownership too. Without the socket, a directory with
     // another owner does.
     const ownerId = server?.ownerId;
@@ -397,6 +496,14 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
 
     const draftKey = channel && channelDraftKey(channel);
     const owner = draftKey && view?.owners.get(draftKey);
+    const draft = draftKey && view?.drafts.get(draftKey) || { text: "" };
+    function updateDraft(change: DraftChange) {
+        setView(current => {
+            if (!current || !draftKey || current.owners.get(draftKey) !== owner) return current;
+            const drafts = updateChannelDraft(current.drafts, draftKey, change);
+            return drafts === current.drafts ? current : { ...current, drafts };
+        });
+    }
     // Losing one channel does not end a visit. If the session is over, this check
     // finds out.
     function closeChannel() {
@@ -417,11 +524,13 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
             header={<ServerHeader guildId={ids.guild} name={server?.name ?? address} description={server?.branding?.description}
                 onMenu={onMenu} onInvite={onInvite} />}
             list={channel && server && <GuildChannels ids={ids} address={address} onInvite={onInvite} read={read}
-                channels={server.channels} categories={server.categories} selected={channel.id}
+                channels={server.channels} categories={server.categories} selected={channel.id} newThreads={new Set(threadNews.values())}
                 manage={session && server.can?.manageChannels
                     ? target => settings.current && openSettings(settings.current, "channels", target) : undefined}
                 select={next => {
                     if (visible.current !== server) return;
+                    // As in Discord, the channel of an open thread leads back to its messages.
+                    if (next.id === channel.id) leaveThread.current();
                     setView(current => current?.server === server ? { ...current, channel: next } : current);
                     lastChannel.current?.choose(next.id);
                     chosen.current = next.id;
@@ -451,7 +560,8 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
                     expanded={expanded} toggle={() => setExpanded(!expanded)}
                     restoreAdmissionFocus={session?.admissionFocus && (title => session.admissionFocus?.restore({
                         accountId, address, visit: session.visit, origin: server.origin, id: server.id
-                    }, channel, title))} />
+                    }, channel, title))}
+                    draft={draft} update={updateDraft} />
                 : channel.type === "voice"
                 ? <VoiceConversation key={draftKey} room={{ ids, server, address, channel, session, refreshDirectory,
                     beginDelete: read.beginDelete,
@@ -460,8 +570,8 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
                     restoreAdmissionFocus={session?.admissionFocus && (title => session.admissionFocus?.restore({
                         accountId, address, visit: session.visit, origin: server.origin, id: server.id
                     }, channel, title))} />
-                : <Conversation markRead={read.markRead} key={draftKey} arrived={read.arrived} newAfter={read.newAfter} room={{ ids, server, address, channel, session, refreshDirectory,
-                avatarReceipts, attachmentReceipts, liveKey, messageRefresh,
+                : <TextChannel markRead={read.markRead} key={draftKey} arrived={read.arrived} newAfter={read.newAfter} room={{ ids, server, address, channel, session, refreshDirectory,
+                avatarReceipts, attachmentReceipts, liveKey, messageRefresh, forumRefresh, covered, leaveThread, threadNews, readThreads: setThreadNews, alerts: server.memberMentionCounts && alerts,
                 publicDirectory: publicHistory ? directoryTimer : undefined,
                 beginDelete: read.beginDelete,
                 revoked: session && !server.memberMessageActions ? session.disconnect : closeChannel
@@ -470,12 +580,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
                 restoreAdmissionFocus={session?.admissionFocus && (title => session.admissionFocus?.restore({
                     accountId, address, visit: session.visit, origin: server.origin, id: server.id
                 }, channel, title))}
-                draft={view.drafts.get(draftKey) ?? { text: "" }}
-                update={change => setView(current => {
-                    if (!current || current.owners.get(draftKey) !== owner) return current;
-                    const drafts = updateChannelDraft(current.drafts, draftKey, change);
-                    return drafts === current.drafts ? current : { ...current, drafts };
-                })} />
+                draft={draft} update={updateDraft} />
                 : <div className="ic-loading" role="status">
                     {failed ? <>
                         <span>Couldn’t open <bdi>{address}</bdi>.</span>

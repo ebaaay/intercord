@@ -1,17 +1,14 @@
 // Compare what Vesktop drew with the HTTP API for that same signed-in viewer.
 import assert from "node:assert/strict";
 import {acceptanceTarget} from "../../../apps/vencord/fixtures/desktopAcceptance.mjs";
+import {readJson} from "../lib/operator.mjs";
 
 const base = "/v1/communities/" + acceptanceTarget.id;
 export async function discordScreen(host, client, via = "desktop") {
   const authorization = host.received.findLast(row => row.via === via && row.method === "GET" &&
     row.path.split("?")[0] === base + "/directory" && [200, 304].includes(row.status))?.headers.authorization;
   assert.ok(authorization, "The screen must have read the directory with a member session");
-  const read = async path => {
-    const response = await host.request("Discord screen assertion", path, {headers: {authorization}});
-    assert.equal(response.status, 200, path);
-    return response.json();
-  };
+  const read = path => readJson(() => host.request("Discord screen assertion", path, {headers: {authorization}}), path);
   const {memberDiscordApi} = await read(base);
   assert.equal(memberDiscordApi.version, 1);
   const guild = await read("/api/v10/guilds/" + memberDiscordApi.guildId);

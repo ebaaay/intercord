@@ -1,19 +1,28 @@
 //! One function for each collection, in alphabetical order. Each is named in
 //! the table in schema.rs.
 use super::{
-    Answer, Asked, Change, Consent, Details, ForumMessage, ForumWrite, Hash, Invited, Logged,
-    Mentioned, Message, MessageReceipt, Moderated, Origin, Owner, Person, Polled, Reads, Settings,
-    Shown, State, Survey, Thread, TimeoutStep, Transfer, Upload, UploadReceipt,
+    Answer, Asked, Change, Consent, Details, EventChange, ForumMessage, ForumWrite, Hash, InThread,
+    Invited, Logged, MemberStep, Mentioned, Message, MessageReceipt, Moderated, Origin, Owner,
+    Person, Polled, Reads, ScheduledEvent, Settings, Shown, State, Survey, Thread, TimeoutStep,
+    Transfer, Upload, UploadReceipt,
 };
 use crate::{
     rows::{self, ActionEvent, ActionReceipt},
     worker::{
-        attachment, audit_log as log, automod, channel_commands, chat, community_icon,
-        community_settings, corrupt,
+        attachment,
+        attachment_dimensions::Dimensions,
+        audit_log as log, automod, channel_commands, chat, community_icon, community_settings,
+        corrupt, custom_emoji as emoji,
         forum::{self, Visibility, POST_CREATED, REPLY_CREATED, THREAD_UPDATED},
+        grants::stored as sign_ins,
         invites, message_actions, message_changes, message_reactions as reactions, pairwise, pins,
         profiles::Profile,
-        read_state, role_commands, search_index, upgrade, valid_id, MAX_GENERATION,
+        read_state, role_commands, role_icon, scheduled_events, search_index,
+        thread_archive::{self, AutoArchive},
+        thread_members::{self, ADDED, LEFT, MENTIONED, REMOVED, STARTED},
+        upgrade, valid_id,
+        webhooks::{self, Version, Webhook},
+        MAX_GENERATION,
     },
     Store,
 };
@@ -53,11 +62,19 @@ fn flag(row: &Document, field: &str) -> MongoResult<bool> {
     row.get_bool(field).map_err(|_| corrupt())
 }
 
+/// Only a private thread of a text channel has it.
+fn invitable(row: &Document) -> MongoResult<Option<bool>> {
+    let named = row.contains_key("invitable");
+    named.then(|| flag(row, "invitable")).transpose()
+}
+
 fn state(row: &Document) -> MongoResult<State> {
     Ok(State {
         pinned: flag(row, "pinned")?,
         locked: flag(row, "locked")?,
         archived: flag(row, "archived")?,
+        invitable: invitable(row)?,
+        auto_archive: AutoArchive::stored(row)?.map(|auto| auto.minutes),
     })
 }
 
@@ -79,11 +96,19 @@ fn thread_facts(thread: &Value) -> MongoResult<(Hash, State)> {
         let value = thread.remove(name).and_then(|value| value.as_bool());
         value.ok_or_else(corrupt)
     };
-    let state = State {
+    let mut state = State {
         pinned: flag("pinned")?,
         locked: flag("locked")?,
         archived: flag("archived")?,
+        invitable: None,
+        auto_archive: None,
     };
+    if let Some(value) = thread.remove("invitable") {
+        state.invitable = Some(value.as_bool().ok_or_else(corrupt)?);
+    }
+    if let Some(value) = thread.remove("autoArchive") {
+        state.auto_archive = Some(value.as_i64().ok_or_else(corrupt)?);
+    }
     thread.remove("activityAt").ok_or_else(corrupt)?;
     // Receipts from before private threads do not name a visibility.
     thread
@@ -120,6 +145,17 @@ fn local(value: &str, prefix: &str) -> MongoResult<i64> {
         .ok_or_else(corrupt)?;
     require(number > 0 && value == format!("{prefix}{number}"))?;
     Ok(number)
+}
+
+pub(in crate::worker) fn attachment_dimensions(
+    survey: &mut Survey<'_>,
+    row: &Document,
+) -> MongoResult<()> {
+    let file = text(id(row)?, "attachment")?;
+    exact(row, &survey.key(&[("attachment", file.into())]))?;
+    Dimensions::from_row(row)?;
+    survey.measured.push(file.to_owned());
+    Ok(())
 }
 
 pub(in crate::worker) fn attachment_nonces(
@@ -330,17 +366,83 @@ pub(in crate::worker) fn audit(survey: &mut Survey<'_>, row: &Document) -> Mongo
         event @ (invites::CREATED | invites::REVOKED) => invite_event(survey, row, event)?,
         community_icon::EVENT => icon_event(survey, row)?,
         community_settings::EVENT => settings_event(survey, row)?,
+        emoji::EVENT => emoji_event(survey, row)?,
+        role_icon::EVENT => role_icon_event(survey, row)?,
         automod::EVENT => automod_event(survey, row)?,
         channel_commands::EVENT => channel_event(survey, row)?,
+        webhooks::EVENT => webhook_event(survey, row)?,
         role_commands::EVENT => role_event(survey, row)?,
+        scheduled_events::EVENT => scheduled_event(survey, row)?,
         role_commands::MEMBER_EVENT => member_role_event(survey, row)?,
         message_actions::DELETE_EVENT => deletion_event(survey, row)?,
         reactions::REMOVE_EVENT => removal_event(survey, row)?,
+        thread_members::EVENT => thread_member_event(survey, row)?,
         event @ (POST_CREATED | REPLY_CREATED | THREAD_UPDATED) => {
             let (write, origin) = forum_write(survey, row, event, None)?;
             survey.audited.insert(write, origin);
         }
         _ => survey.problem("audit", UNKNOWN_EVENT),
+    }
+    Ok(())
+}
+
+fn thread_member_event(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
+    let action = text(row, "action")?;
+    let (member, generation) = (text(row, "member")?, number(row, "generation")?);
+    let (thread, channel) = (text(row, "thread")?, text(row, "channel")?);
+    let (actor, at) = (text(row, "actor")?, time(row, "createdAt")?);
+    let asked = [ADDED, REMOVED, LEFT].contains(&action);
+    let order = if row.contains_key("order") {
+        Some(number(row, "order")?)
+    } else {
+        None
+    };
+    if asked {
+        requested(survey, row, thread_members::EVENT)?;
+        let content = if action == LEFT {
+            json!([action, [thread]])
+        } else {
+            json!([action, [thread, member, generation]])
+        };
+        let intent = hex::encode(Sha256::digest(content.to_string()));
+        require(text(row, "intent")? == intent)?;
+    } else {
+        require([STARTED, MENTIONED].contains(&action))?;
+        let place = order.ok_or_else(corrupt)?;
+        let event = thread_members::EVENT;
+        let key = survey.key(&[
+            ("event", event.into()),
+            ("order", place.into()),
+            ("member", member.into()),
+        ]);
+        exact(row, &key)?;
+        let generation = number(row, "actorGeneration")?;
+        require(pairwise(actor) && generation > 0)?;
+        survey.involve(actor, generation, true);
+    }
+    require(
+        row.len() == 10 + usize::from(asked) + usize::from(order.is_some())
+            && order.is_none_or(|order| order > 0)
+            && pairwise(member)
+            && generation > 0
+            && valid_id(channel)
+            && (![LEFT, STARTED].contains(&action) || member == actor),
+    )?;
+    let entry = InThread {
+        member: survey.name(member),
+        generation,
+        channel: survey.name(channel),
+        thread: local(thread, "thread-")?,
+        by: survey.name(actor),
+        at,
+    };
+    if let Some(order) = order {
+        survey.involve(member, generation, true);
+        survey.member_steps.push(MemberStep {
+            order,
+            inside: ![REMOVED, LEFT].contains(&action),
+            entry,
+        });
     }
     Ok(())
 }
@@ -361,6 +463,19 @@ pub(in crate::worker) fn audit_log(survey: &mut Survey<'_>, row: &Document) -> M
     Ok(())
 }
 
+pub(in crate::worker) fn private_audit_log(
+    survey: &mut Survey<'_>,
+    row: &Document,
+) -> MongoResult<()> {
+    if !log::known(survey.layout.scope, row)? {
+        let problem = "actions that this version does not know";
+        survey.problem(log::PRIVATE_LOG, problem);
+    }
+    // Nobody could be shown an entry without its channel and thread.
+    text(row, "channel")?;
+    local(text(row, "target")?, "thread-").map(|_| ())
+}
+
 fn automod_event(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
     requested(survey, row, automod::EVENT)?;
     let revision = number(row, "revision")?;
@@ -376,6 +491,38 @@ fn automod_event(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
 
 pub(in crate::worker) fn automod_rules(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
     survey.automod_revision = automod::stored(survey.layout.scope, row)?.revision;
+    Ok(())
+}
+
+fn scheduled_event(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
+    requested(survey, row, scheduled_events::EVENT)?;
+    let receipt = scheduled_events::receipt(row)?;
+    let intent = text(row, "intent")?;
+    require(attachment::digest_text(intent))?;
+    let change = EventChange {
+        intent: intent.to_owned(),
+        live: receipt.live,
+        channel: receipt.channel.map(|channel| survey.name(&channel)),
+    };
+    let changes = survey.event_changes.entry(receipt.event).or_default();
+    changes.insert(receipt.revision, change);
+    Ok(())
+}
+
+pub(in crate::worker) fn scheduled_events(
+    survey: &mut Survey<'_>,
+    row: &Document,
+) -> MongoResult<()> {
+    let event = scheduled_events::stored(survey.layout.scope, row)?;
+    let interested = event.interested.iter();
+    let found = ScheduledEvent {
+        revision: event.revision,
+        intent: event.intent(),
+        creator: survey.name(&event.creator),
+        channel: event.channel().map(|channel| survey.name(channel)),
+        interested: interested.map(|member| survey.name(member)).collect(),
+    };
+    survey.events.insert(event.id().to_owned(), found);
     Ok(())
 }
 
@@ -490,6 +637,36 @@ fn icon_event(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
     require(attachment::digest_text(text(row, "intent")?))?;
     let sides = community_icon::receipt(row)?.map(|side| side.map(str::to_owned));
     survey.icon_changes.push((time(row, "createdAt")?, sides));
+    Ok(())
+}
+
+fn emoji_event(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
+    requested(survey, row, emoji::EVENT)?;
+    require(attachment::digest_text(text(row, "intent")?))?;
+    let (id, names) = emoji::receipt(row)?;
+    for (name, step) in names.into_iter().zip([-1, 1]) {
+        if let Some(name) = name {
+            let count = survey.emoji_names.entry((id, name.to_owned()));
+            *count.or_default() += step;
+        }
+    }
+    if names[0].is_none() {
+        let actor = survey.name(text(row, "actor")?);
+        survey.emoji_added.insert(id, actor);
+    }
+    Ok(())
+}
+
+fn role_icon_event(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
+    requested(survey, row, role_icon::EVENT)?;
+    require(attachment::digest_text(text(row, "intent")?))?;
+    let (role, sides) = role_icon::receipt(row)?;
+    let change = (
+        time(row, "createdAt")?,
+        sides.map(|side| side.map(str::to_owned)),
+    );
+    let changes = survey.role_icon_changes.entry(role.to_owned());
+    changes.or_default().push(change);
     Ok(())
 }
 
@@ -614,6 +791,38 @@ fn channel_event(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
     Ok(())
 }
 
+fn webhook_event(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
+    let action = text(row, "action")?;
+    if !["created", "updated", "renewed", "deleted"].contains(&action) {
+        survey.problem("audit", UNKNOWN_EVENT);
+        return Ok(());
+    }
+    requested(survey, row, webhooks::EVENT)?;
+    let webhook = text(row, "target")?;
+    let before = Version::from_receipt(row, "before")?;
+    let after = Version::from_receipt(row, "after")?;
+    let fits = match (&before, &after) {
+        (None, Some(_)) => action == "created",
+        // A new token changes nothing else.
+        (Some(before), Some(after)) if before == after => action == "renewed",
+        (Some(_), Some(_)) => action == "updated",
+        (Some(_), None) => action == "deleted",
+        (None, None) => false,
+    };
+    require(
+        fits && row.len() == 10
+            && attachment::digest_text(text(row, "intent")?)
+            && webhooks::valid_webhook_id(webhook),
+    )?;
+    if before.is_none() {
+        let maker = text(row, "actor")?.to_owned();
+        survey.webhook_makers.insert(webhook.to_owned(), maker);
+    }
+    let edit = (webhook.to_owned(), before, after);
+    survey.webhook_edits.push(edit);
+    Ok(())
+}
+
 fn deletion_event(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
     let (channel, seq) = (text(row, "channel")?, number(row, "seq")?);
     let event = message_actions::DELETE_EVENT;
@@ -683,12 +892,22 @@ fn forum_write(
     let name = text(key, "thread")?;
     let thread = local(name, "thread-")?;
     let mut fields = vec![("event", event.into()), ("thread", name.into())];
-    let mut after = None;
+    let (mut after, mut archives_at) = (None, None);
     // The write, its fields and the order it must have.
     let (write, details, place) = match event {
         POST_CREATED => {
             // One write takes a number for the thread and the next for its text.
             require(text(row, "starterId")? == format!("fmsg-{}", thread.saturating_add(1)))?;
+            // What it started with, for the checks of its later state.
+            let auto_archive = row.contains_key("autoArchive");
+            let auto_archive = auto_archive.then(|| number(row, "autoArchive"));
+            let state = State {
+                invitable: invitable(row)?,
+                auto_archive: auto_archive.transpose()?,
+                ..State::default()
+            };
+            require(state.auto_archive.is_none_or(thread_archive::valid))?;
+            after = (state != State::default()).then_some(state);
             (ForumWrite::Post { thread }, 1, Some(thread))
         }
         REPLY_CREATED => {
@@ -702,6 +921,7 @@ fn forum_write(
             let revision = number(key, "revision")?;
             fields.push(("revision", revision.into()));
             after = Some(state(row)?);
+            archives_at = AutoArchive::stored(row)?.map(|auto| auto.at);
             (ForumWrite::Update { thread, revision }, 3, None)
         }
     };
@@ -717,7 +937,13 @@ fn forum_write(
             None => return Err(corrupt()),
         };
     require(
-        row.len() == 7 + details + usize::from(visibility) + usize::from(order.is_some())
+        row.len()
+            == 7 + details
+                + usize::from(after.is_some_and(|state| state.invitable.is_some()))
+                + usize::from(after.is_some_and(|state| state.auto_archive.is_some()))
+                + usize::from(archives_at.is_some())
+                + usize::from(visibility)
+                + usize::from(order.is_some())
             && (order.is_none() || place.is_none() || order == place)
             && text(row, "thread")? == name
             && pairwise(actor)
@@ -731,6 +957,7 @@ fn forum_write(
         channel: survey.name(channel),
         private,
         state: after,
+        archives_at,
     };
     Ok((write, origin))
 }
@@ -760,6 +987,21 @@ pub(in crate::worker) fn channel_tombstones(
 pub(in crate::worker) fn chat_counters(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
     exact(row, &rows::key(survey.layout.scope))?;
     survey.counter = Some(chat::counter_values(row)?.0);
+    Ok(())
+}
+
+pub(in crate::worker) fn community_emoji(
+    survey: &mut Survey<'_>,
+    row: &Document,
+) -> MongoResult<()> {
+    let (found, picture) = emoji::stored(survey.layout.scope, row)?;
+    if picture.is_none() {
+        survey.problem("community_emoji", "emoji whose picture changed");
+    }
+    let creator = survey.name(&found.creator);
+    survey.emojis.push((found.id, creator, found.animated));
+    let count = survey.emoji_names.entry((found.id, found.name));
+    *count.or_default() -= 1;
     Ok(())
 }
 
@@ -839,12 +1081,24 @@ pub(in crate::worker) fn forum_nonces(survey: &mut Survey<'_>, row: &Document) -
                 .map(serde_json::from_value)
                 .transpose()
                 .map_err(|_| corrupt())?;
-            let hashed =
-                |visibility| forum::post_hash(target, content, &tags, title, visibility, source);
+            // The request may leave the minutes out.
+            let hashed = |visibility, minutes| {
+                let (tags, invitable) = (&tags, state.invitable);
+                forum::post_hash(
+                    target, content, tags, title, visibility, source, invitable, minutes,
+                )
+            };
             answered(survey, ForumWrite::Post { thread }, &response["starter"])?;
             match response["thread"]["visibility"].as_str() {
-                Some("private") => vec![hashed(Some(Visibility::Private))?],
-                _ => vec![hashed(Some(Visibility::Public))?, hashed(None)?],
+                Some("private") => vec![
+                    hashed(Some(Visibility::Private), None)?,
+                    hashed(Some(Visibility::Private), state.auto_archive)?,
+                ],
+                _ => vec![
+                    hashed(Some(Visibility::Public), None)?,
+                    hashed(Some(Visibility::Public), state.auto_archive)?,
+                    hashed(None, None)?,
+                ],
             }
         }
         "reply" => {
@@ -869,9 +1123,15 @@ pub(in crate::worker) fn forum_nonces(survey: &mut Survey<'_>, row: &Document) -
                     value(1, state.pinned),
                     value(2, state.locked),
                     value(4, state.archived),
+                    state.invitable.filter(|_| sent & 8 != 0),
+                    state.auto_archive.filter(|_| sent & 16 != 0),
                 )
             };
-            (1..8).map(hashed).collect::<MongoResult<_>>()?
+            let has = 7
+                | u8::from(state.invitable.is_some()) << 3
+                | u8::from(state.auto_archive.is_some()) << 4;
+            let possible = (1..32).filter(|sent| sent & !has == 0);
+            possible.map(hashed).collect::<MongoResult<_>>()?
         }
         _ => return Err(corrupt()),
     };
@@ -909,6 +1169,7 @@ pub(in crate::worker) fn forum_threads(survey: &mut Survey<'_>, row: &Document) 
         text: row.text,
         private: row.visibility == Visibility::Private,
         state,
+        archives_at: row.auto_archive.map(|auto| auto.at),
         facts,
     };
     survey.threads.insert(number, thread);
@@ -927,6 +1188,23 @@ pub(in crate::worker) fn thread_sources(
     let thread = local(text(row, "thread")?, "thread-")?;
     let name = survey.name(channel);
     survey.thread_sources.insert((name, seq), thread);
+    Ok(())
+}
+
+pub(in crate::worker) fn thread_members(
+    survey: &mut Survey<'_>,
+    row: &Document,
+) -> MongoResult<()> {
+    let found = survey.layout.in_thread(row)?;
+    let entry = InThread {
+        member: survey.name(&found.member),
+        generation: found.generation,
+        channel: survey.name(&found.channel),
+        thread: local(&found.thread, "thread-")?,
+        by: survey.name(&found.by),
+        at: found.at,
+    };
+    survey.thread_members.push(entry);
     Ok(())
 }
 
@@ -1009,13 +1287,14 @@ pub(in crate::worker) fn message_changes(
 ) -> MongoResult<()> {
     let channel = text(id(row)?, "channel")?;
     let (marker, seq) = survey.layout.change(row, channel)?;
-    time(row, "createdAt")?;
+    let at = time(row, "createdAt")?;
     require(valid_id(channel))?;
     let logged = Logged {
         channel: survey.name(channel),
         change: marker.change,
         seq,
         deleted: text(row, "kind")? == "delete",
+        at,
     };
     survey.logged.push(logged);
     Ok(())
@@ -1364,10 +1643,47 @@ pub(in crate::worker) fn role_config(survey: &mut Survey<'_>, row: &Document) ->
     Ok(())
 }
 
+pub(in crate::worker) fn role_icons(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
+    let role = text(id(row)?, "role")?;
+    exact(row, &survey.key(&[("role", role.into())]))?;
+    require(valid_id(role))?;
+    let (icon, sound) = role_icon::stored(row)?;
+    if !sound {
+        survey.problem("role_icons", "an icon whose content changed");
+    }
+    survey.role_icons.insert(role.to_owned(), icon.to_owned());
+    Ok(())
+}
+
+/// Digests of what signed-in members hold. Two members never share one.
+pub(in crate::worker) fn sign_ins(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
+    let id = text(id(row)?, "member")?;
+    require(pairwise(id))?;
+    let scope = survey.layout.scope;
+    let (generations, keys) = self::sign_ins::survey(Member { scope, id }, row)?;
+    for key in keys {
+        if !survey.sign_in_keys.insert(key) {
+            survey.problem("sign_ins", "one sign-in for two members");
+        }
+    }
+    let member = survey.name(id);
+    let found = generations
+        .into_iter()
+        .map(|generation| (member, generation));
+    survey.sign_ins.extend(found);
+    Ok(())
+}
+
 /// Later versions may add fields, and steps that this one does not know.
 pub(in crate::worker) fn upgrades(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
     let (name, _) = upgrade::finished_step(row)?;
     exact(row, &survey.key(&[("upgrade", name.as_str().into())]))?;
     survey.upgrades.push(name);
+    Ok(())
+}
+
+pub(in crate::worker) fn webhooks(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
+    let webhook = Webhook::from_row(survey.layout.scope, row)?;
+    survey.webhooks.push(webhook);
     Ok(())
 }

@@ -6,6 +6,7 @@
 mod access;
 mod attachment;
 mod attachment_commands;
+mod attachment_dimensions;
 mod attachment_objects;
 mod audit_changes;
 mod audit_log;
@@ -22,6 +23,7 @@ mod chat_commands;
 mod community_icon;
 mod community_settings;
 mod config;
+mod custom_emoji;
 mod departure;
 mod directory;
 mod discord_guild;
@@ -48,15 +50,21 @@ mod polls;
 mod profiles;
 mod read_state;
 mod role_commands;
+mod role_icon;
 mod roles_ops;
+mod scheduled_events;
 pub mod schema;
 mod search;
 mod search_index;
 mod session;
+mod sign_ins;
 mod text_threads;
+mod thread_archive;
+mod thread_members;
 mod upgrade;
 mod verify;
 mod voice;
+mod webhooks;
 mod wire;
 mod wire_ids;
 mod word_filter;
@@ -157,6 +165,14 @@ impl From<StoreError> for Failure {
     }
 }
 
+/// Too early. Slowmode has a word of its own.
+fn rate_limited(wait_ms: i64) -> Failure {
+    Failure::RateLimited(chat::RateLimit {
+        wait_ms,
+        slowmode: false,
+    })
+}
+
 fn digest(raw: &str) -> Option<[u8; 32]> {
     if raw.len() != 64 || raw.bytes().any(|b| b.is_ascii_uppercase()) {
         return None;
@@ -202,6 +218,7 @@ const FEATURES: &[Feature] = &[
     chat_commands::FEATURE,
     community_icon::FEATURE,
     community_settings::FEATURE,
+    custom_emoji::FEATURE,
     departure::FEATURE,
     directory::FEATURE,
     forum_commands::FEATURE,
@@ -219,12 +236,17 @@ const FEATURES: &[Feature] = &[
     profiles::FEATURE,
     read_state::FEATURE,
     role_commands::FEATURE,
+    role_icon::FEATURE,
     roles_ops::FEATURE,
+    scheduled_events::FEATURE,
     search::FEATURE,
     search_index::FEATURE,
     session::FEATURE,
+    sign_ins::FEATURE,
+    thread_members::FEATURE,
     upgrade::FEATURE,
     voice::FEATURE,
+    webhooks::FEATURE,
 ];
 
 /// How `run_port` ended.
@@ -282,10 +304,17 @@ pub fn run_port(
             }
             return Ended::Done;
         }
+        // Without knowing where the sign-ins are, it must not let anybody in.
+        if worker.open_sign_ins().is_err() {
+            return Ended::Failed;
+        }
         // Rows that an older worker left behind go now. Nothing waits for this,
         // and a failure leaves them for the next start.
+        let threads = cleanup.during(&deadline);
         thread::spawn(move || cleanup.forget_ended_profiles(&deadline));
+        thread::spawn(move || thread_members::keep_removing(&threads));
         let runner = Runner::new(worker);
+        runner.keep_ending_sign_ins();
         let served = wire::serve(input, output, |within, op, body| {
             runner.run(within, op, body)
         });

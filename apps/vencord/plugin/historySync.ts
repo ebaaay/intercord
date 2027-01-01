@@ -102,6 +102,15 @@ export function applyHistoryChanges(old: Message[] | undefined, { updated, delet
         (message.replyTo && gone.has(message.replyTo) ? { ...message, parentDeleted: true as const } : message));
 }
 
+// The change that last named each message, and the last one that may have changed any of them.
+export interface TouchedMessages { any?: string; messages: Record<string, string>; }
+
+export function touchMessages(old: TouchedMessages, { latest, updated, reset }: HistoryChanges, since?: string): TouchedMessages {
+    if (reset || since === undefined) return { any: latest, messages: {} };
+    if (!updated.length) return old;
+    return { ...old, messages: { ...old.messages, ...Object.fromEntries(updated.map(({ id }) => [id, latest])) } };
+}
+
 export function refreshHistory(old: Message[] | undefined, page: Message[], expanded: boolean) {
     // Member pages use opaque sequence cursors and may shrink after deletions
     // while still covering the known older history. Legacy Discord pages keep
@@ -114,9 +123,9 @@ export function refreshHistory(old: Message[] | undefined, page: Message[], expa
         const next = rows[i];
         return m === next || m.id === next.id && m.discordId === next.discordId && m.authorId === next.authorId &&
             m.createdAt === next.createdAt && m.editedAt === next.editedAt &&
-            m.replyTo === next.replyTo && m.parentDeleted === next.parentDeleted && m.content === next.content &&
+            m.replyTo === next.replyTo && m.parentDeleted === next.parentDeleted && m.pinned === next.pinned && m.content === next.content &&
             sameAttachments(m.attachments, next.attachments) && JSON.stringify(m.reactions) === JSON.stringify(next.reactions) &&
-            JSON.stringify(m.mentions) === JSON.stringify(next.mentions);
+            JSON.stringify(m.mentions) === JSON.stringify(next.mentions) && JSON.stringify(m.poll) === JSON.stringify(next.poll) && m.thread?.id === next.thread?.id;
     }) ? old : rows;
 }
 

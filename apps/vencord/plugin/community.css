@@ -647,6 +647,20 @@
     object-fit: cover;
 }
 
+/* Discord's mark on an animated picture that is not playing. */
+.ic-picture-gif {
+    position: absolute;
+    inset-block-start: 4px;
+    inset-inline-start: 4px;
+    padding: 2px 6px;
+    border-radius: var(--radius-sm, 8px);
+    background: rgb(0 0 0 / 60%);
+    color: #fff;
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 16px;
+}
+
 .ic-picture .ic-attachment {
     position: absolute;
     inset-block-start: 4px;
@@ -667,7 +681,7 @@
 }
 
 /* As in Discord, a picture's own button shows only while it is in use. */
-.ic-picture:not([data-state="failed"], :hover, :focus-within) .ic-attachment {
+.ic-picture:not([data-state="failed"], [data-state="costly"], :hover, :focus-within) .ic-attachment {
     opacity: 0;
 }
 
@@ -1018,6 +1032,66 @@
     margin-block: 4px;
 }
 
+.ic-reactors {
+    display: flex;
+    gap: 16px;
+    height: min(440px, calc(100vh - 260px));
+    min-height: 160px;
+}
+
+.ic-reactors > nav {
+    display: flex;
+    flex: 0 0 auto;
+    flex-direction: column;
+    gap: 2px;
+    overflow-y: auto;
+}
+
+.ic-reactors > nav > button {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 10px;
+    border-radius: var(--radius-xs, 4px);
+    background: none;
+    color: var(--text-muted);
+    font: inherit;
+    cursor: pointer;
+}
+
+.ic-reactors > nav > button:is(:hover, [aria-current]) {
+    background: var(--interactive-background-selected, #8080803d);
+    color: var(--text-strong);
+}
+
+.ic-reactors button:focus-visible {
+    outline: 2px solid var(--focus-primary, #7acaff);
+    outline-offset: -2px;
+}
+
+.ic-reactors > section {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow-y: auto;
+    color: var(--text-default);
+}
+
+.ic-reactors li {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 6px 8px;
+}
+
+.ic-reactors li > bdi {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.ic-reactors li > button {
+    font-size: 16px;
+}
+
 .ic-reaction-anchor {
     display: block;
     inline-size: 1px;
@@ -1269,4 +1343,466 @@
     height: 16px;
     margin-inline: 8px;
     background: var(--border-subtle);
+}
+
+/* Polls, with the sizes and colors of Discord's card. */
+.ic-poll {
+    display: flex;
+    flex-direction: column;
+    position: relative;
+    box-sizing: border-box;
+    max-inline-size: 472px;
+    margin-inline: clamp(16px, 9%, 72px) 16px;
+    margin-block: 4px;
+    padding: 16px;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm, 8px);
+    background: var(--background-surface-high);
+    color: var(--text-default);
+}
+
+.ic-poll-question {
+    font-size: 16px;
+    font-weight: 500;
+    line-height: 1.25;
+    overflow-wrap: anywhere;
+}
+
+.ic-poll-note {
+    color: var(--text-muted);
+    font-size: 14px;
+    margin-block-start: 4px;
+}
+
+.ic-poll-answers {
+    display: grid;
+    gap: 8px;
+    grid-auto-rows: 1fr;
+    margin: 8px 0 16px;
+    padding: 0;
+    list-style: none;
+}
+
+.ic-poll-answer {
+    --ic-poll-fill: var(--interactive-background-active);
+
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    position: relative;
+    z-index: 1;
+    box-sizing: border-box;
+    min-block-size: 50px;
+    padding: 8px 16px;
+    overflow: hidden;
+    border: 1px solid transparent;
+    border-radius: var(--radius-sm, 8px);
+    background: var(--background-mod-muted);
+    font-size: 14px;
+    font-weight: 600;
+}
+
+.ic-poll-answer[role] {
+    cursor: pointer;
+}
+
+.ic-poll-answer[role]:hover {
+    border-color: var(--border-strong);
+}
+
+.ic-poll-answer[aria-disabled="true"] {
+    cursor: not-allowed;
+}
+
+.ic-poll-own,
+.ic-poll-answer[aria-checked="true"] {
+    --ic-poll-fill: var(--polls-voted-fill);
+
+    border-color: var(--control-brand-foreground);
+}
+
+.ic-poll-winner {
+    --ic-poll-fill: var(--polls-victor-fill);
+
+    border-color: var(--status-positive);
+}
+
+.ic-poll-bar {
+    position: absolute;
+    z-index: -1;
+    inset-block: 0;
+    inset-inline-start: 0;
+    background: var(--ic-poll-fill);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+    .ic-poll-bar {
+        transition: width .4s ease;
+    }
+}
+
+.ic-poll-emoji {
+    flex-shrink: 0;
+    inline-size: 24px;
+    block-size: 24px;
+}
+
+.ic-poll-text {
+    min-inline-size: 0;
+    margin-inline-end: auto;
+    overflow-wrap: anywhere;
+}
+
+.ic-poll-votes {
+    display: flex;
+    flex-shrink: 0;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+}
+
+.ic-poll-votes strong {
+    font-size: 16px;
+}
+
+.ic-poll-check {
+    flex-shrink: 0;
+    color: var(--control-brand-foreground);
+}
+
+.ic-poll-winner .ic-poll-check {
+    color: var(--status-positive);
+}
+
+.ic-poll-mark {
+    flex-shrink: 0;
+    box-sizing: border-box;
+    inline-size: 20px;
+    block-size: 20px;
+    border: 2px solid var(--text-default);
+    border-radius: 50%;
+}
+
+.ic-poll-box {
+    border-radius: 4px;
+}
+
+[aria-checked="true"] > .ic-poll-mark {
+    border-color: var(--control-brand-foreground);
+    background: radial-gradient(var(--control-brand-foreground) 45%, transparent 50%);
+}
+
+[aria-checked="true"] > .ic-poll-box {
+    background: var(--control-brand-foreground);
+}
+
+[aria-checked="true"] > .ic-poll-box::after {
+    content: "✓";
+    display: block;
+    color: var(--white, #fff);
+    line-height: 16px;
+    text-align: center;
+}
+
+.ic-poll-bottom {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 16px;
+}
+
+.ic-poll-bottom > .ic-poll-note {
+    margin-block-start: 0;
+    margin-inline-end: auto;
+}
+
+.ic-poll-look {
+    color: var(--text-default);
+    cursor: pointer;
+    font-size: 14px;
+    font-weight: 500;
+}
+
+.ic-poll-look:hover {
+    text-decoration: underline;
+}
+
+.ic-poll-bottom [aria-disabled="true"] {
+    cursor: not-allowed;
+    opacity: .5;
+}
+
+.ic-poll-form,
+.ic-poll-fields,
+.ic-poll-form > section {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.ic-poll-form {
+    gap: 24px;
+}
+
+.ic-poll-label {
+    color: var(--text-strong);
+    font-weight: 500;
+}
+
+.ic-poll-add {
+    align-self: flex-end;
+}
+
+.ic-poll-pick {
+    display: flex;
+    align-items: center;
+    color: var(--interactive-text-default);
+    cursor: pointer;
+}
+
+.ic-poll-pick:hover {
+    color: var(--interactive-text-active);
+}
+
+.ic-threads {
+    display: flex;
+    flex-direction: column;
+    width: min(480px, 90vw);
+    max-height: min(560px, 70vh);
+    border: 1px solid var(--border-subtle);
+    border-radius: 8px;
+    color: var(--text-default);
+    box-shadow: var(--shadow-high);
+}
+
+.ic-threads header {
+    gap: 8px;
+}
+
+/* It only holds the focus for the list below. */
+.ic-threads header h2 {
+    flex: 1;
+    font-weight: 600;
+    outline: none;
+}
+
+.ic-threads-list {
+    min-height: 0;
+    padding: 8px;
+}
+
+.ic-threads-list h3,
+.ic-thread-older {
+    margin: 8px;
+    color: var(--text-muted);
+    font-size: 12px;
+    font-weight: 600;
+}
+
+.ic-thread-rows {
+    display: grid;
+    gap: 8px;
+    margin: 0 0 8px;
+    padding: 0;
+    list-style: none;
+}
+
+.ic-thread-row {
+    display: grid;
+    gap: 4px;
+    box-sizing: border-box;
+    width: 100%;
+    padding: 12px;
+    border: 1px solid var(--border-subtle);
+    border-radius: 8px;
+    background: var(--background-surface-higher);
+    color: var(--text-default);
+    font: inherit;
+    text-align: start;
+    cursor: pointer;
+}
+
+.ic-thread-row:hover {
+    background: var(--background-modifier-hover);
+}
+
+.ic-thread-title {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+    font-weight: 600;
+}
+
+.ic-thread-sub {
+    margin: 4px 0 0;
+    color: var(--text-muted);
+    font-size: 12px;
+}
+
+.ic-thread-card {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    box-sizing: border-box;
+    width: fit-content;
+    max-width: min(480px, calc(100% - 88px));
+    margin: 4px 16px 4px 72px;
+    padding: 8px;
+    border: 1px solid var(--border-subtle);
+    border-radius: 8px;
+    background: var(--background-surface-higher);
+    color: var(--text-default);
+    font: inherit;
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.ic-thread-card:hover {
+    background: var(--background-modifier-hover);
+}
+
+.ic-thread-see {
+    flex: none;
+    color: var(--text-link);
+}
+
+.ic-thread-source {
+    display: -webkit-box;
+    margin: 0;
+    padding-inline-start: 12px;
+    border-inline-start: 4px solid var(--border-subtle);
+    overflow: hidden;
+    overflow-wrap: anywhere;
+    color: var(--text-default);
+    line-height: 1.375;
+    -webkit-line-clamp: 4;
+    -webkit-box-orient: vertical;
+}
+
+.ic-thread-form {
+    display: grid;
+
+    /* Discord places the list of a select as if the view around it, which has a
+       container-type, also had layout containment. Chromium no longer does that. */
+    contain: layout;
+    gap: 16px;
+    padding: 16px;
+}
+
+.ic-thread-form > section,
+.ic-thread-form > [role="group"] {
+    display: grid;
+    gap: 8px;
+}
+
+.ic-thread-parent {
+    display: flex;
+    min-width: 2rem;
+    color: var(--text-muted);
+    cursor: pointer;
+}
+
+.ic-thread-parent:hover {
+    color: var(--text-default);
+}
+
+.ic-thread-caret {
+    padding-inline: 8px;
+    color: var(--text-muted);
+}
+
+.ic-thread-note:empty {
+    display: none;
+}
+
+.ic-thread-members {
+    display: flex;
+    flex-direction: column;
+    flex-shrink: 0;
+    min-height: 0;
+    background: var(--background-base-lower);
+}
+
+.ic-thread-members > .ic-members {
+    flex: 1;
+    min-height: 0;
+}
+
+.ic-thread-about {
+    display: grid;
+    gap: 8px;
+    justify-items: start;
+    box-sizing: border-box;
+    max-width: 265px;
+    padding: 16px 16px 0;
+    border-inline-start: 1px solid var(--border-subtle);
+    color: var(--text-default);
+    font-size: 14px;
+}
+
+.ic-thread-about p {
+    margin: 0;
+    color: var(--text-muted);
+}
+
+.ic-thread-add {
+    width: 300px;
+    padding: 12px;
+}
+
+.ic-thread-candidates {
+    flex: 1;
+    min-height: 0;
+    margin: 8px 0;
+    padding: 0;
+    overflow-y: auto;
+    list-style: none;
+}
+
+.ic-thread-candidate {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    box-sizing: border-box;
+    width: 100%;
+    padding: 6px 8px;
+    border: 0;
+    border-radius: 4px;
+    background: none;
+    color: var(--text-default);
+    font: inherit;
+    text-align: start;
+    cursor: pointer;
+}
+
+.ic-thread-candidate:hover {
+    background: var(--background-modifier-hover);
+}
+
+.ic-thread-mark {
+    display: flex;
+    color: var(--text-default);
+}
+
+.ic-thread-news {
+    position: relative;
+}
+
+.ic-thread-new,
+.ic-thread-news::after {
+    flex-shrink: 0;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--status-danger);
+}
+
+.ic-thread-news::after {
+    position: absolute;
+    inset-block-start: 0;
+    inset-inline-end: 6px;
+    content: "";
+    pointer-events: none;
 }

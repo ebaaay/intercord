@@ -167,16 +167,13 @@ fn upgrade_grants_attach_files_once() {
     upgrade(&fixture);
     assert_eq!(config(&db, COMMUNITY).get_i64("revision"), Ok(2));
     let mut port = Port::start(&fixture);
-    let mut again = proof(&owner, "owner-again", None);
-    again["session"] = json!(hash("owner"));
-    assert_eq!(port.send(again)["active"], true);
     assert_eq!(port.send(old_roles(2))["revision"], 3);
     upgrade(&fixture);
     assert_eq!(bits(&db, COMMUNITY), old);
     assert_eq!(config(&db, COMMUNITY).get_i64("revision"), Ok(3));
     let upgrades = db.collection::<Document>("upgrades");
     assert_eq!(upgrades.find_one(doc! {}).run().checked(), done);
-    assert_counts(&db, &[("upgrades", 4)]);
+    assert_counts(&db, &[("upgrades", 7)]);
 
     // Later versions can add fields and steps that this one does not know.
     let mut later = key();

@@ -171,12 +171,12 @@ async function openForum(t, answers) {
         const answer = answers.shift();
         return answer ? answer() : make(input);
     };
-    const { ForumConversation } = ui.load("ForumConversation.tsx", "ForumConversation", { forum: {
+    const ForumConversation = ui.drafted(ui.load("ForumConversation.tsx", "ForumConversation", { forum: {
         forumList: async () => ({ threads: [1, 2].map(number => ({ thread: thread(number), starter: starter(number) })), nextCursor: null }),
         forumThread: async (...args) => ({ thread: thread(args[4].slice(7)), messages: [starter(args[4].slice(7))] }),
         forumReply: write(({ content }) => ({ thread: thread(1), message: { id: "fmsg-11", authorId: alice, content, createdAt: at } })),
         forumPost: write(({ title, content }) => ({ thread: { ...thread(3), title }, starter: { ...starter(3), content } }))
-    } });
+    } }).ForumConversation);
     const channel = { id: "help", name: "Help", type: "forum", canPost: true, canModerate: false, forum: { guidelines: "Hi.", tags: [] } };
     const ended = [];
     const show = room => ui.render(ForumConversation, { room: { ids: {}, address: "host.test", server, channel, session,
@@ -357,5 +357,25 @@ test("a refused text or attachment message stays refused in the channel view", a
         ui.render(RateLimitNotice, { limit: { ...draft.limited, slowmode: false }, seconds: 2 });
         // Others may have used the places, so do not blame the person.
         assert.match(ui.text(), uploaded === refused ? /Too many files are being uploaded here right now\. Your message was kept/ : /You’re sending messages too quickly/);
+    }
+});
+
+test("a refused change of a thread says how long to wait", async () => {
+    const { RateLimitedResponse, reportLimit } = modules["./rateLimit"];
+    const refuse = () => Promise.reject(new RateLimitedResponse({ retryAfterMs: 2_500, slowmode: false }));
+    for (const forumUpdate of [refuse, () => reportLimit(refuse())]) {
+        const ui = createRuntime();
+        const thread = { id: "thread-1", channelId: "help", title: "Title", authorId: alice, tags: [], starterId: "fmsg-1",
+            pinned: false, locked: false, archived: false, visibility: "public", createdAt: at, activityAt: at };
+        const { ForumThreadView } = ui.load("ForumThreadView.tsx", "ForumThreadView", { forum: {
+            forumThread: async () => ({ thread, messages: [{ id: "fmsg-1", authorId: alice, content: "Details", createdAt: at }] }), forumUpdate
+        } });
+        ui.render(ForumThreadView, { room: { address: "host.test", server, session, channel: { id: "help", canModerate: true }, revoked: assert.fail },
+            thread, tags: [], onBack() {}, onMissing() {}, onUpdated: assert.fail, threadReload: { current() {} },
+            waitSeconds: 0, setLimited() {}, draft: { text: "" }, update() {} });
+        await ui.settle();
+        ui.button("Lock").props.onClick();
+        await ui.settle();
+        assert.match(ui.text(), /Too many requests\. Try again in 3 seconds\./);
     }
 });

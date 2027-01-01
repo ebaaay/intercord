@@ -5,7 +5,7 @@ import {isDeepStrictEqual} from "node:util";
 import {acceptanceTarget} from "../../../apps/vencord/fixtures/desktopAcceptance.mjs";
 import {startMemberOperator} from "./operator.mjs";
 import {memberPageState} from "./screen-cleanup.mjs";
-import {approveSignIn, signIn} from "./sign-in.mjs";
+import {signIn} from "./sign-in.mjs";
 
 export const operator = startMemberOperator;
 export const title = "Forum lifecycle and restart in two signed-in Vesktop profiles";
@@ -389,14 +389,13 @@ async function verifyForum({operators: [host], openSecond, ...primary}) {
   console.log("member-forum: restarting the gateway, worker and database");
   await host.restart();
   for (const [index, view] of [owner, member].entries()) {
-    const ended = await direct(previousBearers[index], "/directory");
-    await ended.body?.cancel();
-    assert.equal(ended.status, 401, "The restarted host must expire the previous session");
-    await button(view.page, "Check again").click();
-    await approveSignIn(view.signInArgs);
-    await view.client.room("general").waitFor();
-    assert.ok(view.auth() !== previousBearers[index], "The same member must return with a new session");
+    const kept = await direct(previousBearers[index], "/directory");
+    await kept.body?.cancel();
+    assert.equal(kept.status, 200, "A restart must keep both members signed in");
+    // The window still shows what it did before. Open the forum anew.
+    await view.client.room("general").click();
     await view.forum();
+    if (view === owner) await view.select("Thread view", "open");
     await view.select("Thread visibility", "private");
   }
   assert.ok(!host.received.slice(restartRequests).some(row => row.path === base + "/membership/join"),
@@ -433,7 +432,7 @@ async function verifyForum({operators: [host], openSecond, ...primary}) {
     await member.wait(() => !!applied(), true, "The channel permission change must succeed");
     const notice = () => host.events.slice(after).find(event => event.via === member.via && event.op === "event" && event.kind === "update");
     await member.wait(() => !!notice(), true, "The forum permission change must send a live catalog notice");
-    const fresh = await read(member, "/directory?roleIds=true");
+    const fresh = await read(member, "/directory?roleIds=true&threadRights=true");
     assert.ok(fresh.digests && fresh.head?.channels.every(({id}) => id !== channel.id),
       "The host directory must omit the revoked forum");
     const directories = () => host.received.filter(row => row.via === member.via &&

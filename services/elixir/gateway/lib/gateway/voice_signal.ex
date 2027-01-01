@@ -42,7 +42,9 @@ defmodule Intercord.Gateway.VoiceSignal do
 
   def decode(_, _, _), do: {:error, :invalid}
 
-  defp normalize(%Jason.OrderedObject{values: pairs}) do
+  @doc false
+  # Ordered objects as maps, or `:error` for a duplicate key at any depth.
+  def normalize(%Jason.OrderedObject{values: pairs}) do
     keys = Enum.map(pairs, &elem(&1, 0))
 
     if length(keys) == length(Enum.uniq(keys)) do
@@ -57,7 +59,7 @@ defmodule Intercord.Gateway.VoiceSignal do
     end
   end
 
-  defp normalize(values) when is_list(values) do
+  def normalize(values) when is_list(values) do
     Enum.reduce_while(values, {:ok, []}, fn value, {:ok, normalized} ->
       case normalize(value) do
         {:ok, value} -> {:cont, {:ok, [value | normalized]}}
@@ -70,7 +72,7 @@ defmodule Intercord.Gateway.VoiceSignal do
     end
   end
 
-  defp normalize(value), do: {:ok, value}
+  def normalize(value), do: {:ok, value}
 
   # The last argument holds every field except version, seq and type.
   defp valid?(

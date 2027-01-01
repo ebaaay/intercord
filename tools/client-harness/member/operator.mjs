@@ -135,9 +135,13 @@ export async function startMemberOperator(_host, {assets, build, extraPeople, tw
     const peers = twoCommunities ? [{...openLine(backend.ports[1], neighbour.domain), host: neighbour.domain,
       address: neighbour.domain + "/retro", pinName: neighbour.name}] : [];
     const issuer = issuerLine(peer);
-    let restarting;
+    let restarting, crashed = false;
     const operator = {...line, host, address, issuer, stop, peers, pinName: twoCommunities ? "Retro Games" : undefined,
-      request: (...args) => restarting ? restarting.then(() => line.request(...args)) : line.request(...args),
+      // After a crash the web server in front still answers, and has nobody to ask.
+      request: (...args) => restarting && !crashed ? restarting.then(() => line.request(...args)) : line.request(...args).catch(error => {
+        if (crashed) return new Response(null, {status: 502});
+        throw error;
+      }),
       desktopSockets: (via = "desktop") => line.sockets.filter((_, index) => line.connections[index].via === via)
     };
     async function readyGateway() {
@@ -227,6 +231,18 @@ export async function startMemberOperator(_host, {assets, build, extraPeople, tw
         owner.close();
         owner = await client(native, 0, member, name, direct, undefined, pictures, communityIcon?.hash);
         cleanup.push(owner.close);
+      },
+      // Gateway, worker and database are killed, and everybody hears of it. Meanwhile the owner kicks this member.
+      // Nobody signs in again here, also not the fixture owner.
+      async crash(target) {
+        crashed = true;
+        try {
+          const [port] = await backend.restart("crash " + target);
+          line.setPort(port);
+          await readyGateway();
+        } finally {
+          crashed = false;
+        }
       },
       pair: (code, actor = "bob", index) => call("pair", {code, actor, index}),
       deny, messages, post: (channel, content) => messages(channel).post(content),

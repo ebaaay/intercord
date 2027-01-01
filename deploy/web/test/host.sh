@@ -52,8 +52,8 @@ is '503 before the file' 'a member while the gateway is stopped' "$(person uploa
 is 503 'a page while the gateway is stopped' "$(get /.well-known/communities)"
 systemctl start intercord-host
 settle healthy || fail 'no answer after a stop of the gateway'
-# The gateway forgets its sessions when it stops.
-is '401 before the file' 'a session from before the stop' "$(person upload)"
+# The database keeps the sessions, so a stop signs nobody out.
+is '200 after the file' 'a session from before the stop' "$(person upload)"
 person resume
 person read 'through the web server'
 is '200 after the file' 'the same member afterwards' "$(person upload)"

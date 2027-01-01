@@ -17,13 +17,13 @@ pub(super) fn start(seed: &str, channel: &str, nonce: &str, source: Option<&str>
 }
 
 #[track_caller]
-fn ok(port: &mut Port, request: Value) -> Value {
+pub(super) fn ok(port: &mut Port, request: Value) -> Value {
     let answer = port.send(request);
     assert_eq!(answer["ok"], true, "{answer}");
     answer
 }
 
-fn setup(fixture: &Fixture) -> Port {
+pub(super) fn setup(fixture: &Fixture) -> Port {
     let mut port = Port::start(fixture);
     for (seed, member) in [("owner", OWNER), ("ann", ANN), ("bob", BOB)] {
         ok(&mut port, proof(member, seed, Some(0)));
@@ -31,7 +31,7 @@ fn setup(fixture: &Fixture) -> Port {
     port
 }
 
-fn resume_owner(port: &mut Port) {
+pub(super) fn resume_owner(port: &mut Port) {
     let mut request = proof(OWNER, &test_nonce(), None);
     request["session"] = json!(hash("owner"));
     ok(port, request);
@@ -53,7 +53,7 @@ fn rights_and_lifecycle() {
     ];
     for (channel, kind, bits) in rights {
         let list = channels.as_array_mut().unwrap();
-        let deny = (READ | SEND | CREATE | REPLY) & !bits;
+        let deny = (READ | SEND | CREATE | REPLY | 1 << 36) & !bits;
         list.push(json!({"id":channel,"type":kind,"name":channel,"position":list.len(),
             "overwrites":[{"type":"role","id":"everyone","allow":bits.to_string(),"deny":deny.to_string()}]}));
     }
@@ -100,18 +100,11 @@ fn rights_and_lifecycle() {
         start("owner", "help", &test_nonce(), Some("msg-1")),
         "invalid",
     );
-    port.reject(
-        forum_post_visibility(
-            "ann",
-            "public",
-            &test_nonce(),
-            "Private",
-            &[],
-            "Body",
-            "private",
-        ),
-        "invalid",
-    );
+    let private = |channel| {
+        let nonce = test_nonce();
+        forum_post_visibility("ann", channel, &nonce, "Private", &[], "Body", "private")
+    };
+    port.reject(private("public"), "denied");
     assert_eq!(
         port.send(forum_list("ann", "hidden")),
         port.send(forum_list("ann", "missing"))
@@ -163,7 +156,6 @@ fn source_replay_and_races() {
     let fixture = Fixture::create();
     let mut first = setup(&fixture);
     let mut second = Port::start(&fixture);
-    resume_owner(&mut second);
     for nonce in ["first", "second"] {
         ok(&mut first, say("owner", "general", nonce, "Original"));
     }
@@ -205,7 +197,6 @@ fn source_replay_and_races() {
     );
     drop((first, second));
     let mut port = Port::start(&fixture);
-    resume_owner(&mut port);
     let mut replay = made.clone();
     replay["replay"] = json!(true);
     assert_eq!(port.send(post.clone()), replay);
@@ -247,6 +238,113 @@ fn source_replay_and_races() {
             say("owner", "general", "old-worker", "Still available"),
         );
     }
+}
+
+#[test]
+#[ignore = "requires pinned MongoDB"]
+fn a_page_shows_the_thread_of_each_message() {
+    let fixture = Fixture::create();
+    let mut port = setup(&fixture);
+    let channels = json!([
+        {"id":"general","type":"text","position":0},
+        {"id":"news","type":"announcement","name":"news","position":1},
+        {"id":"staff","type":"text","name":"staff","position":2,
+            "overwrites":[{"type":"role","id":"everyone","allow":"0","deny":READ.to_string()}]}
+    ]);
+    ok(&mut port, replace_channels("owner", 0, channels));
+    for (channel, text) in [
+        ("general", "One"),
+        ("general", "Two"),
+        ("news", "News"),
+        ("staff", "Secret"),
+    ] {
+        ok(&mut port, say("owner", channel, &test_nonce(), text));
+    }
+    let page = |channel: &str, since: Option<&Value>| {
+        let mut request = json!({"op":"message_page","session":hash("bob"),"channel":channel,
+            "with":["threads"]});
+        if let Some(since) = since {
+            request["since"] = since.clone();
+        }
+        request
+    };
+    for channel in ["general", "news"] {
+        let before = ok(&mut port, page(channel, None));
+        assert!(!before.to_string().contains("\"thread\""));
+        let first = before["messages"][0]["id"].as_str().unwrap();
+        let post = ok(&mut port, start("ann", channel, &test_nonce(), Some(first)));
+        // Whoever shows the message already learns of it, and only if they ask.
+        let after = ok(&mut port, page(channel, Some(&before["change"])));
+        for message in [&after["messages"][0], &after["updated"][0]] {
+            assert_eq!(message["thread"], post["thread"], "{after}");
+        }
+        assert_eq!(after["updated"].as_array().unwrap().len(), 1);
+        let mut plain = page(channel, Some(&before["change"]));
+        plain.as_object_mut().unwrap().remove("with");
+        let plain = ok(&mut port, plain);
+        assert_eq!(plain["updated"][0]["id"], first);
+        assert!(!plain.to_string().contains("\"thread\""));
+
+        let id = post["thread"]["id"].as_str().unwrap();
+        let close = forum_update("ann", id, &test_nonce(), None, None, Some(true));
+        ok(&mut port, close);
+        let closed = ok(&mut port, page(channel, None));
+        assert_eq!(closed["messages"][0]["thread"]["archived"], true);
+        port.reject(
+            start("owner", channel, &test_nonce(), Some(first)),
+            "conflict",
+        );
+    }
+
+    // A private thread has no message, so it changes nothing for anybody else.
+    let before = ok(&mut port, page("general", None));
+    let mut private = start("ann", "general", &test_nonce(), Some("msg-2"));
+    private["visibility"] = json!("private");
+    port.reject(private.clone(), "invalid");
+    private.as_object_mut().unwrap().remove("source");
+    ok(&mut port, private);
+    assert_eq!(ok(&mut port, page("general", None)), before);
+
+    // A hidden channel answers like one that does not exist, for each message.
+    for channel in ["staff", "nowhere"] {
+        for message in ["msg-1", "msg-99"] {
+            let request = start("ann", channel, &test_nonce(), Some(message));
+            port.reject(request, "denied");
+        }
+    }
+
+    // The thread outlives its message, which takes its place in the page with it.
+    let general = ok(&mut port, page("general", None));
+    let (one, two) = (&general["messages"][0], &general["messages"][1]);
+    for message in [one, two] {
+        let id = message["id"].as_str().unwrap();
+        ok(&mut port, delete("owner", "general", id, &test_nonce()));
+        let again = start("ann", "general", &test_nonce(), Some(id));
+        let why = if message == one {
+            "conflict"
+        } else {
+            "not_found"
+        };
+        port.reject(again, why);
+    }
+    let thread = one["thread"]["id"].as_str().unwrap();
+    ok(&mut port, forum_thread("bob", thread));
+    let after = ok(&mut port, page("general", Some(&general["change"])));
+    assert!(!after.to_string().contains("\"thread\""));
+    assert_eq!(after["deleted"], json!([one["id"], two["id"]]));
+
+    // One that has closed by itself is shown so, without a change of the message.
+    let said = ok(&mut port, say("bob", "general", &test_nonce(), "Three"));
+    let id = said["message"]["id"].as_str().unwrap();
+    let quiet = ok(&mut port, start("bob", "general", &test_nonce(), Some(id)));
+    let quiet = quiet["thread"]["id"].as_str().unwrap();
+    super::thread_archive::age(&fixture.database(), quiet);
+    let closed = ok(&mut port, page("general", None));
+    let shown = &closed["messages"].as_array().unwrap()[0]["thread"];
+    assert_eq!(
+        (&shown["id"], &shown["archived"]),
+        (&json!(quiet), &json!(true))
+    );
 }
 
 #[test]
@@ -370,10 +468,10 @@ fn a_list_page_reads_at_most_100_rows() {
         .run()
         .checked();
     super::upgrade::upgrade(&fixture);
-    assert_eq!(threads.list_indexes().run().checked().count(), 3);
+    assert_eq!(threads.list_indexes().run().checked().count(), 4);
 }
 
-fn measured(row: &Document, name: &str) -> i64 {
+pub(super) fn measured(row: &Document, name: &str) -> i64 {
     row.get_i64(name)
         .or_else(|_| row.get_i32(name).map(i64::from))
         .unwrap()

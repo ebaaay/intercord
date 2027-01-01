@@ -2,10 +2,9 @@
 use super::{
     backup::{backing_up, backups, check as check_backup, names, reseal, rows, said, saved},
     init::contents,
-    restore::{clear, copy, restore, stored, Source},
+    restore::{clear, copy, restore, saved_collections, stored, Source},
     *,
 };
-use intercord_storage_mongo::schema::collections;
 use mongodb::bson::oid::ObjectId;
 use std::{
     path::Path,
@@ -221,7 +220,9 @@ fn accepted_problems_come_back_as_they_were() {
 
     let output = accepting(restore(&place, &backup), &good);
     ended(&output, 0, "It has the problems that you accepted");
-    assert!(stored(&place.database()) == stored(&db));
+    let mut expected = stored(&db);
+    expected.get_mut("sign_ins").unwrap().clear();
+    assert!(stored(&place.database()) == expected);
     assert_eq!(names(&place.dir.join("objects")), names(&objects));
     check(&place, true);
     assert_eq!(problems(&verify(&place)), before);
@@ -500,7 +501,7 @@ fn other_problems_stay_refused() {
             said(&check_backup(&[dir])).contains("--restore can take it")
         })
     };
-    let names: Vec<_> = collections().iter().map(|entry| entry.name).collect();
+    let names: Vec<_> = saved_collections().iter().map(|entry| entry.name).collect();
     let mut found: Vec<_> = std::thread::scope(|scope| {
         let parts = (0..3).map(|part| {
             let (names, taken) = (&names, &taken);
@@ -551,6 +552,10 @@ fn other_problems_stay_refused() {
         "invite_revoked",
         "ownership_transfer_receipt",
         "reactions_removed",
+        // Of a role that was deleted since.
+        "role_icon_changed",
+        // The one whose webhook went with its channel.
+        "webhook_changed",
     ];
     assert_eq!(unnoticed, known);
 }

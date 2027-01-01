@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef, useState } from "@webpack/common";
 
 import { decodeAttachment } from "./attachment";
 import type { Attachment, AttachmentReference } from "./chat";
-import { imagePreviewSize } from "./imagePreview";
+import { picturePreview } from "./imagePreview";
 
 export type LoadAttachment = (id: string) => Promise<Attachment>;
 
@@ -50,14 +50,26 @@ const enqueue = createPictureQueue(2, 100);
 const LOAD_MARGIN = "600px 0px";
 const KEEP_MARGIN = "2400px 0px";
 
-type Size = ReturnType<typeof imagePreviewSize>;
+type Size = { width: number; height: number; };
 const sizes = new Map<string, Size>();
 
 // The host doesn't say how large a picture is. A picture seen before in this session
 // gets its exact place at once, any other one a box of fixed height.
 export const knownSize = (file: AttachmentReference) => sizes.get(file.sha256);
 
-type Picture = { state: "waiting" | "failed"; } | { state: "ready"; url: string; size: Size; };
+// `still` is the first frame of an animation, as a picture of its own.
+type Picture = { state: "waiting" | "failed" | "costly"; } | { state: "ready"; url: string; still?: string; size: Size; };
+
+async function firstFrame(blob: Blob) {
+    const frame = await createImageBitmap(blob);
+    try {
+        const canvas = new OffscreenCanvas(frame.width, frame.height);
+        canvas.getContext("2d")!.drawImage(frame, 0, 0);
+        return await canvas.convertToBlob();
+    } finally {
+        frame.close();
+    }
+}
 
 export function usePicture(file: AttachmentReference, load: LoadAttachment, dropped: (url: string) => void) {
     const box = useRef<HTMLDivElement>(null);
@@ -70,6 +82,7 @@ export function usePicture(file: AttachmentReference, load: LoadAttachment, drop
         const element = box.current;
         if (!element) return;
         let url: string | undefined;
+        let still: string | undefined;
         let cancel: (() => void) | undefined;
         // The current load. An answer to an older one is thrown away.
         let current: object | undefined;
@@ -82,7 +95,8 @@ export function usePicture(file: AttachmentReference, load: LoadAttachment, drop
             if (url) {
                 latest.current.dropped(url);
                 URL.revokeObjectURL(url);
-                url = undefined;
+                if (still) URL.revokeObjectURL(still);
+                url = still = undefined;
             }
             if (used) setPicture({ state: "waiting" });
         }
@@ -101,15 +115,19 @@ export function usePicture(file: AttachmentReference, load: LoadAttachment, drop
                         const result = await loadMatchingAttachment(file, latest.current.load);
                         if (current !== token) return;
                         const bytes = decodeAttachment(result.data);
-                        const size = imagePreviewSize(bytes, result.contentType);
+                        const preview = picturePreview(bytes, result.contentType);
+                        if (!preview) return setPicture({ state: "costly" });
+                        const size = { width: preview.width, height: preview.height };
                         const blob = new Blob([bytes], { type: result.contentType });
                         // An image element stays blank without an error when only the first bytes are good.
-                        (await createImageBitmap(blob, { resizeWidth: 8, resizeHeight: 8 })).close();
+                        const frame = preview.animated ? await firstFrame(blob) : undefined;
+                        if (!frame) (await createImageBitmap(blob, { resizeWidth: 8, resizeHeight: 8 })).close();
                         if (current !== token) return;
                         url = URL.createObjectURL(blob);
+                        still = frame && URL.createObjectURL(frame);
                         if (sizes.size > 500) sizes.clear();
                         sizes.set(file.sha256, size);
-                        setPicture({ state: "ready", url, size });
+                        setPicture({ state: "ready", url, still, size });
                     } catch {
                         if (current === token) setPicture({ state: "failed" });
                     }

@@ -108,6 +108,16 @@ routes with `"memberMessageActions": {"version": 1}` in the community metadata.
   after it, in
   `updated` and `deleted`. `reset` means that the client must drop its older
   pages.
+- `GET` with `around=msg-7` returns that message and the ones next to it, on hosts
+  with `"memberMessageWindow": {"version": 1}`. `limit` is 1 to 50, and 50 without
+  it. The message is in the middle, unless the channel begins or ends nearby. Then
+  the other side fills the page. `nextCursor` leads to older messages with `cursor`,
+  and `newerCursor` to newer ones with `after`. Each is null at its end of the
+  channel. A page with `after` starts with the message that follows the cursor,
+  takes the same `limit`, and has `newerCursor` but no `nextCursor`. Once that is
+  null, the reader has reached the newest message. A message that was deleted, is in
+  another channel or never existed is 404 each time. `since` and `with` work as on
+  the other pages.
 - `POST` takes `content`, `nonce`, optional `attachments` and optional `replyTo`.
 - `PATCH /{message}` takes `content` and `nonce`. Only the author may edit.
 - `DELETE /{message}` takes `nonce` and answers 204. The author and members with
@@ -257,6 +267,19 @@ shows the original:
 | 429 | Too many wait, or this member waits for another thumbnail. It has `burst` and two seconds, as for an upload. Ask for one at a time |
 | 503 | The service or the storage worker does not answer |
 
+The service makes one image at a time. A change of the community's picture goes
+before all thumbnails that wait, and thumbnails of links come last. It still waits
+for the image that the service has already.
+
+A host with `"attachmentDimensions": {"version": 1}` in the community metadata
+accepts `dimensions` in the `with` list of `GET /messages`. An attachment whose
+dimensions are known then also has `width` and `height`, in pixels as the
+picture is shown, after its EXIF orientation. Chromium does not turn a WebP, so
+its orientation does not count. Without `with`, nothing mentions them. Pictures
+from before this, and those that the host could not measure, have none, so a
+client must do without them. Dimensions do not say that a client can show the
+picture: animated ones and ones above the client's own limits have them too.
+
 The authenticated member API exposes forum threads through
 `/v1/communities/{community}/forums/{channel}/threads` for listing and creating
 posts, `/v1/communities/{community}/threads/{thread}` for a thread detail or
@@ -280,6 +303,77 @@ that the member cannot read all return the same 404 instead of a session-revokin
 403. Mutation responses carry the durable thread or message and the replay
 marker is consumed inside the gateway contract. Malformed query, request or
 worker data fails closed before any response is returned.
+
+A host whose metadata has `privateThreads.version` 1 also has private threads in
+text channels, on the same routes: `forums/{channel}/threads` with
+`"visibility": "private"`, `"tags": []` and optionally `"invitable": false`. Such
+a thread has `invitable`, which `PATCH` changes like `locked` and `archived`. Only
+its members and whoever has `MANAGE_THREADS` see it. For everybody else each route
+answers the 404 of a thread that does not exist. Below `threads/{thread}`:
+
+| Route | Body | Answer |
+| --- | --- | --- |
+| `GET members` | | `members` with `id` and `addedAt`, `canAdd`, `canRemove` |
+| `GET members/{member}` | | `id` and `membership`. 403 for whoever may change nobody |
+| `PUT members/{member}` | `membership`, `requestId` | `changed` |
+| `DELETE members/{member}` | `membership`, `requestId` | `changed` |
+| `DELETE members/@me` | `requestId` | `changed` |
+
+`membership` names the person's present membership of the community. Read it when
+somebody is chosen and send it with the invite: 409 means that they left and came
+back since. It is opaque, only valid for this thread and person, and different
+each time, because the number inside says how often somebody has left. After a
+lost answer, repeat the same body. The first answer comes again. 429 without a wait
+means that the thread has its 100 members.
+
+With `threadAutoArchive.version` 1, which a host has after its operator's `--upgrade`,
+threads of text and announcement channels close after a time without activity:
+
+- `autoArchive` in the body of a start or a `PATCH` is that time in minutes, one of
+  60, 1440, 4320 and 10080. A start without it gets 1440. The author and whoever has
+  `MANAGE_THREADS` change it, in a locked thread only the latter. Another number, and
+  any in a forum, answers 422.
+- `?autoArchive=true` on any route that answers with threads (list, detail, start,
+  reply and `PATCH`) adds `autoArchive` to each thread that has such a time. Without
+  the parameter nobody gets it, because older clients refuse unknown fields. Threads
+  from before the upgrade have none.
+
+A thread that closes by itself sends no notice, and is `archived` in the next answer.
+Messages, opening it again and another duration start the time again.
+
+With `messageThreads.version` 1 a public thread can start from a message of a text
+channel, and in an announcement channel it has to:
+
+- `"source": "msg-7"` in the body of a start names the message. 403 means a
+  missing right or a channel that the member cannot read, also one that does not
+  exist, 404 that the message is gone, 409 that it has a thread, also if it is gone
+  by now, or that the nonce was used for another start, and 422 that a source is missing in an
+  announcement channel or that the thread would be private.
+- `?source=true` on the same routes as `autoArchive=true`, also together with it, adds
+  `sourceId` to each thread that started from a message.
+- `with=threads` on `channels/{channel}/messages`, also in a list with others, adds
+  `thread` to each message that started one: the whole thread as above, with
+  `sourceId` and `autoArchive`. The start counts as a change of the message, so
+  clients that watch the channel hear of it and `since` brings it. Later changes of
+  the thread do not, so only its ID and title are sure to be current. Deleting the
+  message leaves the thread.
+
+With `privateThreadNotices.version` 1 the live socket at `channels/live` tells the
+members of a private thread about it, and nobody else:
+
+- `{"op":"threads"}`, once on each connection, asks for
+  `{"op":"thread","thread":"thread-1","channel":"general","message":"fmsg-2"}` after
+  a new message. Without `message` the member was added. The writer's own devices and
+  moderators who are not in the thread hear nothing. It does not say whether the
+  message mentions the member.
+- `{"op":"watch","thread":"thread-1"}` watches a thread in place of a channel. The
+  host answers `watching` or `unwatched` with `thread`, and then sends
+  `{"op":"message","thread":"thread-1","kind":"create"}` for a reply, or `update` when
+  its state or members changed. `unwatched` is also the answer for a thread that does
+  not exist, and comes when the member has lost it. A moderator can watch as well.
+
+The host asks the database who may hear of it before each notice. Notices can get
+lost or come twice, so clients also read the list now and then.
 
 A message, forum post or reply that the write limit or slowmode refuses
 answers 429 with `{"error": "Too Many Requests", "retryAfterMs", "reason"}`.

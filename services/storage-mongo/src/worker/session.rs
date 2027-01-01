@@ -1,5 +1,5 @@
 //! Sessions: sign-in with a proof, the grants it creates and the check that
-//! every command makes against durable state. grants.rs holds the live ones.
+//! every command makes against durable state. sign_ins.rs has the live ones.
 use super::{
     access::AnyMember,
     denied,
@@ -7,11 +7,12 @@ use super::{
         member, proof, renewal, sign_out, Context, Feature, MemberCommand, ProofCommand,
         SignOutCommand,
     },
-    grants::{Deadline, Grants},
+    grants::Deadline,
     pairwise,
     profiles::Profile,
     rows,
     schema::{collection, indexed, Index, Kind, PROOFS},
+    sign_ins::SignIns,
     verify::survey::read,
     wire::{optional_non_null, request, Digest},
     Failure, Reply, MAX_GENERATION, MAX_MEMBERS,
@@ -25,7 +26,6 @@ use mongodb::{
 };
 use serde::{de::Error as _, Deserialize, Deserializer};
 use serde_json::json;
-use std::sync::Mutex;
 
 const MAX_PROOF_MS: i64 = 120_000;
 
@@ -288,7 +288,7 @@ impl MemberCommand for Auth {
 }
 
 /// Spend the proof, then resume or join the member and start the session.
-pub(super) fn establish(store: &Store<'_>, grants: &Mutex<Grants>, request: Admit) -> Reply {
+pub(super) fn establish(store: &Store<'_>, sign_ins: &SignIns, request: Admit) -> Reply {
     let Admit {
         member: id,
         discord_id,
@@ -313,7 +313,7 @@ pub(super) fn establish(store: &Store<'_>, grants: &Mutex<Grants>, request: Admi
     };
     let deadline = Deadline::new(expires, MAX_PROOF_MS)?;
     store.consume(proof, &deadline)?;
-    if !grants.lock().unwrap().accepts(&session.0, &id) {
+    if !sign_ins.accepts(store, &session.0, &id)? {
         return Err(Failure::Denied);
     }
     let keep = |s: &mut ClientSession, generation| {
@@ -352,9 +352,8 @@ pub(super) fn establish(store: &Store<'_>, grants: &Mutex<Grants>, request: Admi
         _ => return Err(Failure::Unavailable),
     };
     // Another command may have taken the bearer or the last place meanwhile.
-    let mut grants = grants.lock().unwrap();
-    let grant = grants.insert(session.0, id, discord_id, revision);
-    Ok(grant.ok_or(Failure::Denied)?.response())
+    let grant = sign_ins.insert(store, session.0, id, discord_id, revision)?;
+    Ok(grant.response())
 }
 
 #[cfg(test)]

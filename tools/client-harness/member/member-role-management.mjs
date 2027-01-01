@@ -5,7 +5,7 @@ import {setTimeout as delay} from "node:timers/promises";
 import {acceptanceTarget} from "../../../apps/vencord/fixtures/desktopAcceptance.mjs";
 import {startMemberOperator} from "./operator.mjs";
 import {memberPageState} from "./screen-cleanup.mjs";
-import {approveSignIn, signIn} from "./sign-in.mjs";
+import {signIn} from "./sign-in.mjs";
 
 export const title = "Role management, hierarchy, inheritance and revocation in two signed-in Vesktop profiles";
 export const limit = 480_000;
@@ -502,13 +502,9 @@ export async function run({operators: [host], openSecond, ...first}) {
     await host.restart();
     assert.deepEqual(await stored(), kept, "The roles, their holders and all rules must survive the restart");
     for (const [index, view] of users.entries()) {
-      await answer(await direct(previous[index], "/directory"), 401, "A session from before the restart");
-      const again = button(view.page, "Check again"), join = button(view.page, "Sign in to join");
-      await again.or(join).first().waitFor();
-      if (await again.isVisible()) await again.click();
-      await approveSignIn({...[first, second][index], operator: host, actor: ["alice", "bob"][index], index: 0});
+      await answer(await direct(previous[index], "/directory"), 200, "A session from before the restart");
+      await view.wait(() => !!view.socket() && view.socket() !== original[index], true, "Both must have a new live socket");
       await view.client.room("general").waitFor();
-      await view.wait(() => !!view.socket() && view.auth() !== previous[index], true, "Both must have a new session and a live socket");
     }
     original = sockets();
     await bob.wait(() => bob.client.room(room).count(), 0, "The lost channel must stay away after the restart");
@@ -518,7 +514,7 @@ export async function run({operators: [host], openSecond, ...first}) {
     await answer(await change(bob.auth(), make(0n)), 403, "A new role after the restart");
     await alice.openRoom();
     await alice.open("Roles");
-    assert.deepEqual(await alice.order(), [crown, scout, runner, "@everyone"], "The owner must see the kept order");
+    await alice.wait(() => alice.order(), [crown, scout, runner, "@everyone"], "The owner must see the kept order");
     await newWarden();
     await alice.close();
     await bob.openRoom();

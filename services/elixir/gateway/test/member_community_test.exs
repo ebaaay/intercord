@@ -54,9 +54,14 @@ defmodule Intercord.Gateway.MemberCommunityTest do
     {:get, "/threads/thread-1"},
     {:patch, "/threads/thread-1"},
     {:post, "/threads/thread-1/messages"},
+    {:get, "/threads/thread-1/members"},
+    {:delete, "/threads/thread-1/members/@me"},
     {:put, "/channels/general/messages/msg-1/reactions/%F0%9F%91%8D/@me"},
     {:delete, "/channels/general/messages/msg-1/reactions"},
-    {:get, "/channels/general/messages/msg-1/reactions/%F0%9F%91%8D"}
+    {:get, "/channels/general/messages/msg-1/reactions/%F0%9F%91%8D"},
+    {:post, "/channels/general/polls"},
+    {:put, "/channels/general/polls/msg-1/vote"},
+    {:post, "/channels/general/polls/msg-1/end"}
   ]
 
   # The test process stands in for the storage worker.

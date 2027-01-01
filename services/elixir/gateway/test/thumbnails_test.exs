@@ -313,8 +313,47 @@ defmodule Intercord.Gateway.ThumbnailsTest do
     assert order == ~w(flood a b c d e f g h flood)
   end
 
+  test "the picture of the community goes first and links go last" do
+    held()
+    test = self()
+
+    # Each stands in line before the next one asks.
+    line = fn callers, before ->
+      for {{name, limits}, count} <- Enum.with_index(callers, before) do
+        task =
+          Task.async(fn ->
+            assert {:ok, _} = Thumbnails.make(@image, name, limits)
+            send(test, {:served, name})
+          end)
+
+        if count == 0, do: assert_receive({:connected, 1}, 2_000), else: in_queue(count)
+        task
+      end
+    end
+
+    [low, normal, high] = [%{priority: :low}, %{}, %{priority: :high}]
+    links = line.([{"running", low}] ++ for(n <- 1..4, do: {"link #{n}", low}), 0)
+    assert Thumbnails.make(@image, "link 5", low) == {:error, :busy}
+
+    # Links leave places for the others, and those leave some for the picture.
+    others = line.(for(n <- 1..4, do: {"file #{n}", normal}), 5)
+    assert Thumbnails.make(@image, "file 5", normal) == {:error, :busy}
+    assert Thumbnails.make(@image, "link 5", low) == {:error, :busy}
+    pictures = line.(for(n <- 1..2, do: {"picture #{n}", high}), 9)
+    assert Thumbnails.make(@image, "picture 3", high) == {:error, :busy}
+
+    for _ <- 1..11, do: go()
+    Task.await_many(links ++ others ++ pictures)
+    order = for _ <- 1..11, do: (receive do: ({:served, name} -> name))
+
+    assert order ==
+             ["running", "picture 1", "picture 2"] ++
+               for(n <- 1..4, do: "file #{n}") ++ for(n <- 1..4, do: "link #{n}")
+  end
+
   test "a caller who goes away or waits too long gives up the place" do
-    held(turn_ms: 300)
+    # Long enough to see both in the queue on a busy machine.
+    held(turn_ms: 1_000)
     parent = self()
 
     spawn_caller = fn name ->
@@ -339,5 +378,15 @@ defmodule Intercord.Gateway.ThumbnailsTest do
     go()
     assert {:ok, _} = Task.await(next)
     refute_received {:result, _, {:ok, _}}
+  end
+
+  test "a turn that fails gives up the place, although its process lives on" do
+    service(fn socket, _ -> answer(socket, [ok(@png), @png]) end)
+    limits = %{turn_ms: 500}
+
+    assert_raise RuntimeError, fn -> Thumbnails.make(@image, "m", limits, fn _ -> raise "x" end) end
+    assert Thumbnails.make(@image, "m", limits, fn _ -> exit(:x) end) == {:error, :unavailable}
+    assert catch_throw(Thumbnails.make(@image, "m", limits, fn _ -> throw(:x) end)) == :x
+    assert {:ok, _} = Thumbnails.make(@image, "m", limits)
   end
 end

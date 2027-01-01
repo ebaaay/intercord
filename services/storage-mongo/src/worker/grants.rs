@@ -1,8 +1,11 @@
-//! The live sign-ins and their bearers, in memory only. The rules for replacing
-//! a bearer are in docs/host-membership-increment.md, "Session renewal".
+//! The live sign-ins and their bearers, and the rules for replacing a bearer from
+//! docs/host-membership-increment.md, "Session renewal".
 //!
-//! Nothing here asks the database. Dispatch does that before it acts on a
-//! grant, and again before a bearer is replaced.
+//! Nothing here asks the database. sign_ins.rs fills this from a stored row, or
+//! keeps one for the whole process, and dispatch confirms the member before it
+//! acts on a grant.
+pub(super) mod stored;
+
 use super::{now, Failure, MAX_MEMBERS};
 use serde_json::{json, Value};
 use sha2::{Digest as _, Sha256};
@@ -285,12 +288,24 @@ impl Grants {
             .retain(|_, bearer| sign_ins.contains_key(&bearer.sign_in));
     }
 
+    #[cfg(test)]
+    pub(super) fn rests(&self, key: &Key) -> bool {
+        let rested = self.bearer(key).and_then(|(_, grant)| grant.rested);
+        rested.is_some_and(|rested| rested.live())
+    }
+
+    /// Take over the sign-ins of another member.
+    pub(super) fn add(&mut self, other: Self) {
+        self.sign_ins.extend(other.sign_ins);
+        self.bearers.extend(other.bearers);
+    }
+
     fn bearer(&self, key: &Key) -> Option<(&Bearer, &Grant)> {
         let bearer = self.bearers.get(key)?;
         Some((bearer, self.sign_ins.get(&bearer.sign_in)?))
     }
 
-    fn knows(&self, key: &Key) -> bool {
+    pub(super) fn knows(&self, key: &Key) -> bool {
         self.bearers.contains_key(key) || self.sign_ins.contains_key(key)
     }
 

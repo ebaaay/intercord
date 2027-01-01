@@ -16,8 +16,9 @@ dialog.showMessageBox = async (...args) => {
   const options = args.at(-1);
   if (options.title !== "Sign in to Intercord") return showMessageBox(...args);
   if (options.message === "You signed in with a different Discord account") {
-    const expected = "Signed in: Discord user ID 810000000000000001\nThis app: Discord user ID 111111111111111111\nCommunity operator: https://";
-    if (!["intercord.test", "garden.intercord.test"].some(host => options.detail?.startsWith(expected + host + "\n")) || options.defaultId !== 1 ||
+    // The fixture owner, or the third person of a scenario.
+    const expected = /^Signed in: Discord user ID 81000000000000000[13]\nThis app: Discord user ID 1{18}\nCommunity operator: https:\/\/(?:garden\.)?intercord\.test\n/;
+    if (!expected.test(options.detail) || options.defaultId !== 1 ||
         options.buttons?.join() !== "Use the other account,Cancel" || !env.INTERCORD_HARNESS_PAIR) {
       throw new Error("Unexpected fixture account consent prompt");
     }

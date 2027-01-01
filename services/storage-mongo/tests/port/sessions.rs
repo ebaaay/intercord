@@ -381,8 +381,9 @@ fn two_members_and_restart() {
     persisted(&fixture.database(), 2);
     check(&fixture, true);
     let mut fresh = Port::start(&fixture);
-    fresh.reject(history("a"), "unauthorized");
-    fresh.reject(post("b", "two"), "unauthorized");
+    // Both stay signed in, and a spent proof stays spent.
+    assert!(fresh.send(history("a")) == expected);
+    assert!(fresh.send(post("b", "two"))["replay"] == true);
     fresh.reject(join_a, "denied");
     fresh.reject(join_b, "denied");
     for (member, seed) in [(&a, "newA"), (&b, "newB")] {
@@ -461,18 +462,13 @@ fn two_members_and_restart() {
         "B auth before worker replacement"
     );
 
-    // Keep MongoDB running and recreate the worker's process-local grants.
+    // Keep MongoDB running and replace the worker. Who signed out stays so.
     drop(other);
     drop(fresh);
     let mut fresh = Port::start(&fixture);
     fresh.reject(history("rejoin"), "unauthorized");
     fresh.reject(post("rejoin", "one 🟢"), "unauthorized");
-    fresh.reject(history("newB"), "unauthorized");
-
-    assert!(
-        fresh.send(pending.clone()) == json!({"ok":false,"error":"unauthorized"}),
-        "B pending post after worker replacement"
-    );
+    assert!(fresh.send(history("newB")) == after_revoke);
 
     let resume = fresh.send(proof(&b, "restartB", None));
     assert!(resume["ok"] == true, "B resume after worker replacement");

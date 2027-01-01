@@ -121,6 +121,37 @@ test("channels join their own list and say their type, unread state and selectio
     assert.equal(context.onKeyDown, "keys");
 });
 
+test("a channel shows how many messages mention the member, also when muted or in a closed category", () => {
+    const ui = createRuntime();
+    let toggle;
+    const { bindList, GuildChannels } = ui.load("GuildChannels.tsx", "GuildChannels", {
+        findComponentByCodeLazy: () => "row", Category(props) { toggle = props.onToggle; return null; }
+    });
+    bindList(function () {
+        const [count] = this.props.guildChannels.getSections();
+        return { type: ({ children }) => children({}), props: { children: () => ({ type: "scroller", props: {
+            children: [this.renderSection({ section: 0 }), Array.from({ length: count }, (_, row) => this.renderRow({ section: 0, row }))]
+        } }) } };
+    });
+    const show = mentions => {
+        ui.render(GuildChannels, {
+            ids: { category: key => key }, selected: "general", select: assert.fail,
+            read: { muted: new Set(["quiet", "calm"]), unread: new Set(["news", "quiet"]), pinned: new Set(), hideMuted: true, mentions },
+            channels: ["general", "news", "quiet", "calm", "lobby"].map(id => ({ id, type: "text", name: id, category: "All" }))
+        });
+        return ui.all(({ type }) => type === "row").map(({ props }) => {
+            const badge = [props.trailing].flat(5).flatMap(node => [node?.props?.children ?? node].flat(5)).find(node => node?.props?.className === "ic-mention-count");
+            return [props["aria-label"], badge && [badge.props.children].flat().join("")];
+        });
+    };
+    const mentions = new Map([["news", 1], ["quiet", 100]]);
+    assert.deepEqual(show(mentions), [["general (text channel)", undefined], ["1 mention, news (text channel)", "1"],
+        ["99+ mentions, quiet (text channel)", "99+"], ["lobby (text channel)", undefined]]);
+    assert.deepEqual(show(undefined).map(([name]) => name), ["general (text channel)", "unread, news (text channel)", "lobby (text channel)"]);
+    toggle();
+    assert.deepEqual(show(mentions).map(([name]) => name), ["general (text channel)", "1 mention, news (text channel)", "99+ mentions, quiet (text channel)"]);
+});
+
 test("the channel overlay forwards current-page state to the focus target", () => {
     const { channelCurrentPatch } = createRuntime().load("GuildChannels.tsx", "channelCurrentPatch");
     const { match, replace } = channelCurrentPatch.replacement;
@@ -280,12 +311,12 @@ test("going back from a thread returns to it, and threads are one named list", a
             }
         }
     });
-    const { ForumConversation } = ui.load("ForumConversation.tsx", "ForumConversation", {
+    const ForumConversation = ui.drafted(ui.load("ForumConversation.tsx", "ForumConversation", {
         forum: {
             forumList: async () => ({ threads: [1, 2].map(number => ({ thread: thread(number), starter: starter(number) })), nextCursor: null }),
             forumThread: async () => ({ thread: thread(2), messages: [starter(2)] })
         }
-    });
+    }).ForumConversation);
     const channel = { id: "help", name: "Help", type: "forum", canPost: false, canModerate: false, forum: { tags: [] } };
     ui.render(ForumConversation, { expanded: false, toggle() {}, room: {
         ids: {}, address: "host.test", channel, session: { visit: "visit", memberId: author, check() {} }, revoked: assert.fail,
@@ -344,6 +375,7 @@ test("an announcement is built when it is spoken and hides what the row hides", 
         ["## Title\n> quote", "Title\nquote"], ["[site](https://a.test/b) https://c.test/d", "site link"],
         ["snake_case_name 2 * 3 * 4", "snake_case_name 2 * 3 * 4"], ["```js\ncode```", "code"], ["x".repeat(300), "x".repeat(200) + "…"]
     ]) assert.equal(spoken({ content }), text);
+    assert.equal(spoken({ content: "Which **one**?", poll: {} }), "Which **one**?, poll", "a question has no markup");
 });
 
 test("a channel the member lost is not read out", () => {

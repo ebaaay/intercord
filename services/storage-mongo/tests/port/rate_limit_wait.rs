@@ -88,15 +88,9 @@ fn refused_writes_report_the_wait_that_is_left() {
         let answered = Instant::now();
         check(&mut port, request("writer", slow), sent, answered, SLOWMODE);
         thread::sleep(Duration::from_millis(1_000));
-        // A worker restart and a new session change nothing.
+        // A worker restart changes nothing.
         drop(port);
         port = Port::start(&fixture);
-        for (id, seed) in ids.iter().zip(seeds) {
-            let again = proof(id, seed, None);
-            let mut again = again;
-            again["proof"] = json!(hash(&test_nonce()));
-            assert_eq!(port.send(again)["active"], true);
-        }
         let retry = request("writer", slow);
         let wait = check(&mut port, retry.clone(), sent, answered, SLOWMODE);
         thread::sleep(Duration::from_millis(u64::try_from(wait).unwrap() + 1));

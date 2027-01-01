@@ -14,7 +14,10 @@ use super::{
     rows,
     schema::{collection, collections, IndexState},
     search_index::{SEARCH, STEP as MESSAGE_SEARCH},
+    sign_ins::{self, SIGN_INS},
     text_threads::SOURCES,
+    thread_archive,
+    thread_members::{self, MEMBERS},
     verify::survey::read,
 };
 use crate::{Store, StoreError};
@@ -97,6 +100,35 @@ const STEPS: &[Step] = &[
         required: false,
         oldest_worker: 1,
         collections: &[MENTIONS],
+        repeat: |_| Ok(()),
+        once: |_, _| Ok(()),
+    },
+    Step {
+        name: thread_members::STEP,
+        required: false,
+        oldest_worker: 1,
+        collections: &[MEMBERS],
+        repeat: |_| Ok(()),
+        once: |_, _| Ok(()),
+    },
+    // Threads that start from now on close by themselves. Older workers refuse the
+    // rows of these, and serve everything else. Its index is made here,
+    // because `collections` would also replace a lost `forum_threads`.
+    Step {
+        name: thread_archive::STEP,
+        required: false,
+        oldest_worker: 1,
+        collections: &[],
+        repeat: |store| store.create_missing("forum_threads"),
+        once: |_, _| Ok(()),
+    },
+    // Without the collection, sign-ins end with the worker. Older workers leave
+    // it alone: they neither know these sign-ins nor end them.
+    Step {
+        name: sign_ins::STEP,
+        required: false,
+        oldest_worker: 1,
+        collections: &[SIGN_INS],
         repeat: |_| Ok(()),
         once: |_, _| Ok(()),
     },

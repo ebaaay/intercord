@@ -19,23 +19,7 @@ defmodule Intercord.Gateway.Application do
 
         config ->
           Application.put_env(:gateway, :membership, config)
-          [
-            {MemberStore, Map.take(config, [:origin, :community, :executable])},
-            {Intercord.Gateway.VoiceLeases, []},
-            ReadFeed,
-            {Intercord.Gateway.UploadSlots, []},
-            {Intercord.Gateway.SearchLimit, []},
-            Intercord.Gateway.CommunityIcon,
-            NoticeTurns,
-            UnreadFeed,
-            LiveFrames,
-            LiveFeed,
-            Endpoint,
-            # These two last, so that their end takes nothing else down.
-            {Intercord.Gateway.Thumbnails,
-             address: config.media_socket && {:local, config.media_socket}, port: 0},
-            {Intercord.Gateway.AttachmentThumbnails, []}
-          ]
+          member_children(config)
       end
 
     # A store restart can straddle a durable write and its notification.
@@ -54,6 +38,39 @@ defmodule Intercord.Gateway.Application do
       {:ok, pid}
     end
   end
+
+  @doc false
+  def member_children(config) do
+    [
+      {MemberStore, Map.take(config, [:origin, :community, :executable])},
+      {Intercord.Gateway.VoiceLeases, []},
+      ReadFeed,
+      {Intercord.Gateway.UploadSlots, []},
+      {Intercord.Gateway.SearchLimit, []},
+      Intercord.Gateway.CommunityIcon,
+      NoticeTurns,
+      UnreadFeed,
+      Intercord.Gateway.ThreadFeed,
+      LiveFrames,
+      LiveFeed,
+      Endpoint
+    ] ++ voice_sfu(config) ++ [
+      # Last, so that their end takes nothing above down. LinkPreviews uses
+      # Thumbnails and starts again with it.
+      {Intercord.Gateway.Thumbnails,
+       address: config.media_socket && {:local, config.media_socket}, port: 0},
+      {Intercord.Gateway.LinkPreviews,
+       address: config.unfurl_socket && {:local, config.unfurl_socket}, port: 0},
+      {Intercord.Gateway.AttachmentThumbnails, []}
+    ]
+  end
+
+  # Its end takes down the thumbnails and link previews only. If they came first,
+  # their end would cost every seat in a call.
+  defp voice_sfu(%{sfu_socket: nil}), do: []
+
+  defp voice_sfu(config),
+    do: [{Intercord.Gateway.VoiceSfu, path: config.sfu_socket, scope: {config.origin, config.community}}]
 
   defp demo_children do
     directory = Retro.load!(Application.get_env(:gateway, :retro_roles_path))
