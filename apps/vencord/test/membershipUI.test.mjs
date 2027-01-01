@@ -52,7 +52,7 @@ test("cancelling the sign-in screen returns focus to the selected pin", async ()
 // Run the real click, status, history and editor callbacks with synthetic IPC.
 // No network, host credentials, Discord runtime or real timers are involved.
 function fixture(overrides = {}, api = {}, accountId = "123", room = {}) {
-    const calls = [], icons = [], dropped = [], voice = {};
+    const calls = [], icons = [], dropped = [], unsent = [], voice = {};
     const client = Object.fromEntries(Object.entries({
         observe: () => destination, signIn: () => inactive, join: () => active,
         status: () => active, close() {}, hide() {}, cancel() {}, signOut: () => true, ownership: () => undefined,
@@ -93,6 +93,7 @@ function fixture(overrides = {}, api = {}, accountId = "123", room = {}) {
         createHistorySync, guardHistoryWrite, memberHistoryRefreshHasGap, refreshHistory, mergeHistoryPages, deliverDraft,
         forgetInvite, splitInvite, waitingInvite, forgetIcon: (...args) => icons.push(args),
         dropAlerts: (...args) => dropped.push(args),
+        dropStarted: match => unsent.push(match),
         voice: { signedOut(gone, why) { if (voice.call && gone(voice.call)) { voice.call = undefined; voice.why = why; } } }
     };
     const load = createLoader({ host, modules: { "./unreadBadge": unreadBadges }, globals: {
@@ -139,7 +140,7 @@ function fixture(overrides = {}, api = {}, accountId = "123", room = {}) {
     return {
         voice,
         get screen() { return screen; },
-        calls, icons, dropped, apiCalls, left, closed, chat, timers, states, ownershipSummary, ownershipView,
+        calls, icons, dropped, unsent, apiCalls, left, closed, chat, timers, states, ownershipSummary, ownershipView,
         close() { close(); display(undefined); cleanup.splice(0).forEach(fn => fn?.()); },
         directory: () => loadDirectory(address, screen.session),
         // The list of names and values above the text, as shown.
@@ -693,6 +694,20 @@ test("a pasted code is gone after joining without it, and with another Discord a
     assert.equal(waitingInvite(address), code);
     keepInvitesOf("102");
     assert.equal(waitingInvite(address), undefined);
+});
+
+test("only joining forgets answers that were not sent, and only those of this account and community", async t => {
+    hostFixture(t);
+    const ui = desktop("101");
+    await settle(ui);
+    ui.action("Sign in to join")();
+    await settle(ui);
+    assert.equal(ui.unsent.length, 0);
+    ui.action("Join community")();
+    await settle(ui);
+    const places = [{ accountId: "101", address }, { accountId: "102", address }, { accountId: "101", address: "other.test" }];
+    assert.deepEqual(ui.unsent.map(match => places.map(match)), [[true, false, false]]);
+    ui.close();
 });
 
 test("a pasted code neither uses nor outlives a session that was kept", async t => {

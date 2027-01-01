@@ -13,7 +13,7 @@ import { discordText } from "./discordText";
 import type { EmojiView } from "./emojiList";
 import { iconOf, sections } from "./GuildChannels";
 import type { OnboardingResult, Question, Setup, Wishes } from "./onboarding";
-import { choose, follow, listOf, type OnboardingState, type OnboardingView, unanswered, wishesNow, withAnswers } from "./onboardingState";
+import { choose, follow, listOf, type OnboardingState, type OnboardingView, unanswered, waiting, wishesNow, withAnswers } from "./onboardingState";
 import type { Directory } from "./room";
 import { StatusBox, useSettingsStatus } from "./SettingsParts";
 
@@ -41,6 +41,8 @@ interface Props {
     state: OnboardingState;
     emoji?: EmojiView;
     open: (channel: Channel) => void;
+    // For somebody who left the questions after joining.
+    resume: () => void;
 }
 
 // Made again after a conflict, on what the community has then.
@@ -121,14 +123,17 @@ function Browse({ server, view, wishes, locked, change, open }: Pick<Props, "ser
     </>;
 }
 
-export function ChannelsAndRoles({ server, view, state, emoji, open }: Props) {
+export function ChannelsAndRoles({ server, view, state, emoji, open, resume }: Props) {
     const { wishes, change, status, tell } = useWishes({ view, state });
     const questions = view.onboarding!.questions;
-    const [tab, setTab] = useState<"customize" | "browse">();
+    const waits = waiting(view);
+    // Whoever left the questions looks for a channel here, and the questions have their own button.
+    const [tab, setTab] = useState<"customize" | "browse" | undefined>(waits ? "browse" : undefined);
     const shown = questions.length ? tab ?? "customize" : "browse";
     const tabs = [["customize", discordText("wTaN+K", "Customize")], ["browse", browseChannels()]] as const;
     // The community takes no channels from somebody whose required answers are missing.
-    const locked = unanswered(questions, wishes.answers).length > 0 && !view.own!.revision;
+    // From whoever just joined, a changed channel would count as their answers.
+    const locked = waits || unanswered(questions, wishes.answers).length > 0 && !view.own!.revision;
     function move(event: KeyboardEvent<HTMLElement>) {
         if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
         event.preventDefault();
@@ -149,12 +154,15 @@ export function ChannelsAndRoles({ server, view, state, emoji, open }: Props) {
         <div className="ic-browse-scroll" id="ic-browse-panel" {...questions.length > 0 && { role: "tabpanel", "aria-labelledby": "ic-browse-tab-" + shown }}>
             <p>{discordText("+9etcM", "Customize what’s on your channel list, so you see just the stuff you care about.")}</p>
             <StatusBox {...status} />
-            {shown === "browse" && locked && <div className="ic-browse-note">
+            {waits ? <div className="ic-browse-note">
+                <p>You haven’t finished the questions for new members yet, so you can’t change your channel list. You can open every channel under {browseChannels()}.</p>
+                <Button type="button" onClick={resume}>{discordText("gZhF+3", "Continue")}</Button>
+            </div> : shown === "browse" && locked && <div className="ic-browse-note">
                 <p>Answer the required questions first. Then you can choose your channels here. Until then your list shows every channel.</p>
                 <Button type="button" onClick={() => setTab("customize")}>{tabs[0][1]}</Button>
             </div>}
             {shown === "browse" ? <Browse {...{ server, view, wishes, locked, change, open }} />
-                : <Customize {...{ questions, wishes, emoji, change, tell }} />}
+                : !waits && <Customize {...{ questions, wishes, emoji, change, tell }} />}
         </div>
     </main>;
 }

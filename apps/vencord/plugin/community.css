@@ -2107,3 +2107,83 @@ span.ic-emoji {
 .ic-answer input:checked ~ .ic-answer-mark {
     visibility: visible;
 }
+
+.ic-joining {
+    display: flex;
+    flex: 1;
+    overflow: auto;
+    padding: 24px;
+    color: var(--text-default);
+    background: var(--background-base-lower);
+}
+
+.ic-joining > form {
+    display: grid;
+    width: min(100%, 720px);
+    margin: auto;
+    gap: 16px;
+    overflow-wrap: anywhere;
+}
+
+.ic-joining :is(h2, p):not(.ic-answers-hint) {
+    margin: 0;
+}
+
+.ic-joining h2 {
+    color: var(--text-strong);
+    font-size: 24px;
+    font-weight: 700;
+    line-height: 30px;
+}
+
+.ic-joining h2:focus {
+    outline: none;
+}
+
+.ic-joining-place {
+    color: var(--text-muted);
+    font-size: 14px;
+}
+
+.ic-joining progress {
+    overflow: hidden;
+    width: 100%;
+    height: 4px;
+    border: 0;
+    border-radius: 2px;
+    appearance: none;
+}
+
+.ic-joining progress::-webkit-progress-bar {
+    background: var(--background-surface-highest, #4e5058);
+}
+
+.ic-joining progress::-webkit-progress-value {
+    background: var(--brand-500);
+}
+
+.ic-joining-channels {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    max-height: 260px;
+    margin: 0;
+    padding: 0;
+    overflow-y: auto;
+    list-style: none;
+}
+
+.ic-joining-channels > li {
+    padding: 4px 10px;
+    border-radius: var(--radius-sm, 8px);
+    background: var(--background-surface-high);
+}
+
+.ic-joining-buttons {
+    display: flex;
+    gap: 8px;
+}
+
+.ic-joining-buttons > span {
+    flex: 1;
+}

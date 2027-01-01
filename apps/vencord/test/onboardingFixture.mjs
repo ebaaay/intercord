@@ -45,11 +45,11 @@ export function createHost(own = newcomer, asked = setup) {
 }
 
 // The whole community view. Only Discord, the channel list and the transcript are stand-ins.
-export async function openCommunity(host, { address = "host.test", capability = { guildId: "9" }, more, globals, stubs, wait = true } = {}) {
-    const ui = createRuntime({ globals }), shown = {}, badges = [], notices = [];
+export async function openCommunity(host, { address = "host.test", capability = { guildId: "9" }, more, globals, stubs, visit = "now", wait = true, commit } = {}) {
+    const ui = createRuntime({ globals, commit }), shown = {}, badges = [], notices = [];
     const state = { channels, unread: new Set(), mentions: new Map() };
     const session = {
-        visit: "now", memberId: alice, domain: "host.test", origin: "https://host.test", id: "retro", check() {}, disconnect: assert.fail, renamed() {},
+        visit, memberId: alice, domain: "host.test", origin: "https://host.test", id: "retro", check() {}, disconnect: assert.fail, renamed() {},
         onboarding: action => host.onboarding(action)
     };
     const directory = () => ({
@@ -65,7 +65,7 @@ export async function openCommunity(host, { address = "host.test", capability = 
         useReadState: () => ({ loaded: true, unread: state.unread, mentions: state.mentions, muted: new Set(), pinned: new Set(), markRead() {}, beginDelete: () => () => {} }),
         directoryLive: { watchDirectory: () => new Promise(resolve => notices.push(resolve)), nextDirectoryUpdate: () => new Promise(resolve => notices.push(resolve)), unwatchDirectory() {} },
         createDirectoryRefresh: (_source, _load, apply) => ({ refresh: () => apply(directory(), directory()), stop() {} }), reconcileDirectory: (_started, _server, next) => next,
-        ...stubs
+        ...typeof stubs === "function" ? stubs(ui) : stubs
     });
     ui.render(Session, { reads: new Map(), address, accountId: "1", sidebar: {}, session });
     if (wait) await ui.settle();

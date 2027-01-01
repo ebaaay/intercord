@@ -1,6 +1,7 @@
 import "./community.css";
 
 import { Button } from "@components/Button";
+import ErrorBoundary from "@components/ErrorBoundary";
 import { ReactDOM, useEffect, useLayoutEffect, useMemo, useRef, useState } from "@webpack/common";
 import type { KeyboardEvent, MouseEvent } from "react";
 
@@ -9,9 +10,10 @@ import { type Reads, useMemberReads } from "./memberReads";
 import { setUnreadBadge } from "./unreadBadge";
 import { trackLastChannel, unattended, useReadState } from "./readState";
 import { GuildSidebar } from "./GuildSidebar";
+import { JoiningQuestions } from "./JoiningQuestions";
 import { GuildChannels } from "./GuildChannels";
-import { browseTitle, ChannelsAndRoles } from "./ChannelsAndRoles";
-import { createOnboardingState, joiningQuestions, listedChannels, type OnboardingView, waiting } from "./onboardingState";
+import { answerText, browseTitle, ChannelsAndRoles } from "./ChannelsAndRoles";
+import { createOnboardingState, joiningQuestions, keepStarted, listedChannels, type OnboardingView, startedAnswers, waiting, withAnswers, wishesNow } from "./onboardingState";
 import { PageTitle } from "./PageTitle";
 import { ServerHeader } from "./ServerHeader";
 import { offerModeration } from "./ModerationMenu";
@@ -180,13 +182,58 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
     const inList = (channels: Channel[]) => channels.find(({ id }) => listedNow.current?.has(id)) ?? channels[0];
     const offersBrowse = !!onboarding?.own?.enabled;
     const [browsing, setBrowsing] = useState(false);
-    const browsed = browsing && offersBrowse;
     // Whether somebody chose the open channel. Otherwise it has to be one of the list.
     const picked = useRef(false);
+    // Whoever leaves the questions after joining finds them again above the channels.
+    // Undecided until they are there, which can be after the community has opened.
+    const [left, setLeft] = useState<boolean>();
+    const waits = waiting(onboarding);
+    const asking = waits && !(left ?? (picked.current || leftBefore()));
     useLayoutEffect(() => {
-        if (!onboarding?.settled || picked.current) return;
-        picked.current = true;
-        setView(current => current?.channel && listedNow.current && !listedNow.current.has(current.channel.id)
+        if (!waits) setLeft(left => left || undefined);
+        else if (left === undefined && asking) setLeft(false);
+        else if (left === undefined) leaveQuestions(true);
+    }, [waits]);
+    // A required question is asked again in each visit, and once in each.
+    function leftBefore() {
+        const visit = startedAnswers({ accountId, address })?.left;
+        return !!visit && (visit === session?.visit || !joiningQuestions(onboarding!).some(({ required }) => required));
+    }
+    const browsed = browsing && offersBrowse && !asking;
+    // Somebody asked for the open channel, as with a click on an alert. The questions can wait.
+    const wanted = useRef(false);
+    function leaveForChannel() {
+        wanted.current = true;
+        leaveQuestions(true);
+    }
+    // Whoever uses the open channel has chosen it as well. An open thread keeps its
+    // text, and a message that is being edited its own, only while the channel is there.
+    const used = () => { if (!asking) picked.current = true; };
+    function leaveQuestions(away: boolean) {
+        const { chosen, step } = startedAnswers({ accountId, address }) ?? { chosen: [], step: 0 };
+        keepStarted({ accountId, address }, { chosen, step, left: away ? session?.visit : undefined });
+        setLeft(away);
+        if (!away) picked.current = false;
+        setBrowsing(false);
+    }
+    // Afterwards the member is in a channel of their list, whoever answered and where.
+    const wasAsking = useRef(false);
+    useLayoutEffect(() => {
+        if (wasAsking.current && !asking) setView(current => {
+            if (!current?.channel) return current;
+            const channel = !wanted.current && listedNow.current && !listedNow.current.has(current.channel.id) ? inList(current.server.channels) : current.channel;
+            chosen.current = channel.id;
+            return channel === current.channel ? { ...current } : { ...current, channel };
+        });
+        wasAsking.current = asking;
+        if (asking) wanted.current = false;
+        if (onboarding?.own && !onboarding.own.pending) keepStarted({ accountId, address });
+    }, [asking, onboarding?.own?.pending]);
+    const placed = useRef(false);
+    useLayoutEffect(() => {
+        if (!onboarding?.settled || placed.current) return;
+        placed.current = true;
+        if (!picked.current) setView(current => current?.channel && listedNow.current && !listedNow.current.has(current.channel.id)
             ? { ...current, channel: inList(current.server.channels) } : current);
     }, [onboarding?.settled]);
     // Without a question there is nothing to ask, and the community learns that once.
@@ -229,9 +276,9 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
         }).catch(() => {});
     };
     // Nobody sees the channel behind another page.
-    const visibleChannel = browsed ? undefined : channel;
-    const now = useRef({ read, channel: visibleChannel });
-    now.current = { read, channel: visibleChannel };
+    const visibleChannel = browsed || asking ? undefined : channel;
+    const now = useRef({ read, channel: visibleChannel, asking });
+    now.current = { read, channel: visibleChannel, asking };
     const alerts = useMemo(() => session && createMentionAlerts({
         async read(id) {
             const server = visible.current;
@@ -537,11 +584,12 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
     useEffect(() => {
         if (!loaded) return;
         const go = () => {
-            const wanted = takeChannel(accountId, address), next = visible.current?.channels.find(({ id }) => id === wanted);
+            const id = takeChannel(accountId, address), next = visible.current?.channels.find(channel => channel.id === id);
             if (!next) return;
             chosen.current = next.id;
             picked.current = true;
             setBrowsing(false);
+            if (now.current.asking) leaveForChannel();
             // The alert was about a message of the channel, which its thread covers.
             if (next.id === now.current.channel?.id) leaveThread.current();
             setView(current => current && { ...current, channel: current.server.channels.find(({ id }) => id === next.id) ?? current.channel });
@@ -583,6 +631,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
         chosen.current = next.id;
         picked.current = true;
         setBrowsing(false);
+        if (now.current.asking) leaveForChannel();
         setView(current => current && { ...current, channel: current.server.channels.find(c => c.id === next.id) ?? current.channel });
     }), [address]);
 
@@ -638,17 +687,18 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
         {ReactDOM.createPortal(<GuildSidebar guildId={ids.guild} name={server?.name ?? address} onMenu={onMenu} onKeyDown={navigateChannels}
             header={<ServerHeader guildId={ids.guild} name={server?.name ?? address} description={server?.branding?.description}
                 onMenu={onMenu} onInvite={onInvite} />}
-            list={channel && server && settled && <GuildChannels ids={ids} address={address} onInvite={onInvite} read={read}
+            list={channel && server && settled && !asking && <GuildChannels ids={ids} address={address} onInvite={onInvite} read={read}
                 channels={server.channels} categories={server.categories} selected={visibleChannel?.id ?? ""} listed={inSidebar} newThreads={new Set(threadNews.values())}
                 accountId={accountId} members={server.members}
-                browse={offersBrowse ? { label: browseTitle(onboarding), selected: browsed, waiting: waiting(onboarding), open() {
+                browse={offersBrowse ? { label: browseTitle(onboarding), selected: browsed, waiting: waits, open() {
                     chosen.current = channel.id;
                     setBrowsing(true);
                 } } : undefined}
                 manage={session && server.can?.manageChannels
                     ? target => settings.current && openSettings(settings.current, "channels", target) : undefined}
                 select={choose} />} />, sidebar)}
-        <div className="ic-community" ref={page} onKeyDownCapture={event => {
+        <div className="ic-community" ref={page} onClickCapture={used} onBeforeInputCapture={used} onInputCapture={used} onDropCapture={used} onKeyDownCapture={event => {
+        used();
         scrollPage(event);
         if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f") {
             const field = event.currentTarget.querySelector<HTMLInputElement>(".ic-search input");
@@ -660,8 +710,14 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
             }
         }
     }}>
-            {browsed && server && onboarding?.onboarding && onboardingState.current
-                ? <ChannelsAndRoles server={server} view={onboarding} state={onboardingState.current} emoji={emoji} open={choose} />
+            {asking && server && onboarding?.onboarding ? <ErrorBoundary noop onError={() => leaveQuestions(true)}><JoiningQuestions name={server.name} setup={onboarding.onboarding} channels={server.channels} emoji={emoji}
+                start={startedAnswers({ accountId, address })} keep={(chosen, step) => keepStarted({ accountId, address }, { chosen, step })} leave={() => leaveQuestions(true)}
+                finish={async answers => {
+                    const result = await onboardingState.current?.answer((setup, own) => withAnswers(setup.questions, wishesNow(own), answers));
+                    return result && result.state !== "answered" ? answerText(result) : undefined;
+                }} /></ErrorBoundary>
+                : browsed && server && onboarding?.onboarding && onboardingState.current
+                ? <ChannelsAndRoles server={server} view={onboarding} state={onboardingState.current} emoji={emoji} open={choose} resume={() => leaveQuestions(false)} />
                 : settled && view && server && channel && draftKey && owner ? channel.type === "forum"
                 ? <ForumConversation key={draftKey} room={{ ids, server, address, channel, session, emoji, refreshDirectory,
                     forumRefresh,

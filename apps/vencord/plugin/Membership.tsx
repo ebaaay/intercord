@@ -32,6 +32,7 @@ import type { AutoModSave } from "./membershipAutoMod";
 import type { AuditPage, AuditQuery } from "./membershipAudit";
 import type { BanPage, ModerationAction, ModerationResult } from "./membershipModeration";
 import type { ExpressionAction, ExpressionResult, PictureAnswer, PictureName } from "./expressions";
+import { dropStarted } from "./onboardingState";
 import type { OnboardingAction, OnboardingResult } from "./onboarding";
 import type { IconResult } from "./membershipIcon";
 import type { CommunitySettings, SettingsResult, SettingsValues } from "./membershipSettings";
@@ -587,6 +588,8 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
     }
 
     async function exchange(host: Destination, joining?: string, invite?: string, alias?: string) {
+        // Whoever joins again is asked again.
+        if (joining) dropStarted(place => place.accountId === accountId && place.address === address);
         admissionFocus?.cancel();
         admissionFocus = beginFocus?.({ accountId, address, visit, origin: host.origin, id: host.id });
         const screen = joining
