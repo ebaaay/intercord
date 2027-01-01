@@ -28,11 +28,6 @@ export const IMPLEMENTED = [
 // What the milestone also needs and no run shows. Each one keeps it from being accepted. To implement one, move its name
 // to its group below, add its function and add a fault that it catches.
 export const NOT_IMPLEMENTED = [
-    "a_client_offering_direct_candidates_stays_relayed",
-    "a_call_works_over_turn_with_tls_on_tcp",
-    "a_network_change_keeps_the_call",
-    "a_long_call_stays_up",
-    "a_renewed_session_keeps_the_call",
     // The host never stores a sign-in, so a restart of the gateway or its worker ends them all, and the member has to sign
     // in again before the call can go on. The group "restarts" checks that. Without a new sign-in nobody comes back.
     "client_comes_back_by_itself_after_a_restart_of_the_real_gateway"
@@ -107,6 +102,22 @@ export const ACCEPTANCE = {
         "sfu_closes_every_seat_after_losing_the_gateway",
         "a_gateway_restart_ends_the_call_and_a_sign_in_brings_it_back",
         "a_worker_restart_ends_the_call_and_a_sign_in_brings_it_back"
+    ],
+    // The ways between the clients and the host
+    network: [
+        "a_client_offering_direct_candidates_stays_relayed",
+        "a_call_works_over_turn_with_tls_on_tcp",
+        "a_network_change_keeps_the_call",
+        "packet_loss_and_jitter_leave_the_call_audible",
+        "a_silent_member_keeps_the_call",
+        "client_reconnects_by_itself_after_an_sfu_restart",
+        "client_reconnects_by_itself_after_a_coturn_restart",
+        "a_call_works_through_https_with_a_checked_certificate"
+    ],
+    // One call for 16 minutes
+    long: [
+        "a_long_call_stays_up",
+        "a_renewed_session_keeps_the_call"
     ]
 };
 
