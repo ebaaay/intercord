@@ -58,6 +58,7 @@ mod thread_members;
 mod upgrade;
 mod verify;
 mod voice;
+mod webhooks;
 mod wire;
 mod wire_ids;
 mod word_filter;
@@ -227,6 +228,7 @@ const FEATURES: &[Feature] = &[
     thread_members::FEATURE,
     upgrade::FEATURE,
     voice::FEATURE,
+    webhooks::FEATURE,
 ];
 
 /// How `run_port` ended.

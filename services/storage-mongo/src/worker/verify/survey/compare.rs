@@ -11,7 +11,9 @@ use crate::worker::{
     polls::{POLLS, VOTES},
     search_index,
     thread_members::{MAX_IN_THREAD, MEMBERS},
-    upgrade, MAX_MEMBERS,
+    upgrade,
+    webhooks::{Version, MAX_WEBHOOKS, WEBHOOKS},
+    MAX_MEMBERS,
 };
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use intercord_storage::{
@@ -75,6 +77,7 @@ impl Survey<'_> {
             self.bans(),
             self.profiles(),
             self.invites(),
+            self.webhooks(),
             self.messages(),
             self.message_log(),
             self.reactions(),
@@ -165,6 +168,14 @@ impl Survey<'_> {
                 found.push((
                     "message_pins",
                     "pins that an older worker left when it deleted their message",
+                ));
+            }
+        }
+        for webhook in &self.webhooks {
+            if self.is_removed(&webhook.version.channel) {
+                found.push((
+                    WEBHOOKS,
+                    "webhooks that an older worker left when it removed their channel",
                 ));
             }
         }
@@ -673,6 +684,73 @@ impl Survey<'_> {
                 problems.push(("audit", "new invites that are missing"));
             }
         }
+        problems
+    }
+
+    fn is_removed(&self, channel: &str) -> bool {
+        let name = self.names.get(channel);
+        name.is_some_and(|name| self.removed.contains_key(name))
+    }
+
+    /// Every change of a webhook is in the audit history, but only the removal
+    /// of its channel says that it ended with it. The times of two requests do
+    /// not say which came first. But each one names what it changed, so all
+    /// versions but the last one were made as often as they were replaced.
+    fn webhooks(&self) -> Vec<Problem> {
+        const LOST: Problem = ("audit", "changes of webhooks that are missing");
+        let mut problems = Vec::new();
+        let mut versions: HashMap<&str, HashMap<(&str, &str), i32>> = HashMap::new();
+        fn named(version: &Version) -> (&str, &str) {
+            (&version.channel, &version.name)
+        }
+        for (id, before, after) in &self.webhook_edits {
+            let known = versions.entry(id).or_default();
+            for (version, step) in [(before, -1), (after, 1)] {
+                if let Some(version) = version {
+                    *known.entry(named(version)).or_default() += step;
+                }
+            }
+        }
+        let mut stored = HashSet::new();
+        let mut in_channel: HashMap<&str, usize> = HashMap::new();
+        for webhook in &self.webhooks {
+            stored.insert(webhook.id.as_str());
+            *in_channel.entry(&webhook.version.channel).or_default() += 1;
+            let creator = self.names.get(&webhook.creator);
+            if !creator.is_some_and(|name| self.people.contains_key(name)) {
+                problems.push((WEBHOOKS, "webhooks by an unknown member"));
+            }
+            let Some(known) = versions.get(webhook.id.as_str()) else {
+                problems.push(LOST);
+                continue;
+            };
+            if known.values().all(|count| *count == 0) {
+                // A renewal counts nothing, so the row that made it may be lost.
+                let mut edits = self.webhook_edits.iter();
+                let deleted = edits.any(|(id, _, after)| *id == webhook.id && after.is_none());
+                problems.push(if deleted {
+                    (WEBHOOKS, "webhooks that were deleted")
+                } else {
+                    LOST
+                });
+            } else if known.get(&named(&webhook.version)) != Some(&1)
+                || (self.webhook_makers.get(&webhook.id))
+                    .is_some_and(|maker| *maker != webhook.creator)
+            {
+                problems.push((WEBHOOKS, "webhooks that differ from the audit history"));
+            }
+        }
+        for (id, known) in &versions {
+            if known.values().any(|count| *count < 0) {
+                problems.push(LOST);
+            }
+            let mut last = known.iter().filter(|(_, count)| **count > 0);
+            if !stored.contains(id) && last.any(|((channel, _), _)| !self.is_removed(channel)) {
+                problems.push((WEBHOOKS, "webhooks that are missing"));
+            }
+        }
+        let full = in_channel.values().filter(|count| **count > MAX_WEBHOOKS);
+        problems.extend(full.map(|_| (WEBHOOKS, "channels with more than 15 webhooks")));
         problems
     }
 
