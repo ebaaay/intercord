@@ -21,6 +21,7 @@ import { LockIcon } from "./ThreadList";
 import { ThreadMemberList } from "./ThreadMembers";
 import { useThreadRemoval } from "./ThreadRemoval";
 import { unclearChange, useThreadMembers } from "./threadMemberChanges";
+import { closingChoices, hideAfter } from "./threadClosing";
 import { mayCloseThread, mayManageThread, mayWriteInThreads } from "./threadRights";
 import { useThread, useThreadUpdate } from "./threadView";
 import { Transcript } from "./Transcript";
@@ -121,6 +122,10 @@ export function ThreadConversation({ room, opened, expanded, toggle, back, lost,
                     action={() => apply({ locked: !thread.locked })} />}
                 {manage && thread.invitable !== undefined && <Menu.MenuCheckboxItem id="toggle-thread-invitable" label={discordText("s2rpNf", "Anyone can invite")}
                     checked={thread.invitable} action={() => apply({ invitable: !thread.invitable })} />}
+                {close && server.threadAutoArchive && <Menu.MenuItem id="thread-auto-archive" label={hideAfter()}>
+                    {closingChoices().map(({ value, label }) => <Menu.MenuRadioItem key={value} id={`thread-auto-archive-${value}`} group="thread-auto-archive"
+                        label={label} checked={thread.autoArchive === value} action={() => { if (thread.autoArchive !== value) apply({ autoArchive: value }); }} />)}
+                </Menu.MenuItem>}
             </Menu.MenuGroup>}
         </ThreadMenu>}
     </ThreadHeader>;

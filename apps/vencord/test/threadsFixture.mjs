@@ -14,11 +14,12 @@ export const refused = new Error("Error invoking remote method: Error: Unexpecte
 // The parts of Discord are plain elements here, and the message box sends as the real one does.
 export function threads({ server, session, room: more, channel, answers = {}, stubs } = {}) {
     let clock = 0;
-    const timers = new Set();
+    const timers = new Set(), once = new Map();
     const document = { hidden: false, activeElement: null, querySelector: () => null, addEventListener() {}, removeEventListener() {}, getElementById: () => null };
     document.body = document.activeElement;
-    const ui = createRuntime({ globals: { document, performance: { now: () => clock },
-            setInterval: (run, ms) => { const timer = { run, ms }; timers.add(timer); return timer; }, clearInterval: timer => timers.delete(timer) } }), { element } = ui;
+    const ui = createRuntime({ globals: { Date, document, performance: { now: () => clock },
+            setInterval: (run, ms) => { const timer = { run, ms }; timers.add(timer); return timer; }, clearInterval: timer => timers.delete(timer),
+            setTimeout: (run, ms) => { const key = {}; once.set(key, { run, ms }); return key; }, clearTimeout: key => once.delete(key) } }), { element } = ui;
     const calls = [], toasts = [], watching = [];
     const lists = { private: [], public: [], "private-older": [], "public-older": [] };
     const call = (name, fallback) => async (...args) => {
@@ -48,7 +49,8 @@ export function threads({ server, session, room: more, channel, answers = {}, st
         Popout: Object.assign(({ shouldShow, renderPopout, children }) => [shouldShow && renderPopout({ closePopout() {} }), [children].flat()[0]({}, {})], { Animation: {} }),
         Menu: Object.assign({}, {
             Menu: ({ children }) => children, MenuGroup: ({ children }) => children,
-            MenuItem: ({ label, action }) => element("button", { onClick: action }, label),
+            MenuItem: ({ label, action, children }) => children ? element("div", { role: "group", "aria-label": label }, children) : element("button", { onClick: action }, label),
+            MenuRadioItem: ({ label, checked, action }) => element("button", { "aria-checked": checked, onClick: action }, label),
             MenuCheckboxItem: ({ label, checked, action }) => element("button", { "aria-checked": checked, onClick: action }, label)
         }),
         findComponentByCodeLazy: () => ({ label, checked, onChange }) => element("button", { "aria-checked": checked, onClick: () => onChange(!checked) }, label),
@@ -103,6 +105,15 @@ export function threads({ server, session, room: more, channel, answers = {}, st
         // What runs every so many milliseconds runs once.
         async every(ms) {
             for (const timer of timers) if (timer.ms === ms) timer.run();
+            await ui.settle();
+        },
+        // The reads that wait for a time, with how long they wait.
+        waits: () => [...once.values()].map(({ ms }) => ms).sort((a, b) => a - b),
+        async due(ms) {
+            for (const [key, timer] of once) if (timer.ms === ms) {
+                once.delete(key);
+                timer.run();
+            }
             await ui.settle();
         },
         async refresh(idle) {

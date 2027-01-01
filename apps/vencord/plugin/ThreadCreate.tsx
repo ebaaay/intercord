@@ -10,17 +10,19 @@ import { chat } from "./discordParts";
 import { discordText } from "./discordText";
 import { type Draft, NoRoom, refusedByHost } from "./draft";
 import { type ForumThread, forumTitle } from "./forum";
+import { Choice } from "./Invites";
 import { MemberList } from "./MemberList";
 import { forumMemberName } from "./memberProfile";
 import { mentionWire, messageText } from "./mentions";
 import { createThread, ThreadIcon } from "./MessageThread";
 import { unlessLimited } from "./rateLimit";
+import { closingChoices, hideAfter } from "./threadClosing";
 import { mayStartPrivate, mayStartPublic } from "./threadRights";
 import { ThreadHeader, useThreadRoom, type ThreadViewProps } from "./ThreadConversation";
 
 const Checkbox: ComponentType<{ checked: boolean; disabled?: boolean; label: string; onChange: (checked: boolean) => void; }> = findComponentByCodeLazy('"data-mana-component":"checkbox"');
 
-export interface NewThread { name: string; isPrivate: boolean; }
+export interface NewThread { name: string; isPrivate: boolean; autoArchive: number; }
 // The message that a thread starts from, and the name that it gets without another.
 export interface ThreadSource { message: Message; name: string; }
 
@@ -68,11 +70,12 @@ export function ThreadCreate({ room, expanded, toggle, back, draft, update, form
     }
     async function send({ text, picked }: Draft, nonce: string) {
         setProblem(undefined);
-        const { name } = latest.current, isPrivate = !source && latest.current.isPrivate;
+        const { name, autoArchive } = latest.current, isPrivate = !source && latest.current.isPrivate;
         const visibility = isPrivate ? "private" as const : "public" as const;
         try {
             const result = unlessLimited(await ForumApi!.forumPost(address, server.origin, server.id, channel.id,
-                { nonce, title: name.trim() || source?.name || "", tags: [], content: mentionWire(text, picked), visibility, ...source && { source: source.message.id } }, session?.visit));
+                { nonce, title: name.trim() || source?.name || "", tags: [], content: mentionWire(text, picked), visibility, ...source && { source: source.message.id },
+                    ...server.threadAutoArchive && { autoArchive } }, session?.visit));
             // Nobody can start this thread any more, so the text only waits to be copied.
             if (result === "taken" || result === "missing") {
                 setProblem(result === "taken" ? "This message already has a thread. Go back to open it." : "Original message was deleted.");
@@ -114,6 +117,10 @@ export function ThreadCreate({ room, expanded, toggle, back, draft, update, form
                         }} />
                         {isPrivate && <p className="ic-thread-sub">{discordText("EWXycz", "You can invite new people by @mentioning them.")}</p>}
                     </div>}
+                    {server.threadAutoArchive && <Choice label={hideAfter()} options={closingChoices()} value={form.autoArchive} disabled={!!sending} change={autoArchive => {
+                        change({ autoArchive });
+                        update(another);
+                    }} />}
                 </div>
             </ScrollerAuto>
             {problem && <div className="ic-status" role="alert">{problem}</div>}

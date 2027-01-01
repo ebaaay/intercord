@@ -51,7 +51,7 @@ test("a page is asked for the threads of its messages, and only a public one of 
     assert.deepEqual(member.community.messageThreads, { version: 1 });
     for (const more of [{}, { autoArchive: 1440 }]) {
         answer = history(source(7, { thread: mine({ sourceId: "msg-7", ...more }) }));
-        assert.deepEqual((await member.history()).messages[0].thread, mine({ sourceId: "msg-7" }));
+        assert.deepEqual((await member.history()).messages[0].thread, mine({ sourceId: "msg-7", ...more }));
     }
     answer = history(source());
     assert.equal("thread" in (await member.history()).messages[0], false);

@@ -31,6 +31,8 @@ export interface ForumThread {
     // The message that a public thread of a text or announcement channel started from,
     // where the host says it.
     sourceId?: string;
+    // After so many minutes without activity it closes, on hosts that do that.
+    autoArchive?: number;
     createdAt: string;
     activityAt: string;
 }
@@ -82,6 +84,7 @@ export interface ForumPostInput {
     visibility?: ForumVisibility;
     invitable?: boolean;
     source?: string;
+    autoArchive?: number;
 }
 
 export interface ForumReplyInput {
@@ -95,6 +98,7 @@ export interface ForumUpdateInput {
     locked?: boolean;
     archived?: boolean;
     invitable?: boolean;
+    autoArchive?: number;
 }
 
 const memberIdPattern = /^m_[A-Za-z0-9_-]{43}$/;
@@ -206,9 +210,17 @@ export function parseForumConfig(doc: unknown): ForumConfig {
     return { guidelines, tags };
 }
 
+// Discord's choices for how long a quiet thread stays open.
+export const ARCHIVE_MINUTES = [60, 1440, 4320, 10080] as const;
+
+function archiveMinutes(value: unknown) {
+    if (!ARCHIVE_MINUTES.some(minutes => minutes === value)) throw new Error("Invalid thread duration");
+    return value as number;
+}
+
 export function parseForumThread(doc: unknown): ForumThread {
-    const invitable = record(doc) && Object.hasOwn(doc, "invitable");
-    if (!record(doc) || Object.keys(doc).length !== (invitable ? 13 : 12) || !("id" in doc) || !("channelId" in doc) ||
+    const invitable = record(doc) && Object.hasOwn(doc, "invitable"), closes = record(doc) && Object.hasOwn(doc, "autoArchive");
+    if (!record(doc) || Object.keys(doc).length !== 12 + Number(invitable) + Number(closes) || !("id" in doc) || !("channelId" in doc) ||
         !("title" in doc) || !("authorId" in doc) || !("tags" in doc) || !("starterId" in doc) ||
         !("pinned" in doc) || !("locked" in doc) || !("archived" in doc) || !("visibility" in doc) ||
         !("createdAt" in doc) || !("activityAt" in doc)) throw new Error("Invalid forum thread");
@@ -217,6 +229,7 @@ export function parseForumThread(doc: unknown): ForumThread {
         authorId: memberId(doc.authorId), tags: idList(doc.tags, maxTags), starterId: messageId(doc.starterId),
         pinned: doc.pinned, locked: doc.locked, archived: doc.archived, visibility: forumVisibility(doc.visibility),
         ...invitable && { invitable: doc.invitable },
+        ...closes && { autoArchive: archiveMinutes(doc.autoArchive) },
         createdAt: timestamp(doc.createdAt), activityAt: timestamp(doc.activityAt)
     };
     if (typeof thread.pinned !== "boolean" || typeof thread.locked !== "boolean" || typeof thread.archived !== "boolean" ||
@@ -237,9 +250,8 @@ export function channelMessageId(value: unknown) {
 // The thread below a message of the channel. Private ones never start from a message.
 export function parseMessageThread(doc: unknown, messageId: string): ForumThread {
     if (!record(doc)) throw new Error("Invalid message thread");
-    const { sourceId, autoArchive, ...rest } = doc, thread = parseForumThread(rest);
-    if (channelMessageId(sourceId) !== messageId || thread.visibility !== "public" || thread.tags.length || thread.pinned ||
-        "autoArchive" in doc && ![60, 1440, 4320, 10080].includes(autoArchive as number)) throw new Error("Invalid message thread");
+    const { sourceId, ...rest } = doc, thread = parseForumThread(rest);
+    if (channelMessageId(sourceId) !== messageId || thread.visibility !== "public" || thread.tags.length || thread.pinned) throw new Error("Invalid message thread");
     return { ...thread, sourceId: messageId };
 }
 
@@ -338,8 +350,8 @@ export function parseForumPostBody(doc: unknown): ForumPostInput {
         throw new Error("Invalid forum post");
     }
     const keys = Object.keys(doc);
-    if (keys.length < 4 || keys.length > 7 ||
-        keys.some(key => !["nonce", "title", "tags", "content", "visibility", "invitable", "source"].includes(key))) {
+    if (keys.length < 4 || keys.length > 8 ||
+        keys.some(key => !["nonce", "title", "tags", "content", "visibility", "invitable", "source", "autoArchive"].includes(key))) {
         throw new Error("Invalid forum post");
     }
     const post: ForumPostInput = {
@@ -355,6 +367,7 @@ export function parseForumPostBody(doc: unknown): ForumPostInput {
         if (post.visibility === "private") throw new Error("Invalid forum post");
         post.source = channelMessageId(doc.source);
     }
+    if ("autoArchive" in doc) post.autoArchive = archiveMinutes(doc.autoArchive);
     return post;
 }
 
@@ -368,8 +381,8 @@ export function parseForumReplyBody(doc: unknown): ForumReplyInput {
 export function parseForumUpdateBody(doc: unknown): ForumUpdateInput {
     if (!record(doc) || !("nonce" in doc)) throw new Error("Invalid forum update");
     const keys = Object.keys(doc);
-    if (keys.length < 2 || keys.length > 5 ||
-        keys.some(key => !["nonce", "pinned", "locked", "archived", "invitable"].includes(key))) {
+    if (keys.length < 2 || keys.length > 6 ||
+        keys.some(key => !["nonce", "pinned", "locked", "archived", "invitable", "autoArchive"].includes(key))) {
         throw new Error("Invalid forum update");
     }
     const update: ForumUpdateInput = { nonce: identifier(doc.nonce) };
@@ -378,6 +391,7 @@ export function parseForumUpdateBody(doc: unknown): ForumUpdateInput {
         if (typeof doc[key] !== "boolean") throw new Error("Invalid forum update");
         update[key] = doc[key];
     }
+    if ("autoArchive" in doc) update.autoArchive = archiveMinutes(doc.autoArchive);
     return update;
 }
 
@@ -479,6 +493,7 @@ export function parseForumPostAck(doc: unknown, input: ForumPostInput & { channe
     const starter = parseForumMessage(doc.starter);
     if (thread.channelId !== input.channelId || thread.title !== input.title ||
         thread.visibility !== (input.visibility ?? "public") || input.invitable !== undefined && thread.invitable !== input.invitable || thread.authorId !== input.memberId ||
+        input.autoArchive !== undefined && thread.autoArchive !== input.autoArchive ||
         starter.id !== thread.starterId || starter.authorId !== input.memberId ||
         starter.content !== input.content || starter.createdAt !== thread.createdAt) {
         throw new Error("Invalid forum post response");
@@ -513,7 +528,8 @@ export function parseForumUpdateAck(doc: unknown, input: ForumUpdateInput & { th
         input.pinned !== undefined && thread.pinned !== input.pinned ||
         input.locked !== undefined && thread.locked !== input.locked ||
         input.archived !== undefined && thread.archived !== input.archived ||
-        input.invitable !== undefined && thread.invitable !== input.invitable) {
+        input.invitable !== undefined && thread.invitable !== input.invitable ||
+        input.autoArchive !== undefined && thread.autoArchive !== input.autoArchive) {
         throw new Error("Invalid forum update response");
     }
     return { thread };
@@ -528,7 +544,8 @@ export function parseMemberForumRequest(communityId: string, method: string, pat
     if (typeof communityId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(communityId) || typeof path !== "string") return;
     const base = `/v1/communities/${communityId}/`;
     if (!path.startsWith(base)) return;
-    const rest = path.slice(base.length);
+    // Every route that answers with threads takes this, always as the last one.
+    const rest = path.slice(base.length).replace(/[?&]autoArchive=true$/, "");
     if (method === "GET") {
         if (body !== undefined) return;
         const list = /^forums\/([A-Za-z0-9_-]{1,128})\/threads(?:\?([^#]*))?$/.exec(rest);

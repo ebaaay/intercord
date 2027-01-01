@@ -1099,9 +1099,12 @@ export function createChat(connect: (address: string) => Connection) {
         const news = channel?.type === "announcement" && !!directory.messageThreads;
         const inText = news || channel?.type === "text" && !!directory.privateThreads;
         if (!channel || !inText && (channel.type !== "forum" || !channel.forum)) throw new Error("Unknown forum channel");
+        const closes = inText && !!directory.threadAutoArchive;
+        // Only who asks is told after how long a thread closes.
+        const asking = (path: string) => closes ? path + (path.includes("?") ? "&" : "?") + "autoArchive=true" : path;
         const fits = (thread: ForumThread) => thread.channelId === channel.id &&
             (thread.invitable !== undefined) === (inText && thread.visibility === "private") && !(inText && (thread.tags.length || thread.pinned)) &&
-            !(news && thread.visibility === "private");
+            !(news && thread.visibility === "private") && (thread.autoArchive === undefined || closes);
         const host = new URL(directory.origin).hostname;
         const base = `/v1/communities/${id}`;
         async function read<T>(path: string, parse: (doc: unknown) => T, errorLabel: string) {
@@ -1182,7 +1185,7 @@ export function createChat(connect: (address: string) => Connection) {
                 const query = parseForumListOptions(options ?? {});
                 if (inText && query.tag !== undefined) throw new Error("Invalid forum query");
                 if (query.archived === true && !inText && channel.canModerate !== true) throw new Error("Moderator permission required");
-                const result = await read(`${base}/forums/${channel.id}/threads${forumListQuery(query)}`,
+                const result = await read(asking(`${base}/forums/${channel.id}/threads${forumListQuery(query)}`),
                     parseForumList, "Forum request failed");
                 if (result === "revoked") return result;
                 const archived = query.archived === true;
@@ -1201,8 +1204,8 @@ export function createChat(connect: (address: string) => Connection) {
                 if (before !== undefined && !directory.forumPagination) throw new Error("Forum pages unavailable");
                 const path = `${base}/threads/${threadId}`;
                 try {
-                    if (!directory.forumPagination) return bound(await read(path, parseForumThreadDetail, "Forum request failed"), threadId);
-                    return bound(await read(path + "?limit=50" + (before === undefined ? "" : `&cursor=${cursor}`),
+                    if (!directory.forumPagination) return bound(await read(asking(path), parseForumThreadDetail, "Forum request failed"), threadId);
+                    return bound(await read(asking(path + "?limit=50" + (before === undefined ? "" : `&cursor=${cursor}`)),
                         doc => parseForumThreadPage(doc, before), "Forum request failed"), threadId);
                 } catch (error) {
                     const cause = error instanceof Error ? error.cause : undefined;
@@ -1218,7 +1221,8 @@ export function createChat(connect: (address: string) => Connection) {
                 ready(channel.canPost);
                 if (inText ? body.tags.length : body.invitable !== undefined) throw new Error("Invalid forum post");
                 if (body.source === undefined ? news : !inText || !directory.messageThreads) throw new Error("Invalid thread source");
-                return write(`${base}/forums/${channel.id}/threads`, "POST", body, doc =>
+                if (body.autoArchive !== undefined && !closes) throw new Error("Invalid forum post");
+                return write(asking(`${base}/forums/${channel.id}/threads`), "POST", body, doc =>
                     parseForumPostAck(doc, { ...body, channelId: channel.id, memberId: connection.member!.memberId })).catch(error => {
                     if (inText && error instanceof FullResponse) return "full" as const;
                     // Another thread of this message, or another start with this nonce.
@@ -1231,7 +1235,7 @@ export function createChat(connect: (address: string) => Connection) {
                 if (!parseThreadId(threadId)) return Promise.reject(new Error("Invalid forum thread"));
                 const body = parseForumReplyBody(input);
                 ready(channel.canPost);
-                return write(`${base}/threads/${threadId}/messages`, "POST", body, doc =>
+                return write(asking(`${base}/threads/${threadId}/messages`), "POST", body, doc =>
                     parseForumReplyAck(doc, { ...body, threadId, memberId: connection.member!.memberId }));
             },
             update(threadId: string, input: unknown) {
@@ -1239,8 +1243,8 @@ export function createChat(connect: (address: string) => Connection) {
                 const body = parseForumUpdateBody(input);
                 if (!inText && channel.canModerate !== true) throw new Error("Moderator permission required");
                 ready(true);
-                if ((inText ? body.pinned : body.invitable) !== undefined) throw new Error("Invalid forum update");
-                return write(`${base}/threads/${threadId}`, "PATCH", body, doc => parseForumUpdateAck(doc, { ...body, threadId }));
+                if ((inText ? body.pinned : body.invitable) !== undefined || body.autoArchive !== undefined && !closes) throw new Error("Invalid forum update");
+                return write(asking(`${base}/threads/${threadId}`), "PATCH", body, doc => parseForumUpdateAck(doc, { ...body, threadId }));
             }
         };
     }

@@ -1669,10 +1669,15 @@
 
 .ic-thread-form {
     display: grid;
+
+    /* Discord places the list of a select as if the view around it, which has a
+       container-type, also had layout containment. Chromium no longer does that. */
+    contain: layout;
     gap: 16px;
     padding: 16px;
 }
 
+.ic-thread-form > section,
 .ic-thread-form > [role="group"] {
     display: grid;
     gap: 8px;
