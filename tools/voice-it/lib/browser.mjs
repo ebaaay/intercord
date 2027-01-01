@@ -88,15 +88,17 @@ export class Browser {
 
     #wireCall({ id, open, send, close }) {
         if (open) {
-            const wire = { held: false, ended: false, drop: () => { tell("closed"); wire.ended = true; } };
+            const wire = { held: null, ended: false, drop: () => { tell("closed"); wire.ended = true; } };
             // Frames and closes travel as data. They never become part of the code that runs in the page.
             const tell = (method, ...values) => {
-                if (wire.held || wire.ended) return;
+                if (wire.ended) return;
+                if (wire.held) return wire.held.push([method, ...values]);
                 this.#send("Runtime.callFunctionOn", {
                     functionDeclaration: `function (...values) { this.${method}(...values); }`,
                     objectId: this.#host, arguments: [id, ...values].map(value => ({ value }))
                 }).catch(() => {});
             };
+            wire.tell = tell;
             this.frames = [];
             this.#latest = wire;
             this.#wires.set(id, wire);
@@ -121,7 +123,15 @@ export class Browser {
     }
 
     // From now on the page learns nothing on its current connection, not even that it closed.
-    hold() { if (this.#latest) this.#latest.held = true; }
+    hold() { if (this.#latest) this.#latest.held ??= []; }
+
+    // The page learns everything at once that it missed.
+    release() {
+        const wire = this.#latest;
+        const missed = wire?.held ?? [];
+        if (wire) wire.held = null;
+        for (const call of missed) wire.tell(...call);
+    }
 
     #send(method, params = {}) {
         const id = this.#next += 1;

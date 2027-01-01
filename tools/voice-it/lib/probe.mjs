@@ -6,7 +6,16 @@ export function installProbe() {
     const Native = window.RTCPeerConnection;
     const peers = [];
     const context = new AudioContext();
+    // The checks can move the clock of the page. What is read here keeps the right time.
+    const clock = Date.now.bind(Date);
+    let shift = 0;
+    Date.now = () => clock() + shift;
     const state = window.voiceProbe = { policy: null, microphone: null, peers };
+    // A changed client that does not end its call when the lease does. No other wait of the engine is that long and matters.
+    const wait = window.setTimeout.bind(window);
+    window.setTimeout = (run, ms, ...values) => state.endless && ms > 45_000 ? 0 : wait(run, ms, ...values);
+    state.now = clock;
+    state.shiftClock = ms => { shift = ms; };
     // Every microphone track and every audio element the page ever used.
     const captured = [];
     const elements = [];
@@ -60,10 +69,13 @@ export function installProbe() {
                 analyser.smoothingTimeConstant = 0;
                 const source = context.createMediaStreamSource(element.srcObject);
                 source.connect(analyser);
-                peer.meters.push({ element, source, analyser, samples: [] });
+                peer.meters.push({ element, source, analyser, samples: [], slot: this.getTransceivers().indexOf(event.transceiver) - 1 });
             });
         }
     };
+
+    // For the crowd of a full room, which has too many tracks to measure them all.
+    state.plainPeer = configuration => new Native(configuration);
 
     const wave = new Float32Array(4096);
     const spectrum = new Float32Array(2048);
@@ -87,7 +99,7 @@ export function installProbe() {
                 const below = Math.round(spectrum[loudest] - rest);
                 samples.push({
                     below: Number.isFinite(below) ? below : 120,
-                    at: Date.now(),
+                    at: clock(),
                     db: Math.max(-120, Math.round(100 * Math.log10(power)) / 10),
                     hz: Math.round(loudest * context.sampleRate / analyser.fftSize),
                     clock: context.currentTime
@@ -99,6 +111,9 @@ export function installProbe() {
 
     const current = () => peers.findLast(peer => peer.connection.connectionState !== "closed");
     state.samples = since => (current()?.meters ?? []).map(meter => meter.samples.filter(sample => sample.at >= since));
+    // The same by receive slot.
+    state.slots = since => Array.from({ length: 16 }, (_, slot) =>
+        (current()?.meters ?? []).filter(meter => meter.slot === slot).flatMap(meter => meter.samples.filter(sample => sample.at >= since)));
     state.offered = () => {
         const peer = peers.at(-1);
         return {
