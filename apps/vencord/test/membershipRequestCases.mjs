@@ -52,6 +52,7 @@ export const requests = [
     ["chat", "GET", pins + "?with=stickers"],
     ["chat", "GET", pins + "?with=stickers&before=" + encodeURIComponent("2026-12-01T12:00:00.000Z")],
     ["chat", "GET", scoped + "?since=12.0a&with=reactions,pins,mentions,polls"],
+    ["chat", "GET", scoped + "?since=12.0a&with=polls,stickers,threads,embeds"],
     ["chat", "PUT", polls + "/msg-1/vote", { answers: [1, 10] }],
     ["chat", "PUT", polls + "/msg-1/vote", { answers: [] }],
     ["chat", "POST", polls + "/msg-1/end"],

@@ -52,7 +52,7 @@ function pageQuery(body: unknown, query?: string) {
     if (extras) {
         // Each once and in the order in which chat.ts names them.
         const asked = extras[2].split(",");
-        if (["reactions", "pins", "mentions", "polls", "stickers", "threads"].filter(name => asked.includes(name)).join(",") !== extras[2]) return false;
+        if (["reactions", "pins", "mentions", "polls", "stickers", "threads", "embeds"].filter(name => asked.includes(name)).join(",") !== extras[2]) return false;
         query = extras[1];
     }
     if (query === undefined) return true;

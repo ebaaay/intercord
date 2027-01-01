@@ -8,6 +8,7 @@ import { resolveCommunity } from "./discover";
 import { type Category, DIRECTORY_LIMIT, type DirectoryRights, type DirectoryState, readMemberDirectory } from "./memberDirectory";
 import { type Mentions, parseMentions } from "./mentions";
 import { parsePins, pinTime } from "./membershipPins";
+import { type LinkCard, soundCards } from "./linkCards";
 import { type NewPoll, newPoll, ownChoice, parsePoll, parsePollChange, type Poll, pollChoice, samePoll } from "./membershipPolls";
 import { parseReactions, parseReactors, reactionPath, reactorsPath, removalPath, type Reaction } from "./membershipReactions";
 import { parseMemberChange, parseThreadChanged, parseThreadMembers, parseThreadMembership, type ThreadChange } from "./membershipThreads";
@@ -130,6 +131,8 @@ export interface Message {
     poll?: Poll;
     // Without a text, the content is empty.
     stickers?: SentSticker[];
+    // What the host found behind its first link.
+    embeds?: LinkCard[];
     // The public thread that started from it. Only its ID and title are sure to be current.
     thread?: ForumThread;
 }
@@ -506,7 +509,7 @@ function ascending(ids: string[]) {
     return ids.every((id, i) => i === 0 || memberMessageSequence(ids[i - 1]) < memberMessageSequence(id));
 }
 
-export function parseMessagePage(doc: unknown, before?: bigint, since?: string, reactions = false, pins = false, mentions = false, polls = false, threadsOf?: string, stickers = false): HistoryPage {
+export function parseMessagePage(doc: unknown, before?: bigint, since?: string, reactions = false, pins = false, mentions = false, polls = false, threadsOf?: string, stickers = false, embeds = false): HistoryPage {
     const reacted = (row: unknown) => (reactions ? parseReactedMessage : parseMemberMessage)(row, stickers);
     const bare = (row: unknown): Message => {
         if (threadsOf === undefined || !record(row) || !("thread" in row)) return reacted(row);
@@ -514,10 +517,15 @@ export function parseMessagePage(doc: unknown, before?: bigint, since?: string, 
         if (thread.channelId !== threadsOf) throw new Error("Invalid message thread");
         return { ...message, thread };
     };
+    const linked = (row: unknown): Message => {
+        if (!record(row) || !("embeds" in row)) return bare(row);
+        const { embeds: cards, ...rest } = row;
+        return { ...bare(rest), ...embeds && soundCards(cards) };
+    };
     const plain = (row: unknown): Message => {
-        if (!polls || !record(row) || !("poll" in row)) return bare(row);
+        if (!polls || !record(row) || !("poll" in row)) return linked(row);
         const { poll, ...rest } = row;
-        return { ...bare(rest), poll: parsePoll(poll) };
+        return { ...linked(rest), poll: parsePoll(poll) };
     };
     const base = (row: unknown): Message => {
         if (!mentions || !record(row) || !("mentions" in row)) return plain(row);
@@ -921,9 +929,10 @@ export function createChat(connect: (address: string) => Connection) {
         const memberPolls = memberActions && !!data.memberPolls;
         const memberThreads = memberActions && !!data.messageThreads;
         const memberStickers = memberActions && !!data.memberMessageStickers;
+        const memberCards = memberActions && !!data.linkPreviews;
         const base = `/v1/communities/${data.id}/channels/${channel.id}`;
         const scoped = base + "/messages";
-        const extras = [memberReactions && "reactions", memberPins && "pins", memberMentions && "mentions", memberPolls && "polls", memberStickers && "stickers", memberThreads && "threads"].filter(Boolean).join(",");
+        const extras = [memberReactions && "reactions", memberPins && "pins", memberMentions && "mentions", memberPolls && "polls", memberStickers && "stickers", memberThreads && "threads", memberCards && "embeds"].filter(Boolean).join(",");
         const readable = canRead(channel);
         function pinsPath() {
             if (!memberPins || !readable) throw new Error("Unsupported member pins");
@@ -964,7 +973,7 @@ export function createChat(connect: (address: string) => Connection) {
                     }
                     // The page authors are authoritative for this page, including
                     // departed authors who are not in the active directory.
-                    if (memberActions) return parseMessagePage(doc, before, since, memberReactions, memberPins, memberMentions, memberPolls, memberThreads ? channel.id : undefined, memberStickers);
+                    if (memberActions) return parseMessagePage(doc, before, since, memberReactions, memberPins, memberMentions, memberPolls, memberThreads ? channel.id : undefined, memberStickers, memberCards);
                     return parseHistoryPage(doc, before, memberAttachments);
                 }
                 if (cursor !== undefined && !channel.discordId) throw new Error("Pagination requires Discord history");

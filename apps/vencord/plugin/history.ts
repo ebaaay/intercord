@@ -4,6 +4,7 @@ import { api as Native, attachmentApi, live, memberPolls as pollApi, messageLive
 import type { Message } from "./chat";
 import { readAttachmentFile, uploadName } from "./attachment";
 import { refusedByHost, stickerRefused, uploadDraftAttachments, type Draft } from "./draft";
+import { keptCards } from "./linkCards";
 import { type NewPoll, type Poll, PollClosed, PollPosted } from "./membershipPolls";
 import { applyWishes, createWishes, grant, sameEmoji, withReactions, type Wish } from "./membershipReactions";
 import { applyHistoryChanges, createHistorySync, guardHistoryWrite, memberHistoryRefreshHasGap, mergeHistoryPages, refreshHistory, type TouchedMessages, touchMessages } from "./historySync";
@@ -469,7 +470,7 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
             () => session ? attempt(["edit", message.id, content, message.editedAt], async nonce =>
                 unlessLimited(await Native.edit(address, origin, id, channel.id, message.id, content, undefined, session.visit, nonce)))
                 : Native.edit(address, origin, id, channel.id, message.id, content, message.discordId).then(result => unlessLimited(result)),
-            saved => setMessages(old => old?.map(m => m.id === saved.id ? { ...saved, discordId: m.discordId, ...m.pinned && { pinned: m.pinned }, ...m.reactions && { reactions: m.reactions }, ...m.mentions && { mentions: m.mentions }, ...m.thread && { thread: m.thread } } : m)),
+            saved => setMessages(old => old?.map(m => m.id === saved.id ? { ...saved, discordId: m.discordId, ...m.pinned && { pinned: m.pinned }, ...m.reactions && { reactions: m.reactions }, ...m.mentions && { mentions: m.mentions }, ...m.thread && { thread: m.thread }, ...keptCards(m.embeds, saved.content) } : m)),
             refresh
         );
     }

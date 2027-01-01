@@ -142,6 +142,7 @@ export async function resolveCommunity(address: string, getJson: GetJson) {
             Object.keys(metadata.memberPins).length === 1 && { memberPins: { version: 1 as const } },
         ...memberMessageActions && record(metadata) && record(metadata.memberPolls) && metadata.memberPolls.version === 1 &&
             Object.keys(metadata.memberPolls).length === 1 && { memberPolls: { version: 1 as const } },
+        ...memberMessageActions && capable("linkPreviews") && { linkPreviews: { version: 1 as const } },
         ...privateThreads && { privateThreads: { version: 1 as const } },
         ...privateThreads && memberMessageActions && capable("messageThreads") && { messageThreads: { version: 1 as const } },
         ...privateThreads && capable("threadRights") && { threadRights: { version: 1 as const } },
