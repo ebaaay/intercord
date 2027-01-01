@@ -14,15 +14,16 @@ use super::{
     change_request::Request,
     chat::exact_key,
     corrupt,
+    discord_guild::guild_id,
     dispatch::{member, Context, Feature, MemberCommand},
     pairwise, rows,
     schema::optional,
     valid_id,
     verify::survey::read,
-    wire::{request, Digest},
+    wire::{optional_non_null, request, Digest},
     Failure, Reply,
 };
-use crate::{changed, Store, StoreError};
+use crate::{changed, valid_discord_id, Store, StoreError};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use intercord_storage::{
     admission::Scope,
@@ -36,6 +37,7 @@ use mongodb::{
 use serde::Deserialize;
 use serde_json::json;
 use sha2::{Digest as _, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
 
 const EMOJI: &str = "community_emoji";
 pub(super) const EVENT: &str = "emoji_changed";
@@ -114,9 +116,15 @@ request!(
 #[serde(deny_unknown_fields)]
 pub(super) struct Emojis {
     pub session: Digest,
+    /// The community's ID in Discord's form, from a gateway that answers in that
+    /// form. It gets people instead of member keys, and whether the member may
+    /// add emoji, so that it refuses others before it looks at their picture.
+    #[serde(default, deserialize_with = "optional_non_null")]
+    pub guild: Option<String>,
 }
 
-request!(Emojis, "emojis", optional: [], example: { "session": "b".repeat(64) });
+request!(Emojis, "emojis", optional: ["guild"],
+    example: { "session": "b".repeat(64), "guild": "1" });
 
 /// The picture of one emoji.
 #[derive(Deserialize)]
@@ -601,23 +609,60 @@ impl MemberCommand for EmojiRemove {
 }
 
 impl MemberCommand for Emojis {
-    type Input = ();
+    type Input = Option<String>;
     type Policy = AnyMember;
     const NEEDS_SETTLED: bool = false;
     const MAY_TAKE_RIGHTS: bool = false;
     const DURING_TIMEOUT: bool = true;
 
-    fn prepare(self) -> Result<(Digest, ()), Failure> {
-        Ok((self.session, ()))
+    fn prepare(self) -> Result<(Digest, Option<String>), Failure> {
+        if self
+            .guild
+            .as_deref()
+            .is_some_and(|id| !valid_discord_id(id))
+        {
+            return Err(Failure::Invalid);
+        }
+        Ok((self.session, self.guild))
     }
 
-    fn policy((): &()) -> AnyMember {
+    fn policy(_: &Option<String>) -> AnyMember {
         AnyMember
     }
 
-    fn run((): &(), ctx: &mut Context<'_>, (): ()) -> MongoResult<Reply> {
+    fn run(guild: &Option<String>, ctx: &mut Context<'_>, (): ()) -> MongoResult<Reply> {
+        if guild
+            .as_ref()
+            .is_some_and(|id| *id != guild_id(ctx.store.scope))
+        {
+            return Ok(Err(Failure::NotFound));
+        }
         let creators = CHANGE.check(ctx)?.is_ok();
         let emojis = ctx.store.emojis(ctx.session)?;
+        if guild.is_some() {
+            let adds = Expressions(CREATE_GUILD_EXPRESSIONS).check(ctx)?.is_ok();
+            let me = ctx.actor.member.as_str();
+            let people = if creators {
+                let mut shown: BTreeSet<_> =
+                    emojis.iter().map(|one| one.creator.as_str()).collect();
+                shown.insert(me);
+                ctx.store.discord_people(ctx.session, shown)?
+            } else {
+                BTreeMap::new()
+            };
+            let shown = emojis.iter().map(|one| {
+                let mut shown =
+                    json!({ "id": one.id.to_string(), "name": one.name, "animated": one.animated });
+                if let Some(user) = people.get(&one.creator) {
+                    shown["user"] = user.clone();
+                }
+                shown
+            });
+            let shown: Vec<_> = shown.collect();
+            return Ok(Ok(
+                json!({ "ok": true, "emojis": shown, "canAdd": adds, "me": people.get(me) }),
+            ));
+        }
         let shown = emojis.iter().map(|one| {
             let mut shown =
                 json!({ "id": one.id.to_string(), "name": one.name, "animated": one.animated });

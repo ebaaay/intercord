@@ -604,7 +604,7 @@ contain such an emoji. `ping` names them as `customEmoji`.
 | `emoji_add` | `request_id`, `name`, `data` (the file in base64) | `emoji` (its ID), `changed`, `retry` |
 | `emoji_rename` | `request_id`, `emoji`, `from` (the name that the member saw), `name` | the same |
 | `emoji_remove` | `request_id`, `emoji` | the same |
-| `emojis` | none | `emojis`, the oldest first, each with `id`, `name`, `animated` and, for whoever may add or change emoji, `creator` |
+| `emojis` | optional `guild` | `emojis`, the oldest first, each with `id`, `name`, `animated` and, for whoever may add or change emoji, `creator` |
 | `emoji_get` | `emoji` | `type` and `data` |
 
 - **Rights.** `CREATE_GUILD_EXPRESSIONS` (bit 43) adds emoji and changes one's
@@ -628,6 +628,13 @@ contain such an emoji. `ping` names them as `customEmoji`.
   counted on their own.
 - **Emoji stay** when the member who added them leaves, is kicked or is banned. They
   are that member's own again after joining again.
+- **For Discord's API,** `emojis` takes the community's ID in Discord's form as
+  `guild`, and answers `not_found` if it is another one. Then `user` is who added
+  an emoji, as in `discord_messages`, and stands in place of `creator` under the
+  same rule. `me` is the member who asks, or null without one of the rights, and
+  `canAdd` says whether they may add emoji. A gateway must ask that before it
+  works on an uploaded picture. `role_settings` also takes `guild`, and then adds
+  `discordId`, `icon` and `emoji` to each role. `ping` names both as `expressions`.
 - **A damaged picture** makes only its own `emoji_get` answer `unavailable`, and the
   emoji can be removed. A row that cannot be read does so for all these commands. An
   emoji that was changed or deleted in the database is a problem for `--verify`.

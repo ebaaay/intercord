@@ -112,7 +112,14 @@ impl MemberCommand for DiscordMessages {
             ctx.store
                 .add_mentions(ctx.session, &channel, &config, numbered.collect())?;
         }
-        let people = ctx.store.discord_people(ctx.session, &page)?;
+        let mentioned = page
+            .iter()
+            .filter_map(|(_, message)| message.mentions.as_ref())
+            .flat_map(|mentions| &mentions.members)
+            .map(String::as_str);
+        let people = page.iter().map(|(_, message)| message.author_id.as_str());
+        let people = people.chain(mentioned).collect();
+        let people = ctx.store.discord_people(ctx.session, people)?;
         let parents = ctx
             .store
             .discord_parents(ctx.session, &channel, &ids, &page)?;
@@ -171,21 +178,13 @@ impl Store<'_> {
         Ok(tombstone.filter(|_| !ambiguous))
     }
 
-    /// The authors and the members whom the page mentions.
-    fn discord_people(
+    /// Members in Discord's form, also those who have left.
+    pub(super) fn discord_people(
         &self,
         session: &mut ClientSession,
-        page: &[(i64, Message)],
+        members: BTreeSet<&str>,
     ) -> MongoResult<BTreeMap<String, Value>> {
-        let mentions = page
-            .iter()
-            .filter_map(|(_, message)| message.mentions.as_ref());
-        let ids: BTreeSet<_> = page
-            .iter()
-            .map(|(_, message)| &message.author_id)
-            .chain(mentions.flat_map(|mentions| &mentions.members))
-            .collect();
-        let keys: Vec<_> = ids
+        let keys: Vec<_> = members
             .iter()
             .map(|id| {
                 rows::member_key(Member {

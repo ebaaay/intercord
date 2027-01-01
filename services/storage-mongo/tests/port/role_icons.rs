@@ -104,6 +104,61 @@ fn listed(port: &mut Port, seed: &str, role: &str, icon: Option<&str>) {
     }
 }
 
+/// What a gateway gets that changes an icon in Discord's form.
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn role_settings_name_the_icon_and_discords_id_only_if_asked() {
+    let fixture = Fixture::create();
+    let mut port = Port::start(&fixture);
+    for name in ["ann", "bob"] {
+        assert_eq!(
+            port.send(proof(&member(name), name, Some(0)))["revision"],
+            1
+        );
+    }
+    add_writer(&fixture.database());
+    let plain = json!({"op":"role_settings","session":hash("ann")});
+    let mut asked = discord_guild::request("ann", COMMUNITY);
+    asked["op"] = json!("role_settings");
+    for icon in [None, Some("one"), Some("🎉")] {
+        if icon.is_some() {
+            let from = icon.filter(|icon| !icon.is_ascii()).map(|_| "one");
+            assert_eq!(
+                port.send(set("ann", "writer", from, icon, &test_nonce()))["changed"],
+                true
+            );
+        }
+        let old = port.send(plain.clone());
+        let new = port.send(asked.clone());
+        let expected = done(icon, true, false);
+        let writer = &new["roles"][0];
+        assert_eq!(
+            (&writer["icon"], &writer["emoji"]),
+            (&expected["icon"], &expected["emoji"])
+        );
+        let mut without = new.clone();
+        for role in without["roles"].as_array_mut().unwrap() {
+            let id = discord_history::scoped_id(COMMUNITY, "role", role["id"].as_str().unwrap());
+            let role = role.as_object_mut().unwrap();
+            let named = role.remove("discordId").unwrap();
+            if role["id"] == "everyone" {
+                assert_eq!(named, asked["guild"]);
+            } else {
+                assert_eq!(named, id);
+            }
+            assert!(role.remove("icon").is_some() && role.remove("emoji").is_some());
+        }
+        assert_eq!(without, old);
+    }
+    let mut denied = asked.clone();
+    denied["session"] = json!(hash("bob"));
+    port.reject(denied, "denied");
+    asked["guild"] = json!("1");
+    port.reject(asked.clone(), "not_found");
+    asked["guild"] = json!("x");
+    port.reject(asked, "invalid");
+}
+
 fn icons(db: &Database) -> mongodb::sync::Collection<Document> {
     db.collection("role_icons")
 }

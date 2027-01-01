@@ -4,16 +4,18 @@ use super::{
     audit_changes,
     change_request::Request,
     corrupt,
+    discord_guild::guild_id,
     dispatch::{member, Context, Feature, MemberCommand},
-    pairwise,
+    pairwise, role_icon,
     roles_ops::decimal,
     rows, valid_id,
     wire::{optional_non_null, request, Digest},
+    wire_ids::scoped_id,
     Failure, Reply, MAX_GENERATION,
 };
 use crate::{
     display::{displayable, MAX_NAME},
-    StoreError,
+    valid_discord_id, StoreError,
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use intercord_storage::roles::{Assignment, Config, Role, RoleEditor, MAX_ROLES};
@@ -60,8 +62,13 @@ impl Policy for ManageRoles {
 #[serde(deny_unknown_fields)]
 struct Settings {
     session: Digest,
+    /// The community's ID in Discord's form, from a gateway that answers in that
+    /// form. It also gets the ID of each role in that form, and its icon.
+    #[serde(default, deserialize_with = "optional_non_null")]
+    guild: Option<String>,
 }
-request!(Settings, "role_settings", optional: [], example: { "session": "b".repeat(64) });
+request!(Settings, "role_settings", optional: ["guild"],
+    example: { "session": "b".repeat(64), "guild": "1" });
 
 impl MemberCommand for Settings {
     type Input = Self;
@@ -70,16 +77,29 @@ impl MemberCommand for Settings {
     const MAY_TAKE_RIGHTS: bool = false;
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {
+        if self
+            .guild
+            .as_deref()
+            .is_some_and(|id| !valid_discord_id(id))
+        {
+            return Err(Failure::Invalid);
+        }
         Ok((self.session, self))
     }
     fn policy(_: &Self) -> ManageRoles {
         ManageRoles
     }
     fn run(
-        _: &Self,
-        _: &mut Context<'_>,
+        input: &Self,
+        ctx: &mut Context<'_>,
         (mut config, editor): (Config, RoleEditor),
     ) -> MongoResult<Reply> {
+        let scope = ctx.store.scope;
+        let icons = match &input.guild {
+            Some(id) if *id != guild_id(scope) => return Ok(Err(Failure::NotFound)),
+            Some(_) => Some(ctx.store.role_icons(ctx.session, &config)?),
+            None => None,
+        };
         config
             .roles
             .sort_unstable_by_key(|role| std::cmp::Reverse(role.position));
@@ -89,6 +109,11 @@ impl MemberCommand for Settings {
             .map(|role| {
                 let mut entry = rows::role_doc(role);
                 entry.insert("editable", editor.can_edit(role));
+                if let Some(icons) = &icons {
+                    let [icon, emoji] = role_icon::shown(icons.get(&role.id).map(String::as_str));
+                    entry.extend(doc! { "discordId": scoped_id(scope, "role", &role.id),
+                    "icon": icon, "emoji": emoji });
+                }
                 entry
             })
             .collect::<Vec<_>>();

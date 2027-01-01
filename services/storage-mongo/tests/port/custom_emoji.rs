@@ -238,6 +238,63 @@ fn emoji_follow_the_rights_and_survive_a_crash() {
     assert_eq!(written(&fixture.database()), [6, 6]);
 }
 
+/// What a gateway asks that answers in Discord's form.
+fn discord(seed: &str, community: &str) -> Value {
+    let guild = discord_history::scoped_id(community, "community", community);
+    json!({"op":"emojis","session":hash(seed),"guild":guild})
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn discords_list_says_who_may_add_and_who_added_each() {
+    let fixture = Fixture::create();
+    let mut port = start(&fixture, &["ann", "bob", "cat"], CREATE);
+    let bobs = added(&mut port, add("bob", "retro", &still("b"), "b-1"));
+    let plain = json!({"id":bobs,"name":"retro","animated":false});
+    let guild = port.send(discord_guild::request("ann", COMMUNITY))["guild"].clone();
+    let person = |name: &str| {
+        let mut people = guild["members"].as_array().unwrap().iter();
+        let found = people.find(|row| row["user"]["intercord_id"] == member(name));
+        found.unwrap()["user"].clone()
+    };
+    let with_user = |user: Value| {
+        let mut row = plain.clone();
+        row["user"] = user;
+        row
+    };
+    for seed in ["ann", "bob", "cat"] {
+        let expected = json!({"ok":true,"emojis":[with_user(person("bob"))],"canAdd":true,
+            "me":person(seed)});
+        assert_eq!(port.send(discord(seed, COMMUNITY)), expected);
+    }
+    // To manage is not to add, and neither is a timeout.
+    assert_eq!(port.send(everyone("ann", 1, MANAGE))["ok"], true);
+    let reply = port.send(discord("cat", COMMUNITY));
+    assert_eq!(
+        (&reply["canAdd"], &reply["me"]),
+        (&json!(false), &person("cat"))
+    );
+    assert_eq!(reply["emojis"][0]["user"], person("bob"));
+    let none = json!({"ok":true,"emojis":[plain],"canAdd":false,"me":null});
+    let timeout = apply_timeout("ann", &member("cat"), 1, 600, "t");
+    assert_eq!(port.send(timeout)["ok"], true);
+    assert_eq!(port.send(discord("cat", COMMUNITY)), none);
+    assert_eq!(port.send(everyone("ann", 2, VIEW))["ok"], true);
+    assert_eq!(port.send(discord("bob", COMMUNITY)), none);
+    // Who has left is still named, with the same ID.
+    assert_eq!(port.send(kick("ann", &member("bob"), 1, "k"))["ok"], true);
+    let left = port.send(discord("ann", COMMUNITY));
+    assert_eq!(left["emojis"][0]["user"]["id"], person("bob")["id"]);
+
+    let mut other = discord("ann", COMMUNITY);
+    other["guild"] = json!("1");
+    port.reject(other.clone(), "not_found");
+    for bad in [json!("0"), json!("a"), json!(null), json!(1)] {
+        other["guild"] = bad;
+        port.reject(other.clone(), "invalid");
+    }
+}
+
 /// Copies one emoji and its receipt, as if they were added a minute ago.
 fn fill(db: &Database, id: &str, copies: i64) {
     let id: i64 = id.parse().unwrap();

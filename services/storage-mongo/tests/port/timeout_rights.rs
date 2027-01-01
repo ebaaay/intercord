@@ -186,8 +186,8 @@ fn every_command_during_a_timeout() {
         if command.op == "discord_messages" {
             request = discord_history::page("muted", COMMUNITY, "general", 4);
         }
-        if command.op == "discord_guild" {
-            request = discord_guild::request("muted", COMMUNITY);
+        if request.get("guild").is_some() {
+            request["guild"] = discord_guild::request("muted", COMMUNITY)["guild"].clone();
         }
         // The command can remove an own reaction, and msg-1 was deleted above.
         if command.op == "react" {
