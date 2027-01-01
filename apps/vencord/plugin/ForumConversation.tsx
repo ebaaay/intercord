@@ -17,16 +17,24 @@ import { TimeoutNotice } from "./TimeoutNotice";
 import type { Room } from "./room";
 import { useForum } from "./forumList";
 import { forumMemberName } from "./memberProfile";
-import { ForumThreadView, type ReplyDraft } from "./ForumThreadView";
+import type { Draft, ForumDraft, ReplyDraft } from "./draft";
+import { ForumThreadView } from "./ForumThreadView";
 import { RowList, useListItem } from "./listNavigator";
 
 const emptyReply: ReplyDraft = { text: "" };
+const emptyForum: ForumDraft = { title: "", tags: [], content: "", visibility: "public", replies: {} };
+
+// Everything of a post that is sent, so without the spaces around the title. The nonce of an attempt belongs to exactly this.
+function postKey({ title, tags, content, visibility }: ForumDraft) {
+    return JSON.stringify([title.trim(), tags, content, visibility]);
+}
 
 function ThreadRow({ id, open, children }: { id: string; open: () => void; children: ReactNode; }) {
     return <li><button {...useListItem(id)} role={undefined} className="ic-forum-thread" onClick={open}>{children}</button></li>;
 }
 
-export function ForumConversation({ room: given, expanded, toggle, restoreAdmissionFocus }: {
+export function ForumConversation({ room: given, expanded, toggle, restoreAdmissionFocus, draft, update }: {
+    draft: Draft; update: (change: (draft: Draft) => Draft) => void;
     room: Room; expanded: boolean; toggle: () => void; restoreAdmissionFocus?: (title: HTMLElement | null) => void;
 }) {
     // The same function on every render, because the readers start again with a new one.
@@ -39,21 +47,20 @@ export function ForumConversation({ room: given, expanded, toggle, restoreAdmiss
     const [tag, setTag] = useState("");
     const [sort, setSort] = useState<"latest" | "created">("latest");
     const [visibility, setVisibility] = useState<ForumVisibility>("public");
-    const [postVisibility, setPostVisibility] = useState<ForumVisibility>("public");
     const [archived, setArchived] = useState(false);
     const [openThread, setOpenThread] = useState<ForumThread>();
-    const [title, setTitle] = useState("");
-    const [tags, setTags] = useState<string[]>([]);
-    const [content, setContent] = useState("");
+    // Kept by the community, so that leaving the forum or a thread loses no text.
+    const { title, tags, content, visibility: postVisibility, attempt, replies } = draft.forum ?? emptyForum;
+    const change = (next: (old: ForumDraft) => Partial<ForumDraft>) => update(current => {
+        const old = current.forum ?? emptyForum;
+        return { ...current, forum: { ...old, ...next(old) } };
+    });
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState<string>();
     // Posts and replies in one forum share the host's allowance.
     const [limited, setLimited] = useState<ActiveLimit>();
     const rules = limitRules(room);
     const waitSeconds = useSecondsLeft(limited, rules);
-    // Kept here, so that going back to the thread list loses no reply.
-    const [replies, setReplies] = useState<Record<string, ReplyDraft>>({});
-    const postAttempt = useRef<{ key: string; nonce: string } | undefined>(undefined);
     const threadReload = useRef<(idle?: boolean) => void>(() => {});
     const config = channel.forum;
     const available = !!session && !!ForumApi;
@@ -82,10 +89,8 @@ export function ForumConversation({ room: given, expanded, toggle, restoreAdmiss
         // The server rejects these tags and the form no longer lets the user clear them.
         const current = config?.tags ?? [];
         setTag(old => current.some(item => item.id === old) ? old : "");
-        setTags(old => {
-            const usable = old.filter(id => current.some(item => item.id === id && (!item.restricted || canModerate)));
-            return usable.length === old.length ? old : usable;
-        });
+        const usable = (id: string) => current.some(item => item.id === id && (!item.restricted || canModerate));
+        if (!tags.every(usable)) change(old => ({ tags: old.tags.filter(usable) }));
     }, [config, canModerate]);
     useEffect(() => {
         if (!room.forumRefresh) return;
@@ -99,7 +104,7 @@ export function ForumConversation({ room: given, expanded, toggle, restoreAdmiss
     const required = config?.tags.filter(item => item.required).map(item => item.id) ?? [];
     const missingRequired = required.filter(id => !tags.includes(id));
     function toggleTag(id: string) {
-        setTags(old => old.includes(id) ? old.filter(value => value !== id) : [...old, id]);
+        change(old => ({ tags: old.tags.includes(id) ? old.tags.filter(value => value !== id) : [...old.tags, id] }));
     }
     async function submitPost(event: React.FormEvent) {
         event.preventDefault();
@@ -111,10 +116,9 @@ export function ForumConversation({ room: given, expanded, toggle, restoreAdmiss
         if (Array.from(postTitle).length > 100) { setError("Use at most 100 characters in the title."); return; }
         if (Array.from(content).length > 2000) { setError("Use at most 2,000 characters in the starter message."); return; }
         if (missingRequired.length) { setError("Select every required tag."); return; }
-        const key = JSON.stringify([postTitle, tags, content, postVisibility]);
-        const attempt = postAttempt.current;
+        const key = postKey(draft.forum ?? emptyForum);
         const nonce = attempt?.key === key ? attempt.nonce : crypto.randomUUID();
-        postAttempt.current = { key, nonce };
+        change(() => ({ attempt: { key, nonce } }));
         setBusy(true);
         setError(undefined);
         setLimited(undefined);
@@ -123,13 +127,14 @@ export function ForumConversation({ room: given, expanded, toggle, restoreAdmiss
                 { nonce, title: postTitle, tags, content, visibility: postVisibility }, session!.visit));
             if (result === "full") throw new Error("This forum can’t take more threads now.");
             const createdVisibility = postVisibility;
-            postAttempt.current = undefined;
-            setTitle(""); setTags([]); setContent(""); setPostVisibility("public");
+            // The answer can come after leaving, returning and changing any part of the post.
+            change(old => old.attempt?.nonce !== nonce ? {} : postKey(old) === key
+                ? { ...emptyForum, attempt: undefined, replies: old.replies } : { attempt: undefined });
             if (createdVisibility !== visibility) setVisibility(createdVisibility);
             else reloadRef.current.current();
             setOpenThread(result.thread);
         } catch (err) {
-            if (err instanceof AutoModBlock) { postAttempt.current = undefined; setError(err.message); return; }
+            if (err instanceof AutoModBlock) { change(old => old.attempt?.nonce === nonce ? { attempt: undefined } : {}); setError(err.message); return; }
             if (err instanceof UnauthorizedResponse) return room.revoked();
             if (err instanceof RateLimitedResponse) { setLimited({ ...err.limited, rules }); return; }
             session?.check();
@@ -179,7 +184,7 @@ export function ForumConversation({ room: given, expanded, toggle, restoreAdmiss
         chat={<ForumThreadView key={openThread.id} room={room} thread={openThread} tags={config?.tags ?? []} threadReload={threadReload}
             limited={limited} waitSeconds={waitSeconds} setLimited={limit => setLimited(limit && { ...limit, rules })}
             draft={replies[openThread.id] ?? emptyReply}
-            update={change => setReplies(old => ({ ...old, [openThread.id]: change(old[openThread.id] ?? emptyReply) }))}
+            update={next => change(({ replies }) => ({ replies: { ...replies, [openThread.id]: next(replies[openThread.id] ?? emptyReply) } }))}
             onBack={() => { closedThread.current = openThread.id; setOpenThread(undefined); reloadRef.current.current(); }}
             onMissing={focused => {
                 if (focused) closedThread.current = openThread.id;
@@ -199,7 +204,10 @@ export function ForumConversation({ room: given, expanded, toggle, restoreAdmiss
                 {available && server.timedOutUntil !== undefined && <div className="ic-status"><TimeoutNotice until={server.timedOutUntil} /></div>}
                 {available && canPost && !archivedView && <form className="ic-forum-post" onSubmit={submitPost}>
                     <input aria-label="New thread title" placeholder="Thread title" value={title}
-                        disabled={busy} onChange={event => setTitle(event.target.value)} />
+                        disabled={busy} onChange={event => {
+                            const title = event.target.value;
+                            change(() => ({ title }));
+                        }} />
                     <div className="ic-forum-tags" role="group" aria-label="Thread tags">
                         {config?.tags.map(item => <label key={item.id}>
                             <input type="checkbox" checked={tags.includes(item.id)} disabled={busy || item.restricted && !canModerate}
@@ -210,12 +218,18 @@ export function ForumConversation({ room: given, expanded, toggle, restoreAdmiss
                     <div className="ic-forum-tags" role="group" aria-label="Thread visibility">
                         <label>
                             <input type="checkbox" checked={postVisibility === "private"} disabled={busy}
-                                onChange={event => setPostVisibility(event.target.checked ? "private" : "public")} />
+                                onChange={event => {
+                                    const visibility = event.target.checked ? "private" : "public";
+                                    change(() => ({ visibility }));
+                                }} />
                             Private thread (only you and moderators)
                         </label>
                     </div>
                     <textarea aria-label="Starter message" placeholder="Write the first post…" value={content} rows={3}
-                        disabled={busy} onChange={event => setContent(event.target.value)} />
+                        disabled={busy} onChange={event => {
+                            const content = event.target.value;
+                            change(() => ({ content }));
+                        }} />
                     <InviteWarning text={title + "\n" + content} />
                     <RateLimitNotice limit={limited} seconds={waitSeconds} />
                     <Button size="small" disabled={busy || waitSeconds > 0} type="submit">Create post</Button>
