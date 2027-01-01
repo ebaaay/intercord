@@ -1,4 +1,4 @@
-// A picture for an emoji or a role icon, small enough for the host. Only the
+// A picture for an emoji, a sticker or a role icon, small enough for the host. Only the
 // pixels are sent. Metadata and everything else of the file stay on this computer.
 import { readAttachmentFile } from "./attachment";
 
@@ -22,7 +22,7 @@ export async function pixelsOf(file: Blob) {
     }
 }
 
-// What the host stores.
+// What the host stores of an emoji or a role icon.
 const SIDE = 128;
 export const pictureTypes = ["image/png", "image/jpeg", "image/webp"];
 
@@ -38,10 +38,10 @@ export function animated(bytes: Uint8Array) {
     return false;
 }
 
-async function shrink(file: Blob) {
+async function shrink(file: Blob, side: number) {
     const picture = await createImageBitmap(file);
     try {
-        const scale = Math.min(1, SIDE / Math.max(picture.width, picture.height));
+        const scale = Math.min(1, side / Math.max(picture.width, picture.height));
         const width = Math.max(1, Math.round(picture.width * scale)), height = Math.max(1, Math.round(picture.height * scale));
         const canvas = new OffscreenCanvas(width, height), context = canvas.getContext("2d")!;
         context.imageSmoothingQuality = "high";
@@ -52,13 +52,13 @@ async function shrink(file: Blob) {
     }
 }
 
-export async function smallPicture(file: File): Promise<{ data: string; } | { problem: string; }> {
+export async function smallPicture(file: File, side = SIDE): Promise<{ data: string; } | { problem: string; }> {
     if (file.size > MAX_FILE_BYTES) return { problem: "Choose a picture of at most 20 MB." };
     const moves = file.type === "image/gif" || animated(new Uint8Array(await file.arrayBuffer()));
     if (moves) return { problem: "Animated pictures and GIFs can’t be used here. Choose a PNG, JPEG or WebP picture that doesn’t move." };
     if (!pictureTypes.includes(file.type)) return { problem: "Choose a PNG, JPEG or WebP picture." };
     const pixels = await pixelsOf(file).catch(() => 0);
     if (pixels > MAX_PIXELS) return { problem: "This picture has too many pixels. Choose one of at most 120 megapixels." };
-    const data = pixels ? await shrink(file).catch(() => undefined) : undefined;
+    const data = pixels ? await shrink(file, side).catch(() => undefined) : undefined;
     return data ? { data } : { problem: "This picture couldn’t be opened. Choose another one." };
 }

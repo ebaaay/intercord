@@ -2005,6 +2005,50 @@ li > .ic-message-stickers {
     height: 32px;
 }
 
+.ic-sticker-list {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.ic-sticker-row {
+    display: grid;
+    align-items: center;
+    gap: 16px;
+    grid-template-columns: 96px minmax(0, 1fr) auto;
+    padding-block: 12px;
+    border-bottom: 1px solid var(--border-subtle);
+    overflow-wrap: anywhere;
+}
+
+.ic-sticker-row p {
+    margin: 4px 0;
+}
+
+.ic-sticker-form {
+    display: grid;
+    gap: 16px;
+}
+
+.ic-sticker-previews {
+    display: flex;
+    gap: 16px;
+}
+
+.ic-sticker-preview {
+    display: grid;
+    width: 128px;
+    height: 128px;
+    border: 1px solid var(--border-subtle);
+    border-radius: 8px;
+    place-items: center;
+    background: var(--background-base-lower);
+}
+
+.ic-sticker-preview img {
+    object-fit: contain;
+}
+
 .ic-emoji-by {
     display: block;
     color: var(--text-muted);

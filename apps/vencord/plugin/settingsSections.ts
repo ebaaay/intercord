@@ -7,6 +7,7 @@ import { EmojiPage } from "./EmojiPage";
 import { OnboardingPage } from "./OnboardingPage";
 import { RolesPage } from "./RolesPage";
 import type { SettingsSection } from "./SettingsParts";
+import { StickersPage } from "./StickersPage";
 
 // In the order in which the window lists them. See SettingsScreen.tsx.
 export const settingsSections: SettingsSection[] = [
@@ -19,6 +20,10 @@ export const settingsSections: SettingsSection[] = [
     {
         id: "emoji", label: "Emoji", page: EmojiPage, closeOnRevoke: true,
         offered: server => !!server.expressions?.emoji && !!(server.can?.createExpressions || server.can?.manageExpressions)
+    },
+    {
+        id: "stickers", label: "Stickers", page: StickersPage, closeOnRevoke: true,
+        offered: server => !!server.expressions?.stickers && !!(server.can?.createExpressions || server.can?.manageExpressions)
     },
     // The unsaved text stays to be copied if the right goes.
     { id: "onboarding", label: "Onboarding", page: OnboardingPage, offered: server => !!server.onboarding && !!server.can?.manageCommunity && !!server.can.editRoles },
