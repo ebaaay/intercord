@@ -65,7 +65,8 @@ at Discord's size, and open in Discord's own viewer. The client loads only
 pictures near the visible part, two at a time, through the authenticated
 attachment route, validates their recorded digest and bounds the decoded
 dimensions. It releases a picture that is far away or whose conversation closed.
-Hosts do not send dimensions, so a picture that was not shown before in this
+Hosts store the dimensions of new pictures and [send them to clients that ask](server-design.md),
+but the client does not ask yet, so a picture that was not shown before in this
 session gets a box of fixed height. Discord's setting for showing uploaded
 pictures applies. Animated pictures and all other attachments
 remain available through the download control. Object storage, retention of
