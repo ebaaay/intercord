@@ -15,6 +15,7 @@ use super::{
     schema::{collection, collections, IndexState},
     search_index::{SEARCH, STEP as MESSAGE_SEARCH},
     text_threads::SOURCES,
+    thread_archive,
     thread_members::{self, MEMBERS},
     verify::survey::read,
 };
@@ -107,6 +108,17 @@ const STEPS: &[Step] = &[
         oldest_worker: 1,
         collections: &[MEMBERS],
         repeat: |_| Ok(()),
+        once: |_, _| Ok(()),
+    },
+    // Threads that start from now on close by themselves. Older workers refuse the
+    // rows of these, and serve everything else. Its index is made here,
+    // because `collections` would also replace a lost `forum_threads`.
+    Step {
+        name: thread_archive::STEP,
+        required: false,
+        oldest_worker: 1,
+        collections: &[],
+        repeat: |store| store.create_missing("forum_threads"),
         once: |_, _| Ok(()),
     },
 ];

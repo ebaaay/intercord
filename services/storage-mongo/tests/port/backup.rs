@@ -215,6 +215,7 @@ fn a_community_in_use_can_be_saved() {
             "message-mentions",
             "message-search",
             "text-threads",
+            "thread-auto-archive",
             "thread-members"
         ])
     );
@@ -276,10 +277,11 @@ fn a_community_in_use_can_be_saved() {
             "message-mentions",
             "message-search",
             "text-threads",
+            "thread-auto-archive",
             "thread-members"
         ])
     );
-    assert_eq!(rows(&path, "upgrades").len(), 4);
+    assert_eq!(rows(&path, "upgrades").len(), 5);
     upgrades.insert_one(finished).run().checked();
 }
 

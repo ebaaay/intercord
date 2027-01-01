@@ -34,7 +34,7 @@ defmodule Intercord.Gateway.Member.Forum do
       thread when is_binary(thread) ->
         with {:ok, session} <- bearer(conn),
              {:ok, response} <-
-               MemberStore.request(%{op: "forum_thread", session: session, thread: thread}),
+               ask(%{op: "forum_thread", session: session, thread: thread}),
              true <- valid_forum_thread_response?(response, thread) do
           {:ok, Map.drop(response, ["ok"])}
         else
@@ -56,7 +56,7 @@ defmodule Intercord.Gateway.Member.Forum do
              {:ok, fields} <- body(conn),
              {:ok, command} <- forum_post_command(fields, session, channel),
              :ok <- invitable_known(command),
-             {:ok, response} <- MemberStore.request(command),
+             {:ok, response} <- ask(command),
              true <- valid_forum_post_response?(response, command, author) do
           tell_members(config, auth, response["thread"], response["starter"])
           {:ok, Map.drop(response, ["ok", "replay"])}
@@ -71,7 +71,7 @@ defmodule Intercord.Gateway.Member.Forum do
                MemberStore.request(%{op: "auth", session: session}),
              {:ok, fields} <- body(conn),
              {:ok, command} <- forum_reply_command(fields, session, thread),
-             {:ok, response} <- MemberStore.request(command),
+             {:ok, response} <- ask(command),
              true <- valid_forum_reply_response?(response, command, author) do
           tell_members(config, auth, response["thread"], response["message"])
           {:ok, Map.drop(response, ["ok", "replay"])}
@@ -93,7 +93,7 @@ defmodule Intercord.Gateway.Member.Forum do
              {:ok, fields} <- body(conn),
              {:ok, command} <- forum_update_command(fields, session, thread),
              :ok <- invitable_known(command),
-             {:ok, response} <- MemberStore.request(command),
+             {:ok, response} <- ask(command),
              true <- valid_forum_update_response?(response, command) do
           {:ok, Map.drop(response, ["ok", "replay"])}
         else
@@ -144,6 +144,21 @@ defmodule Intercord.Gateway.Member.Forum do
     result
   end
 
+  # Threads of text channels say after how many minutes they close. Clients refuse
+  # a field that they do not know, so they do not get it yet.
+  defp ask(command) do
+    with {:ok, response} <- MemberStore.request(command), do: {:ok, without_minutes(response)}
+  end
+
+  defp without_minutes(%{"threads" => threads} = response) when is_list(threads),
+    do: %{response | "threads" => Enum.map(threads, &without_minutes/1)}
+
+  defp without_minutes(%{"thread" => %{"autoArchive" => minutes} = thread} = value)
+       when minutes in [60, 1_440, 4_320, 10_080],
+       do: %{value | "thread" => Map.delete(thread, "autoArchive")}
+
+  defp without_minutes(value), do: value
+
   # The cursor names its member, so the session is resolved before the cursor is
   # checked. A cursor for someone else never reaches the thread.
   defp thread_page(conn, config, thread) do
@@ -153,7 +168,7 @@ defmodule Intercord.Gateway.Member.Forum do
            MemberStore.request(%{op: "auth", session: session}),
          {:ok, before} <- ForumCursor.decode(token, config, thread, member),
          command = put_optional(%{op: "forum_thread_page", session: session, thread: thread}, :before, before),
-         {:ok, response} <- MemberStore.request(command),
+         {:ok, response} <- ask(command),
          true <- valid_forum_thread_page?(response, thread, before) do
       next = response["nextBefore"]
 
@@ -176,7 +191,7 @@ defmodule Intercord.Gateway.Member.Forum do
              capture: :all_but_first),
          {:ok, session} <- bearer(conn),
          {:ok, fields} <- forum_list_query(conn.query_string, channel),
-         {:ok, response} <- MemberStore.request(Map.merge(fields, %{op: "forum_list", session: session})),
+         {:ok, response} <- ask(Map.merge(fields, %{op: "forum_list", session: session})),
          limit = Map.get(fields, :limit, 20),
          archived = Map.get(fields, :archived, false),
          visibility = Map.get(fields, :visibility, "public"),

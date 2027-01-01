@@ -236,6 +236,8 @@ struct State {
     archived: bool,
     /// Only of a private thread in a text channel.
     invitable: Option<bool>,
+    /// After how many minutes it closes.
+    auto_archive: Option<i64>,
 }
 
 struct Thread {
@@ -251,6 +253,7 @@ struct Thread {
     text: bool,
     private: bool,
     state: State,
+    archives_at: Option<DateTime>,
     /// A hash of everything that never changes. Every receipt repeats it.
     facts: Hash,
 }
@@ -326,6 +329,8 @@ struct Origin {
     private: bool,
     /// After an update, and of a new private thread in a text channel.
     state: Option<State>,
+    /// When the thread closes after an update.
+    archives_at: Option<DateTime>,
 }
 
 pub(in crate::worker) struct Survey<'a> {

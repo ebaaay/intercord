@@ -80,6 +80,60 @@ defmodule Intercord.Gateway.Member.ForumTest do
            }
   end
 
+  test "threads that close by themselves reach clients that do not know the field" do
+    member = "m_" <> random()
+    token = random()
+    at = "2026-01-02T03:04:05.000Z"
+
+    thread = %{
+      "id" => "thread-1",
+      "channelId" => "general",
+      "title" => "Title",
+      "authorId" => member,
+      "tags" => [],
+      "starterId" => "fmsg-2",
+      "pinned" => false,
+      "locked" => false,
+      "archived" => false,
+      "visibility" => "public",
+      "createdAt" => at,
+      "activityAt" => at
+    }
+
+    starter = %{"id" => "fmsg-2", "authorId" => member, "content" => "Starter", "createdAt" => at}
+    reply = %{starter | "id" => "fmsg-3"}
+    threads = community() <> "/forums/general/threads"
+    one = community() <> "/threads/thread-1"
+    start = Jason.encode!(%{nonce: "n", title: "Title", tags: [], content: "Starter"})
+    text = Jason.encode!(%{nonce: "n", content: "Starter"})
+    both = %{"thread" => thread, "starter" => starter}
+
+    for {op, auth?, ask, expected} <- [
+          {"forum_post", true, &post(&1, threads, start), both},
+          {"forum_list", false, &get(&1, threads), %{"threads" => [both], "nextCursor" => nil}},
+          {"forum_thread", false, &get(&1, one), %{"thread" => thread, "messages" => [starter]}},
+          {"forum_reply", true, &post(&1, one <> "/messages", text), %{"thread" => thread, "message" => reply}},
+          {"forum_update", false, &patch(&1, one, ~s({"nonce":"n","archived":false})), %{"thread" => thread}}
+        ],
+        {minutes, status} <- [{1_440, 200}, {61, 503}] do
+      task = Task.async(fn -> ask.(auth(token)) end)
+      if auth?, do: answer(%{"op" => "auth", "session" => sha(token)}, active(member))
+      long = Map.put(thread, "autoArchive", minutes)
+
+      reply =
+        case expected do
+          %{"threads" => [item]} -> %{expected | "threads" => [%{item | "thread" => long}]}
+          _ -> %{expected | "thread" => long}
+        end
+
+      reply = if op == "forum_thread", do: reply, else: Map.put(reply, "replay", false)
+      assert {from, %{"op" => ^op}} = command()
+      respond(from, reply)
+      body = Task.await(task) |> json_response(status)
+      if status == 200, do: assert(body == expected)
+    end
+  end
+
   test "forum routes forward visibility and bind public and private responses" do
     member = "m_" <> random()
     token = random()

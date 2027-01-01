@@ -13,6 +13,7 @@ use crate::worker::{
     polls::{POLLS, VOTES},
     scheduled_events::MAX_EVENTS,
     search_index,
+    thread_archive::AutoArchive,
     thread_members::{MAX_IN_THREAD, MEMBERS},
     upgrade,
     webhooks::{Version, MAX_WEBHOOKS, WEBHOOKS},
@@ -1602,7 +1603,7 @@ impl Survey<'_> {
         }
         let mut updates = HashMap::new();
         // The state after the last update of each thread.
-        let mut states: HashMap<i64, (i64, State)> = HashMap::new();
+        let mut states: HashMap<i64, (i64, State, Option<DateTime>)> = HashMap::new();
         for (write, origin) in self.audited.iter().chain(&self.queued) {
             let ForumWrite::Update { thread, revision } = *write else {
                 continue;
@@ -1611,9 +1612,10 @@ impl Survey<'_> {
                 *revisions.entry(thread).or_default() += 1;
                 let state = origin.state.unwrap_or_default();
                 *updates.entry((thread, origin.actor, state)).or_default() += 1;
-                let last = states.entry(thread).or_insert((revision, state));
+                let update = (revision, state, origin.archives_at);
+                let last = states.entry(thread).or_insert(update);
                 if revision > last.0 {
-                    *last = (revision, state);
+                    *last = update;
                 }
             }
         }
@@ -1646,15 +1648,18 @@ impl Survey<'_> {
             let first = self.audited.get(&ForumWrite::Post { thread: *id });
             let first = first.and_then(|origin| origin.state).unwrap_or_default();
             let mut state = states.get(id).map_or(first, |last| last.1);
-            if thread.text
-                && self
-                    .thread_updates
-                    .get(id)
-                    .is_some_and(|last| last.1 < thread.activity_order)
-            {
+            // The last message opens it and starts its time again, unless an
+            // update came later.
+            let update = self.thread_updates.get(id);
+            let update = states.contains_key(id)
+                && update.is_none_or(|last| last.1 >= thread.activity_order);
+            let mut archives_at = states.get(id).and_then(|last| last.2);
+            if thread.text && !update {
                 state.archived = false;
+                let minutes = state.auto_archive;
+                archives_at = minutes.map(|m| AutoArchive::after(m, thread.activity_at).at);
             }
-            if state != thread.state {
+            if (state, archives_at) != (thread.state, thread.archives_at) {
                 problems.push((
                     "forum_threads",
                     "threads that differ from their last update",

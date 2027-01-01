@@ -58,6 +58,7 @@ mod search;
 mod search_index;
 mod session;
 mod text_threads;
+mod thread_archive;
 mod thread_members;
 mod upgrade;
 mod verify;
