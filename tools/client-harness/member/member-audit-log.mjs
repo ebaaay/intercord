@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
+import {readFile} from "node:fs/promises";
 import {setTimeout as delay} from "node:timers/promises";
 import {api, closeSettings, compareLog, openSettings, sessionOf} from "./audit-log.mjs";
 import {startMemberOperator} from "./operator.mjs";
@@ -10,11 +11,9 @@ export const limit = 300_000;
 export const operator = (host, options) => startMemberOperator(host, {...options,
   extraPeople: [["charlie", {id: "810000000000000003", username: "charlie"}]]});
 
-// Every action type of docs/audit-log.md.
-const kinds = [1, 10, 11, 12, 13, 14, 15, 16, 20, 22, 23, 24, 25, 30, 31, 32, 33, 40, 42, 72, 111, 140, 141, 142, 143];
 const bits = (...list) => String(list.reduce((sum, bit) => sum | 1n << BigInt(bit), 0n));
-// Invite, kick, ban, manage channels, manage server, manage messages, manage roles, time out.
-const staff = bits(0, 1, 2, 4, 5, 13, 28, 40);
+// Invite, kick, ban, manage channels, manage server, manage messages, manage roles, time out, pin messages.
+const staff = bits(0, 1, 2, 4, 5, 13, 28, 40, 51);
 
 export async function run({operators: [host], openSecond, ...first}) {
   let stage = "sign-in";
@@ -26,6 +25,11 @@ export async function run({operators: [host], openSecond, ...first}) {
   }
 
   async function verify() {
+    // Every action type in the table of docs/audit-log.md, so that a type documented there cannot be forgotten here.
+    const documented = (await readFile(new URL("../../../docs/audit-log.md", import.meta.url), "utf8"))
+      .split("| `action_type` | Target |\n| --- | --- |\n")[1]?.split("\n\n")[0]
+      .split("\n").flatMap(row => row.split("|")[1].split(",").map(Number));
+    assert.ok(documented?.every(Number.isInteger), "docs/audit-log.md must have a table with the number of every action type");
     const second = await openSecond();
     await signIn({...first, operator: host, actor: "alice"});
     await signIn({...second, operator: host, actor: "bob"});
@@ -138,6 +142,13 @@ export async function run({operators: [host], openSecond, ...first}) {
     const say = (content, status) => send("charlie", "/channels/general/messages", "POST", {content, nonce: randomUUID()}, status);
     const kept = "Fixture words of a member that a moderator deletes";
     const {id: message} = await say(kept);
+    const pin = "/channels/general/pins/" + message;
+    await send("charlie", pin, "PUT", undefined, 403);
+    for (const [method, action, verb, line] of [["PUT", 74, "pinned", "message_id: " + message], ["DELETE", 75, "unpinned", "message_id was " + message]]) {
+      await send("bob", pin, method, undefined, 204);
+      await send("bob", pin, method, undefined, 204);
+      did(action, "bob", ids.charlie, `${bob} ${verb} a message by ${charlie} in #general`, [line], {channel: "general"});
+    }
     await send("bob", "/channels/general/messages/" + message, "DELETE", {nonce: randomUUID()}, 204);
     did(72, "bob", ids.charlie, `${bob} deleted a message by ${charlie} in #general`, [], {channel: "general"});
     const {thread} = await send("charlie", `/forums/${forum}/threads`, "POST", {title: "Fixture log thread", content: "Fixture log starter", tags: [], nonce: randomUUID()});
@@ -183,7 +194,10 @@ export async function run({operators: [host], openSecond, ...first}) {
     await send("bob", "/ownership/consent", "POST", {revision: owned});
     await send("alice", "/ownership/transfer", "POST", {target: ids.bob, target_generation: 1, revision: owned, ...request()});
     did(1, "alice", null, `${alice} made changes to Fixture Log Arcade`, ["Passed ownership to " + bob]);
-    assert.deepEqual([...new Set(expected.map(({action}) => action))].sort((a, b) => a - b), kinds, "The scenario must cause every kind of entry");
+    const caused = new Set(expected.map(({action}) => action));
+    const missing = documented.filter(action => !caused.has(action)), unknown = [...caused].filter(action => !documented.includes(action));
+    assert.ok(!missing.length, "The scenario must cause every action type in docs/audit-log.md, but lacks " + missing.join(", "));
+    assert.ok(!unknown.length, "docs/audit-log.md must list every action type that the scenario causes, but lacks " + unknown.join(", "));
 
     async function check() {
       const {rows, page} = await compareLog(host, second.client, second.bridge.via);
