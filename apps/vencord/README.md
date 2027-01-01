@@ -108,7 +108,10 @@ Discord updates can break the plugin's component bindings. Run `npm run check:si
 | [InviteWarning.tsx](plugin/InviteWarning.tsx) | The warning when a message contains an invite |
 | [forumList.ts](plugin/forumList.ts) | Loading the thread list |
 | [VoiceConversation.tsx](plugin/VoiceConversation.tsx) | Voice rooms |
-| [voice.ts](plugin/voice.ts), [voiceCall.ts](plugin/voiceCall.ts) | The one voice call of this window. Nothing in Discord starts it yet |
+| [voice.ts](plugin/voice.ts), [voiceCall.ts](plugin/voiceCall.ts) | The one voice call of this window |
+| [voiceJoin.ts](plugin/voiceJoin.ts), [voiceReturn.ts](plugin/voiceReturn.ts), [voiceScreen.ts](plugin/voiceScreen.ts) | Joining beside Discord's own calls, the way back to the channel, and the texts |
+| [VoicePanel.tsx](plugin/VoicePanel.tsx), [VoicePeople.tsx](plugin/VoicePeople.tsx) | The panel above Discord's account section, and who is in the call |
+| [voiceDevices.ts](plugin/voiceDevices.ts) | Microphone, speaker and volume as chosen in Discord |
 | [voiceEngine.ts](plugin/voiceEngine.ts), [voiceAudio.ts](plugin/voiceAudio.ts) | Microphone, audio connection, and joining again |
 | [voiceBridge.ts](plugin/voiceBridge.ts), [voiceTransport.ts](plugin/voiceTransport.ts) | Main process: what the page may send for a call, and the socket with the member's sign-in |
 
