@@ -77,6 +77,7 @@ mod upgrade;
 mod upload_flood;
 mod verify;
 mod voice;
+mod voice_it;
 mod webhooks;
 
 use fixture::{key, Checked, Fixture, COMMUNITY, ORIGIN};
