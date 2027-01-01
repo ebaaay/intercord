@@ -118,8 +118,10 @@ impl Source {
         let long = "bG9uZ2Vy".repeat(500);
         let long = attachment_upload("bob", "general", &test_nonce(), "l", "text/plain", &long);
         assert_eq!(port.send(long)["ok"], true);
-        let rows = stored(&fixture.database());
+        let mut rows = stored(&fixture.database());
         assert!(rows.len() == collections().len() && rows.values().all(|rows| !rows.is_empty()));
+        // A restore brings nobody's sign-in back.
+        rows.get_mut("sign_ins").unwrap().clear();
         let backup = saved(&fixture, &target(&fixture)).0;
         Self {
             fixture,

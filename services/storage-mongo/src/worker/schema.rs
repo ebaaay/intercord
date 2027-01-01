@@ -4,8 +4,8 @@
 //! database that lacks a required entry, `--init` creates every entry, and
 //! `--verify` checks the rows of every entry with the function it names.
 use super::{
-    chat_commands::LIVE_MESSAGES, corrupt, rows, search_index::SEARCH, verify::survey::Check,
-    FEATURES,
+    chat_commands::LIVE_MESSAGES, corrupt, rows, search_index::SEARCH, sign_ins::SIGN_INS,
+    verify::survey::Check, FEATURES,
 };
 use crate::Store;
 use mongodb::{
@@ -343,7 +343,14 @@ impl Store<'_> {
                 }
             }
         }
-        // Only `--check` can say it, because the worker runs without.
+        // Only `--check` can say these, because the worker runs without.
+        if !names.iter().any(|name| name == SIGN_INS) {
+            advice.push(
+                "Every restart of the host signs all members out. Run `intercord-mongo \
+                 --upgrade`, so that they stay signed in."
+                    .to_owned(),
+            );
+        }
         let mut session = self.client.start_session().run()?;
         if !advice.iter().any(|line| line.contains(SEARCH))
             && !self.search_complete(&mut session)?

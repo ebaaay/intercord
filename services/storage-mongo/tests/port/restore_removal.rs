@@ -49,7 +49,12 @@ impl Half {
             (ORIGIN, COMMUNITY[..35].to_owned()),
             ("https://other.test", COMMUNITY.to_owned()),
         ] {
-            for (name, rows) in &trial.source.rows {
+            let filled = trial
+                .source
+                .rows
+                .iter()
+                .filter(|(_, rows)| !rows.is_empty());
+            for (name, rows) in filled {
                 let rows = rows.iter().map(|row| {
                     let row = RawDocumentBuf::from_bytes(row.clone()).unwrap();
                     let mut row = Document::try_from(row).unwrap();
@@ -86,6 +91,7 @@ impl Half {
         };
         extra("proofs", vec![with("proof", 1)]);
         extra("upgrades", vec![with("upgrade", 1)]);
+        extra("sign_ins", vec![with("member", 1)]);
         extra("read_states", (0..MANY).map(|n| with("n", n)).collect());
         let mut rows = stored(&db);
         for (name, rows) in &mut rows {

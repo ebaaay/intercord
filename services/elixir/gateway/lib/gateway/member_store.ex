@@ -561,7 +561,8 @@ defmodule Intercord.Gateway.MemberStore do
 
     for command <- WorkerLine.commands(state.line), do: GenServer.reply(elem(command, 0), :not_sent)
     Process.send_after(self(), :connect, retry)
-    # The next worker knows none of the sign-ins.
-    %{state | port: nil, current: nil, line: WorkerLine.new(), members: %{}, deadlines: false}
+    # Keep `members`: a bearer stands for the same member in the next worker, and
+    # without a name it would wait with those of strangers.
+    %{state | port: nil, current: nil, line: WorkerLine.new(), deadlines: false}
   end
 end

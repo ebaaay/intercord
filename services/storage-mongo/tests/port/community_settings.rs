@@ -100,12 +100,11 @@ fn the_owner_saves_and_others_are_refused() {
     assert_eq!(one.send(read("ann")), state(0, "Retro Games", true));
     assert_eq!(may_change(&mut one, "ann"), true);
 
-    // A member who may change nothing, a session nobody knows and a session of
-    // another worker.
+    // A member who may change nothing, and sessions nobody knows.
     two.reject(read("bob"), "denied");
     two.reject(save("bob", 0, "Bob's", true, "bob-1"), "denied");
     assert_eq!(may_change(&mut two, "bob"), false);
-    two.reject(save("ann", 0, "Stolen", true, "x"), "unauthorized");
+    two.reject(save("nobody", 0, "Stolen", true, "x"), "unauthorized");
     one.reject(save("ann", 0, "Re\u{202e}tro", true, "bad"), "invalid");
     assert!(receipts(&db).is_empty());
     assert_eq!(one.send(read("ann")), state(0, "Retro Games", true));

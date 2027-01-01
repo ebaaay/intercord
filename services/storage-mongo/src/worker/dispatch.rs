@@ -258,10 +258,22 @@ pub(super) const fn renewal() -> Command {
         let Renew { session, next } = parse::<Renew>(body)?;
         let sign_ins = &worker.sign_ins;
         let grant = sign_ins.renewing(store, &session.0, &next.0)?;
-        worker.authorized::<Auth>(store, &grant, &Auth { session }, Auth::run)?;
-        // The gateway was told that nothing happened.
-        store.still_wanted().map_err(|_| Failure::Unavailable)?;
-        sign_ins.renewed(&session.0, next.0)
+        let auth = Auth { session };
+        let decided = if sign_ins.are_stored() {
+            worker.authorized::<Auth>(store, &grant, &auth, |_, ctx, ()| {
+                sign_ins.renew(ctx, &session.0, next.0)
+            })
+        } else {
+            worker.authorized::<Auth>(store, &grant, &auth, Auth::run)?;
+            // The gateway was told that nothing happened.
+            store.still_wanted().map_err(|_| Failure::Unavailable)?;
+            return sign_ins.renewed(&session.0, next.0);
+        };
+        match decided {
+            Ok((renewed, _)) => Ok(renewed),
+            Err(Failure::Reused) => Err(sign_ins.reused(store, &session.0)),
+            Err(failure) => Err(failure),
+        }
     });
     registered.during_timeout = Auth::DURING_TIMEOUT;
     registered
@@ -415,6 +427,10 @@ impl<'a> Worker<'a> {
 impl Worker<'_> {
     pub(super) fn ready(&self) -> bool {
         self.store.ready().is_ok()
+    }
+
+    pub(super) fn open_sign_ins(&self) -> MongoResult<()> {
+        self.sign_ins.open(&self.store)
     }
 
     pub(super) fn restoring(&self) -> bool {
@@ -621,19 +637,38 @@ impl Runner {
         }
     }
 
+    /// For as long as the process lives.
+    pub(super) fn keep_ending_sign_ins(&self) {
+        let worker = self.worker.clone();
+        thread::spawn(move || loop {
+            thread::sleep(Duration::from_secs(1));
+            worker.sign_ins.end_waiting(&worker.store);
+        });
+    }
+
     /// `Unavailable` means that nothing was committed. `Unknown` means that the
     /// commit was under way.
     pub(super) fn run(&self, within: Duration, op: &str, body: &[u8]) -> Reply {
         let command = commands().find(|command| command.op == op);
         let command = command.ok_or(Failure::Invalid)?;
-        // Signing out needs no database. It must work while others are stuck.
+        let crowded = self.running.load(SeqCst) >= MAX_RUNNING;
+        // Signing out must work while others are stuck. In memory it needs no
+        // database. A stored sign-in is refused at once, without time to store
+        // that, and `keep_ending_sign_ins` does it later.
         if command.access == Access::SignOut {
-            return self.worker.dispatch(&Attempt::within(within), op, body);
+            if !self.worker.sign_ins.are_stored() {
+                return self.worker.dispatch(&Attempt::within(within), op, body);
+            }
+            if crowded {
+                return self
+                    .worker
+                    .dispatch(&Attempt::within(Duration::ZERO), op, body);
+            }
         }
         if command.settled && self.undecided.lock().unwrap().any(Instant::now()) {
             return Err(Failure::Unavailable);
         }
-        if self.running.load(SeqCst) >= MAX_RUNNING {
+        if crowded {
             return Err(Failure::Unavailable);
         }
         self.running.fetch_add(1, SeqCst);

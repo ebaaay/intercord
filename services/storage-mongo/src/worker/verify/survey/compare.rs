@@ -13,6 +13,7 @@ use crate::worker::{
     polls::{POLLS, VOTES},
     scheduled_events::MAX_EVENTS,
     search_index,
+    sign_ins::SIGN_INS,
     thread_archive::AutoArchive,
     thread_members::{MAX_IN_THREAD, MEMBERS},
     upgrade,
@@ -99,6 +100,7 @@ impl Survey<'_> {
             self.mentions(),
             self.polls(),
             self.reads(),
+            self.sign_ins(),
             self.uploads(),
             self.forum(),
         ];
@@ -1281,6 +1283,19 @@ impl Survey<'_> {
             }
         }
         problems
+    }
+
+    /// One of an earlier membership is left until it expires, and lets nobody in.
+    /// One of a later membership would count as soon as that begins.
+    fn sign_ins(&self) -> Vec<Problem> {
+        let problem = |(member, generation): &(Name, i64)| match self.people.get(member) {
+            None => Some((SIGN_INS, "a sign-in of an unknown member")),
+            Some(person) if person.generation < *generation => {
+                Some((SIGN_INS, "a sign-in from before its membership"))
+            }
+            Some(_) => None,
+        };
+        self.sign_ins.iter().filter_map(problem).collect()
     }
 
     fn pins(&self) -> Vec<Problem> {

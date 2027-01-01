@@ -157,6 +157,28 @@ fn entries(member: Member, stored: &Document) -> MongoResult<Vec<Entry>> {
     Ok(found)
 }
 
+/// For `--verify`: the generation of each sign-in and every digest of a row.
+pub(in crate::worker) fn survey(
+    member: Member,
+    stored: &Document,
+) -> MongoResult<(Vec<i64>, Vec<Key>)> {
+    let found = entries(member, stored)?;
+    let bearers = |entry: &Entry| {
+        entry
+            .bearers
+            .iter()
+            .map(|(key, _)| *key)
+            .collect::<Vec<_>>()
+    };
+    let keys = found
+        .iter()
+        .flat_map(|entry| [bearers(entry), vec![entry.id]].concat());
+    Ok((
+        found.iter().map(|entry| entry.generation).collect(),
+        keys.collect(),
+    ))
+}
+
 impl Grants {
     /// The sign-ins of one member. One with a time that cannot be is left out,
     /// and the next change of the row removes it.
@@ -259,6 +281,17 @@ impl Grants {
             "keys": keys.into_iter().collect::<Vec<_>>(),
             "expires": date(last),
         })
+    }
+
+    /// Whether one of these belongs to the sign-in that this key stands for, if
+    /// there is one.
+    pub(in crate::worker) fn among(&self, key: &Key, ending: &BTreeSet<Key>) -> bool {
+        let sign_in = self.bearers.get(key).map_or(key, |bearer| &bearer.sign_in);
+        ending.contains(sign_in)
+            || ending.iter().any(|key| {
+                let bearer = self.bearers.get(key);
+                bearer.is_some_and(|bearer| bearer.sign_in == *sign_in)
+            })
     }
 }
 

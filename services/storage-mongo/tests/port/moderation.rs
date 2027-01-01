@@ -325,7 +325,7 @@ fn durable_member_timeouts() {
     assert_eq!(original["retry"], true);
     assert_eq!(receipt_count(), 2);
 
-    // Worker restart loses grants but keeps the timeout and audit receipt.
+    // A worker restart keeps the timeout and the audit receipt.
     drop(port);
     drop(second);
     let mut port = Port::start(&fixture);

@@ -14,6 +14,7 @@ use super::{
     rows,
     schema::{collection, collections, IndexState},
     search_index::{SEARCH, STEP as MESSAGE_SEARCH},
+    sign_ins::{self, SIGN_INS},
     text_threads::SOURCES,
     thread_archive,
     thread_members::{self, MEMBERS},
@@ -119,6 +120,16 @@ const STEPS: &[Step] = &[
         oldest_worker: 1,
         collections: &[],
         repeat: |store| store.create_missing("forum_threads"),
+        once: |_, _| Ok(()),
+    },
+    // Without the collection, sign-ins end with the worker. Older workers leave
+    // it alone: they neither know these sign-ins nor end them.
+    Step {
+        name: sign_ins::STEP,
+        required: false,
+        oldest_worker: 1,
+        collections: &[SIGN_INS],
+        repeat: |_| Ok(()),
         once: |_, _| Ok(()),
     },
 ];

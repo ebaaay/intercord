@@ -44,11 +44,11 @@ fn durable_roles_update_permissions_atomically() {
     assert_eq!(channels["revision"], 2);
     assert_eq!(channels["channels"][0]["canSend"], true);
 
-    // Recreate the worker while MongoDB keeps running. In-memory grants are
-    // lost, but durable roles and member overwrites must still enforce.
+    // Recreate the worker while MongoDB keeps running. Sign-ins go on, and
+    // durable roles and member overwrites must still enforce.
     drop(port);
     let mut port = Port::start(&fixture);
-    port.reject(history("role-a"), "unauthorized");
+    assert_eq!(port.send(history("role-a"))["ok"], true);
     assert!(port.send(proof(&a, "role-a-restart", None))["active"] == true);
     assert!(port.send(proof(&b, "role-b-restart", None))["active"] == true);
     port.reject(
