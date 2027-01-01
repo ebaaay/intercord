@@ -36,6 +36,7 @@ import { createSpread } from "./liveSpread";
 import { iconSource, rememberIcon } from "./CommunityIcon";
 import { refreshWhenShown } from "./shownRefresh";
 import { useTimeoutEnd } from "./TimeoutNotice";
+import { onReturnToCall, takeReturn } from "./voiceReturn";
 import type { Directory, OwnershipSummary, OwnershipView } from "./room";
 import { TextChannel } from "./TextChannel";
 import { VoiceConversation } from "./VoiceConversation";
@@ -406,7 +407,8 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
         loadDirectory(address, session).then(data => {
             if (stopped) return;
             const open = (saved?: string) => {
-                const initial = data.channels.find(c => c.id === saved) ?? data.channels.find(c => c.type === "text" && c.name === "general");
+                const called = takeReturn(address);
+                const initial = data.channels.find(c => c.id === called) ?? data.channels.find(c => c.id === saved) ?? data.channels.find(c => c.type === "text" && c.name === "general");
                 const channel = initial ?? data.channels[0];
                 if (session) focus?.expectChannel({ accountId, address, visit: session.visit, origin: data.origin, id: data.id }, channel);
                 const drafts = session && keptDrafts({ accountId, address, origin: data.origin, id: data.id });
@@ -493,6 +495,15 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
             if (generation === ownershipGeneration.current && view) setOwnership(view);
         }).catch(() => {});
     }
+
+    // The panel of a running call leads back to its channel.
+    useEffect(() => onReturnToCall(target => {
+        const next = target.address === address && visible.current?.channels.find(c => c.id === target.channelId);
+        if (!next) return;
+        takeReturn(address);
+        chosen.current = next.id;
+        setView(current => current && { ...current, channel: current.server.channels.find(c => c.id === next.id) ?? current.channel });
+    }), [address]);
 
     const draftKey = channel && channelDraftKey(channel);
     const owner = draftKey && view?.owners.get(draftKey);

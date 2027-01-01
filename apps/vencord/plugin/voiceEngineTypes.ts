@@ -25,8 +25,8 @@ export interface VoiceDevices {
     random(): number;
 }
 
-/** `microphone` and `discord` come from this side: no microphone, or the member joined a call in Discord. */
-export type VoiceEnd = VoiceClosedReason | "microphone" | "discord";
+/** The last three come from this side: no microphone, the member joined a call in Discord, or the main process started none. */
+export type VoiceEnd = VoiceClosedReason | "microphone" | "discord" | "unsupported";
 export type VoicePhase = "idle" | "joining" | "connected" | "reconnecting" | "waiting";
 
 export interface VoiceSnapshot {

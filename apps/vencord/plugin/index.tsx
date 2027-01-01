@@ -40,6 +40,8 @@ import { CommunityIcon, forgetIcon } from "./CommunityIcon";
 import { Accounts } from "./Accounts";
 import { mayLeave, settingsFor } from "./SettingsScreen";
 import { bindList, channelCurrentPatch } from "./GuildChannels";
+import { VoicePanel, voicePanelPatch } from "./VoicePanel";
+import { onReturnToCall } from "./voiceReturn";
 import { DiscordSlot, memberVisits, Workspace } from "./Workspace";
 import { accountBookmarks, bookmarkFromAddress, markCommunityLeft, setAccountBookmarks, upsertCommunity, type AccountBookmarks } from "./accountDirectory";
 
@@ -297,6 +299,7 @@ function Rail({ entries }: { entries: ReactNode[]; }) {
         if (place?.accountId === accountId && pins.some(pin => pin.address === place.address)) select(place.address);
     }), [accountId, pins]);
     useLayoutEffect(() => { if (!active) close(); }, [!!active, close]);
+    useLayoutEffect(() => onReturnToCall(target => select(target.address)), []);
     return <>
         {interleave(entries, pins, pin => <Icon key={"intercord:" + pin.address} accountId={accountId} pin={pin}
             active={address === pin.address} open={() => select(pin.address)} />)}
@@ -317,7 +320,7 @@ export default definePlugin({
     dependencies: ["UserSettingsAPI"],
     authors: [{ name: "Intercord", id: 0n }],
     settings,
-    patches: [...nativeMessagePatches, ...messageMenuPatches, replyBarPatch, sidebarPatch, memberListPatch, channelMenuPatch, channelCurrentPatch, inviteChoicePatch, inviteListboxPatch, {
+    patches: [...nativeMessagePatches, ...messageMenuPatches, replyBarPatch, sidebarPatch, memberListPatch, channelMenuPatch, channelCurrentPatch, inviteChoicePatch, inviteListboxPatch, voicePanelPatch, {
         find: ".setGuildsTree(",
         replacement: { match: groupMap, replace: "$self.renderRail($&)" }
     }, {
@@ -386,6 +389,7 @@ export default definePlugin({
     bindChannelView,
     bindList,
     DiscordSlot,
+    renderVoicePanel: () => <ErrorBoundary noop><VoicePanel /></ErrorBoundary>,
     renderRail(entries: ReactNode[]) {
         return (
             <ErrorBoundary fallback={() => <>{entries}</>}>
