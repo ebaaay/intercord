@@ -346,7 +346,9 @@ These parts are still open:
 
 The client treats a denied admission, expired lease, revoked session, removed channel or lost SFU seat as a closed room. It stops local capture, closes the peer connection and requires fresh admission after reconnect. It never falls back to direct peer-to-peer media. A lost signaling socket alone does not close the room while the gateway holds the seat.
 
-An SFU restart invalidates its in-memory seats. Clients reconnect through the gateway, which admits them again and signs new grants. A gateway restart invalidates its in-memory signaling state and requires fresh admission. Durable membership and role state remain the authority.
+An SFU restart invalidates its in-memory seats. Clients reconnect through the gateway, which admits them again and signs new grants. Durable membership and role state remain the authority.
+
+**A restart of the gateway or its worker ends every sign-in,** because the host never stores one. The client gets 401 on its next try, ends the call as `session`, and the member has to sign in again before joining. The gateway then takes its first voice decision 95 seconds after its start. Nobody comes back into a call without that.
 
 ## Acceptance boundary
 
