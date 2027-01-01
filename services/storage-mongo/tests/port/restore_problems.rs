@@ -2,10 +2,9 @@
 use super::{
     backup::{backing_up, backups, check as check_backup, names, reseal, rows, said, saved},
     init::contents,
-    restore::{clear, copy, restore, stored, Source},
+    restore::{clear, copy, restore, saved_collections, stored, Source},
     *,
 };
-use intercord_storage_mongo::schema::collections;
 use mongodb::bson::oid::ObjectId;
 use std::{
     path::Path,
@@ -500,7 +499,7 @@ fn other_problems_stay_refused() {
             said(&check_backup(&[dir])).contains("--restore can take it")
         })
     };
-    let names: Vec<_> = collections().iter().map(|entry| entry.name).collect();
+    let names: Vec<_> = saved_collections().iter().map(|entry| entry.name).collect();
     let mut found: Vec<_> = std::thread::scope(|scope| {
         let parts = (0..3).map(|part| {
             let (names, taken) = (&names, &taken);

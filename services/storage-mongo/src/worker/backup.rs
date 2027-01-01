@@ -27,7 +27,7 @@ use super::{
     attachment_objects::{create_staging, own, private_directory, AttachmentObjects},
     chat, configured,
     init::Refusal,
-    schema::collections,
+    schema::{collections, Collection},
     upgrade::{self, UPGRADES},
     verify::{survey::Survey, Verdict},
 };
@@ -302,12 +302,13 @@ impl Store<'_> {
 
         // An empty collection has a file too, so that a lost one is noticed.
         let mut files = BTreeMap::new();
-        for collection in collections() {
+        for collection in collections().into_iter().filter(|known| known.saved) {
             let file = RowFile::create(&partial.path, collection.name)?;
             files.insert(collection.name, file);
         }
         let mut upgrades = Vec::new();
-        let mut survey = self.survey(None, |collection, row| {
+        let saved = |known: &Collection| known.saved;
+        let mut survey = self.survey(None, saved, |collection, row| {
             if collection.name == UPGRADES {
                 let row = row.try_into().ok();
                 upgrades.extend(row.and_then(|row| Some(upgrade::finished_step(&row).ok()?.0)));

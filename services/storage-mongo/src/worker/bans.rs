@@ -98,6 +98,7 @@ pub(super) const FEATURE: Feature = Feature {
     collections: &[Collection {
         name: "bans",
         required: false,
+        saved: true,
         check: read::bans,
         indexes: &[Index {
             keys: &[("_id.origin", 1), ("_id.community", 1), ("discord_id", 1)],

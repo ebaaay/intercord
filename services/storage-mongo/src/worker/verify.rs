@@ -52,7 +52,7 @@ impl Store<'_> {
         // Listed before the rows are read, or every upload during the check
         // would look like a file without a row.
         let listed = objects.map(AttachmentObjects::list);
-        let mut survey = self.survey(opening, keep)?;
+        let mut survey = self.survey(opening, |_| true, keep)?;
         match objects.zip(listed) {
             None => survey.skip_files(),
             Some((objects, listed)) => {
@@ -64,11 +64,12 @@ impl Store<'_> {
     }
 
     /// Read the whole community at one moment and compare its rows. `keep` gets
-    /// each one as it is stored. `opening` is for the end of a restore: the join
+    /// each one as it is stored, of the collections to `look` at. `opening` is for the end of a restore: the join
     /// policy that is about to replace the mark of the restore.
     pub(super) fn survey(
         &self,
         opening: Option<&RawDocument>,
+        look: impl Fn(&Collection) -> bool,
         mut keep: impl FnMut(&Collection, &RawDocument) -> Result<(), Refusal>,
     ) -> Result<Survey<'_>, Refusal> {
         self.check_primary()?;
@@ -109,7 +110,7 @@ impl Store<'_> {
             return Err(Refusal::Mismatch(newer));
         }
         let started = Instant::now();
-        for collection in collections() {
+        for collection in collections().into_iter().filter(|known| look(known)) {
             // Raw, because the driver gives up on text that is not UTF-8.
             let rows = self.db.collection::<RawDocumentBuf>(collection.name);
             let mut cursor = rows

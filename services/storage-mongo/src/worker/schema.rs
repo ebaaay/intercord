@@ -20,6 +20,8 @@ pub struct Collection {
     pub name: &'static str,
     /// Whether the worker refuses to run without it.
     pub required: bool,
+    /// Whether a backup holds it. What is not saved ends with a restore.
+    pub saved: bool,
     pub indexes: &'static [Index],
     /// Takes each row when `--verify` reads the community.
     pub(super) check: Check,
@@ -65,6 +67,7 @@ pub(super) const fn indexed(
     Collection {
         name,
         required: true,
+        saved: true,
         indexes,
         check,
     }
@@ -75,6 +78,7 @@ pub(super) const fn optional(name: &'static str, check: Check) -> Collection {
     Collection {
         name,
         required: false,
+        saved: true,
         indexes: &[],
         check,
     }
