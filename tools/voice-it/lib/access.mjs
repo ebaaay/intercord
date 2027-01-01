@@ -10,7 +10,7 @@ const SEE = [10];
 const TALK = [20, 21];
 
 export function accessChecks(kit) {
-    const { browsers, fail, faults, hears, join, live, REMOVAL_LIMIT, signaling, state, TONE, transport } = kit;
+    const { browsers, fail, faults, hears, join, live, PACKET_LIMIT, REMOVAL_LIMIT, signaling, state, TONE, transport } = kit;
     const silent = async (name, tones, ms = 4000) => await until(`${name} hearing ${tones.length ? tones.join(" and ") : "nothing"}`, ms, () => hears(name, tones));
     const rights = (more = {}) => signaling().setRights({
         everyone: SEE, roles: { guest: TALK, staff: TALK }, holders: { guest: ["a"], staff: ["b", "c"] }, ...more
@@ -206,7 +206,7 @@ export function accessChecks(kit) {
             if (after[0].state !== "none") {
                 const delay = after[0].lastPacketAt - answered;
                 if (Math.abs(delay) > 8000) fail(`${where}: the last packet time at a is not usable`);
-                if (delay > REMOVAL_LIMIT) fail(`${where}: a still got audio ${Math.round(delay)} ms after the answer`);
+                if (delay > PACKET_LIMIT) fail(`${where}: a still got audio ${Math.round(delay)} ms after the answer`);
                 delays.push(Math.round(delay));
             }
         }
@@ -277,7 +277,7 @@ export function accessChecks(kit) {
             const delays = [];
             for (const name of ["a", "b"]) {
                 const delay = (await transport(name)).lastPacketAt - answered;
-                if (delay > REMOVAL_LIMIT) fail(`${name} still got audio ${Math.round(delay)} ms after the answer`);
+                if (delay > PACKET_LIMIT) fail(`${name} still got audio ${Math.round(delay)} ms after the answer`);
                 delays.push(Math.round(delay));
             }
             for (const name of ["a", "b"]) browsers[name].release();

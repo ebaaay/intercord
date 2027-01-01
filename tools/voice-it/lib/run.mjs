@@ -35,6 +35,9 @@ const SILENT = -70;
 const SUSTAINED = 1000;
 const PURE = 20;
 const REMOVAL_LIMIT = 1000;
+// The sound has to have stopped at the SFU when the host answers, so only the way of the last packets is left. What is
+// heard ends later, because the page stretches the last sound.
+const PACKET_LIMIT = 250;
 const PROBE_PORT = 40999;
 const CHANNEL = "voice-it";
 const TONE = { a: 440, b: 880 };
@@ -855,7 +858,7 @@ async function checkRealSfu() {
 
 // The plugin's client code with its main process, and the whole real host behind it.
 const kit = {
-    browsers, fail, faults, hears, join, live, recovers, REMOVAL_LIMIT, staysDown: service => staysDown(service), work, sfu: () => sfu, signaling: () => signaling, state, TONE, transport, turn: () => turn, waitForSilence
+    browsers, fail, faults, hears, join, live, PACKET_LIMIT, recovers, REMOVAL_LIMIT, staysDown: service => staysDown(service), work, sfu: () => sfu, signaling: () => signaling, state, TONE, transport, turn: () => turn, waitForSilence
 };
 const clientChecks = {
     async a_lost_connection_resumes_the_same_call() {
@@ -898,7 +901,7 @@ const clientChecks = {
         await sleep(3000);
         const { lastPacketAt, peers } = await transport("b");
         if (Math.abs(lastPacketAt - answered) > 6000) fail("the last packet time at b is not usable");
-        if (lastPacketAt - answered > REMOVAL_LIMIT) fail(`b still got audio ${Math.round(lastPacketAt - answered)} ms after the answer to the kick`);
+        if (lastPacketAt - answered > PACKET_LIMIT) fail(`b still got audio ${Math.round(lastPacketAt - answered)} ms after the answer to the kick`);
         await until("a staying out", 6000, async () => (await state("a")).phase === "idle" || "still trying");
         const { ended } = await state("a");
         if (!["session", "denied"].includes(ended)) fail(`a does not know that it is out: ${ended}`);
@@ -950,7 +953,7 @@ const clientChecks = {
         const [a, b] = await Promise.all([transport("a"), transport("b")]);
         if (a.sent - before.sent < 25) fail("a stopped sending by itself, so this shows nothing");
         for (const [name, { lastPacketAt }] of Object.entries({ a, b })) {
-            if (lastPacketAt - answered > REMOVAL_LIMIT) fail(`${name} still got audio ${Math.round(lastPacketAt - answered)} ms after the answer`);
+            if (lastPacketAt - answered > PACKET_LIMIT) fail(`${name} still got audio ${Math.round(lastPacketAt - answered)} ms after the answer`);
         }
         return `a went on sending, last packet at b ${Math.round(b.lastPacketAt - answered)} ms and at a ${Math.round(a.lastPacketAt - answered)} ms after the answer`;
     },

@@ -59,7 +59,7 @@ systemd-analyze verify /etc/systemd/system/intercord-sfu.service
 grep -F "\"gateway_uid\": $(id -u intercord-host)," /etc/intercord-sfu/config.json >/dev/null || fail 'another user may connect'
 
 echo '== it runs in the network of the relay only, as nobody else'
-systemctl start intercord-sfu
+systemctl enable --quiet --now intercord-sfu
 settle test -S $socket || fail 'there is no socket'
 systemctl is-active --quiet intercord-turn-link || fail 'it runs without the link'
 pid=$(main_pid)
@@ -78,6 +78,11 @@ allowed=" $(show SystemCallFilter) "
 for folder in /etc/intercord-host /etc/intercord-turn /var/lib/intercord-host; do
     [[ -n $(ls -A "$folder") ]] || fail "$folder is empty, so this shows nothing"
     [[ -z $(ls -A "/proc/$pid/root$folder") ]] || fail "it sees $folder"
+done
+# They would carry a question to the internet for it.
+[[ -S /run/systemd/resolve/io.systemd.Resolve ]] || fail 'this system has no resolver, so this shows nothing'
+for path in /run/systemd/resolve /run/snapd.socket; do
+    [[ ! -e $path || $(stat -c %a "/proc/$pid/root$path") == 0 ]] || fail "it can ask $path"
 done
 [[ -s /proc/$pid/root/etc/intercord-sfu/config.json ]] || fail 'it does not even see its settings, so this shows nothing'
 
@@ -142,8 +147,14 @@ echo '== nothing of it stays without the link'
 systemctl stop intercord-turn-link
 settle test ! -e $socket || fail 'the socket outlived the link'
 [[ $(show ActiveState) == inactive ]] || fail 'it runs without the link'
+# By hand, after a stop or a mistake in its settings, the link starts alone.
+sleep 1
+since=$(date +%s)
+systemctl start intercord-turn-link
+settle connected || fail 'it does not start again with the link'
 "${sfu[@]}" remove
-for left in /opt/intercord-sfu /etc/intercord-sfu /etc/systemd/system/intercord-sfu.service /run/intercord-sfu; do
+systemctl stop intercord-turn-link
+for left in /opt/intercord-sfu /etc/intercord-sfu /etc/systemd/system/intercord-sfu.service /etc/systemd/system/*.wants/intercord-sfu.service /run/intercord-sfu; do
     [[ ! -e $left ]] || fail "$left is still there"
 done
 if getent passwd intercord-sfu || getent group intercord-voice; then fail 'its user or group is still there'; fi

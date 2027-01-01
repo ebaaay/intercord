@@ -147,6 +147,10 @@ export function networkChecks(kit) {
                     if (await join("a").then(() => true, () => false)) fail(`a used a host with a certificate ${what}`);
                     await leave("a");
                     await waitForSilence("b");
+                    // With a good one again the same sign-in gets in, so it was the certificate.
+                    await signaling().serveHttps(authority.sign(host));
+                    await join("a").catch(error => fail(`no call with a good certificate after one ${what}: ${error.message.split("\n")[0]}`));
+                    await hearing("b", [TONE.a]);
                 }
                 return `the plugin's own route on port 443 and the nginx of deploy/web: a call and a resumed seat. No call with a certificate ${Object.keys(wrong).join(", ")}`;
             } finally {

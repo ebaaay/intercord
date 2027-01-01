@@ -59,6 +59,9 @@ ExecPaths=/opt/intercord-sfu /usr/lib -/usr/lib64
 # With ReadOnlyPaths instead, systemd 255 would forget ExecPaths.
 BindReadOnlyPaths=/opt/intercord-sfu /usr/lib -/usr/lib64
 InaccessiblePaths=-/run/dbus -/var/lib -/var/log -/etc/ssh -/etc/intercord -/etc/intercord-host -/etc/intercord-id -/etc/intercord-turn
+# Its network has no way out, but any user may ask these services of the host,
+# and they ask the internet for it.
+InaccessiblePaths=-/run/systemd/resolve -/run/nscd -/run/snapd.socket -/run/snapd-snap.socket
 RemoveIPC=true
 LockPersonality=true
 MemoryDenyWriteExecute=true
@@ -73,4 +76,5 @@ SystemCallFilter=~@privileged @resources io_uring_setup io_uring_enter io_uring_
 SystemCallErrorNumber=EPERM
 
 [Install]
-WantedBy=multi-user.target
+# Also whenever the link starts, for example by hand after it was stopped.
+WantedBy=multi-user.target intercord-turn-link.service

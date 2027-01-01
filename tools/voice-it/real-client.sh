@@ -47,5 +47,6 @@ sudo env PATH="$PATH" VOICE_IT_DIR="$(<"$built/programs")" VOICE_IT_UID="$(id -u
     unshare --net --mount --pid --fork --kill-child --mount-proc \
     timeout --kill-after=5s "${VOICE_IT_TIMEOUT:-900}" bash "$here/lib/init.sh" "$here/lib/run.mjs" client || status=$?
 # A few chosen checks or a proof are no whole group, so they leave no result to judge.
+if [[ -z $prove && -z ${VOICE_IT_CLIENT_CHECKS:-} ]]; then node "$here/lib/verdict.mjs" "--group=$group" "$built/lines" || status=1; fi
 if [[ -n $results && -z $prove && -z ${VOICE_IT_CLIENT_CHECKS:-} ]]; then cp "$built/lines" "$results/$group.jsonl"; fi
 exit "$status"

@@ -53,6 +53,11 @@ export function judge(lines, { allowNotImplemented = false, implemented = IMPLEM
 // Every group once, each with real parts only, and nothing left over. `runs` holds the lines of each run.
 export function judgeAcceptance(runs, { groups = ACCEPTANCE, notImplemented = NOT_IMPLEMENTED } = {}) {
     const problems = [];
+    // A list that lost its checks would otherwise accept a run that tested nothing.
+    if (!Object.keys(groups).length) problems.push("there is no group to judge");
+    for (const [group, names] of Object.entries(groups)) if (!names.length) problems.push(`${group}: has no check`);
+    const all = [...Object.values(groups).flat(), ...notImplemented];
+    for (const name of new Set(all.filter((name, index) => all.indexOf(name) !== index))) problems.push(`${name}: is listed twice`);
     const named = runs.map(lines => lines.filter(line => line && Object.hasOwn(line, "group")).map(line => line.group).join());
     for (const group of Object.keys(groups)) {
         const count = named.filter(name => name === group).length;
@@ -112,6 +117,12 @@ if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.ar
         verdict = judgeAcceptance(files.map(read));
         for (const line of describeAcceptance(verdict)) console.log(line);
         if (allowNotImplemented && verdict.code === EXIT.notImplemented) verdict.code = EXIT.ok;
+    } else if (flags.some(flag => flag.startsWith("--group="))) {
+        // One group alone, which accepts nothing but must be whole.
+        const group = flags.find(flag => flag.startsWith("--group=")).slice(8);
+        verdict = judgeAcceptance([read(files[0])], { groups: { [group]: Object.hasOwn(ACCEPTANCE, group) ? ACCEPTANCE[group] : [] }, notImplemented: [] });
+        for (const problem of verdict.problems) console.log(`FAILED  ${problem}`);
+        if (!verdict.problems.length) console.log(`All ${ACCEPTANCE[group].length} checks of the group ${group} passed with real parts.`);
     } else {
         verdict = judge(read(files[0]), { allowNotImplemented });
         for (const line of describe(verdict)) console.log(line);

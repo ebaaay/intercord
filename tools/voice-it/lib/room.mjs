@@ -1,5 +1,5 @@
 // A full room, its slots, who speaks, and two devices of one member, with the real host.
-import { sleep, until } from "./util.mjs";
+import { sleep, strangeReadings, until } from "./util.mjs";
 
 // Far from each other, from those of a, b and c, and from their overtones.
 const TONES = [520, 600, 700, 760, 960, 1040, 1120, 1200, 1400, 1480, 1560, 1640, 1720, 1800, 1900, 2000];
@@ -184,23 +184,30 @@ export function roomChecks(kit) {
             const freed = new Map((await state("a")).participants.filter(entry => leaving.some(one => member(one) === entry.member)).map(entry => [entry.slot, entry.member]));
             await browsers.a.run("window.voiceClient.record()");
             // Both stop in the middle of a word, and two others start to speak at once.
-            await Promise.all(leaving.map(one => crowd("leave", one)));
+            // From before they leave. Later, a slow answer would make the pause of two seconds look shorter than it was.
             const left = Date.now();
+            await Promise.all(leaving.map(one => crowd("leave", one)));
             tones.set(member("later"), TONES[15]);
             await Promise.all([crowd("join", "late", TONES[14], false), crowd("join", "later", TONES[15], false)]);
             await sounding("a", [TONE.b, tones.get(member(staying)), TONES[14], TONES[15]], 10_000);
+            // The page may still wait for the name of the newest one, and is silent until then.
+            await sleep(1000);
             const log = await browsers.a.run("return window.voiceClient.recorded()");
             if (faults.nothing) for (const reading of log) if (freed.has(reading.slot) && reading.holder) reading.holder = member(staying);
             // What the page plays, by the name that it shows for the slot. The raw track may be ahead of the name.
             const played = log.filter(({ db, silent }) => db > -50 && !silent);
-            const wrong = played.find(({ holder, hz }) => !holder || Math.abs(tones.get(holder) - hz) > 15);
-            if (wrong) fail(`slot ${wrong.slot} played ${wrong.hz} Hz ${wrong.at - left} ms after the two left, while it ${wrong.holder ? "had the name of somebody else" : "belonged to nobody"}`);
+            const voices = [TONE.b, ...[...leaving, staying, "late", "later"].map(one => tones.get(member(one)))];
+            const { starts, wrong } = strangeReadings(played, tones, voices);
+            // Everything in that slot around it, to tell a voice from a fault of the measurement.
+            const around = wrong && log.filter(({ slot, at }) => slot === wrong.slot && Math.abs(at - wrong.at) <= 400)
+                .map(({ at, hz, db, silent }) => `${at - wrong.at} ms ${hz} Hz ${db} dB${silent ? " silent" : ""}`).join(", ");
+            if (wrong) fail(`slot ${wrong.slot} played ${wrong.hz} Hz ${wrong.at - left} ms after the two left, while it ${wrong.holder ? `had the name of somebody else, with ${tones.get(wrong.holder)} Hz` : "belonged to nobody"}. Around it: ${around}`);
             const again = new Set(played.filter(({ slot, holder }) => freed.has(slot) && holder !== freed.get(slot)).map(({ slot }) => slot));
             if (!again.size) fail("no freed slot was used again, so this shows nothing");
             // When the next sound came into a slot that had just been left.
             const waits = [...again].map(slot => played.find(reading => reading.slot === slot && reading.holder !== freed.get(slot)).at - left);
             if (Math.min(...waits) < 1900) fail(`a freed slot carried somebody else after ${Math.min(...waits)} ms`);
-            return `${played.length} readings with sound, each under the right name. ${again.size} freed slots carried somebody else, the first ${Math.min(...waits)} ms after the end`;
+            return `${played.length} readings with sound, each under the right name, apart from ${starts.length} where a tone began (${starts.map(({ hz, holder }) => `${hz} for ${tones.get(holder)} Hz`).join(", ")}). ${again.size} freed slots carried somebody else, the first ${Math.min(...waits)} ms after the end`;
         }
     };
 }

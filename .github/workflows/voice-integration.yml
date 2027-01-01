@@ -3,6 +3,9 @@ name: Voice integration
 # The paths also name the real parts, so that a change to one of them runs the harness that will use it.
 on:
   workflow_dispatch:
+  # Everything together once a day. It also sees changes that the paths below leave out, such as the storage worker.
+  schedule:
+    - cron: '17 3 * * *'
   pull_request:
     paths:
       - .github/workflows/voice-integration.yml
@@ -39,6 +42,11 @@ on:
 
 permissions:
   contents: read
+
+# A new push to a pull request ends the run of the one before.
+concurrency:
+  group: voice-integration-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   two-networks:
@@ -84,14 +92,30 @@ jobs:
         run: bash run.sh --prove
       - name: Kill a running harness
         run: bash cleanup-test.sh
+  # The long call takes a machine for 25 minutes. So it waits for the daily run if a pull request changes only files that
+  # most features share with voice. A change of voice itself runs it. On main the daily run does all of this.
+  groups:
+    if: github.event_name != 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      long: ${{ steps.choose.outputs.long }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - id: choose
+        run: bash tools/voice-it/needs-long.sh "$GITHUB_EVENT_NAME" >>"$GITHUB_OUTPUT"
   # The groups of tools/voice-it/lib/checks.mjs with every part real, side by side. Started by hand, this also breaks one
   # thing for each check.
   real-client:
+    needs: groups
     name: Real parts, ${{ matrix.group }} ${{ matrix.prove }}
     strategy:
       fail-fast: false
       matrix:
-        group: [calls, access, room, lease, restarts, network, long]
+        group: ${{ fromJSON(needs.groups.outputs.long == 'true' && '["calls", "access", "room", "lease", "restarts", "network", "long"]' || '["calls", "access", "room", "lease", "restarts", "network"]') }}
         prove: ${{ github.event_name == 'workflow_dispatch' && fromJSON('["", "--prove"]') || fromJSON('[""]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -149,7 +173,9 @@ jobs:
           retention-days: 7
   acceptance:
     name: All groups together (milestone 15 not accepted yet)
-    needs: real-client
+    needs: [groups, real-client]
+    # Also after a group that failed. A job that is skipped would count as passed.
+    if: ${{ !cancelled() && needs.groups.outputs.long == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

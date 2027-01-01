@@ -67,7 +67,9 @@ These things differ from a real host: the harness says that the host offers voic
 
 [lib/checks.mjs](lib/checks.mjs) lists the exact names. [lib/verdict.mjs](lib/verdict.mjs) runs outside the sandbox and reads only the result lines. A name that is missing, repeated, skipped or unknown fails the run. So does a run that stops early, an unfinished check that claims a pass, a run that does not name its four parts exactly once, and an implemented check without an entry in `proofs`. The verdict prints the file of each part.
 
-With `VOICE_IT_RESULTS=FOLDER`, `real-client.sh` leaves the result lines of its group there. `node lib/verdict.mjs --acceptance FOLDER/*.jsonl` judges all groups together: each group exactly once, each of its checks passed once, each with an entry in the list of faults, and every part the reviewed file of this repository. It exits with 0 only if nothing is left in `NOT_IMPLEMENTED` either, and with 3 if only that is missing. CI runs the groups side by side on separate machines and then judges them.
+With `VOICE_IT_RESULTS=FOLDER`, `real-client.sh` leaves the result lines of its group there. `node lib/verdict.mjs --acceptance FOLDER/*.jsonl` judges all groups together: each group exactly once, each of its checks passed once, each with an entry in the list of faults, and every part the reviewed file of this repository. It exits with 0 only if nothing is left in `NOT_IMPLEMENTED` either, and with 3 if only that is missing. `real-client.sh` judges its own group the same way at its end.
+
+CI runs the groups side by side on separate machines. All seven run once a day, by hand, and for a pull request that changes voice, and are then judged together. A pull request that changes only the sign-in code or the web server files that voice shares with everything else runs six of them, without `long`, and accepts nothing. [needs-long.sh](needs-long.sh) decides that.
 
 To implement an unfinished check, move its name to a group of `ACCEPTANCE`, add its function to the file of the group and add a fault that it catches. A run already fails if there is none, and `--prove` runs them. `LATER` names what is wanted but not part of the milestone.
 

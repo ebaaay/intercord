@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -120,7 +120,21 @@ const REQUIRED = [
     "client_ends_the_call_itself_when_its_lease_runs_out", "sfu_closes_every_seat_after_losing_the_gateway",
     "losing_the_voice_capability_closes_the_call", "a_renewed_lease_keeps_the_call", "a_renewed_session_keeps_the_call",
     "unrelated_community_changes_keep_the_call", "a_network_change_keeps_the_call", "a_long_call_stays_up",
-    "a_call_works_over_turn_with_tls_on_tcp", "clock_skew_neither_breaks_nor_extends_a_call", "a_reconnect_uses_a_new_grant"
+    "a_call_works_over_turn_with_tls_on_tcp", "clock_skew_neither_breaks_nor_extends_a_call", "a_reconnect_uses_a_new_grant",
+    // The others of the groups, so that none can go unnoticed.
+    "client_comes_back_by_itself_after_a_restart_of_the_real_gateway", "clients_cannot_reach_each_other_directly",
+    "clients_cannot_reach_the_sfu_directly", "relay_to_another_peer_is_refused", "offers_contain_only_relay_candidates",
+    "a_hears_b_over_turn_udp", "b_falls_back_to_turn_tcp_when_udp_is_blocked", "mute_silences_and_unmute_restores",
+    "deafen_stops_playback_and_sending", "undeafen_keeps_an_earlier_mute", "joining_muted_sends_nothing",
+    "client_stays_out_after_leaving", "a_lost_connection_resumes_the_same_call", "a_kick_ends_the_call_and_closes_the_microphone",
+    "a_kick_says_so_while_the_sfu_does_not_answer", "the_screens_join_show_the_room_and_leave",
+    "a_call_goes_on_while_another_view_is_open", "every_way_out_closes_the_microphone_and_the_seat",
+    "an_own_address_never_leaves_the_client", "the_page_never_got_a_bearer",
+    "a_client_that_hears_nothing_of_its_kick_is_silent_too", "strangers_and_other_communities_are_refused", "ban_ends_media",
+    "a_full_room_refuses_the_next_one", "a_gateway_restart_ends_the_call_and_a_sign_in_brings_it_back",
+    "a_worker_restart_ends_the_call_and_a_sign_in_brings_it_back", "packet_loss_and_jitter_leave_the_call_audible",
+    "a_silent_member_keeps_the_call", "client_reconnects_by_itself_after_an_sfu_restart",
+    "client_reconnects_by_itself_after_a_coturn_restart", "a_call_works_through_https_with_a_checked_certificate"
 ];
 
 test("nothing the voice contract and the audit require has left the list", () => {
@@ -165,6 +179,15 @@ test("a group that is missing, repeated, unknown, broken or has a stub accepts n
     for (const runs of wrong) assert.equal(accept(runs).code, EXIT.failed, JSON.stringify(runs));
 });
 
+test("lists without checks, or with one twice, accept nothing", () => {
+    const judged = (lists, runs, notImplemented = []) => judgeAcceptance(runs, { groups: lists, notImplemented }).problems.join();
+    const run = (group, names) => [{ group }, { faults: names }, { parts: partList(false) }, ...names.map(name => ({ name, status: "pass" })), { end: true }];
+    assert.match(judged({}, []), /no group/);
+    assert.match(judged({ one: [] }, [run("one", [])]), /one: has no check/);
+    assert.match(judged({ one: ["first"], two: ["first"] }, [run("one", ["first"]), run("two", ["first"])]), /first: is listed twice/);
+    assert.match(judged({ one: ["first"] }, [run("one", ["first"])], ["first"]), /first: is listed twice/);
+});
+
 test("the program exits with the verdict", () => {
     const directory = mkdtempSync(join(tmpdir(), "voice-it-"));
     const program = fileURLToPath(new URL("../lib/verdict.mjs", import.meta.url));
@@ -192,6 +215,12 @@ test("the program exits with the verdict", () => {
         assert.equal(all(...files).status, NOT_IMPLEMENTED.length ? 3 : 0);
         assert.equal(all("--allow-not-implemented", ...files).status, 0);
         assert.equal(all("--allow-not-implemented", ...files.slice(1)).status, 1);
+        const alone = (group, path) => spawnSync(process.execPath, [program, `--group=${group}`, path]).status;
+        assert.equal(alone("calls", files[0]), 0);
+        assert.equal(alone("access", files[0]), 1);
+        assert.equal(alone("nothing", files[0]), 1);
+        writeFileSync(files[0], readFileSync(files[0], "utf8").split("\n").filter(line => !line.includes("mute_silences")).join("\n"));
+        assert.equal(alone("calls", files[0]), 1);
         const link = join(directory, "link");
         symlinkSync(fileURLToPath(new URL("../lib", import.meta.url)), link);
         assert.equal(spawnSync(process.execPath, [join(link, "verdict.mjs"), "--acceptance"]).status, 1, "through a link it judges nothing");
