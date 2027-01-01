@@ -97,6 +97,7 @@ Discord updates can break the plugin's component bindings. Run `npm run check:si
 | [ThreadConversation.tsx](plugin/ThreadConversation.tsx), [threadView.ts](plugin/threadView.ts) | One open thread of a text channel, and its loading, notices and replies |
 | [ThreadMembers.tsx](plugin/ThreadMembers.tsx), [ThreadRemoval.tsx](plugin/ThreadRemoval.tsx), [threadMemberChanges.ts](plugin/threadMemberChanges.ts) | Who is in a private thread: list, invite, remove and leave |
 | [threadRights.ts](plugin/threadRights.ts), [threadNews.ts](plugin/threadNews.ts) | Who is offered to start, answer, close and lock threads, and which private threads have something new |
+| [threadClosing.ts](plugin/threadClosing.ts) | After how long a thread closes by itself: the choices, and reading again once that time has passed |
 | [membershipThreads.ts](plugin/membershipThreads.ts) | The host's requests and answers about the members of a private thread |
 | [rateLimit.ts](plugin/rateLimit.ts), [RateLimitNotice.tsx](plugin/RateLimitNotice.tsx) | Reading and showing the wait after a refused message |
 | [LoadOlder.tsx](plugin/LoadOlder.tsx) | The button for older rows and its messages |

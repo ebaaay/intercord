@@ -8,6 +8,7 @@ import type { OlderState } from "./LoadOlder";
 import { mentionWire } from "./mentions";
 import { RateLimitedResponse, unlessLimited } from "./rateLimit";
 import type { Room } from "./room";
+import { useClosing } from "./threadClosing";
 
 // While the host announces every change of the open thread, one read a minute is
 // enough. Public threads have no notices, so an idle client reads them again.
@@ -151,6 +152,7 @@ export function useThread({ address, server, channel, session, liveKey, forumRef
         }
     }
     const thread = loaded?.thread ?? opened;
+    useClosing([thread], look);
     // The first message has its place above the oldest reply, once that is here.
     const messages: ForumMessage[] | undefined = useMemo(() => loaded && (loaded.nextCursor === null ? [loaded.starter, ...loaded.replies] : loaded.replies), [loaded]);
     return {
@@ -176,9 +178,9 @@ export function useThreadUpdate({ address, server, channel, session }: Room, thr
         // What an unclear answer asked for has happened, so the same change later is a new
         // one. The old nonce would only bring back the old answer.
         const wanted = attempt.current?.changes;
-        if (wanted && (["locked", "archived", "invitable"] as const).every(key => wanted[key] === undefined || wanted[key] === thread[key])) attempt.current = undefined;
+        if (wanted && (["locked", "archived", "invitable", "autoArchive"] as const).every(key => wanted[key] === undefined || wanted[key] === thread[key])) attempt.current = undefined;
     }, [thread]);
-    return async (changes: { locked?: boolean; archived?: boolean; invitable?: boolean; }, done: (thread: ForumThread) => void) => {
+    return async (changes: { locked?: boolean; archived?: boolean; invitable?: boolean; autoArchive?: number; }, done: (thread: ForumThread) => void) => {
         if (busy.current || !ForumApi || !session) return;
         busy.current = true;
         const key = JSON.stringify(changes);

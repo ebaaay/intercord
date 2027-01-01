@@ -11,9 +11,10 @@ import { mayStartPrivate, mayStartPublic } from "./threadRights";
 import { type NewThread, ThreadCreate, type ThreadSource } from "./ThreadCreate";
 import { mentionNames } from "./mentions";
 import { threadName } from "./MessageThread";
+import { DEFAULT_MINUTES } from "./threadClosing";
 import { only } from "./threadNews";
 
-const blank: NewThread = { name: "", isPrivate: false };
+const blank: NewThread = { name: "", isPrivate: false, autoArchive: DEFAULT_MINUTES };
 const changed = (draft: Draft, change: DraftChange) => typeof change === "function" ? change(draft) : change;
 
 // A text or announcement channel, or one of its threads in place of it, as in

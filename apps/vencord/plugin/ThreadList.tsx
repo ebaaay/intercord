@@ -12,6 +12,7 @@ import { forumMemberName } from "./memberProfile";
 import { escapeFirst } from "./messageKeys";
 import { ThreadIcon } from "./MessageThread";
 import type { Room } from "./room";
+import { useClosing } from "./threadClosing";
 import { listed } from "./threadNews";
 
 export const LockIcon = findExportedComponentLazy("LockIcon");
@@ -54,6 +55,7 @@ function Section({ room, visibility, archived, readers, open, tell }: {
         const timer = setInterval(() => reload.current(true), PRIVATE_MS);
         return () => clearInterval(timer);
     }, [secret]);
+    useClosing(page?.threads.map(({ thread }) => thread) ?? [], () => reload.current(true));
     const { readThreads, channel } = room;
     useLayoutEffect(() => {
         // Only a whole list says which threads are not in it.

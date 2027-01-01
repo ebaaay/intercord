@@ -36,6 +36,7 @@ export async function run({operators: [host], openSecond, ...start}) {
   const message = (client, text) => client.page.locator(".ic-history li[id^='ic-post-']").filter({hasText: text});
   const thread = (client, label) => client.page.getByRole("region", {name: label + " (thread)", exact: true});
   const card = (client, text, label) => message(client, text).getByRole("button", {name: label});
+  const minutes = async where => (await host.owner.native.forumList(host.owner.event, address, origin, community, where, host.owner.visit, {visibility: "public"})).threads[0].thread.autoArchive;
   const threads = where => host.owner.native.forumList(host.owner.event, address, origin, community, where, host.owner.visit, {visibility: "public"})
     .then(({threads}) => threads.map(({thread}) => thread.title));
 
@@ -50,6 +51,13 @@ export async function run({operators: [host], openSecond, ...start}) {
   assert.equal(await field.getAttribute("placeholder"), question);
   assert.equal(await form.getByRole("checkbox").count(), 0, "A thread from a message is public");
   await field.fill(name);
+  await form.getByRole("combobox", {name: "Hide After Inactivity"}).press("ArrowDown");
+  const hour = coral.page.getByRole("option", {name: "1 Hour", exact: true});
+  await see(hour, "The times must open");
+  const [left, edge] = [(await hour.boundingBox()).x, (await field.boundingBox()).x];
+  assert.ok(Math.abs(left - edge) < 24, `The times must open below their control, not ${Math.round(left - edge)} pixels beside it`);
+  await shot(coral, "times");
+  await hour.click();
   second.bridge.faults.dropAcknowledgements = 1;
   await coral.composer.click();
   await coral.page.keyboard.type(first);
@@ -61,6 +69,15 @@ export async function run({operators: [host], openSecond, ...start}) {
   await button(form, "Retry").click();
   await see(thread(coral, name).locator(".ic-message").filter({hasText: first}), "The thread must open with its first message");
   assert.deepEqual(await threads(channel), [name], "The host must have one thread");
+  assert.equal(await minutes(channel), 60, "The host must have the chosen time");
+  await button(coral.page, "Thread Actions").click();
+  await coral.menu.getByRole("menuitem", {name: "Hide After Inactivity"}).hover();
+  const week = coral.page.getByRole("menuitemradio", {name: "1 Week", exact: true});
+  await see(week, "The menu must offer the same times");
+  await shot(coral, "closing");
+  await week.click();
+  await coral.eventually(() => minutes(channel), 10080, "The menu must change the time");
+  await coral.page.keyboard.press("Escape");
   await shot(bob, "card");
 
   // The message has its thread, so nobody is offered another.
