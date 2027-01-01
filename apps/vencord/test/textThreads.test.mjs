@@ -201,6 +201,134 @@ test("closing again after an unclear close that took place is a new change", asy
     assert.notEqual(first, second, "The old nonce would only bring back its old answer");
 });
 
+test("a new thread needs a name, says what is refused and keeps the text", async () => {
+    let fields;
+    const view = threads({ answers: { post: () => { throw refused; } }, stubs: { TextInput: props => { fields = props; return props.error; } } });
+    await view.press("Threads");
+    await view.press("Create");
+    await view.write('"New Thread"', "Who can help?");
+    await view.press("send");
+    assert.match(view.ui.text(), /Thread Name is required/);
+    assert.equal(view.calls.filter(([name]) => name === "post").length, 0);
+    fields.onChange("  Repairs 1 ");
+    await view.ui.settle();
+    await view.press("Only people you invite and moderators can see");
+    assert.match(view.ui.text(), /@mentioning them/);
+    await view.press("send");
+    assert.match(view.ui.text(), /permission to create private threads here/);
+    assert.equal(view.text("failed"), "refused");
+    view.answers.post = "full";
+    await view.press("send");
+    assert.match(view.ui.text(), /most open private threads/);
+    assert.equal(view.text("failed"), "refused");
+    view.answers.post = () => { throw new Error("Community request timed out"); };
+    await view.press("send");
+    view.answers.post = { thread: thread(1), starter: message(1) };
+    view.answers.read = page(thread(1));
+    await view.press("send");
+    const posts = view.calls.filter(([name]) => name === "post").map(([, body]) => body);
+    assert.deepEqual(posts.map(({ nonce: _, ...body }) => body), Array(4).fill({ title: "Repairs 1", tags: [], content: "Who can help?", visibility: "private" }));
+    assert.equal(posts[3].nonce, posts[2].nonce, "A lost answer must not start a second thread");
+    assert.equal(view.text("messages"), "Only for us", "The new thread must open");
+});
+
+test("another name or kind after a lost answer is another thread", async () => {
+    let fields;
+    const view = threads({ answers: { post: () => { throw new Error("Community request timed out"); } }, stubs: { TextInput: props => { fields = props; return null; } } });
+    await view.press("Threads");
+    await view.press("Create");
+    fields.onChange("One");
+    await view.write('"New Thread"', "Text");
+    await view.press("send");
+    fields.onChange("Two");
+    await view.ui.settle();
+    await view.press("send");
+    await view.press("Only people you invite and moderators can see");
+    await view.press("send");
+    assert.equal(new Set(view.calls.filter(([name]) => name === "post").map(([, { nonce }]) => nonce)).size, 3);
+});
+
+test("leaving the form keeps its name and kind with the text, so a private text stays private and a retry is the same thread", async () => {
+    let fields;
+    const view = threads({ answers: { post: () => { throw new Error("Community request timed out"); } }, stubs: { TextInput: props => { fields = props; return null; } } });
+    const kind = "Only people you invite and moderators can see", again = async () => {
+        await view.press("Threads");
+        await view.press("Create");
+    };
+    await again();
+    fields.onChange("Repairs 1");
+    await view.ui.settle();
+    await view.press(kind);
+    await view.write('"Repairs 1"', "Only for us");
+    await view.press("send");
+    await view.press("Back to #general");
+    await again();
+    assert.deepEqual([fields.value, view.ui.button(kind).props["aria-checked"], view.ui.find('"Repairs 1"').props.value], ["Repairs 1", true, "Only for us"]);
+    // Left while the answer is on its way: the channel stays, and the next form is empty.
+    const late = Promise.withResolvers();
+    view.answers.post = () => late.promise;
+    await view.press("send");
+    await view.press("Back to #general");
+    late.resolve({ thread: thread(1), starter: message(1) });
+    await view.ui.settle();
+    assert.match(view.ui.text(), /The channel/);
+    await again();
+    assert.deepEqual([fields.value, view.ui.button(kind).props["aria-checked"], view.ui.find('"New Thread"').props.value], ["", false, ""]);
+    const [first, second] = view.calls.filter(([name]) => name === "post").map(([, body]) => body);
+    assert.deepEqual([second, second.visibility], [first, "private"]);
+});
+
+test("no error, lost capability or quick change sends a private text to everybody", async () => {
+    const view = threads({ answers: { post: () => { throw refused; } }, stubs: { TextInput: props => { view.fields = props; return null; } } });
+    const kind = "Only people you invite and moderators can see", ticked = () => view.ui.button(kind).props["aria-checked"];
+    await view.press("Threads");
+    await view.press("Create");
+    // Both changes come from the same drawing of the form, and the second must not undo the first.
+    const { onChange } = view.fields;
+    view.ui.button(kind).props.onClick();
+    onChange("Repairs 1");
+    await view.ui.settle();
+    assert.equal(ticked(), true);
+    await view.write('"Repairs 1"', "Only for us");
+    for (const post of [() => { throw refused; }, { autoModMessage: "Blocked" }, () => { throw new Error("Member request failed"); }]) {
+        view.answers.post = post;
+        await view.press("send");
+        assert.equal(ticked(), true);
+    }
+    view.answers.post = "full";
+    await view.press("send");
+    // The host loses the capability with the form open, and gets it back.
+    view.render({ server: { ...view.room.server, privateThreads: undefined } });
+    await view.ui.settle();
+    assert.ok(!view.ui.text().includes(kind));
+    view.render();
+    await view.ui.settle();
+    assert.deepEqual([ticked(), view.ui.find('"Repairs 1"').props.value], [true, "Only for us"]);
+    await view.press("send");
+    // Another channel, account or sign-in begins with an empty form.
+    view.ui.render(() => null, {});
+    view.render();
+    await view.press("Threads");
+    await view.press("Create");
+    assert.deepEqual([ticked(), view.fields.value, view.ui.find('"New Thread"').props.value], [false, "", ""]);
+    const posts = view.calls.filter(([name]) => name === "post").map(([, body]) => [body.content, body.visibility]);
+    assert.deepEqual(posts, Array(5).fill(["Only for us", "private"]));
+});
+
+test("a click that the message box still had from before counts with the kind that is on the screen", async () => {
+    const view = threads({ answers: { post: { thread: thread(1), starter: message(1) }, read: page(thread(1)) }, stubs: { TextInput: props => { view.fields = props; return null; } } });
+    await view.press("Threads");
+    await view.press("Create");
+    view.fields.onChange("Repairs 1");
+    await view.ui.settle();
+    await view.write('"Repairs 1"', "Only for us");
+    const old = view.ui.button("send").props.onClick;
+    await view.press("Only people you invite and moderators can see");
+    old();
+    await view.ui.settle();
+    assert.equal(view.calls.find(([name]) => name === "post")[1].visibility, "private");
+});
+
 test("only who may close or lock a thread is offered it, and a repeated change keeps its nonce", async () => {
     const offered = async (about, server) => {
         const view = threads({ server, answers: { read: page(about) } });

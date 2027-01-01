@@ -73,9 +73,11 @@ function DiscordComposer({ place, audience, draft, extra, change, submit, attach
         onSubmit={async () => ({ shouldClear: await submit(), shouldRefocus: true })} />;
 }
 
-export function Composer({ room, polls, messages, people, draft, update, send, sent, clearSearch, place = "#" + room.channel.name }: {
+export function Composer({ room, polls, messages, people, draft, update, send, sent, clearSearch, place = "#" + room.channel.name, check }: {
     // Where the text goes, for the label of the box.
     place?: string;
+    // What else must be right before it may be sent.
+    check?: () => boolean;
     clearSearch?: () => void; messages?: Message[];
     // Only on hosts with polls.
     polls?: PollMaker;
@@ -130,7 +132,7 @@ export function Composer({ room, polls, messages, people, draft, update, send, s
     const ready = canSend && (files.length ? !!attachmentLimits && (!draftExceedsLimits || !!failedNonce) : !!text.trim()) &&
         remaining >= 0 && !sending && !waitSeconds;
     async function submit() {
-        if (!ready || busy.current) return false;
+        if (!ready || busy.current || check?.() === false) return false;
         busy.current = true;
         setFileError(false);
         setNews("");

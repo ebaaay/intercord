@@ -67,8 +67,8 @@ function Section({ room, visibility, archived, readers, open, tell }: {
     </section>;
 }
 
-function Threads({ room, readers, open, close }: {
-    room: Room; readers: Readers; open: (thread: ForumThread) => void; close: () => void;
+function Threads({ room, readers, open, create, close }: {
+    room: Room; readers: Readers; open: (thread: ForumThread) => void; create?: () => void; close: () => void;
 }) {
     const [counts, setCounts] = useState<Record<string, number | undefined>>({});
     const [older, setOlder] = useState(false);
@@ -91,6 +91,7 @@ function Threads({ room, readers, open, close }: {
         <header>
             <ThreadIcon size="md" color="currentColor" aria-hidden />
             <h2 ref={heading} tabIndex={-1}>{discordText("E3H5lE", "Threads")}</h2>
+            {create && <Button size="small" onClick={create}>{discordText("CumH4u", "Create")}</Button>}
         </header>
         <ScrollerAuto className="ic-threads-list ic-scroller">
             {section("private")}{section("public")}
@@ -108,8 +109,8 @@ function Threads({ room, readers, open, close }: {
 }
 
 // The button in the channel's header, with Discord's list of threads below it.
-export function ThreadsButton({ room, open, focused }: {
-    room: Room; open: (thread: ForumThread) => void;
+export function ThreadsButton({ room, open, create, focused }: {
+    room: Room; open: (thread: ForumThread) => void; create?: () => void;
     // Whoever comes back from a thread goes on where they opened it.
     focused: { current: boolean; };
 }): ReactNode {
@@ -136,6 +137,6 @@ export function ThreadsButton({ room, open, focused }: {
         <Header.Icon icon={ThreadIcon} selected={shown} tooltip={discordText("B2panI", "Threads")} aria-expanded={shown} aria-haspopup="dialog"
             onClick={() => shown ? close() : setShown(true)} />
         {shown && <Popout targetElementRef={anchor} shouldShow position="bottom" align="right" nudgeAlignIntoViewport animation={Popout.Animation.NONE}
-            onRequestClose={() => close(false)} renderPopout={() => <Threads {...{ room, readers, open }} close={close} />}>{() => null}</Popout>}
+            onRequestClose={() => close(false)} renderPopout={() => <Threads {...{ room, readers, open, create }} close={close} />}>{() => null}</Popout>}
     </span>;
 }
