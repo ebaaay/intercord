@@ -76,3 +76,38 @@ jobs:
         run: bash run.sh --prove
       - name: Kill a running harness
         run: bash cleanup-test.sh
+  real-client:
+    name: Real client, gateway and SFU (milestone 15 not accepted yet)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      RUSTUP_TOOLCHAIN: '1.96.0'
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
+        with:
+          otp-version: '27'
+          elixir-version: '1.18'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+      - run: npm ci --ignore-scripts
+      - name: Fetch the pinned MongoDB
+        run: |
+          mkdir "$RUNNER_TEMP/mongo" && cd "$RUNNER_TEMP/mongo"
+          name=mongodb-linux-x86_64-ubuntu2404-8.0.40
+          curl -fsS --retry 6 --retry-delay 10 --retry-all-errors "https://fastdl.mongodb.org/linux/$name.tgz" -o mongo.tgz
+          echo "edaa3ca6b02ee9f48b980fbd435b463701dc24a881bd071739241d4aadafa9fa  mongo.tgz" | sha256sum --check
+          tar -xzf mongo.tgz --strip-components=2 "$name/bin/mongod"
+          echo "INTERCORD_TEST_MONGOD=$PWD/mongod" >> "$GITHUB_ENV"
+      # Ubuntu blocks unprivileged user namespaces by default. This runner is thrown away afterwards.
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Run the plugin's client code against the real host. This does NOT accept milestone 15
+        run: bash tools/voice-it/real-client.sh

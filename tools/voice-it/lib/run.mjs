@@ -17,7 +17,7 @@ const libraries = `${programs}/root/usr/lib/x86_64-linux-gnu`;
 const here = name => fileURLToPath(new URL(name, import.meta.url));
 const started = Date.now();
 const say = text => console.log(`${((Date.now() - started) / 1000).toFixed(1).padStart(5)}s  ${text}`);
-const report = line => { if (mode !== "real-sfu") writeSync(3, JSON.stringify(line) + "\n"); };
+const report = line => { if (mode !== "real-sfu" && mode !== "client") writeSync(3, JSON.stringify(line) + "\n"); };
 const log = name => openSync(`${work}/${name}.log`, "a");
 
 const AUDIBLE = -50;
@@ -760,6 +760,146 @@ async function checkRealSfu() {
     }
 }
 
+// The plugin's client code with its main process, and the whole real host behind it.
+const clientChecks = {
+    async a_lost_connection_resumes_the_same_call() {
+        await joinBoth();
+        await bothTones();
+        const before = await Promise.all([transport("a"), transport("b")]);
+        const people = async () => JSON.stringify((await state("a")).participants.map(({ member, slot }) => [member, slot]).sort());
+        const room = await people();
+        const { sockets, line } = signaling.window("a");
+        const count = sockets.length;
+        const from = Date.now();
+        line.cut();
+        await until("a second socket with the same seat", 5000, () => sockets.length > count && sockets.at(-1).resumed === true);
+        await sleep(2000);
+        for (const [name, tone] of [["a", TONE.b], ["b", TONE.a]]) {
+            const tracks = await browsers[name].run(`return window.voiceProbe.samples(${from})`);
+            // Whether the sound went on. How clean the tone is, bothTones says before and after.
+            const goesOn = samples => samples.length > 30 && samples.every((sample, index) => sample.db > AUDIBLE && close(sample.hz, tone) &&
+                (index === 0 || sample.at - samples[index - 1].at <= MAX_GAP));
+            if (!tracks.some(goesOn)) fail(`the tone at ${name} did not go on: ${longestTone(tracks, tone)}`);
+        }
+        await inPhase("a", "connected", 3000);
+        if (sockets.at(-1).joined !== "resume") fail("a joined again instead of resuming");
+        const after = await Promise.all([transport("a"), transport("b")]);
+        if (after.some((call, index) => call.peers !== before[index].peers)) fail("a client built a new connection");
+        if (await live("a") !== 1) fail("a has not exactly one open microphone");
+        if (await people() !== room) fail("a does not know the same room again");
+        await bothTones();
+        return `${sockets.length - count} new socket, both tones without a gap, same connections and the same room`;
+    },
+
+    async a_kick_ends_the_call_and_closes_the_microphone() {
+        await joinBoth();
+        await bothTones();
+        const bystander = await transport("b");
+        const asked = Date.now();
+        await signaling.remove("a");
+        const answered = Date.now();
+        const closed = await until("the microphone of a closing", 1000, async () => await live("a") === 0);
+        await sleep(3000);
+        const { lastPacketAt, peers } = await transport("b");
+        if (Math.abs(lastPacketAt - answered) > 6000) fail("the last packet time at b is not usable");
+        if (lastPacketAt - answered > REMOVAL_LIMIT) fail(`b still got audio ${Math.round(lastPacketAt - answered)} ms after the answer to the kick`);
+        await until("a staying out", 6000, async () => (await state("a")).phase === "idle" || "still trying");
+        const { ended } = await state("a");
+        if (!["session", "denied"].includes(ended)) fail(`a does not know that it is out: ${ended}`);
+        if (peers !== bystander.peers || (await state("b")).phase !== "connected") fail("the kick also ended the call of b");
+        if (await join("a").then(() => true, () => false)) fail("a joined again without a new sign-in");
+        if (await live("a") !== 0) fail("the microphone of a is open after the refused join");
+        await signaling.window("a").signIn();
+        await join("a");
+        await bothTones();
+        if ((await transport("b")).peers !== bystander.peers) fail("b had to join again");
+        return `answer after ${answered - asked} ms, last packet at b ${Math.round(lastPacketAt - answered)} ms after it, microphone closed ${closed} ms after it. a ended as ${ended} and came back only with a new sign-in`;
+    },
+
+    async a_client_that_hears_nothing_of_its_kick_is_silent_too() {
+        await joinBoth();
+        await bothTones();
+        const before = await transport("a");
+        browsers.a.hold();
+        await signaling.remove("a");
+        const answered = Date.now();
+        await sleep(3000);
+        const [a, b] = await Promise.all([transport("a"), transport("b")]);
+        if (a.sent - before.sent < 25) fail("a stopped sending by itself, so this shows nothing");
+        for (const [name, { lastPacketAt }] of Object.entries({ a, b })) {
+            if (lastPacketAt - answered > REMOVAL_LIMIT) fail(`${name} still got audio ${Math.round(lastPacketAt - answered)} ms after the answer`);
+        }
+        return `a went on sending, last packet at b ${Math.round(b.lastPacketAt - answered)} ms and at a ${Math.round(a.lastPacketAt - answered)} ms after the answer`;
+    },
+
+    async every_way_out_closes_the_microphone_and_the_seat() {
+        const window = signaling.window("a");
+        const ends = {
+            "leaving the call": () => controls.leave("a"), "leaving the view": () => window.act("hide"), "signing out": () => window.act("signOut")
+        };
+        const took = [];
+        for (const [what, end] of Object.entries(ends)) {
+            await joinBoth();
+            await bothTones();
+            if (await live("a") !== 1) fail("a has not exactly one open microphone");
+            void end();
+            took.push(`${what} ${await until(`the microphone closing after ${what}`, 500, async () => await live("a") === 0, 10)} ms`);
+            await waitForSilence("b");
+            await until("b seeing a go", 1000, async () => (await state("b")).participants.length === 1);
+            const captures = await browsers.a.run("return window.voiceProbe.captures()");
+            await sleep(2000);
+            if (await browsers.a.run("return window.voiceProbe.captures()") !== captures) fail(`the microphone opened again after ${what}`);
+            if ((await state("a")).phase !== "idle") fail(`a came back by itself after ${what}`);
+            await window.signIn();
+        }
+        return `microphone closed after ${took.join(", ")}`;
+    },
+
+    async an_own_address_never_leaves_the_client() {
+        await controls.leave("a");
+        await policy("all");
+        const error = await join("a").then(() => "it joined", reason => reason.message);
+        await policy(null);
+        if (!/the call ended: protocol/.test(error)) fail(`a page that offers its own addresses was not stopped: ${error.split("\n")[0]}`);
+        const { candidates } = await browsers.a.run("return window.voiceProbe.offered()");
+        if (!candidates.some(text => / typ host/.test(text))) fail("the page gathered no address of its own, so this shows nothing");
+        const own = Object.entries({ a: signaling.window("a"), b: signaling.window("b") }).filter(([, { direct }]) => direct);
+        if (own.length) fail(`own addresses were sent by ${own.map(([name]) => name).join(", ")}`);
+        return `stopped in the main process, with ${candidates.length} candidates gathered`;
+    },
+
+    async the_page_never_got_a_bearer() {
+        const windows = ["a", "b"].map(signaling.window);
+        if (windows.some(({ bearers }) => !bearers.size)) fail("no bearer was used, so this shows nothing");
+        if (windows.some(({ leaked }) => leaked)) fail("a bearer went to the page");
+        const readies = windows.flatMap(({ sockets }) => sockets.map(socket => socket.readies));
+        return `${windows.reduce((sum, { sockets }) => sum + sockets.length, 0)} sockets, up to ${Math.max(...readies) - 1} renewals on one`;
+    }
+};
+
+async function checkClient() {
+    if (parts.sfu.stub || parts.signaling.stub || parts.page.stub) fail("expected the real parts");
+    const all = { ...checks, ...clientChecks };
+    const selected = [
+        "clients_cannot_reach_the_sfu_directly", "offers_contain_only_relay_candidates",
+        "a_hears_b_over_turn_udp", "b_falls_back_to_turn_tcp_when_udp_is_blocked",
+        "mute_silences_and_unmute_restores", "deafen_stops_playback_and_sending", "joining_muted_sends_nothing",
+        ...Object.keys(clientChecks).filter(name => !name.startsWith("a_client_that")), "a_client_that_hears_nothing_of_its_kick_is_silent_too"
+    ];
+    const wanted = process.env.VOICE_IT_CLIENT_CHECKS?.split(",").filter(Boolean);
+    await joinWithoutUdp({ delayUdpForA: true });
+    let failed = 0;
+    for (const name of selected.filter(name => !wanted?.length || wanted.includes(name))) {
+        try {
+            say(`pass  ${name}: ${await all[name]()}`);
+        } catch (error) {
+            failed += 1;
+            say(`FAIL  ${name}: ${error.message.split("\n")[0]}`);
+        }
+    }
+    if (failed) process.exitCode = 1;
+}
+
 // ---- memory ----
 
 const memory = { peak: 0, chrome: 0, coturn: 0, sfu: 0, available: Infinity };
@@ -820,7 +960,7 @@ try {
     await Promise.all([turn.start(), sfu.start().then(() => signaling.start()), ...Object.values(browsers).map(browser => browser.open(voiceCode))]);
     say("coturn, the SFU and both browsers are up");
     const sampler = setInterval(sampleMemory, 1000);
-    await (mode === "prove" ? prove() : mode === "real-sfu" ? checkRealSfu() : check());
+    await (mode === "prove" ? prove() : mode === "real-sfu" ? checkRealSfu() : mode === "client" ? checkClient() : check());
     sampleMemory();
     clearInterval(sampler);
     const mb = value => `${Math.round(value)} MB`;

@@ -31,6 +31,20 @@ The first run downloads Chrome for Testing 152 (the Chromium major in Discord de
 
 On a disposable hosted Linux runner, `bash real-sfu.sh` runs the production Rust SFU as a non-root user in the same isolated networks. The test signaling part signs synthetic grants and sends control messages over a Unix socket. The run checks relay selection, bidirectional tones, mute, signaling resume, acknowledged removal and capture cleanup. It still uses synthetic signaling and a test TURN configuration.
 
+## Real client run
+
+On a disposable hosted Linux runner, after `npm ci` in the repository, `bash real-client.sh` runs the plugin's own client code against the real gateway, storage worker, MongoDB and SFU. It needs `sudo` for the networks. The gateway, the worker and MongoDB run as the calling user, and the SFU as another one.
+
+| Part | What is real |
+| --- | --- |
+| Page | `voiceCall.ts`, the engine, the decoder, the microphone and playback code, in Chromium |
+| Main process | `desktopMembership.ts`, `voiceBridge.ts` and `voiceTransport.ts`, in Node. The harness carries the calls that Electron's IPC carries in Discord |
+| Host | Sign-in with proofs of a test key, the roles, the voice channel, the kick, the socket, the grants and the media |
+
+The clients run in two networks, with relay over UDP for a and TCP for b. The run also cuts the signaling line of one client, kicks it, and ends its call in every other way. The gateway takes no voice decision in its first 95 seconds, so the run takes about three minutes after the build. `VOICE_IT_CLIENT_CHECKS` names the checks to run, separated by commas.
+
+Three things differ from a real host: the harness says that the host offers voice, because no host does yet, the main process reaches the gateway directly over loopback and without TLS, and coturn has test settings. This run does not accept milestone 15 either.
+
 ## How a run is judged
 
 [lib/checks.mjs](lib/checks.mjs) lists the exact names. [lib/verdict.mjs](lib/verdict.mjs) runs outside the sandbox and reads only the result lines. A name that is missing, repeated, skipped or unknown fails the run. So does a run that stops early, an unfinished check that claims a pass, a run that does not name its four parts exactly once, and an implemented check without an entry in `proofs`. Milestone 15 counts as accepted only when no name is left in `NOT_IMPLEMENTED` and no part is a stub. The verdict prints the file of each part.
