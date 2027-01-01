@@ -45,8 +45,9 @@ export function closeReadAlerts(accountId: string, address: string, isRead: (cha
 // A name must not break the line or turn the rest of the title around.
 const line = (name: string) => name.replace(/[\p{Cc}\u2028-\u202e\u2066-\u2069]/gu, "");
 
-export function noticeText({ content, attachments }: Pick<Message, "content" | "attachments">, names: Names) {
-    const filename = attachments?.[0]?.filename;
+export function noticeText({ content, attachments, stickers }: Pick<Message, "content" | "attachments" | "stickers">, names: Names) {
+    const filename = attachments?.[0]?.filename, stickerName = stickers?.[0].name;
+    if (!content && stickerName) return discordText("zY4v1B", "Sent a sticker: " + stickerName, { stickerName });
     if (!content && filename) return discordText("51OkwL", "Uploaded " + filename, { filename });
     const text = Array.from(namedText(content, names).replace(/\|\|[^]+?\|\|/g, "(spoiler)"));
     return text.length > MAX_BODY ? text.slice(0, MAX_BODY - 1).join("") + "…" : text.join("");

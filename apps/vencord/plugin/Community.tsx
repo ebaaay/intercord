@@ -37,7 +37,7 @@ import { focusView } from "./rowFocus";
 import { createDirectoryRefresh, reconcileDirectory, withNewest } from "./directoryRefresh";
 import { createDirectoryTimer } from "./directoryTimer";
 import { offerRoleIcons } from "./RoleIcon";
-import { createEmojiList, type EmojiView } from "./emojiList";
+import { createEmojiList, type EmojiView, type StickerView } from "./emojiList";
 import { createSpread } from "./liveSpread";
 import { iconSource, rememberIcon } from "./CommunityIcon";
 import { refreshWhenShown } from "./shownRefresh";
@@ -137,26 +137,32 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
     }, [reads, address, read, server]);
     // The list and its pictures go with this visit. Messages do not wait for either.
     const [emoji, setEmoji] = useState<EmojiView>();
+    const [stickers, setStickers] = useState<StickerView>();
     const emojiList = useRef<ReturnType<typeof createEmojiList> | undefined>(undefined);
     // Draws the rows again, which find the pictures by the community's IDs.
     const [, setIconsReady] = useState<object>();
-    const emojiGuild = server?.expressions?.guildId, hasEmoji = !!server?.expressions?.emoji;
+    const emojiGuild = server?.expressions?.guildId, hasEmoji = !!server?.expressions?.emoji, hasStickers = !!server?.expressions?.stickers;
     useLayoutEffect(() => {
         if (!session || !emojiGuild) return;
-        const list = emojiList.current = createEmojiList(session, emojiGuild, hasEmoji);
+        const list = emojiList.current = createEmojiList(session, emojiGuild, hasEmoji, hasStickers);
         offerRoleIcons(ids, list.view().pictures);
         setIconsReady(list);
         if (hasEmoji) {
             setEmoji(list.view());
             list.subscribe(setEmoji);
-            void list.refresh();
         }
+        if (list.stickers) {
+            setStickers(list.stickers.view());
+            list.stickers.subscribe(setStickers);
+        }
+        void list.refresh();
         return () => {
             list.stop();
             emojiList.current = undefined;
             setEmoji(undefined);
+            setStickers(undefined);
         };
-    }, [session, emojiGuild, hasEmoji, ids]);
+    }, [session, emojiGuild, hasEmoji, hasStickers, ids]);
     // What the member answered decides what the channel list shows, and nothing else.
     const [onboarding, setOnboarding] = useState<OnboardingView>();
     const onboardingState = useRef<ReturnType<typeof createOnboardingState> | undefined>(undefined);
@@ -753,7 +759,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
                         accountId, address, visit: session.visit, origin: server.origin, id: server.id
                     }, channel, title))} />
                 : <TextChannel markRead={read.markRead} key={draftKey} arrived={read.arrived} newAfter={read.newAfter} room={{ ids, server, address, channel, session, refreshDirectory,
-                avatarReceipts, attachmentReceipts, emoji, liveKey, messageRefresh, forumRefresh, covered, leaveThread, threadNews, readThreads: setThreadNews, alerts: server.memberMentionCounts && alerts,
+                avatarReceipts, attachmentReceipts, emoji, stickers: server.memberMessageStickers && stickers, liveKey, messageRefresh, forumRefresh, covered, leaveThread, threadNews, readThreads: setThreadNews, alerts: server.memberMentionCounts && alerts,
                 publicDirectory: publicHistory ? directoryTimer : undefined,
                 beginDelete: read.beginDelete,
                 revoked: session && !server.memberMessageActions ? session.disconnect : closeChannel

@@ -11,7 +11,7 @@ export function Announcements({ messages, people, own, names }: { messages?: Mes
     const announcer = useMemo(() => createAnnouncer(text => setNews(({ count }) => ({ count: count + 1, text }))), []);
     useEffect(() => () => announcer.stop(), [announcer]);
     useEffect(() => {
-        announcer.update(names ? messages?.map(message => ({ ...message, content: messageText(message, names) })) : messages, own, id => forumMemberName(people, id));
+        announcer.update(names ? messages?.map(message => ({ ...message, content: message.content && messageText(message, names) })) : messages, own, id => forumMemberName(people, id));
     }, [announcer, messages]);
     // A new key makes a repeated text a new addition.
     return <div className="ic-announcements" aria-live="polite"><span key={news.count}>{news.text}</span></div>;

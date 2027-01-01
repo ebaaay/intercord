@@ -3,7 +3,7 @@
 // message. A name is only ever text, taken from the member directory.
 import type { Member, Role } from "./chat";
 import { emojiLabels, type EmojiView } from "./emojiList";
-import type { CustomEmoji } from "./expressions";
+import { type CustomEmoji, type SentSticker, stickerNames } from "./expressions";
 import { validMember } from "./membershipFeature";
 import { record } from "./validation";
 
@@ -106,8 +106,9 @@ export function namedText(text: string, names: Names | undefined) {
     });
 }
 
-// A poll's question is nobody's mention.
-export const messageText = ({ content, poll }: { content: string; poll?: unknown; }, names: Names | undefined) => poll ? content : namedText(content, names);
+// A poll's question is nobody's mention, and stickers alone are their names.
+export const messageText = ({ content, poll, stickers }: { content: string; poll?: unknown; stickers?: SentSticker[]; }, names: Names | undefined) =>
+    poll ? content : namedText(content, names) || (stickers ? stickerNames(stickers) : "");
 
 // A letter or digit that goes on from a name makes it another word. Writing
 // without spaces has no such end, and Korean puts endings right after a name.

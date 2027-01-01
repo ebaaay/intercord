@@ -13,6 +13,9 @@ import type { Channel, Member, Message } from "./chat";
 import { DiscordMessage } from "./DiscordMessage";
 import { RowNavigatorProvider, useRowNavigator } from "./listNavigator";
 import { createRowMemory, focusComposer, limitTabStops } from "./rowFocus";
+import type { StickerView } from "./emojiList";
+import { stickerNames } from "./expressions";
+import { MessageStickers } from "./Stickers";
 import { PollCard } from "./PollCard";
 import { Reactions } from "./Reactions";
 import { ThreadCard } from "./MessageThread";
@@ -35,10 +38,11 @@ function groupingRecord(message: Message) {
     };
 }
 
-export function Transcript({ ids, record, messages, channel, people, filter, authorId, actions, find, markRead, arrived, newAfter, older, loadOlder, loadAttachment, avatarReceipts, names, thread }: {
+export function Transcript({ ids, record, messages, channel, people, filter, authorId, actions, find, markRead, arrived, newAfter, older, loadOlder, loadAttachment, avatarReceipts, names, stickers, thread }: {
     // These are the messages of a thread and not of the channel itself.
     thread?: boolean;
     names?: Names;
+    stickers?: StickerView;
     markRead: Reads["markRead"];
     arrived?: Reads["arrived"];
     // The last message that was read when the member opened the channel.
@@ -61,7 +65,7 @@ export function Transcript({ ids, record, messages, channel, people, filter, aut
     const authors = useMemo(() => new Map(people.map(m => [m.id, m])), [people]);
     const needle = filter.trim();
     const visible = authorId ? messages.filter(m => m.authorId === authorId)
-        : needle ? messages.filter(m => matchesSearch(needle, m.content, authors.get(m.authorId)?.name))
+        : needle ? messages.filter(m => matchesSearch(needle, m.content, m.stickers && stickerNames(m.stickers), authors.get(m.authorId)?.name))
             : messages;
 
     useLayoutEffect(() => {
@@ -185,14 +189,17 @@ export function Transcript({ ids, record, messages, channel, people, filter, aut
                 if (!grouped) groupId = message.id;
                 const parent = message.replyTo && !message.parentDeleted ? messages.find(m => m.id === message.replyTo) : undefined;
                 const attachmentsId = message.poll ? "ic-poll-" + message.id : loadAttachment && message.attachments ? "ic-attachments-" + message.id : undefined;
+                const stickersId = stickers && message.stickers && "ic-stickers-" + message.id;
                 return <li key={message.id} ref={index === 0 ? firstRow : undefined} id={"ic-post-" + message.id}>
                     {(newDay || isNew) && <DateDivider isBeforeGroup isUnread={isNew}>{newDay ? dateLabel.format(date) : undefined}</DateDivider>}
                     <DiscordMessage ids={ids} names={names} channel={record} find={find} actions={actions} message={message}
-                        member={authors.get(message.authorId)} avatarReceipts={avatarReceipts} groupId={groupId} parent={parent} attachmentsId={attachmentsId}
+                        member={authors.get(message.authorId)} avatarReceipts={avatarReceipts} groupId={groupId} parent={parent} stickers={stickers}
+                        attachmentsId={[attachmentsId, stickersId].filter(Boolean).join(" ") || undefined}
                         limitTabs={limitTabsSoon} restoreFocus={() => memory.afterDialog(rows.current)}
                         parentMember={parent && authors.get(parent.authorId)} />
                     {loadAttachment && message.attachments && <MessageAttachments id={attachmentsId} files={message.attachments} load={loadAttachment}
                         limitTabs={limitTabsSoon} />}
+                    {stickers && message.stickers && <MessageStickers id={stickersId} stickers={message.stickers} view={stickers} />}
                     {message.poll && <PollCard id={attachmentsId} message={message} poll={message.poll} polling={actions?.polls} limitTabs={limitTabsSoon} />}
                     {message.reactions && <Reactions message={message} reacting={actions?.react} limitTabs={limitTabsSoon} />}
                     {message.thread && actions?.threads && <ThreadCard thread={message.thread} open={actions.threads.open} />}

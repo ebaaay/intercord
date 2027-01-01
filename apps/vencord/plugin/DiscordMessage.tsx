@@ -24,6 +24,8 @@ import { escapeFirst, handleSubmitKey, messageAction, quickDelete } from "./mess
 import { plainMarkup, webLink } from "./links";
 import { iconRole, useMemberIcon } from "./RoleIcon";
 import { useOnScreen } from "./CustomEmoji";
+import type { StickerView } from "./emojiList";
+import { MessageStickers } from "./Stickers";
 import { ChatMessage } from "./nativeMessage";
 import { addReaction, ReactionIcon, ReactionPicker, setReaction, type Reacting } from "./Reactions";
 import type { PinActions } from "./PinsPopout";
@@ -81,6 +83,7 @@ interface Props {
     parentMember?: Member;
     find: FindMessages;
     names?: Names;
+    stickers?: StickerView;
     groupId: string;
     attachmentsId?: string;
     avatarReceipts?: Set<string>;
@@ -132,7 +135,7 @@ function InlineEdit({ message, save, close, names }: {
     const wire = value === shown ? base : mentionWire(value, withEmoji(value, picked, names?.emoji));
     const [busy, setBusy] = useState(false);
     const [failed, setFailed] = useState<string>();
-    const valid = (!!value.trim() || !!message.attachments && !value) && Array.from(wire).length <= 2000;
+    const valid = (!!value.trim() || (!!message.attachments || !!message.stickers) && !value) && Array.from(wire).length <= 2000;
     // Saving disables the field, which drops focus. Escape still belongs to this
     // edit: it waits for a running save and cancels an idle or failed one.
     useLayoutEffect(() => escapeFirst("edit", () => { if (!busy) close(); }), [busy]);
@@ -189,9 +192,11 @@ function useRecord(ids: ViewIds, channel: ChannelRecord, message?: Message, memb
             id, channel_id: channel.id, type: 0, flags: 0, pinned: !preview && !!message.pinned,
             author: { id: ids.member(message.authorId), username: name, global_name: name, avatar: null, discriminator: "0" },
             // The card below the row asks a poll's question.
-            content: message.poll && as === "row" ? "" : plainMarkup(as === "quote" ? messageText(message, names) : message.content, as === "row"),
+            content: message.poll && as === "row" ? "" : plainMarkup(as === "quote" ? message.content && messageText(message, names) : message.content, as === "row"),
             timestamp: message.createdAt, edited_timestamp: message.editedAt ?? null,
-            mentions: [], mention_roles: [], attachments: [], embeds: []
+            mentions: [], mention_roles: [], attachments: [], embeds: [],
+            // For a quote without a text. Discord only looks whether there are any.
+            ...as === "quote" && message.stickers && { sticker_items: message.stickers.map(({ id, name }) => ({ id, name, format_type: 1 })) }
         });
         if (message.poll && as === "preview") record.customRenderedContent = { content: [message.content], hasSpoilerEmbeds: false, hasBailedAst: false };
         else if (names && as !== "quote" && !message.poll) {
@@ -259,7 +264,7 @@ function messageStyle(message: Message, member?: Member) {
     return { "--ic-avatar": `url("${avatar(message.authorId, member)}")` } as CSSProperties;
 }
 
-function DeleteConfirmation({ names, ids, channel, message, member, actions, modal, find }: Props & { modal: RenderModalProps; }) {
+function DeleteConfirmation({ names, stickers, ids, channel, message, member, actions, modal, find }: Props & { modal: RenderModalProps; }) {
     const [busy, setBusy] = useState(false);
     const [failed, setFailed] = useState(false);
     async function remove() {
@@ -283,6 +288,7 @@ function DeleteConfirmation({ names, ids, channel, message, member, actions, mod
         ]}>
         <div className="ic-message ic-delete-preview" style={messageStyle(message, member)} inert>
             <NativeMessage ids={ids} names={names} channel={channel} message={message} member={member} groupId={message.id} find={find} preview />
+            {stickers && message.stickers && <MessageStickers stickers={message.stickers} view={stickers} />}
         </div>
     </Modal>;
 }

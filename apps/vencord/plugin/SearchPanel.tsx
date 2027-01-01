@@ -8,6 +8,7 @@ import { forumMemberName } from "./memberProfile";
 import { namedText } from "./mentions";
 import type { SearchQuery, SearchResult } from "./membershipSearch";
 import type { Room } from "./room";
+import { MessageStickers } from "./Stickers";
 import { canJumpToHit, jumpToMessage, searchQuery } from "./searchQuery";
 
 type Page = Extract<SearchResult, { messages: unknown; }>;
@@ -97,7 +98,7 @@ export function useMemberSearch(room: Room, loaded: Message[] | undefined) {
 
     function run(query: SearchQuery, page?: Page) {
         if (!visit) return;
-        const job = { visit, query, page };
+        const job = { visit, query: server.memberMessageStickers ? { ...query, with: ["stickers"] as ["stickers"] } : query, page };
         work.latest = work.pending = job;
         setView({ query, page, busy: true });
         void pump();
@@ -132,6 +133,7 @@ export function useMemberSearch(room: Room, loaded: Message[] | undefined) {
                 <div><bdi>{forumMemberName(server.members, hit.authorId)}</bdi> · <bdi>#{server.channels.find(c => c.id === hit.channel)?.name}</bdi></div>
                 <time dateTime={hit.createdAt}>{new Date(hit.createdAt).toLocaleString()}</time>
                 <div><bdi>{namedText(hit.content, room.names) || hit.attachments?.map(file => file.filename).join(", ")}</bdi></div>
+                {room.stickers && hit.stickers && <MessageStickers stickers={hit.stickers} view={room.stickers} />}
                 {canJumpToHit(hit, channel.id, loaded ?? []) && <Button size="small" onClick={() => jumpToMessage(hit.id)}>Jump</Button>}
             </article>)}
             {view?.page && view.status && <p role="status">{view.status}</p>}

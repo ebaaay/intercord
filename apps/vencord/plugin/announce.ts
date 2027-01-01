@@ -21,12 +21,13 @@ const marks: [RegExp, string][] = [
     [/(?<!\w)_(?=\S)([^_]+?)_(?!\w)/g, "$1"]
 ];
 
-export function spoken({ content, attachments, poll }: Pick<Message, "content" | "attachments" | "poll">) {
+export function spoken({ content, attachments, poll, stickers }: Pick<Message, "content" | "attachments" | "poll" | "stickers">) {
     const text = Array.from((poll ? content : marks.reduce((result, [mark, plain]) => result.replace(mark, plain), content)).trim());
     const files = attachments?.length;
     return [
         text.length > preview ? text.slice(0, preview).join("") + "…" : text.join(""),
         poll && "poll",
+        ...stickers?.map(({ name }) => "sticker " + name) ?? [],
         files && (files === 1 ? "1 attachment" : files + " attachments")
     ].filter(Boolean).join(", ");
 }

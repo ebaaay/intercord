@@ -151,7 +151,7 @@ export function Conversation({ threads, messageThreads, markRead, arrived, newAf
                 {offline && <div ref={bindHistoryAlert} className="ic-status" role="alert">
                     Can’t refresh messages. <Button size="small" onClick={refresh}>Retry</Button>
                 </div>}
-                {messages ? <Transcript ids={ids} names={names} markRead={markRead} arrived={arrived}
+                {messages ? <Transcript ids={ids} names={names} stickers={room.stickers} markRead={markRead} arrived={arrived}
                     newAfter={newAfter?.channel === channel.id ? newAfter.number : undefined} record={record} find={find} actions={actions} messages={messages} channel={channel}
                     people={people} filter={hostSearch.enabled ? "" : filter} authorId={hostSearch.enabled || typeof query === "string" ? undefined : query.authorId}
                     older={older} loadOlder={loadOlder} loadAttachment={loadAttachment} avatarReceipts={server.memberPins || names ? room.avatarReceipts : undefined} />
