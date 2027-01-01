@@ -1,7 +1,7 @@
 //! Compare the rows with each other, once all have been read.
 use super::{
-    Asked, Change, Details, ForumWrite, Hash, Moderated, Name, State, Survey, TimeoutStep, Upload,
-    Votes, NEWEST_MESSAGES, NO_ROW, UNREADABLE,
+    Asked, Change, Details, ForumWrite, Hash, Logged, MemberStep, Moderated, Name, State, Survey,
+    TimeoutStep, Upload, Votes, NEWEST_MESSAGES, NO_ROW, UNREADABLE,
 };
 use crate::worker::{
     attachment,
@@ -9,7 +9,9 @@ use crate::worker::{
     mentions::MENTIONS,
     pins::MAX_PINS,
     polls::{POLLS, VOTES},
-    search_index, upgrade, MAX_MEMBERS,
+    search_index,
+    thread_members::{MAX_IN_THREAD, MEMBERS},
+    upgrade, MAX_MEMBERS,
 };
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use intercord_storage::{
@@ -54,6 +56,11 @@ impl Survey<'_> {
         let (problems, notes) = self.open_files();
         self.add(problems);
         for (collection, what) in notes.into_iter().filter(|_| upgraded) {
+            self.note(collection, what);
+        }
+        let (problems, notes) = self.pin_log();
+        self.add(problems);
+        for (collection, what) in notes {
             self.note(collection, what);
         }
         let problems = [
@@ -131,6 +138,15 @@ impl Survey<'_> {
                 found.push((
                     "member_profiles",
                     "names of an earlier membership, which an older worker left",
+                ));
+            }
+        }
+        for entry in &self.thread_members {
+            let person = self.people.get(&entry.member);
+            if person.is_some_and(|person| entry.generation < person.generation) {
+                found.push((
+                    MEMBERS,
+                    "members of an earlier membership, which the worker removes in parts",
                 ));
             }
         }
@@ -1035,14 +1051,9 @@ impl Survey<'_> {
         problems
     }
 
-    /// The audit log can lack the oldest entries of a message, because they expire,
-    /// and clocks can differ, so their order proves nothing. But a message is
-    /// pinned and unpinned in turn: if the log has one more of either kind, that
-    /// was the last.
     fn pins(&self) -> Vec<Problem> {
         const PINS: &str = "message_pins";
         let mut problems = Vec::new();
-        let mut pinned = HashSet::new();
         for (channel, pins) in &self.pins {
             let live = pins
                 .iter()
@@ -1053,7 +1064,6 @@ impl Survey<'_> {
             let mut times = HashSet::new();
             for (seq, by, at) in pins {
                 let place = (*channel, *seq);
-                pinned.insert(place);
                 // See `older_data` for those of a deleted message.
                 if !self.messages.contains_key(&place) && !self.deleted.contains_key(&place) {
                     problems.push((PINS, "pins of a message that is gone"));
@@ -1066,11 +1076,28 @@ impl Survey<'_> {
                 }
             }
         }
+        problems
+    }
+
+    /// The audit log can lack the oldest entries of a message, because they expire,
+    /// and clocks can differ, so their order proves nothing. But a message is
+    /// pinned and unpinned in turn: if the log has one more of either kind, that
+    /// was the last. Only a clock that was more than a day wrong can make a later
+    /// entry expire first. Then this is a note, not a problem.
+    fn pin_log(&self) -> (Vec<Problem>, Vec<Problem>) {
+        const PINS: &str = "message_pins";
+        let (mut problems, mut notes) = (Vec::new(), Vec::new());
+        let mut pinned = HashSet::new();
+        for (channel, pins) in &self.pins {
+            pinned.extend(pins.iter().map(|pin| (*channel, pin.0)));
+        }
         // Near the end of the 45 days, clocks that differ can remove the later of
         // two entries first.
         let settled = self
             .last_logged
             .map(|at| at.timestamp_millis() - 44 * 86_400_000);
+        // Whether the log says that the message is pinned, where that is wrong.
+        let mut wrong = HashMap::new();
         for (place, (more, first)) in &self.pins_logged {
             if !self.messages.contains_key(place)
                 || settled.is_some_and(|settled| first.timestamp_millis() < settled)
@@ -1078,12 +1105,44 @@ impl Survey<'_> {
                 continue;
             }
             match (more, pinned.contains(place)) {
-                (1, false) => problems.push((PINS, "pins that are missing")),
-                (-1, true) => problems.push((PINS, "pins that were taken away")),
-                _ => {}
+                (1, false) => wrong.insert(*place, true),
+                (-1, true) => wrong.insert(*place, false),
+                _ => None,
+            };
+        }
+        let set_back = self.set_back(&wrong);
+        for (place, missing) in &wrong {
+            match (missing, set_back.contains(place)) {
+                (true, false) => problems.push((PINS, "pins that are missing")),
+                (false, false) => problems.push((PINS, "pins that were taken away")),
+                (true, true) => notes.push((PINS, "pins that are missing, or a clock was wrong")),
+                (false, true) => {
+                    notes.push((PINS, "pins that were taken away, or a clock was wrong"));
+                }
             }
         }
-        problems
+        (problems, notes)
+    }
+
+    /// Which of these messages have a change whose time is about a day or more
+    /// before that of an earlier change. Less cannot make a later entry expire
+    /// first, see `settled`. The numbers of the changes follow the order of the commits.
+    fn set_back(&self, places: &HashMap<(Name, i64), bool>) -> HashSet<(Name, i64)> {
+        let place = |row: &Logged| (row.channel, row.seq);
+        let of_these = |row: &&Logged| places.contains_key(&place(row));
+        let mut rows: Vec<_> = self.logged.iter().filter(of_these).collect();
+        rows.sort_unstable_by_key(|row| (place(row), row.change));
+        let mut latest = HashMap::new();
+        let mut set_back = HashSet::new();
+        for row in rows {
+            let at = row.at.timestamp_millis();
+            let last = latest.entry(place(row)).or_insert(at);
+            if at + 23 * 3_600_000 < *last {
+                set_back.insert(place(row));
+            }
+            *last = at.max(*last);
+        }
+        set_back
     }
 
     /// Members of today only: whoever is mentioned was one, and no row of a
@@ -1348,7 +1407,9 @@ impl Survey<'_> {
                 problems.push(("forum_messages", "first messages that are missing"));
                 post.insert(None);
             }
-            let mut state = states.get(id).map_or(State::default(), |last| last.1);
+            let first = self.audited.get(&ForumWrite::Post { thread: *id });
+            let first = first.and_then(|origin| origin.state).unwrap_or_default();
+            let mut state = states.get(id).map_or(first, |last| last.1);
             if thread.text
                 && self
                     .thread_updates
@@ -1376,6 +1437,58 @@ impl Survey<'_> {
                 problems.push(("thread_sources", "source links that are missing"));
             }
             order = order.max(thread.activity_order).max(thread.created_order);
+        }
+
+        let mut inside: HashMap<i64, usize> = HashMap::new();
+        // The last change of each member in each thread.
+        let mut last: HashMap<(i64, Name), &MemberStep> = HashMap::new();
+        let mut started = HashSet::new();
+        let steps = self.member_steps.iter().map(|step| ("audit", &step.entry));
+        let entries = self.thread_members.iter().map(|entry| (MEMBERS, entry));
+        for (place, entry) in entries.chain(steps) {
+            let thread = self.threads.get(&entry.thread);
+            if !thread.is_some_and(|thread| {
+                thread.channel == entry.channel && thread.state.invitable.is_some()
+            }) {
+                problems.push((place, "members of a private thread that is missing"));
+            }
+        }
+        for step in &self.member_steps {
+            order = order.max(step.order);
+            started.insert((step.entry.thread, step.order, step.entry.member));
+            let last = last
+                .entry((step.entry.thread, step.entry.member))
+                .or_insert(step);
+            if step.order > last.order {
+                *last = step;
+            }
+        }
+        for (id, thread) in &self.threads {
+            let author = (*id, thread.starter, thread.author);
+            if thread.state.invitable.is_some() && !started.contains(&author) {
+                problems.push(("audit", "private threads whose author never came in"));
+            }
+        }
+        for entry in &self.thread_members {
+            let person = self.people.get(&entry.member);
+            let step = last.remove(&(entry.thread, entry.member));
+            if !step.is_some_and(|step| step.inside && step.entry == *entry) {
+                problems.push((MEMBERS, "members who differ from the audit history"));
+            }
+            if person.is_some_and(|person| person.active && person.generation == entry.generation) {
+                *inside.entry(entry.thread).or_default() += 1;
+            }
+        }
+        for step in last.values().filter(|step| step.inside) {
+            let person = self.people.get(&step.entry.member);
+            if person
+                .is_some_and(|person| person.active && person.generation == step.entry.generation)
+            {
+                problems.push((MEMBERS, "members who are missing"));
+            }
+        }
+        for _ in inside.values().filter(|count| **count > MAX_IN_THREAD) {
+            problems.push((MEMBERS, "threads with more than 100 members"));
         }
 
         for ((channel, seq), id) in &self.thread_sources {
