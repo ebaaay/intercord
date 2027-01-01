@@ -182,7 +182,9 @@ export function ModerationDialog({ modal, source, target, kind, onDone }: Props)
         // The list may have changed in every other case, also when this window has closed.
         if (state !== "indeterminate" && state !== "limited") source.refresh();
         if (state === "done") {
-            showToast({ text: `${target.name} ${text.done}.`, variant: "success" });
+            // The audio can go on for as long as the last grant of a call, which is a minute.
+            const closing = "voice" in result ? " The community is still closing their voice call. That can take up to a minute." : "";
+            showToast({ text: `${target.name} ${text.done}.${closing}`, variant: "success" });
             onDone?.();
         }
         if (state === "done") return closed.current ? undefined : modal.onClose();

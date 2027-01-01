@@ -192,6 +192,16 @@ test("a kick and a ban say what happens, and leave out a reason that was not giv
     }
 });
 
+test("a kick is done, and the moderator hears that the call is still being closed", async () => {
+    for (const [voice, more] of [["closing", / The community is still closing their voice call\. That can take up to a minute\.$/], [undefined, /was kicked\.$/]]) {
+        const screen = await dialog("kick", { moderate: { state: "done", ...voice && { voice } } });
+        await screen.press("Kick");
+        assert.match(screen.toasts[0], /^Member BBBBBBBB was kicked\./);
+        assert.match(screen.toasts[0], more);
+        assert.deepEqual([screen.toasts.length, screen.closed.length, screen.done.length], [1, 1, 1]);
+    }
+});
+
 test("an unclear answer locks the fields and sends exactly the same again", async () => {
     const answers = [new Error("offline"), { state: "indeterminate" }, { state: "done" }];
     const screen = await dialog("timeout", {
