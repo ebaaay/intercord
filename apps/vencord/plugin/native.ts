@@ -17,6 +17,7 @@ import type { SearchQuery } from "./membershipSearch";
 import type { ReadMark } from "./membershipReadState";
 import { createMemberRoute, noMemberRoute } from "./memberRoute";
 import type { AutoModSave } from "./membershipAutoMod";
+import type { ExpressionAction, PictureName } from "./expressions";
 import type { ChannelAction } from "./membershipChannelEditor";
 import type { ModerationAction } from "./membershipModeration";
 import type { RoleAction } from "./membershipRoles";
@@ -188,6 +189,15 @@ export async function saveSettings({ sender }: Event, visit: string, before: Com
 // The feature checks the hash and the picture before it uses the member's credential.
 export async function changeIcon({ sender }: Event, visit: string, from: string | null, data: string | null, requestId: string) {
     return membership.changeIcon(sender, visit, from, data, requestId);
+}
+
+// Custom emoji and role icons. The feature checks the action and the name.
+export async function expressions({ sender }: Event, visit: string, action: ExpressionAction) {
+    return membership.expressions(sender, visit, action);
+}
+
+export async function expressionPicture({ sender }: Event, visit: string, name: PictureName) {
+    return membership.expressionPicture(sender, visit, name);
 }
 
 export async function transfer(event: Event, visit: string, target: string) {

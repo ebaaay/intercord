@@ -1,5 +1,6 @@
 // The native process's own HTTPS and WebSocket transport. Nothing here takes a
 // proxy, cookie, redirect, shared agent or address from a host or a renderer.
+import { createHash } from "node:crypto";
 import dns from "node:dns";
 import type { ClientRequest } from "node:http";
 import https from "node:https";
@@ -15,6 +16,8 @@ import { autoModTextWrite, parseAutoModBlock } from "./autoModBlock";
 import { parseRateLimit, RateLimitedResponse, UntimedLimitResponse } from "./rateLimit";
 import type { Transfer } from "./uploads";
 import { record } from "./validation";
+import { MAX_PICTURE_BYTES, MAX_PICTURE_SIDE } from "./expressions";
+import { imagePreviewSize } from "./imagePreview";
 
 export const TIMEOUT_MS = 5000;
 
@@ -106,6 +109,18 @@ function sendPieces(request: ClientRequest, body: Buffer, moved: Transfer["moved
     next();
 }
 
+// A member's emoji or role icon. The name of an icon is its hash.
+const picturePath = /^\/v1\/communities\/[^/]+\/(?:emojis\/[0-9]+|role-icons\/[^/]+\/([0-9a-f]{32}))$/;
+function picture(bytes: Buffer, type: string | undefined, hash: string | undefined) {
+    if (type !== "image/png" && type !== "image/jpeg" || bytes.length > MAX_PICTURE_BYTES ||
+        hash && createHash("sha256").update(bytes).digest("hex").slice(0, 32) !== hash) throw new Error("Invalid picture");
+    const { width, height } = imagePreviewSize(bytes, type);
+    if (width > MAX_PICTURE_SIDE || height > MAX_PICTURE_SIDE) throw new Error("Invalid picture");
+    return { type, data: bytes.toString("base64") };
+}
+
+const newEmoji = ({ method, path }: https.RequestOptions) => method === "POST" && /^\/api\/v10\/guilds\/[0-9]+\/emojis$/.test(path ?? "");
+
 export function requestJson(options: https.RequestOptions, signal: AbortSignal, maxBytes: number, body?: string, token?: string, member = false,
     moved?: Transfer["moved"]) {
     return new Promise<unknown>((resolve, reject) => {
@@ -141,7 +156,13 @@ export function requestJson(options: https.RequestOptions, signal: AbortSignal, 
                     new InvalidResponse("Unexpected HTTP status 422")));
                 return;
             }
-            if (response.statusCode !== 200) {
+            const adding = member && !!token && newEmoji(options);
+            // Discord's answer if there is no free place. Only its number counts.
+            if (adding && response.statusCode === 400) {
+                void smallAnswer(response).then(doc => reject(record(doc) && doc.code === 30008 ? new FullResponse() : new BadRequestResponse()));
+                return;
+            }
+            if (response.statusCode !== 200 && !(adding && response.statusCode === 201)) {
                 const Failure = member && response.statusCode === 401 ? UnauthorizedResponse :
                     response.statusCode === 403 ? ForbiddenResponse :
                         member && response.statusCode === 413 ? TooLargeResponse :
@@ -174,6 +195,8 @@ export function requestJson(options: https.RequestOptions, signal: AbortSignal, 
             });
             content.on("end", () => {
                 try {
+                    const pictured = member && token && options.method === "GET" && picturePath.exec(options.path ?? "");
+                    if (pictured) return resolve(picture(Buffer.concat(chunks), response.headers["content-type"], pictured[1]));
                     const json = new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks));
                     const doc = JSON.parse(json);
                     // A misconfigured operator might echo authorization data.

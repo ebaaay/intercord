@@ -32,6 +32,7 @@ export const attachmentApi = desktop?.attachmentUpload ? desktop : undefined;
 export const memberPolls = desktop?.pollVote ? desktop : undefined;
 export const memberPins = desktop?.pins ? desktop : undefined;
 export const memberSearch = desktop?.memberSearch;
+export const expressionsApi = desktop?.expressions ? desktop : undefined;
 export const desktopIcon = desktop?.communityIcon;
 export const voiceNative = desktop?.voiceStart ? desktop : undefined;
 export const membership = desktop?.observe ? desktop : undefined;

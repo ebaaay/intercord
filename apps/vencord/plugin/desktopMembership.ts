@@ -14,6 +14,8 @@ import { type ChannelAction, createChannelEditor } from "./membershipChannelEdit
 import { createChannels } from "./membershipChannels";
 import { ENDS_VOICE_MS, type FeatureRequest, type FeatureSession } from "./membershipFeature";
 import { validInviteCode } from "./inviteCodes";
+import type { ExpressionAction, PictureName } from "./expressions";
+import { createExpressions } from "./membershipExpressions";
 import { createIcon } from "./membershipIcon";
 import { createInvites } from "./membershipInvites";
 import { createModeration, type ModerationAction } from "./membershipModeration";
@@ -434,6 +436,7 @@ function session(route: Driver, owner: Owner, target: Destination) {
         autoMod: createAutoMod(feature("autoMod")),
         ...createChannelEditor(feature("channelEditor")),
         ...createChannels(feature("channels")),
+        ...createExpressions(feature("expressions")),
         ...createIcon(feature("icon")),
         ...createInvites(feature("invites")),
         ...createModeration(feature("moderation")),
@@ -803,6 +806,18 @@ export function createDesktopMembership(driver: Driver) {
             const status = session?.status();
             if (!session || status?.state !== "active") return Promise.resolve({ state: "unauthorized" } as const);
             return session.roleSettings(status.memberId, action, requestId);
+        },
+        expressions(sender: Sender, visit: string, action: ExpressionAction) {
+            const session = find(sender, visit)?.session;
+            const status = session?.status();
+            if (!session || status?.state !== "active") return Promise.resolve({ state: "unauthorized" } as const);
+            return session.expressions(status.memberId, action);
+        },
+        expressionPicture(sender: Sender, visit: string, name: PictureName) {
+            const session = find(sender, visit)?.session;
+            const status = session?.status();
+            if (!session || status?.state !== "active") return Promise.resolve(undefined);
+            return session.expressionPicture(status.memberId, name);
         },
         changeIcon(sender: Sender, visit: string, from: string | null, data: string | null, requestId: string) {
             const session = find(sender, visit)?.session;

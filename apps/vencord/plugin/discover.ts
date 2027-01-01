@@ -1,6 +1,7 @@
 import { parseAttachmentLimits } from "./attachment";
 import { parseAddress, parseBranding, parseCommunityIcon, parseDiscovery, parseMembership, parseMetadata, parseSignIn, parseVoiceChatCapability } from "./protocol";
 import { parseSnapshotMetadata } from "./snapshot";
+import { parseExpressions } from "./expressions";
 import { record } from "./validation";
 
 type GetJson = (hostname: string, path: string) => Promise<unknown>;
@@ -118,6 +119,8 @@ export async function resolveCommunity(address: string, getJson: GetJson) {
         metadata.memberMentions.version === 1 && Object.keys(metadata.memberMentions).length === 1;
     const memberMentionCounts = memberMentions && !!readState && record(metadata.memberMentionCounts) &&
         metadata.memberMentionCounts.version === 1 && Object.keys(metadata.memberMentionCounts).length === 1;
+    // Emoji are drawn in place of their text, as names are.
+    const expressions = memberMentions ? parseExpressions(metadata) : undefined;
     let memberTyping: { version: 1; } | undefined;
     if (record(metadata) && record(metadata.memberTyping) && metadata.memberTyping.version === 1 &&
         Object.keys(metadata.memberTyping).length === 1 && membership) {
@@ -141,7 +144,7 @@ export async function resolveCommunity(address: string, getJson: GetJson) {
         ...privateThreads && capable("privateThreadNotices") && { privateThreadNotices: { version: 1 as const } },
         // Names come only with the member directory.
         ...memberMentions && { memberMentions: { version: 1 as const } }, ...memberMentionCounts && { memberMentionCounts: { version: 1 as const } },
-        ...memberMessageReactions && { memberMessageReactions },
+        ...memberMessageReactions && { memberMessageReactions }, ...expressions && { expressions },
         ...invites && { invites },
         ...membership && record(metadata) && record(metadata.memberSearch) && metadata.memberSearch.version === 1 &&
             Object.keys(metadata.memberSearch).length === 1 && { memberSearch: { version: 1 as const } },

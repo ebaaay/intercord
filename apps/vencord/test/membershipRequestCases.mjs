@@ -5,6 +5,7 @@ const file = "att-" + "a".repeat(64), messages = "/v1/channels/general/messages"
 const scoped = base + "/channels/general/messages";
 const pins = base + "/channels/general/pins";
 const polls = base + "/channels/general/polls";
+const guild = "/api/v10/guilds/123456789012345678";
 const threadMembers = base + "/threads/thread-1/members";
 const cursor = "mhc1." + "A".repeat(10) + "E." + "A".repeat(43);
 const upload = { channel: "general", nonce: "n", data: "aGVsbG8=", filename: "a.txt", contentType: "text/plain" };
@@ -104,6 +105,15 @@ export const requests = [
     ["channelEditor", "POST", base + "/channel-permissions/help/sync", { from: [], request_id: "r" }],
     ["settings", "GET", base + "/settings"],
     ["settings", "PUT", base + "/settings", { revision: 1, from: {}, name: "Retro", description: null, direct: true, request_id: "r" }],
+    ["expressions", "GET", guild + "/emojis"],
+    ["expressions", "POST", guild + "/emojis", { name: "party_frog", image: "data:image/png;base64,AAAA" }],
+    ["expressions", "PATCH", guild + "/emojis/18446744073709551615", { name: "frog" }],
+    ["expressions", "DELETE", guild + "/emojis/1"],
+    ["expressions", "PATCH", guild + "/roles/1", { icon: "data:image/png;base64,AAAA" }],
+    ["expressions", "PATCH", guild + "/roles/1", { unicode_emoji: "🛡️" }],
+    ["expressions", "PATCH", guild + "/roles/1", { icon: null, unicode_emoji: null }],
+    ["expressions", "GET", base + "/emojis/18446744073709551615"],
+    ["expressions", "GET", base + "/role-icons/helper/" + "a".repeat(32)],
     ["icon", "PUT", base + "/settings/icon", { from: null, request_id: "r", data: null }],
     ["roles", "GET", base + "/role-settings"],
     ["roles", "POST", base + "/role-settings", { name: "Helper", color: null, hoist: false, permissions: "0", requestId: "r" }],
@@ -158,7 +168,7 @@ export function* nearMisses([, method, path, body]) {
         ["fragment", path + "#x"],
         ["newline", path + "\n"],
         ["absolute URL", "https://intercord.test" + path],
-        ["other API version", path.replace("/v1/", "/v2/")],
+        ["other API version", path.replace(/\/v1(0?)\//, "/v2$1/")],
         ["not text", { toString: () => path }]
     ]) yield [label, communityId, method, changed, body, false];
     if (path.startsWith(base)) {

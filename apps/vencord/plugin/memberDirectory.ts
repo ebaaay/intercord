@@ -7,6 +7,8 @@
 import type { Channel, Directory, Member, Role, ThreadRights } from "./chat";
 import { parseForumConfig } from "./forum";
 import { memberLabels, type Profile, profileOf } from "./memberProfile";
+import { validEmoji } from "./membershipReactions";
+import { iconHash } from "./protocol";
 import { color, identifier, nameColor, record, snowflake } from "./validation";
 
 const SECTIONS = 66;
@@ -36,6 +38,9 @@ export interface DirectoryRights {
     kick: boolean;
     ban: boolean;
     viewAuditLog: boolean;
+    // Only from hosts with custom emoji: adding them and changing one's own, and changing all.
+    createExpressions?: boolean;
+    manageExpressions?: boolean;
 }
 
 interface Head {
@@ -116,6 +121,12 @@ function permissionBits(value: unknown) {
     return typeof value === "string" && /^(0|[1-9][0-9]{0,19})$/.test(value) && BigInt(value) < 1n << 64n ? value : invalid("permissions");
 }
 
+// Hosts from before the icons of roles do not send them.
+function roleIcon({ icon = null, emoji = null }: Record<string, unknown>) {
+    if (icon !== null && (!iconHash(icon) || emoji !== null) || emoji !== null && !validEmoji(emoji)) return invalid("role icon");
+    return { ...icon !== null && { icon }, ...emoji !== null && { emoji } };
+}
+
 function parseRole(value: unknown, managed: boolean): Role {
     const doc = object(value);
     const id = identifier(doc.id);
@@ -125,7 +136,7 @@ function parseRole(value: unknown, managed: boolean): Role {
         id, name: named(doc.name, id), position, hoist: flag(doc.hoist), color: doc.color === null ? null : color(doc.color),
         ...doc.discordId !== undefined && { discordId: snowflake(doc.discordId) },
         ...managed && { permissions: permissionBits(doc.permissions) },
-        ...doc.administrator !== undefined && { administrator: flag(doc.administrator) }
+        ...doc.administrator !== undefined && { administrator: flag(doc.administrator) }, ...roleIcon(doc)
     };
 }
 
@@ -196,7 +207,9 @@ function parseHead(value: unknown): Head {
         moderate: flag(rights.moderate), kick: flag(rights.kick),
         // Missing from a host that is older than bans.
         ban: rights.ban !== undefined && flag(rights.ban),
-        viewAuditLog: rights.viewAuditLog !== undefined && flag(rights.viewAuditLog)
+        viewAuditLog: rights.viewAuditLog !== undefined && flag(rights.viewAuditLog),
+        ...rights.createExpressions !== undefined && { createExpressions: flag(rights.createExpressions) },
+        ...rights.manageExpressions !== undefined && { manageExpressions: flag(rights.manageExpressions) }
     };
     const roles = rows(doc.roles, 250).map(role => parseRole(role, can.manageRoles)).sort((a, b) => b.position - a.position);
     unique(roles, role => role.id);

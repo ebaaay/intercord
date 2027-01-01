@@ -33,6 +33,9 @@ export interface Role {
     permissions?: string;
     // Known to members who may act on others. Nobody can time these out.
     administrator?: boolean;
+    // The hash of a picture or a Unicode emoji, never both.
+    icon?: string;
+    emoji?: string;
 }
 
 export interface PermissionOverwrite {

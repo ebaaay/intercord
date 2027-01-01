@@ -4,6 +4,7 @@ import { auditRequests } from "./membershipAudit";
 import { channelEditorRequests } from "./membershipChannelEditor";
 import { channelRequests } from "./membershipChannels";
 import type { MemberRequest, RequestRule } from "./membershipFeature";
+import { expressionRequests } from "./membershipExpressions";
 import { iconRequests } from "./membershipIcon";
 import { inviteRequests } from "./membershipInvites";
 import { moderationRequests } from "./membershipModeration";
@@ -22,6 +23,7 @@ export const memberRequests = Object.freeze({
     channelEditor: channelEditorRequests,
     channels: channelRequests,
     chat: chatRequests,
+    expressions: expressionRequests,
     forum: forumRequests,
     icon: iconRequests,
     invites: inviteRequests,
