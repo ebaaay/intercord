@@ -10,7 +10,8 @@ import { setUnreadBadge } from "./unreadBadge";
 import { trackLastChannel, unattended, useReadState } from "./readState";
 import { GuildSidebar } from "./GuildSidebar";
 import { GuildChannels } from "./GuildChannels";
-import { createOnboardingState, joiningQuestions, listedChannels, type OnboardingView } from "./onboardingState";
+import { browseTitle, ChannelsAndRoles } from "./ChannelsAndRoles";
+import { createOnboardingState, joiningQuestions, listedChannels, type OnboardingView, waiting } from "./onboardingState";
 import { PageTitle } from "./PageTitle";
 import { ServerHeader } from "./ServerHeader";
 import { offerModeration } from "./ModerationMenu";
@@ -177,6 +178,9 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
     const listedNow = useRef(inSidebar);
     listedNow.current = inSidebar;
     const inList = (channels: Channel[]) => channels.find(({ id }) => listedNow.current?.has(id)) ?? channels[0];
+    const offersBrowse = !!onboarding?.own?.enabled;
+    const [browsing, setBrowsing] = useState(false);
+    const browsed = browsing && offersBrowse;
     // Whether somebody chose the open channel. Otherwise it has to be one of the list.
     const picked = useRef(false);
     useLayoutEffect(() => {
@@ -224,8 +228,10 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
             if (ids) setThreadNews(news => only(news, id => !before.has(id) || listed(before, due, ids).has(id)));
         }).catch(() => {});
     };
-    const now = useRef({ read, channel });
-    now.current = { read, channel };
+    // Nobody sees the channel behind another page.
+    const visibleChannel = browsed ? undefined : channel;
+    const now = useRef({ read, channel: visibleChannel });
+    now.current = { read, channel: visibleChannel };
     const alerts = useMemo(() => session && createMentionAlerts({
         async read(id) {
             const server = visible.current;
@@ -265,8 +271,8 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
     }, [alerts, server?.channels]);
     const { opened, reload } = read;
     useLayoutEffect(() => {
-        if (channel?.id) opened?.(channel.id);
-    }, [opened, channel?.id]);
+        if (visibleChannel?.id) opened?.(visibleChannel.id);
+    }, [opened, visibleChannel?.id]);
     useEffect(() => {
         if (!reload) return;
         // Covers a missed live notice, and a change made through another gateway.
@@ -535,6 +541,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
             if (!next) return;
             chosen.current = next.id;
             picked.current = true;
+            setBrowsing(false);
             // The alert was about a message of the channel, which its thread covers.
             if (next.id === now.current.channel?.id) leaveThread.current();
             setView(current => current && { ...current, channel: current.server.channels.find(({ id }) => id === next.id) ?? current.channel });
@@ -575,6 +582,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
         takeReturn(address);
         chosen.current = next.id;
         picked.current = true;
+        setBrowsing(false);
         setView(current => current && { ...current, channel: current.server.channels.find(c => c.id === next.id) ?? current.channel });
     }), [address]);
 
@@ -623,15 +631,20 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
         lastChannel.current?.choose(next.id);
         chosen.current = next.id;
         picked.current = true;
+        setBrowsing(false);
     }
     return <>
-        {server && <PageTitle location={server.name} subsection={channel && (channel.type === "voice" ? "" : "#") + channel.name} />}
+        {server && <PageTitle location={server.name} subsection={browsed ? browseTitle(onboarding) : channel && (channel.type === "voice" ? "" : "#") + channel.name} />}
         {ReactDOM.createPortal(<GuildSidebar guildId={ids.guild} name={server?.name ?? address} onMenu={onMenu} onKeyDown={navigateChannels}
             header={<ServerHeader guildId={ids.guild} name={server?.name ?? address} description={server?.branding?.description}
                 onMenu={onMenu} onInvite={onInvite} />}
             list={channel && server && settled && <GuildChannels ids={ids} address={address} onInvite={onInvite} read={read}
-                channels={server.channels} categories={server.categories} selected={channel.id} listed={inSidebar} newThreads={new Set(threadNews.values())}
+                channels={server.channels} categories={server.categories} selected={visibleChannel?.id ?? ""} listed={inSidebar} newThreads={new Set(threadNews.values())}
                 accountId={accountId} members={server.members}
+                browse={offersBrowse ? { label: browseTitle(onboarding), selected: browsed, waiting: waiting(onboarding), open() {
+                    chosen.current = channel.id;
+                    setBrowsing(true);
+                } } : undefined}
                 manage={session && server.can?.manageChannels
                     ? target => settings.current && openSettings(settings.current, "channels", target) : undefined}
                 select={choose} />} />, sidebar)}
@@ -647,7 +660,9 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
             }
         }
     }}>
-            {settled && view && server && channel && draftKey && owner ? channel.type === "forum"
+            {browsed && server && onboarding?.onboarding && onboardingState.current
+                ? <ChannelsAndRoles server={server} view={onboarding} state={onboardingState.current} emoji={emoji} open={choose} />
+                : settled && view && server && channel && draftKey && owner ? channel.type === "forum"
                 ? <ForumConversation key={draftKey} room={{ ids, server, address, channel, session, emoji, refreshDirectory,
                     forumRefresh,
                     beginDelete: read.beginDelete,

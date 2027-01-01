@@ -20,8 +20,11 @@ const modes = findCssClassesLazy("modeMuted", "modeUnreadImportant", "modeSelect
 const TextIcon = findExportedComponentLazy("TextIcon");
 const AnnouncementsIcon = findExportedComponentLazy("AnnouncementsIcon");
 const VoiceIcon = findExportedComponentLazy("VoiceNormalIcon");
+const BrowseIcon = findExportedComponentLazy("ChannelListMagnifyingGlassIcon");
 const PinIcon = findExportedComponentLazy("PinIcon");
 const ThreadIcon = findExportedComponentLazy("ThreadIcon");
+
+export const iconOf = ({ type }: Channel) => type === "announcement" ? AnnouncementsIcon : type === "voice" ? VoiceIcon : TextIcon;
 
 // The overlay uses buttonProps for the focused element. Top-level aria-current
 // is discarded before it reaches that element.
@@ -50,6 +53,7 @@ interface Props {
     newThreads?: ReadonlySet<string>;
     // What the list shows, if the community has onboarding and not all is shown.
     listed?: ReadonlySet<string>;
+    browse?: { label: string; open: () => void; selected: boolean; waiting: boolean; };
 }
 
 interface Position { section: number; row: number; }
@@ -104,7 +108,7 @@ function watchScrollInput(node: HTMLElement, mark: () => void) {
 
 // Channels without a category come first, as in Discord. Then every category in
 // order, with or without channels.
-function sections(channels: Channel[], categories?: CategoryEntry[]) {
+export function sections(channels: Channel[], categories?: CategoryEntry[]) {
     const groups = Map.groupBy(channels, categoryKey);
     if (!categories) return Array.from(groups, ([key, items]) => ({ key, name: items[0].category, items }));
     const listed = categories.map(({ id, name }) => ({ key: id, name, items: groups.get(id) ?? [] }));
@@ -112,17 +116,20 @@ function sections(channels: Channel[], categories?: CategoryEntry[]) {
     return [...Array.from(groups, ([key, items]) => ({ key, name: items[0].category, items })), ...listed];
 }
 
-export function GuildChannels({ ids, accountId, address, onInvite, read, channels, categories, selected, select, manage, members = [], newThreads, listed }: Props) {
+export function GuildChannels({ ids, accountId, address, onInvite, read, channels, categories, selected, select, manage, members = [], newThreads, listed, browse }: Props) {
     // The host names nobody in the other channels.
     const call = useCallIn(accountId, address);
     const [collapsed, setCollapsed] = useState(new Set<string>());
     // As in Discord, a channel outside the list is there while it is open or has a mention.
     const shown = (c: Channel) => !listed || listed.has(c.id) || c.id === selected || !!read.mentions?.has(c.id) || !!newThreads?.has(c.id) || c.id === call?.place?.channelId;
-    const groups = sections(listed ? channels.filter(shown) : channels, categories).filter(({ items }) => !listed || items.length).map(({ key, name, items }) => ({
+    const all = sections(listed ? channels.filter(shown) : channels, categories).filter(({ items }) => !listed || items.length).map(({ key, name, items }) => ({
         key, name, // As in Discord, a channel with a mention stays in a closed category, also when muted.
         items: items.filter(c => c.id === selected || read.mentions?.has(c.id) || (!collapsed.has(key) && !(read.hideMuted && read.muted.has(c.id))))
             .sort((a, b) => Number(read.pinned.has(b.id)) - Number(read.pinned.has(a.id)))
     }));
+    // No category has this key, because of the space.
+    const groups = browse ? [{ key: " browse", name: "", items: [] }, ...all] : all;
+    const isBrowse = (section: number) => !!browse && section === 0;
     const scroller = useRef<Scroller | null>(null);
     const navigator = useRowNavigator({ id: "intercord-channels", scroller, defaultFocused: "ic-channel-" + selected });
     const latestGroups = useRef(groups);
@@ -162,6 +169,7 @@ export function GuildChannels({ ids, accountId, address, onInvite, read, channel
     }, [selected]);
 
     const renderSection = ({ section }: Position) => {
+        if (isBrowse(section)) return null;
         const { key, name } = groups[section];
         const header = <Category section={section} key={key} id={ids.category(key)} guildId={ids.guild} name={name} collapsed={collapsed.has(key)} onToggle={() => {
             setCollapsed(current => {
@@ -177,13 +185,18 @@ export function GuildChannels({ ids, accountId, address, onInvite, read, channel
     };
     const hasPeople = (channel: Channel) => channel.type === "voice" && channel.id === call?.place?.channelId && call.participants.size > 0;
     const renderRow = ({ section, row }: Position) => {
+        if (isBrowse(section)) return <BasicChannelRow key="browse" id="ic-browse-channels" className="ic-channel" text={browse!.label}
+            aria-label={browse!.label + (browse!.waiting ? ", questions to answer" : "")} selected={browse!.selected} aria-current={browse!.selected ? "page" : undefined}
+            trailing={browse!.waiting && <span className="ic-thread-mark" aria-hidden>●</span>}
+            renderIcon={(className: string) => <BrowseIcon size="custom" width={20} height={20} className={className} color="currentColor" aria-hidden />}
+            onClick={browse!.open} />;
         const channel = groups[section].items[row];
         if (!channel) return null;
         const muted = read.muted.has(channel.id);
         const unread = read.unread.has(channel.id);
         const mentions = read.mentions?.get(channel.id) ?? 0;
         const showUnread = unread && channel.id !== selected && !muted;
-        const Icon = channel.type === "announcement" ? AnnouncementsIcon : channel.type === "voice" ? VoiceIcon : TextIcon;
+        const Icon = iconOf(channel);
         const entry = <BasicChannelRow key={channel.id} id={"ic-channel-" + channel.id} selected={channel.id === selected}
             text={channel.name} aria-label={`${mentions ? mentionLabel(mentions) + ", " : showUnread ? "unread, " : ""}${newThreads?.has(channel.id) ? "new messages in a thread, " : ""}${channel.name} (${kinds[channel.type] ?? "text"} channel)`}
             aria-current={channel.id === selected ? "page" : undefined} className={classes("ic-channel", muted && modes.modeMuted, showUnread && modes.modeUnreadImportant)}
@@ -203,7 +216,7 @@ export function GuildChannels({ ids, accountId, address, onInvite, read, channel
             <div role="listitem"><VoicePeople call={call} members={members} name={channel.name} /></div>
         </React.Fragment>;
     };
-    useKeptFocus(navigator, "data-list-item-id", groups.flatMap(({ key, items }) => [ids.category(key), ...items.map(c => "ic-channel-" + c.id)])
+    useKeptFocus(navigator, "data-list-item-id", groups.flatMap(({ key, items }, section) => [isBrowse(section) ? "ic-browse-channels" : ids.category(key), ...items.map(c => "ic-channel-" + c.id)])
         .map(id => navigator.id + "___" + id));
     if (!renderList) throw new Error("Discord guild list renderer unavailable");
     const { ref, tabIndex, onKeyDown } = navigator.containerProps;
@@ -215,7 +228,8 @@ export function GuildChannels({ ids, accountId, address, onInvite, read, channel
             ref.current = list?.getScrollerNode?.() ?? null;
         },
         renderSection, renderRow,
-        getSectionHeight: () => 40, getRowHeight: (section: number, row = 0) => {
+        getSectionHeight: (section: number) => isBrowse(section) ? 0 : 40, getRowHeight: (section: number, row = 0) => {
+            if (isBrowse(section)) return 34;
             const channel = groups[section].items[row];
             return channel ? 34 + (call && hasPeople(channel) ? peopleHeight(call) : 0) : 0;
         }, getSectionFooterHeight: () => 0,
