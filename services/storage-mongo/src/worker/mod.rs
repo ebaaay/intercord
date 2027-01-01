@@ -51,6 +51,7 @@ mod read_state;
 mod role_commands;
 mod role_icon;
 mod roles_ops;
+mod scheduled_events;
 pub mod schema;
 mod search;
 mod search_index;
@@ -226,6 +227,7 @@ const FEATURES: &[Feature] = &[
     role_commands::FEATURE,
     role_icon::FEATURE,
     roles_ops::FEATURE,
+    scheduled_events::FEATURE,
     search::FEATURE,
     search_index::FEATURE,
     session::FEATURE,

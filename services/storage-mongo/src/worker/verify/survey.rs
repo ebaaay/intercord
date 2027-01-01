@@ -291,6 +291,24 @@ struct Answer {
     message: Hash,
 }
 
+/// A scheduled or active event.
+struct ScheduledEvent {
+    revision: i64,
+    /// What the receipt of its last change must say.
+    intent: String,
+    creator: Name,
+    channel: Option<Name>,
+    interested: Vec<Name>,
+}
+
+/// What the receipt of one change of an event says.
+struct EventChange {
+    intent: String,
+    /// Whether the event went on after it.
+    live: bool,
+    channel: Option<Name>,
+}
+
 /// One accepted forum write. The same transaction stores it as an audit row,
 /// an outbox row and a request receipt.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -347,6 +365,9 @@ pub(in crate::worker) struct Survey<'a> {
     webhook_edits: Vec<(String, Option<Version>, Option<Version>)>,
     /// Who made each webhook, by its ID.
     webhook_makers: HashMap<String, String>,
+    events: HashMap<String, ScheduledEvent>,
+    /// The changes of each event, by the revision that they made.
+    event_changes: HashMap<String, BTreeMap<i64, EventChange>>,
     /// The finished upgrades.
     upgrades: Vec<String>,
     /// Channels that a member made, changed or moved.
@@ -478,6 +499,8 @@ impl<'a> Survey<'a> {
             webhooks: Vec::new(),
             webhook_edits: Vec::new(),
             webhook_makers: HashMap::new(),
+            events: HashMap::new(),
+            event_changes: HashMap::new(),
             upgrades: Vec::new(),
             kept_channels: Vec::new(),
             deleted_channels: Vec::new(),
