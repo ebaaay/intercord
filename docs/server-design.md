@@ -281,6 +281,15 @@ from before this, and those that the host could not measure, have none, so a
 client must do without them. Dimensions do not say that a client can show the
 picture: animated ones and ones above the client's own limits have them too.
 
+A host with `"linkPreviews": {"version": 1}` in the community metadata accepts
+`embeds` in the `with` list of `GET /messages`. It offers this only while its
+operator lets it contact linked sites. A message can then have `embeds`, a list
+with one card in the shape of Discord's: `type` (`link`), `url`, and at least one
+of `title`, `description` and `provider` with its `name`. All of it is the site's
+own word, so a client shows it as plain text. The card comes after the message, as
+a change of it, and is no edit. The author needs `EMBED_LINKS`. A card that
+the host or a client cannot accept is left out, and its message stays.
+
 The authenticated member API exposes forum threads through
 `/v1/communities/{community}/forums/{channel}/threads` for listing and creating
 posts, `/v1/communities/{community}/threads/{thread}` for a thread detail or

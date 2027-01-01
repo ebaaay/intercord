@@ -182,6 +182,81 @@ defmodule Intercord.Gateway.Member.ChannelMessagesTest do
     assert ask.("", %{}, sized.(640, 480), :messages).status == 503
   end
 
+  test "cards need worker support and reach only those who ask", context do
+    key = {Intercord.Gateway.MemberStore, :link_previews}
+    on_exit(fn -> :persistent_term.erase(key) end)
+
+    for {available, status} <- [{false, 404}, {:unknown, 503}] do
+      :persistent_term.put(key, available)
+      assert get(auth(context.token), path("?with=embeds")).status == status
+      refute_received {:"$gen_call", _, _}
+    end
+
+    :persistent_term.put(key, true)
+    card = %{"type" => "link", "url" => "https://one.example/a?b", "title" => "<b>", "description" => "B", "provider" => %{"name" => "C"}}
+
+    ask = fn query, with, embeds ->
+      task = Task.async(fn -> get(auth(context.token), path(query)) end)
+      command = %{"op" => "message_page", "session" => context.session, "channel" => "general"}
+      row = message(5, context.me, %{"embeds" => embeds})
+      answer(Map.merge(command, with), %{authors: [context.me], messages: [row], nextBefore: nil, canManage: false,
+        change: "5.ab", updated: [], deleted: [], reset: false})
+      Task.await(task)
+    end
+
+    page = &ask.("?with=embeds", %{"with" => ["embeds"]}, &1)
+
+    for good <- [card, Map.take(card, ["type", "url", "title"]), Map.take(card, ["type", "url", "provider"])] do
+      assert [%{"embeds" => [^good]}] = json_response(page.([good]), 200)["messages"]
+    end
+
+    # Every link that the worker names is a card here too.
+    vectors = Path.expand("../../../../../packages/protocol/link-vectors.json", __DIR__)
+    links = for %{"link" => link} when link != nil <- Jason.decode!(File.read!(vectors)), do: link
+    assert length(links) > 10
+    for link <- links, do: assert([%{"embeds" => [%{"url" => ^link}]}] = json_response(page.([%{card | "url" => link}]), 200)["messages"])
+
+    bad = [
+      %{card | "url" => "http://one.example/"},
+      %{card | "url" => "javascript:alert(1)"},
+      %{card | "url" => "https://name@one.example/"},
+      %{card | "url" => "https://one.example:1/"},
+      %{card | "url" => "https://one.example/ a"},
+      %{card | "url" => "https://one.example/" <> String.duplicate("a", 2029)},
+      %{card | "type" => "rich"},
+      %{card | "title" => String.duplicate("a", 257)},
+      %{card | "title" => "a\u202Eb"},
+      %{card | "description" => 1},
+      %{card | "provider" => %{"name" => "C", "url" => "https://one.example/"}},
+      Map.put(card, "image", %{"url" => "https://one.example/a.png"}),
+      Map.take(card, ["type", "url"])
+    ]
+
+    # A wrong card goes alone: its message stays, and so do the others with their cards.
+    for embeds <- [[], [card, card], card | Enum.map(bad, &[&1])] do
+      plain = message(5, context.me)
+      assert json_response(page.(embeds), 200)["messages"] == [plain]
+    end
+
+    # An older client would refuse the field, so it gets the message without it.
+    assert json_response(ask.("", %{}, [card]), 200)["messages"] == [message(5, context.me)]
+
+    # Next to others, among the changes, and beside a sticker.
+    sticker_key = {Intercord.Gateway.MemberStore, :message_stickers}
+    on_exit(fn -> :persistent_term.erase(sticker_key) end)
+    :persistent_term.put(sticker_key, true)
+    stuck = %{"stickers" => [%{"id" => "5", "name" => "Cat"}]}
+    good = &message(&1, context.me, Map.put(stuck, "embeds", [card]))
+    wrong = &message(&1, context.me, Map.put(stuck, "embeds", [hd(bad)]))
+    task = Task.async(fn -> get(auth(context.token), path("?since=1.ab&with=stickers,embeds")) end)
+    command = %{"op" => "message_page", "session" => context.session, "channel" => "general", "since" => "1.ab", "with" => ["stickers", "embeds"]}
+    answer(command, %{authors: [context.me], messages: [good.(5), wrong.(6)], nextBefore: nil, canManage: false,
+      change: "5.ab", updated: [wrong.(3), good.(4)], deleted: [], reset: false})
+    seen = json_response(Task.await(task), 200)
+    assert seen["messages"] == [good.(5), message(6, context.me, stuck)]
+    assert seen["updated"] == [message(3, context.me, stuck), good.(4)]
+  end
+
   test "an edit returns the author's own message with its new text", context do
     listen()
     body = %{"content" => "new", "nonce" => "n"}

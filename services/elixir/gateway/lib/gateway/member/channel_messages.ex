@@ -9,8 +9,8 @@ defmodule Intercord.Gateway.Member.ChannelMessages do
 
   @behaviour Intercord.Gateway.MemberGateway
 
-  alias Intercord.Gateway.{LiveFeed, MemberGateway, MemberHistory, MemberStore, UnreadFeed}
-  alias Intercord.Gateway.Member.{Directory, Fields, Forum, Mentions, Messages, Polls, Reactions, Stickers}
+  alias Intercord.Gateway.{LinkCards, LiveFeed, MemberGateway, MemberHistory, MemberStore, UnreadFeed}
+  alias Intercord.Gateway.Member.{CommunityText, Directory, Fields, Forum, Mentions, Messages, Polls, Reactions, Stickers}
   import Intercord.Gateway.Member.Fields, only: [valid_id?: 1, valid_content?: 1, strictly_increasing?: 1]
   import MemberGateway, only: [bearer: 1, body: 1]
   import Intercord.Gateway.MemberProof, only: [snowflake?: 1]
@@ -22,6 +22,8 @@ defmodule Intercord.Gateway.Member.ChannelMessages do
   # What the worker stores, as in services/media.
   @max_side 16_384
   @max_pixels 40_000_000
+  @max_url 2048
+  @card_url ~r{\Ahttps://[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+(?:[/?#\\][^\s<>]*)?\z}u
   # The worker's marker of the last change. Only the worker reads it.
   @marker ~r/\A[0-9a-f.]{1,64}\z/
 
@@ -79,11 +81,13 @@ defmodule Intercord.Gateway.Member.ChannelMessages do
          :ok <- Polls.available("polls" in (asked[:with] || [])),
          :ok <- Mentions.available(MemberStore.message_mentions?(), "mentions" in (asked[:with] || [])),
          :ok <- Mentions.available(MemberStore.message_threads?(), "threads" in (asked[:with] || [])),
+         :ok <- Mentions.available(MemberStore.link_previews?(), "embeds" in (asked[:with] || [])),
          :ok <- Mentions.available(MemberStore.message_window?(), window?(asked)),
          :ok <- Mentions.available(MemberStore.attachment_dimensions?(), "dimensions" in (asked[:with] || [])),
          :ok <- Mentions.available(MemberStore.message_stickers?(), "stickers" in (asked[:with] || [])),
          command = Map.merge(command(asked), %{session: session, channel: channel}),
          {:ok, reply} <- MemberStore.request(command),
+         reply = without_bad_cards(reply, asked[:with] || []),
          true <- valid_page?(reply, asked) do
       {cursors, page} = Map.split(reply, ["nextBefore", "nextAfter"])
 
@@ -158,7 +162,7 @@ defmodule Intercord.Gateway.Member.ChannelMessages do
 
       "with=" <> value, {:ok, asked} when not is_map_key(asked, :with) ->
         extras = value |> URI.decode() |> String.split(",")
-        if Enum.all?(extras, &(&1 in ~w(reactions pins mentions dimensions polls stickers threads))) and Enum.uniq(extras) == extras,
+        if Enum.all?(extras, &(&1 in ~w(reactions pins mentions dimensions polls stickers threads embeds))) and Enum.uniq(extras) == extras,
           do: {:cont, {:ok, Map.put(asked, :with, extras)}},
           else: {:halt, {:error, :bad_request}}
 
@@ -186,12 +190,20 @@ defmodule Intercord.Gateway.Member.ChannelMessages do
         |> MemberStore.request()
         |> accepted(kind, command, member)
         |> announce(config, channel, kind)
+        |> card(config, channel, session)
       else
         {:error, _} = error -> error
         _ -> {:error, 503}
       end
     end)
   end
+
+  defp card({:ok, %{"id" => _} = message} = result, config, channel, session) do
+    LinkCards.want(config, channel, message, session)
+    result
+  end
+
+  defp card(result, _, _, _), do: result
 
   defp command(:create, fields, nil) do
     {reply_to, fields} = Map.pop(fields, "replyTo", :none)
@@ -359,13 +371,14 @@ defmodule Intercord.Gateway.Member.ChannelMessages do
 
   # A message carries extensions only when requested and present.
   defp valid_row?(%{} = message, extras) do
-    {extensions, message} = Map.split(message, ["reactions", "pinned", "mentions", "poll", "thread"])
+    {extensions, message} = Map.split(message, ["reactions", "pinned", "mentions", "poll", "thread", "embeds"])
 
     Enum.all?(extensions, fn
       {"reactions", reactions} -> "reactions" in extras and reactions != [] and Reactions.valid_list?(reactions)
       {"pinned", pinned} -> "pins" in extras and pinned === true
       {"mentions", mentions} -> "mentions" in extras and Mentions.valid?(mentions)
       {"poll", poll} -> "polls" in extras and Polls.valid?(poll)
+      {"embeds", embeds} -> valid_embeds?(embeds, extras)
       {"thread", thread} -> "threads" in extras and Forum.started_from?(thread, message["id"])
     end) and
       valid_with_stickers?(
@@ -375,6 +388,41 @@ defmodule Intercord.Gateway.Member.ChannelMessages do
   end
 
   defp valid_row?(_, _), do: false
+
+  # A card is a nicety. One that is wrong here leaves its message with the plain
+  # link, because nobody may close a page for everybody with a link.
+  defp without_bad_cards(%{} = reply, extras) do
+    plain = fn
+      %{"embeds" => embeds} = message -> if valid_embeds?(embeds, extras), do: message, else: Map.delete(message, "embeds")
+      message -> message
+    end
+
+    Map.new(reply, fn
+      {list, messages} when list in ["messages", "updated"] and is_list(messages) -> {list, Enum.map(messages, plain)}
+      field -> field
+    end)
+  end
+
+  defp without_bad_cards(reply, _), do: reply
+
+  defp valid_embeds?([embed], extras), do: "embeds" in extras and valid_embed?(embed)
+  defp valid_embeds?(_, _), do: false
+
+  # The worker takes a card only from this host. A mistake there must not become a
+  # link of another kind in a client.
+  defp valid_embed?(%{"type" => "link", "url" => url} = embed) do
+    texts = Map.drop(embed, ["type", "url"])
+
+    is_binary(url) and byte_size(url) <= @max_url and url =~ @card_url and texts != %{} and
+      Enum.all?(texts, fn
+        {"title", title} -> CommunityText.showable?(title, 256)
+        {"description", description} -> CommunityText.showable?(description, 512)
+        {"provider", %{"name" => name} = provider} -> map_size(provider) == 1 and CommunityText.showable?(name, 100)
+        _ -> false
+      end)
+  end
+
+  defp valid_embed?(_), do: false
 
   # Wrong ones stay, and then the message has a field too many.
   defp without_dimensions(%{"attachments" => files} = message) when is_list(files) do

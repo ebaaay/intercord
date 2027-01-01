@@ -4,7 +4,7 @@ defmodule Intercord.Gateway.Member.Directory do
   @behaviour Intercord.Gateway.MemberGateway
 
   alias Intercord.Gateway
-  alias Intercord.Gateway.{CommunityIcon, LiveSocket, MemberGateway, MemberProof, MemberStore, Thumbnails}
+  alias Intercord.Gateway.{CommunityIcon, LinkCards, LiveSocket, MemberGateway, MemberProof, MemberStore, Thumbnails}
   alias Intercord.Gateway.Member.{CommunityText, Fields, Messages}
   import Intercord.Gateway.Member.Fields, only: [valid_id?: 1]
   import MemberGateway, only: [bearer: 1, body: 1]
@@ -85,6 +85,8 @@ defmodule Intercord.Gateway.Member.Directory do
 
       metadata = if policy.message_mentions, do: Map.put(metadata, :memberMentions, %{version: 1}), else: metadata
       metadata = if policy.mention_counts, do: Map.put(metadata, :memberMentionCounts, %{version: 1}), else: metadata
+      # Only where the operator lets the host contact linked sites.
+      metadata = if LinkCards.on?(config), do: Map.put(metadata, :linkPreviews, %{version: 1}), else: metadata
       metadata = if policy.message_polls, do: Map.put(metadata, :memberPolls, %{version: 1}), else: metadata
       metadata =
         if policy.private_threads,

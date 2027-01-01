@@ -99,6 +99,9 @@ defmodule Intercord.Gateway.MemberStore do
   @doc "Whether the worker keeps a banner. `:unknown` as for pins."
   def banner?, do: :persistent_term.get({__MODULE__, :banner}, :unknown)
 
+  @doc "Whether the worker keeps cards for links. `:unknown` as for pins."
+  def link_previews?, do: :persistent_term.get({__MODULE__, :link_previews}, :unknown)
+
   def message_mentions?, do: :persistent_term.get({__MODULE__, :message_mentions}, :unknown)
   def mention_counts?, do: :persistent_term.get({__MODULE__, :mention_counts}, :unknown)
   def message_window?, do: :persistent_term.get({__MODULE__, :message_window}, :unknown)
@@ -271,6 +274,7 @@ defmodule Intercord.Gateway.MemberStore do
     :persistent_term.erase({__MODULE__, :onboarding})
     :persistent_term.erase({__MODULE__, :pins})
     :persistent_term.erase({__MODULE__, :polls})
+    :persistent_term.erase({__MODULE__, :link_previews})
     :persistent_term.erase({__MODULE__, :private_threads})
     :persistent_term.erase({__MODULE__, :thread_rights})
     :persistent_term.erase({__MODULE__, :message_threads})
@@ -457,6 +461,7 @@ defmodule Intercord.Gateway.MemberStore do
         :persistent_term.put({__MODULE__, :onboarding}, ping["onboarding"] === 1)
         :persistent_term.put({__MODULE__, :pins}, ping["messagePins"] === 1 and ping["messageActions"] === 1)
         :persistent_term.put({__MODULE__, :polls}, ping["messagePolls"] === 1 and ping["messageActions"] === 1)
+        :persistent_term.put({__MODULE__, :link_previews}, ping["linkPreviews"] === 1 and ping["messageActions"] === 1)
         :persistent_term.put({__MODULE__, :private_threads}, match?(%{"version" => 1, "private" => 1}, ping["textThreads"]))
         :persistent_term.put({__MODULE__, :thread_rights}, match?(%{"version" => 1, "rights" => 1}, ping["textThreads"]))
         :persistent_term.put({__MODULE__, :message_threads}, match?(%{"version" => 1, "messages" => 1}, ping["textThreads"]) and ping["messageActions"] === 1)
@@ -566,6 +571,7 @@ defmodule Intercord.Gateway.MemberStore do
     :persistent_term.erase({__MODULE__, :onboarding})
     :persistent_term.erase({__MODULE__, :pins})
     :persistent_term.erase({__MODULE__, :polls})
+    :persistent_term.erase({__MODULE__, :link_previews})
     :persistent_term.erase({__MODULE__, :private_threads})
     :persistent_term.erase({__MODULE__, :thread_rights})
     :persistent_term.erase({__MODULE__, :message_threads})

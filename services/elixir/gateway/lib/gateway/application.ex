@@ -63,6 +63,7 @@ defmodule Intercord.Gateway.Application do
       {Intercord.Gateway.LinkPreviews,
        address: config.unfurl_socket && {:local, config.unfurl_socket}, port: 0},
       {Intercord.Gateway.AttachmentThumbnails, []},
+      {Intercord.Gateway.LinkCards, Map.take(config, [:origin, :community])},
       {Intercord.Gateway.ThumbnailSides, config.media_socket}
     ]
   end
