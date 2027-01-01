@@ -26,6 +26,8 @@ export interface ForumThread {
     locked: boolean;
     archived: boolean;
     visibility: ForumVisibility;
+    // Only a private thread of a text channel says whether every member of it may invite.
+    invitable?: boolean;
     createdAt: string;
     activityAt: string;
 }
@@ -75,6 +77,7 @@ export interface ForumPostInput {
     tags: string[];
     content: string;
     visibility?: ForumVisibility;
+    invitable?: boolean;
 }
 
 export interface ForumReplyInput {
@@ -87,6 +90,7 @@ export interface ForumUpdateInput {
     pinned?: boolean;
     locked?: boolean;
     archived?: boolean;
+    invitable?: boolean;
 }
 
 const memberIdPattern = /^m_[A-Za-z0-9_-]{43}$/;
@@ -199,7 +203,8 @@ export function parseForumConfig(doc: unknown): ForumConfig {
 }
 
 export function parseForumThread(doc: unknown): ForumThread {
-    if (!record(doc) || Object.keys(doc).length !== 12 || !("id" in doc) || !("channelId" in doc) ||
+    const invitable = record(doc) && Object.hasOwn(doc, "invitable");
+    if (!record(doc) || Object.keys(doc).length !== (invitable ? 13 : 12) || !("id" in doc) || !("channelId" in doc) ||
         !("title" in doc) || !("authorId" in doc) || !("tags" in doc) || !("starterId" in doc) ||
         !("pinned" in doc) || !("locked" in doc) || !("archived" in doc) || !("visibility" in doc) ||
         !("createdAt" in doc) || !("activityAt" in doc)) throw new Error("Invalid forum thread");
@@ -207,9 +212,11 @@ export function parseForumThread(doc: unknown): ForumThread {
         id: threadId(doc.id), channelId: identifier(doc.channelId), title: forumTitle(doc.title),
         authorId: memberId(doc.authorId), tags: idList(doc.tags, maxTags), starterId: messageId(doc.starterId),
         pinned: doc.pinned, locked: doc.locked, archived: doc.archived, visibility: forumVisibility(doc.visibility),
+        ...invitable && { invitable: doc.invitable },
         createdAt: timestamp(doc.createdAt), activityAt: timestamp(doc.activityAt)
     };
     if (typeof thread.pinned !== "boolean" || typeof thread.locked !== "boolean" || typeof thread.archived !== "boolean" ||
+        invitable && (typeof doc.invitable !== "boolean" || thread.visibility !== "private") ||
         Date.parse(thread.activityAt) < Date.parse(thread.createdAt)) {
         throw new Error("Invalid forum thread");
     }
@@ -311,8 +318,8 @@ export function parseForumPostBody(doc: unknown): ForumPostInput {
         throw new Error("Invalid forum post");
     }
     const keys = Object.keys(doc);
-    if (keys.length < 4 || keys.length > 5 ||
-        keys.some(key => !["nonce", "title", "tags", "content", "visibility"].includes(key))) {
+    if (keys.length < 4 || keys.length > 6 ||
+        keys.some(key => !["nonce", "title", "tags", "content", "visibility", "invitable"].includes(key))) {
         throw new Error("Invalid forum post");
     }
     const post: ForumPostInput = {
@@ -320,6 +327,10 @@ export function parseForumPostBody(doc: unknown): ForumPostInput {
         content: forumContent(doc.content)
     };
     if ("visibility" in doc) post.visibility = forumVisibility(doc.visibility);
+    if ("invitable" in doc) {
+        if (typeof doc.invitable !== "boolean" || post.visibility !== "private") throw new Error("Invalid forum post");
+        post.invitable = doc.invitable;
+    }
     return post;
 }
 
@@ -333,12 +344,12 @@ export function parseForumReplyBody(doc: unknown): ForumReplyInput {
 export function parseForumUpdateBody(doc: unknown): ForumUpdateInput {
     if (!record(doc) || !("nonce" in doc)) throw new Error("Invalid forum update");
     const keys = Object.keys(doc);
-    if (keys.length < 2 || keys.length > 4 ||
-        keys.some(key => !["nonce", "pinned", "locked", "archived"].includes(key))) {
+    if (keys.length < 2 || keys.length > 5 ||
+        keys.some(key => !["nonce", "pinned", "locked", "archived", "invitable"].includes(key))) {
         throw new Error("Invalid forum update");
     }
     const update: ForumUpdateInput = { nonce: identifier(doc.nonce) };
-    for (const key of ["pinned", "locked", "archived"] as const) {
+    for (const key of ["pinned", "locked", "archived", "invitable"] as const) {
         if (!(key in doc)) continue;
         if (typeof doc[key] !== "boolean") throw new Error("Invalid forum update");
         update[key] = doc[key];
@@ -443,7 +454,7 @@ export function parseForumPostAck(doc: unknown, input: ForumPostInput & { channe
     const thread = parseForumThread(doc.thread);
     const starter = parseForumMessage(doc.starter);
     if (thread.channelId !== input.channelId || thread.title !== input.title ||
-        thread.visibility !== (input.visibility ?? "public") || thread.authorId !== input.memberId ||
+        thread.visibility !== (input.visibility ?? "public") || input.invitable !== undefined && thread.invitable !== input.invitable || thread.authorId !== input.memberId ||
         starter.id !== thread.starterId || starter.authorId !== input.memberId ||
         starter.content !== input.content || starter.createdAt !== thread.createdAt) {
         throw new Error("Invalid forum post response");
@@ -477,7 +488,8 @@ export function parseForumUpdateAck(doc: unknown, input: ForumUpdateInput & { th
     if (thread.id !== input.threadId ||
         input.pinned !== undefined && thread.pinned !== input.pinned ||
         input.locked !== undefined && thread.locked !== input.locked ||
-        input.archived !== undefined && thread.archived !== input.archived) {
+        input.archived !== undefined && thread.archived !== input.archived ||
+        input.invitable !== undefined && thread.invitable !== input.invitable) {
         throw new Error("Invalid forum update response");
     }
     return { thread };
