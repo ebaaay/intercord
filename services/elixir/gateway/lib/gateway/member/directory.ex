@@ -76,6 +76,7 @@ defmodule Intercord.Gateway.Member.Directory do
           do: Map.merge(metadata, %{privateThreads: %{version: 1}, privateThreadNotices: %{version: 1}}),
           else: metadata
 
+      metadata = if policy.message_window, do: Map.put(metadata, :memberMessageWindow, %{version: 1}), else: metadata
       metadata = if policy.message_pins, do: Map.put(metadata, :memberPins, %{version: 1}), else: metadata
 
       metadata =
@@ -224,6 +225,8 @@ defmodule Intercord.Gateway.Member.Directory do
                           Map.has_key?(reply, "messageActions")),
              true <- not Map.has_key?(reply, "messagePins") or
                        (reply["messagePins"] === 1 and Map.has_key?(reply, "messageActions")),
+             true <- not Map.has_key?(reply, "messageWindow") or
+                       (reply["messageWindow"] === 1 and Map.has_key?(reply, "messageActions")),
              # Reactions are part of the pages that came with message actions.
              true <- not Map.has_key?(reply, "messageReactions") or
                        (reply["messageReactions"] === 1 and Map.has_key?(reply, "messageActions")),
@@ -248,6 +251,7 @@ defmodule Intercord.Gateway.Member.Directory do
              message_polls: reply["messagePolls"] === 1,
              private_threads: match?(%{"private" => 1}, reply["textThreads"]),
              message_mentions: reply["messageMentions"] === 1,
+             message_window: reply["messageWindow"] === 1,
              mention_counts: reply["mentionCounts"] === 1,
              message_actions: Map.has_key?(reply, "messageActions"),
              invites: Map.has_key?(reply, "invites"),

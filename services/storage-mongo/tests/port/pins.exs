@@ -90,4 +90,17 @@ request.(reader, "DELETE", "pins/msg-51", 403)
 request.(writer, "DELETE", "pins/msg-51", 204)
 assert %{"pins" => pins, "more" => false} = request.(reader, "GET", "pins", 200)
 assert Enum.map(pins, & &1["message"]["id"]) == Enum.map(50..1//-1, &"msg-#{&1}")
+
+# A page around a message, and the way from it to both ends of the channel.
+ids = fn page -> Enum.map(page["messages"], & &1["id"]) end
+numbered = fn range -> Enum.map(range, &"msg-#{&1}") end
+window = request.(reader, "GET", "messages?around=msg-26&limit=11&with=pins", 200)
+assert ids.(window) == numbered.(21..31)
+older = request.(reader, "GET", "messages?cursor=" <> window["nextCursor"], 200)
+assert {ids.(older), older["nextCursor"]} == {numbered.(1..20), nil}
+newer = request.(reader, "GET", "messages?limit=15&after=" <> window["newerCursor"], 200)
+assert ids.(newer) == numbered.(32..46)
+newest = request.(reader, "GET", "messages?after=" <> newer["newerCursor"], 200)
+assert {ids.(newest), newest["newerCursor"]} == {numbered.(47..51), nil}
+request.(reader, "GET", "messages?around=msg-52", 404)
 GenServer.stop(store)

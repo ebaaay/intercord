@@ -286,6 +286,8 @@ fn no_command_reads_the_rows_of_other_communities() {
         history_page("b", None),
         again,
         everything,
+        json!({"op":"message_window","session":hash("b"),"channel":"general",
+            "from":{"around":hello},"limit":50,"with":["reactions", "pins", "mentions", "polls"]}),
         json!({"op":"search","session":hash("b"),"content":"Hello","author":id('b')}),
         discord_history::page("b", COMMUNITY, "general", 4),
         reaction,

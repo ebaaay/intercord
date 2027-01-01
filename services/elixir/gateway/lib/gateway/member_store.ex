@@ -78,6 +78,7 @@ defmodule Intercord.Gateway.MemberStore do
 
   def message_mentions?, do: :persistent_term.get({__MODULE__, :message_mentions}, :unknown)
   def mention_counts?, do: :persistent_term.get({__MODULE__, :mention_counts}, :unknown)
+  def message_window?, do: :persistent_term.get({__MODULE__, :message_window}, :unknown)
 
   @doc "Whether the worker tells the dimensions of pictures. `:unknown` as for pins."
   def attachment_dimensions?, do: :persistent_term.get({__MODULE__, :attachment_dimensions}, :unknown)
@@ -251,6 +252,7 @@ defmodule Intercord.Gateway.MemberStore do
     :persistent_term.erase({__MODULE__, :mention_counts})
     :persistent_term.erase({__MODULE__, :attachment_dimensions})
     :persistent_term.erase({__MODULE__, :discord_mentions})
+    :persistent_term.erase({__MODULE__, :message_window})
     Process.flag(:trap_exit, true)
     send(self(), :connect)
 
@@ -429,6 +431,7 @@ defmodule Intercord.Gateway.MemberStore do
         :persistent_term.put({__MODULE__, :mention_counts}, ping["mentionCounts"] === 1)
         :persistent_term.put({__MODULE__, :attachment_dimensions}, ping["attachmentDimensions"] === 1)
         :persistent_term.put({__MODULE__, :discord_mentions}, ping["discordMentions"] === 1)
+        :persistent_term.put({__MODULE__, :message_window}, ping["messageWindow"] === 1 and ping["messageActions"] === 1)
         {:noreply, next(%{state | deadlines: ping["deadlines"] == 1, told: nil})}
 
       _ ->
@@ -528,6 +531,7 @@ defmodule Intercord.Gateway.MemberStore do
     :persistent_term.erase({__MODULE__, :mention_counts})
     :persistent_term.erase({__MODULE__, :attachment_dimensions})
     :persistent_term.erase({__MODULE__, :discord_mentions})
+    :persistent_term.erase({__MODULE__, :message_window})
     if state.port && Port.info(state.port), do: Port.close(state.port)
 
     state =

@@ -806,6 +806,13 @@ db.nonces.createIndex({ "_id.origin": 1, "_id.community": 1, "_id.channel": 1, "
 
 The worker starts to use the first one at the next readiness check after its build has ended, without a restart. An index that is still being built counts as missing, also a required one. Without them, reading a channel behind a million deleted messages took about a second and the channel list 1.5 seconds, and deleting a message of someone with a million receipts 1.4 seconds, each while everyone else waits. With them, a page took 13 ms, the channel list 22 ms and a deletion under 20 ms, as with 100,000 rows.
 
+`message_window` is a page away from the newest message, for the same readers and with the same `since` and `with` as `message_page`. `ping` has `"messageWindow": 1`, and the gateway advertises `memberMessageWindow.version` 1.
+
+- `from: {"around": "msg-7"}` returns that message and as many on each side, up to `limit` (1 to 50) in all. Where one side is too short, the other fills the page. `nextBefore` and `nextAfter` are the first and last message sent if there are more on that side, or else null.
+- `from: {"after": 7}` returns the messages that follow number 7, oldest first, and `nextAfter` only. The number may belong to a deleted message. Read on towards older messages with `before` in `message_page`.
+- A message that was deleted, is only in another channel or never existed is `not_found` each time. A hidden channel is `denied`, whatever the message.
+- To find the page it reads at most twice `limit` and one message of the channel, through the index that skips deleted ones. Without that index it also reads the deleted ones in between. The parents of replies and the changes come on top, as in `message_page`. An answer that is too large loses the messages furthest from the one that was asked for, and the cursors follow.
+
 The older `history` and `history_page` commands keep their exact answers for older gateways. They leave out deleted messages and do not mention replies or edits. **Replace every worker of a community before anyone replies, edits or deletes.** After the first of these, a worker from before this version answers `unavailable` for every page of messages in that channel that would show a reply, an edited or a deleted message. Its channel list still works, but can name a deleted message as the newest. For the same reason, do not go back to one later. The same holds for a file: an upload without `scoped` that this version stored has an ID of its own, and an older worker that gets the same request again answers `unavailable`. A post repeated by an older gateway after an edit is answered with the text it sent.
 
 Members react to messages with `react`, which says whether their own reaction with one emoji should be there. Repeating it changes nothing, so it carries no nonce. The permission rules follow Discord's [reaction endpoints](https://docs.discord.com/developers/resources/message#create-reaction) and [timeout permissions](https://docs.discord.com/developers/topics/permissions#permissions-for-timed-out-members).
@@ -885,7 +892,7 @@ A member who may post in a text or announcement channel and has [`SEND_POLLS`](h
 
 ### Message reply limits
 
-The complete `message_page` reply is at most 1,047,552 JSON bytes (1,023 KiB),
+The complete reply of `message_page` or `message_window` is at most 1,047,552 JSON bytes (1,023 KiB),
 including the authors, the change list and every reaction. That leaves 1 KiB
 below the gateway's port limit for framing and the HTTP cursor. A short page
 continues from the oldest message it returned. The `updated` array still has
@@ -914,7 +921,7 @@ As in Discord, a timed-out member keeps only [`VIEW_CHANNEL` and `READ_MESSAGE_H
 | --- | --- |
 | `join`, `resume`, `revoke`, `auth`, `renew`, `leave` | |
 | `channels`, `directory`, `ownership` | every settings, channel, role, permission, invite, webhook, ban and moderation command, also those that only read |
-| `history`, `history_page`, `message_page`, `discord_messages`, `search`, `attachment_get` | `post`, `message_edit`, `attachment_upload`, `voice_admit` |
+| `history`, `history_page`, `message_page`, `message_window`, `discord_messages`, `search`, `attachment_get` | `post`, `message_edit`, `attachment_upload`, `voice_admit` |
 | `message_delete` for one's own message | `message_delete` for the message of somebody else |
 | `channel_read` | `channel_read` with `post`, which asks for the right to post |
 | `reactors` and `react` to remove one's own | `react` to add one and `reactions_remove` |
