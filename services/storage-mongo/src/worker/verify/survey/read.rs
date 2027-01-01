@@ -1115,13 +1115,14 @@ pub(in crate::worker) fn message_changes(
 ) -> MongoResult<()> {
     let channel = text(id(row)?, "channel")?;
     let (marker, seq) = survey.layout.change(row, channel)?;
-    time(row, "createdAt")?;
+    let at = time(row, "createdAt")?;
     require(valid_id(channel))?;
     let logged = Logged {
         channel: survey.name(channel),
         change: marker.change,
         seq,
         deleted: text(row, "kind")? == "delete",
+        at,
     };
     survey.logged.push(logged);
     Ok(())

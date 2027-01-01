@@ -1,6 +1,6 @@
 //! Compare the rows with each other, once all have been read.
 use super::{
-    Asked, Change, Details, ForumWrite, Hash, MemberStep, Moderated, Name, State, Survey,
+    Asked, Change, Details, ForumWrite, Hash, Logged, MemberStep, Moderated, Name, State, Survey,
     TimeoutStep, Upload, Votes, NEWEST_MESSAGES, NO_ROW, UNREADABLE,
 };
 use crate::worker::{
@@ -56,6 +56,11 @@ impl Survey<'_> {
         let (problems, notes) = self.open_files();
         self.add(problems);
         for (collection, what) in notes.into_iter().filter(|_| upgraded) {
+            self.note(collection, what);
+        }
+        let (problems, notes) = self.pin_log();
+        self.add(problems);
+        for (collection, what) in notes {
             self.note(collection, what);
         }
         let problems = [
@@ -1046,14 +1051,9 @@ impl Survey<'_> {
         problems
     }
 
-    /// The audit log can lack the oldest entries of a message, because they expire,
-    /// and clocks can differ, so their order proves nothing. But a message is
-    /// pinned and unpinned in turn: if the log has one more of either kind, that
-    /// was the last.
     fn pins(&self) -> Vec<Problem> {
         const PINS: &str = "message_pins";
         let mut problems = Vec::new();
-        let mut pinned = HashSet::new();
         for (channel, pins) in &self.pins {
             let live = pins
                 .iter()
@@ -1064,7 +1064,6 @@ impl Survey<'_> {
             let mut times = HashSet::new();
             for (seq, by, at) in pins {
                 let place = (*channel, *seq);
-                pinned.insert(place);
                 // See `older_data` for those of a deleted message.
                 if !self.messages.contains_key(&place) && !self.deleted.contains_key(&place) {
                     problems.push((PINS, "pins of a message that is gone"));
@@ -1077,11 +1076,28 @@ impl Survey<'_> {
                 }
             }
         }
+        problems
+    }
+
+    /// The audit log can lack the oldest entries of a message, because they expire,
+    /// and clocks can differ, so their order proves nothing. But a message is
+    /// pinned and unpinned in turn: if the log has one more of either kind, that
+    /// was the last. Only a clock that was more than a day wrong can make a later
+    /// entry expire first. Then this is a note, not a problem.
+    fn pin_log(&self) -> (Vec<Problem>, Vec<Problem>) {
+        const PINS: &str = "message_pins";
+        let (mut problems, mut notes) = (Vec::new(), Vec::new());
+        let mut pinned = HashSet::new();
+        for (channel, pins) in &self.pins {
+            pinned.extend(pins.iter().map(|pin| (*channel, pin.0)));
+        }
         // Near the end of the 45 days, clocks that differ can remove the later of
         // two entries first.
         let settled = self
             .last_logged
             .map(|at| at.timestamp_millis() - 44 * 86_400_000);
+        // Whether the log says that the message is pinned, where that is wrong.
+        let mut wrong = HashMap::new();
         for (place, (more, first)) in &self.pins_logged {
             if !self.messages.contains_key(place)
                 || settled.is_some_and(|settled| first.timestamp_millis() < settled)
@@ -1089,12 +1105,44 @@ impl Survey<'_> {
                 continue;
             }
             match (more, pinned.contains(place)) {
-                (1, false) => problems.push((PINS, "pins that are missing")),
-                (-1, true) => problems.push((PINS, "pins that were taken away")),
-                _ => {}
+                (1, false) => wrong.insert(*place, true),
+                (-1, true) => wrong.insert(*place, false),
+                _ => None,
+            };
+        }
+        let set_back = self.set_back(&wrong);
+        for (place, missing) in &wrong {
+            match (missing, set_back.contains(place)) {
+                (true, false) => problems.push((PINS, "pins that are missing")),
+                (false, false) => problems.push((PINS, "pins that were taken away")),
+                (true, true) => notes.push((PINS, "pins that are missing, or a clock was wrong")),
+                (false, true) => {
+                    notes.push((PINS, "pins that were taken away, or a clock was wrong"));
+                }
             }
         }
-        problems
+        (problems, notes)
+    }
+
+    /// Which of these messages have a change whose time is about a day or more
+    /// before that of an earlier change. Less cannot make a later entry expire
+    /// first, see `settled`. The numbers of the changes follow the order of the commits.
+    fn set_back(&self, places: &HashMap<(Name, i64), bool>) -> HashSet<(Name, i64)> {
+        let place = |row: &Logged| (row.channel, row.seq);
+        let of_these = |row: &&Logged| places.contains_key(&place(row));
+        let mut rows: Vec<_> = self.logged.iter().filter(of_these).collect();
+        rows.sort_unstable_by_key(|row| (place(row), row.change));
+        let mut latest = HashMap::new();
+        let mut set_back = HashSet::new();
+        for row in rows {
+            let at = row.at.timestamp_millis();
+            let last = latest.entry(place(row)).or_insert(at);
+            if at + 23 * 3_600_000 < *last {
+                set_back.insert(place(row));
+            }
+            *last = at.max(*last);
+        }
+        set_back
     }
 
     /// Members of today only: whoever is mentioned was one, and no row of a
