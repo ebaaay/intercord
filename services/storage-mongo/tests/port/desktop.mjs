@@ -170,6 +170,7 @@ async function ready(route, name, voice) {
         memberEmoji: { version: 1, change: false },
         memberRoleIcons: { version: 1, change: false },
         memberStickers: { version: 1, change: false },
+        memberMessageStickers: { version: 1 },
         attachmentLimits: { version: 1, maxFileBytes: 1048576, maxFilesPerMessage: 2 },
         attachmentDimensions: { version: 1 },
         ...voice && { voiceChat: { version: 1, transport: "sfu", encryption: "dtls-srtp", audioOnly: true } }

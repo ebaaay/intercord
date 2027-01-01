@@ -10,9 +10,10 @@ defmodule Intercord.Gateway.Member.ChannelMessages do
   @behaviour Intercord.Gateway.MemberGateway
 
   alias Intercord.Gateway.{LiveFeed, MemberGateway, MemberHistory, MemberStore, UnreadFeed}
-  alias Intercord.Gateway.Member.{Directory, Fields, Forum, Mentions, Messages, Polls, Reactions}
+  alias Intercord.Gateway.Member.{Directory, Fields, Forum, Mentions, Messages, Polls, Reactions, Stickers}
   import Intercord.Gateway.Member.Fields, only: [valid_id?: 1, valid_content?: 1, strictly_increasing?: 1]
   import MemberGateway, only: [bearer: 1, body: 1]
+  import Intercord.Gateway.MemberProof, only: [snowflake?: 1]
 
   @max_sequence Fields.max_sequence()
   @page 50
@@ -80,6 +81,7 @@ defmodule Intercord.Gateway.Member.ChannelMessages do
          :ok <- Mentions.available(MemberStore.message_threads?(), "threads" in (asked[:with] || [])),
          :ok <- Mentions.available(MemberStore.message_window?(), window?(asked)),
          :ok <- Mentions.available(MemberStore.attachment_dimensions?(), "dimensions" in (asked[:with] || [])),
+         :ok <- Mentions.available(MemberStore.message_stickers?(), "stickers" in (asked[:with] || [])),
          command = Map.merge(command(asked), %{session: session, channel: channel}),
          {:ok, reply} <- MemberStore.request(command),
          true <- valid_page?(reply, asked) do
@@ -156,7 +158,7 @@ defmodule Intercord.Gateway.Member.ChannelMessages do
 
       "with=" <> value, {:ok, asked} when not is_map_key(asked, :with) ->
         extras = value |> URI.decode() |> String.split(",")
-        if Enum.all?(extras, &(&1 in ~w(reactions pins mentions dimensions polls threads))) and Enum.uniq(extras) == extras,
+        if Enum.all?(extras, &(&1 in ~w(reactions pins mentions dimensions polls stickers threads))) and Enum.uniq(extras) == extras,
           do: {:cont, {:ok, Map.put(asked, :with, extras)}},
           else: {:halt, {:error, :bad_request}}
 
@@ -194,9 +196,13 @@ defmodule Intercord.Gateway.Member.ChannelMessages do
   defp command(:create, fields, nil) do
     {reply_to, fields} = Map.pop(fields, "replyTo", :none)
     {mention_author, fields} = Map.pop(fields, "mentionAuthor", :none)
+    {stickers, fields} = Map.pop(fields, "stickers", :none)
 
     # A repeated post answers with the message as it is now.
-    with {:ok, command} <- Messages.post_command(fields), command = Map.put(command, :current, true) do
+    with :ok <- named(stickers),
+         {:ok, command} <- Messages.post_command(fields, stickers != :none),
+         command = Map.put(command, :current, true),
+         command = if(stickers == :none, do: command, else: Map.put(command, :stickers, stickers)) do
       cond do
         reply_to == :none and mention_author == :none -> {:ok, command}
         sequence(reply_to) != nil and mention_author == :none -> {:ok, Map.put(command, :replyTo, reply_to)}
@@ -206,6 +212,13 @@ defmodule Intercord.Gateway.Member.ChannelMessages do
         true -> {:error, 422}
       end
     end
+  end
+
+  # A client that knows stickers asks for them, as a page does.
+  defp command(:update, %{"with" => ["stickers"]} = fields, id) do
+    with {:ok, command} <- command(:update, Map.delete(fields, "with"), id),
+         :ok <- Mentions.available(MemberStore.message_stickers?(), true),
+         do: {:ok, Map.put(command, :stickers, true)}
   end
 
   # Only the worker knows whether the message has files, which allow no text.
@@ -223,6 +236,17 @@ defmodule Intercord.Gateway.Member.ChannelMessages do
 
   defp command(_, _, _), do: {:error, 422}
 
+  # One to three different stickers. The worker knows which ones there are.
+  defp named(:none), do: :ok
+
+  defp named(ids) when is_list(ids) and length(ids) in 1..3 do
+    if Enum.all?(ids, &snowflake?/1) and Enum.uniq(ids) == ids,
+      do: Mentions.available(MemberStore.message_stickers?(), true),
+      else: {:error, 422}
+  end
+
+  defp named(_), do: {:error, 422}
+
   defp accepted({:ok, %{"id" => id, "replay" => replay} = reply}, :delete, %{message: id}, _)
        when map_size(reply) == 2 and is_boolean(replay),
        do: {:ok, :empty}
@@ -230,13 +254,18 @@ defmodule Intercord.Gateway.Member.ChannelMessages do
   defp accepted({:ok, %{"message" => %{"authorId" => member} = message, "replay" => replay} = reply}, kind, command, member)
        when kind != :delete and map_size(reply) == 2 and is_boolean(replay) do
     # A repeated request returns the message as it is now.
-    same = message["content"] == command.content or (replay and Map.has_key?(message, "editedAt"))
+    same =
+      message["content"] == command.content or (replay and Map.has_key?(message, "editedAt")) or
+        # The worker takes a text that is only the names of the stickers for none.
+        (message["content"] == "" and is_map_key(command, :stickers) and
+           Stickers.names(message["stickers"]) == command.content)
 
     expected =
-      valid_message?(message) and
+      valid_with_stickers?(message, is_map_key(command, :stickers)) and
         case kind do
           :create ->
-            Enum.map(Map.get(message, "attachments", []), & &1["id"]) == Map.get(command, :attachments, []) and
+            Enum.map(Map.get(message, "stickers", []), & &1["id"]) == Map.get(command, :stickers, []) and
+              Enum.map(Map.get(message, "attachments", []), & &1["id"]) == Map.get(command, :attachments, []) and
               message["replyTo"] == command[:replyTo]
 
           :update ->
@@ -318,6 +347,16 @@ defmodule Intercord.Gateway.Member.ChannelMessages do
 
   defp valid_page_fields?(_, _, _), do: false
 
+  # Only stickers leave a message without a text or a file.
+  @doc "As `valid_message?/1`, for a message that may have stickers if they were `asked` for."
+  def valid_with_stickers?(%{"stickers" => stickers} = message, asked) do
+    message = Map.delete(message, "stickers")
+    message = if message["content"] == "", do: %{message | "content" => "-"}, else: message
+    asked and Stickers.sent?(stickers) and valid_message?(message)
+  end
+
+  def valid_with_stickers?(message, _), do: valid_message?(message)
+
   # A message carries extensions only when requested and present.
   defp valid_row?(%{} = message, extras) do
     {extensions, message} = Map.split(message, ["reactions", "pinned", "mentions", "poll", "thread"])
@@ -328,7 +367,11 @@ defmodule Intercord.Gateway.Member.ChannelMessages do
       {"mentions", mentions} -> "mentions" in extras and Mentions.valid?(mentions)
       {"poll", poll} -> "polls" in extras and Polls.valid?(poll)
       {"thread", thread} -> "threads" in extras and Forum.started_from?(thread, message["id"])
-    end) and valid_message?(if "dimensions" in extras, do: without_dimensions(message), else: message)
+    end) and
+      valid_with_stickers?(
+        if("dimensions" in extras, do: without_dimensions(message), else: message),
+        "stickers" in extras
+      )
   end
 
   defp valid_row?(_, _), do: false

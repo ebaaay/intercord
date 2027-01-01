@@ -51,7 +51,8 @@ defmodule Intercord.Gateway.Member.DiscordApi do
          {:ok, limit, before} <- query(conn.query_string),
          command = %{op: "discord_messages", session: session, channel: channel, limit: limit},
          command = if(before, do: Map.put(command, :before, before), else: command),
-         {:ok, command} <- with_mentions(command, MemberStore.discord_mentions?()),
+         {:ok, command} <- asking(command, :mentions, MemberStore.discord_mentions?()),
+         {:ok, command} <- asking(command, :stickers, MemberStore.message_stickers?()),
          {:ok, %{"messages" => messages} = reply} <- MemberStore.request(command),
          true <- map_size(reply) == 1 and is_list(messages) and length(messages) <= limit,
          true <- rows?(messages, @max_sequence + 1, channel, config) do
@@ -65,10 +66,10 @@ defmodule Intercord.Gateway.Member.DiscordApi do
     end
   end
 
-  # An older worker refuses the field. Its pages mention nobody.
-  defp with_mentions(command, true), do: {:ok, Map.put(command, :mentions, true)}
-  defp with_mentions(command, false), do: {:ok, command}
-  defp with_mentions(_, :unknown), do: {:error, :not_sent}
+  # An older worker refuses the field. Its pages mention nobody and have no stickers.
+  defp asking(command, field, true), do: {:ok, Map.put(command, field, true)}
+  defp asking(command, _, false), do: {:ok, command}
+  defp asking(_, _, :unknown), do: {:error, :not_sent}
 
   defp query(""), do: {:ok, 50, nil}
 
@@ -100,6 +101,15 @@ defmodule Intercord.Gateway.Member.DiscordApi do
   end
 
   defp rows?(_, _, _, _), do: false
+
+  # Only stickers leave a message without a text or a file.
+  defp row?(%{"sticker_items" => items} = row, seq, channel, config) do
+    row = Map.delete(row, "sticker_items")
+    row = if row["content"] == "", do: %{row | "content" => "-"}, else: row
+
+    is_list(items) and Enum.all?(items, &match?(%{"format_type" => 1}, &1)) and
+      Stickers.sent?(Enum.map(items, &Map.delete(&1, "format_type"))) and row?(row, seq, channel, config)
+  end
 
   defp row?(
          %{

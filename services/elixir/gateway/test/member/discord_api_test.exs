@@ -11,7 +11,9 @@ defmodule Intercord.Gateway.Member.DiscordApiTest do
     token = random()
     key = {Intercord.Gateway.MemberStore, :discord_mentions}
     :persistent_term.put(key, true)
-    on_exit(fn -> :persistent_term.erase(key) end)
+    stickers = {Intercord.Gateway.MemberStore, :message_stickers}
+    :persistent_term.put(stickers, false)
+    on_exit(fn -> for key <- [key, stickers], do: :persistent_term.erase(key) end)
 
     %{
       key: key,
@@ -83,6 +85,27 @@ defmodule Intercord.Gateway.Member.DiscordApiTest do
     task = Task.async(fn -> get(auth(context.token), @path <> query) end)
     answer(Map.merge(context.command, changes), reply)
     Task.await(task)
+  end
+
+  test "stickers are asked for if the worker has them, and may stand alone", context do
+    :persistent_term.put({Intercord.Gateway.MemberStore, :message_stickers}, true)
+    item = %{"id" => "9", "name" => "Retro cat", "format_type" => 1}
+    asked = %{"stickers" => true}
+    bare = Map.merge(row(), %{"content" => "", "attachments" => [], "sticker_items" => [item]})
+
+    for message <- [bare, %{bare | "content" => "Look"}, row()],
+        do: assert(context |> read(%{messages: [message]}, "", asked) |> json_response(200) == [message])
+
+    for wrong <- [
+          Map.delete(bare, "sticker_items"),
+          %{bare | "sticker_items" => []},
+          %{bare | "sticker_items" => [item, item]},
+          %{bare | "sticker_items" => [Map.delete(item, "format_type")]},
+          %{bare | "sticker_items" => [%{item | "format_type" => 2}]},
+          %{bare | "sticker_items" => [%{item | "name" => "a"}]},
+          %{bare | "sticker_items" => "9"}
+        ],
+        do: assert(read(context, %{messages: [wrong]}, "", asked).status == 503)
   end
 
   test "returns a JSON array with the worker's full row and recognizes either query order",

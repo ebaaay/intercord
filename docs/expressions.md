@@ -96,6 +96,29 @@ the rights, the order of the checks, the notice and the answers of emoji.
   the list.
 - `memberStickers` in the metadata has the same form as `memberEmoji`.
 
+### In messages
+
+With `memberMessageStickers` in the metadata, a message in a text or announcement
+channel can have one to three different stickers of this community. Whoever may post
+there may send them.
+
+- `POST` on `/v1/communities/{community}/channels/{channel}/messages` takes `stickers`, a
+  list of IDs. `content` may then be empty. The answer has `stickers`, each with `id`
+  and `name`. A sticker that is not here any more is a 422. The same `nonce` with the same
+  content and stickers returns the first message, and with others it is a 409.
+- **Reading.** A client asks with `with=stickers` on the messages and on `pins`
+  (there before `before`), and with `"with": ["stickers"]` in the body of a search or an
+  edit. Then such a message has `stickers`, and `content` is empty if it has no text.
+  Anyone else gets `:name:` for each sticker as the content of a message without a
+  text, and no new field. An edit without `with` cannot leave the text empty.
+- `GET /api/v10/channels/{channel}/messages` has `sticker_items` with `id`, `name` and
+  `format_type`, as in Discord, and then `content` can be empty.
+- An edit changes the text and never the stickers. A change of a sticker leaves
+  messages as they are: the name stays, and the picture of a removed one is a 404,
+  so show `:name:` instead.
+- A name mentions nobody and is not checked by automatic moderation, because the
+  sender did not write it. The search finds a message without a text by the names.
+
 ## What the host keeps
 
 Of each upload only the new picture, without metadata such as the place where a photo

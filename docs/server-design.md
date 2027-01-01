@@ -154,6 +154,7 @@ percent-encoded.
   `"reactions": [{"emoji": "👍", "count": 2, "me": true}]`, in the order of first
   use. Without `with`, nothing mentions them. A page can be shorter than 50
   messages to fit the response limit. Continue with its `nextCursor`.
+- `with=stickers` adds the [stickers](expressions.md#in-messages) of a message.
 - `PUT /{emoji}/@me` and `DELETE /{emoji}/@me` add and remove the member's own
   reaction, without a body. The first use of an emoji on a message needs
   `ADD_REACTIONS`. Joining an existing emoji requires channel history access.

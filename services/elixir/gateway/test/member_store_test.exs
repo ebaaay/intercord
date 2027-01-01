@@ -565,6 +565,7 @@ defmodule Intercord.Gateway.MemberStoreTest do
       :persistent_term.erase({MemberStore, :message_window})
       :persistent_term.erase({MemberStore, :expressions})
       :persistent_term.erase({MemberStore, :stickers})
+      :persistent_term.erase({MemberStore, :message_stickers})
     end)
     started("icon")
 
@@ -585,7 +586,8 @@ defmodule Intercord.Gateway.MemberStoreTest do
           MemberStore.discord_mentions?(),
           MemberStore.message_window?(),
           MemberStore.expressions?(),
-          MemberStore.stickers?()
+          MemberStore.stickers?(),
+          MemberStore.message_stickers?()
         ],
         &(&1 == known)
       )
@@ -603,6 +605,7 @@ defmodule Intercord.Gateway.MemberStoreTest do
     assert MemberStore.community_icon?() == :unknown
     assert MemberStore.expressions?() == :unknown
     assert MemberStore.stickers?() == :unknown
+    assert MemberStore.message_stickers?() == :unknown
     assert MemberStore.pins?() == :unknown
     assert MemberStore.polls?() == :unknown
     assert MemberStore.private_threads?() == :unknown

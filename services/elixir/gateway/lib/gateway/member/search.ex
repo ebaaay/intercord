@@ -3,7 +3,7 @@ defmodule Intercord.Gateway.Member.Search do
   @behaviour Intercord.Gateway.MemberGateway
 
   alias Intercord.Gateway.{MemberProof, MemberStore, SearchLimit}
-  alias Intercord.Gateway.Member.{ChannelMessages, Fields}
+  alias Intercord.Gateway.Member.{ChannelMessages, Fields, Mentions}
   import Intercord.Gateway.MemberGateway, only: [bearer: 1, body: 1]
 
   @route {:community, "/search"}
@@ -13,6 +13,7 @@ defmodule Intercord.Gateway.Member.Search do
   def dispatch(conn, config, "POST", @route) do
     with {:ok, session} <- bearer(conn),
          {:ok, fields} <- body(conn),
+         {:ok, fields} <- stickers(fields),
          true <- query?(fields),
          {:ok, member} <- active_member(session),
          :ok <- SearchLimit.take({config.origin, config.community, member}),
@@ -67,6 +68,15 @@ defmodule Intercord.Gateway.Member.Search do
     end
   end
 
+  # A client asks as it does for a page of messages.
+  defp stickers(%{"with" => ["stickers"]} = fields) do
+    with :ok <- Mentions.available(MemberStore.message_stickers?(), true),
+         do: {:ok, fields |> Map.delete("with") |> Map.put("stickers", true)}
+  end
+
+  defp stickers(%{"stickers" => _}), do: false
+  defp stickers(fields), do: {:ok, fields}
+
   defp query?(fields) do
     (Map.has_key?(fields, "content") or Map.has_key?(fields, "author")) and
       Enum.all?(fields, fn
@@ -81,6 +91,9 @@ defmodule Intercord.Gateway.Member.Search do
 
         {"before", before} ->
           cursor(before) != nil
+
+        {"stickers", asked} ->
+          asked
 
         _ ->
           false
@@ -97,7 +110,7 @@ defmodule Intercord.Gateway.Member.Search do
     channel = fields["channel"]
     author = fields["author"]
 
-    with {:ok, last} <- hits(messages, before, channel, author, MapSet.new()),
+    with {:ok, last} <- hits(messages, before, {channel, author, is_map_key(fields, "stickers")}, MapSet.new()),
          true <- next?(next, before, last, channel, total, cut) do
       :ok
     else
@@ -107,26 +120,26 @@ defmodule Intercord.Gateway.Member.Search do
 
   defp page(_, _), do: {:error, 503}
 
-  defp hits([], last, _, _, _), do: {:ok, last}
+  defp hits([], last, _, _), do: {:ok, last}
 
-  defp hits([%{"channel" => channel, "id" => id} = hit | rest], previous, wanted, author, seen) do
+  defp hits([%{"channel" => channel, "id" => id} = hit | rest], previous, {wanted, author, stickers} = asked, seen) do
     key = {channel, id}
 
     with true <- Fields.valid_id?(channel) and (is_nil(wanted) or channel == wanted),
          true <- ChannelMessages.message_id?(id),
          true <- is_nil(author) or hit["authorId"] == author,
-         true <- ChannelMessages.valid_message?(Map.delete(hit, "channel")),
+         true <- ChannelMessages.valid_with_stickers?(Map.delete(hit, "channel"), stickers),
          {:ok, date, 0} <- DateTime.from_iso8601(hit["createdAt"]),
          at = DateTime.to_unix(date, :millisecond),
          true <- at >= 0,
          order = order(at, channel, id),
          true <- is_nil(previous) or order > previous,
          false <- MapSet.member?(seen, key) do
-      hits(rest, order, wanted, author, MapSet.put(seen, key))
+      hits(rest, order, asked, MapSet.put(seen, key))
     end
   end
 
-  defp hits(_, _, _, _, _), do: :invalid
+  defp hits(_, _, _, _), do: :invalid
 
   defp next?(nil, _, _, _, total, false), do: total <= 25
 

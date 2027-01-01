@@ -92,6 +92,19 @@ defmodule Intercord.Gateway.Member.Stickers do
     ]
   end
 
+  @doc "The stickers in a message, as the worker sends them."
+  def sent?(stickers) when is_list(stickers) and length(stickers) in 1..3 do
+    Enum.all?(stickers, fn
+      %{"id" => id, "name" => name} = sticker -> map_size(sticker) == 2 and snowflake?(id) and line?(name, 2, 30)
+      _ -> false
+    end) and length(Enum.uniq_by(stickers, & &1["id"])) == length(stickers)
+  end
+
+  def sent?(_), do: false
+
+  @doc "What the worker stores as the text of a message that has only these stickers."
+  def names(stickers), do: if(sent?(stickers), do: Enum.map_join(stickers, " ", &":#{&1["name"]}:"))
+
   defp form(conn) do
     case form_body(conn) do
       {:error, 415} -> {:error, 400}

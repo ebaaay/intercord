@@ -93,6 +93,9 @@ defmodule Intercord.Gateway.MemberStore do
   @doc "Whether the worker keeps stickers. `:unknown` as for pins."
   def stickers?, do: :persistent_term.get({__MODULE__, :stickers}, :unknown)
 
+  @doc "Whether messages can have stickers. `:unknown` as for pins."
+  def message_stickers?, do: :persistent_term.get({__MODULE__, :message_stickers}, :unknown)
+
   def message_mentions?, do: :persistent_term.get({__MODULE__, :message_mentions}, :unknown)
   def mention_counts?, do: :persistent_term.get({__MODULE__, :mention_counts}, :unknown)
   def message_window?, do: :persistent_term.get({__MODULE__, :message_window}, :unknown)
@@ -275,6 +278,7 @@ defmodule Intercord.Gateway.MemberStore do
     :persistent_term.erase({__MODULE__, :message_window})
     :persistent_term.erase({__MODULE__, :expressions})
     :persistent_term.erase({__MODULE__, :stickers})
+    :persistent_term.erase({__MODULE__, :message_stickers})
     Process.flag(:trap_exit, true)
     send(self(), :connect)
 
@@ -459,6 +463,7 @@ defmodule Intercord.Gateway.MemberStore do
         :persistent_term.put({__MODULE__, :message_window}, ping["messageWindow"] === 1 and ping["messageActions"] === 1)
         :persistent_term.put({__MODULE__, :expressions}, ping["expressions"] === 1)
         :persistent_term.put({__MODULE__, :stickers}, ping["stickers"] === 1)
+        :persistent_term.put({__MODULE__, :message_stickers}, ping["messageStickers"] === 1)
         {:noreply, next(%{state | deadlines: ping["deadlines"] == 1, told: nil})}
 
       _ ->
@@ -566,6 +571,7 @@ defmodule Intercord.Gateway.MemberStore do
     :persistent_term.erase({__MODULE__, :message_window})
     :persistent_term.erase({__MODULE__, :expressions})
     :persistent_term.erase({__MODULE__, :stickers})
+    :persistent_term.erase({__MODULE__, :message_stickers})
     if state.port && Port.info(state.port), do: Port.close(state.port)
 
     state =

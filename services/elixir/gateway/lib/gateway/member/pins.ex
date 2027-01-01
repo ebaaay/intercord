@@ -4,7 +4,7 @@ defmodule Intercord.Gateway.Member.Pins do
   @behaviour Intercord.Gateway.MemberGateway
 
   alias Intercord.Gateway.{MemberProof, MemberStore, RequestBody}
-  alias Intercord.Gateway.Member.{ChannelMessages, Directory, Fields, Messages}
+  alias Intercord.Gateway.Member.{ChannelMessages, Directory, Fields, Mentions, Messages}
   import Intercord.Gateway.MemberGateway, only: [bearer: 1]
 
   @page 50
@@ -42,9 +42,10 @@ defmodule Intercord.Gateway.Member.Pins do
          true <- Fields.valid_id?(channel) || {:error, 404},
          {:ok, page} <- query(conn.query_string),
          :ok <- Directory.pins_available(),
+         :ok <- Mentions.available(MemberStore.message_stickers?(), is_map_key(page, :stickers)),
          {:ok, reply} <-
            MemberStore.request(Map.merge(page, %{op: "pins", session: session, channel: channel})),
-         true <- valid_page?(reply, page[:before]) do
+         true <- valid_page?(reply, page[:before], is_map_key(page, :stickers)) do
       {:ok, reply}
     else
       {:error, _} = error -> error
@@ -92,27 +93,34 @@ defmodule Intercord.Gateway.Member.Pins do
     if valid_time?(before), do: {:ok, %{before: before}}, else: {:error, 400}
   end
 
+  # Stickers only for a client that asks, as in a page of messages.
+  defp query("with=stickers"), do: {:ok, %{stickers: true}}
+
+  defp query("with=stickers&before=" <> value) do
+    with {:ok, page} <- query("before=" <> value), do: {:ok, Map.put(page, :stickers, true)}
+  end
+
   defp query(_), do: {:error, 400}
 
-  defp valid_page?(%{"pins" => pins, "more" => more} = page, before)
+  defp valid_page?(%{"pins" => pins, "more" => more} = page, before, stickers)
        when map_size(page) == 2 and is_boolean(more) and is_list(pins) and length(pins) <= @page do
     (not more or pins != []) and
-      Enum.all?(pins, &valid_pin?/1) and
+      Enum.all?(pins, &valid_pin?(&1, stickers)) and
       Fields.strictly_increasing?(
         Enum.reverse(Enum.map(pins, & &1["pinnedAt"])) ++ List.wrap(before)
       ) and
       length(Enum.uniq_by(pins, & &1["message"]["id"])) == length(pins)
   end
 
-  defp valid_page?(_, _), do: false
+  defp valid_page?(_, _, _), do: false
 
-  defp valid_pin?(%{"pinnedAt" => time, "by" => by, "message" => %{"id" => id} = message} = pin)
+  defp valid_pin?(%{"pinnedAt" => time, "by" => by, "message" => %{"id" => id} = message} = pin, stickers)
        when map_size(pin) == 3 do
     valid_time?(time) and MemberProof.member?(by) and ChannelMessages.message_id?(id) and
-      ChannelMessages.valid_message?(message)
+      ChannelMessages.valid_with_stickers?(message, stickers)
   end
 
-  defp valid_pin?(_), do: false
+  defp valid_pin?(_, _), do: false
 
   # The worker stores timestamps from the Unix epoch through year 9999.
   defp valid_time?(time), do: Messages.valid_time?(time) and time >= "1970-01-01T00:00:00.000Z"

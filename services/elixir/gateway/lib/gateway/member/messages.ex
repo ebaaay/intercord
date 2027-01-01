@@ -144,8 +144,10 @@ defmodule Intercord.Gateway.Member.Messages do
 
   defp channel_path?(_), do: false
 
-  @doc "The part of a post that comes from the request body."
-  def post_command(%{"content" => content, "nonce" => nonce} = fields) do
+  @doc "The part of a post that comes from the request body. Stickers, which the caller checks, allow no text."
+  def post_command(fields, stickers \\ false)
+
+  def post_command(%{"content" => content, "nonce" => nonce} = fields, stickers) do
     command = %{op: "post", nonce: nonce, content: content}
 
     case fields do
@@ -155,13 +157,13 @@ defmodule Intercord.Gateway.Member.Messages do
           else: {:error, 422}
 
       _ ->
-        if map_size(fields) == 2 and valid_id?(nonce) and valid_content?(content),
+        if map_size(fields) == 2 and valid_id?(nonce) and (valid_content?(content) or (stickers and content == "")),
           do: {:ok, command},
           else: {:error, 422}
     end
   end
 
-  def post_command(_), do: {:error, 422}
+  def post_command(_, _), do: {:error, 422}
 
   defp valid_attachment_ids?(ids) when is_list(ids) and length(ids) in 1..@max_message_attachments do
     Enum.all?(ids, &valid_attachment_id?/1) and length(Enum.uniq(ids)) == length(ids)
