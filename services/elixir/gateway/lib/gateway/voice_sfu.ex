@@ -17,7 +17,7 @@ defmodule Intercord.Gateway.VoiceSfu do
   end the connection.
 
   `{:error, :invalid}` means that a value breaks the limits of the protocol, and
-  nothing was sent. `{:error, {:refused, code}}` has the code of the SFU.
+  `{:error, :offer}` that only the client's offer does. Nothing was sent then. `{:error, {:refused, code}}` has the code of the SFU.
   """
 
   use GenServer
@@ -69,6 +69,14 @@ defmodule Intercord.Gateway.VoiceSfu do
   def close(seat_id), do: request({:close, seat_id})
 
   def health, do: request({:health})
+
+  @doc """
+  The same requests without waiting, as `{:open, request}`, `{:restart, seat_id, sdp}`,
+  `{:renew, seat_id, grant}` or `{:set, seat_id, muted, deafened}`. Returns `requests`
+  with this one under `label`, for `:gen_server.check_response/3`.
+  """
+  def ask(request, label, requests),
+    do: :gen_server.send_request(__MODULE__, {:request, request}, label, requests)
 
   @doc """
   Send the calling process what happens to the open seats:
@@ -152,8 +160,8 @@ defmodule Intercord.Gateway.VoiceSfu do
           do: {:noreply, transmit(state, kind(request), body, from)},
           else: {:reply, {:error, :unavailable}, state}
 
-      :error ->
-        {:reply, {:error, :invalid}, state}
+      {:error, why} ->
+        {:reply, {:error, why}, state}
     end
   end
 

@@ -220,18 +220,20 @@ defmodule Intercord.Gateway.VoiceSfuTest do
           %{muted: nil},
           %{deafened: "false"}
         ],
-        do: assert(VoiceSfu.open(Map.merge(good, change)) == {:error, :invalid}, inspect(change))
+        # The client has written the offer, and the gateway everything else.
+        why = if(is_map_key(change, :sdp), do: :offer, else: :invalid),
+        do: assert(VoiceSfu.open(Map.merge(good, change)) == {:error, why}, inspect(change))
 
     for result <- [
           VoiceSfu.open(Map.delete(good, :sdp)),
           VoiceSfu.restart("short", @sdp),
-          VoiceSfu.restart(lease.seat_id, ""),
           VoiceSfu.renew(lease.seat_id, "grant"),
           VoiceSfu.set(lease.seat_id, 1, false),
           VoiceSfu.close(nil)
         ],
         do: assert(result == {:error, :invalid})
 
+    assert VoiceSfu.restart(lease.seat_id, "") == {:error, :offer}
     assert quiet?(socket)
     # Every byte is escaped.
     sdp = String.duplicate("\"", @most)
@@ -429,7 +431,7 @@ defmodule Intercord.Gateway.VoiceSfuTest do
 
     grant = &("icvg2." <> String.duplicate("a", &1 - 93) <> "." <> String.duplicate("a", 86))
     assert {:ok, _} = VoiceSfuWire.encode(1, @scope, {:renew, seat(1), grant.(8_192)})
-    assert VoiceSfuWire.encode(1, @scope, {:renew, seat(1), grant.(8_193)}) == :error
+    assert VoiceSfuWire.encode(1, @scope, {:renew, seat(1), grant.(8_193)}) == {:error, :invalid}
   end
 
   test "an SFU that stops reading does not hold up the gateway", context do

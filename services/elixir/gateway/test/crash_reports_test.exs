@@ -3,7 +3,7 @@ defmodule Intercord.Gateway.CrashReportsTest do
   # marker stands for a message text, bearer, proof or answer.
   use ExUnit.Case, async: false
 
-  alias Intercord.Gateway.{LabStore, MemberStore, NoticeTurns, UploadSlots, VoiceLeases, VoiceSfu, WorkerLine}
+  alias Intercord.Gateway.{LabStore, MemberStore, NoticeTurns, UploadSlots, VoiceCalls, VoiceLeases, VoiceSfu, VoiceTurn, WorkerLine}
 
   @moduletag :capture_log
 
@@ -119,6 +119,15 @@ defmodule Intercord.Gateway.CrashReportsTest do
       {:ok, pid} = GenServer.start_link(module, argument)
       assert fail_while_holding_markers(pid, kind) =~ "failed with ", inspect(module)
     end
+  end
+
+  test "the calls do not log what they hold" do
+    start_supervised!(VoiceLeases)
+    start_supervised!({VoiceSfu, path: "/no/such/socket", scope: {"https://intercord.test", "c"}})
+    turn = %VoiceTurn{urls: [], secret: "MARKER-turn"}
+    config = %{origin: "https://intercord.test", community: "c", key: "MARKER-key"}
+    {:ok, pid} = GenServer.start_link(VoiceCalls, %{config: config, turn: turn})
+    assert fail_while_holding_markers(pid, :call) =~ "failed with FunctionClauseError"
   end
 
   @tag :tmp_dir

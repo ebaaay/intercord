@@ -30,7 +30,7 @@ Every message is one JSON object in UTF-8 behind a 4-byte big-endian length. The
 
 Every object has `"version": 1` and a `type`. A request also has an `id`, an integer from 0 to 2^53 - 1. Exactly one reply carries the same `id`, and replies keep the order of the requests. Messages without an `id` are events.
 
-The SFU closes the connection on a wrong length, an unknown type or version, or a missing, unknown or duplicate field. It does the same when more than 1 MiB of output is waiting to be read, so no reply or event is ever dropped on a connection that stays open. The gateway must check client text against the limits below before it forwards it, so that a client cannot cause this.
+The SFU closes the connection on a wrong length, an unknown type or version, or a missing, unknown or duplicate field. It does the same when more than 1 MiB of output is waiting to be read, so no reply or event is ever dropped on a connection that stays open. The gateway must check client text against the limits below before it forwards it, so that a client cannot cause this. An offer that it does not forward counts like the refusal `offer`, because it is the client's fault.
 
 ## Requests
 
