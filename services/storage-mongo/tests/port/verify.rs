@@ -319,6 +319,18 @@ pub fn populate(fixture: &Fixture) -> Port {
         send(super::community_icon::set("ann", from, Some(to), to));
     }
 
+    // One emoji is renamed, and another one is removed.
+    let picture = super::custom_emoji::still("one");
+    let add = |name: &str| super::custom_emoji::add("ann", name, &picture, name);
+    let kept = send(add("kept"))["emoji"].clone();
+    let gone = send(add("gone"))["emoji"].clone();
+    for request in [
+        super::custom_emoji::rename("ann", kept.as_str().unwrap(), "kept", "named", "e-1"),
+        super::custom_emoji::remove("ann", gone.as_str().unwrap(), "e-2"),
+    ] {
+        send(request);
+    }
+
     let mut named = proof(&bob, "bob-named", None);
     named["profile"] = json!({"username":"bob.b","global_name":"Bob the Builder"});
     send(named);
