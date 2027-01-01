@@ -1164,6 +1164,8 @@ A command from a sign-in whose membership a moderator ended answers `unauthorize
 
 ## Deadlines and lost answers
 
+`--init` gives `CONNECT` and `SPEAK` to `@everyone`, as Discord does. **In a community from before that, only the owner and administrators can join voice channels** until a role has them. No upgrade changes it. A community without voice channels, or on a host without voice, notices nothing.
+
 The private `voice_review` command accepts up to 64 live seats from one community and returns one Boolean per seat in request order. Each batch checks current membership generations, timeouts and permissions in a snapshot. Like `voice_admit`, it is refused while this worker has an unresolved authority commit.
 
 The private `channel_readers` command takes a channel and up to 256 `sessions`, as bearer digests or sign-in IDs, and returns one Boolean per session in request order: whether `channel_read` would accept it. An unknown or ended session, a departed member and a removed channel are `false`. All of them are decided in one snapshot with the same few reads, whatever their number. No route passes its answer to a member. With `messages: {"from": "msg-5", "to": "msg-9"}` it adds `mentions`, one number per session: how many of these messages mention that member, 0 to 100, and 0 where `allowed` is `false`. It does not look at what the member has read. Of more than 1,000 messages with a mention only the newest 1,000 count.

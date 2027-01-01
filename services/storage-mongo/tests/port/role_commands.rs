@@ -1,6 +1,8 @@
 //! The scoped role commands with a real worker and replica set.
 use super::{invites::during, *};
-use intercord_storage::roles::{ADMINISTRATOR, CONNECT, KICK_MEMBERS, MANAGE_ROLES, VIEW_CHANNEL};
+use intercord_storage::roles::{
+    ADMINISTRATOR, CONNECT, KICK_MEMBERS, MANAGE_ROLES, SPEAK, VIEW_CHANNEL,
+};
 
 const UNKNOWN: u64 = 1 << 63;
 
@@ -11,6 +13,16 @@ fn gateway_reviews_only_voice_seats_that_lost_access_after_role_changes() {
     use std::process::Command;
 
     let fixture = Fixture::create();
+    // A new community lets everybody connect and speak. Here only the roles may.
+    let rows = fixture.database().collection::<Document>("role_config");
+    let row = rows.find_one(doc! {}).run().checked().unwrap();
+    let everyone = row.get_array("roles").unwrap()[0].as_document().unwrap();
+    assert_eq!(everyone.get_str("id").unwrap(), "everyone");
+    let bits: u64 = everyone.get_str("permissions").unwrap().parse().unwrap();
+    let quiet = (bits & !(CONNECT | SPEAK)).to_string();
+    rows.update_one(doc! {}, doc! {"$set":{"roles.0.permissions":quiet}})
+        .run()
+        .checked();
     let tokens = [1, 2, 3].map(|n| URL_SAFE_NO_PAD.encode([n; 32]));
     let members = [4, 5, 6].map(|n| format!("m_{}", URL_SAFE_NO_PAD.encode([n; 32])));
     let joins: Vec<_> = members

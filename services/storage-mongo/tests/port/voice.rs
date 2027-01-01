@@ -312,3 +312,55 @@ fn a_call_is_admitted_by_its_sign_in_until_that_ends() {
     );
     assert_eq!(port.send(admit(&kicked))["error"], "unauthorized");
 }
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn members_of_a_new_community_may_talk_in_its_voice_channels() {
+    let fixture = Fixture::empty(&[]);
+    assert!(fixture
+        .init(super::COMMUNITY, "Retro Games")
+        .status
+        .success());
+    // The owner invite has its own tests.
+    fixture
+        .database()
+        .collection::<Document>("policies")
+        .update_one(doc! {}, doc! {"$unset":{"owner_invite":""}})
+        .run()
+        .checked();
+    let mut port = Port::start(&fixture);
+    for (ch, seed) in [("a", "vn-owner"), ("b", "vn-member")] {
+        let id = format!("m_{}", ch.repeat(43));
+        assert_eq!(port.send(proof(&id, seed, Some(0)))["revision"], 1);
+    }
+    let channel = |id: &str, kind: &str, position: u16, deny: u64| {
+        json!({"id":id,"name":id,"type":kind,"parentId":null,"position":position,
+            "topic":null,"slowmode":0,"permissionsMode":"custom",
+            "overwrites":[{"type":"role","id":"everyone","generation":null,
+                "allow":"0","deny":deny.to_string()}]})
+    };
+    let channels = json!([
+        channel("general", "text", 0, 0),
+        channel("voice", "voice", 1, 0),
+        channel("stage", "voice", 2, 1 << 21),
+        channel("crew", "voice", 3, 1 << 20)
+    ]);
+    assert_eq!(
+        port.send(replace_channels("vn-owner", 0, channels))["ok"],
+        true
+    );
+    let listed = port.send(json!({"op":"channels","session":hash("vn-member")}));
+    for (index, connect, speak) in [(1, true, true), (2, true, false), (3, false, false)] {
+        let row = &listed["channels"][index];
+        assert_eq!(
+            (&row["canConnect"], &row["canSpeak"]),
+            (&json!(connect), &json!(speak))
+        );
+    }
+    let sign_in = port.send(json!({"op":"auth","session":hash("vn-member")}))["sign_in"].clone();
+    let admit = |channel: &str, seat: &str| json!({"op":"voice_admit","session":sign_in,"channel":channel,"seat":seat});
+    assert_eq!(port.send(admit("voice", "publish"))["seat"], "publish");
+    assert_eq!(port.send(admit("stage", "listen"))["seat"], "listen");
+    port.reject(admit("stage", "publish"), "denied");
+    port.reject(admit("crew", "listen"), "denied");
+}

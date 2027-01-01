@@ -364,3 +364,44 @@ fn upgrade_gives_old_files_a_state() {
         .checked();
     port.reject(attachment_get("reader", &files[0]), "unavailable");
 }
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn upgrade_lets_nobody_into_voice_channels() {
+    const VOICE: u64 = 1 << 20 | 1 << 21;
+    let fixture = Fixture::create();
+    fixture.skip_final_check("it changes finished upgrades by hand");
+    let db = fixture.database();
+    let mut port = Port::start(&fixture);
+    join(&mut port, &member('a'), "owner");
+    join(&mut port, &member('b'), "member");
+    assert_eq!(port.send(old_roles(0))["revision"], 1);
+    let channel = |id: &str, kind: &str, position: u16| {
+        json!({"id":id,"name":id,"type":kind,"parentId":null,"position":position,
+            "topic":null,"slowmode":0,"permissionsMode":"custom","overwrites":[]})
+    };
+    let channels = json!([channel("general", "text", 0), channel("voice", "voice", 1)]);
+    assert_eq!(
+        port.send(replace_channels("owner", 1, channels))["ok"],
+        true
+    );
+    drop(port);
+    forget_upgrade(&db);
+    let (before, _) = bits(&db, COMMUNITY);
+    upgrade(&fixture);
+    let (after, _) = bits(&db, COMMUNITY);
+    // It ran, and gave the right to attach files. It gives no other.
+    assert_ne!(before, after);
+    assert!(after.iter().all(|role| role & VOICE == 0), "{after:?}");
+
+    let mut port = Port::start(&fixture);
+    let admit = |port: &mut Port, seed: &str| {
+        let sign_in = port.send(json!({"op":"auth","session":hash(seed)}))["sign_in"].clone();
+        json!({"op":"voice_admit","session":sign_in,"channel":"voice","seat":"listen"})
+    };
+    let request = admit(&mut port, "member");
+    port.reject(request, "denied");
+    // The owner may do everything, and can tick it for the others.
+    let request = admit(&mut port, "owner");
+    assert_eq!(port.send(request)["seat"], "listen");
+}
