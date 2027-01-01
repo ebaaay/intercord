@@ -20,5 +20,5 @@ export const voice = voiceNative && createVoiceCall({
 if (voice) {
     // Without waiting for the old connection to fail.
     window.addEventListener("online", () => voice.networkChanged());
-    duringCalls(voice, () => followChoices(voice.changeMicrophone));
+    duringCalls(voice, () => followChoices(voice.changeMicrophone, () => voice.setMuted(true)));
 }

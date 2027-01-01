@@ -4,12 +4,20 @@ import { React, SelectedChannelStore, showToast } from "@webpack/common";
 
 import { voice } from "./voice";
 import { duringCalls, type VoiceCallState, type VoicePlace } from "./voiceCall";
-import { inDiscordCall } from "./voiceScreen";
+import { silentInDiscord } from "./voiceDevices";
+import { inDiscordCall, noPanel } from "./voiceScreen";
 import type { VoiceSeat } from "./voiceSignal";
 
 /** Only the desktop app can open the socket of a call. */
 export const canCall = !!voice;
-export const discordCallRunning = () => !!SelectedChannelStore.getVoiceChannelId();
+/** Undefined if this version of Discord cannot tell. */
+export function discordCallRunning() {
+    try {
+        return !!SelectedChannelStore.getVoiceChannelId();
+    } catch {
+        return undefined;
+    }
+}
 
 function endForDiscord() {
     if (discordCallRunning()) voice?.leave("discord");
@@ -19,10 +27,31 @@ if (voice) duringCalls(voice, () => {
     return () => SelectedChannelStore.removeChangeListener(endForDiscord);
 });
 
+// Discord can move or remove the panel's place. Without the panel nobody would see
+// that the microphone is open, so no call starts, and a running one ends.
+const PANEL_GONE_MS = 2000;
+let panels = 0;
+let gone: ReturnType<typeof setTimeout> | undefined;
+
+/** For the panel, while it is on screen. Discord may build its place anew during a call. */
+export function panelShown() {
+    panels += 1;
+    clearTimeout(gone);
+    return () => {
+        panels -= 1;
+        if (!panels) gone = setTimeout(() => voice?.leaveIf(() => true), PANEL_GONE_MS);
+    };
+}
+
 /** Call from a click only. It opens the microphone. */
 export function joinVoice(place: VoicePlace, seat: VoiceSeat) {
     if (!voice) return;
-    if (discordCallRunning()) return showToast({ text: inDiscordCall, variant: "critical" });
+    const inDiscord = discordCallRunning();
+    if (inDiscord) return showToast({ text: inDiscordCall, variant: "critical" });
+    // Nothing would keep the two calls apart.
+    if (inDiscord === undefined || !panels) return showToast({ text: noPanel, variant: "critical" });
+    // Discord's own button is right below the panel, so its state must not mislead.
+    if (silentInDiscord()) voice.setMuted(true);
     void voice.join(place, seat);
 }
 

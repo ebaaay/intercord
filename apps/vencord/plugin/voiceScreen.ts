@@ -7,6 +7,8 @@ import type { VoiceEnd } from "./voiceEngineTypes";
 export const hostHears = "The host of this community can hear the call.";
 export const inDiscordCall = "You’re in a call in Discord. Leave it first, then join here.";
 
+export const noPanel = "Intercord can’t show calls in this version of Discord or keep them apart from Discord’s own, so it can’t start one. Update Intercord.";
+
 const ends: Record<VoiceEnd, string | undefined> = {
     leave: undefined,
     session: "Your sign-in to this community has ended. Sign in again to join.",

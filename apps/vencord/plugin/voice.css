@@ -43,6 +43,16 @@
     cursor: pointer;
 }
 
+.ic-voice-place span {
+    flex-shrink: 0;
+    white-space: pre;
+}
+
+.ic-voice-place bdi {
+    min-width: 25%;
+    max-width: max-content;
+}
+
 .ic-voice-place:hover,
 .ic-voice-dismiss:hover {
     text-decoration: underline;

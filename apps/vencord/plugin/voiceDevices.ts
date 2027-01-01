@@ -39,9 +39,9 @@ export async function captureChosen(): Promise<MediaStream> {
     const deviceId = await chromiumId("audioinput");
     if (!deviceId) return captureVoice(settings);
     return captureVoice({ ...settings, deviceId }).catch(error => {
-        // It may have been unplugged since. A refusal stays one.
-        if (error?.name === "NotAllowedError") throw error;
-        return captureVoice(settings);
+        // It may have been unplugged since. Any other fault is shown, and opens no other microphone.
+        if (error?.name === "NotFoundError" || error?.name === "OverconstrainedError") return captureVoice(settings);
+        throw error;
     });
 }
 
@@ -70,16 +70,21 @@ export function playChosen(track: MediaStreamTrack): VoicePlayback {
     return own;
 }
 
-/** Follows a change in Discord's settings during a call. Returns the end of it. */
-export function followChoices(changeMicrophone: () => void) {
-    const now = () => ({ input: chosen.audioinput()?.id, output: chosen.audiooutput()?.id, volume: volume() });
+/** Muted or deafened in Discord, or silent there until a key is pressed, which a call here does not know. */
+export const silentInDiscord = () => read(() => MediaEngineStore.isSelfMute(), false) || read(() => MediaEngineStore.isSelfDeaf(), false) ||
+    read(() => MediaEngineStore.getMode() === "PUSH_TO_TALK", false);
+
+/** Follows a change in Discord's settings during a call. Muting there mutes here, and nothing there unmutes. Returns the end of it. */
+export function followChoices(changeMicrophone: () => void, mute: () => void) {
+    const now = () => ({ silent: silentInDiscord(), input: chosen.audioinput()?.id, output: chosen.audiooutput()?.id, volume: volume() });
     let last = now();
     function changed() {
         const before = last;
         last = now();
+        if (last.silent && !before.silent) mute();
         if (last.input !== before.input) changeMicrophone();
         if (last.output !== before.output || last.volume !== before.volume) void useSpeaker(playing);
     }
-    MediaEngineStore.addChangeListener(changed);
-    return () => MediaEngineStore.removeChangeListener(changed);
+    read(() => MediaEngineStore.addChangeListener(changed), undefined);
+    return () => read(() => MediaEngineStore.removeChangeListener(changed), undefined);
 }
