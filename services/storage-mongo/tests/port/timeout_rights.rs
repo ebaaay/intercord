@@ -71,6 +71,10 @@ fn every_command_during_a_timeout() {
     assert_eq!(port.send(say("owner"))["message"]["id"], "msg-2");
     let opened = forum_post("owner", "help", &test_nonce(), "Title", &[], "Text");
     let thread = port.send(opened)["thread"]["id"].clone();
+    let mut opened = forum_post("muted", "general", &test_nonce(), "Title", &[], "Text");
+    opened["visibility"] = json!("private");
+    let own = port.send(opened)["thread"]["id"].clone();
+    assert!(own.is_string());
     let upload = attachment_upload(
         "owner",
         "general",
@@ -83,6 +87,16 @@ fn every_command_during_a_timeout() {
     let mut with_file = say("owner");
     with_file["attachments"] = json!([file]);
     assert_eq!(port.send(with_file)["ok"], true);
+
+    let picture = super::custom_emoji::still("one");
+    let added = port.send(super::custom_emoji::add(
+        "owner", "retro", &picture, "emoji",
+    ));
+    let emoji = added["emoji"].clone();
+
+    let event = scheduled_events::outside("Party", DateTime::now().timestamp_millis() + 3_600_000);
+    let event = scheduled_events::create("owner", &event, "party");
+    let event = json!(scheduled_events::created(&mut port, event));
 
     let head = |port: &mut Port| port.send(session("directory", "muted"))["head"].clone();
     let before = head(&mut port);
@@ -145,10 +159,21 @@ fn every_command_during_a_timeout() {
             continue;
         }
         let mut request = (command.example)();
-        for (field, value) in [("thread", &thread), ("attachment", &file)] {
+        for (field, value) in [
+            ("thread", &thread),
+            ("attachment", &file),
+            ("event", &event),
+        ] {
             if request.get(field).is_some() {
                 request[field] = value.clone();
             }
+        }
+        // Who is in a thread, and leaving it, is only about private ones.
+        if command.op.starts_with("thread_") {
+            request["thread"] = own.clone();
+        }
+        if command.op == "emoji_get" {
+            request["emoji"] = emoji.clone();
         }
         // The example asks for the archive.
         if command.op == "forum_list" {
@@ -195,7 +220,7 @@ fn every_command_during_a_timeout() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:?}");
-    assert_eq!(works.len(), 21, "{works:?}");
+    assert_eq!(works.len(), 29, "{works:?}");
 
     // The session renews, and they may leave. Coming back does not help.
     let mut renew = session("renew", "muted");

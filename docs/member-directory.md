@@ -64,6 +64,17 @@ The head also has `"timedOutUntil": 1800000000000`, in Unix milliseconds, while 
 
 `canMentionAll` of a text or announcement channel says whether this member's posts there may mention roles and `@everyone` (`MENTION_EVERYONE` and the right to post). Only an answer to `roleIds=true` has it, beside each role's `discordId`. A worker from before this field leaves it out, and then a client offers neither. A gateway from before it refuses such an answer, so update the gateway before or together with the worker.
 
+With `"threadRights": {"version": 1}` in the metadata, `?threadRights=true` adds four rights to every text and announcement channel, and to no other. It goes together with `known` and `roleIds=true`, in any order. Ask for it in every request or in none, because the digests of both answers differ.
+
+| Field | What this member may do there |
+| --- | --- |
+| `canCreatePublicThreads` | Start a public thread (`CREATE_PUBLIC_THREADS`). `false` in an announcement channel for now, because that takes a message to start from and the routes do not take one yet |
+| `canCreatePrivateThreads` | Start a private thread (`CREATE_PRIVATE_THREADS`). Always `false` in an announcement channel |
+| `canSendInThreads` | Write in the threads that they see (`SEND_MESSAGES_IN_THREADS`). Starting one needs it too, so without it the first two are `false` |
+| `canManageThreads` | See, lock, close and change the threads of others, also private ones (`MANAGE_THREADS`) |
+
+They do not say whether a thread is locked, and whoever started a thread may close it without `canManageThreads`. A host without the capability answers 404 to `threadRights=true`.
+
 `can` says what the host accepts from this member today. It helps a client decide which controls to show. The host checks every change again.
 
 `editChannels` allows changing single channels, and `manageChannels` replacing the whole list, which only the owner may do. A client from before `editChannels` expects a `revision` with `manageChannels` and refuses the directory without it, so the two stay apart.

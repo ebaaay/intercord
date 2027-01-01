@@ -76,7 +76,7 @@ function fixture() {
     }
     const host = {
         ...directory, ...drafts, ...history, canAttach, canPost, createViewIds, api, live,
-        findByCodeLazy: () => stub, findCssClassesLazy: () => ({}), findByPropsLazy: stub,
+        findByCodeLazy: () => stub, findCssClassesLazy: () => ({}), findByPropsLazy: stub, findStoreLazy: () => ({}), getUserSettingLazy: () => ({}),
         findExportedComponentLazy: stub, findComponentByCodeLazy: stub, classes: stub,
         ReplyBar: "reply", useChannelRecord: stub, useReadState: () => ({}), ReactDOM: { createPortal: stub },
         trackLastChannel(key, load) { load(); return { stop: stub }; },
@@ -98,7 +98,7 @@ function fixture() {
     const globals = {
         React, crypto, window: { innerWidth: 1200, document: {}, addEventListener: stub, removeEventListener: stub },
         document: { addEventListener: stub, removeEventListener: stub, getElementById: stub },
-        setTimeout: stub, clearTimeout: stub, setInterval: stub, clearInterval: stub
+        performance, setTimeout: stub, clearTimeout: stub, setInterval: stub, clearInterval: stub
     };
     const { Community } = createLoader({ host, globals })("Community.tsx");
     function draw(element, slots) {
@@ -119,14 +119,15 @@ function fixture() {
     function desktop() {
         const reads = new Map();
         let root;
-        const session = [], conversation = [], composer = [];
+        const session = [], channel = [], conversation = [], composer = [];
         function unmount(...components) {
             for (const slots of components) for (const cell of slots.splice(0)) cell.cleanup?.();
         }
         function view() {
             const room = find(draw(root, session), "room");
-            if (!room) return unmount(composer, conversation);
-            const { chat } = draw(room, conversation);
+            if (!room) return unmount(composer, conversation, channel);
+            // The channel, which a thread could cover, and the conversation in it.
+            const { chat } = draw(draw(room, channel), conversation);
             const transcript = find(chat, "messages");
             const form = find(chat, "draft");
             const footer = draw(form, composer);
@@ -136,7 +137,7 @@ function fixture() {
         }
         async function open(accountId, address = "one.example", member) {
             const next = Community({ accountId, address, reads, session: member });
-            if (root && next.key !== root.key) unmount(composer, conversation, session);
+            if (root && next.key !== root.key) unmount(composer, conversation, channel, session);
             root = next;
             assert.equal(view(), undefined, "new scope must start without a conversation");
             await settle(); // Resolve discovery and directory before mounting Conversation.
@@ -144,7 +145,7 @@ function fixture() {
             await settle(); // Leave the resulting history request and watch pending.
             return current;
         }
-        return { open, view, close: () => unmount(composer, conversation, session) };
+        return { open, view, close: () => unmount(composer, conversation, channel, session) };
     }
     return { desktop, pages, writes, watches, stopped };
 }

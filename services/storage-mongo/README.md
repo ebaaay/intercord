@@ -207,6 +207,7 @@ It reads all rows as they were at one moment, so the community can stay in use, 
 
 - a missing collection or index, a row that the worker cannot read, and a collection that this version does not know, unless its rows name another community,
 - the owner, roles, timeouts, bans, consents, invites, names and removed channels, compared with the members and the audit history, for example an invite that was revoked but exists, or a member who is banned,
+- webhooks that are missing, were deleted or differ from the requests that changed them, by an unknown member, or more than 15 in a channel,
 - joins, departures, kicks, timeouts and ownership transfers that the audit history should have but does not, or the other way round,
 - messages, uploads and forum writes without their request receipt, audit row or outbox row, and the reverse,
 - edits and deletions without their receipt or their row in `message_changes`, a deleted message that exists again, and a receipt that still describes one,
@@ -216,6 +217,9 @@ It reads all rows as they were at one moment, so the community can stay in use, 
 - messages, uploads, forum text and threads that differ from their receipt or last edit, for example a private thread that became public, and a thread that is not in the state its last update left,
 - a message counter that is lower than the rows it counted,
 - the community's picture: its SHA-256, type and sides, and the audit row of the change that set it,
+- custom emoji: the SHA-256 of each picture and whether it moves, who added it, the audit rows of its changes, and more than 50 of a kind,
+- the icon of each role: its SHA-256 and type, or that it is an emoji, and the audit row of the change that set it,
+- the dimensions of pictures: that they are within the limits and belong to an upload,
 - every attachment: its row, its receipt, its file, the SHA-256 of its content, and that nobody but the uploader can open one that is in no message.
 
 | Exit code | Meaning |
@@ -242,17 +246,21 @@ A line that starts with `Note` is not damage:
 - `files that only their uploader can open` were posted by an older worker after the upgrade. Run `--upgrade` again.
 - `reactions that an older worker left` belong to a message that a worker from before [#333](https://github.com/ebaaay/intercord/pull/333) deleted. Nobody can see them.
 - `pins that an older worker left` belong to a message that a worker from before pins deleted. Nobody can see them. The next pin in a channel with 250 rows removes them.
+- `pins that are missing, or a clock was wrong` and `pins that were taken away, or a clock was wrong` mean that the audit log says the opposite of what is there, and that the times of this message's changes go back by about a day or more. A clock that was more than a day wrong causes both: the audit log then loses the last entry before an earlier one. A clock that was behind has the same effect as one that was ahead. If no clock was that wrong, treat the note as a loss. If the pin is right as it is, nothing needs to be done: the note goes away when those entries expire. If the times go back less or not at all, it is a problem and not a note.
+- `webhooks that an older worker left` belong to a channel that a worker from before webhooks deleted. Nobody can see or use them.
 - `names of an earlier membership` were left by a worker from before [#408](https://github.com/ebaaay/intercord/pull/408). Nobody can see them.
 - `messages without their words`, `words without their message` and `the word index is not complete` are about [message search](#the-word-index). `--upgrade` corrects all three.
 - `changes that the audit history does not describe` are made by `replace_roles`, by `replace_channels` and by an `--upgrade` that grants `ATTACH_FILES`. From then on, roles and channels are never compared with their history, and damage in them that the worker accepts goes unnoticed. The audit row of a role or channel change that is lost has the same effect. If the community never had one of the three, treat the note as a loss.
 - `values that differ from the last save` and `values that clients cannot show` are community settings that were changed in the database. If nobody did that, treat the note as damage.
 - `not the picture of the last change` means that the picture was removed or replaced in the database. If nobody did that, treat the note as damage. It can also appear if two machines changed the picture at almost the same time and their clocks differ. A picture that no change ever set is not a note but a problem, `changes of the picture that are missing`, until the next change replaces it.
 - `a replaced picture that no change set` is what remains after that: an earlier picture was put there or damaged in the database, or the audit row of its change is lost. This note never goes away.
+- `not the icon of the last change`, `changes of role icons that are missing` and `a replaced role icon that no change set` say the same about the icon of a role. The first one also appears if the owner removed a role with `replace_roles` and then made one with the same ID.
+- `icons that an older worker left` belong to a role that a worker from before role icons deleted. Nobody can see them, and a new role with the same ID starts without one.
 
 It cannot notice a loss that nothing else records:
 
 - an invite that is gone, or one that has its uses back, and the audit row of one that was revoked,
-- a pending ownership consent, a spent sign-in proof, the receipt of an ownership transfer, the audit row of a role, channel or settings change or of a removed picture, or a removed channel that had no messages and was not deleted through `delete_channel`,
+- a pending ownership consent, a spent sign-in proof, the receipt of an ownership transfer, the audit row of a role, channel or settings change or of a removed picture or role icon, or a removed channel that had no messages and was not deleted through `delete_channel`,
 - what is inside `role_config`, if the worker still accepts it: a role, its permissions, its place or its members, or the settings, permissions and place of a channel. If every change so far was made with the commands for one role or one channel, no `--upgrade` had to grant `ATTACH_FILES` and none of their audit rows is lost, a role that is missing, came back or has permissions it never had is noticed. One that is back to earlier permissions is not. Then a channel must also be as its last change left it, apart from its place in the list. The check knows nothing about a channel that was never changed on its own, such as `general` in a new community. If the last change of `general` brought back what it was at first, any earlier version of it passes,
 - an older ban in place of the last one, if the person did not join again in between,
 - who gave the ownership away in the first transfer, if that one has no receipt,
@@ -266,10 +274,11 @@ It cannot notice a loss that nothing else records:
 - the record of a moderator who took reactions away,
 - a whole forum thread that is lost from all its collections,
 - all reactions of a message lost at once, its counts and the rows of its members. A part of them is noticed, because the counts no longer fit,
-- a poll, because the message then looks like any other,
+- a poll and all its votes lost at once, because the message then looks like any other,
 - whom a message mentions, because that depended on the rights of that moment,
+- a webhook that is lost together with the audit row that made it, the audit row of one that ended with its channel or got a new token, and an earlier token in place of the last one,
 - a pin whose first entry in the audit log is older than 44 days, or that was as often pinned as unpinned in the entries that are left,
-- the newest row of a channel in `message_changes`, if it was for a reaction or a pin,
+- the newest row of a channel in `message_changes`, if it was for a reaction, a pin or a poll,
 - what a member has read, and their recent times in `message_limits` and `reaction_limits`,
 - several collections that are all from the same older moment, for example `messages`, `nonces` and `chat_counters`, or `attachments` and `attachment_nonces`. Always restore a whole backup.
 
@@ -314,7 +323,7 @@ A backup that is removed loses its name first. So a run that is stopped leaves o
 
 It also makes the checks of `--verify`. Exit code 0 means saved, no problems found. With 1 it is saved, but with the problems that stdout names, so keep the older backups. It can then lack attachment files that are lost, damaged or closed to this user, even all of them if their volume is not mounted. Correct the cause and run it again. Exit code 1 also means that the backup is good but an older one could not be removed. With 2 no backup was made, and stderr says why.
 
-A community that still needs `--upgrade` can be saved. The backup keeps it as it is, without the missing steps. One that a newer version has upgraded is refused, and so is a database with a collection that this version does not know, if a row in it can be of this community.
+A community that still needs `--upgrade` can be saved. The backup keeps it as it is, without the missing steps. One that a newer version has upgraded is refused, and so is a database with a collection that this version does not know, if a row in it can be of this community. So if you make daily backups with your own copy of the program, update it together with the worker: one from before [picture dimensions](#running-the-private-port) makes no backup once a picture has them. The [host scripts](../../deploy/host/README.md) use one program for both.
 
 **A backup on the same disk does not survive that disk.** Copy it to another machine, and check the copy there:
 
@@ -411,7 +420,7 @@ Everything else stays refused:
 - **a collection that was missing as a whole, if the worker needs it,** and every other problem that the backup names and that cannot be seen in it, or the other way round,
 - a backup that is damaged, incomplete, of another community or of a newer version, and one that says that there were no problems.
 
-**What `--verify` cannot notice is not refused either.** [The list](#check-a-communitys-data) is above. Of the audit history these are the rows of a revoked invite, of an ownership transfer's receipt and of reactions that a moderator took away, and a change of a role or a channel of which every row is lost. An invite that was revoked and is back is noticed only if one of its rows is left. Rows of `audit_log` expire, so nobody can tell that some or all are missing.
+**What `--verify` cannot notice is not refused either.** [The list](#check-a-communitys-data) is above. Of the audit history these are the rows of a revoked invite, of an ownership transfer's receipt, of a webhook that ended with its channel or got a new token and of reactions that a moderator took away, and a change of a role or a channel of which every row is lost. An invite that was revoked and is back is noticed only if one of its rows is left. Rows of `audit_log` expire, so nobody can tell that some or all are missing.
 
 `--check-backup` says which of the two it is. If the community still runs, repair it there and make a new backup.
 
@@ -420,6 +429,12 @@ Everything else stays refused:
 Build from the root with `cargo build --locked --release --manifest-path services/storage-mongo/Cargo.toml --bin intercord-mongo`. Set `INTERCORD_ORIGIN`, `INTERCORD_COMMUNITY_ID` and `INTERCORD_MONGO_URI_FILE`. The gateway reads the same community ID and starts only when it is a lower-case UUID with hyphens. It serves that one community and answers 404 for every other. `INTERCORD_MONGO_URI_FILE` is an absolute path to a private read-only file (0400 or 0440) with no trailing newline. The [parser](src/worker/config.rs) accepts only a direct, authenticated Unix socket for the `intercord` replica set and database, using `intercord_app` and a random 64-character lowercase hex password. Keep the socket owner-only. No TCP fallback. Run `intercord-mongo --check` with the same configuration: exit zero means a writable primary, scoped policy, counter, collections, the proof-expiry index, the scoped canonical-member unique partial index, the forum write-limit index on `audit` and a finished [upgrade](#upgrading-an-existing-community) were found. Index keys must be in the documented order. The worker makes the same checks when it starts and on every ping. The features [list every collection and index](src/worker/schema.rs) and say which of them these checks require. Neither the worker nor `--check` creates or repairs anything. To set up a new community, use [`--init`](#create-a-community).
 
 Set `INTERCORD_ATTACHMENT_OBJECT_DIR` to an absolute owner-only directory (0700) when uploads should be stored as private immutable files instead of inline base64 fields. The worker checks the member and the permission, then writes the file, and only then opens the transaction that stores its row and checks both again. Other members' messages therefore cannot hold up a large upload. An upload that is refused or lost in between can leave a file that no row names. The worker writes and fsyncs a temporary 0600 file, hard-links it into the directory under a scope-bound digest name, verifies the digest on every read, and only then commits the MongoDB metadata and nonce receipt. A configured directory is required to be present and private at startup and at `--check`. Existing inline rows remain readable. Uploading to a text or announcement channel, and posting there with files, needs `ATTACH_FILES` as well as the right to post. The directory reports it as `canAttach`. Only the uploader can read a file until a message uses it. After that, everyone who can read the channel can. Turning the channel into a forum or voice channel closes its files together with its messages. Every upload gets an ID of its own, so nobody can find out from the bytes whether someone else has stored the same file. Files from older workers can keep an ID made from their bytes. An upload shares the scope write fence with posts, departures and role changes, so one that began before a kick or a lost permission is checked again and refused. Object files are content-addressed within one community scope, so identical bytes are shared while attachment IDs and authorization remain separate. Include the object directory with the MongoDB database and keys in backups. The worker does not garbage-collect orphaned objects or restore missing files.
+
+When a PNG, JPEG or WebP is uploaded, the worker reads its width and height from the header, without decoding it. Pages give them to a gateway that asks:
+
+- `message_page` with `"dimensions"` in `with` adds `width` and `height` to each attachment whose dimensions are known, also in `updated`. No other answer has them, because older gateways and clients refuse a field that they do not know. `ping` has `"attachmentDimensions": 1`.
+- They are the sides of the picture as it is shown. The header names them, and an EXIF orientation from 5 to 8 swaps them in a PNG or JPEG. Chromium does not turn a WebP, so its orientation is ignored. Without a valid orientation the picture counts as not turned. A side can have 16,384 pixels and a picture 40 million, as in the [thumbnail service](../media/README.md). A picture that is larger or cannot be read is stored without dimensions, and its upload is not refused for that. Uploads from before this version have none either.
+- `attachment_dimensions` has one row for each picture, because the rows of `attachments` can hold whole files. MongoDB creates it with the first picture, so an upgrade needs no preparation. The row goes when a deletion withdraws the file. A worker from before dimensions can run beside this one. It leaves the row, which `--verify` notes. Its own `--verify` calls the collection damage and its `--backup` refuses, so use this version for both.
 
 Operators can lower either attachment write limit by adding the corresponding
 setting to the gateway service environment. The supplied systemd unit reads
@@ -577,6 +592,49 @@ someone joins. No gateway route uses either yet.
   `--verify` reports an unknown collection and event, and its `--backup` refuses
   to run. A newer worker needs no `--upgrade`.
 
+### Custom emoji
+
+Members with the right to do so add, rename and remove the community's own emoji.
+The rules are Discord's for [emoji](https://docs.discord.com/developers/resources/emoji).
+No gateway route uses these commands yet, and messages and reactions cannot
+contain such an emoji. `ping` names them as `customEmoji`.
+
+| Command | Fields besides `session` | Answer |
+| --- | --- | --- |
+| `emoji_add` | `request_id`, `name`, `data` (the file in base64) | `emoji` (its ID), `changed`, `retry` |
+| `emoji_rename` | `request_id`, `emoji`, `from` (the name that the member saw), `name` | the same |
+| `emoji_remove` | `request_id`, `emoji` | the same |
+| `emojis` | none | `emojis`, the oldest first, each with `id`, `name`, `animated` and, for whoever may add or change emoji, `creator` |
+| `emoji_get` | `emoji` | `type` and `data` |
+
+- **Rights.** `CREATE_GUILD_EXPRESSIONS` (bit 43) adds emoji and changes one's
+  own. `MANAGE_GUILD_EXPRESSIONS` (bit 30) changes and removes all, but adds none.
+  Only the owner and administrators can do either until a role has the permission.
+  The owner, or whoever may manage roles and holds it, gives it to one. Every member can list the emoji and fetch their pictures.
+- **Names** have 2 to 32 characters: A to Z, a to z, digits and underscores. As in Discord, two
+  emoji can have the same name.
+- **Pictures** are PNG, JPEG, WebP or GIF of at most 256 KiB. The worker reads the
+  type from the bytes. It never decodes a picture. Unlike Discord, it does not make
+  a large one smaller, so more than 512 by 512 pixels are `invalid`. The picture of
+  an emoji never changes. A GIF must be complete, with its last byte. A JPEG
+  that names more pictures in the same file (`MPF`, as in HDR photos) is `invalid`.
+- **At most 50 still and 50 animated emoji.** The next one is a `conflict`. A GIF is
+  animated if it has more than one frame. An animated WebP or PNG counts too.
+- **IDs** hold the time in the layout of Discord's IDs and random bits.
+- **Conflicts and retries.** A name other than `from` is a conflict. A change writes
+  one `emoji_changed` audit row, which answers the same request again, and one entry
+  in the audit log. The current name again changes nothing and writes nothing.
+- **Limit and lost rights** are as for the settings, with ten changes in ten seconds
+  counted on their own.
+- **Emoji stay** when the member who added them leaves, is kicked or is banned. They
+  are that member's own again after joining again.
+- **A damaged picture** makes only its own `emoji_get` answer `unavailable`, and the
+  emoji can be removed. A row that cannot be read does so for all these commands. An
+  emoji that was changed or deleted in the database is a problem for `--verify`.
+- **An older worker beside a newer one,** or after a rollback, leaves the emoji alone.
+  Once one was added, its `--verify` reports an unknown collection, event and
+  actions, and its `--backup` refuses to run. A newer worker needs no `--upgrade`.
+
 ### Changing channels
 
 The owner, and a member with `ADMINISTRATOR` or `MANAGE_CHANNELS`, can change
@@ -669,6 +727,45 @@ routes for them yet.
 - **Calls.** `voice` names every voice channel if a role was deleted or its
   permissions changed. It can name hidden ones, so it is not for the client.
 
+### The icon of a role
+
+A role can have one icon: a picture or one Unicode emoji, never both, as in
+Discord. `role_icon_set` sets, replaces or removes it, and `role_icon_get`
+returns it. `ping` has `"roleIcons": 1`. No gateway route uses either yet.
+
+| Command | Fields | Answer |
+| --- | --- | --- |
+| `role_icon_set` | `session`, `request_id`, `role`, `from` (the hash or the emoji that the member saw, or null), and either `source` (the SHA-256 of the upload) with `image` (`type` and `data` in base64), or `emoji`. The others are null, and all three to remove the icon | `icon` (a hash) and `emoji`, as this request set them, at least one of them null, `changed`, `retry` |
+| `role_icon_get` | `session`, `role` | `icon`: null, or `hash`, `type` and `data`, or `emoji` |
+
+- **Who.** Setting an icon needs what `role_update` needs for a name, so nobody
+  can give `everyone` one. Every member can read it, also during a timeout,
+  because the directory names every role to every member.
+- **Content.** At most 256 KiB and 512 by 512 pixels, PNG or baseline JPEG, the
+  two types that the thumbnail service writes. The worker reads the type and the sides from the first
+  bytes, compares the type and takes the hash itself. It never decodes a
+  picture, so a gateway must send only what the
+  [thumbnail service](../media/README.md) made. That service can write more than
+  256 KiB for a small upload, such as a detailed picture with transparency. The
+  worker refuses such a result as `invalid`. An emoji is one that reactions
+  accept, in the same stored spelling.
+- **In the lists.** With `roleIcons: true`, each role in `directory` also has
+  `icon` (the hash) and `emoji`, and in `discord_guild` `icon` and
+  `unicode_emoji`. Older gateways do not ask, and get what they always got.
+- **Notice.** `changed` is true if the request changed the icon, also in the
+  answer to an exact retry. The gateway then has to send the catalog notice, as
+  for the community's picture.
+- **Conflicts, retries, the limit, lost rights and damaged rows** are as for the
+  community's picture. The audit row is `role_icon_changed`, and ten changes in
+  ten seconds count for all roles together. The audit log has Discord's keys
+  `icon_hash` and `unicode_emoji`.
+- **Deleting a role** deletes its icon in the same transaction, with
+  `role_delete` and with `replace_roles`.
+- **An older worker beside a newer one,** or after a rollback, leaves the icon of
+  a role that it deletes. Once an icon was set, its `--verify` reports an unknown
+  collection and event, and its `--backup` refuses to run. A newer worker needs
+  no `--upgrade`.
+
 Message parity fields (`messageId`, `bucket`) and nonce parity fields are an
 explicit operator backfill for existing databases. Derive `messageId` from the
 canonical message sequence and `bucket` from `createdAt` in UTC. Verify every
@@ -682,7 +779,7 @@ A post can name an earlier message of the same channel in `replyTo`. The author 
 
 A deleted message keeps its `_id`, `deletedAt` and original `createdAt`, so its sequence and Discord-shaped ID stay the same. Text, author, reply and file references leave the row in the same transaction, the content hashes leave the author's nonce receipts, and its files are withdrawn unless another message of the author still shows them. Nobody can read a withdrawn file, and its bytes in MongoDB, name, type and upload receipt are erased.
 
-`discord_messages` reads up to 50 rows, newest first, using a channel Snowflake and an optional `before` Snowflake. It checks the same text and announcement history permissions as `message_page`. Message Snowflakes derive from the stored creation time, sequence and a channel-specific 22-bit offset. A collision across channels remains possible when both the millisecond and the low bits match. Pages resolve cursors within their channel and use sequence order across clock jumps and low-bit wraparound. All 50 rows fit within the gateway's 1 MiB reply limit.
+`discord_messages` reads up to 50 rows, newest first, using a channel Snowflake and an optional `before` Snowflake. It checks the same text and announcement history permissions as `message_page`. Message Snowflakes derive from the stored creation time, sequence and a channel-specific 22-bit offset. A collision across channels remains possible when both the millisecond and the low bits match. Pages resolve cursors within their channel and use sequence order across clock jumps and low-bit wraparound. Each row says whether the message is pinned. With `mentions: true`, `mentions`, `mention_roles` and `mention_everyone` say whom it mentions, as `message_page` does: the members as user objects like the author, the roles with their IDs in `discord_guild`. Without it these fields are empty. The gateway asks if `ping` has `"discordMentions": 1`. All 50 rows fit within 900 KiB without mentions and, with Discord IDs of 17 digits or more, 3 MiB with them, and the gateway takes up to 5 MiB.
 
 An older tombstone supplies `deletedAt` in place of `createdAt`. During a rolling upgrade, a delete by an older worker can therefore change a reply's parent Snowflake. Its original `before` cursor still works when the sequence is unambiguous. An older worker can report `unavailable` when directly addressing a tombstone written by the new worker.
 
@@ -708,6 +805,13 @@ db.nonces.createIndex({ "_id.origin": 1, "_id.community": 1, "_id.channel": 1, "
 ```
 
 The worker starts to use the first one at the next readiness check after its build has ended, without a restart. An index that is still being built counts as missing, also a required one. Without them, reading a channel behind a million deleted messages took about a second and the channel list 1.5 seconds, and deleting a message of someone with a million receipts 1.4 seconds, each while everyone else waits. With them, a page took 13 ms, the channel list 22 ms and a deletion under 20 ms, as with 100,000 rows.
+
+`message_window` is a page away from the newest message, for the same readers and with the same `since` and `with` as `message_page`. `ping` has `"messageWindow": 1`, and the gateway advertises `memberMessageWindow.version` 1.
+
+- `from: {"around": "msg-7"}` returns that message and as many on each side, up to `limit` (1 to 50) in all. Where one side is too short, the other fills the page. `nextBefore` and `nextAfter` are the first and last message sent if there are more on that side, or else null.
+- `from: {"after": 7}` returns the messages that follow number 7, oldest first, and `nextAfter` only. The number may belong to a deleted message. Read on towards older messages with `before` in `message_page`.
+- A message that was deleted, is only in another channel or never existed is `not_found` each time. A hidden channel is `denied`, whatever the message.
+- To find the page it reads at most twice `limit` and one message of the channel, through the index that skips deleted ones. Without that index it also reads the deleted ones in between. The parents of replies and the changes come on top, as in `message_page`. An answer that is too large loses the messages furthest from the one that was asked for, and the cursors follow.
 
 The older `history` and `history_page` commands keep their exact answers for older gateways. They leave out deleted messages and do not mention replies or edits. **Replace every worker of a community before anyone replies, edits or deletes.** After the first of these, a worker from before this version answers `unavailable` for every page of messages in that channel that would show a reply, an edited or a deleted message. Its channel list still works, but can name a deleted message as the newest. For the same reason, do not go back to one later. The same holds for a file: an upload without `scoped` that this version stored has an ID of its own, and an older worker that gets the same request again answers `unavailable`. A post repeated by an older gateway after an edit is answered with the text it sent.
 
@@ -739,7 +843,7 @@ Malformed cursors, write queries and write bodies return 400. A missing or expir
 
 On `GET /messages`, `with` takes a comma-separated list of distinct values, `pins` and `reactions`, in either order. The existing one-value form still works. The page has `canPin` when pins were requested and adds `pinned: true` to pinned rows in both `messages` and `updated`. Pin and unpin use the existing channel message `update` notice, after the socket rechecks read access.
 
-Discord's [Get Channel Pins](https://docs.discord.com/developers/resources/message#get-channel-pins) uses `/messages/pins`, `limit` and a response with `items` and `has_more`. [Pin Message and Unpin Message](https://docs.discord.com/developers/resources/message#pin-message) use that path with a message snowflake and send a [Channel Pins Update](https://docs.discord.com/developers/events/gateway-events#channel-pins-update). Intercord uses host-local IDs, fixed pages of up to 50, and omits the system message and audit-log reason. Intercord's read-only `/api/v10` has no Discord-shaped pin projection, so its pin routes return 404.
+Discord's [Get Channel Pins](https://docs.discord.com/developers/resources/message#get-channel-pins) uses `/messages/pins`, `limit` and a response with `items` and `has_more`. [Pin Message and Unpin Message](https://docs.discord.com/developers/resources/message#pin-message) use that path with a message snowflake and send a [Channel Pins Update](https://docs.discord.com/developers/events/gateway-events#channel-pins-update). Intercord uses host-local IDs, fixed pages of up to 50, and omits the system message and audit-log reason. Intercord's read-only `/api/v10` says `pinned` of each message in a channel's history, but it has no list of pins, so its pin routes return 404.
 
 - `pin` needs [`PIN_MESSAGES`](https://docs.discord.com/developers/topics/permissions) (bit 51) and the right to read the channel and its history, and nothing else. `MANAGE_MESSAGES` [does not give it](https://docs.discord.com/developers/change-log). **Only the owner and administrators can pin until the owner gives it to a role.** The answer is `changed`. Pinning shares the allowance of edits and deletions.
 - A channel has at most [250 pins](https://docs.discord.com/developers/topics/opcodes-and-status-codes). The next one is refused with `conflict`.
@@ -752,7 +856,7 @@ Discord's [Get Channel Pins](https://docs.discord.com/developers/resources/messa
 
 ### Mentions
 
-A text in a text or announcement channel names a member as `<@123>` with their Discord ID, a role as `<@&123>` with its `discordId` from `directory`, which names it if asked with `roleIds: true`, and all members as `@everyone`, as in [Discord](https://docs.discord.com/developers/resources/message). The worker works out who that is when it stores a text. `ping` has `"messageMentions": 1`. **The gateway does not offer mentions yet, and nothing announces them.**
+A text in a text or announcement channel names a member as `<@123>` with their Discord ID, a role as `<@&123>` with its `discordId` from `directory`, which names it if asked with `roleIds: true`, and all members as `@everyone`, as in [Discord](https://docs.discord.com/developers/resources/message). The worker works out who that is when it stores a text. `ping` has `"messageMentions": 1`. The gateway passes them on in message pages to clients that ask with `with=mentions`, and in the Discord-shaped history.
 
 - Whoever may post may mention a member. `@everyone` and roles need [`MENTION_EVERYONE`](https://docs.discord.com/developers/topics/permissions) (bit 17) in the channel. Without it the text is posted as it is and mentions nobody. No role has Discord's "mentionable" switch yet.
 - `--init` gives this right to `@everyone`. Discord does not say in words what a new server starts with, but the `@everyone` role in its [example of a server](https://docs.discord.com/developers/resources/guild#get-guild) has it (`49794752`). **In a community from before mentions only the owner and administrators have it** until the owner gives it to a role.
@@ -772,20 +876,23 @@ A text in a text or announcement channel names a member as `<@123>` with their D
 
 ### Polls
 
-A member who may post in a text or announcement channel and has [`SEND_POLLS`](https://docs.discord.com/developers/topics/permissions) (bit 49) starts a poll with `poll_create`. The limits and rules are those of [Discord's polls](https://docs.discord.com/developers/resources/poll). Nobody can vote yet, so `ping` does not name polls and no gateway offers them.
+A member who may post in a text or announcement channel and has [`SEND_POLLS`](https://docs.discord.com/developers/topics/permissions) (bit 49) starts a poll with `poll_create`. The limits and rules are those of [Discord's polls](https://docs.discord.com/developers/resources/poll). `ping` has `"messagePolls": 1`.
 
 - `--init` gives `SEND_POLLS` to `@everyone`. **On an existing community, only the owner and administrators can start a poll until a role has "Create Polls":** the owner or whoever may manage roles ticks it for `@everyone` or another role in the role settings, or allows it in single channels.
 - `poll_create` takes `question` (one line of up to 300 characters, with something to see and no marks that turn text around), 1 to 10 `answers`, each with `text` of up to 55 characters and an optional Unicode `emoji`, `multiple`, whether a member may choose several, and `hours`, from 1 to 768 (32 days). Discord uses 24 hours and one choice when a request does not say. The answer is that of `post`, with the poll in the message.
 - A poll is a message with the question as its text. So slowmode, the limits, the search and unread marks treat it like one, and automatic moderation checks the question and each answer. A question mentions nobody. The same `nonce` with the same poll returns it as it is now. With anything else, also a post of the same text, it is refused with `conflict`.
-- `message_page` with `"polls"` in `with` adds `poll` to a message: `question`, `answers` with `id`, `text`, `emoji`, `count` and `me`, `multiple`, `endsAt`, `ended` and `voters`. `canPoll` says whether the member may start one there. The other lists of messages, such as `pins` and `search`, show the question alone.
-- `message_edit` refuses a poll with `invalid`. A deletion removes the poll in the same transaction. The worker's clock ends it at `endsAt`, and nothing is written then.
-- `polls` has one row per poll with its counts. A row with counts that cannot be right makes the page `unavailable` for whoever asks for polls. MongoDB creates the collection with the first poll, so an upgrade needs no preparation.
-- A worker from before polls can run beside this one and shows the question as an ordinary message. It lets the author edit that text, but the poll keeps its question. It leaves the row when it deletes a poll, which `--verify` notes. Its own `--verify` calls the collection damage and its `--backup` refuses, so use this version for both.
+- `poll_vote` takes the member's whole choice in `answers`, the numbers from 1. An empty list takes the vote back. Whoever can read the channel may vote, but not during a timeout. Several answers in a poll with one choice, or an answer that it does not have, are `invalid`. Voting shares the allowance of reactions.
+- `poll_end` ends it early. Only its author may do that, moderators and the owner of the community cannot. Otherwise the worker's clock ends it at `endsAt`, and nothing is written then. A vote after the end is refused with `conflict`.
+- Both answer `changed` and the `poll`. Repeating a request changes nothing, also after the end, so neither has a nonce.
+- `message_page` with `"polls"` in `with` adds `poll` to a message: `question`, `answers` with `id`, `text`, `emoji`, `count` and `me`, `multiple`, `endsAt`, `ended` and `voters`. `canPoll` says whether the member may start one there. A vote or the end reaches clients as an `update` of the message. The other lists of messages, such as `pins` and `search`, show the question alone.
+- `message_edit` refuses a poll with `invalid`. A deletion removes the poll and its votes in the same transaction. Votes of members who left, were kicked or banned stay counted, and nobody can ask who voted for what.
+- `polls` has one row per poll with its counts, and `poll_votes` one per member who voted. They change together. A row with counts that cannot be right makes the page `unavailable` for whoever asks for polls. MongoDB creates both collections with the first poll and vote, so an upgrade needs no preparation.
+- A worker from before polls can run beside this one and shows the question as an ordinary message. It lets the author edit that text, but the poll keeps its question. It leaves both rows when it deletes a poll, which `--verify` notes. Its own `--verify` calls the collections damage and its `--backup` refuses, so use this version for both.
 - Forum posts and threads cannot have polls yet.
 
 ### Message reply limits
 
-The complete `message_page` reply is at most 1,047,552 JSON bytes (1,023 KiB),
+The complete reply of `message_page` or `message_window` is at most 1,047,552 JSON bytes (1,023 KiB),
 including the authors, the change list and every reaction. That leaves 1 KiB
 below the gateway's port limit for framing and the HTTP cursor. A short page
 continues from the oldest message it returned. The `updated` array still has
@@ -813,12 +920,14 @@ As in Discord, a timed-out member keeps only [`VIEW_CHANNEL` and `READ_MESSAGE_H
 | Works | Answers `denied` |
 | --- | --- |
 | `join`, `resume`, `revoke`, `auth`, `renew`, `leave` | |
-| `channels`, `directory`, `ownership` | every settings, channel, role, permission, invite, ban and moderation command, also those that only read |
-| `history`, `history_page`, `message_page`, `discord_messages`, `search`, `attachment_get` | `post`, `message_edit`, `attachment_upload`, `voice_admit` |
+| `channels`, `directory`, `ownership` | every settings, channel, role, permission, invite, webhook, ban and moderation command, also those that only read |
+| `history`, `history_page`, `message_page`, `message_window`, `discord_messages`, `search`, `attachment_get` | `post`, `message_edit`, `attachment_upload`, `voice_admit` |
 | `message_delete` for one's own message | `message_delete` for the message of somebody else |
 | `channel_read` | `channel_read` with `post`, which asks for the right to post |
 | `reactors` and `react` to remove one's own | `react` to add one and `reactions_remove` |
 | `pins` | `pin`, also to unpin |
+| `emojis`, `emoji_get` | `emoji_add`, `emoji_rename`, `emoji_remove` |
+| `events`, `event_members` | `event_create`, `event_update`, `event_interest` |
 | `forum_list`, `forum_thread`, `forum_thread_page` | `forum_post`, `forum_reply`, `forum_update`, and `forum_list` for the archive |
 | | `consent_ownership`, `transfer_ownership` and every command that does not say `DURING_TIMEOUT` |
 
@@ -875,7 +984,7 @@ Without a finished step that is required, `--check` and the worker print one lin
 
 **How long it takes.** It goes through every message and every stored file. In small steps for long messages in Chinese, Japanese or Thai, because each pair of characters is a word there. In a test with 100,000 files in 90,000 messages it took between one and a half and four and a half minutes. It shows no progress meanwhile.
 
-It works through a list of steps in order, and `upgrades` holds one row for each finished step. A step also creates the collections that it introduces. Once it has finished, a missing collection is an error again, because an incomplete restore looks the same. The worker does without a step that is not `required`, and without its collection. There are four steps now, and a file repair:
+It works through a list of steps in order, and `upgrades` holds one row for each finished step. A step also creates the collections that it introduces. Once it has finished, a missing collection is an error again, because an incomplete restore looks the same. The worker does without a step that is not `required`, and without its collection. There are six steps now, and a file repair:
 
 - **`attach-files`.** Uploading needs `ATTACH_FILES` (bit 15), which existing roles lack. The step adds it to every role and channel overwrite that grants `SEND_MESSAGES`, so the same people can upload as before. An overwrite that already denies the bit keeps denying it. The change raises the role revision by one, and is recorded in `upgrades` in the same transaction. Later runs do not grant it again, so an owner can take it away for good.
 - **State of stored files.** Files in a message become `attached` and all others `pending`. Every run repeats this part for files that lack the right state. **After a rollback, run the command again before you return to this version**, also if it had finished before. Files that an older worker stored or posted meanwhile are otherwise readable only by their uploaders, and `--check` does not notice, because looking for them would read every file's row.
@@ -883,8 +992,10 @@ It works through a list of steps in order, and `upgrades` holds one row for each
 
 - **`text-threads`.** Creates `thread_sources` and the two optional `forum_threads` list indexes. Both have the prefix `(_id.origin, _id.community, channel, archived, pinned DESC)`, then `activityOrder DESC` or `createdOrder DESC`, then `_id.thread DESC`. `--init` creates the same entries. Existing communities can serve threads immediately and read more rows per list until the indexes are installed.
 - **`message-mentions`**, not required. It creates `message_mentions` with its index. Mentions work without it, but a large community needs it to count them. Messages from before mention nobody.
+- **`thread-members`**, not required. It creates `thread_members` with its index on the thread. Private threads work without it, but showing or changing the members of one then reads the members of all of them.
+- **`thread-auto-archive`**, not required. From then on, new threads in text and announcement channels [close by themselves](#threads-that-close-by-themselves), and it creates the index that finds the open ones among them. Threads from before stay as they are. **Older versions cannot read these new threads.** After going back, such a thread and the list of open threads in its channel are `unavailable`, and `--verify` and `--backup` of the older version report the rows as problems. Everything else works, and nothing is lost when you return to this version. Without the step nothing changes. A community made by `--init` starts with it.
 
-An older worker ignores the new permission, the state and the `upgrades` collection, so this upgrade itself does not stand in the way of going back. Replies, edits, deletions and bans [do](#running-the-private-port) once somebody has used them. While it runs, any member who can read the channel can read an unposted file whose ID they know, as before.
+An older worker ignores the new permission, the state and the `upgrades` collection, so this upgrade itself does not stand in the way of going back. New threads that close by themselves, replies, edits, deletions and bans [do](#running-the-private-port) once somebody has used them. While it runs, any member who can read the channel can read an unposted file whose ID they know, as before.
 
 **Versions that do not match.** Each row in `upgrades` names the oldest worker that may still run after its step, as `oldestWorker`. A worker checks every row of its community, also of steps that it does not know. If one needs a newer worker, it exits with code 4, says so in one line, and `--upgrade` refuses too. Then run the newer version, or restore a backup from before that upgrade. Versions from before `upgrades` cannot check this.
 
@@ -926,9 +1037,38 @@ The numbers in `thread-` and `fmsg-` IDs have the layout of Discord's IDs: the m
 
 New posts and replies are limited per member and forum channel, with one shared allowance for both: ten writes in ten seconds, then the channel's slowmode since that member's last post or reply. The owner, administrators and members with `BYPASS_SLOWMODE` (bit 52) in that channel skip slowmode, as in text channels, but not the burst limit. As in Discord since 23 February 2026, `MANAGE_MESSAGES`, `MANAGE_CHANNELS` and `MANAGE_THREADS` do not skip it. The worker answers `rate_limited` and stores nothing. The reply also has `retryAfterMs`, the wait until the same write would pass, and `slowmode`, true if slowmode ends last. Text channels answer the same way. A row stamped ahead of the clock never makes the wait longer than its limit, so the wait can then be too short, and the next refusal names the rest. Exact retries return their receipt first, so they are never limited or counted, and pin, lock and archive updates do not count either. The check reads the member's `forum_post_created` and `forum_reply_created` audit rows inside the write transaction, so a restart, a new session or a rejoin does not reset it, and concurrent writes conflict on the scope counter and check again. Audit rows hold the real time of the write. A message, its thread and its outbox event may be stamped later, because they never go before the thread's last activity. Keep forum audit rows for at least the longest slowmode (six hours).
 
-Worker ping advertises `textThreads: { version: 1 }`. The forum commands also serve public threads under text and announcement channels. A `forum_post` can name a live local message as `source: "msg-7"`. Announcement threads require it. Answers include `thread.sourceId` only for a sourced thread. Each thread has its own starter, and the source may later be deleted. Starting takes `CREATE_PUBLIC_THREADS` and `SEND_MESSAGES_IN_THREADS`, replying takes `SEND_MESSAGES_IN_THREADS`, and both require parent history access. New communities grant bits 35 and 38 to `@everyone`. For an existing community, grant those bits in the role or in the parent channel overwrite, using the existing role or overwrite commands. `--upgrade` leaves existing grants as they are. The author or a member with `MANAGE_THREADS` can archive. An author without `MANAGE_THREADS` shares the parent channel’s ten-changes-in-ten-seconds allowance with message edits and deletions. This includes updates that leave the state as it was. Changing a lock or editing a locked thread takes `MANAGE_THREADS`. An accepted reply to an unlocked archived thread reopens it. Each parent allows up to 1,000 open threads.
+Worker ping advertises `textThreads: { version: 1, private: 1, rights: 1 }`. `rights` means that `directory` takes `threadRights: true` and then says [what the member may do with threads](../../docs/member-directory.md) in each text and announcement channel. The forum commands also serve public threads under text and announcement channels, and [private ones](#private-threads-in-text-channels) under text channels. A `forum_post` can name a live local message as `source: "msg-7"`. Announcement threads require it. Answers include `thread.sourceId` only for a sourced thread. Each thread has its own starter, and the source may later be deleted. Starting takes `CREATE_PUBLIC_THREADS` and `SEND_MESSAGES_IN_THREADS`, replying takes `SEND_MESSAGES_IN_THREADS`, and both require parent history access. New communities grant bits 35 and 38 to `@everyone`. For an existing community, grant those bits in the role or in the parent channel overwrite, using the existing role or overwrite commands. `--upgrade` leaves existing grants as they are. The author or a member with `MANAGE_THREADS` can archive. An author without `MANAGE_THREADS` shares the parent channel’s ten-changes-in-ten-seconds allowance with message edits and deletions. This includes updates that leave the state as it was. Changing a lock or editing a locked thread takes `MANAGE_THREADS`. An accepted reply to an unlocked archived thread reopens it. Each parent allows up to 1,000 open public threads.
+
+### Threads that close by themselves
+
+As in Discord, a thread in a text or announcement channel closes after some time without activity: 60, 1,440, 4,320 or 10,080 minutes. `forum_post` takes them as `auto_archive`, one day without it, and `forum_update` changes them, for the author and `MANAGE_THREADS`. Every answer about such a thread has `thread.autoArchive`. Activity is a new thread, a reply, opening a closed thread and another duration. Reading, a lock, a repeated request and one that changes nothing are none. Forums have their own rules, and there this does not exist.
+
+Nothing is written when a thread closes. Its row keeps the time at which it closes, `archivesAt`, and lists, answers and limits compare that with the worker's clock. So `archived: false` in the row means that nobody has closed it, and a closed thread shows `archived: true` in every answer, needs a free place to open again, and stays closed when somebody locks it or changes its duration. The answer to a repeated request is the first one, also if the thread has closed since. A client that keeps a list open asks for it again. The audit log only names what people did.
+
+This begins with the upgrade step [`thread-auto-archive`](#upgrading-an-existing-community), and `ping` then has `textThreads.autoArchive: 1`. Before it, new threads have no duration and a request with one is `invalid`. Threads from before the step stay open until somebody closes them or gives them a duration. A backup holds the times as they are, so after a late restore more threads are closed. `--verify` compares duration and time with the last message or update.
 
 Text threads use a `forum_threads.source` field containing a positive message sequence or BSON null for an independent thread. `thread_sources` has the same scoped `_id` as the source message and a `thread` ID. This permanent link is included in backup and restore, and `--verify` checks both ends against the thread and the live message or its tombstone. An earlier worker returns `unavailable` when directly asked for a text thread or when a channel changed into a forum and its list includes text-thread rows. Use the new binary for backup and verification after writing text threads.
+
+### Private threads in text channels
+
+`forum_post` with `visibility: "private"` in a text channel starts one. It takes `CREATE_PRIVATE_THREADS` (bit 36) and `SEND_MESSAGES_IN_THREADS`, and has no `source`. `--init` grants bit 36 to `@everyone`, as Discord does; `--upgrade` leaves existing grants as they are. Only its members and whoever has `MANAGE_THREADS` see it. Everybody else gets `not_found`, exactly as for a thread that does not exist, and so does a member who cannot read the parent channel at that moment. `forum_list` with `visibility: "private"` holds every thread that the member is in, in pages, or all of the channel with `MANAGE_THREADS`.
+
+| Command | Who may | Answer |
+| --- | --- | --- |
+| `thread_member` with `thread`, `member`, `generation`, `request_id` and `present: true` | Members with `SEND_MESSAGES_IN_THREADS` while the thread is `invitable`, otherwise its author; always `MANAGE_THREADS` | `changed`. `not_found` if the person is no member or cannot read the channel, `conflict` if they left the community and came back since that `generation`, `too_many` beyond 100 members |
+| the same with `present: false` | The author and `MANAGE_THREADS`; everybody for themselves | `changed` |
+| `thread_leave` with `thread` and `request_id` | Everybody in it, also timed out or in a locked thread | `changed` |
+| `thread_members` with `thread` | Whoever sees the thread | `members`, each with `id` and `addedAt`, in the order in which they came, `canAdd` and `canRemove` |
+
+A `request_id` names one request of the community's members, as for other changes: the same request again gets the first answer and changes nothing, and any other use of the ID is a `conflict`. After leaving, a repeated request is `not_found`, because the thread no longer exists for that member. `generation` is required. Members who are no moderators do not see it in the directory, so a gateway asks `directory` with `generations: true` and never passes the number on. Ours gives it to clients sealed.
+
+`forum_post` takes `invitable` (true by default) and `forum_update` changes it, which needs `MANAGE_THREADS`. Every answer about such a thread has `thread.invitable`. In a locked thread only `MANAGE_THREADS` changes the members. Without that right, such requests share the allowance of ten message edits in ten seconds. As in Discord, a mention in a private thread invites: members, and with `MENTION_EVERYONE` the members of a role if all of them fit. It adds nobody whom the writer could not add by hand, and `@everyone` adds nobody.
+
+A row of `thread_members` counts only for the membership of the community that it names. So leaving, a kick and a ban end all of them at once, and whoever comes back is in no thread, also not in those that they started. The rows of a departed member are removed in parts afterwards: once a minute the worker looks whether somebody has left, and it finishes what an earlier round, another worker or an older version has left. Until then `--verify` has a note about them, and backups hold them. Each time somebody comes in, is removed or leaves, an `audit` row in the same transaction says who did it, to whom, when and how. `--verify` replays those rows and names every member who is missing or should not be there. A restore refuses a backup with such a problem.
+
+What somebody with `MANAGE_THREADS` does in a private thread that they did not start is in the audit log: closing, locking, `invitable`, and adding or removing members, also themselves or with a mention. These entries have the action 111, the thread as `target`, and the change `member` with `new` for somebody who came in and `old` for somebody who went. Only those who see the thread at that moment get them, from `VIEW_AUDIT_LOG` as for all others. The query leaves them out for everybody else before it counts a page, so neither a short page nor `next` tells that there are any. They are stored in `private_audit_log`, which has the form of `audit_log`, because an older worker shows every entry of that one. Every entry of either collection also removes up to 20 expired ones from both. Once the channel is deleted, its threads are gone for everybody, and so are these entries, also for the owner; the deletion of the channel stays in the log, with who did it.
+
+Each author can have 100 open private threads in a channel while they are in them. They do not count towards the 1,000 public ones, because that would tell others about them. An older worker still counts them there, and it answers `unavailable` for a private thread and never shows it.
 
 Deployments made before `--init` must create the empty `forum_threads`, `forum_messages`, `forum_nonces`, `outbox`, `attachments` and `attachment_nonces` collections before readiness succeeds and before upgrading to a worker that serves forum or attachment commands. `intercord-mongo --check` fails closed when any required collection is absent; it never provisions, migrates or repairs collections. Create them in the scoped database with the schema below, leave them empty, and verify with `--check`. There is no automatic forum or attachment backfill or repair.
 
@@ -982,6 +1122,31 @@ Members create, list and revoke invites through the gateway:
 
 Creating and revoking each write one `audit` row, `invite_created` and `invite_revoked`.
 
+## Incoming webhooks
+
+A webhook lets a program that is no member post in one text or announcement channel. The worker makes, lists, changes and deletes webhooks. **Nothing posts with them yet,** and the gateway has no route for them. The rules are those of [Discord's webhooks](https://docs.discord.com/developers/resources/webhook).
+
+| Command | Fields besides `session` | Answer |
+| --- | --- | --- |
+| `webhooks` | `channel` | `webhooks`, oldest first, each with `id`, `channel`, `name`, `creator` and `createdAt` |
+| `webhook_create` | `channel`, `name`, `request_id` | `webhook` (the ID) and `token` |
+| `webhook_update` | `webhook`, `changes`, `request_id` | `webhook` |
+| `webhook_renew` | `webhook`, `request_id` | `webhook` and a new `token`. The old one ends at once |
+| `webhook_delete` | `webhook`, `request_id` | `webhook` |
+
+`changes` has `name`, `channel` or both, each with the value that the member saw in `from` and the wanted one in `to`. If the webhook has another value by now, the answer is `conflict`. Each answer to a change also says `changed` and `retry`.
+
+- **Rights.** Every command needs `MANAGE_WEBHOOKS` (bit 29) and `VIEW_CHANNEL` in the channel, and a move needs both in both channels. The owner and administrators have them. Who manages no channel's webhooks gets `denied`. Everyone else gets `denied` for a channel where they may not, whether it is hidden or gone, and `not_found` for a webhook in it. A timed-out member gets `denied`.
+- **Upgrades.** An upgrade changes no role, but a stored role or a rule of a channel or category may already hold bit 29, because the worker has always accepted any number. Check both before the upgrade.
+- **The token** is 256 bits from the system's random source, as 43 characters. The worker shows it once and stores only its SHA-256 digest, so neither the list nor a copy of the database can show it.
+- **Repeats.** An exact repeat with the same `request_id` changes nothing and has `"token": null`. If the first answer was lost, renew the token with a new `request_id`.
+- **Limits.** A name has 1 to 80 characters and, as in Discord, contains neither `discord` nor `clyde`. A channel has at most 15 webhooks, and the next one gets `too_many`. A member can make ten changes to webhooks in ten seconds.
+- **Leaving, kicks and bans** do not end the webhooks that the member made. As in Discord, a webhook belongs to its channel, and what depends on it should not stop when somebody leaves. But its maker may still know the token. The list names them, so renew the tokens of their webhooks if they should not post any more.
+- **Channels.** The deletion of a channel deletes its webhooks in the same transaction, also through `replace_channels`. A channel that becomes another kind keeps its webhooks and their tokens. They can still be listed, renamed, renewed, deleted and moved away with the same rights, but no other webhook gets in.
+- **Storage.** `webhooks` has one row for each. MongoDB creates it with the first webhook, so an upgrade needs no preparation. Making, changing, renewing and deleting each write one `audit` row, `webhook_changed`, and one entry in the [audit log](#audit-log).
+- **Rollback.** A worker from before webhooks can run beside this one. It leaves the rows when it deletes a channel. That channel's ID is never used again, so nobody can manage or use them. Its `--verify` calls the collection, the `audit` rows and the new log entries damage, and its `--backup` refuses, so use this version for both.
+- **Backups.** A restored backup brings back webhooks that were deleted since, and earlier tokens. Renew or delete them after a restore.
+
 ## What a removed member learns
 
 A command from a sign-in whose membership a moderator ended answers `unauthorized` with `because`: `banned` while a ban holds, otherwise `kicked`. It is read in the command's transaction, from the ban and from the `audit` row of that departure, so every worker knows it. The answer never has the moderator or their reason. Discord keeps the reason [in the audit log](https://docs.discord.com/developers/resources/guild#remove-guild-member) too. An unknown bearer, a member who left and a sign-in of another Discord account get plain `unauthorized`. Kicks and bans leave the ended sign-ins in memory until they expire, at most 15 minutes, only to say this: every command still asks the database.
@@ -1012,9 +1177,9 @@ After an `unknown` answer, that commit may stay open for a while. If it belongs 
 
 The gateway's route and the meaning of each field are in [the audit log document](../../docs/audit-log.md).
 
-`audit_log` holds what moderators did, for people to read. Each of these writes one entry in its own transaction: kicks, bans, lifted bans, timeouts that are set, changed or removed, channels and their order and permissions, roles and their order, roles of members, settings, the community's picture, invites that are made or revoked, a deletion of someone else's message, messages that are pinned or unpinned, a thread that is pinned, locked or archived, rules of automatic moderation, and a new owner. Refused, repeated and unchanged requests write none. What members do for themselves is not logged, and neither is taking away someone's reactions, because Discord's log has no entry for it. A test runs every command and fails for one that writes and is neither logged nor named there. The receipts in `audit` are separate and stay as they are. The log starts with this version: older actions, and those of an older worker beside a new one, have no entry. After a rollback, a worker from before [#430](https://github.com/ebaaay/intercord/pull/430) answers `unavailable` for the log while entries with the newer kinds of changes, such as those about channels or roles, are on the page.
+`audit_log` holds what moderators did, for people to read. Each of these writes one entry in its own transaction: kicks, bans, lifted bans, timeouts that are set, changed or removed, channels and their order and permissions, roles and their order, roles of members, settings, the community's picture, role icons, custom emoji, invites that are made or revoked, webhooks that are made, changed, renewed or deleted, a deletion of someone else's message, messages that are pinned or unpinned, a thread that is pinned, locked or archived, rules of automatic moderation, scheduled events, and a new owner. Refused, repeated and unchanged requests write none. What members do for themselves is not logged, and neither is taking away someone's reactions, because Discord's log has no entry for it. A test runs every command and fails for one that writes and is neither logged nor named there. The receipts in `audit` are separate and stay as they are. The log starts with this version: older actions, and those of an older worker beside a new one, have no entry. After a rollback, a worker from before [#430](https://github.com/ebaaay/intercord/pull/430) answers `unavailable` for the log while entries with the newer kinds of changes, such as those about channels or roles, are on the page.
 
-The `audit_log` command needs `VIEW_AUDIT_LOG` or `ADMINISTRATOR`, or the owner. As in Discord, whoever has it sees every entry, also about private channels. It takes a `limit` of 1 to 50 and optionally `actor`, `action` (Discord's number) and `before`, and answers `entries`, newest first, and `next`. An entry has `id`, `action`, `actor` (null if the host acted by itself) and, where they apply, `target`, `channel`, `reason`, `count`, `changes` and `cut`, which says that some changes did not fit. A change has a `key`, named as in Discord where Discord has one, and `old`, `new` or both, each a text, a whole number or a boolean. `about` names the role or member that a channel's rule is for, or the role that a member got (`$add`) or lost (`$remove`). `replace_roles` and `replace_channels` write one entry without a target, of the action 31 or 11, and each of its changes has the `id` of the role, channel or member it belongs to. An ID holds the time in the layout of Discord's IDs and random bits, so it does not tell how many entries there are. Send `next` as `before` for the next page; null means the end. With a filter, one answer looks at 500 entries at most and can be empty although `next` is set. An answer stays below 512 KiB. A damaged entry answers `unavailable`.
+The `audit_log` command needs `VIEW_AUDIT_LOG` or `ADMINISTRATOR`, or the owner. As in Discord, whoever has it sees every entry, also about private channels. Only entries about [private threads](#private-threads-in-text-channels) are for those who see the thread. It takes a `limit` of 1 to 50 and optionally `actor`, `action` (Discord's number) and `before`, and answers `entries`, newest first, and `next`. An entry has `id`, `action`, `actor` (null if the host acted by itself) and, where they apply, `target`, `channel`, `reason`, `count`, `changes` and `cut`, which says that some changes did not fit. A change has a `key`, named as in Discord where Discord has one, and `old`, `new` or both, each a text, a whole number or a boolean. `about` names the role or member that a channel's rule is for, or the role that a member got (`$add`) or lost (`$remove`). `replace_roles` and `replace_channels` write one entry without a target, of the action 31 or 11, and each of its changes has the `id` of the role, channel or member it belongs to. An ID holds the time in the layout of Discord's IDs and random bits, so it does not tell how many entries there are. Send `next` as `before` for the next page; null means the end. With a filter, one answer looks at 500 entries at most and can be empty although `next` is set. An answer stays below 512 KiB. A damaged entry answers `unavailable`.
 
 Entries are kept for 45 days, as in Discord. Reading leaves older ones out, and each new entry removes up to 20 of them. In a community where nothing more is logged they stay in the database, unseen. The worker runs without this collection, and MongoDB creates it with the first entry.
 
@@ -1042,6 +1207,40 @@ The owner and members with `ADMINISTRATOR` or `MANAGE_GUILD` are exempt from eve
 
 Each rule that is made, changed or deleted has an entry in the [audit log](#audit-log) (140, 141, 142). Another order of rules or words is no change and is not saved. MongoDB creates the collection with the first save, so neither `--init` nor `--upgrade` is needed. `--verify` finds rules that are lost or older than the last save. An older worker runs beside this one and ignores the rules, so it still accepts every text. Its `--verify` calls the new rows unknown. An older gateway answers 503 for `blocked`.
 
+## Scheduled events
+
+The worker keeps scheduled events, with [Discord's rules](https://docs.discord.com/developers/resources/guild-scheduled-event). The gateway does not offer them yet. An event is in a voice channel or at another place, which is a line of text. It starts, ends and is cancelled only when an organizer says so, and nobody is reminded yet.
+
+| Command | Answer |
+| --- | --- |
+| `event_create` with `details` and `request_id` | `event`, the new ID, `revision` 1 and `retry` |
+| `event_update` with `event`, the `revision` that was read, the whole new `status` and `details`, and `request_id` | `event`, the new `revision` and `retry` |
+| `events` | `events`, the next one first. Each has the fields of `details`, `id`, `revision`, `status`, `creator`, `interested` (how many members) and `me` (whether the reader is one) |
+| `event_interest` with `event` and `interested` | `changed` |
+| `event_members` with `event` and optionally `after`, the last member of the page before | Up to 100 `members` in the order of their IDs, and `more` |
+
+| Field of `details` | Value |
+| --- | --- |
+| `name` | One line of up to 100 characters |
+| `description` | Up to 1,000 characters, which can have several lines, or null |
+| `start` | Unix milliseconds. When it is set or moved, it must be in the future and at most 1,826 days away |
+| `end` | Later than `start`, or null. A new end must be in the future |
+| `channel` | A voice channel, or null |
+| `location` | One line of up to 100 characters, or null. An event has either this or `channel`, and with this it needs an `end` |
+
+- **Status.** A new event is `scheduled`. It becomes `active` or `cancelled`, and an active one becomes `completed`. Any other step is `invalid`, and so is another start for an active event.
+- **Rights.** [`CREATE_EVENTS`](https://docs.discord.com/developers/topics/permissions) (bit 44) makes events and changes one's own. `MANAGE_EVENTS` (bit 33) changes everybody's and makes none. The owner and administrators can do both. For an event in a voice channel the right counts in that channel, together with `VIEW_CHANNEL` and `CONNECT`. Moving an event needs the right at both places. **Only the owner and administrators can make events until the owner gives the right to a role.**
+- **Who sees it.** Everybody sees an event at another place. An event in a channel is there only for members who see the channel. For others, every command answers `not_found`, as for an event or a channel that does not exist.
+- **Limits.** A community has at most 100 events that are scheduled or active, and the next one is refused with `too_many`. A member can make ten changes in ten seconds. Interest shares the allowance of reactions.
+- **Repeats.** An exact repeat of `event_create` or `event_update` answers `retry: true` with the revision that it made, also after the event has ended. The same `request_id` for anything else is a `conflict`, and so is an older `revision`. `event_interest` needs no such ID, because repeating it changes nothing.
+- **Reminders.** Each change by an organizer raises `revision` by one. Interest does not. A reminder must keep the event's ID, `revision` and `start`. Before it is shown, compare it with the event of now. The same revision means that nothing changed. With another revision, the reminder is outdated if `start` differs, and otherwise it goes on with the new revision. If the event is gone, it was cancelled or completed, or its channel was deleted, and the reminder is outdated too.
+- **The end.** A cancelled or completed event loses its row, with the interest in it, and nobody can change it any more. Its receipts in `audit` stay.
+- **A deleted channel** takes its events along in the same transaction, without an entry of their own in the audit log. Discord does not document what it does here.
+- **Another type.** `replace_channels` answers `invalid` if it takes the type `voice` from a channel with an event in it. Move, end or cancel the event first.
+- **A member who goes**, by choice, kick or ban, is no longer interested in anything. Their events stay. If they come back, those are theirs again, as far as they have the right.
+- **Audit log.** Each new event has an entry of the kind 100 and each change one of the kind 101, also a start, an end and a cancellation.
+- **Other versions.** MongoDB creates the collection with the first event, so neither `--init` nor `--upgrade` is needed. A worker from before events can run beside this one. It leaves the events of a channel that it deletes and the interest of a member who goes. This one shows neither, and it removes the interest when the member joins again. If the member joins again through the older one, the interest is back. The older one can also change the type of a voice channel with events. Nobody sees them then, but they count towards the 100, until the channel is a voice channel again or is deleted. `--verify` notes all three. The `--verify` of the older one calls the new rows damage, and its `--backup` refuses, so use this version for both.
+
 ## Changing the worker
 
 Each feature has its own file in [`src/worker`](src/worker). The commands of the larger features are in a `*_commands.rs` file next to the rules and queries. A feature describes itself in one `FEATURE` constant, which lists its commands and collections. A new feature file needs its `mod` line and its entry in `FEATURES`, both in [`mod.rs`](src/worker/mod.rs).
@@ -1066,36 +1265,44 @@ Use a complete, validated database on a replica set. `--init` creates one. The a
 | read_states | origin, community, member | Generation, revision, start and count of the current write window, and for each channel the last read sequence, the revision at which it last moved, whether that was "mark unread", and `unreadAt`, the last mark-unread revision. A missing `unreadAt` is read as zero. |
 | ownership_consents | origin, community, member | Positive target generation and nonnegative ownership revision; single-use |
 | community_settings | origin, community | Name, nullable validated description and HTTPS icon, nonnegative revision, which also counts changes of `direct` in policies |
+| community_emoji | origin, community, emoji (int64: milliseconds since 2015 in the upper bits, 22 random bits) | `name`, boolean `animated`, pairwise `creator`, lowercase SHA-256 hex and `data` as generic BSON binary (at most 262,144 bytes). MongoDB creates the collection with the first one |
 | community_icons | origin, community | Lowercase SHA-256 hex, `type` (`image/png` or `image/jpeg`), int32 width and height (1 to 512), `data` as generic BSON binary (at most 1,100,000 bytes) and BSON datetime changedAt. No row means no picture. MongoDB creates the collection with the first one |
 | role_config | origin, community | Nonnegative int64 revision; roles, assignments and channels arrays. A role has id, name, int32 position, nullable color, hoist and permissions as a decimal string. An assignment has member, int64 generation and roleIds. A channel has id, name, type, nullable parentId, int32 position, nullable topic, int64 slowmode, permissionsMode, overwrites and, for a forum, forum. An overwrite has type, id, nullable int64 generation, and allow and deny as decimal strings |
+| role_icons | origin, community, role | BSON datetime changedAt and either `emoji`, or lowercase SHA-256 hex, `type` (`image/png` or `image/jpeg`) and `data` as generic BSON binary (at most 262,144 bytes). No row means no icon. MongoDB creates the collection with the first one |
 | members | origin, community, member | Boolean active; nonnegative int64 generation; receipt only while active; optional canonical positive uint64 decimal string `discord_id` |
 | member_profiles | origin, community, member | Positive int64 generation; optional `username`, `global_name` and `avatar`, as a sign-in told them; deleted when the membership ends |
 | member_timeouts | origin, community, member | Pairwise member; positive int64 generation and until (Unix ms), nonnegative int64 revision, validated requestId; retained after expiry and generation replacement |
 | channel_tombstones | origin, community, channel | Nonnegative removal revision; retained to fence identifier reuse |
 | invites | origin, community, digest | Boolean revoked; int32 remaining (0 to 1000); int64 expires (Unix milliseconds). Rows from the invite commands also have id, inviter, maxUses (int32) and BSON datetime createdAt |
 | bans | origin, community, member | Pairwise actor, int64 createdAt (Unix ms), optional discord_id and reason; unique per Discord ID in a community; deleted when the ban is lifted |
-| audit | member (full member key), generation (int64), scoped transfer revision, scoped transfer, timeout, timeout removal, kick, ban, unban, invite, settings, picture, channel or role request, or scoped forum event key | event: joined, left, kicked, banned, invite_created, invite_revoked, ownership_transferred, ownership_transfer_receipt, timeout_applied, timeout_removed, member_kicked, member_banned, member_unbanned, settings_changed, automod_changed, icon_changed (with action, intent, actor, actorGeneration, createdAt, and the SHA-256 or null `before` and `after`), channel_changed, role_changed, forum_post_created, forum_reply_created, forum_thread_updated or message_deleted (with actor, actorGeneration, channel, seq, the author as target and createdAt), or reactions_removed (with actor, actorGeneration, channel, seq, createdAt and, unless it removed all, emoji and target; the key also has the actor and the request nonce); forum events include actor, actorGeneration, channel, thread and event-specific starterId, visibility, messageId or lifecycle booleans |
+| audit | member (full member key), generation (int64), scoped transfer revision, scoped transfer, timeout, timeout removal, kick, ban, unban, invite, settings, picture, role icon, emoji, channel, role or webhook request, or scoped forum event key | event: joined, left, kicked, banned, invite_created, invite_revoked, ownership_transferred, ownership_transfer_receipt, timeout_applied, timeout_removed, member_kicked, member_banned, member_unbanned, settings_changed, automod_changed, scheduled_event_changed (with action, intent, actor, actorGeneration, createdAt, target, int64 revision, status and nullable `place`, the voice channel), icon_changed (with action, intent, actor, actorGeneration, createdAt, and the SHA-256 or null `before` and `after`), role_icon_changed (the same with role, where an emoji can stand in place of a SHA-256), emoji_changed (the same with int64 `emoji` and the names or null `before` and `after`), channel_changed, role_changed, webhook_changed (with action, intent, actor, actorGeneration, target, createdAt, and the channel and name or null as `before` and `after`), forum_post_created, forum_reply_created, forum_thread_updated or message_deleted (with actor, actorGeneration, channel, seq, the author as target and createdAt), thread_member_changed (with action, actor, actorGeneration, channel, thread, member, generation, createdAt, `order` unless nothing changed, and `intent` if it was a request; the key has the request, or `order` and the member), or reactions_removed (with actor, actorGeneration, channel, seq, createdAt and, unless it removed all, emoji and target; the key also has the actor and the request nonce); forum events include actor, actorGeneration, channel, thread and event-specific starterId, visibility, messageId or lifecycle booleans, and autoArchive with, for an update, archivesAt |
 | audit_log | origin, community, entry (int64: milliseconds since 2015 in the upper bits, 22 random bits) | int32 action, nullable pairwise actor, BSON datetime createdAt; optional target, channel, reason, int64 count, changes (1 to 25, each with key, optional id and about, and old, new or both: string of up to 256 characters, int64 or boolean) and `cut: true`. At most 8 KiB. Removed after 45 days |
 | automod_rules | origin, community | Positive int64 revision, one for each save, and rules, see [Automatic moderation](#automatic-moderation). `trigger_type` and `mention_total_limit` are int32. Made by the first save and never deleted |
+| scheduled_events | origin, community, event | Positive int64 revision, `status` (`scheduled` or `active`), pairwise creator, `details` with the fields of the [command](#scheduled-events) (start and end as int64 Unix milliseconds), and `interested`, the IDs of the interested members, sorted and different. Made by the first event and deleted when the event ends or its channel goes |
 | proofs | origin, community, proof (lowercase SHA-256 hex) | BSON datetime expires, TTL index with expireAfterSeconds 0 |
 | chat_counters | origin, community | int64 next, initially 0, the highest number given out: a forum write moves it to its time-based number, everything else by one; optional int64 departures fence |
 | message_search | origin, community, channel, seq (int64) | BSON datetime `at`, the message's createdAt, and `tokens`: `@` with the author, then the different words, sorted. Optional index on origin, community, tokens, channel, `at` descending and seq descending, which `--upgrade` creates. Made from `messages` alone, so it can be made anew |
 | messages | origin, community, channel, seq (int64) | author, content, BSON datetime createdAt, logical `messageId` decimal string and UTC `bucket` (legacy rows derive these from seq); optional attachments, replyTo (an earlier seq, int64) and BSON datetime editedAt, not before createdAt. A deleted message retains BSON datetime deletedAt and, on new tombstones, its original createdAt |
 | nonces | origin, community, channel, author, nonce | For a post: seq (int64), hash (SHA-256 hex of the content, or of content, files and parent), logical `messageId` and `bucket` for adapter parity. For an edit, a deletion or a removal of reactions: seq, `kind` (`edit`, `delete` or `reactions`) and, except for a deletion, hash. The hash goes when the message is deleted |
-| message_changes | origin, community, channel, change (int64 from 1, without gaps) | seq (int64) of the message, kind (`update`, also for reactions and pins, or `delete`), ObjectId mark, BSON datetime createdAt; never pruned |
+| message_changes | origin, community, channel, change (int64 from 1, without gaps) | seq (int64) of the message, kind (`update`, also for reactions, pins and polls, or `delete`), ObjectId mark, BSON datetime createdAt; never pruned |
 | message_limits | origin, community, channel, member | changes and posts, each at most ten BSON datetimes |
 | message_mentions | origin, community, channel, seq (int64) | pairwise `author`; `targets`, sorted and different: `everyone`, member IDs, or `role:` and a role ID; optional `added` in the same form, for what an edit added; optional `reply`, the target that the reply mentions; BSON datetime `edited`, the message's editedAt, if an edit wrote the row. No row without targets. Optional index on origin, community, targets, channel and seq |
 | message_pins | origin, community, channel, seq (int64) | pairwise `by`, BSON datetime `at`, later than that of every pin already in the channel |
 | polls | origin, community, channel, seq (int64) | question, answers (1 to 10, each with int32 `id` from 1, `text` and optional `emoji`), boolean `multiple`, BSON datetime `endsAt`, optional BSON datetime `endedAt` before it, int64 `counts` for each answer, int64 `voters`. The message has the question as its content |
+| poll_votes | origin, community, channel, seq (int64), member | answers, one or more different int32 ids in ascending order, BSON datetime `at`. No row without answers |
 | message_reactions | origin, community, channel, seq (int64), member | emojis, 1 to 20 entries that each name another emoji. A member's row has `emoji` and BSON datetime `at`, oldest first. The row with an empty member has `emoji` and int64 `count`, the number of members' rows that name it, in the order of first use. No row without entries |
-| reaction_limits | origin, community, member | BSON datetime until, when the whole allowance is back |
-| forum_threads | origin, community, thread | channel, required visibility (`public` or `private`; legacy rows without it read as public), validated title, author, unique tags (at most 20), starterSeq, pinned/locked/archived booleans, createdOrder/activityOrder, BSON datetime createdAt/activityAt, nonnegative revision |
+| reaction_limits | origin, community, member | BSON datetime until, when the whole allowance for reactions, votes and interest in events is back |
+| forum_threads | origin, community, thread | channel, required visibility (`public` or `private`; legacy rows without it read as public), validated title, author, unique tags (at most 20), starterSeq, pinned/locked/archived booleans, createdOrder/activityOrder, BSON datetime createdAt/activityAt, nonnegative revision; a thread of a text channel can have int64 autoArchive (minutes) with BSON datetime archivesAt |
 | forum_messages | origin, community, thread, seq (int64) | pairwise author, validated content, BSON datetime createdAt and starter boolean; the starter must match the thread author and createdAt |
 | forum_nonces | origin, community, operation, target, author, nonce | lowercase SHA-256 request hash and canonical JSON response receipt; exact retries only |
 | outbox | origin, community, event, thread, plus message or revision where applicable | type, ordering, actor/actorGeneration, channel/thread, BSON datetime createdAt and event details; written in the same transaction as the matching audit row |
 | attachments | origin, community, attachment (`att-` plus lowercase SHA-256 hex) | channel, nonce, author, validated filename and content type, positive size, lowercase SHA-256 hex, either base64 data or `storage: object-v1`, BSON datetime createdAt, revoked boolean and `state`: `pending` until a message uses the file, then `attached`. Rows from older workers lack it and count as pending. A withdrawn file lacks nonce, filename, content type, data and `state`, and without object storage has only revoked |
+| private_audit_log | origin, community, entry | As in audit_log, always with the channel, and the thread as target. Kept as long. MongoDB creates the collection with the first entry |
+| thread_members | origin, community, member, channel, thread | Positive int64 generation of the membership, pairwise `by` (who added them), BSON datetime addedAt. Deleted when the member leaves the thread, and some time after they leave the community. Optional index on origin, community, thread and member |
 | thread_sources | origin, community, channel, seq | thread ID for the source message |
-| upgrades | origin, community, upgrade (the name of a step, now `attach-files`, `message-search` and `text-threads`) | int32 oldestWorker and BSON datetime appliedAt; later versions may add fields. Written once by `--upgrade` or `--init`. Every start requires `attach-files` |
+| webhooks | origin, community, webhook (`webhook-` and 32 hexadecimal digits) | channel, name of 1 to 80 characters, digest (32-byte generic binary, the SHA-256 of the token), pairwise creator, BSON datetime createdAt |
+| upgrades | origin, community, upgrade (the name of a step, now `attach-files`, `message-search`, `text-threads`, `message-mentions`, `thread-members` and `thread-auto-archive`) | int32 oldestWorker and BSON datetime appliedAt; later versions may add fields. Written once by `--upgrade` or `--init`. Every start requires `attach-files` |
+| attachment_dimensions | origin, community, attachment | int32 `width` and `height` of a picture, 1 to 16,384 each and at most 40,000,000 pixels. A picture without a row has no known dimensions |
 | attachment_nonces | origin, community, member, nonce | request hash and the attachment ID; exact retries only. The ID is a hash of the scope, member, nonce and request. Uploads from before this rule without `scoped` keep an ID made from their bytes |
 
 An active receipt contains the previous int64 generation and either `direct: true` or the digest. Retain inactive rows after departure so the canonical mapping remains reserved. A restore must never roll generations back. The adapter alone cannot distinguish a missing member after an incomplete restore from a first join.

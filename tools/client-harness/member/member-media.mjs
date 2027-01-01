@@ -135,7 +135,8 @@ export async function run({operators: [host], openSecond, ...first}) {
   const names = [png, note].map(sample => sample.name);
   host.rememberMedia(...names, large.name, ...queued.map(sample => sample.name));
   const mediaRow = client => client.page.locator(".ic-history li[id^='ic-post-']").filter({hasText: post});
-  const attach = member.page.getByLabel("Attach files", {exact: true});
+  // The host has polls, so the plus button opens a menu.
+  const attach = member.page.getByLabel("More message options", {exact: true});
   const send = button(member.page, "Send with attachments");
   const selected = () => member.page.getByRole("list", {name: "Selected attachments"}).locator("bdi").allTextContents();
   const complaint = member.page.getByRole("alert").filter({hasText: /Choose up to 2 nonempty files, each no larger than 1 MiB/});
@@ -143,7 +144,8 @@ export async function run({operators: [host], openSecond, ...first}) {
     const dialog = member.page.waitForEvent("filechooser");
     dialog.catch(() => {});
     await attach.click();
-    const picker = await dialog.catch(() => { throw new Error("Attach files must open the native file picker"); });
+    await member.page.getByRole("menuitem", {name: "Upload a File", exact: true}).click();
+    const picker = await dialog.catch(() => { throw new Error("Upload a File must open the native file picker"); });
     await picker.setFiles(samples);
   }
   async function openRoom(client) {
@@ -151,7 +153,7 @@ export async function run({operators: [host], openSecond, ...first}) {
     await client.eventually(() => client.rows.count(), 1, "The media room must start with just its anchor");
   }
   await Promise.all([openRoom(admin), openRoom(member)]);
-  await see(attach, "The signed-in member must be offered Attach files in the media room");
+  await see(attach, "The signed-in member must be offered the plus menu in the media room");
   for (const screen of [first, second]) {
     await watching(screen);
     await screen.client.page.clock.install();
@@ -185,9 +187,16 @@ export async function run({operators: [host], openSecond, ...first}) {
 
   const deny = (from, to) => host.deny(channel, String(from), String(to));
   const rights = async (write, offered, check = async () => {}) => live([second], write, isCatalog, directory, async () => {
-    await member.eventually(() => attach.count(), offered ? 1 : 0, "The attachment action must match current permissions");
+    // Where uploads are not allowed, the menu may still offer polls. The picker is there only for uploads.
+    await member.eventually(() => member.page.locator('.ic-composer input[type="file"]').count(), offered ? 1 : 0, "The attachment action must match current permissions");
     await check();
   }, {spread: 2000});
+  async function offers(expected) {
+    await attach.click();
+    assert.deepEqual(await member.menuItems(), expected, "The plus menu must match current permissions");
+    await member.closeMenu();
+  }
+  await offers(["Upload a File", "Create Poll"]);
   const attachBit = 1 << 15, viewBit = 1 << 10;
   await rights(() => deny(0, attachBit), false, async () => {
     assert.equal(await member.composer.innerText(), post, "Revoking only file uploads must leave the typed draft usable");
@@ -195,6 +204,7 @@ export async function run({operators: [host], openSecond, ...first}) {
   });
   await answer(await upload(note), 403, "The host must deny direct upload without ATTACH_FILES");
   await unchanged(beforeCount, "Revoked upload permission must not allow storage");
+  await offers(["Create Poll"]);
   await rights(() => deny(attachBit, 0), true);
   async function moderate(path, extra = {}) {
     const current = (await owner.directory()).members.find(row => row.id === target.id);

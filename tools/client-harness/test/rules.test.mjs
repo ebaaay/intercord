@@ -18,9 +18,11 @@ import {findLeaks, operatorData} from "../lib/leaks.mjs";
 import {lastRoutes, routes} from "../lib/guard.mjs";
 import {withLimit} from "../lib/limit.mjs";
 import {Assets, buildNumber, classify} from "../lib/network.mjs";
-import {loadScenarios, verdict} from "../lib/scenarios.mjs";
+import {readJson} from "../lib/operator.mjs";
+import {checkList, loadScenarios, partOf, verdict} from "../lib/scenarios.mjs";
 import {expectedWhileLeaving, fromPlugin, launchFailure, requireQuiet, requireSandbox} from "../lib/session.mjs";
 import {openTrap} from "../lib/trap.mjs";
+import {helpers, required as member} from "../member/index.mjs";
 import {diagnostics, required} from "../scenarios/index.mjs";
 
 test("only the app document and plain asset GETs may reach Discord", () => {
@@ -75,6 +77,8 @@ test("the scenario list and files must agree", async t => {
   const listed = [...required, ...diagnostics];
   const loaded = await loadScenarios(new URL("../scenarios/", import.meta.url), listed);
   assert.deepEqual(loaded.map(({name}) => name), listed);
+  // These import the client and identity fixtures, whose packages this test does without.
+  checkList(new URL("../member/", import.meta.url), member, helpers);
 
   const directory = await mkdtemp(join(tmpdir(), "harness-scenarios-"));
   t.after(() => rm(directory, {recursive: true, force: true}));
@@ -85,6 +89,31 @@ test("the scenario list and files must agree", async t => {
   await assert.rejects(loadScenarios(url, ["one", "empty", "gone"]), /gone has no file/);
   await assert.rejects(loadScenarios(url, ["one", "empty"]), /empty must export/);
   await assert.rejects(loadScenarios(url, ["one", "empty", "one"]), /listed twice/);
+  checkList(url, ["one"], ["empty"]);
+  assert.throws(() => checkList(url, ["one"], ["empty", "gone"]), /gone has no file/);
+});
+
+test("a read waits when the host says so, and a failure names the path and status", async () => {
+  const asked = async (...answers) => {
+    let count = 0;
+    const result = await readJson(async () => new Response(...answers[Math.min(count++, answers.length - 1)]), "/guild").catch(error => error.message);
+    return [result, count];
+  };
+  const early = ['{"retry_after": 0.05}', {status: 429}];
+  const begun = performance.now();
+  assert.deepEqual(await asked(early, early, ['{"id": "70"}']), [{id: "70"}, 3]);
+  assert.ok(performance.now() - begun >= 90, "Both waits must pass");
+  assert.deepEqual(await asked(early), ["/guild answered 429", 5]);
+  assert.deepEqual(await asked(["<html>", {status: 502}]), ["/guild answered 502", 1]);
+  assert.deepEqual(await asked([null, {status: 503}]), ["/guild answered 503", 1]);
+});
+
+test("the parts of a run hold every scenario once", () => {
+  for (const parts of [1, 2, 4, member.length]) {
+    const names = Array.from({length: parts}, (_, index) => partOf(member, `${index + 1}/${parts}`)).flat();
+    assert.deepEqual(names.sort(), [...member].sort());
+  }
+  for (const text of ["0/4", "5/4", "1", "1/0", "a/b", "1/4/4", `${member.length + 1}/${member.length + 1}`]) assert.throws(() => partOf(member, text), /--part/, text);
 });
 
 const role = {id: "71", name: "Owner"};

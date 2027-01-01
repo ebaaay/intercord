@@ -89,6 +89,7 @@ test("changes unfold as lines, and an unknown key is shown plainly", async () =>
         [{ action: 25, changes: [change("$add", undefined, "Mods", { aboutId: "mods" })] }, ["Added the role Mods"]],
         [{ action: 31, targetId: "mods", changes: [change("name", "Mod", "Mods"), change("hoist", false, true), change("permissions", "3", "2050")] },
             ["Changed the name from Mod to Mods", "Hoisted", "Granted: Send Messages", "Denied: Create Invite"]],
+        [{ action: 31, targetId: "mods", changes: [change("permissions", "0", String(1n << 43n | 1n << 30n))] }, ["Granted: Manage Expressions, Create Expressions"]],
         [{ action: 14, targetId: "general", changes: [change("allow", "1024", "0", { aboutId: "mods" }), change("deny", "0", "2048", { aboutId: "mods" })] },
             ["Denied for Mods: Send Messages", "Reset for Mods: View Channels"]],
         [{ action: 11, targetId: null, changes: [change("topic", "Old", undefined, { targetId: "general" }), change("parent_id", undefined, "top", { targetId: "gone" })] },

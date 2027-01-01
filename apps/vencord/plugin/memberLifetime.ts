@@ -3,6 +3,7 @@ import { membership } from "./api";
 import { keepIconsOf } from "./CommunityIcon";
 import { dropDrafts } from "./draftStore";
 import { forgetInvite, keepInvitesOf } from "./inviteCodes";
+import { dropAlerts, keepAlertsOf } from "./mentionNotice";
 import { forgetUnreadBadges, keepUnreadBadgesOf } from "./unreadBadge";
 
 // Undefined after logging out of Discord or switching the plugin off.
@@ -12,6 +13,7 @@ export function keepOnlyAccount(accountId?: string) {
     keepIconsOf(accountId);
     keepInvitesOf(accountId);
     keepUnreadBadgesOf(accountId);
+    keepAlertsOf(accountId);
 }
 
 // Ends the sign-in on this device, if there is one.
@@ -20,5 +22,6 @@ export async function forgetCommunity(address: string) {
     dropDrafts(place => place.address === address);
     forgetInvite(address);
     forgetUnreadBadges(address);
+    dropAlerts(undefined, address);
     await told;
 }

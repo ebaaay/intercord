@@ -17,13 +17,13 @@ pub(super) fn start(seed: &str, channel: &str, nonce: &str, source: Option<&str>
 }
 
 #[track_caller]
-fn ok(port: &mut Port, request: Value) -> Value {
+pub(super) fn ok(port: &mut Port, request: Value) -> Value {
     let answer = port.send(request);
     assert_eq!(answer["ok"], true, "{answer}");
     answer
 }
 
-fn setup(fixture: &Fixture) -> Port {
+pub(super) fn setup(fixture: &Fixture) -> Port {
     let mut port = Port::start(fixture);
     for (seed, member) in [("owner", OWNER), ("ann", ANN), ("bob", BOB)] {
         ok(&mut port, proof(member, seed, Some(0)));
@@ -31,7 +31,7 @@ fn setup(fixture: &Fixture) -> Port {
     port
 }
 
-fn resume_owner(port: &mut Port) {
+pub(super) fn resume_owner(port: &mut Port) {
     let mut request = proof(OWNER, &test_nonce(), None);
     request["session"] = json!(hash("owner"));
     ok(port, request);
@@ -53,7 +53,7 @@ fn rights_and_lifecycle() {
     ];
     for (channel, kind, bits) in rights {
         let list = channels.as_array_mut().unwrap();
-        let deny = (READ | SEND | CREATE | REPLY) & !bits;
+        let deny = (READ | SEND | CREATE | REPLY | 1 << 36) & !bits;
         list.push(json!({"id":channel,"type":kind,"name":channel,"position":list.len(),
             "overwrites":[{"type":"role","id":"everyone","allow":bits.to_string(),"deny":deny.to_string()}]}));
     }
@@ -100,18 +100,11 @@ fn rights_and_lifecycle() {
         start("owner", "help", &test_nonce(), Some("msg-1")),
         "invalid",
     );
-    port.reject(
-        forum_post_visibility(
-            "ann",
-            "public",
-            &test_nonce(),
-            "Private",
-            &[],
-            "Body",
-            "private",
-        ),
-        "invalid",
-    );
+    let private = |channel| {
+        let nonce = test_nonce();
+        forum_post_visibility("ann", channel, &nonce, "Private", &[], "Body", "private")
+    };
+    port.reject(private("public"), "denied");
     assert_eq!(
         port.send(forum_list("ann", "hidden")),
         port.send(forum_list("ann", "missing"))
@@ -370,10 +363,10 @@ fn a_list_page_reads_at_most_100_rows() {
         .run()
         .checked();
     super::upgrade::upgrade(&fixture);
-    assert_eq!(threads.list_indexes().run().checked().count(), 3);
+    assert_eq!(threads.list_indexes().run().checked().count(), 4);
 }
 
-fn measured(row: &Document, name: &str) -> i64 {
+pub(super) fn measured(row: &Document, name: &str) -> i64 {
     row.get_i64(name)
         .or_else(|_| row.get_i32(name).map(i64::from))
         .unwrap()

@@ -15,16 +15,18 @@ const revision = "d1ab63966a129f93577bf82f5279a573975331c7";
 const origin = "https://intercord.test";
 const types = {text: 0, voice: 2, category: 4, announcement: 5, forum: 15};
 // v1 and v10 share the worker's reads, so both could be wrong in the same way.
-// These values come from the fixture. Newest first: content, author, edited, reply target, deleted parent.
-const written = community => ({
+// These values come from the fixture. Newest first: content, author, edited, reply target, deleted parent,
+// pinned, mentioned people, mentioned roles, everyone.
+const written = (community, moderator) => ({
   general: [
-    ["Newest row", 1, false, null, false],
-    ["Edited reply", 0, true, "msg-2", true],
-    ["Live parent", 2, false, "msg-1", false],
-    ["A parent to keep in " + community, 0, false, null, false]
+    ["Newest row @everyone", 1, false, null, false, false, [], [], false],
+    ["Edited reply", 0, true, "msg-2", true, false, [], [], false],
+    ["Live parent", 2, false, "msg-1", false, true, [0], [], false],
+    [`<@${moderator}> <@&${scoped(community, "role", "badge")}> @everyone A parent to keep in ${community}`, 0, false, null, false,
+      false, [1], [scoped(community, "role", "badge")], true]
   ],
-  news: [["An announcement in " + community, 0, false, null, false]],
-  secret: [["Private history in " + community, 0, false, null, false]]
+  news: [["An announcement in " + community, 0, false, null, false, false, [], [], false]],
+  secret: [["Private history in " + community, 0, false, null, false, false, [], [], false]]
 });
 const order = ["general", "arcade", "news", "secret", "voice", "forum"];
 const newest = (a, b) => b.position - a.position;
@@ -61,7 +63,7 @@ function scoped(community, kind, local) {
 function person({id, discordId, username = id, global_name = null, avatar = null}) {
   return {id: discordId, username, global_name, avatar, discriminator: "0", intercord_id: id};
 }
-function checkHistory(rows, local, people, channel, guild, beforeDelete, ids) {
+function checkHistory(rows, local, people, community, channel, guild, beforeDelete, ids) {
   const authors = index(people);
   const messageIds = Object.fromEntries(rows.map(row => [row.intercord_id, row.id]));
   assert.equal(new Set(Object.values(messageIds)).size, rows.length, "Unique message IDs");
@@ -73,6 +75,12 @@ function checkHistory(rows, local, people, channel, guild, beforeDelete, ids) {
       [row.intercord_id, row.content, row.timestamp, row.edited_timestamp, row.author, row.channel_id, row.type],
       [message.id, message.content, message.createdAt, message.editedAt ?? null, person(authors[message.authorId]), channel, reply ? 19 : 0],
       "History order, content, timestamps, author and type"
+    );
+    const {everyone, members, roles} = message.mentions ?? {everyone: false, members: [], roles: []};
+    assert.deepEqual(
+      [row.pinned, row.mentions, row.mention_roles, row.mention_everyone],
+      [message.pinned ?? false, members.map(id => person(authors[id])), roles.map(id => scoped(community, "role", id)), everyone],
+      "Pins and mentions"
     );
     assert.deepEqual(row.message_reference, reply ? {
       type: 0, guild_id: guild, channel_id: channel, intercord_id: reply,
@@ -175,7 +183,7 @@ async function checkHost({port, community, tokens, parent, people: actors}, othe
   await read(host(), path("general"), 401);
   await read(host(other.tokens[0]), path("general"), 401);
   const stored = await read(host(tokens[0]), base + "/roles");
-  const truth = written(community);
+  const truth = written(community, actors[1].discordId);
   const ids = new Set([guildId, parent]);
 
   for (const [i, token] of tokens.entries()) {
@@ -206,13 +214,15 @@ async function checkHost({port, community, tokens, parent, people: actors}, othe
         assert.deepEqual(await signedIn(path(id) + "?limit=2&before=" + parent), missing, "A cursor must not change a refusal");
         continue;
       }
-      const legacy = await read(signedIn, base + "/channels/" + id + "/messages");
+      const legacy = await read(signedIn, base + "/channels/" + id + "/messages?with=pins,mentions");
       const local = legacy.messages.toReversed();
-      const check = rows => checkHistory(rows, local, people, scoped(community, "channel", id), guildId, parent, ids);
+      const check = rows => checkHistory(rows, local, people, community, scoped(community, "channel", id), guildId, parent, ids);
       const full = await read(signedIn, path(id));
       check(full);
-      assert.deepEqual(full.map(row => [row.content, actors.findIndex(({discordId}) => discordId === row.author.id), row.edited_timestamp !== null,
-        row.message_reference?.intercord_id ?? null, row.referenced_message === null]), truth[id], "History as the fixture wrote it");
+      const actor = user => actors.findIndex(({discordId}) => discordId === user.id);
+      assert.deepEqual(full.map(row => [row.content, actor(row.author), row.edited_timestamp !== null,
+        row.message_reference?.intercord_id ?? null, row.referenced_message === null,
+        row.pinned, row.mentions.map(actor), row.mention_roles, row.mention_everyone]), truth[id], "History as the fixture wrote it");
       if (plant && id === "general") {
         const wrong = structuredClone(full);
         wrong[0].content += " (planted)";
@@ -220,6 +230,9 @@ async function checkHost({port, community, tokens, parent, people: actors}, othe
         wrong[0] = full[0];
         wrong[1].message_reference.message_id = "1";
         assert.throws(() => check(wrong), /Reply target/);
+        wrong[1] = full[1];
+        wrong[3].mention_roles = [];
+        assert.throws(() => check(wrong), /Pins and mentions/);
       }
       assert.equal(directory.latest[id], full[0].intercord_id, "Directory latest message must match v10");
       latest[id] = full[0].id;
@@ -246,7 +259,7 @@ async function checkHost({port, community, tokens, parent, people: actors}, othe
       const wrong = structuredClone(guild);
       wrong.roles[0].hoist = !wrong.roles[0].hoist;
       assert.throws(() => check(wrong), /Stored role order/);
-      console.log("Member API rejected three planted answers: message content, reply target and role hoist");
+      console.log("Member API rejected four planted answers: message content, reply target, mentioned role and role hoist");
       plant = false;
     }
     const viewer = actors[i].discordId;

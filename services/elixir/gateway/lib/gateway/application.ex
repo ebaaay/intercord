@@ -28,6 +28,7 @@ defmodule Intercord.Gateway.Application do
             Intercord.Gateway.CommunityIcon,
             NoticeTurns,
             UnreadFeed,
+            Intercord.Gateway.ThreadFeed,
             LiveFrames,
             LiveFeed,
             Endpoint
