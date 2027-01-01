@@ -35,6 +35,26 @@ pub enum Reason {
     UnsupportedType,
     TooManyPixels,
     CannotDecode,
+    /// Only for a caller that asks for a still image.
+    Animated,
+}
+
+/// What the caller wants.
+#[derive(Clone, Copy, Debug)]
+pub struct Options {
+    /// The longest side of the result, from 1 to `MAX_THUMBNAIL`.
+    pub side: u32,
+    /// Refuse an animation instead of taking its first frame.
+    pub still: bool,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            side: MAX_THUMBNAIL,
+            still: false,
+        }
+    }
 }
 
 /// An image without its bytes. The sizes are those of the upright image.
@@ -52,9 +72,14 @@ pub struct Thumbnail {
     pub bytes: Vec<u8>,
 }
 
-/// Checks the size before it decodes a pixel. Nothing but pixels reaches the result.
+/// A thumbnail as large as it can be.
 pub fn thumbnail(input: &[u8]) -> Result<Thumbnail, Reason> {
-    if input.len() > MAX_INPUT {
+    make(input, Options::default())
+}
+
+/// Checks the size before it decodes a pixel. Nothing but pixels reaches the result.
+pub fn make(input: &[u8], options: Options) -> Result<Thumbnail, Reason> {
+    if input.len() > MAX_INPUT || !(1..=MAX_THUMBNAIL).contains(&options.side) {
         return Err(Reason::InvalidRequest);
     }
     let format = image::guess_format(input).map_err(|_| Reason::UnsupportedType)?;
@@ -64,6 +89,14 @@ pub fn thumbnail(input: &[u8]) -> Result<Thumbnail, Reason> {
         ImageFormat::WebP => "image/webp",
         _ => return Err(Reason::UnsupportedType),
     };
+    let animated = match format {
+        ImageFormat::WebP => webp::animated(input),
+        ImageFormat::Png => exif::png_part(input, b"acTL").is_some(),
+        _ => false,
+    };
+    if options.still && animated {
+        return Err(Reason::Animated);
+    }
 
     let frame = match format {
         ImageFormat::WebP => Some(webp::first_frame(input)?),
@@ -85,7 +118,7 @@ pub fn thumbnail(input: &[u8]) -> Result<Thumbnail, Reason> {
     }
     let orientation = match &frame {
         Some(frame) => frame.orientation,
-        None if format == ImageFormat::Png => exif::orientation(exif::in_png(input)),
+        None if format == ImageFormat::Png => exif::orientation(exif::png_part(input, b"eXIf")),
         None => exif::orientation(exif::in_jpeg(input)),
     };
     let mut image = DynamicImage::from_decoder(decoder).map_err(refusal)?;
@@ -99,7 +132,7 @@ pub fn thumbnail(input: &[u8]) -> Result<Thumbnail, Reason> {
     }
     let (width, height) = image.dimensions();
 
-    let mut small = shrink(image);
+    let mut small = shrink(image, options.side);
     small.apply_orientation(orientation);
     let (kind_out, bytes) = encode(&small).map_err(refusal)?;
     let (width, height) = match orientation {
@@ -143,9 +176,9 @@ fn refusal(error: ImageError) -> Reason {
     }
 }
 
-/// Fits the image into the largest thumbnail, as 8-bit RGB or, if it has transparency, RGBA.
+/// Makes the longest side at most `side`, as 8-bit RGB or, if it has transparency, RGBA.
 /// Smaller images keep their size.
-fn shrink(image: DynamicImage) -> DynamicImage {
+fn shrink(image: DynamicImage, side: u32) -> DynamicImage {
     let transparent = image.color().has_alpha();
     let mut image = if transparent {
         // Without this, invisible colors would bleed into the edges.
@@ -160,7 +193,7 @@ fn shrink(image: DynamicImage) -> DynamicImage {
     } else {
         image
     };
-    let (width, height) = fit(image.width(), image.height());
+    let (width, height) = fit(image.width(), image.height(), side);
     // Averaging whole blocks first is fast and needs little memory. The filter does the rest.
     if image.width() > 2 * width && image.height() > 2 * height {
         image = image.thumbnail_exact(2 * width, 2 * height);
@@ -187,12 +220,12 @@ fn shrink(image: DynamicImage) -> DynamicImage {
     DynamicImage::ImageRgba8(pixels)
 }
 
-fn fit(width: u32, height: u32) -> (u32, u32) {
+fn fit(width: u32, height: u32, most: u32) -> (u32, u32) {
     let longest = width.max(height);
-    if longest <= MAX_THUMBNAIL {
+    if longest <= most {
         return (width, height);
     }
-    let scale = |side: u32| ((side * MAX_THUMBNAIL + longest / 2) / longest).max(1);
+    let scale = |side: u32| ((side * most + longest / 2) / longest).max(1);
     (scale(width), scale(height))
 }
 

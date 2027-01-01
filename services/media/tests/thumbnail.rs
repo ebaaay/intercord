@@ -2,7 +2,7 @@ mod samples;
 
 use flate2::{write::ZlibEncoder, Compression};
 use image::{DynamicImage, GenericImageView, Rgba, RgbaImage};
-use intercord_media::{thumbnail, Reason, Thumbnail, MAX_INPUT, MAX_THUMBNAIL};
+use intercord_media::{make, thumbnail, Options, Reason, Thumbnail, MAX_INPUT, MAX_THUMBNAIL};
 use jpeg_encoder::ColorType;
 use samples::*;
 use std::io::Write;
@@ -358,6 +358,86 @@ fn an_unused_alpha_channel_is_dropped() {
     let (result, image) = check(&input);
     assert_eq!(result.info.kind, "image/jpeg");
     close(&corners(&image), &[RED, GREEN, BLUE, WHITE]);
+}
+
+#[test]
+fn makes_a_picture_as_small_as_asked() {
+    for side in [1, 128, 512] {
+        for format in [Format::Png, Format::Jpeg, Format::WebP] {
+            let options = Options { side, still: true };
+            let result = make(&photo(format, 800, 600), options).unwrap();
+            only_pixels(&result);
+            let image = image::load_from_memory(&result.bytes).unwrap();
+            assert_eq!(image.dimensions(), (side, (side * 3 / 4).max(1)));
+        }
+    }
+    // Smaller than without `side`, which is a limit of its own.
+    let options = Options {
+        side: 128,
+        still: true,
+    };
+    let middle = make(&photo(Format::Png, 300, 200), options).unwrap();
+    assert_eq!((middle.info.width, middle.info.height), (128, 85));
+    // Never larger than it was.
+    let small = make(
+        &photo(Format::Png, 8, 6),
+        Options {
+            side: 128,
+            still: true,
+        },
+    )
+    .unwrap();
+    assert_eq!((small.info.width, small.info.height), (8, 6));
+    for side in [0, 513] {
+        let options = Options { side, still: false };
+        let refused = make(&photo(Format::Png, 8, 6), options).unwrap_err();
+        assert_eq!(refused, Reason::InvalidRequest);
+    }
+}
+
+#[test]
+fn the_costliest_small_picture_stays_far_below_256_kib() {
+    // Noise with transparency, which no PNG can make smaller.
+    let mut seed = 1_u32;
+    let noise = RgbaImage::from_fn(128, 128, |_, _| {
+        Rgba([0; 4].map(|_: u8| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 24) as u8 | 1
+        }))
+    });
+    let input = encode(Format::Png, &noise.into(), None);
+    let result = make(
+        &input,
+        Options {
+            side: 128,
+            still: true,
+        },
+    )
+    .unwrap();
+    assert_eq!(result.info.kind, "image/png");
+    assert!(result.bytes.len() < 70_000, "{}", result.bytes.len());
+}
+
+#[test]
+fn refuses_an_animation_only_for_who_wants_a_still_image() {
+    let still = Options {
+        side: 128,
+        still: true,
+    };
+    for format in [Format::Png, Format::WebP] {
+        let moving = animated(format, 40, 40, [GREEN, BLUE]);
+        assert_eq!(make(&moving, still).unwrap_err(), Reason::Animated);
+        assert!(make(
+            &moving,
+            Options {
+                side: 128,
+                still: false
+            }
+        )
+        .is_ok());
+    }
+    // Transparency is another flag of the same byte.
+    assert!(make(&with_metadata(Format::WebP, 1), still).is_ok());
 }
 
 #[test]

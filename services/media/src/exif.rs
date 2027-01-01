@@ -67,13 +67,13 @@ pub fn in_jpeg(input: &[u8]) -> Option<&[u8]> {
 }
 
 /// The EXIF part of a PNG may stand before or after the pixels. The decoder sees only the former.
-pub fn in_png(input: &[u8]) -> Option<&[u8]> {
+pub fn png_part<'a>(input: &'a [u8], wanted: &[u8; 4]) -> Option<&'a [u8]> {
     let mut rest = input.get(8..)?;
     loop {
         let (length, tail) = rest.split_first_chunk::<4>()?;
         let (name, tail) = tail.split_first_chunk::<4>()?;
         let (data, tail) = tail.split_at_checked(u32::from_be_bytes(*length) as usize)?;
-        if name == b"eXIf" {
+        if name == wanted {
             return Some(data);
         }
         rest = tail.get(4..)?;

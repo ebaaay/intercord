@@ -35,6 +35,16 @@ defmodule Intercord.Gateway.ThumbnailsServiceTest do
     assert {:ok, ^photo} = Thumbnails.make(sample.("photo.jpg"), "m")
   end
 
+  test "makes a still picture as small as asked", %{sample: sample} do
+    on_exit(fn -> Thumbnails.put_sides(false) end)
+    probe = start_supervised!({Intercord.Gateway.ThumbnailSides, "the one from above"})
+    :sys.get_state(probe)
+    assert Thumbnails.sides?()
+    assert {:ok, %{width: 96, height: 128}} = Thumbnails.make(sample.("photo.jpg"), "m", %{side: 128})
+    assert Thumbnails.make(sample.("animated.webp"), "m", %{side: 128}) == {:error, {:refused, :animated}}
+    assert {:ok, _} = Thumbnails.make(sample.("animated.webp"), "m")
+  end
+
   test "serves nine callers in turn, one connection at a time", %{sample: sample} do
     photo = sample.("photo.jpg")
     tasks = for n <- 1..9, do: Task.async(fn -> Thumbnails.make(photo, n) end)

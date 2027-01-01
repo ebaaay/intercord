@@ -1,7 +1,7 @@
 defmodule Intercord.Gateway.ThumbnailsTest do
   use ExUnit.Case
 
-  alias Intercord.Gateway.Thumbnails
+  alias Intercord.Gateway.{Thumbnails, ThumbnailSides}
   import ExUnit.CaptureLog
 
   @ready ~s({"version":1,"status":"ready"})
@@ -72,6 +72,74 @@ defmodule Intercord.Gateway.ThumbnailsTest do
     assert Thumbnails.measure(@jpeg) == {"image/jpeg", 300, 200}
   end
 
+  # A service that knows `side` and `still`, or one from before them.
+  defp sized(newer) do
+    test = self()
+
+    service(fn socket, _ ->
+      :gen_tcp.send(socket, @ready)
+      {:ok, header} = :gen_tcp.recv(socket, 0, 5_000)
+      send(test, {:header, header})
+
+      if newer or header == ~s({"version":1}) do
+        {:ok, _} = :gen_tcp.recv(socket, 0, 5_000)
+        for frame <- [ok(@png), @png], do: :gen_tcp.send(socket, frame)
+      else
+        :gen_tcp.send(socket, ~s({"version":1,"status":"refused","reason":"invalid_request"}))
+      end
+
+      :gen_tcp.recv(socket, 0, 1_000)
+    end)
+  end
+
+  test "asks for a smaller still picture, and takes no larger one" do
+    sized(true)
+    assert {:ok, %{width: 300}} = Thumbnails.make(@image, "m", %{side: 300})
+    assert_receive {:header, ~s({"version":1,"side":300,"still":true})}
+    assert Thumbnails.make(@image, "m", %{side: 299}) == {:error, :no_result}
+    assert {:ok, _} = Thumbnails.make(@image, "m")
+    assert_receive {:header, ~s({"version":1})}
+  end
+
+  test "a service from before smaller pictures is found out" do
+    on_exit(fn -> Thumbnails.put_sides(false) end)
+    Thumbnails.put_sides(true)
+    sized(false)
+    probe = start_supervised!({ThumbnailSides, "/media"})
+    assert_receive {:header, ~s({"version":1,"side":1,"still":true})}
+    :sys.get_state(probe)
+    refute Thumbnails.sides?()
+    assert {:ok, _} = Thumbnails.make(@image, "m")
+  end
+
+  test "a service that makes smaller pictures is found, also if it starts later" do
+    on_exit(fn -> Thumbnails.put_sides(false) end)
+    pixel = <<0x89, "PNG\r\n", 0x1A, "\n", 13::32, "IHDR", 1::32, 1::32, 8, 0, 0, 0, 0>>
+    size = %{type: "image/png", width: 1, height: 1}
+
+    service(fn socket, number ->
+      if number > 1 do
+        :gen_tcp.send(socket, @ready)
+        for _ <- 1..2, do: {:ok, _} = :gen_tcp.recv(socket, 0, 5_000)
+        for frame <- [ok(pixel, %{thumbnail: size}), pixel], do: :gen_tcp.send(socket, frame)
+        :gen_tcp.recv(socket, 0, 1_000)
+      end
+    end, accept_ms: 50)
+
+    capture_log(fn ->
+      probe = start_supervised!({ThumbnailSides, "/media"})
+      :sys.get_state(probe)
+      refute Thumbnails.sides?()
+      send(probe, :ask)
+      :sys.get_state(probe)
+      assert Thumbnails.sides?()
+      stop_supervised!(ThumbnailSides)
+    end)
+
+    assert GenServer.start(ThumbnailSides, nil) == :ignore
+    refute Thumbnails.sides?()
+  end
+
   test "sends eight MiB, and refuses more or nothing without asking" do
     test = self()
     service(fn socket, _ -> send(test, {:size, byte_size(answer(socket, [ok(@png), @png]))}) end)
@@ -87,7 +155,7 @@ defmodule Intercord.Gateway.ThumbnailsTest do
   end
 
   test "names why the service refused an image" do
-    reasons = ~w(unsupported_type too_many_pixels cannot_decode)
+    reasons = ~w(unsupported_type too_many_pixels cannot_decode animated)
 
     service(fn socket, number ->
       reason = Enum.at(reasons, number - 1)

@@ -29,7 +29,8 @@ defmodule Intercord.Gateway.Thumbnails do
   @reasons %{
     "unsupported_type" => :unsupported_type,
     "too_many_pixels" => :too_many_pixels,
-    "cannot_decode" => :cannot_decode
+    "cannot_decode" => :cannot_decode,
+    "animated" => :animated
   }
 
   # The place in line, and how many may be in line already.
@@ -75,6 +76,9 @@ defmodule Intercord.Gateway.Thumbnails do
   `limits` can replace `turn_ms`, `accept_ms` and `result_ms` for this call. The
   answer says which of them ran out: `:busy`, `:unavailable` or `:no_result`.
 
+  `side` in them, from 1 to 512, asks for a still image of at most that many
+  pixels, and then an animation is refused. Use it only after `sides?/0`.
+
   `turn` runs when the place is free, with a function that asks the service, and
   returns the result. It can use what an earlier caller left instead. The next
   caller waits until it returns.
@@ -108,6 +112,15 @@ defmodule Intercord.Gateway.Thumbnails do
   catch
     :exit, _ -> {:error, :unavailable}
   end
+
+  @doc """
+  Whether the service can make a picture as small as asked. One from before that
+  refuses the request. `Intercord.Gateway.ThumbnailSides` finds it out.
+  """
+  def sides?, do: :persistent_term.get({__MODULE__, :sides}, false)
+
+  @doc false
+  def put_sides(able), do: :persistent_term.put({__MODULE__, :sides}, able)
 
   # The queue
 
@@ -200,7 +213,7 @@ defmodule Intercord.Gateway.Thumbnails do
     case accepted(config, now() + config.accept_ms) do
       {:ok, socket} ->
         try do
-          request(socket, bytes, now() + config.result_ms)
+          request(socket, bytes, config[:side], now() + config.result_ms)
         after
           :gen_tcp.close(socket)
         end
@@ -259,8 +272,12 @@ defmodule Intercord.Gateway.Thumbnails do
     end
   end
 
-  defp request(socket, bytes, deadline) do
-    with :ok <- :gen_tcp.send(socket, ~s({"version":1})),
+  # A service from before `side` takes only the first.
+  defp header(nil), do: ~s({"version":1})
+  defp header(side), do: ~s({"version":1,"side":#{side},"still":true})
+
+  defp request(socket, bytes, side, deadline) do
+    with :ok <- :gen_tcp.send(socket, header(side)),
          :ok <- :gen_tcp.send(socket, bytes),
          {:ok, frame} <- :gen_tcp.recv(socket, 0, remaining(deadline)),
          {:ok, %{"version" => 1} = answer} <- Jason.decode(frame) do
@@ -271,7 +288,7 @@ defmodule Intercord.Gateway.Thumbnails do
 
         %{"status" => "ok", "original" => original, "thumbnail" => thumbnail, "length" => length}
         when map_size(answer) == 5 and length in 1..@max_thumbnail ->
-          receive_thumbnail(socket, original, thumbnail, length, deadline)
+          receive_thumbnail(socket, original, thumbnail, length, side || @max_side, deadline)
 
         _ ->
           {:error, :no_result}
@@ -282,11 +299,11 @@ defmodule Intercord.Gateway.Thumbnails do
   end
 
   # A decoder that a hostile image has taken over could say anything here.
-  defp receive_thumbnail(socket, original, thumbnail, length, deadline) do
+  defp receive_thumbnail(socket, original, thumbnail, length, side, deadline) do
     with {:ok, original} <- original(original),
          %{"type" => type, "width" => width, "height" => height} when map_size(thumbnail) == 3 <-
            thumbnail,
-         true <- width in 1..@max_side and height in 1..@max_side,
+         true <- width in 1..side and height in 1..side,
          :ok <- :inet.setopts(socket, packet_size: length),
          {:ok, bytes} when byte_size(bytes) == length <-
            :gen_tcp.recv(socket, 0, remaining(deadline)),

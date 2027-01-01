@@ -1,7 +1,7 @@
 //! Makes one thumbnail, then exits. See README.md for the protocol and the limits.
 #![forbid(unsafe_code)]
 
-use intercord_media::{thumbnail, Info, Reason, Thumbnail, MAX_INPUT};
+use intercord_media::{make, Info, Options, Reason, Thumbnail, MAX_INPUT, MAX_THUMBNAIL};
 use serde::{Deserialize, Serialize};
 use std::{
     io::{self, Read, Write},
@@ -18,6 +18,14 @@ const PROCESS_TIME: Duration = Duration::from_secs(10);
 #[serde(deny_unknown_fields)]
 struct Request {
     version: u8,
+    #[serde(default = "largest")]
+    side: u32,
+    #[serde(default)]
+    still: bool,
+}
+
+fn largest() -> u32 {
+    MAX_THUMBNAIL
 }
 
 #[derive(Serialize)]
@@ -64,7 +72,7 @@ fn main() -> process::ExitCode {
         thread::sleep(PROCESS_TIME);
         process::exit(3);
     });
-    match serve(&mut io::stdin().lock(), &mut io::stdout().lock(), thumbnail) {
+    match serve(&mut io::stdin().lock(), &mut io::stdout().lock(), make) {
         Ok(()) => process::ExitCode::SUCCESS,
         Err(_) => process::ExitCode::FAILURE,
     }
@@ -74,14 +82,14 @@ fn main() -> process::ExitCode {
 fn serve(
     input: &mut impl Read,
     output: &mut impl Write,
-    thumbnail: fn(&[u8]) -> Result<Thumbnail, Reason>,
+    make: fn(&[u8], Options) -> Result<Thumbnail, Reason>,
 ) -> io::Result<()> {
     answer(output, Outcome::Ready)?;
     output.flush()?;
     let result = match read_request(input)? {
         // A decoder that panics has met a broken image.
-        Some(image) => {
-            panic::catch_unwind(|| thumbnail(&image)).unwrap_or(Err(Reason::CannotDecode))
+        Some((options, image)) => {
+            panic::catch_unwind(|| make(&image, options)).unwrap_or(Err(Reason::CannotDecode))
         }
         None => Err(Reason::InvalidRequest),
     };
@@ -106,12 +114,19 @@ fn serve(
 }
 
 /// `None` is a request that breaks the protocol. It is refused before its image is read.
-fn read_request(input: &mut impl Read) -> io::Result<Option<Vec<u8>>> {
+fn read_request(input: &mut impl Read) -> io::Result<Option<(Options, Vec<u8>)>> {
     let Some(header) = read_frame(input, MAX_HEADER)? else {
         return Ok(None);
     };
     match serde_json::from_slice::<Request>(&header) {
-        Ok(request) if request.version == VERSION => read_frame(input, MAX_INPUT),
+        Ok(Request {
+            version: VERSION,
+            side: side @ 1..=MAX_THUMBNAIL,
+            still,
+        }) => {
+            let image = read_frame(input, MAX_INPUT)?;
+            Ok(image.map(|image| (Options { side, still }, image)))
+        }
         _ => Ok(None),
     }
 }
@@ -149,7 +164,7 @@ mod tests {
         write_frame(&mut request, br#"{"version":1}"#).unwrap();
         write_frame(&mut request, b"image").unwrap();
         let mut output = Vec::new();
-        serve(&mut &request[..], &mut output, |_| panic!("decoder")).unwrap();
+        serve(&mut &request[..], &mut output, |_, _| panic!("decoder")).unwrap();
         let output = String::from_utf8_lossy(&output);
         assert!(output.contains(r#""status":"ready""#));
         assert!(output.ends_with(r#""reason":"cannot_decode"}"#));

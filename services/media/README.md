@@ -10,7 +10,7 @@
 - **Size.** It reads the announced size first and refuses an image that is too large before it decodes a pixel. A WebP announces two sizes, for the canvas and for the image on it. Both count, and they must match.
 - **Output.** At most 512 by 512 pixels, never larger than the original. JPEG, or PNG if the image has transparency.
 - **Metadata.** The thumbnail is written from pixels alone. EXIF, GPS positions, color profiles, comments and data after the image are gone. So are colors behind full transparency, if the file says that it has transparency. Photos are turned upright first.
-- **Animations.** Only the first frame.
+- **Animations.** Only the first frame, or a refusal if the caller wants a still image.
 
 | Limit | Value |
 | --- | --- |
@@ -30,10 +30,16 @@ First the program sends this frame, before it reads anything:
 {"version": 1, "status": "ready"}
 ```
 
-The caller waits for it and then sends the request, which is two frames. The first has at most 256 bytes and exactly this content. The second is the image.
+The caller waits for it and then sends the request, which is two frames. The first has at most 256 bytes. The second is the image.
 
 ```json
 {"version": 1}
+```
+
+Two more fields can stand in the first frame. `side` is the longest side of the result, from 1 to 512. Without it, it is 512. With `"still": true`, an animated PNG or WebP is refused instead of becoming its first frame. A program from before these fields refuses them as `invalid_request`.
+
+```json
+{"version": 1, "side": 128, "still": true}
 ```
 
 The result is one JSON frame. After `ok`, one more frame carries exactly `length` bytes, the thumbnail.
@@ -46,7 +52,7 @@ The result is one JSON frame. After `ok`, one more frame carries exactly `length
 {"version": 1, "status": "refused", "reason": "too_many_pixels"}
 ```
 
-Both sizes are those of the upright image. The reasons are `invalid_request`, `unsupported_type`, `too_many_pixels` and `cannot_decode`.
+Both sizes are those of the upright image. The reasons are `invalid_request`, `unsupported_type`, `too_many_pixels`, `cannot_decode` and, only if the request asks for a still image, `animated`.
 
 ### What the caller must do
 
@@ -59,7 +65,7 @@ Both sizes are those of the upright image. The reasons are `invalid_request`, `u
   | `ready` | 5 seconds after connecting | Wait 100 milliseconds and connect again, for 20 seconds in all, because an abandoned request can hold the only place for 10. Then report the unit as unavailable |
   | Full result | 20 seconds after `ready` | Try this image once more, 5 minutes later. Then give up on it |
 
-- **Treat the result as hostile.** A broken decoder could be made to say anything. Refuse a JSON frame above 512 bytes and a thumbnail above 1,100,000 bytes. Accept only `image/jpeg` and `image/png`, check that the first bytes agree, and that both sides are between 1 and 512.
+- **Treat the result as hostile.** A broken decoder could be made to say anything. Refuse a JSON frame above 512 bytes and a thumbnail above 1,100,000 bytes. Accept only `image/jpeg` and `image/png`, check that the first bytes agree, and that both sides are between 1 and 512, or the side that it asked for.
 - **Do not take `ok` for undamaged.** A damaged or cut JPEG can give a gray or garbled picture, as in browsers.
 
 ## Install

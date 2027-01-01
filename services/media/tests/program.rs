@@ -79,6 +79,24 @@ fn answers_with_a_description_and_the_thumbnail() {
 }
 
 #[test]
+fn answers_with_a_still_picture_of_the_asked_size() {
+    let ask = |image: &[u8]| {
+        [
+            frame(br#"{"version":1,"side":128,"still":true}"#),
+            frame(image),
+        ]
+        .concat()
+    };
+    let output = send(&ask(&photo(Format::Jpeg, 800, 600)));
+    let image = image::load_from_memory(frames(&output)[2]).unwrap();
+    assert_eq!((image.width(), image.height()), (128, 96));
+    refused(
+        &ask(&animated(Format::Png, 40, 40, [[0; 3], [255; 3]])),
+        "animated",
+    );
+}
+
+#[test]
 fn refuses_what_breaks_the_protocol() {
     let image = frame(&photo(Format::Png, 8, 8));
     let long = [&b"{\"version\":1"[..], &[b' '; 256], b"}"].concat();
@@ -91,6 +109,10 @@ fn refuses_what_breaks_the_protocol() {
         br#"{"version":1,"type":"image/png"}"#,
         br#"{"version":1,"version":1}"#,
         br#"{"version":1} {}"#,
+        br#"{"version":1,"side":0}"#,
+        br#"{"version":1,"side":513}"#,
+        br#"{"version":1,"side":null}"#,
+        br#"{"version":1,"still":1}"#,
         b"\x89PNG\r\n\x1a\n",
         &long,
     ] {

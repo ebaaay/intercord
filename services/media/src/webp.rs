@@ -16,6 +16,11 @@ pub struct Frame {
 const ANIMATION: u8 = 0x02;
 const ALPHA: u8 = 0x10;
 
+/// Whether the file says that it is an animation, which also is how browsers decide.
+pub fn animated(input: &[u8]) -> bool {
+    matches!(input, [_, _, _, _, _, _, _, _, _, _, _, _, b'V', b'P', b'8', b'X', _, _, _, _, flags, ..] if flags & ANIMATION != 0)
+}
+
 pub fn first_frame(input: &[u8]) -> Result<Frame, Reason> {
     let broken = Reason::CannotDecode;
     let header = input.first_chunk::<12>().ok_or(broken)?;
