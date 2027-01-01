@@ -94,6 +94,9 @@ export async function resolveCommunity(address: string, getJson: GetJson) {
         }
         forumPagination = { version: 1 };
     }
+    // Private threads bring public ones in text channels with them, and both need pages.
+    const capable = (name: string) => record(metadata) && record(metadata[name]) && metadata[name].version === 1 && Object.keys(metadata[name]).length === 1;
+    const privateThreads = !!memberDirectory && !!forumPagination && capable("privateThreads");
     // An unknown version hides the invite screens. The rest still works.
     let invites: { version: 1; } | undefined;
     if (record(metadata) && record(metadata.invites) && metadata.invites.version === 1 &&
@@ -131,6 +134,8 @@ export async function resolveCommunity(address: string, getJson: GetJson) {
             Object.keys(metadata.memberPins).length === 1 && { memberPins: { version: 1 as const } },
         ...memberMessageActions && record(metadata) && record(metadata.memberPolls) && metadata.memberPolls.version === 1 &&
             Object.keys(metadata.memberPolls).length === 1 && { memberPolls: { version: 1 as const } },
+        ...privateThreads && { privateThreads: { version: 1 as const } },
+        ...privateThreads && capable("privateThreadNotices") && { privateThreadNotices: { version: 1 as const } },
         // Names come only with the member directory.
         ...memberMentions && { memberMentions: { version: 1 as const } }, ...memberMentionCounts && { memberMentionCounts: { version: 1 as const } },
         ...memberMessageReactions && { memberMessageReactions },
