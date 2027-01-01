@@ -4,6 +4,10 @@ import type { VoiceTurn } from "./voiceSignal";
 
 export interface VoicePlayback {
     setSilent(silent: boolean): void;
+    /** From 0 to 1. */
+    setVolume(volume: number): void;
+    /** An ID of Chromium's, or an empty one for the system's default. */
+    setSpeaker(deviceId: string): void;
     stop(): void;
 }
 
@@ -37,6 +41,9 @@ export function playVoice(track: MediaStreamTrack): VoicePlayback {
     void element.play().catch(() => {});
     return {
         setSilent(silent) { element.muted = silent; },
+        setVolume(volume) { element.volume = volume; },
+        // If that fails, the sound stays where it is.
+        setSpeaker(deviceId) { if (deviceId !== element.sinkId) void element.setSinkId(deviceId).catch(() => {}); },
         stop() {
             element.muted = true;
             element.pause();
