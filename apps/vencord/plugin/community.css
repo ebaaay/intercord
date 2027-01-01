@@ -2187,3 +2187,80 @@ span.ic-emoji {
 .ic-joining-buttons > span {
     flex: 1;
 }
+
+.ic-requirements {
+    display: grid;
+    gap: 6px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.ic-requirements > li::before {
+    display: inline-block;
+    width: 20px;
+    color: var(--text-feedback-critical, #fa777c);
+    content: "✕" / "";
+}
+
+.ic-requirements > li[data-met="true"]::before {
+    color: var(--text-feedback-positive, #43b581);
+    content: "✓" / "";
+}
+
+.ic-channel-picker {
+    display: grid;
+    gap: 8px;
+}
+
+.ic-channel-picker > ul {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.ic-channel-picker li {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+    padding-inline-start: 10px;
+    border-radius: var(--radius-sm, 8px);
+    background: var(--background-surface-higher, #34363c);
+    overflow-wrap: anywhere;
+}
+
+.ic-channel-picker li > button {
+    padding: 6px 8px;
+    background: none;
+    color: var(--text-muted);
+}
+
+.ic-channel-picker select {
+    flex: 1 1 200px;
+    min-width: 0;
+}
+
+.ic-answer-editor {
+    display: grid;
+    gap: 12px;
+    padding: 12px;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm, 8px);
+}
+
+.ic-answer-editor > .ic-channel-buttons {
+    align-items: center;
+}
+
+.ic-answer-editor > .ic-channel-buttons > span:empty {
+    flex: 1;
+}
+
+.ic-answer-emoji-field :is(img, .ic-emoji) {
+    width: 28px;
+    height: 28px;
+}

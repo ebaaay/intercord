@@ -4,6 +4,7 @@ import { BansPage } from "./BansPage";
 import { ChannelsPage } from "./ChannelsPage";
 import { CommunityOverview } from "./CommunityOverview";
 import { EmojiPage } from "./EmojiPage";
+import { OnboardingPage } from "./OnboardingPage";
 import { RolesPage } from "./RolesPage";
 import type { SettingsSection } from "./SettingsParts";
 
@@ -19,6 +20,8 @@ export const settingsSections: SettingsSection[] = [
         id: "emoji", label: "Emoji", page: EmojiPage, closeOnRevoke: true,
         offered: server => !!server.expressions?.emoji && !!(server.can?.createExpressions || server.can?.manageExpressions)
     },
+    // The unsaved text stays to be copied if the right goes.
+    { id: "onboarding", label: "Onboarding", page: OnboardingPage, offered: server => !!server.onboarding && !!server.can?.manageCommunity && !!server.can.editRoles },
     { id: "automod", label: "AutoMod", page: AutoModPage, offered: server => !!server.autoModeration && !!server.can?.manageCommunity },
     { id: "bans", label: "Bans", page: BansPage, offered: server => !!server.can?.ban },
     { id: "audit-log", label: "Audit Log", page: AuditLogPage, closeOnRevoke: true, offered: server => !!server.auditLog && !!server.can?.viewAuditLog }

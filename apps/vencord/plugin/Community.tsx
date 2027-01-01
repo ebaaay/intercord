@@ -509,7 +509,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
     const loaded = !!server;
     useEffect(() => {
         if (!session || !visible.current) return;
-        const source = settings.current = createSettingsSource(session, visible.current, () => refreshDirectory.current(), address, () => emojiList.current);
+        const source = settings.current = createSettingsSource(session, visible.current, () => refreshDirectory.current(), address, () => emojiList.current, () => onboardingState.current);
         const withdraw = [offerSettings(address, source), offerModeration(ids, source), offerOwnership(ids, {
             source, agreed, current: () => shownOwnership.current,
             changed() {

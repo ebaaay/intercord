@@ -14,6 +14,7 @@ import { Modal, openModal, useEffect, useMemo, useRef, useState } from "@webpack
 import { CommunityIcon } from "./CommunityIcon";
 import type { EmojiList } from "./emojiList";
 import type { MemberVisit } from "./Membership";
+import type { OnboardingState } from "./onboardingState";
 import type { Directory } from "./room";
 import type { SettingsTarget } from "./SettingsParts";
 import { settingsSections } from "./settingsSections";
@@ -28,14 +29,17 @@ export interface SettingsSource {
     refresh: () => void;
     // The custom emoji and the pictures of role icons. Only on hosts with one of them.
     expressions: () => EmojiList | undefined;
+    // Only on hosts with onboarding.
+    onboarding: () => OnboardingState | undefined;
 }
 
-export function createSettingsSource(session: MemberVisit, server: Directory, refresh: () => void, address?: string, expressions: SettingsSource["expressions"] = () => undefined) {
+export function createSettingsSource(session: MemberVisit, server: Directory, refresh: () => void, address?: string, expressions: SettingsSource["expressions"] = () => undefined,
+    onboarding: SettingsSource["onboarding"] = () => undefined) {
     const listeners = new Set<() => void>();
     let current = server;
     let ended = false;
     return {
-        session, address, refresh, expressions, current: () => current, ended: () => ended,
+        session, address, refresh, expressions, onboarding, current: () => current, ended: () => ended,
         subscribe(changed: () => void) {
             listeners.add(changed);
             return () => { listeners.delete(changed); };
