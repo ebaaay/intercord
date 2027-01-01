@@ -15,6 +15,10 @@ on:
       - deploy/coturn/**
       - deploy/intercord-turn*
       - apps/vencord/plugin/**/*[Vv]oice*
+      - apps/vencord/plugin/desktopMembership.ts
+      - apps/vencord/plugin/memberRoute.ts
+      - deploy/web/community.conf
+      - deploy/web/nginx.conf
   push:
     branches: [main]
     paths:
@@ -28,6 +32,10 @@ on:
       - deploy/coturn/**
       - deploy/intercord-turn*
       - apps/vencord/plugin/**/*[Vv]oice*
+      - apps/vencord/plugin/desktopMembership.ts
+      - apps/vencord/plugin/memberRoute.ts
+      - deploy/web/community.conf
+      - deploy/web/nginx.conf
 
 permissions:
   contents: read
@@ -76,10 +84,17 @@ jobs:
         run: bash run.sh --prove
       - name: Kill a running harness
         run: bash cleanup-test.sh
+  # The groups of tools/voice-it/lib/checks.mjs with every part real, side by side. Started by hand, this also breaks one
+  # thing for each check.
   real-client:
-    name: Real client, gateway and SFU (milestone 15 not accepted yet)
+    name: Real parts, ${{ matrix.group }} ${{ matrix.prove }}
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [calls, access, room, lease, restarts, network, long]
+        prove: ${{ github.event_name == 'workflow_dispatch' && fromJSON('["", "--prove"]') || fromJSON('[""]') }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       RUSTUP_TOOLCHAIN: '1.96.0'
       CARGO_INCREMENTAL: '0'
@@ -107,11 +122,48 @@ jobs:
           echo "edaa3ca6b02ee9f48b980fbd435b463701dc24a881bd071739241d4aadafa9fa  mongo.tgz" | sha256sum --check
           tar -xzf mongo.tgz --strip-components=2 "$name/bin/mongod"
           echo "INTERCORD_TEST_MONGOD=$PWD/mongod" >> "$GITHUB_ENV"
-      - name: Install the tools of the relay
+      # The sandbox takes the deployed configuration of the relay and of the web server, and each group brings its own nginx.
+      - name: Install the tools of the relay and the web server
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -qq --no-install-recommends nftables
+          sudo apt-get install -qq --no-install-recommends nftables nginx-light
+          sudo systemctl disable --now nginx
+      - name: Load the network delay module
+        run: |
+          sudo modprobe sch_netem || {
+            sudo apt-get install -y -qq "linux-modules-extra-$(uname -r)"
+            sudo modprobe sch_netem
+          }
       # Ubuntu blocks unprivileged user namespaces by default. This runner is thrown away afterwards.
       - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-      - name: Run the plugin's client code against the real host. This does NOT accept milestone 15
-        run: bash tools/voice-it/real-client.sh
+      - name: Run one group of checks
+        env:
+          VOICE_IT_RESULTS: ${{ runner.temp }}/results
+          VOICE_IT_TIMEOUT: '1500'
+        run: bash tools/voice-it/real-client.sh ${{ matrix.prove }} ${{ matrix.group }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !matrix.prove }}
+        with:
+          name: voice-${{ matrix.group }}
+          path: ${{ runner.temp }}/results
+          retention-days: 7
+  acceptance:
+    name: All groups together (milestone 15 not accepted yet)
+    needs: real-client
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: results
+          pattern: voice-*
+          merge-multiple: true
+      # Without the flag this fails as long as a check is missing.
+      - run: node tools/voice-it/lib/verdict.mjs --acceptance --allow-not-implemented results/*.jsonl
