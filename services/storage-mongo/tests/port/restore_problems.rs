@@ -551,6 +551,8 @@ fn other_problems_stay_refused() {
         "invite_revoked",
         "ownership_transfer_receipt",
         "reactions_removed",
+        // Of a role that was deleted since.
+        "role_icon_changed",
         // The one whose webhook went with its channel.
         "webhook_changed",
     ];

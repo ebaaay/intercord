@@ -31,6 +31,10 @@ use std::{
 type Problem = (&'static str, &'static str);
 
 const LAST_ICON: &str = "not the picture of the last change, so changed by hand or lost";
+const LAST_ROLE_ICON: &str =
+    "not the icon of the last change, so changed by hand, lost or removed \
+    with its role";
+const OTHER_ROLE_ICON: &str = "a replaced role icon that no change set";
 const LAST_SAVE: &str = "values that differ from the last save, so changed by hand or damaged";
 const NOT_DESCRIBED: &str = "changes that the audit history does not describe, so roles and \
     channels were not compared with it";
@@ -43,6 +47,9 @@ impl Survey<'_> {
             self.note(collection, what);
         }
         for (collection, what) in self.set_by_hand().into_iter().chain(self.other_icon()) {
+            self.note(collection, what);
+        }
+        for (collection, what) in self.other_role_icons() {
             self.note(collection, what);
         }
         for _ in self.single_changes()..self.role_changes.len() {
@@ -71,6 +78,7 @@ impl Survey<'_> {
             self.settings(),
             self.icon(),
             self.emojis(),
+            self.role_icons(),
             self.automod(),
             self.roles(),
             self.people(),
@@ -98,10 +106,12 @@ impl Survey<'_> {
     pub(in crate::worker) fn holes(&self) -> Vec<Problem> {
         const HOLES: &[Problem] = &[
             ("audit", OTHER_ICON),
+            ("audit", OTHER_ROLE_ICON),
             ("community_icons", LAST_ICON),
             ("community_settings", LAST_SAVE),
             ("messages", NO_TOMBSTONE),
             ("role_config", NOT_DESCRIBED),
+            ("role_icons", LAST_ROLE_ICON),
         ];
         let noted = |hole: &&Problem| self.notes.contains_key(*hole);
         let mut holes: Vec<_> = HOLES.iter().filter(noted).copied().collect();
@@ -342,6 +352,44 @@ impl Survey<'_> {
             }
         }
         problems
+    }
+
+    /// As `icon`, for each role.
+    fn role_icons(&self) -> Vec<Problem> {
+        let problem = ("audit", "changes of role icons that are missing");
+        let unknown = self.role_icons.iter().filter(|(role, icon)| {
+            let mut changes = self.role_icon_changes.get(*role).into_iter().flatten();
+            !changes.any(|(_, [_, to])| to.as_ref() == Some(*icon))
+        });
+        unknown.map(|_| problem).collect()
+    }
+
+    /// As `other_icon`, for each role. A deleted role has no icon.
+    fn other_role_icons(&self) -> Vec<Problem> {
+        let mut found = Vec::new();
+        let Some(config) = &self.config else {
+            return found;
+        };
+        let exists = |id: &String| config.roles.iter().any(|role| role.id == *id);
+        for _ in self.role_icons.keys().filter(|role| !exists(role)) {
+            found.push((
+                "role_icons",
+                "icons that an older worker left when it deleted their role",
+            ));
+        }
+        for (role, changes) in &self.role_icon_changes {
+            let set: HashSet<_> = changes.iter().map(|(_, [_, to])| to).collect();
+            let mut replaced = changes.iter().map(|(_, [from, _])| from);
+            if replaced.any(|icon| icon.is_some() && !set.contains(icon)) {
+                found.push(("audit", OTHER_ROLE_ICON));
+            }
+            let last = changes.iter().max_by_key(|(at, _)| at);
+            let differs = last.is_some_and(|(_, [_, to])| to.as_ref() != self.role_icons.get(role));
+            if differs && exists(role) && !self.unread("role_icons") {
+                found.push(("role_icons", LAST_ROLE_ICON));
+            }
+        }
+        found
     }
 
     /// Every save has its receipt. Rules that are lost would let everything pass.
