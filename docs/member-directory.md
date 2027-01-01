@@ -75,7 +75,7 @@ With `"threadRights": {"version": 1}` in the metadata, `?threadRights=true` adds
 
 They do not say whether a thread is locked, and whoever started a thread may close it without `canManageThreads`. A host without the capability answers 404 to `threadRights=true`.
 
-Each role also has `icon`, the hash of a picture, and `emoji`, a Unicode emoji. At least one of them is null. [Role icons](expressions.md#role-icons) says where the picture is. A gateway sends them if the metadata has `memberEmoji`.
+Each role also has `icon`, the hash of a picture, and `emoji`, a Unicode emoji. At least one of them is null. [Role icons](expressions.md#role-icons) says where the picture is. A gateway sends them if the metadata has `memberRoleIcons`.
 
 `can` says what the host accepts from this member today. It helps a client decide which controls to show. The host checks every change again.
 

@@ -324,7 +324,9 @@ defmodule Intercord.Gateway.Member.EmojiTest do
       ping = %{origin: config.origin, communityId: id(), direct: false}
       answer(%{"op" => "ping"}, Map.merge(ping, capabilities))
       answer(%{"op" => "settings"}, %{name: "Retro", branding: %{version: 1}})
-      json_response(Task.await(task), 200)["memberEmoji"]
+      metadata = json_response(Task.await(task), 200)
+      assert metadata["memberEmoji"] == metadata["memberRoleIcons"]
+      metadata["memberEmoji"]
     end
 
     api = %{discordApi: %{version: 1, guildId: "123"}}

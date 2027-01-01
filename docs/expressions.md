@@ -57,3 +57,12 @@ A role can have a picture or one Unicode emoji, never both. The storage worker
   picture, under the same rules as that of an emoji. `{role}` is the ID from the
   directory, `intercord_id` in Discord's form. A hash that is not the one of the
   role's present icon answers 404, as an unknown role does.
+- `PATCH /api/v10/guilds/{guild}/roles/{role}` changes the icon, with the role's
+  ID in Discord's form. `icon` is an upload as for an emoji, or null.
+  `unicode_emoji` is an emoji, or null. A new one of either kind replaces the
+  other. Null removes only its own kind. The answer is the role. Any other field
+  is refused with 400, because names, colors and permissions are changed through
+  the routes of the roles page.
+- Whoever may rename the role can change its icon, as the worker decides, before
+  and after the picture is cleaned. An unknown role answers 404 with code 10011.
+- `memberRoleIcons` in the metadata has the same form as `memberEmoji`.

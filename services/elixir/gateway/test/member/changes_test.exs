@@ -28,6 +28,7 @@ defmodule Intercord.Gateway.Member.ChangesTest do
     {"POST", {:discord, "guilds/:id/emojis"}, :keeps_voice},
     {"PATCH", {:discord, "guilds/:id/emojis/:id"}, :keeps_voice},
     {"DELETE", {:discord, "guilds/:id/emojis/:id"}, :keeps_voice},
+    {"PATCH", {:discord, "guilds/:id/roles/:id"}, :keeps_voice},
     {"PUT", {:community, "/automod"}, :keeps_voice},
     {"POST", {:community, "/channel-settings"}, :keeps_voice},
     {"PATCH", {:community, "/channel-settings/:id"}, :channels},
@@ -81,7 +82,7 @@ defmodule Intercord.Gateway.Member.ChangesTest do
   end
 
   defp url({:community, path}), do: community() <> url(path)
-  defp url({:discord, path}), do: "/api/v10/" <> String.replace(path, ":id", "123")
+  defp url({:discord, path}), do: "/api/v10/" <> (path |> String.replace("guilds/:id", "guilds/9") |> String.replace(":id", "123"))
 
   defp url(path) do
     for {part, id} <- [
@@ -218,6 +219,10 @@ defmodule Intercord.Gateway.Member.ChangesTest do
     asked = [active(me)]
 
     user = %{id: "1", username: me, global_name: nil, avatar: nil, discriminator: "0", intercord_id: me}
+    helper = %{id: "helper", discordId: "123", name: "Helper", position: 1, color: nil, hoist: false,
+               permissions: "0", editable: true, icon: nil, emoji: nil}
+    everyone = %{helper | id: "everyone", discordId: "9", position: 0}
+    icons = %{roles: [helper, everyone], own: "0"}
     emojis = %{emojis: [%{id: "123", name: "retro", animated: false}], canAdd: true, me: user}
     reacted = %{changed: true, reactions: [%{emoji: "👍", count: 1, me: true}]}
     reactions = "/channels/:id/messages/:id/reactions"
@@ -257,6 +262,8 @@ defmodule Intercord.Gateway.Member.ChangesTest do
        asked ++ [emojis, %{emoji: "123", changed: true, retry: false}], :told},
       {"DELETE", {:discord, "guilds/:id/emojis/:id"}, nil,
        asked ++ [emojis, %{emoji: "123", changed: false, retry: false}], :not_told},
+      {"PATCH", {:discord, "guilds/:id/roles/:id"}, %{unicode_emoji: "🎉"},
+       asked ++ [icons, %{icon: nil, emoji: "🎉", changed: true, retry: false}], :told},
       {"PUT", {:community, "/automod"}, %{revision: 1, rules: [], request_id: "r"},
        asked ++ [%{revision: 2, retry: false}], :not_told},
       {"POST", {:community, "/channel-settings"}, %{name: "News", type: "text", parent: nil, request_id: "c"},

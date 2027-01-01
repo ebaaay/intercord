@@ -137,14 +137,15 @@ defmodule Intercord.Gateway.Member.RoleChanges do
 
   defp role?(_), do: false
 
-  defp settings?(%{"roles" => roles, "own" => own} = response)
+  @doc "Whether the worker's list of roles for an editor is complete and in order."
+  def settings?(%{"roles" => roles, "own" => own} = response)
        when map_size(response) == 2 and is_list(roles) and length(roles) in 1..250 do
     bits?(own) and Enum.all?(roles, &editable_role?/1) and
       Fields.strictly_increasing?(Enum.map(roles, &(249 - &1["position"]))) and
       Enum.uniq_by(roles, & &1["id"]) == roles and List.last(roles)["id"] == "everyone"
   end
 
-  defp settings?(_), do: false
+  def settings?(_), do: false
 
   defp editable_role?(%{"editable" => editable} = role) when is_boolean(editable),
     do: role?(Map.delete(role, "editable"))
