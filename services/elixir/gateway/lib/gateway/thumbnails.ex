@@ -74,21 +74,33 @@ defmodule Intercord.Gateway.Thumbnails do
 
   `limits` can replace `turn_ms`, `accept_ms` and `result_ms` for this call. The
   answer says which of them ran out: `:busy`, `:unavailable` or `:no_result`.
+
+  `turn` runs when the place is free, with a function that asks the service, and
+  returns the result. It can use what an earlier caller left instead. The next
+  caller waits until it returns.
   """
-  @spec make(binary(), term(), map()) ::
+  @spec make(binary(), term(), map(), ((-> term()) -> term())) ::
           {:ok, thumbnail()}
           | {:error, {:refused, atom()} | :no_result | :busy | :unavailable}
-  def make(bytes, caller, limits \\ %{})
+          | term()
+  def make(bytes, caller, limits \\ %{}, turn \\ & &1.())
 
-  def make(bytes, _, _) when byte_size(bytes) not in 1..@max_input,
+  def make(bytes, _, _, _) when byte_size(bytes) not in 1..@max_input,
     do: {:error, {:refused, :invalid_size}}
 
-  def make(bytes, caller, limits) do
+  def make(bytes, caller, limits, turn) do
     case GenServer.call(__MODULE__, {:turn, caller, limits}, :infinity) do
       {:ok, config} ->
-        result = ask(bytes, config)
-        GenServer.cast(__MODULE__, {:done, self(), result == {:error, :unavailable}})
-        result
+        try do
+          turn.(fn ->
+            result = ask(bytes, config)
+            GenServer.cast(__MODULE__, {:away, result == {:error, :unavailable}})
+            result
+          end)
+        after
+          # Also if `turn` fails in a process that lives on.
+          GenServer.cast(__MODULE__, {:done, self()})
+        end
 
       error ->
         error
@@ -138,11 +150,15 @@ defmodule Intercord.Gateway.Thumbnails do
   end
 
   @impl true
-  def handle_cast({:done, pid, away}, %{running: %{pid: pid, monitor: monitor}} = state) do
+  def handle_cast({:done, pid}, %{running: %{pid: pid, monitor: monitor}} = state) do
     Process.demonitor(monitor, [:flush])
+    {:noreply, next(%{state | running: nil})}
+  end
+
+  def handle_cast({:away, away}, state) do
     if away and not state.away, do: Logger.warning("The thumbnail service does not answer")
     if state.away and not away, do: Logger.info("The thumbnail service answers again")
-    {:noreply, next(%{state | running: nil, away: away})}
+    {:noreply, %{state | away: away}}
   end
 
   def handle_cast(_, state), do: {:noreply, state}

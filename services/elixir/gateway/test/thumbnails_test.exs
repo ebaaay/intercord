@@ -352,7 +352,8 @@ defmodule Intercord.Gateway.ThumbnailsTest do
   end
 
   test "a caller who goes away or waits too long gives up the place" do
-    held(turn_ms: 300)
+    # Long enough to see both in the queue on a busy machine.
+    held(turn_ms: 1_000)
     parent = self()
 
     spawn_caller = fn name ->
@@ -377,5 +378,15 @@ defmodule Intercord.Gateway.ThumbnailsTest do
     go()
     assert {:ok, _} = Task.await(next)
     refute_received {:result, _, {:ok, _}}
+  end
+
+  test "a turn that fails gives up the place, although its process lives on" do
+    service(fn socket, _ -> answer(socket, [ok(@png), @png]) end)
+    limits = %{turn_ms: 500}
+
+    assert_raise RuntimeError, fn -> Thumbnails.make(@image, "m", limits, fn _ -> raise "x" end) end
+    assert Thumbnails.make(@image, "m", limits, fn _ -> exit(:x) end) == {:error, :unavailable}
+    assert catch_throw(Thumbnails.make(@image, "m", limits, fn _ -> throw(:x) end)) == :x
+    assert {:ok, _} = Thumbnails.make(@image, "m", limits)
   end
 end

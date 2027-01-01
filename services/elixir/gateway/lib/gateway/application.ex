@@ -60,7 +60,8 @@ defmodule Intercord.Gateway.Application do
       {Intercord.Gateway.Thumbnails,
        address: config.media_socket && {:local, config.media_socket}, port: 0},
       {Intercord.Gateway.LinkPreviews,
-       address: config.unfurl_socket && {:local, config.unfurl_socket}, port: 0}
+       address: config.unfurl_socket && {:local, config.unfurl_socket}, port: 0},
+      {Intercord.Gateway.AttachmentThumbnails, []}
     ]
   end
 
