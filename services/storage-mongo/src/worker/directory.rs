@@ -15,7 +15,7 @@ use super::{
     message_reactions::may_start,
     pairwise,
     profiles::Profile,
-    rows,
+    role_icon, rows,
     wire::{request, Digest},
     wire_ids::scoped_id,
     DateTime, Failure, Reply,
@@ -73,6 +73,9 @@ pub(super) struct Directory {
     /// for it, for the same reason.
     #[serde(default, rename = "roleIds")]
     pub role_ids: bool,
+    /// The same for the icons of roles.
+    #[serde(default, rename = "roleIcons")]
+    pub role_icons: bool,
     /// The generation of every member, for a gateway that fills it into a
     /// command such as `thread_member`. It must not pass them on: to others than
     /// moderators they would say how often somebody left.
@@ -83,9 +86,9 @@ pub(super) struct Directory {
 request!(
     Directory,
     "directory",
-    optional: ["known", "profiles", "roleIds", "generations"],
+    optional: ["known", "profiles", "roleIds", "roleIcons", "generations"],
     example: { "session": "b".repeat(64), "known": NOTHING.repeat(SECTIONS), "profiles": true,
-        "roleIds": true, "generations": true }
+        "roleIds": true, "roleIcons": true, "generations": true }
 );
 
 fn known<'de, D: Deserializer<'de>>(input: D) -> Result<Option<String>, D::Error> {
@@ -476,6 +479,7 @@ fn directory_response(
     &Directory {
         profiles,
         role_ids,
+        role_icons,
         generations,
         ..
     }: &Directory,
@@ -501,6 +505,11 @@ fn directory_response(
     let edit_roles = ctx.timed_out_until.is_none() && holds(roles::MANAGE_ROLES);
 
     let channels = visible_channels(&config, grant, bound);
+    let icons = if role_icons {
+        store.role_icons(session, &config)?
+    } else {
+        HashMap::new()
+    };
     let mut head = json!({
         "owner": owner,
         "can": {"manageCommunity": holds(roles::MANAGE_GUILD), "manageRoles": owns,
@@ -520,6 +529,11 @@ fn directory_response(
             }
             if role_ids {
                 value["discordId"] = json!(scoped_id(store.scope, "role", &role.id));
+            }
+            if role_icons {
+                let [icon, emoji] = role_icon::shown(icons.get(&role.id).map(String::as_str));
+                value["icon"] = json!(icon);
+                value["emoji"] = json!(emoji);
             }
             if acts {
                 value["administrator"] = json!(role.permissions & roles::ADMINISTRATOR != 0);
