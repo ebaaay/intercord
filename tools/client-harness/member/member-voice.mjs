@@ -68,6 +68,16 @@ export async function run({operators: [host], openSecond, ...owner}) {
     assert.equal(BigInt(roles.find(({id}) => id === "everyone").permissions) & (connect | speak), connect | speak);
     for (const {client} of [alice, bob]) for (const name of [room, closed]) await client.room(name).waitFor();
 
+    stage = "muted in Discord";
+    // Discord has not used its microphone in either window, so its store says muted for both. Only Bob has muted himself,
+    // and his setting is stored as it would be after a restart.
+    const discord = ({page}) => page.evaluate(() => {
+      const store = window.Vencord.Webpack.Common.MediaEngineStore;
+      return [store.isEnabled(), store.isSelfMute(), store.getSettings().mute];
+    });
+    await bob.page.evaluate(() => window.Vencord.Webpack.Common.FluxDispatcher.dispatch({type: "AUDIO_SET_SELF_MUTE", context: "default", mute: true, playSoundEffect: false}));
+    assert.deepEqual([await discord(alice), await discord(bob)], [[false, true, false], [false, true, true]]);
+
     stage = "join";
     for (const {client, panel} of [alice, bob]) {
       await client.room(room).click();
@@ -75,15 +85,15 @@ export async function run({operators: [host], openSecond, ...owner}) {
     }
     for (const {panel} of [alice, bob]) await panel.getByText("Voice Connected", {exact: true}).waitFor({timeout: 150_000});
 
-    stage = "joined muted";
-    // Discord counts as muted here, because nobody has used its microphone since it started. So a call here starts muted
-    // too, and says so.
-    for (const {panel, hears, client, people} of [alice, bob]) {
-      await panel.getByRole("button", {name: "Unmute", exact: true}).waitFor();
-      await client.eventually(async () => (await people()).filter(text => text.includes(", muted")).length, 2, "The list must show that both are muted");
-      await hears("silence", "Nobody may be heard before they unmute");
-    }
-    for (const {press} of [alice, bob]) await press("Unmute");
+    stage = "joined as in Discord";
+    await alice.panel.getByRole("button", {name: "Mute", exact: true}).waitFor();
+    await bob.panel.getByRole("button", {name: "Unmute", exact: true}).waitFor();
+    for (const {client, people} of [alice, bob])
+      await client.eventually(async () => (await people()).filter(text => text.includes(", muted")).length, 1, "The list must show that only Bob is muted");
+    // Alice pressed nothing but the channel. Her tone shows that the way is open while nothing comes from Bob.
+    await bob.hears(tones[alice.via], "Bob must hear Alice, who is not muted in Discord");
+    await alice.hears("silence", "Nobody may hear Bob, who is muted in Discord");
+    await bob.press("Unmute");
 
     stage = "sound";
     await alice.hears(tones[bob.via], "Alice must hear Bob's tone and nothing else");

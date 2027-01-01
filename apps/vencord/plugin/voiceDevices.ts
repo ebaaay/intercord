@@ -70,9 +70,13 @@ export function playChosen(track: MediaStreamTrack): VoicePlayback {
     return own;
 }
 
-/** Muted or deafened in Discord, or silent there until a key is pressed, which a call here does not know. */
-export const silentInDiscord = () => read(() => MediaEngineStore.isSelfMute(), false) || read(() => MediaEngineStore.isSelfDeaf(), false) ||
-    read(() => MediaEngineStore.getMode() === "PUSH_TO_TALK", false);
+/** Muted or deafened in Discord, or silent there until a key is pressed, which a call here does not know. Also if Discord cannot tell. */
+export const silentInDiscord = () => read(() => {
+    // In a browser and in Vesktop, Discord counts as muted until it first uses the microphone. Its own calls then
+    // start with the stored setting, and so do these.
+    const muted = MediaEngineStore.isEnabled() === false ? MediaEngineStore.getSettings().mute : MediaEngineStore.isSelfMute();
+    return muted !== false || MediaEngineStore.isSelfDeaf() !== false || MediaEngineStore.getMode() !== "VOICE_ACTIVITY";
+}, true);
 
 /** Follows a change in Discord's settings during a call. Muting there mutes here, and nothing there unmutes. Returns the end of it. */
 export function followChoices(changeMicrophone: () => void, mute: () => void) {

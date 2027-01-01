@@ -11,7 +11,7 @@ In plain words, for the page where you tell people about your community:
 - **Who was in a call is not stored either.** The host keeps in memory who is in which voice channel, who is muted and who speaks, as long as the call runs. Everybody in the channel sees that. There is no history of calls and no entry in the database or the audit log.
 - **The host sees your internet address.** Your app connects straight to the host's relay for the sound. The other people in the call do not see your address. The relay does not know your name or Discord account, but it runs on the same machine as the rest, so the operator can put the two together. Its log leaves your address out, with [a few exceptions](voice-turn.md#what-the-relay-can-see). A firewall or provider of the operator may keep addresses in logs of its own.
 - **After a kick or ban** the member's sound stops at once, and a moderator can learn that the member was in some call within the last minute, but not in which channel.
-- **Your microphone** opens when you click a voice channel to join it and closes when you leave. The panel above your account shows a running call the whole time.
+- **Your microphone** opens when you click a voice channel to join it and closes when you leave. If you have muted or deafened yourself in Discord, or use push to talk there, you join muted. In Vesktop, Discord's own button can show a muted microphone until Discord has used it once. Look at the panel, which shows the state of this call. The panel above your account shows a running call the whole time.
 
 ## Privacy model
 

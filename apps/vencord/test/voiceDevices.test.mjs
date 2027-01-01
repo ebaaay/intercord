@@ -19,6 +19,7 @@ function setup({ input = "default", output = "default", volume = 100, devices = 
         getInputDevices: () => inputs ?? { default: { id: "default", name: "Default" }, d1: { id: "d1", name: "Headset (Acme)" }, d2: { id: "d2", name: "Webcam" } },
         getOutputDevices: () => outputs ?? { default: { id: "default", name: "Default" }, d3: { id: "d3", name: "Speakers" } },
         getEchoCancellation: () => false, getNoiseSuppression: () => true, getAutomaticGainControl: () => false,
+        isEnabled: () => true, isSelfMute: () => false, isSelfDeaf: () => false, getMode: () => "VOICE_ACTIVITY", getSettings: () => ({ mute: false }),
         addChangeListener: run => listeners.add(run), removeChangeListener: run => listeners.delete(run), ...broken
     };
     const module = createRuntime({ globals: { navigator: { mediaDevices: { enumerateDevices: async () => devices } } } }).load("voiceDevices.ts", "", {
@@ -95,6 +96,41 @@ test("muting, deafening or push to talk in Discord mutes here, and nothing there
         value = off;
         await change({});
         assert.equal(muted, 1, name);
+    }
+});
+
+test("before Discord has used its microphone, its stored setting decides", async () => {
+    // As its store answers then: isSelfMute() is true whatever the setting is.
+    const idle = { isEnabled: () => false, isSelfMute: () => true };
+    assert.equal(setup({ store: idle }).silentInDiscord(), false);
+    assert.equal(setup({ store: { ...idle, getSettings: () => ({ mute: true }) } }).silentInDiscord(), true);
+    assert.equal(setup({ store: { ...idle, isSelfDeaf: () => true } }).silentInDiscord(), true);
+    assert.equal(setup({ store: { ...idle, getMode: () => "PUSH_TO_TALK" } }).silentInDiscord(), true);
+    // Afterwards the setting alone does not decide, because Discord can have other reasons.
+    assert.equal(setup({ store: { isSelfMute: () => true } }).silentInDiscord(), true);
+
+    let mute = false, enabled = false, muted = 0;
+    const call = setup({ store: { isEnabled: () => enabled, isSelfMute: () => !enabled || mute, getSettings: () => ({ mute }) } });
+    call.followChoices(assert.fail, () => { muted += 1; });
+    enabled = true;
+    await call.change({});
+    assert.equal(muted, 0, "the first use of the microphone is no change of the setting");
+    enabled = false;
+    await call.change({});
+    mute = true;
+    await call.change({});
+    assert.equal(muted, 1, "muting counts also while Discord does not use the microphone");
+});
+
+test("whatever Discord cannot tell counts as muted", () => {
+    const broken = () => { throw new TypeError("gone"); };
+    for (const enabled of [true, false]) {
+        for (const name of [enabled ? "isSelfMute" : "isEnabled", ...enabled ? [] : ["getSettings"], "isSelfDeaf", "getMode"]) {
+            for (const answer of [undefined, broken, () => undefined, () => null, () => ({})]) {
+                const store = { isEnabled: () => enabled, isSelfMute: () => !enabled, [name]: answer };
+                assert.equal(setup({ store }).silentInDiscord(), true, `${name}: ${answer}`);
+            }
+        }
     }
 });
 
