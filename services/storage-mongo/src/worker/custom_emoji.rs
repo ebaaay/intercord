@@ -382,14 +382,14 @@ pub(super) fn receipt(row: &Document) -> MongoResult<(i64, [Option<&str>; 2])> {
     Ok((id, names))
 }
 
-fn new_id() -> MongoResult<i64> {
+pub(super) fn new_id() -> MongoResult<i64> {
     let mut random = [0; 4];
     getrandom::fill(&mut random).map_err(|_| Error::custom(StoreError::Unavailable))?;
     number(DateTime::now(), u32::from_be_bytes(random)).ok_or_else(corrupt)
 }
 
 impl Store<'_> {
-    fn emojis(&self, session: &mut ClientSession) -> MongoResult<Vec<Emoji>> {
+    pub(super) fn emojis(&self, session: &mut ClientSession) -> MongoResult<Vec<Emoji>> {
         let every = doc! { "$gte": key(self.scope, 1), "$lte": key(self.scope, i64::MAX) };
         let mut cursor = self
             .db

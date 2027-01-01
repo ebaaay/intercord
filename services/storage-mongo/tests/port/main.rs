@@ -45,6 +45,7 @@ mod messages;
 mod moderation;
 mod neighbours;
 mod onboarding;
+mod onboarding_questions;
 mod owner_invite;
 mod pins;
 mod polls;

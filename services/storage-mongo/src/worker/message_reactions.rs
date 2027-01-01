@@ -60,7 +60,7 @@ pub(super) const FEATURE: Feature = Feature {
 pub(super) struct Emoji(pub(super) &'static str);
 
 impl Emoji {
-    fn parse(raw: &str) -> Option<Self> {
+    pub(super) fn parse(raw: &str) -> Option<Self> {
         emojis::get(raw).map(|emoji| Self(emoji.as_str()))
     }
 

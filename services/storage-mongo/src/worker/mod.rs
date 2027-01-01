@@ -44,6 +44,7 @@ mod message_reactions;
 mod moderation;
 mod moderation_commands;
 mod onboarding;
+mod onboarding_questions;
 mod owner_invite;
 mod ownership;
 mod pins;

@@ -1,4 +1,5 @@
-//! The channels for new members: rights, what is left out, and two changes at once.
+//! The questions for new members: rights, limits, what is left out, repeats and
+//! two changes at once.
 use super::message_reactions::while_reading;
 use super::{discord_guild::id as guild, discord_history::scoped_id, *};
 
@@ -181,22 +182,40 @@ pub fn save(seed: &str, request: &str, fields: Value) -> Value {
     save
 }
 
+pub fn option(title: &str, ids: &[&str]) -> Value {
+    json!({"title":title,"channel_ids":channels(ids)})
+}
+
+pub fn question(title: &str, options: Value) -> Value {
+    json!({"type":0,"title":title,"single_select":false,"required":false,"in_onboarding":true,
+        "options":options})
+}
+
 pub fn with(mut value: Value, field: &str, to: Value) -> Value {
     value[field] = to;
     value
 }
 
-/// Onboarding with seven channels, switched on.
+/// Onboarding with seven channels and one question, switched on.
 pub fn setup() -> Value {
-    json!({"enabled":true,"default_channel_ids":channels(&OPEN)})
+    let play = question(
+        "What do you like?",
+        json!([
+            option("Games", &["games"]),
+            option("Art", &["art", "quiet"])
+        ]),
+    );
+    json!({"enabled":true,"default_channel_ids":channels(&OPEN),"prompts":[play]})
 }
 
 /// A save that is not switched on, with these channels to start with.
 pub fn draft(seed: &str, community: &str, request: &str, defaults: &[&str]) -> Value {
     let wire = |id: &str| scoped_id(community, "channel", id);
+    let general = json!({"title":"Talk","channel_ids":[wire("general")]});
     json!({"op":"onboarding_set","session":hash(seed),"guild":guild(community),
         "request_id":request,"enabled":false,
-        "default_channel_ids":defaults.iter().map(|id| wire(id)).collect::<Vec<_>>()})
+        "default_channel_ids":defaults.iter().map(|id| wire(id)).collect::<Vec<_>>(),
+        "prompts":[question("What for?", json!([general]))]})
 }
 
 /// The limit counts ten seconds. Later changes in a test are not about it.
@@ -226,7 +245,7 @@ fn only_both_rights_together_change_the_questions() {
     }
     assert!(!verified(&fixture).contains("onboarding"));
     let empty = json!({"guild_id":guild(COMMUNITY),"mode":0,"enabled":false,
-        "below_requirements":true,"intercord_revision":0,"default_channel_ids":[]});
+        "below_requirements":true,"intercord_revision":0,"prompts":[],"default_channel_ids":[]});
     assert_eq!(shown(&mut port, "ann"), empty);
     for (seed, id) in [("ann", "one"), ("adam", "two"), ("owner", "three")] {
         let fields = with(draft.clone(), "default_channel_ids", channels(&[id]));
@@ -242,8 +261,12 @@ fn only_both_rights_together_change_the_questions() {
     // Nobody else hears of a draft.
     let none = shown(&mut port, "bob");
     assert_eq!(
-        (&none["enabled"], &none["default_channel_ids"]),
-        (&json!(false), &json!([]))
+        (
+            &none["enabled"],
+            &none["prompts"],
+            &none["default_channel_ids"]
+        ),
+        (&json!(false), &json!([]), &json!([]))
     );
 
     // Another community, and a right that is gone.
@@ -337,8 +360,12 @@ fn it_is_on_only_while_enough_channels_remain() {
     hide(&mut port, &[("one", "everyone", 1 << 10)]);
     let (bob, ann) = (shown(&mut port, "bob"), shown(&mut port, "ann"));
     assert_eq!(
-        (&bob["enabled"], &bob["default_channel_ids"]),
-        (&json!(false), &json!([]))
+        (
+            &bob["enabled"],
+            &bob["prompts"],
+            &bob["default_channel_ids"]
+        ),
+        (&json!(false), &json!([]), &json!([]))
     );
     assert_eq!(
         (&ann["enabled"], &ann["below_requirements"]),

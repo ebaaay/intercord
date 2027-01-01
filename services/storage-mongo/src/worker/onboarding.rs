@@ -1,7 +1,9 @@
-//! Discord's onboarding: the channels that a new member starts with.
+//! Discord's onboarding: the channels that a new member starts with, and the
+//! questions whose answers add more of them.
 //!
-//! They change only what the member's channel list shows. What a member may read is
-//! decided as always. So they can be only channels that `@everyone` sees.
+//! An answer changes only what the member's channel list shows. It never gives a
+//! role, and what a member may read is decided as always. So the questions can
+//! name only channels that `@everyone` sees, and a list of roles must be empty.
 //!
 //! `onboarding` has one row for the community, which the first save makes. A
 //! channel that is hidden or deleted later stays in the row, and every read
@@ -17,6 +19,7 @@ use super::{
     corrupt,
     discord_guild::guild_id,
     dispatch::{member, Context, Feature, MemberCommand},
+    onboarding_questions::{self as questions, Emojis, NewQuestion, Question},
     rows,
     schema::optional,
     valid_id,
@@ -55,6 +58,7 @@ pub(super) const FEATURE: Feature = Feature {
 pub(super) struct Setup {
     enabled: bool,
     pub(super) defaults: Vec<String>,
+    pub(super) questions: Vec<Question>,
 }
 
 /// The row of `onboarding`.
@@ -80,14 +84,17 @@ pub(super) fn channel_ids(ids: &[String]) -> bool {
 
 impl Setup {
     fn valid(&self) -> bool {
-        channel_ids(&self.defaults)
+        channel_ids(&self.defaults) && questions::valid(&self.questions)
     }
 
     /// The same with only the channels that this reader may hear of.
     fn seen(&self, view: &View<'_>) -> Self {
         let mut seen = self.clone();
-        seen.defaults
-            .retain(|id| view.open.contains_key(id.as_str()));
+        let options = seen.questions.iter_mut().flat_map(|one| &mut one.options);
+        let lists = options.map(|option| &mut option.channels);
+        for channels in lists.chain([&mut seen.defaults]) {
+            channels.retain(|id| view.open.contains_key(id.as_str()));
+        }
         seen
     }
 
@@ -215,13 +222,20 @@ impl Store<'_> {
     }
 }
 
-/// What a member meets, or nothing while onboarding is off for them.
+/// The questions as a member meets them, or nothing while onboarding is off for
+/// them. An option without a channel would do nothing.
 pub(super) fn asked(found: Option<&Stored>, view: &View<'_>) -> Option<Setup> {
     let setup = &found?.setup;
-    let seen = setup.seen(view);
+    let mut seen = setup.seen(view);
     if !setup.enabled || !seen.enough(view) {
         return None;
     }
+    for question in &mut seen.questions {
+        question
+            .options
+            .retain(|option| !option.channels.is_empty());
+    }
+    seen.questions.retain(|one| !one.options.is_empty());
     Some(seen)
 }
 
@@ -245,6 +259,13 @@ fn reply(ctx: &mut Context<'_>, editor: bool) -> MongoResult<Value> {
     } else {
         asked.unwrap_or_default()
     };
+    // Without questions there is nothing to name.
+    let emojis = if setup.questions.is_empty() {
+        Emojis::new()
+    } else {
+        ctx.store.emoji_names(ctx.session)?
+    };
+    value["prompts"] = questions::shown(&setup.questions, &view, &emojis);
     value["default_channel_ids"] = json!(view.wire(&setup.defaults));
     Ok(value)
 }
@@ -328,14 +349,22 @@ pub(super) struct OnboardingSet {
     mode: Option<i32>,
     #[serde(default, deserialize_with = "optional_non_null")]
     default_channel_ids: Option<Vec<String>>,
+    #[serde(default, deserialize_with = "optional_non_null")]
+    prompts: Option<Vec<NewQuestion>>,
 }
 
 request!(
     OnboardingSet,
     "onboarding_set",
-    optional: ["revision", "enabled", "mode", "default_channel_ids"],
+    optional: ["revision", "enabled", "mode", "default_channel_ids", "prompts", "prompts.id",
+        "prompts.options.id", "prompts.options.description", "prompts.options.role_ids",
+        "prompts.options.emoji_id", "prompts.options.emoji_name", "prompts.options.emoji_animated"],
     example: { "session": "b".repeat(64), "guild": "1", "request_id": "req-1", "revision": 0,
-        "enabled": false, "mode": 0, "default_channel_ids": ["2"] }
+        "enabled": false, "mode": 0, "default_channel_ids": ["2"], "prompts": [{
+            "id": "1", "type": 0, "title": "What do you play?", "single_select": false,
+            "required": false, "in_onboarding": true, "options": [{ "id": "2", "title": "Arcade",
+                "description": null, "channel_ids": ["3"], "role_ids": [], "emoji_id": null,
+                "emoji_name": "\u{1f579}\u{fe0f}", "emoji_animated": false }] }] }
 );
 
 /// For the audit log.
@@ -377,14 +406,18 @@ impl OnboardingSet {
             && self
                 .revision
                 .is_none_or(|revision| (0..MAX_GENERATION).contains(&revision))
+            && self.prompts.as_deref().is_none_or(questions::well_formed)
     }
 
     /// Everything after the save, or why it is refused.
-    fn after(&self, before: &Setup, view: &View<'_>) -> Result<Setup, Failure> {
+    fn after(&self, before: &Setup, view: &View<'_>, emojis: &Emojis) -> Result<Setup, Failure> {
         let mut after = before.clone();
         after.enabled = self.enabled.unwrap_or(before.enabled);
         if let Some(ids) = &self.default_channel_ids {
             after.defaults = view.open_ones(ids)?;
+        }
+        if let Some(sent) = &self.prompts {
+            after.questions = questions::changed(sent, &before.questions, view, emojis)?;
         }
         // Only what the editor sees counts, so that a refusal tells nothing else.
         if after.enabled && !after.seen(view).enough(view) {
@@ -398,7 +431,7 @@ impl MemberCommand for OnboardingSet {
     type Input = Self;
     type Policy = Editors;
     const NEEDS_SETTLED: bool = false;
-    /// This is about lists of channels, and no right depends on it.
+    /// No answer gives a right, so no change of the questions takes one.
     const MAY_TAKE_RIGHTS: bool = false;
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {
@@ -434,10 +467,15 @@ impl MemberCommand for OnboardingSet {
         let config = store.roles(ctx.session)?;
         let view = View::new(ctx, &config, &config)?;
         let before = found.as_ref().map(|found| &found.setup);
+        let emojis = store.emoji_names(ctx.session)?;
         let empty = Setup::default();
-        let after = match input.after(before.unwrap_or(&empty), &view) {
+        let after = match input.after(before.unwrap_or(&empty), &view, &emojis) {
             Ok(after) => after,
             Err(failure) => return Ok(Err(failure)),
+        };
+        let after = Setup {
+            questions: questions::numbered(after.questions)?,
+            ..after
         };
         if !after.valid() || seen >= MAX_GENERATION {
             return Ok(Err(Failure::Invalid));
