@@ -32,6 +32,7 @@ import type { AutoModSave } from "./membershipAutoMod";
 import type { AuditPage, AuditQuery } from "./membershipAudit";
 import type { BanPage, ModerationAction, ModerationResult } from "./membershipModeration";
 import type { ExpressionAction, ExpressionResult, PictureAnswer, PictureName } from "./expressions";
+import type { OnboardingAction, OnboardingResult } from "./onboarding";
 import type { IconResult } from "./membershipIcon";
 import type { CommunitySettings, SettingsResult, SettingsValues } from "./membershipSettings";
 import type { RoleAction, RoleResult } from "./membershipRoles";
@@ -129,6 +130,7 @@ export interface MemberVisit {
     changeIcon: (from: string | null, data: string | null, requestId: string) => Promise<IconResult>;
     expressions: (action: ExpressionAction) => Promise<ExpressionResult>;
     expressionPicture: (name: PictureName) => Promise<PictureAnswer>;
+    onboarding: (action: OnboardingAction) => Promise<OnboardingResult>;
     // Unset if the host has no invites that members can manage.
     invites?: InviteActions;
     ownerChannels: () => Promise<OwnerChannelSnapshot | undefined>;
@@ -564,6 +566,12 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
                 return result;
             },
             expressionPicture: (name: PictureName) => current === screen ? bridge.expressionPicture(visit, name) : Promise.resolve(undefined),
+            async onboarding(action: OnboardingAction) {
+                if (current !== screen) return { state: "unauthorized" } as const;
+                const result = await bridge.onboarding(visit, action);
+                if (result.state === "unauthorized") check();
+                return result;
+            },
             ...host.invites && { invites: inviteActions(bridge, visit, memberId, () => current === screen) },
             ownerChannels() {
                 if (current !== screen) return Promise.reject(new Error("No member session"));

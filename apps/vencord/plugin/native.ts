@@ -18,6 +18,8 @@ import type { ReadMark } from "./membershipReadState";
 import { createMemberRoute, noMemberRoute } from "./memberRoute";
 import type { AutoModSave } from "./membershipAutoMod";
 import type { ExpressionAction, PictureName } from "./expressions";
+import type { OnboardingAction } from "./onboarding";
+import { withNumbers } from "./membershipOnboarding";
 import type { ChannelAction } from "./membershipChannelEditor";
 import type { ModerationAction } from "./membershipModeration";
 import type { RoleAction } from "./membershipRoles";
@@ -198,6 +200,11 @@ export async function expressions({ sender }: Event, visit: string, action: Expr
 
 export async function expressionPicture({ sender }: Event, visit: string, name: PictureName) {
     return membership.expressionPicture(sender, visit, name);
+}
+
+// The questions for new members and the member's own answers. The feature checks the action.
+export async function onboarding({ sender }: Event, visit: string, action: OnboardingAction) {
+    return membership.onboarding(sender, visit, action);
 }
 
 export async function transfer(event: Event, visit: string, target: string) {
@@ -446,7 +453,7 @@ export async function discover(_event: unknown, address: string) {
 }
 
 export async function community(event: Event, address: string, visit?: string) {
-    return client(event, visit, address).community(address);
+    return withNumbers(await client(event, visit, address).community(address));
 }
 
 export async function history(event: Event, address: string, origin: string, id: string, channelId: string, visit?: string, cursor?: string, since?: string) {

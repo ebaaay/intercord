@@ -8,6 +8,7 @@ import { expressionRequests } from "./membershipExpressions";
 import { iconRequests } from "./membershipIcon";
 import { inviteRequests } from "./membershipInvites";
 import { moderationRequests } from "./membershipModeration";
+import { onboardingRequests } from "./membershipOnboarding";
 import { ownershipRequests } from "./membershipOwnership";
 import { readStateRequests } from "./membershipReadState";
 import { roleRequests } from "./membershipRoles";
@@ -28,6 +29,7 @@ export const memberRequests = Object.freeze({
     icon: iconRequests,
     invites: inviteRequests,
     moderation: moderationRequests,
+    onboarding: onboardingRequests,
     ownership: ownershipRequests,
     readState: readStateRequests,
     roles: roleRequests,

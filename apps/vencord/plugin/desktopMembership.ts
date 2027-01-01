@@ -19,6 +19,8 @@ import { createExpressions } from "./membershipExpressions";
 import { createIcon } from "./membershipIcon";
 import { createInvites } from "./membershipInvites";
 import { createModeration, type ModerationAction } from "./membershipModeration";
+import type { OnboardingAction } from "./onboarding";
+import { createOnboarding } from "./membershipOnboarding";
 import { createOwnership } from "./membershipOwnership";
 import { createAutoMod, type AutoModSave } from "./membershipAutoMod";
 import { type AuditQuery, createAudit } from "./membershipAudit";
@@ -440,6 +442,7 @@ function session(route: Driver, owner: Owner, target: Destination) {
         ...createIcon(feature("icon")),
         ...createInvites(feature("invites")),
         ...createModeration(feature("moderation")),
+        onboarding: createOnboarding(feature("onboarding")),
         ...createOwnership(feature("ownership")),
         ...createReadState(feature("readState")),
         ...createSearch(feature("search")),
@@ -812,6 +815,12 @@ export function createDesktopMembership(driver: Driver) {
             const status = session?.status();
             if (!session || status?.state !== "active") return Promise.resolve({ state: "unauthorized" } as const);
             return session.expressions(status.memberId, action);
+        },
+        onboarding(sender: Sender, visit: string, action: OnboardingAction) {
+            const session = find(sender, visit)?.session;
+            const status = session?.status();
+            if (!session || status?.state !== "active") return Promise.resolve({ state: "unauthorized" } as const);
+            return session.onboarding(status.memberId, action);
         },
         expressionPicture(sender: Sender, visit: string, name: PictureName) {
             const session = find(sender, visit)?.session;

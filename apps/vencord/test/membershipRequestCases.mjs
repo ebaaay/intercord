@@ -114,6 +114,15 @@ export const requests = [
     ["expressions", "PATCH", guild + "/roles/1", { icon: null, unicode_emoji: null }],
     ["expressions", "GET", base + "/emojis/18446744073709551615"],
     ["expressions", "GET", base + "/role-icons/helper/" + "a".repeat(32)],
+    ["onboarding", "GET", guild + "/onboarding"],
+    ["onboarding", "PUT", guild + "/onboarding", { enabled: true, mode: 0, default_channel_ids: ["1"], intercord_revision: 0, prompts: [{
+        id: "3", type: 0, title: "What do you play?", single_select: false, required: true, in_onboarding: true,
+        options: [{ id: "4", title: "Arcade", description: "Coin-op", channel_ids: ["2"], emoji_name: "🕹️" }]
+    }] }],
+    ["onboarding", "GET", guild + "/onboarding-responses"],
+    ["onboarding", "PUT", guild + "/onboarding-responses", {
+        onboarding_responses: ["4"], added_channel_ids: [], removed_channel_ids: ["1"], show_all_channels: false, revision: 0, onboarding_revision: 1
+    }],
     ["icon", "PUT", base + "/settings/icon", { from: null, request_id: "r", data: null }],
     ["roles", "GET", base + "/role-settings"],
     ["roles", "POST", base + "/role-settings", { name: "Helper", color: null, hoist: false, permissions: "0", requestId: "r" }],

@@ -1710,6 +1710,21 @@ test("an action goes to the open visit only, and an ended session shows at once"
     }
 });
 
+test("onboarding goes to the open visit only, and an ended session shows at once", async t => {
+    const read = { action: "read", guildId: "1" };
+    const ui = await activeVisit(t, { onboarding: () => ({ state: "gone" }) }), { onboarding } = ui.screen.session;
+    assert.deepEqual(await onboarding(read), { state: "gone" });
+    ui.close();
+    assert.deepEqual({ ...await onboarding(read) }, { state: "unauthorized" });
+    assert.deepEqual(ui.calls.filter(([key]) => key === "onboarding").map(([, , action]) => action), [read]);
+
+    const ended = await activeVisit(t, { onboarding: () => ({ state: "unauthorized" }), status: () => ({ state: "expired" }) });
+    await ended.screen.session.onboarding(read);
+    await setImmediate();
+    assert.equal(ended.screen.title, "Session expired");
+    ended.close();
+});
+
 test("an ended session is shown after a refused read or save of the settings", async t => {
     for (const [status, title] of [
         [{ state: "disconnected" }, "Disconnected on this device"],

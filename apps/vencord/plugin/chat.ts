@@ -48,6 +48,8 @@ export interface PermissionOverwrite {
 export interface Channel extends ThreadRights {
     id: string;
     discordId?: string;
+    // What the host's Discord routes call it. Only from hosts with onboarding.
+    number?: string;
     name: string;
     category: string;
     categoryId?: string;
@@ -676,6 +678,8 @@ export class TooLargeResponse extends Error {}
 // The host has as many as it can hold. Waiting does not help.
 export class FullResponse extends UntimedLimitResponse {}
 export class BadRequestResponse extends Error {}
+// Onboarding has too few channels to be switched on, or to stay so.
+export class RequirementsResponse extends BadRequestResponse {}
 export class NonceConflict extends Error {}
 // No answer, or one that says to try later. It decides nothing.
 export class UnavailableResponse extends Error {}

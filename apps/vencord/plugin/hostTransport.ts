@@ -9,7 +9,7 @@ import { pipeline } from "node:stream";
 import { createGunzip } from "node:zlib";
 import WebSocket from "ws";
 
-import { BadRequestResponse, ForbiddenResponse, FullResponse, InvalidResponse, NonceConflict, NotFoundResponse, TooLargeResponse, UnauthorizedResponse, UnavailableResponse, UnreadyResponse } from "./chat";
+import { BadRequestResponse, ForbiddenResponse, FullResponse, InvalidResponse, NonceConflict, NotFoundResponse, RequirementsResponse, TooLargeResponse, UnauthorizedResponse, UnavailableResponse, UnreadyResponse } from "./chat";
 import type { MemberLiveHandlers, MemberLiveSocket } from "./desktopMembership";
 import { SearchWordsResponse } from "./membershipSearch";
 import { autoModTextWrite, parseAutoModBlock } from "./autoModBlock";
@@ -160,6 +160,11 @@ export function requestJson(options: https.RequestOptions, signal: AbortSignal, 
             // Discord's answer if there is no free place. Only its number counts.
             if (adding && response.statusCode === 400) {
                 void smallAnswer(response).then(doc => reject(record(doc) && doc.code === 30008 ? new FullResponse() : new BadRequestResponse()));
+                return;
+            }
+            // Discord's numbers for too few channels. Only they count.
+            if (member && token && response.statusCode === 400 && options.method === "PUT" && /^\/api\/v10\/guilds\/[0-9]+\/onboarding$/.test(options.path ?? "")) {
+                void smallAnswer(response).then(doc => reject(record(doc) && (doc.code === 350000 || doc.code === 350001) ? new RequirementsResponse() : new BadRequestResponse()));
                 return;
             }
             if (response.statusCode !== 200 && !(adding && response.statusCode === 201)) {
