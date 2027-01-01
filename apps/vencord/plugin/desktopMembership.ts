@@ -372,7 +372,7 @@ function session(route: Driver, owner: Owner, target: Destination) {
     // The one voice path of this community. Every connection uses the bearer of that moment.
     function voice(handlers: VoiceSocketHandlers): VoiceSocket {
         // The same answer as from a host that no longer knows the sign-in.
-        const close = (status?: number) => handlers.close(over ? 401 : status);
+        const close = (status?: number) => over ? handlers.close(401, removal) : handlers.close(status);
         if (status().state !== "active") {
             close();
             return { send() {}, close() {} };

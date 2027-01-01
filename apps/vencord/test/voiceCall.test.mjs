@@ -135,6 +135,36 @@ test("what runs during a call starts once and stops with it", async t => {
     assert.deepEqual(log, ["start", "stop", "start"]);
 });
 
+test("a kick or ban is shown after the call, until the member has read it or joins again", async t => {
+    for (const reason of ["kicked", "banned"]) {
+        const w = setup(t);
+        await w.connect();
+        w.sockets[0].end(401, reason);
+        await settle();
+        const { phase, ended, removal, place: shown } = w.voice.snapshot();
+        assert.deepEqual([phase, ended, removal, shown, w.live()], ["idle", "session", reason, place, 0]);
+        // The view finds out too, and does not take the message away.
+        w.voice.signedOut(() => true);
+        assert.equal(w.voice.snapshot().removal, reason);
+        await w.join();
+        assert.deepEqual([w.voice.snapshot().removal, w.voice.snapshot().ended], [undefined, undefined]);
+        mock.timers.reset();
+    }
+});
+
+test("the end of a sign-in ends only its own running call, with the reason if there is one", async t => {
+    for (const why of ["kicked", undefined]) {
+        const w = setup(t);
+        await w.connect();
+        w.voice.signedOut(call => call.address === "other", why);
+        assert.equal(w.live(), 1);
+        w.voice.signedOut(call => call.address === place.address, why);
+        const { phase, ended, removal, place: shown } = w.voice.snapshot();
+        assert.deepEqual([w.live(), phase, ended, removal, !!shown], [0, "idle", why && "session", why, !!why]);
+        mock.timers.reset();
+    }
+});
+
 test("only the view, community or account of the call ends it", async t => {
     for (const field of ["visit", "address", "accountId"]) {
         const w = setup(t);

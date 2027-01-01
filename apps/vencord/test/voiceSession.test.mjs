@@ -33,7 +33,7 @@ async function signedIn({ voice = voiceChat } = {}) {
         identify: async () => ({ memberId: member, proof: "p", format: "icp2", discordId: "101" }),
         async request(origin, { method, path }) {
             if (path.endsWith("/renew")) return state.renewal();
-            if (path.endsWith("/ownership")) throw new UnauthorizedResponse("no");
+            if (path.endsWith("/ownership")) throw new UnauthorizedResponse("no", state.refusal);
             if (method === "DELETE") return undefined;
             return { metadata: { origin, community_id: "retro", member_id: member, remaining_ms: 900_000 }, credential: String(++serial).padStart(43, "A") };
         },
@@ -184,6 +184,21 @@ test("the end of the sign-in by the host ends the call as `session`", async () =
     s.line.connect();
     assert.deepEqual(await s.line.next(), { frames: [], closed: true, status: 401 });
     assert.equal(s.sockets.length, 1);
+});
+
+test("the page hears why a member is out, from the socket or from any other request", async () => {
+    for (const reason of ["kicked", "banned"]) {
+        const s = await inCall();
+        s.sockets[0].close(401, reason);
+        assert.deepEqual(await s.news, { frames: [], closed: true, status: 401, removal: reason });
+        const other = await inCall();
+        other.state.refusal = reason;
+        await assert.rejects(other.membership.ownership(other.sender, other.visit));
+        assert.deepEqual(await other.news, { frames: [], closed: true, status: 401, removal: reason });
+    }
+    const s = await inCall();
+    s.sockets[0].close(503, "kicked");
+    assert.deepEqual(await s.news, { frames: [], closed: true, status: 503 }, "only with a 401");
 });
 
 test("only a 401 for the socket ends the sign-in too", async () => {

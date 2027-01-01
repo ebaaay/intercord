@@ -42,7 +42,7 @@ On a disposable hosted Linux runner, after `npm ci` in the repository, `bash rea
 | Main process | `desktopMembership.ts`, `voiceBridge.ts` and `voiceTransport.ts`, in Node. The harness carries the calls that Electron's IPC carries in Discord |
 | Host | Sign-in with proofs of a test key, the roles, the voice channel, the kick, the socket, the grants and the media |
 
-The clients run in two networks, with relay over UDP for a and TCP for b. The run also cuts the signaling line of one client, kicks it, closes its view while the call goes on, starts a call in a stand-in for Discord, and ends its call in every other way. The gateway takes no voice decision in its first 95 seconds, so the run takes about three minutes after the build. `VOICE_IT_CLIENT_CHECKS` names the checks to run, separated by commas.
+The clients run in two networks, with relay over UDP for a and TCP for b. The run also cuts the signaling line of one client, kicks it, also while the SFU is stopped, closes its view while the call goes on, starts a call in a stand-in for Discord, and ends its call in every other way. The gateway takes no voice decision in its first 95 seconds, so the run takes about three minutes after the build. `VOICE_IT_CLIENT_CHECKS` names the checks to run, separated by commas.
 
 Three things differ from a real host: the harness says that the host offers voice, because no host does yet, the main process reaches the gateway directly over loopback and without TLS, and coturn has test settings. This run does not accept milestone 15 either.
 
