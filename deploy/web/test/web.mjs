@@ -90,12 +90,12 @@ async function openLive(from) {
 }
 
 // A request whose body never ends. Send a byte now and then to keep it open.
-function endless(host, path, from, extra = "") {
+function endless(host, path, from, { extra = "", method = "POST", length = "Content-Length: 9000" } = {}) {
     const socket = connect(web, "127.0.0.1").on("error", () => {});
     socket.answer = "";
     socket.on("data", data => { socket.answer += data; });
-    socket.write("POST " + path + " HTTP/1.1\r\nHost: " + host + "\r\nX-Forwarded-Proto: https\r\nCF-Connecting-IP: " + from +
-        "\r\nContent-Type: application/json\r\nContent-Length: 9000\r\n" + extra + "\r\nx");
+    socket.write(method + " " + path + " HTTP/1.1\r\nHost: " + host + "\r\nX-Forwarded-Proto: https\r\nCF-Connecting-IP: " + from +
+        "\r\nContent-Type: application/json\r\n" + length + "\r\n" + extra + "\r\n1");
     return socket;
 }
 const refusedWith = (sockets, status) => sockets.filter(({ answer }) => answer.startsWith("HTTP/1.1 " + status)).length;
@@ -405,6 +405,15 @@ const steps = {
             // The limit for requests a second may refuse some of them earlier.
             assert.ok(open.length - refused <= most && open.length - refused >= most - 5, path + ": " + refused + " of " + open.length + " refused");
         }
+        // They have no request body, whatever a client announces.
+        for (const [index, path] of ["/v1/communities/" + id + "/channels/live", stream].entries()) {
+            for (const [part, length] of ["Content-Length: 9000", "Transfer-Encoding: chunked"].entries()) {
+                const bodies = Array.from({ length: 12 }, () => endless(community, path, "203.0.113." + (40 + index * 2 + part), { method: "GET", length }));
+                await delay(500);
+                assert.equal(refusedWith(bodies, 400), 12, path + " took a request with a body: " + length);
+                for (const socket of bodies) socket.destroy();
+            }
+        }
         // Connections for live changes. A quiet one stays open.
         const live = [];
         for (let i = 0; i < 12; i++) live.push(await openLive("203.0.113.32"));
@@ -541,7 +550,7 @@ const steps = {
             while (on) {
                 slow = slow.filter(socket => !socket.destroyed);
                 for (const socket of slow) socket.write("x");
-                while (slow.length < 64) slow.push(endless(community, uploadPath, "2001:db8:99:" + (opened++ >> 2) % 16 + "::1", stranger));
+                while (slow.length < 64) slow.push(endless(community, uploadPath, "2001:db8:99:" + (opened++ >> 2) % 16 + "::1", { extra: stranger }));
                 await delay(1000);
             }
         })();
@@ -562,7 +571,7 @@ const steps = {
         const again = setInterval(() => slow.forEach((socket, i) => {
             if (socket && !socket.answer && !socket.destroyed) return;
             const place = i >> 2;
-            slow[i] = endless(community, uploadPath, place < 64 ? "2001:db8:98:" + place + "::1" : "198.18.9." + place, stranger);
+            slow[i] = endless(community, uploadPath, place < 64 ? "2001:db8:98:" + place + "::1" : "198.18.9." + place, { extra: stranger });
             // Do not end the one before. nginx still reads from it.
             if (socket) setTimeout(() => socket.destroy(), 6000);
             opened++;

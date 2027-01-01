@@ -24,3 +24,12 @@ unicode-normalization = "0.1"
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["fs"] }
+
+# The tests upload files of 8 MiB. Without this a slow machine needs seconds to
+# hash and decode one, and the next in line misses its deadline of 5 s.
+[profile.dev.package.sha2]
+opt-level = 3
+[profile.dev.package.base64]
+opt-level = 3
+[profile.dev.package.serde_json]
+opt-level = 3

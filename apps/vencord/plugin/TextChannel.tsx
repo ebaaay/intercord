@@ -1,0 +1,59 @@
+import { useLayoutEffect, useRef, useState } from "@webpack/common";
+
+import { privateThreads } from "./api";
+import { type ConversationProps, Conversation } from "./Conversation";
+import type { Draft, DraftChange } from "./draft";
+import type { ForumThread } from "./forum";
+import { focusView } from "./rowFocus";
+import { ThreadsButton } from "./ThreadList";
+import { ThreadConversation } from "./ThreadConversation";
+
+const changed = (draft: Draft, change: DraftChange) => typeof change === "function" ? change(draft) : change;
+
+// A text or announcement channel, or one of its threads in place of it, as in
+// Discord's full view. The host watches one of both for a client as well.
+export function TextChannel(props: ConversationProps) {
+    const { room } = props, { channel, server, session, covered } = room;
+    const enabled = !!privateThreads && !!session && !!server.privateThreads && channel.type === "text";
+    const [open, setOpen] = useState<ForumThread>();
+    // Kept while the channel is open, so that going back loses no text.
+    const [drafts, setDrafts] = useState<Record<string, Draft>>({});
+    const shown = enabled ? open : undefined;
+    const view = useRef<HTMLElement | null>(null);
+    const focusButton = useRef(false);
+    const update = (id: string, change: DraftChange) => setDrafts(old => {
+        const before = old[id] ?? { text: "" }, next = changed(before, change);
+        return next === before ? old : { ...old, [id]: next };
+    });
+    const forget = (id: string) => setDrafts(({ [id]: _gone, ...rest }) => rest);
+    useLayoutEffect(() => {
+        if (!covered) return;
+        covered.current = !!shown;
+        return () => { covered.current = false; };
+    }, [covered, !!shown]);
+    // A thread that closes by itself takes the focus with it.
+    const was = useRef(shown);
+    useLayoutEffect(() => {
+        const left = was.current && !shown;
+        was.current = shown;
+        if (shown) view.current = document.querySelector(".ic-community");
+        else if (left) {
+            const restore = () => { if (document.activeElement === document.body) focusView(view.current); };
+            restore();
+            // A menu of the thread closes a moment later and had the focus until then.
+            const frame = requestAnimationFrame(restore);
+            return () => cancelAnimationFrame(frame);
+        }
+    }, [shown]);
+    function back() {
+        focusButton.current = true;
+        setOpen(undefined);
+    }
+    if (shown) return <ThreadConversation key={shown.id} room={room} opened={shown} expanded={props.expanded} toggle={props.toggle} back={back}
+        draft={drafts[shown.id] ?? { text: "" }} update={change => update(shown.id, change)}
+        lost={() => {
+            forget(shown.id);
+            setOpen(undefined);
+        }} />;
+    return <Conversation {...props} threads={enabled && <ThreadsButton room={room} open={setOpen} focused={focusButton} />} />;
+}

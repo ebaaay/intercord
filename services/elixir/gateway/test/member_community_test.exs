@@ -53,6 +53,8 @@ defmodule Intercord.Gateway.MemberCommunityTest do
     {:get, "/threads/thread-1"},
     {:patch, "/threads/thread-1"},
     {:post, "/threads/thread-1/messages"},
+    {:get, "/threads/thread-1/members"},
+    {:delete, "/threads/thread-1/members/@me"},
     {:put, "/channels/general/messages/msg-1/reactions/%F0%9F%91%8D/@me"},
     {:delete, "/channels/general/messages/msg-1/reactions"},
     {:get, "/channels/general/messages/msg-1/reactions/%F0%9F%91%8D"},

@@ -11,7 +11,7 @@ import { createLoader } from "./pluginLoader.mjs";
 const hooks = registerHooks({
     resolve: (specifier, context, next) => next(context.parentURL?.includes("/vencord/plugin/") && /^\.\/\w+$/.test(specifier) ? specifier + ".ts" : specifier, context)
 });
-const { parsePoll, pollResults, timeLeft, untilTimeChanges } = await import("../plugin/membershipPolls.ts");
+const { newPoll, parsePoll, pollResults, pollText, timeLeft, untilTimeChanges } = await import("../plugin/membershipPolls.ts");
 const { refreshHistory } = await import("../plugin/historySync.ts");
 hooks.deregister();
 
@@ -43,6 +43,8 @@ async function signedIn(t, options) {
     return {
         state, sent: () => host.requests.slice(before).map(({ method, path, body }) => [method, path.replace(base + "/channels/general/", ""), body]),
         history: since => native.history(event, ...room, aliceVisit, undefined, since),
+        create: (asked, nonce = "n") => native.pollCreate(event, ...room, aliceVisit, asked, nonce),
+        end: (message = "msg-1") => native.pollEnd(event, ...room, aliceVisit, message),
         vote: (answers, message = "msg-1") => native.pollVote(event, ...room, aliceVisit, message, answers)
     };
 }
@@ -126,18 +128,77 @@ test("a host without polls is asked for nothing new and may not send any", async
     await assert.rejects((await signedIn(t, { memberMessages: () => [200, { ...plain, messages: [row(1, { poll: poll() })] }] })).history());
 });
 
+const asked = { question: "Which one?", answers: [{ text: "This", emoji: "❤" }, { text: "That" }], multiple: true, hours: 72 };
+const posted = (more, content = asked.question) => row(7, { content, poll: poll([answer(1, 0, false, { text: "This", emoji: "❤️" }), answer(2, 0, false, { text: "That" })], { multiple: true, ...more }) });
+
+test("a new poll is one line of visible text each, within Discord's limits", () => {
+    assert.deepEqual(newPoll(asked), asked);
+    assert.equal(pollText("  a\r\nb\u2028c\ud83d \t"), "a b c");
+    assert.equal(pollText("\u200f\u05e9\u05dc\u05d5\u05dd\u202c"), "\u05e9\u05dc\u05d5\u05dd", "the host refuses direction marks");
+    for (const mark of "\u061c\u200e\u200f\u202a\u202e\u2066\u2069") assert.throws(() => newPoll({ ...asked, question: "a" + mark + "b" }), /Invalid/);
+    for (const empty of ["", " ", "\u200b", "\n", "\ufe0f"]) assert.equal(pollText(empty), "");
+    const ten = Array.from({ length: 11 }, () => ({ text: "a" }));
+    assert.equal(newPoll({ ...asked, answers: ten.slice(1), question: "😀".repeat(300) }).answers.length, 10);
+    for (const bad of [{ question: " a" }, { question: "" }, { question: "a".repeat(301) }, { question: "a\nb" }, { answers: [] }, { answers: ten }, { answers: [{ text: "a".repeat(56) }] },
+        { answers: [{ text: "\u200b" }] }, { answers: [{ text: "a", emoji: "a" }] }, { answers: [{ text: "a", id: 1 }] }, { hours: 0 }, { hours: 769 }, { hours: 1.5 }, { multiple: 1 }, { more: 1 }]) {
+        assert.throws(() => newPoll({ ...asked, ...bad }), /Invalid/, JSON.stringify(bad));
+    }
+});
+
+test("a poll is posted with its nonce and ended by its author, and refusals keep the visit", async t => {
+    let reply;
+    const member = await signedIn(t, { memberMessages: () => [200, page([])], memberPolls: () => reply });
+    reply = [200, posted()];
+    assert.equal((await member.create(asked)).poll.answers[0].emoji, "❤️", "the host may write an emoji in another way");
+    reply = [200, posted({ answers: [answer(1, 0, false, { text: "This", emoji: "🧡" }), answer(2, 0, false, { text: "That" })] })];
+    assert.equal((await member.create(asked)).poll.answers[0].emoji, "🧡");
+    const thing = more => posted({ answers: [answer(1, 0, false, { text: "This", ...more }), answer(2, 0, false, { text: "That" })] });
+    for (const other of [posted({ question: "Another?" }), thing({ emoji: undefined }), thing({}), thing({ emoji: "❤️", text: "Thus" })]) {
+        reply = [200, other];
+        await assert.rejects(member.create(asked));
+    }
+    reply = [200, { ...posted(), authorId: "m_" + "x".repeat(43) }];
+    await assert.rejects(member.create(asked));
+    reply = [409, { error: "Conflict" }];
+    assert.equal(await member.create(asked), "posted");
+    reply = [422, { error: "Unprocessable Entity", code: "automod", message: "Not here" }];
+    assert.deepEqual(await member.create(asked), { autoModMessage: "Not here" });
+    reply = [429, { error: "Too Many Requests", retryAfterMs: 5000, reason: "slowmode" }];
+    assert.deepEqual(await member.create(asked), { rateLimited: { retryAfterMs: 5000, slowmode: true } });
+    reply = [403, { error: "Forbidden" }];
+    await assert.rejects(member.create(asked), /HTTP status 403/);
+    await assert.rejects(member.end(), /HTTP status 403/);
+    reply = [200, { changed: false, poll: poll(undefined, { ended: true }) }];
+    assert.equal((await member.end()).ended, true);
+    reply = [200, { changed: true, poll: poll() }];
+    await assert.rejects(member.end());
+    const sent = member.sent();
+    assert.deepEqual([sent[0], sent.at(-1)], [["POST", "polls", { nonce: "n", ...asked }], ["POST", "polls/msg-1/end", undefined]]);
+    await assert.rejects(member.create({ ...asked, hours: 0 }));
+    await assert.rejects(member.create(asked, "a b"));
+    await assert.rejects(member.end("msg-1/../msg-2"));
+    assert.equal(member.sent().length, sent.length);
+    assert.equal(await member.state(), "active");
+
+    const { canPoll: _, ...plain } = page([]);
+    const old = await signedIn(t, { memberMessages: () => [200, plain] });
+    for (const call of [old.create(asked), old.end()]) await assert.rejects(call, /Unsupported member polls/);
+    assert.deepEqual(old.sent(), []);
+});
+
 // The hook of an open channel, against a small host with one poll.
 async function channel(t) {
     const runtime = createHookRuntime(), calls = [], stub = () => {};
     const host = { poll: poll([answer(1, 1), answer(2)]) };
     let directory = 0, reads = 0;
-    const read = () => ({ messages: [row(1, { poll: host.poll })], authors: [alice], nextCursor: null,
-        changes: { latest: "0", updated: [], deleted: [], reset: false, canManage: false, canPoll: true } });
+    const read = () => ({ messages: [row(1, { poll: host.poll }), ...host.more ?? []], authors: [alice], nextCursor: null,
+        changes: { latest: "0", updated: [], deleted: [], reset: false, canManage: false, canPoll: host.canPoll ?? true } });
     const api = {
         async history() {
             reads++;
             return read();
         },
+        pollCreate: async () => host.saved,
         async pollVote(...args) {
             calls.push(args.slice(4));
             if (host.fail) throw host.fail;
@@ -190,6 +251,24 @@ test("a vote counts once the host has it, and an unclear answer is settled by a 
     await assert.rejects(chat.view().vote(message, []), /closed/);
     await chat.settle();
     assert.equal(chat.view().messages[0].poll.ended, true);
+});
+
+test("a vote changes one message, the host gives the right to start, and a repeated post is read again", async t => {
+    const chat = await channel(t);
+    assert.equal(chat.view().canPoll, true);
+    chat.host.more = [row(2, { poll: poll() })];
+    chat.host.canPoll = false;
+    chat.view().refresh();
+    await chat.settle();
+    assert.equal(chat.view().canPoll, false);
+    await chat.view().vote(chat.view().messages[0], [2]);
+    assert.deepEqual(chat.view().messages[1].poll, poll());
+    // The poll of the first attempt may be older than this page, or gone.
+    chat.host.saved = row(3, { poll: poll() });
+    const reads = chat.reads();
+    await chat.view().createPoll(asked, "n", true);
+    await chat.settle();
+    assert.deepEqual([chat.view().messages.map(({ id: message }) => message), chat.reads() > reads], [["msg-1", "msg-2"], true]);
 });
 
 test("a page that only has other votes redraws the row, and an equal one does not", () => {

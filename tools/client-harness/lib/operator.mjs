@@ -11,6 +11,7 @@ import {createInterface} from "node:readline";
 import {Readable} from "node:stream";
 import {buffer} from "node:stream/consumers";
 import {pipeline} from "node:stream/promises";
+import {setTimeout as delay} from "node:timers/promises";
 import WebSocket from "ws";
 import {hostHeaders} from "../../../services/storage-mongo/tests/port/hostProxy.mjs";
 import {repository} from "./config.mjs";
@@ -41,6 +42,17 @@ export async function proxyRequest(connect, options, body) {
   const [res] = await once(req, "response");
   const bytes = await buffer(res);
   return new Response(bytes.length ? bytes : null, {status: res.statusCode, headers: res.headers});
+}
+
+// The members of a community share one guild snapshot at a time, so a client waits for the time that the host names.
+export async function readJson(ask, path) {
+  for (let tries = 1; ; tries++) {
+    const response = await ask();
+    if (response.status === 200) return response.json();
+    // Any other answer may have no JSON, so its body is not read.
+    if (response.status !== 429 || tries === 5) throw new Error(`${path} answered ${response.status}`);
+    await delay((await response.json()).retry_after * 1000);
+  }
 }
 
 // The only way to the gateway on this port. It records what a client sent before passing it on. headers are the
