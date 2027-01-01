@@ -57,6 +57,7 @@ pub mod schema;
 mod search;
 mod search_index;
 mod session;
+mod sign_ins;
 mod text_threads;
 mod thread_archive;
 mod thread_members;
@@ -162,6 +163,14 @@ impl From<StoreError> for Failure {
             StoreError::Corrupt | StoreError::Unavailable => Self::Unavailable,
         }
     }
+}
+
+/// Too early. Slowmode has a word of its own.
+fn rate_limited(wait_ms: i64) -> Failure {
+    Failure::RateLimited(chat::RateLimit {
+        wait_ms,
+        slowmode: false,
+    })
 }
 
 fn digest(raw: &str) -> Option<[u8; 32]> {

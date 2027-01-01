@@ -8,15 +8,15 @@
 use super::{
     access::{Access, Policy},
     attachment_objects::AttachmentObjects,
-    chat::RateLimit,
     community_icon::Icon,
     config::AttachmentLimits,
     denied, directory,
-    grants::{Grant, Grants, Key, Presented, Renewal},
+    grants::{Grant, Key},
     now,
     ownership::TransferReceipt,
     schema::Collection,
     session::{establish, Admit, Auth, Renew},
+    sign_ins::SignIns,
     upgrade::Mismatch,
     wire::{Digest, Request},
     Failure, Reply, FEATURES,
@@ -193,8 +193,8 @@ pub(super) const fn proof<C: ProofCommand>() -> Command {
     command::<C>(Access::Proof, |worker, store, body| {
         let request = parse::<C>(body)?.admit();
         let session = request.session();
-        let reply = establish(store, &worker.grants, request)?;
-        if let Ok(grant) = worker.presented(&session.0) {
+        let reply = establish(store, &worker.sign_ins, request)?;
+        if let Ok(grant) = worker.sign_ins.presented(store, &session.0) {
             worker.directory_cache.lock().unwrap().bound(&grant);
         }
         Ok(reply)
@@ -202,11 +202,11 @@ pub(super) const fn proof<C: ProofCommand>() -> Command {
 }
 
 pub(super) const fn sign_out<C: SignOutCommand>() -> Command {
-    command::<C>(Access::SignOut, |worker, _, body| {
+    command::<C>(Access::SignOut, |worker, store, body| {
         let session = parse::<C>(body)?.session();
         // An unknown bearer is signed out already. Only the one that ended a
         // sign-in may end its voice seats.
-        Ok(if worker.grants.lock().unwrap().end(&session.0) {
+        Ok(if worker.sign_ins.end(store, &session.0)? {
             json!({"ok":true, "ended":true})
         } else {
             json!({"ok":true})
@@ -217,7 +217,7 @@ pub(super) const fn sign_out<C: SignOutCommand>() -> Command {
 pub(super) const fn member<C: MemberCommand>() -> Command {
     let mut registered = command::<C>(<C::Policy as Policy>::ACCESS, |worker, store, body| {
         let (session, input) = parse::<C>(body)?.prepare()?;
-        let grant = worker.presented(&session.0)?;
+        let grant = worker.sign_ins.presented(store, &session.0)?;
         if C::HAS_SLOW_PART {
             let (needed, _) =
                 worker.authorized::<C>(store, &grant, &input, |input, ctx, granted| {
@@ -256,39 +256,12 @@ pub(super) const fn member<C: MemberCommand>() -> Command {
 pub(super) const fn renewal() -> Command {
     let mut registered = command::<Renew>(Access::Member, |worker, store, body| {
         let Renew { session, next } = parse::<Renew>(body)?;
-        let grant = match worker.grants.lock().unwrap().renewal(&session.0, &next.0) {
-            Renewal::Replace(grant)
-            | Renewal::Repeat(grant)
-            | Renewal::InUse(grant)
-            | Renewal::TooSoon(grant, _) => Some(grant.clone()),
-            Renewal::Reused => None,
-            Renewal::Unknown => return Err(Failure::Unauthorized),
-        };
-        let Some(grant) = grant else {
-            return worker.reused(&session.0);
-        };
+        let sign_ins = &worker.sign_ins;
+        let grant = sign_ins.renewing(store, &session.0, &next.0)?;
         worker.authorized::<Auth>(store, &grant, &Auth { session }, Auth::run)?;
         // The gateway was told that nothing happened.
         store.still_wanted().map_err(|_| Failure::Unavailable)?;
-        let mut grants = worker.grants.lock().unwrap();
-        match grants.renewal(&session.0, &next.0) {
-            Renewal::Replace(_) => {}
-            Renewal::Repeat(grant) => return Ok(grant.identified()),
-            Renewal::InUse(_) => return Err(Failure::Invalid),
-            Renewal::TooSoon(_, wait_ms) => {
-                return Err(Failure::RateLimited(RateLimit {
-                    wait_ms,
-                    slowmode: false,
-                }));
-            }
-            Renewal::Reused => {
-                grants.end(&session.0);
-                return Err(Failure::Reused);
-            }
-            Renewal::Unknown => return Err(Failure::Unauthorized),
-        }
-        let renewed = grants.replace(&session.0, next.0);
-        Ok(renewed.ok_or(Failure::Unauthorized)?.identified())
+        sign_ins.renewed(&session.0, next.0)
     });
     registered.during_timeout = Auth::DURING_TIMEOUT;
     registered
@@ -416,8 +389,7 @@ pub(super) struct Worker<'a> {
     store: Store<'a>,
     attachment_limits: AttachmentLimits,
     attachment_objects: Option<AttachmentObjects>,
-    // Never persist sessions. A worker restart requires a fresh assertion.
-    grants: Mutex<Grants>,
+    sign_ins: SignIns,
     /// By sign-in, so that a retry still finds its receipt after a renewal.
     completed_transfers: Mutex<HashMap<Key, TransferReceipt>>,
     directory_cache: Mutex<directory::Cache>,
@@ -433,7 +405,7 @@ impl<'a> Worker<'a> {
             store,
             attachment_limits,
             attachment_objects,
-            grants: Mutex::default(),
+            sign_ins: SignIns::default(),
             completed_transfers: Mutex::default(),
             directory_cache: Mutex::default(),
         }
@@ -571,45 +543,20 @@ impl Worker<'_> {
         Ok((reply?, after))
     }
 
-    /// The live sign-in that this key stands for. Its copy can be out of date by
-    /// the time it is used, but every command asks the database again.
-    fn presented(&self, key: &Key) -> Result<Grant, Failure> {
-        let grants = self.grants.lock().unwrap();
-        match grants.present(key) {
-            Presented::Live(grant) => return Ok(grant.clone()),
-            Presented::Reused => {}
-            Presented::Unknown => return Err(Failure::Unauthorized),
-        }
-        drop(grants);
-        // Only a renewal tells the gateway more than this.
-        let _ = self.reused(key);
-        Err(Failure::Unauthorized)
-    }
-
-    /// The live sign-ins that these keys stand for, each in its place. Only the
-    /// database knows whether their members are still active.
-    pub(super) fn live(&self, keys: &[Digest]) -> Vec<Option<Grant>> {
-        let grants = self.grants.lock().unwrap();
-        keys.iter()
-            .map(|key| match grants.present(&key.0) {
-                Presented::Live(grant) if grant.deadline.live() => Some(grant.clone()),
-                _ => None,
-            })
-            .collect()
-    }
-
-    /// Two parties hold this bearer. End the sign-in for both.
-    fn reused(&self, key: &Key) -> Reply {
-        self.grants.lock().unwrap().end(key);
-        Err(Failure::Reused)
+    /// Only the database knows whether their members are still active.
+    pub(super) fn live(
+        &self,
+        store: &Store<'_>,
+        keys: &[Digest],
+    ) -> Result<Vec<Option<Grant>>, Failure> {
+        self.sign_ins.live(store, keys)
     }
 
     fn finish(&self, sign_in: Key, after: After) {
         match after {
             After::Nothing => {}
             After::EndGeneration(member, generation) => {
-                let mut grants = self.grants.lock().unwrap();
-                grants.retain(|grant| grant.member != member || grant.revision != generation);
+                self.sign_ins.end_generation(&member, generation);
             }
             After::Transferred(receipt) => {
                 let mut transfers = self.completed_transfers.lock().unwrap();
@@ -749,7 +696,7 @@ pub(super) fn offline(test: impl FnOnce(&Worker<'_>)) {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{super::grants::Presented, *};
     use serde_json::json;
     use std::collections::HashSet;
 
@@ -1043,13 +990,13 @@ mod tests {
         offline(|worker| {
             let sessions = [("a", 1), ("a", 1), ("a", 3), ("b", 1)];
             for (key, (member, revision)) in sessions.into_iter().enumerate() {
-                let mut grants = worker.grants.lock().unwrap();
+                let mut grants = worker.sign_ins.memory();
                 assert!(grants
                     .insert([key as u8; 32], member.into(), None, revision)
                     .is_some());
             }
             worker.finish([0; 32], After::EndGeneration("a".into(), 1));
-            let grants = worker.grants.lock().unwrap();
+            let grants = worker.sign_ins.memory();
             let live = |key: &u8| matches!(grants.present(&[*key; 32]), Presented::Live(_));
             assert_eq!((0..4).filter(live).collect::<Vec<_>>(), [2, 3]);
         });
