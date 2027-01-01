@@ -19,14 +19,20 @@ fn general(seed: &str, before: Option<&Value>) -> Value {
     request
 }
 
+/// Date a message, and its receipt as well: a later `--verify` compares their days.
 fn stamp(db: &Database, community: &str, channel: &str, seq: i64, at: DateTime) {
-    db.collection::<Document>("messages")
-        .update_one(
-            doc! {"_id":{"origin":ORIGIN,"community":community,"channel":channel,"seq":seq}},
-            doc! {"$set":{"createdAt":at, "bucket":at.timestamp_millis().div_euclid(86_400_000)}},
-        )
-        .run()
-        .checked();
+    let day = at.timestamp_millis().div_euclid(86_400_000);
+    let message = doc! {"_id":{"origin":ORIGIN,"community":community,"channel":channel,"seq":seq}};
+    let receipt = doc! {"_id.origin":ORIGIN, "_id.community":community, "_id.channel":channel,
+    "seq":seq};
+    for (name, row, set) in [
+        ("messages", message, doc! {"createdAt":at, "bucket":day}),
+        ("nonces", receipt, doc! {"bucket":day}),
+    ] {
+        let rows = db.collection::<Document>(name);
+        let found = rows.update_one(row, doc! {"$set":set}).run().checked();
+        assert_eq!(found.matched_count, 1, "{name}");
+    }
 }
 
 #[test]
