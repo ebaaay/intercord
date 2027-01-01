@@ -90,6 +90,8 @@ pub(super) enum Action {
     MessagePin = 74,
     MessageUnpin = 75,
     StickerCreate = 90,
+    StickerUpdate = 91,
+    StickerDelete = 92,
     EventCreate = 100,
     /// Also an event that starts, ends or is cancelled.
     EventUpdate = 101,
@@ -108,7 +110,7 @@ pub(super) enum Action {
 }
 
 fn known_action(number: i64) -> bool {
-    matches!(number, 1 | 10..=16 | 20 | 22..=25 | 30..=33 | 40 | 42 | 50..=52 | 60..=62 | 72 | 74 | 75 | 90 | 100 | 101 | 111 | 140..=143 | 163..=167)
+    matches!(number, 1 | 10..=16 | 20 | 22..=25 | 30..=33 | 40 | 42 | 50..=52 | 60..=62 | 72 | 74 | 75 | 90..=92 | 100 | 101 | 111 | 140..=143 | 163..=167)
 }
 
 /// A value in the type that Discord uses for its key.

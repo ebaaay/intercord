@@ -64,7 +64,7 @@ The names are those of [Discord's audit log](https://docs.discord.com/developers
 | 60, 61, 62 | Custom emoji added, renamed, removed. The one change has the key `name` |
 | 72 | Author of a message that someone else deleted |
 | 74, 75 | Author of a message that was pinned, unpinned. The one change has the key `message_id`, which Discord has in `options` |
-| 90 | Sticker added. The changes have the keys `name`, `description` and `tags` |
+| 90, 91, 92 | Sticker added, changed, removed. The changes have the keys `name`, `description` and `tags` |
 | 100, 101 | Scheduled event made, changed. Starting, ending and cancelling it are changes of `status` |
 | 111 | Thread that was pinned, locked or archived, or not any more |
 | 140, 141, 142 | Rule of automatic moderation made, changed, deleted. Its lists are in keys such as `$add_keyword_filter` and `$remove_keyword_filter` |

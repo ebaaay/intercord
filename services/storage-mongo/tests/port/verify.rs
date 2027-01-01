@@ -339,10 +339,13 @@ pub fn populate(fixture: &Fixture) -> Port {
         send(request);
     }
 
-    for request in ["s-1", "s-2"] {
-        let words = super::stickers::cat();
-        send(super::stickers::add("ann", words, &picture, request));
-    }
+    // The same for stickers.
+    use super::stickers::{self, cat, remove, update};
+    let kept = send(stickers::add("ann", cat(), &picture, "s-1"))["sticker"].clone();
+    let gone = send(stickers::add("ann", cat(), &picture, "s-2"))["sticker"].clone();
+    let dog = json!({"name":"Dog","tags":"dog","description":null});
+    send(update("ann", kept.as_str().unwrap(), cat(), dog, "s-3"));
+    send(remove("ann", gone.as_str().unwrap(), "s-4"));
 
     let mut named = proof(&bob, "bob-named", None);
     named["profile"] = json!({"username":"bob.b","global_name":"Bob the Builder"});

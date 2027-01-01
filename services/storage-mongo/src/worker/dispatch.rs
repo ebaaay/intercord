@@ -999,6 +999,8 @@ mod tests {
                 "role_update",
                 "search",
                 "sticker_add",
+                "sticker_remove",
+                "sticker_update",
                 "sync_channel_permissions",
                 "thread_leave",
                 "thread_member",

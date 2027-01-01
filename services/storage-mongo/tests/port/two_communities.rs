@@ -703,12 +703,14 @@ fn communities_sharing_a_database_stay_separate() {
     one.reject(remove, "not_found");
 
     // The same for a sticker.
+    let dog = json!({"name":"Dog","tags":"dog","description":null});
     let [sticker_one, sticker_two] =
         [(&mut one, "ann-1"), (&mut two, "ann-2")].map(|(port, seed)| {
             stickers::added(port, stickers::add(seed, stickers::cat(), &picture, "s"))
         });
     two.reject(stickers::get("ann-2", &sticker_one), "not_found");
-    one.reject(stickers::get("ann-1", &sticker_two), "not_found");
+    let remove = stickers::remove("ann-1", &sticker_two, "s-2");
+    one.reject(remove, "not_found");
 
     // Bob reads the same channel in both.
     assert_eq!(two.send(mark("bob-2", 0, "msg-2"))["revision"], 1);
@@ -961,6 +963,7 @@ fn communities_sharing_a_database_stay_separate() {
         community_icon::set("bob-1", None, Some("other"), "picture-3"),
         custom_emoji::remove("bob-1", &emoji_one, "emoji-2"),
         custom_emoji::add("bob-1", "other", &picture, "emoji-3"),
+        stickers::remove("bob-1", &sticker_one, "s-2"),
         stickers::add("bob-1", stickers::cat(), &picture, "s-3"),
         role_icons::set("bob-1", "writer", Some("same"), None, "icon-2"),
         role_icons::set("bob-1", "writer", None, Some("🎉"), "icon-3"),
@@ -1049,6 +1052,7 @@ fn communities_sharing_a_database_stay_separate() {
         community_icon::set("ann-4", Some("same"), None, "picture-2"),
         community_icon::set("ann-4", None, Some("same"), "picture-3"),
         custom_emoji::rename("ann-4", &emoji_two, "retro", "arcade", "emoji-2"),
+        stickers::update("ann-4", &sticker_two, stickers::cat(), dog, "s-2"),
         role_icons::set("ann-4", "writer", Some("same"), None, "icon-2"),
         role_icons::set("ann-4", "writer", None, Some("same"), "icon-3"),
     ] {

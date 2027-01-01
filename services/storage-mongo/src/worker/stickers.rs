@@ -21,7 +21,7 @@ use super::{
     wire::{request, Digest},
     Failure, Reply,
 };
-use crate::{display::showable, valid_discord_id, Store};
+use crate::{changed, display::showable, valid_discord_id, Store};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use intercord_storage::{admission::Scope, roles::CREATE_GUILD_EXPRESSIONS};
 use mongodb::{
@@ -48,6 +48,8 @@ pub(super) const FEATURE: Feature = Feature {
     commands: &[
         member::<StickerAdd>(),
         member::<StickerGet>(),
+        member::<StickerRemove>(),
+        member::<StickerUpdate>(),
         member::<Stickers>(),
     ],
     collections: &[optional(STICKERS, read::community_stickers)],
@@ -80,6 +82,41 @@ request!(
     example: { "session": "b".repeat(64), "request_id": "req-1",
         "words": { "name": "Retro cat", "tags": "cat, retro", "description": null },
         "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg==" }
+);
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct StickerUpdate {
+    session: Digest,
+    request_id: String,
+    sticker: String,
+    /// What the member saw.
+    from: Words,
+    words: Words,
+}
+
+request!(
+    StickerUpdate,
+    "sticker_update",
+    optional: [],
+    example: { "session": "b".repeat(64), "request_id": "req-1", "sticker": "1585000000000000000",
+        "from": { "name": "Retro cat", "tags": "cat", "description": null },
+        "words": { "name": "Cat", "tags": "cat", "description": "It waves" } }
+);
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct StickerRemove {
+    session: Digest,
+    request_id: String,
+    sticker: String,
+}
+
+request!(
+    StickerRemove,
+    "sticker_remove",
+    optional: [],
+    example: { "session": "b".repeat(64), "request_id": "req-1", "sticker": "1585000000000000000" }
 );
 
 /// All stickers, the oldest first, without their pictures, and whether the member
@@ -237,6 +274,8 @@ pub(super) fn receipt(row: &Document) -> MongoResult<(i64, [Option<Words>; 2])> 
     let fits = matches!(
         (row.get_str("action"), &words),
         (Ok("added"), [None, Some(_)])
+            | (Ok("updated"), [Some(_), Some(_)])
+            | (Ok("removed"), [Some(_), None])
     );
     if !fits || row.len() != 10 || id <= 0 {
         return Err(corrupt());
@@ -260,27 +299,75 @@ impl Store<'_> {
     }
 }
 
-pub(super) struct Addition {
-    request_id: String,
-    words: Words,
-    picture: Picture,
+pub(super) enum Step {
+    Add { words: Words, picture: Picture },
+    Update { id: i64, from: Words, words: Words },
+    Remove { id: i64 },
 }
 
-impl Addition {
-    fn run(&self, ctx: &mut Context<'_>) -> MongoResult<Reply> {
-        let Self { words, picture, .. } = self;
-        let answer = |id: i64, retry: bool| {
+pub(super) struct Change {
+    request_id: String,
+    step: Step,
+}
+
+impl Change {
+    fn new(request_id: String, step: Option<Step>) -> Result<Self, Failure> {
+        let step = step.filter(|_| valid_id(&request_id));
+        let step = step.ok_or(Failure::Invalid)?;
+        Ok(Self { request_id, step })
+    }
+
+    fn run(&self, ctx: &mut Context<'_>, manages: bool) -> MongoResult<Reply> {
+        let answer = |id: i64, changed: bool, retry: bool| {
             let id = id.to_string();
-            json!({ "ok": true, "sticker": id, "changed": true, "retry": retry })
+            json!({ "ok": true, "sticker": id, "changed": changed, "retry": retry })
         };
-        let intent = json!({ "words": words, "sha256": picture.sha256 });
-        let request = Request::new(&self.request_id, EVENT, "added", &intent);
-        let earlier = request.completed(ctx, |row| Ok(answer(receipt(row)?.0, true)))?;
+        let (action, logged, intent) = match &self.step {
+            Step::Add { words, picture } => (
+                "added",
+                Action::StickerCreate,
+                json!({ "words": words, "sha256": picture.sha256 }),
+            ),
+            Step::Update { id, from, words } => (
+                "updated",
+                Action::StickerUpdate,
+                json!({ "sticker": id, "from": from, "words": words }),
+            ),
+            Step::Remove { id } => ("removed", Action::StickerDelete, json!({ "sticker": id })),
+        };
+        let request = Request::new(&self.request_id, EVENT, action, &intent);
+        // Before the sticker, which the first attempt has changed or removed.
+        let earlier = request.completed(ctx, |row| Ok(answer(receipt(row)?.0, true, true)))?;
         if let Some(reply) = earlier {
             return Ok(reply);
         }
-        if ctx.store.stickers(ctx.session)?.len() >= MOST {
-            return Ok(Err(Failure::Conflict));
+        let stickers = ctx.store.stickers(ctx.session)?;
+        let (id, before, after) = match &self.step {
+            Step::Add { words, .. } => {
+                if stickers.len() >= MOST {
+                    return Ok(Err(Failure::Conflict));
+                }
+                (new_id()?, None, Some(words))
+            }
+            Step::Update { id, .. } | Step::Remove { id } => {
+                let Some(sticker) = stickers.iter().find(|one| one.id == *id) else {
+                    return Ok(Err(Failure::NotFound));
+                };
+                if !manages && sticker.creator != ctx.actor.member {
+                    return Ok(Err(Failure::Denied));
+                }
+                let after = match &self.step {
+                    Step::Update { from, .. } if *from != sticker.words => {
+                        return Ok(Err(Failure::Conflict));
+                    }
+                    Step::Update { words, .. } => Some(words),
+                    _ => None,
+                };
+                (*id, Some(&sticker.words), after)
+            }
+        };
+        if before == after {
+            return Ok(Ok(answer(id, false, false)));
         }
         if let Err(limited) = request.check_limit(ctx)? {
             return Ok(Err(limited));
@@ -288,59 +375,107 @@ impl Addition {
         // As for emoji: no right that was lost meanwhile counts, and two
         // additions at once count for the limit.
         ctx.store.departure_fence(ctx.session)?;
-        let id = new_id()?;
-        let data = Binary {
-            subtype: BinarySubtype::Generic,
-            bytes: picture.data.clone(),
-        };
-        let mut row = doc! { "_id": key(ctx.store.scope, id) };
-        row.extend(words.row());
-        row.extend(doc! { "creator": &ctx.actor.member, "sha256": &picture.sha256, "data": data });
         let rows = ctx.store.db.collection::<Document>(STICKERS);
-        rows.insert_one(row).session(&mut *ctx.session).run()?;
-        let details = doc! { "sticker": id, "before": Bson::Null, "after": words.row() };
+        let mut row = doc! { "_id": key(ctx.store.scope, id) };
+        match &self.step {
+            Step::Add { words, picture } => {
+                let data = Binary {
+                    subtype: BinarySubtype::Generic,
+                    bytes: picture.data.clone(),
+                };
+                row.extend(words.row());
+                row.extend(
+                    doc! { "creator": &ctx.actor.member, "sha256": &picture.sha256,
+                    "data": data },
+                );
+                rows.insert_one(row).session(&mut *ctx.session).run()?;
+            }
+            Step::Update { words, .. } => {
+                let update = rows.update_one(row, doc! { "$set": words.row() });
+                changed(update.session(&mut *ctx.session).run()?)?;
+            }
+            Step::Remove { .. } => {
+                rows.delete_one(row).session(&mut *ctx.session).run()?;
+            }
+        }
+        let kept = |words: Option<&Words>| words.map(Words::row);
+        let details = doc! { "sticker": id, "before": kept(before), "after": kept(after) };
         request.record(ctx, details)?;
-        let pair = (None, Some(words));
+        let pair = (before, after);
         let changes = [
-            field("name", pair, |words: &Words| Some(words.name.clone())),
+            field("name", pair, |words| Some(words.name.clone())),
             field("description", pair, |words| words.description.clone()),
             field("tags", pair, |words| Some(words.tags.clone())),
         ];
         let changes = changes.into_iter().flatten().collect();
-        let found = (Action::StickerCreate, Some(id.to_string()), changes);
+        let found = (logged, Some(id.to_string()), changes);
         ctx.store
             .log_changes(ctx.session, &ctx.actor.member, found)?;
-        Ok(Ok(answer(id, false)))
+        Ok(Ok(answer(id, true, false)))
     }
 }
 
 impl MemberCommand for StickerAdd {
-    type Input = Addition;
+    type Input = Change;
     type Policy = Expressions;
     const NEEDS_SETTLED: bool = false;
     const MAY_TAKE_RIGHTS: bool = false;
 
-    fn prepare(self) -> Result<(Digest, Addition), Failure> {
+    fn prepare(self) -> Result<(Digest, Change), Failure> {
         let data = STANDARD.decode(&self.data).ok();
-        let parts = self.words.accepted().zip(data.and_then(Picture::new));
-        let (words, picture) = parts
-            .filter(|_| valid_id(&self.request_id))
-            .ok_or(Failure::Invalid)?;
-        let request_id = self.request_id;
-        let addition = Addition {
-            request_id,
-            words,
-            picture,
-        };
-        Ok((self.session, addition))
+        let step = self.words.accepted().zip(data.and_then(Picture::new));
+        let step = step.map(|(words, picture)| Step::Add { words, picture });
+        Ok((self.session, Change::new(self.request_id, step)?))
     }
 
-    fn policy(_: &Addition) -> Expressions {
+    fn policy(_: &Change) -> Expressions {
         Expressions(CREATE_GUILD_EXPRESSIONS)
     }
 
-    fn run(addition: &Addition, ctx: &mut Context<'_>, _: bool) -> MongoResult<Reply> {
-        addition.run(ctx)
+    fn run(change: &Change, ctx: &mut Context<'_>, manages: bool) -> MongoResult<Reply> {
+        change.run(ctx, manages)
+    }
+}
+
+impl MemberCommand for StickerUpdate {
+    type Input = Change;
+    type Policy = Expressions;
+    const NEEDS_SETTLED: bool = false;
+    const MAY_TAKE_RIGHTS: bool = false;
+
+    fn prepare(self) -> Result<(Digest, Change), Failure> {
+        let from = Some(self.from).filter(Words::valid);
+        let step = entry_id(&self.sticker).zip(from).zip(self.words.accepted());
+        let step = step.map(|((id, from), words)| Step::Update { id, from, words });
+        Ok((self.session, Change::new(self.request_id, step)?))
+    }
+
+    fn policy(_: &Change) -> Expressions {
+        CHANGE
+    }
+
+    fn run(change: &Change, ctx: &mut Context<'_>, manages: bool) -> MongoResult<Reply> {
+        change.run(ctx, manages)
+    }
+}
+
+impl MemberCommand for StickerRemove {
+    type Input = Change;
+    type Policy = Expressions;
+    const NEEDS_SETTLED: bool = false;
+    const MAY_TAKE_RIGHTS: bool = false;
+
+    fn prepare(self) -> Result<(Digest, Change), Failure> {
+        let step = entry_id(&self.sticker).map(|id| Step::Remove { id });
+        Ok((self.session, Change::new(self.request_id, step)?))
+    }
+
+    fn policy(_: &Change) -> Expressions {
+        CHANGE
+    }
+
+    fn run(change: &Change, ctx: &mut Context<'_>, manages: bool) -> MongoResult<Reply> {
+        change.run(ctx, manages)
     }
 }
 

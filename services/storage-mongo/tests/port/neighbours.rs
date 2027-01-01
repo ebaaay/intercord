@@ -190,6 +190,7 @@ fn no_command_reads_the_rows_of_other_communities() {
     let old = ok(emoji("old"))["emoji"].clone();
     let sticker = stickers::add("a", stickers::cat(), &custom_emoji::still("one"), "t-1");
     let sticker = ok(sticker)["sticker"].as_str().unwrap().to_owned();
+    let dog = json!({"name":"Dog","tags":"dog","description":null});
     let old = old.as_str().unwrap();
 
     let by = |op: &str, seed: &str| json!({"op":op,"session":hash(seed)});
@@ -379,6 +380,8 @@ fn no_command_reads_the_rows_of_other_communities() {
         stickers::list("b", COMMUNITY),
         stickers::get("b", &sticker),
         stickers::add("a", stickers::cat(), &custom_emoji::still("new"), "t-2"),
+        stickers::update("a", &sticker, stickers::cat(), dog, "t-3"),
+        stickers::remove("a", &sticker, "t-4"),
         json!({"op":"update_settings","session":hash("a"),"revision":0,
             "from":{"name":"Retro Games","description":DESCRIPTION,"direct":true},
             "name":"Arcade","description":DESCRIPTION,"direct":true,"request_id":"s-1"}),
@@ -464,7 +467,7 @@ fn no_command_reads_the_rows_of_other_communities() {
          emoji_rename event_create event_update forum_update icon_set invite_create \
          invite_revoke kick member_role message_delete move_channel onboarding_set pin remove_timeout \
          replace_channels replace_roles role_create role_delete role_icon_set role_move role_update \
-         sticker_add sync_channel_permissions thread_member transfer_ownership unban update_channel \
+         sticker_add sticker_remove sticker_update sync_channel_permissions thread_member transfer_ownership unban update_channel \
          update_channel_permissions update_settings webhook_create webhook_delete webhook_renew \
          webhook_update"
     );

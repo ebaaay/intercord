@@ -496,7 +496,7 @@ mod tests {
         create_channel.forum create_channel.name delete_channel.name emoji_add.name emoji_rename.from emoji_rename.name event_create.details event_update.details forum_post.source icon_set.from icon_set.image icon_set.source join.profile kick.reason \
         message_window.from move_channel.from move_channel.to onboarding_set.prompts poll_vote.answers remove_timeout.reason replace_channels.channels \
         replace_roles.channels replace_roles.roles resume.profile role_create.name role_icon_set.from role_icon_set.image role_icon_set.source role_move.from \
-        role_move.to role_update.from role_update.to search.content sticker_add.words \
+        role_move.to role_update.from role_update.to search.content sticker_add.words sticker_update.from sticker_update.words \
         sync_channel_permissions.from unban.reason update_channel.changes \
         update_channel_permissions.changes update_settings.description update_settings.from \
         update_settings.name webhook_create.name webhook_update.changes";

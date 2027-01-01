@@ -652,6 +652,8 @@ No gateway route uses these commands yet. `ping` names them as `stickers`.
 | Command | Fields besides `session` | Answer |
 | --- | --- | --- |
 | `sticker_add` | `request_id`, `words`, `data` (the file in base64) | `sticker` (its ID), `changed`, `retry` |
+| `sticker_update` | `request_id`, `sticker`, `from` (the words that the member saw), `words` | the same |
+| `sticker_remove` | `request_id`, `sticker` | the same |
 | `stickers` | `guild`, the community's ID in Discord's form | `stickers`, the oldest first, each with `id`, its words and perhaps `user`, and `canAdd` and `me`, all as in `emojis` with `guild` |
 | `sticker_get` | `sticker` | `type` and `data` |
 
@@ -661,8 +663,7 @@ No gateway route uses these commands yet. `ping` names them as `stickers`.
   thumbnail service makes them. The worker reads the type, the sides and whether it
   moves from the bytes, and never decodes one.
 - **Rights, IDs, conflicts, retries, limits, damaged rows and who has left** are as for
-  custom emoji. The sixth sticker is a `conflict`. Nobody can change
-  or remove one yet. Additions write a `sticker_changed`
+  custom emoji. The sixth sticker is a `conflict`. Changes write a `sticker_changed`
   audit row, and have ten places in ten seconds of their own.
 - **An older worker beside a newer one** leaves them alone, with the same results of its
   `--verify` and `--backup` as for emoji. A newer worker needs no `--upgrade`.
@@ -959,7 +960,7 @@ As in Discord, a timed-out member keeps only [`VIEW_CHANNEL` and `READ_MESSAGE_H
 | `reactors` and `react` to remove one's own | `react` to add one and `reactions_remove` |
 | `pins` | `pin`, also to unpin |
 | `emojis`, `emoji_get` | `emoji_add`, `emoji_rename`, `emoji_remove` |
-| `stickers`, `sticker_get` | `sticker_add` |
+| `stickers`, `sticker_get` | `sticker_add`, `sticker_update`, `sticker_remove` |
 | `events`, `event_members` | `event_create`, `event_update`, `event_interest` |
 | `onboarding`, `onboarding_mine` | `onboarding_set`, `onboarding_answer` |
 | `forum_list`, `forum_thread`, `forum_thread_page` | `forum_post`, `forum_reply`, `forum_update`, and `forum_list` for the archive |
