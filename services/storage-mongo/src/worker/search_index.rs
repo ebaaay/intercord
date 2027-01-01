@@ -53,6 +53,7 @@ pub(super) const FEATURE: Feature = Feature {
     collections: &[Collection {
         name: SEARCH,
         required: false,
+        saved: true,
         indexes: &[WORDS],
         check: read::message_search,
     }],

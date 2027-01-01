@@ -192,6 +192,7 @@ impl Saved {
     pub(super) fn files(&self) -> Result<(Survey<'_>, Vec<(&'static Collection, &Rows)>), Refusal> {
         let mut survey = Survey::new(self.layout());
         let known = |name: &str| collections().into_iter().find(|known| known.name == name);
+        let known = |name: &str| known(name).filter(|known| known.saved);
         let mut saved = Vec::new();
         for rows in &self.manifest.collections {
             saved.push((known(&rows.name).ok_or(Refusal::NewerBackup)?, rows));

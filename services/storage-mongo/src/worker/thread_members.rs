@@ -64,6 +64,7 @@ pub(super) const FEATURE: Feature = Feature {
     collections: &[Collection {
         name: MEMBERS,
         required: false,
+        saved: true,
         indexes: &[Index {
             keys: &[
                 ("_id.origin", 1),

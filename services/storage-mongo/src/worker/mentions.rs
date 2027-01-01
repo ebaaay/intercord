@@ -41,6 +41,7 @@ pub(super) const FEATURE: Feature = Feature {
     collections: &[Collection {
         name: MENTIONS,
         required: false,
+        saved: true,
         // Finds the messages that mention one member, their roles or everyone.
         indexes: &[Index {
             keys: &[
