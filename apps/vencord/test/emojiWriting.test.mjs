@@ -24,6 +24,12 @@ test("a typed name becomes Discord's form, except in code and where nobody has s
     assert.equal(mentionWire(":frog:", withEmoji(":frog:", undefined, undefined)), ":frog:", "an older host gets plain text");
 });
 
+test("a link stays what it is, as in Discord", () => {
+    for (const link of ["https://example.com/a:frog:b", "see http://[::1]/:arcade:?x=:frog: now", "<https://example.com/:frog:>"]) assert.equal(wire(link), link);
+    assert.equal(wire(":frog: https://example.com :frog: https://example.com/x:frog:"), "<:frog:1> https://example.com <:frog:1> https://example.com/x:frog:");
+    assert.equal(wire("http :frog: https:// :frog:"), "http <:frog:1> https:// <:frog:1>");
+});
+
 test("a name that a Unicode emoji has too gets a number, as in Discord, and is sent with its own name", () => {
     const { takeNames } = modules["./emojiList"];
     takeNames(name => name === "frog");

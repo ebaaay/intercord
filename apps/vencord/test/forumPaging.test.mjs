@@ -454,6 +454,18 @@ test("the thread list and a thread fill the chat area with a scroller, and the r
     assert.deepEqual([...new Set(scrollers)], ["ic-forum-scroller ic-scroller"]);
 });
 
+test("the preview of a thread has the community's emoji, never their codes", async () => {
+    const ui = createRuntime(), list = { threads: [{ thread, starter: { ...message(2), content: "hi <:frog:7> <:gone:8>" } }], nextCursor: null };
+    const ForumConversation = ui.drafted(ui.load("ForumConversation.tsx", "ForumConversation", { forum: { forumList: async () => list } }).ForumConversation);
+    const emoji = { byId: new Map([["7", { id: "7", name: "prince", animated: false }]]), pictures: { use: () => () => {}, read: () => failed } }, failed = { state: "failed" };
+    ui.render(ForumConversation, { expanded: false, toggle() {}, room: {
+        ids: {}, address, channel: { id: "help", name: "Help", type: "forum", forum: { tags: [] } }, session: { visit: "visit", memberId: alice }, emoji,
+        server: { id, origin: example.origin, members: [] }, revoked: assert.fail
+    } });
+    await ui.settle();
+    assert.equal(ui.text(ui.all(({ props }) => props.className === "ic-forum-preview")[0]), "hi :prince: :gone:");
+});
+
 test("forum text can be selected", () => {
     const css = readFileSync(new URL("../plugin/community.css", import.meta.url), "utf8");
     assert.match(css, /\.ic-forum-guidelines,\s*\.ic-forum-header h2,\s*\.ic-forum-message \{\s*user-select: text;\s*\}/);

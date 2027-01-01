@@ -92,6 +92,23 @@ test("a wrong answer draws nothing, a failure is tried again, and a missing pict
     assert.equal(pictures.read({ emoji: "2" }).state, "failed");
 });
 
+test("pictures that failed through a long outage are asked for again with the next look at the list, a wrong one is not", async t => {
+    t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+    let up = false;
+    const asked = [], list = createEmojiList({
+            expressions: async () => up ? { state: "list", emojis: [frog, toad] } : { state: "unclear" },
+            expressionPicture: async ({ emoji }) => { asked.push(emoji); return emoji === "2" ? image("?") : up ? image() : undefined; }
+        }, "9"), { pictures } = list.view();
+    for (const id of ["1", "2"]) pictures.use({ emoji: id }, () => {});
+    for (let minute = 0; minute < 10; minute++) { t.mock.timers.tick(60_000); await settle(); }
+    assert.deepEqual([asked.filter(id => id === "1").length, pictures.read({ emoji: "1" }).state], [4, "failed"]);
+    up = true;
+    await list.refresh();
+    await settle();
+    assert.equal(pictures.read({ emoji: "1" }).state, "ready");
+    assert.equal(asked.filter(id => id === "2").length, 1);
+});
+
 test("memory has a limit, what is shown stays, and everything goes with the view", async t => {
     t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
     const large = image("A".repeat(349_524)), most = Math.floor(MAX_KEPT / (large.data.length + 22));

@@ -30,8 +30,8 @@ function Drawn({ id, name, jumbo, pictures, className }: { id: string; name: str
     const place = useRef<HTMLSpanElement>(null), known = pictures.read({ emoji: id }).state === "ready";
     const shown = useExpressionPicture(pictures, { emoji: id }, useOnScreen(place, !known) || known);
     const text = `:${name}:`, style = classes("emoji", "ic-emoji", jumbo && "jumboable", className);
-    if (shown.state === "waiting") return <span ref={place} className={style} role="img" aria-label={text} />;
-    if (shown.state !== "ready") return <>{text}</>;
+    // One element for both, because the watcher of the screen stays with it.
+    if (shown.state !== "ready") return <span ref={place} {...shown.state === "waiting" && { className: style, role: "img", "aria-label": text }}>{shown.state === "waiting" ? null : text}</span>;
     return <Tooltip text={text}>{({ onMouseEnter, onMouseLeave }) =>
         <img className={style} src={shown.src} alt={text} draggable={false} {...{ onMouseEnter, onMouseLeave }} onError={() => pictures.broken({ emoji: id })} />
     }</Tooltip>;

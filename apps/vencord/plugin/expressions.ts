@@ -42,7 +42,9 @@ export type ExpressionResult =
     | { state: "saved"; emoji?: CustomEmoji; }
     | { state: "limited"; seconds: number; }
     // After "unclear" the change may have been made. Nothing of it can be repeated safely.
-    | { state: "denied" | "gone" | "full" | "invalid" | "large" | "busy" | "unauthorized" | "unclear"; };
+    | { state: "denied" | "gone" | "full" | "invalid" | "large" | "busy" | "unauthorized"; }
+    // `unread`: the list could not be read again either.
+    | { state: "unclear"; unread?: boolean; };
 
 export type PictureName = { emoji: string; } | { role: string; hash: string; };
 // "missing": the host answered and has no such picture any more. Without an answer there is nothing.

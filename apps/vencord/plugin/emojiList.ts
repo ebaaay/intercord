@@ -65,7 +65,9 @@ export function createEmojiList({ expressions, expressionPicture }: Visit, guild
     }
     // Whether the list is now as the host has it.
     function refresh() {
-        if (!listed || stopped) return Promise.resolve(false);
+        if (stopped) return Promise.resolve(false);
+        pictures.retry();
+        if (!listed) return Promise.resolve(false);
         if (running) again = true;
         return running ??= read().finally(() => { running = undefined; });
     }
@@ -81,8 +83,8 @@ export function createEmojiList({ expressions, expressionPicture }: Visit, guild
         async change(action: Change): Promise<ExpressionResult> {
             if (stopped) return { state: "unauthorized" };
             const result: ExpressionResult = await expressions({ ...action, guildId } as ExpressionAction).catch(() => ({ state: "unclear" }));
-            if (action.action !== "roleIcon" && result.state !== "invalid") await refresh();
-            return result;
+            if (action.action === "roleIcon" || result.state === "invalid") return result;
+            return !await refresh() && result.state === "unclear" ? { state: "unclear", unread: true } : result;
         },
         stop() {
             stopped = true;

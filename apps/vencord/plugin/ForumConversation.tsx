@@ -8,6 +8,7 @@ import { MemberList } from "./MemberList";
 import { forum as ForumApi } from "./api";
 import type { ForumThread, ForumVisibility } from "./forum";
 import { UnauthorizedResponse } from "./chat";
+import { EmojiText } from "./CustomEmoji";
 import { Header, TextIcon, MembersIcon, chat, search } from "./discordParts";
 import { AutoModBlock } from "./autoModBlock";
 import { limitRules, RateLimitedResponse, unlessLimited, type ActiveLimit } from "./rateLimit";
@@ -250,7 +251,7 @@ export function ForumConversation({ room: given, expanded, toggle, restoreAdmiss
                                     {thread.archived && <span className="ic-forum-flag">Archived</span>}
                                 </span>
                                 <span className="ic-forum-sub"><bdi>{forumMemberName(people, starter.authorId)}</bdi> · {new Date(starter.createdAt).toLocaleString()}</span>
-                                <span className="ic-forum-preview">{starter.content}</span>
+                                <span className="ic-forum-preview"><EmojiText text={starter.content} view={room.emoji} /></span>
                         </ThreadRow>)}
                     </RowList>
                     {!forum.page.threads.length && <div className="ic-status">{

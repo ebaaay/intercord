@@ -52,6 +52,23 @@ test("what is not on the screen loads nothing, but shows a picture that is here"
     assert.deepEqual([watchers[0].ended, loads.at(-1)], [true, true], "once in sight is enough");
 });
 
+test("a name in place of a failed picture still notices when it comes on the screen", async () => {
+    const watchers = [], loads = [];
+    const ui = createRuntime({
+        commit(_tree, all) { for (const { props } of all(({ props }) => props.ref)) props.ref.current = {}; },
+        globals: { IntersectionObserver: class { constructor(run) { watchers.push(this); this.run = run; } observe() {} disconnect() {} } }
+    });
+    const failed = { state: "failed" };
+    const view = { byId: new Map([["1", frog]]), pictures: { read: () => failed, use(_name, _listener, onScreen) { loads.push(onScreen); return () => {}; } } };
+    const { CustomEmoji } = ui.load("CustomEmoji.tsx", "", { React: { createElement: ui.element, useSyncExternalStore: (subscribe, read) => { subscribe(() => {}); return read(); } } });
+    ui.render(CustomEmoji, { id: "1", name: "frog", view });
+    assert.equal(ui.text(), ":frog:");
+    assert.equal(watchers.length, 1);
+    watchers[0].run([{ isIntersecting: true }]);
+    await ui.settle();
+    assert.equal(loads.at(-1), true);
+});
+
 test("plain text shows an emoji's name, as the community calls it now", () => {
     const names = { members: new Map(), roles: new Map(), emoji: { byId: new Map([["1", { ...frog, name: "prince" }]]) } };
     assert.equal(namedText("a <:frog:1> <a:toad:2> `<:frog:1>` <:x:3>", names), "a :prince: :toad: `<:frog:1>` <:x:3>");
@@ -99,8 +116,8 @@ test("a message draws only the community's own emoji, large if it has nothing el
     assert.deepEqual([place.type, place.props.role, place.props["aria-label"]], ["span", "img", ":toad:"]);
     large.props.onError();
     assert.deepEqual(failed, ["1"]);
-    assert.equal(show("<:fish:3>").length, 0);
-    assert.equal(ui.text(), ":fish:");
+    const [word] = show("<:fish:3>");
+    assert.deepEqual([word.type, word.props.role, word.props.className, ui.text()], ["span", undefined, undefined, ":fish:"], "plain text");
     assert.equal(show("gone: <:gone:77>").length, 0);
     assert.equal(ui.text(), "gone: :gone:");
     assert.ok(!loads.includes("77"), "an unknown ID is never asked for");

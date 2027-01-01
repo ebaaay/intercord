@@ -128,6 +128,14 @@ export function createPictures(load: (name: PictureName) => Promise<PictureAnswe
                 listeners.delete(listener);
             };
         },
+        // The host may answer again. Only what shows and has used up its own tries.
+        retry() {
+            for (const [key, entry] of entries) {
+                if (!entry.users || entry.state !== "failed" || entry.tries <= RETRY_MS.length) continue;
+                entry.tries = 0;
+                ask(key);
+            }
+        },
         // The bytes looked right, but the browser could not draw them.
         broken(name: PictureName) {
             const entry = entries.get(pictureKey(name));

@@ -122,14 +122,19 @@ export function withEmoji(text: string, before: Picked[] = [], view: EmojiView |
     return typed.length ? [...picked, ...typed.map(({ label, token }) => ({ label, token }))] : picked;
 }
 
-// What is sent for a text that shows names.
+// Discord's rule for a bare link.
+const bareLink = /https?:\/\/[^\s<]+[^<.,:;"'\]\s]/iy;
+
+// What is sent for a text that shows names. An emoji's name in a link is part of the link.
 export function mentionWire(text: string, picked: Picked[] = []) {
     if (!picked.length) return text;
     const longest = picked.toSorted((a, b) => b.label.length - a.label.length);
     return outsideCode(text, part => {
-        let wire = "";
+        let wire = "", link = 0;
         for (let at = 0; at < part.length;) {
-            const found = (part[at] === "@" || part[at] === ":") && longest.find(({ label }) => part.startsWith(label, at) &&
+            bareLink.lastIndex = at;
+            if (at >= link && bareLink.test(part)) link = bareLink.lastIndex;
+            const found = (part[at] === "@" || part[at] === ":" && at >= link) && longest.find(({ label }) => part.startsWith(label, at) &&
                 (part[at] === ":" || !goesOn.test(part.slice(at + label.length))));
             // The rest of a token that the text already has, such as "<:frog:1>".
             const token = !found && part[at] === "<" && emojiStart.exec(part.slice(at));

@@ -148,6 +148,13 @@ test("deleting asks first, and each refusal and an unclear answer has its own wo
     }
 });
 
+test("an unclear answer does not call an old list the present one", async () => {
+    const page = await open([row("1", "frog", mine)], { answer: (_action, set) => { set(undefined); return { state: "unclear" }; } });
+    await page.choose(file("coin.png"));
+    assert.match(page.status(), /Couldn’t confirm the change to :coin:\. The list couldn’t be read again either/);
+    assert.doesNotMatch(page.status(), /has now/);
+});
+
 test("a full list, a host without its picture service and a lost right offer no upload", async () => {
     const full = await open(Array.from({ length: 50 }, (_, n) => row(String(n + 1), "frog", mine)));
     assert.match(full.ui.text(), /0 slots available/);

@@ -28,7 +28,9 @@ export function changeText(result: ExpressionResult, name: string): string {
         case "large": return "This picture is too large for the community.";
         case "busy": return "The community is still working on other pictures. Try again in a few seconds.";
         case "limited": return `You are changing emoji too often. Try again in ${result.seconds} seconds.`;
-        default: return `Couldn’t confirm the change to :${name}:. The list shows what the community has now, so check it before you try again.`;
+        default: return result.state === "unclear" && result.unread
+            ? `Couldn’t confirm the change to :${name}:. The list couldn’t be read again either, so it may be old. Reopen this page and check it before you try again.`
+            : `Couldn’t confirm the change to :${name}:. The list shows what the community has now, so check it before you try again.`;
     }
 }
 
