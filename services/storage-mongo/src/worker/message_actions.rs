@@ -72,6 +72,7 @@ pub(super) enum Extra {
     Mentions,
     Dimensions,
     Polls,
+    Threads,
 }
 
 fn extras<'de, D: Deserializer<'de>>(input: D) -> Result<BTreeSet<Extra>, D::Error> {
@@ -88,7 +89,7 @@ request!(
     "message_page",
     optional: ["before", "since", "with"],
     example: { "session": "b".repeat(64), "channel": "general", "before": 50, "since": "0",
-        "with": ["reactions", "pins", "mentions", "dimensions", "polls"] }
+        "with": ["reactions", "pins", "mentions", "dimensions", "polls", "threads"] }
 );
 
 /// `message_page` from a place in the channel that is not its end, also towards
@@ -120,7 +121,7 @@ request!(
     "message_window",
     optional: ["since", "with"],
     example: { "session": "b".repeat(64), "channel": "general", "from": { "after": 1 }, "limit": 50,
-        "since": "0", "with": ["reactions", "pins", "mentions", "polls"] }
+        "since": "0", "with": ["reactions", "pins", "mentions", "polls", "threads"] }
 );
 
 /// What both commands ask for.
@@ -555,6 +556,12 @@ impl Store<'_> {
             let shown = messages.iter_mut().chain(&mut changes.updated);
             self.add_dimensions(session, shown)?;
         }
+        if request.with.contains(&Extra::Threads) {
+            let shown = messages.iter_mut().chain(&mut changes.updated);
+            let numbered = shown.map(|message| Ok((message.number()?, message)));
+            let numbered = numbered.collect::<MongoResult<_>>()?;
+            self.add_threads(session, channel, numbered)?;
+        }
         if !request.with.is_empty() {
             changes = changes.bounded()?;
         }
@@ -860,7 +867,7 @@ mod tests {
     use super::*;
     use crate::worker::{mentions::Mentions, message_reactions::Reaction, polls::Shown};
 
-    /// Every message has its own author, a pin, a poll, mentions, 20 reactions, an edit and a deleted
+    /// Every message has its own author, a pin, a poll, a thread, mentions, 20 reactions, an edit and a deleted
     /// parent, so that each part of the answer counts.
     #[test]
     fn the_largest_page_ends_exactly_below_the_limit() {
@@ -873,6 +880,7 @@ mod tests {
                 reactions: Reaction::widest(),
                 pinned: true,
                 poll: Some(Shown::widest()),
+                thread: Some(json!({"title":"🟩".repeat(100)})),
                 mentions: Some(Mentions {
                     everyone: true,
                     members: vec![format!("m_{}", "a".repeat(43)); 95],

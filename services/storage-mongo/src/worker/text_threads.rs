@@ -1,14 +1,15 @@
 //! Threads inherit the permissions of their text or announcement parent. Who is
 //! in a private one is in `thread_members.rs`.
 use super::{
-    chat::{field, MessageId},
+    chat::{field, Message, MessageId},
     corrupt,
-    forum::{can_read, Access, ThreadRow},
+    forum::{can_read, Access, ThreadRow, Visibility},
     schema::{Index, Kind},
     thread_archive, Channel, ClientSession, DateTime, Document, Failure, MongoResult, Store,
 };
 use intercord_storage::roles;
 use mongodb::bson::doc;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) const SOURCES: &str = "thread_sources";
 
@@ -92,12 +93,12 @@ pub(super) fn rights(
 ) -> MongoResult<[(&'static str, bool); 4]> {
     let writes = may_write(access, entry)?;
     // As in Discord, an announcement channel has no private threads, and a public one
-    // starts from a message there, which the gateway's route does not take yet.
+    // starts only from a message there.
     let text = entry.kind == "text";
     Ok([
         (
             "canCreatePublicThreads",
-            writes && text && may_start(access, entry, false)?,
+            writes && may_start(access, entry, false)?,
         ),
         (
             "canCreatePrivateThreads",
@@ -126,6 +127,66 @@ impl Store<'_> {
             return Ok(Err(Failure::NotFound));
         }
         Ok(Ok(key))
+    }
+
+    /// Put the thread below each message that started one. Only public ones start from
+    /// a message, and whoever reads the channel reads those. The same message may be
+    /// there twice: in the page and among what changed.
+    pub(super) fn add_threads(
+        &self,
+        session: &mut ClientSession,
+        channel: &str,
+        mut messages: Vec<(i64, &mut Message)>,
+    ) -> MongoResult<()> {
+        let sequences: BTreeSet<_> = messages.iter().map(|(seq, _)| *seq).collect();
+        let keys = sequences.iter().map(|seq| self.message_key(channel, *seq));
+        let mut started = BTreeMap::new();
+        for row in self.rows_of(session, SOURCES, keys.collect())? {
+            let key = row.get_document("_id").map_err(|_| corrupt())?;
+            let seq = key.get_i64("seq").map_err(|_| corrupt())?;
+            started.insert(field(&row, "thread")?.to_owned(), seq);
+        }
+        let keys = started.keys().map(|thread| self.thread_key(thread));
+        let now = DateTime::now();
+        let mut shown = BTreeMap::new();
+        for row in self.rows_of(session, "forum_threads", keys.collect())? {
+            let key = row.get_document("_id").map_err(|_| corrupt())?;
+            let id = field(key, "thread")?;
+            let mut thread = self.parse_thread(&row, id)?;
+            let seq = started.get(id).copied().ok_or_else(corrupt)?;
+            if thread.visibility != Visibility::Public
+                || thread.channel != channel
+                || thread.source != Some(MessageId(seq))
+            {
+                return Err(corrupt());
+            }
+            thread.close_by(now);
+            shown.insert(seq, self.thread_value(&thread)?);
+        }
+        if shown.len() != started.len() {
+            return Err(corrupt());
+        }
+        for (seq, message) in &mut messages {
+            message.thread = shown.get(seq).cloned();
+        }
+        Ok(())
+    }
+
+    fn rows_of(
+        &self,
+        session: &mut ClientSession,
+        collection: &str,
+        keys: Vec<Document>,
+    ) -> MongoResult<Vec<Document>> {
+        if keys.is_empty() {
+            return Ok(Vec::new());
+        }
+        let rows = self.db.collection::<Document>(collection);
+        let mut found = rows
+            .find(doc! {"_id": {"$in": keys}})
+            .session(&mut *session)
+            .run()?;
+        found.iter(session).collect()
     }
 
     /// Whether one more thread can be open: 1,000 public ones in the channel, and

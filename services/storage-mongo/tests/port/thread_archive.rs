@@ -45,7 +45,7 @@ fn after_activity(db: &Database, thread: &str) -> i64 {
 }
 
 /// Move everything about a thread into the past, so that it is as sound as before.
-fn age(db: &Database, thread: &str) {
+pub(super) fn age(db: &Database, thread: &str) {
     let past = |names: &[&str]| -> Vec<Document> {
         let set = names.iter().map(|name| {
             let moved = doc! {"$subtract":[format!("${name}"), PAST_MS]};

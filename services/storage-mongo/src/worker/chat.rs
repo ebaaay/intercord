@@ -90,6 +90,9 @@ pub(super) struct Message {
     pub(super) mentions: Option<mentions::Mentions>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) poll: Option<polls::Shown>,
+    /// The public thread that started from this message.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) thread: Option<serde_json::Value>,
 }
 
 impl Message {
@@ -109,6 +112,7 @@ impl Message {
             pinned: false,
             mentions: None,
             poll: None,
+            thread: None,
         }
     }
 
@@ -607,6 +611,7 @@ impl Layout<'_> {
             pinned: false,
             mentions: None,
             poll: None,
+            thread: None,
         })
     }
 }

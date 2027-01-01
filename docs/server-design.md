@@ -318,6 +318,23 @@ threads of text and announcement channels close after a time without activity:
 A thread that closes by itself sends no notice, and is `archived` in the next answer.
 Messages, opening it again and another duration start the time again.
 
+With `messageThreads.version` 1 a public thread can start from a message of a text
+channel, and in an announcement channel it has to:
+
+- `"source": "msg-7"` in the body of a start names the message. 403 means a
+  missing right or a channel that the member cannot read, also one that does not
+  exist, 404 that the message is gone, 409 that it has a thread, also if it is gone
+  by now, or that the nonce was used for another start, and 422 that a source is missing in an
+  announcement channel or that the thread would be private.
+- `?source=true` on the same routes as `autoArchive=true`, also together with it, adds
+  `sourceId` to each thread that started from a message.
+- `with=threads` on `channels/{channel}/messages`, also in a list with others, adds
+  `thread` to each message that started one: the whole thread as above, with
+  `sourceId` and `autoArchive`. The start counts as a change of the message, so
+  clients that watch the channel hear of it and `since` brings it. Later changes of
+  the thread do not, so only its ID and title are sure to be current. Deleting the
+  message leaves the thread.
+
 With `privateThreadNotices.version` 1 the live socket at `channels/live` tells the
 members of a private thread about it, and nobody else:
 

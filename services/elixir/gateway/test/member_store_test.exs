@@ -545,6 +545,7 @@ defmodule Intercord.Gateway.MemberStoreTest do
       :persistent_term.erase({MemberStore, :community_icon})
       :persistent_term.erase({MemberStore, :pins})
       :persistent_term.erase({MemberStore, :polls})
+      :persistent_term.erase({MemberStore, :message_threads})
       :persistent_term.erase({MemberStore, :message_mentions})
       :persistent_term.erase({MemberStore, :mention_counts})
       :persistent_term.erase({MemberStore, :attachment_dimensions})
@@ -562,6 +563,7 @@ defmodule Intercord.Gateway.MemberStoreTest do
           MemberStore.polls?(),
           MemberStore.private_threads?(),
           MemberStore.thread_rights?(),
+          MemberStore.message_threads?(),
           MemberStore.message_mentions?(),
           MemberStore.mention_counts?(),
           MemberStore.attachment_dimensions?(),
@@ -586,6 +588,7 @@ defmodule Intercord.Gateway.MemberStoreTest do
     assert MemberStore.polls?() == :unknown
     assert MemberStore.private_threads?() == :unknown
     assert MemberStore.thread_rights?() == :unknown
+    assert MemberStore.message_threads?() == :unknown
     assert eventually(fn -> all?.(false) end, @start)
     assert MemberStore.request(%{op: "poll_vote", answers: []}) == {:error, 404}
     assert MemberStore.request(%{op: "message_page", with: ["polls"]}) == {:error, 404}
