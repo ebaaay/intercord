@@ -1,0 +1,187 @@
+// Who may have a voice call, with which bearer, and everything in the main process that ends it.
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { EventEmitter } from "node:events";
+import test, { after } from "node:test";
+import { setImmediate } from "node:timers/promises";
+
+import "./desktopFixture.mjs";
+const { createDesktopMembership } = await import("../plugin/desktopMembership.ts");
+const { createChat, UnauthorizedResponse, UnavailableResponse } = await import("../plugin/chat.ts");
+
+const member = "m_" + "a".repeat(42) + "A", token = "r".repeat(42) + "A";
+const voiceChat = { version: 1, transport: "sfu", encryption: "dtls-srtp", audioOnly: true };
+const turn = { urls: ["turn:turn.example.org:3478?transport=udp"], username: "1798300000:label", credential: "c2FtcGxlLWNyZWRlbnRpYWw=", expires_in_ms: 1 };
+
+// A call waits for its page for 15 seconds, and so would this file.
+const senders = [];
+after(() => { for (const sender of senders) sender.emit("destroyed"); });
+
+async function signedIn({ voice = voiceChat } = {}) {
+    const sockets = [], state = {};
+    let serial = 0;
+    const connect = address => ({
+        canSend: false,
+        async request(_host, path) {
+            const host = address.split("/")[0];
+            if (path === "/.well-known/communities") return { version: 1, origin: "https://" + host, default: "retro", communities: { retro: "retro" } };
+            return { id: "retro", name: "Retro", membership: { version: 1, direct: true }, signIn: { version: 1, issuer: "https://signin.example" }, ...voice && { voiceChat: voice } };
+        }
+    });
+    const membership = createDesktopMembership({
+        anonymous: createChat(connect), connect, issuer: "https://signin.example", configured: () => true, trusts: () => true,
+        identify: async () => ({ memberId: member, proof: "p", format: "icp2", discordId: "101" }),
+        async request(origin, { method, path }) {
+            if (path.endsWith("/renew")) return state.renewal();
+            if (path.endsWith("/ownership")) throw new UnauthorizedResponse("no");
+            if (method === "DELETE") return undefined;
+            return { metadata: { origin, community_id: "retro", member_id: member, remaining_ms: 900_000 }, credential: String(++serial).padStart(43, "A") };
+        },
+        watch() {},
+        voice(origin, path, credential, signal, handlers) {
+            const socket = { origin, path, credential, signal, sent: [], open: true, ...handlers };
+            sockets.push(socket);
+            return { send: text => socket.sent.push(JSON.parse(text).type), close() { if (socket.open) { socket.open = false; handlers.close(); } } };
+        }
+    });
+    const sender = new EventEmitter();
+    senders.push(sender);
+    async function open(host = "good.example", account = "101") {
+        const visit = randomUUID();
+        const seen = await membership.observe({ sender }, visit, account, host);
+        if (seen.state === "ready") {
+            membership.action(sender, visit, "resume", seen.origin, seen.id);
+            while (membership.status(sender, visit).state === "pending") await setImmediate();
+        }
+        assert.equal(membership.status(sender, visit).state, "active");
+        return visit;
+    }
+    const visit = await open(), key = randomUUID();
+    const start = (...changes) => membership.startCall(sender, ...changes.length ? changes : [visit, key, "lounge", "publish"]);
+    return { membership, sender, sockets, state, open, visit, key, start, line: () => membership.call(sender, key) };
+}
+
+async function inCall() {
+    const s = await signedIn();
+    s.start();
+    const line = s.line();
+    line.connect();
+    line.send(JSON.stringify({ version: 1, seq: 1, type: "join", channel_id: "lounge", seat: "publish", muted: false, deafened: false, takeover: true, resume: false }));
+    s.sockets[0].message(JSON.stringify({ version: 1, seq: 1, type: "ready", expires_in_ms: 60_000, resumed: false, resume_token: token, turn }));
+    const { frames } = await line.next();
+    assert.equal(frames.length, 1);
+    return { ...s, line, news: line.next() };
+}
+
+test("a call opens only the voice path of the community on screen, with the bearer of the sign-in", async () => {
+    const { sockets, line, visit } = await inCall();
+    const [{ origin, path, credential, sent }] = sockets;
+    assert.deepEqual([origin, path, credential, sent], ["https://good.example", "/v1/communities/retro/voice/live", "1".padStart(43, "A"), ["join"]]);
+    assert.ok(!JSON.stringify([line, visit]).includes(credential));
+});
+
+test("no call without a host that offers voice, a sign-in, the open view and the right key", async () => {
+    for (const voice of [undefined, null, { ...voiceChat, version: 2 }, { ...voiceChat, audioOnly: false }, { ...voiceChat, more: 1 }]) {
+        const s = await signedIn({ voice: voice ?? false });
+        assert.throws(() => s.start(), /No voice here/);
+        assert.equal(s.line(), undefined);
+    }
+    const s = await signedIn();
+    assert.throws(() => s.start(randomUUID(), s.key, "lounge", "publish"), /No voice here/);
+    s.start();
+    assert.equal(s.membership.call(s.sender, randomUUID()), undefined);
+    assert.equal(s.membership.call(new EventEmitter(), s.key), undefined);
+    await s.membership.signOut(s.sender, s.visit);
+    assert.throws(() => s.start(), /No voice here/);
+    assert.deepEqual(s.sockets, []);
+});
+
+const ends = {
+    "leaving the view": s => s.membership.hide(s.sender, s.visit),
+    "another community": s => s.open("second.example"),
+    "closing": s => s.membership.close(s.sender, s.visit),
+    "signing out": s => s.membership.signOut(s.sender, s.visit),
+    "leaving the community": s => s.membership.leave(s.sender, s.visit),
+    "another Discord account": s => s.membership.account(s.sender, "102"),
+    "logging out of Discord": s => s.membership.account(s.sender),
+    "removing the community": s => s.membership.forget(s.sender, "good.example"),
+    "a closed window": s => s.sender.emit("destroyed"),
+    "a reload": s => s.sender.emit("did-navigate"),
+    "a crashed page": s => s.sender.emit("render-process-gone"),
+    "a second call": s => s.start(s.visit, randomUUID(), "other", "listen")
+};
+for (const [name, end] of Object.entries(ends)) {
+    test(name + " ends the call at once, and the host hears it", async () => {
+        const s = await inCall();
+        const done = end(s);
+        assert.deepEqual(s.sockets[0].sent, ["join", "leave"]);
+        assert.equal(s.sockets[0].open, false);
+        assert.deepEqual(await s.news, { frames: [], closed: true, over: true });
+        assert.equal(s.membership.call(s.sender, s.key), undefined);
+        await done;
+        // Nothing that is left of it can open it again.
+        s.line.connect();
+        assert.equal(s.sockets.length, 1);
+    });
+}
+
+test("the end of the sign-in by the host ends the call as `session`", async () => {
+    const s = await inCall();
+    await assert.rejects(s.membership.ownership(s.sender, s.visit));
+    assert.deepEqual(await s.news, { frames: [], closed: true, status: 401 });
+    s.line.connect();
+    assert.deepEqual(await s.line.next(), { frames: [], closed: true, status: 401 });
+    assert.equal(s.sockets.length, 1);
+});
+
+test("only a 401 for the socket ends the sign-in too", async () => {
+    for (const [status, state] of [[401, "disconnected"], [403, "active"], [503, "active"], [undefined, "active"]]) {
+        const s = await inCall();
+        s.sockets[0].close(status);
+        assert.deepEqual(await s.news, { frames: [], closed: true, ...status && { status } });
+        assert.equal(s.membership.status(s.sender, s.visit).state, state, String(status));
+    }
+});
+
+test("a 401 for the socket keeps what the host said about the end", async () => {
+    for (const reason of ["kicked", "banned", undefined]) {
+        const s = await inCall();
+        s.sockets[0].close(401, reason);
+        assert.deepEqual(s.membership.status(s.sender, s.visit), { state: "disconnected", ...reason && { reason } });
+    }
+});
+
+test("a late 401 of an old sign-in leaves the new one alone", async () => {
+    const s = await inCall();
+    const [old] = s.sockets, late = old.close;
+    await s.membership.signOut(s.sender, s.visit);
+    const visit = await s.open();
+    late(401, "kicked");
+    assert.equal(s.membership.status(s.sender, visit).state, "active");
+});
+
+test("a renewed sign-in keeps the call, and the next socket has the new bearer", async t => {
+    t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
+    const s = await signedIn();
+    let answer = () => ({ metadata: { origin: "https://good.example", community_id: "retro", member_id: member, remaining_ms: 900_000 } });
+    s.state.renewal = () => answer();
+    async function pass(ms) {
+        t.mock.timers.tick(ms);
+        for (let i = 0; i < 10; i += 1) await setImmediate();
+    }
+    s.start();
+    s.line().connect();
+    await pass(10 * 60_000);
+    s.line().connect();
+    const [first, second] = s.sockets;
+    assert.notEqual(first.credential, second.credential);
+    assert.match(second.credential, /^[\w-]{43}$/);
+
+    // While the host may have replaced the bearer, none is sent. That is only a lost socket.
+    answer = () => { throw new UnavailableResponse("lost"); };
+    await pass(10 * 60_000);
+    await pass(21_000);
+    s.line().connect();
+    assert.deepEqual(await s.line().next(), { frames: [], closed: true });
+    assert.equal(s.sockets.length, 2);
+});

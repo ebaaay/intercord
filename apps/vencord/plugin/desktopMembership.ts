@@ -29,11 +29,15 @@ import { type CommunitySettings, createSettings, type SettingsValues } from "./m
 import { createRoles, type RoleAction } from "./membershipRoles";
 import { type FailureReason, SignInFailure } from "./signInFailure";
 import { createUploads } from "./uploads";
+import { createVoiceLine, type VoiceLine, type VoiceSocket, type VoiceSocketHandlers } from "./voiceBridge";
+import type { VoiceSeat } from "./voiceSignal";
 
 type CommunityLocation = { domain: string; origin: string; id: string; name: string; };
 // `issuer` is the sign-in service the person will use. The lab has none to name.
 // `invites` is set if members can make and manage invites here.
-type Destination = CommunityLocation & Pick<IconCommunity, "communityIcon"> & { direct: boolean; issuer?: string; invites?: true; aliases?: string[]; };
+type Destination = CommunityLocation & Pick<IconCommunity, "communityIcon"> & { direct: boolean; issuer?: string; invites?: true; aliases?: string[];
+    // Set if the host offers voice, in the one form this client knows.
+    voice?: true; };
 export type MembershipObservation =
     | ({ state: "ready"; } & Destination)
     // Still signed in from an earlier visit.
@@ -107,7 +111,8 @@ function session(route: Driver, owner: Owner, target: Destination) {
         })
     };
     let offer: ReturnType<typeof admission> | undefined;
-    const liveSockets = new Set<MemberLiveSocket>();
+    const liveSockets = new Set<MemberLiveSocket | VoiceSocket>();
+    let over = false;
     const readFlushes = new Map<string, AbortSignal>();
     const uploads = createUploads();
     let active: {
@@ -116,6 +121,7 @@ function session(route: Driver, owner: Owner, target: Destination) {
     } | undefined;
 
     function stop(reason: "expired" | "failed" | "disconnected", why?: FailureReason) {
+        over = true;
         for (const socket of liveSockets) socket.close();
         liveSockets.clear();
         readFlushes.clear();
@@ -363,6 +369,36 @@ function session(route: Driver, owner: Owner, target: Destination) {
         };
     }
 
+    // The one voice path of this community. Every connection uses the bearer of that moment.
+    function voice(handlers: VoiceSocketHandlers): VoiceSocket {
+        // The same answer as from a host that no longer knows the sign-in.
+        const close = (status?: number) => handlers.close(over ? 401 : status);
+        if (status().state !== "active") {
+            close();
+            return { send() {}, close() {} };
+        }
+        let socket: VoiceSocket | undefined;
+        if (!withBearer(credential => {
+            socket = driver.voice(origin, base + "/voice/live", credential, signal, {
+                message: handlers.message,
+                close(status, why) {
+                    if (socket) liveSockets.delete(socket);
+                    // The host no longer knows this sign-in, as after any other request.
+                    if (status === 401 && !over) {
+                        removal = why;
+                        stop("disconnected");
+                    }
+                    close(status);
+                }
+            });
+        }) || !socket) {
+            stop("expired");
+            throw new Error("No member session");
+        }
+        liveSockets.add(socket);
+        return socket;
+    }
+
     // All a feature file gets. It names a request from its own row of
     // memberRequests; the bearer, origin and deadline are added here only.
     function feature(name: keyof typeof memberRequests): FeatureSession {
@@ -405,7 +441,7 @@ function session(route: Driver, owner: Owner, target: Destination) {
         ...createSearch(feature("search")),
         roleSettings: createRoles(feature("roles")),
         ...createSettings(feature("settings")),
-        target, start, status, stop, revoke, watch, uploads, readFlushes, chat: () => {
+        target, start, status, stop, revoke, watch, voice, uploads, readFlushes, chat: () => {
             const current = status();
             return current.state === "active" ? active?.chat : undefined;
         }
@@ -425,7 +461,9 @@ function onPageEnd(sender: Sender, run: () => void) {
 export function createDesktopMembership(driver: Driver) {
     type Session = ReturnType<typeof session>;
     // `release` gives up the visit without ending its session.
-    type Slot = Owner & { release: () => void; close: (told?: boolean) => void; session?: Session; };
+    type Slot = Owner & { release: () => void; close: (told?: boolean) => void; session?: Session;
+        // A call ends with the view that started it, whatever becomes of the session.
+        call?: { key: string; line: VoiceLine; }; };
     type Kept = { accountId: string; address: string; session: Session; };
     const owners = new WeakMap<Sender, Slot>();
     const kept = new WeakMap<Sender, { entries: Map<string, Kept>; stopWatching: () => void; }>();
@@ -503,6 +541,8 @@ export function createDesktopMembership(driver: Driver) {
         const controller = new AbortController();
         let stopWatching = () => {};
         function release() {
+            owner.call?.line.stop();
+            owner.call = undefined;
             if (owners.get(sender) === owner) owners.delete(sender);
             stopWatching();
         }
@@ -524,7 +564,7 @@ export function createDesktopMembership(driver: Driver) {
             stopWatching = onPageEnd(sender, () => close());
             // Another Discord account never meets this one's sessions.
             endKept(sender, entry => entry.accountId !== accountId);
-            const { origin, id, name, membership, signIn, invites, aliases, communityIcon } = await driver.anonymous.discover(address);
+            const { origin, id, name, membership, signIn, invites, aliases, communityIcon, voiceChat } = await driver.anonymous.discover(address);
             controller.signal.throwIfAborted();
             const location = { domain, origin, id, name };
             // A community that moved is another one and needs a new approval.
@@ -544,7 +584,7 @@ export function createDesktopMembership(driver: Driver) {
                 return { state: "untrusted", ...location };
             }
             const destination = { ...location, direct: membership.direct, ...driver.issuer && { issuer: driver.issuer },
-                ...communityIcon && { communityIcon }, ...invites && { invites: true as const }, ...aliases && { aliases } };
+                ...communityIcon && { communityIcon }, ...invites && { invites: true as const }, ...aliases && { aliases }, ...voiceChat && { voice: true as const } };
             const earlier = take(sender, key);
             const status = earlier?.session.status();
             if (earlier && status?.state === "active") {
@@ -688,6 +728,18 @@ export function createDesktopMembership(driver: Driver) {
             const status = session?.status();
             if (!session || status?.state !== "active") return Promise.reject(new Error("No member session"));
             return session.markRead(status.memberId, revision, marks, mentions, hidden?.readFlushes.get(visit));
+        },
+        // At most one call for each window. `key` is the page's own name for it.
+        startCall(sender: Sender, visit: string, key: string, channelId: string, seat: VoiceSeat) {
+            const owner = find(sender, visit);
+            const session = owner?.session;
+            if (!owner || !session?.target.voice || session.status().state !== "active") throw new Error("No voice here");
+            owner.call?.line.stop();
+            owner.call = { key, line: createVoiceLine(channelId, seat, session.voice) };
+        },
+        call(sender: Sender, key: string): VoiceLine | undefined {
+            const call = owners.get(sender)?.call;
+            return call?.key === key ? call.line : undefined;
         },
         watch(sender: Sender, visit: string, path: string, handlers: MemberLiveHandlers) {
             const owner = find(sender, visit);

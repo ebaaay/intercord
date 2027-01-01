@@ -28,6 +28,7 @@ import { reportLimit } from "./rateLimit";
 import { signInOrigin } from "./signInOrigin";
 import { identifier, record } from "./validation";
 import type { EditableChannel } from "./channelCatalog";
+import type { VoiceNews } from "./voiceBridge";
 
 const LAB_HOST = "intercord.test";
 
@@ -244,6 +245,34 @@ export async function autoMod({ sender }: Event, visit: string, change?: AutoMod
 
 export async function auditLog({ sender }: Event, visit: string, query?: AuditQuery) {
     return reportLimit(membership.auditLog(sender, visit, query));
+}
+
+// A voice call belongs to the view that started it. The page names it by a key of
+// its own. It gets the signaling of this call, and never the bearer.
+export async function voiceStart(event: Event, visit: string, key: string, channelId: string, seat: "listen" | "publish") {
+    if (arguments.length !== 5 || !validVisit(event, visit) || !validVisit(event, key) || typeof channelId !== "string" ||
+        !/^[A-Za-z0-9_-]{1,128}$/.test(channelId) || seat !== "listen" && seat !== "publish") throw new Error("Invalid voice call");
+    membership.startCall(event.sender, visit, key, channelId, seat);
+}
+
+export async function voiceConnect({ sender }: Event, key: string) {
+    membership.call(sender, key)?.connect();
+}
+
+export async function voiceNext({ sender }: Event, key: string): Promise<VoiceNews> {
+    return membership.call(sender, key)?.next() ?? { frames: [], closed: true, over: true };
+}
+
+export async function voiceSend({ sender }: Event, key: string, text: string) {
+    membership.call(sender, key)?.send(text);
+}
+
+export async function voiceDisconnect({ sender }: Event, key: string) {
+    membership.call(sender, key)?.disconnect();
+}
+
+export async function voiceStop({ sender }: Event, key: string) {
+    membership.call(sender, key)?.stop();
 }
 
 export async function consentOwnership(event: Event, visit: string, origin: string, id: string) {
