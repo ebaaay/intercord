@@ -5,9 +5,9 @@ defmodule Intercord.Gateway.LinkPreviews do
 
   The linked site sees the host's address, so this is off without an address of
   the service. Three links are fetched at once, and eight more can wait. Each
-  caller has one place at most. Whoever asks for a link that is on its way waits
-  for the same answer. Answers stay in memory for a while, so a link that is
-  posted often reaches its site once.
+  caller has one place at most, and four new links in a minute. Whoever asks for a
+  link that is on its way waits for the same answer. Answers stay in memory for a
+  while, so a link that is posted often reaches its site once.
 
   Never log a link or anything from a page.
   """
@@ -40,6 +40,10 @@ defmodule Intercord.Gateway.LinkPreviews do
     turn_ms: 8_000,
     # For everything after that. The service itself ends after ten seconds.
     work_ms: 12_000,
+    # New links of one caller in this time. The host must not become a way to
+    # send many requests to a site.
+    links: 4,
+    links_ms: 60_000,
     kept_ms: 60 * 60_000,
     failed_ms: 5 * 60_000,
     kept: 256,
@@ -66,8 +70,9 @@ defmodule Intercord.Gateway.LinkPreviews do
 
     * `:refused`: no preview. Final for whoever asked. The site may only have been
       down, so the link is fetched again when someone asks after five minutes.
-    * `:busy`: too many wait, or this caller has a place already. Or the page has
-      only an image, and there is no thumbnail of it now. Try later.
+    * `:busy`: too many wait, or this caller has a place already or asked for too
+      many links. Or the page has only an image, and there is no thumbnail of it
+      now. Try later.
     * `:unavailable`: no service, or it gave no proper answer.
   """
   @spec fetch(term(), term()) :: {:ok, preview()} | {:error, :refused | :busy | :unavailable}
@@ -102,7 +107,7 @@ defmodule Intercord.Gateway.LinkPreviews do
   @impl true
   def init(opts) do
     Process.flag(:trap_exit, true)
-    {:ok, %{config: Map.merge(@defaults, Map.new(opts)), jobs: [], kept: %{}, away: false}}
+    {:ok, %{config: Map.merge(@defaults, Map.new(opts)), jobs: [], kept: %{}, asked: [], away: false}}
   end
 
   @impl true
@@ -127,13 +132,17 @@ defmodule Intercord.Gateway.LinkPreviews do
       Enum.count(state.jobs, &(&1.task == nil)) >= @waiting ->
         {:reply, {:error, :busy}, state}
 
+      Enum.count(recent(state), &(elem(&1, 0) == caller)) >= state.config.links ->
+        {:reply, {:error, :busy}, state}
+
       true ->
         id = make_ref()
         timer = Process.send_after(self(), {:too_late, id}, state.config.turn_ms)
         # A copy, because the link can be a small part of a large message.
         url = :binary.copy(url)
         job = %{id: id, url: url, places: [place(caller, from, pid)], timer: timer, task: nil}
-        {:noreply, next(%{state | jobs: state.jobs ++ [job]})}
+        asked = [{caller, now()} | recent(state)]
+        {:noreply, next(%{state | jobs: state.jobs ++ [job], asked: asked})}
     end
   end
 
@@ -156,6 +165,12 @@ defmodule Intercord.Gateway.LinkPreviews do
   end
 
   def handle_info(_, state), do: {:noreply, state}
+
+  # Who asked for a new link lately. The time and the places keep this short.
+  defp recent(%{asked: asked, config: config}) do
+    since = now() - config.links_ms
+    Enum.take_while(asked, fn {_, at} -> at > since end)
+  end
 
   defp place(caller, from, pid), do: %{caller: caller, from: from, monitor: Process.monitor(pid)}
 
@@ -353,7 +368,7 @@ defmodule Intercord.Gateway.LinkPreviews do
 
   # A place of its own, so that a link does not take the member's place.
   defp thumbnail(bytes, caller, deadline) do
-    task = Task.async(fn -> Thumbnails.make(bytes, {__MODULE__, caller}) end)
+    task = Task.async(fn -> Thumbnails.make(bytes, {__MODULE__, caller}, %{priority: :low}) end)
 
     case Task.yield(task, remaining(deadline)) || Task.shutdown(task, :brutal_kill) do
       {:ok, {:ok, thumbnail}} -> {thumbnail, true}

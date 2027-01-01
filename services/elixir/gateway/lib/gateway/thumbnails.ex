@@ -7,6 +7,12 @@ defmodule Intercord.Gateway.Thumbnails do
   place at most, so callers take turns, however many images one of them has. The
   call runs in the caller's process. Its place ends with that process.
 
+  Whoever has a higher `priority` in `limits` goes first, but never interrupts the
+  image that is being made. `:high` is for the picture of the community, `:normal`
+  for other pictures of members, and `:low` for links, which can do without one.
+  The lower the priority, the fewer may be in line already. So links leave places
+  free, and nothing below `:high` can keep out the picture of the community.
+
   A call can take a minute. If something waits for it, give shorter `limits`.
   """
 
@@ -26,10 +32,12 @@ defmodule Intercord.Gateway.Thumbnails do
     "cannot_decode" => :cannot_decode
   }
 
-  @waiting 8
+  # The place in line, and how many may be in line already.
+  @priorities %{high: {0, 10}, normal: {1, 8}, low: {2, 4}}
   @defaults %{
     # For a place at the front of the queue.
     turn_ms: 30_000,
+    priority: :normal,
     # For the service to accept a connection. An abandoned request can hold it
     # for ten seconds.
     accept_ms: 20_000,
@@ -104,16 +112,18 @@ defmodule Intercord.Gateway.Thumbnails do
 
   def handle_call({:turn, caller, limits}, {pid, _} = from, state) do
     places = List.wrap(state.running) ++ state.waiting
+    config = Map.merge(state.config, limits)
+    {rank, most} = Map.fetch!(@priorities, config.priority)
 
-    if length(state.waiting) >= @waiting or Enum.any?(places, &(&1.caller == caller)) do
+    if length(state.waiting) >= most or Enum.any?(places, &(&1.caller == caller)) do
       {:reply, {:error, :busy}, state}
     else
       monitor = Process.monitor(pid)
-      config = Map.merge(state.config, limits)
       timer = Process.send_after(self(), {:too_late, monitor}, config.turn_ms)
 
       place = %{
         caller: caller,
+        rank: rank,
         pid: pid,
         from: from,
         monitor: monitor,
@@ -121,7 +131,9 @@ defmodule Intercord.Gateway.Thumbnails do
         config: config
       }
 
-      {:noreply, next(%{state | waiting: state.waiting ++ [place]})}
+      # Behind everyone of the same priority.
+      {ahead, behind} = Enum.split_while(state.waiting, &(&1.rank <= rank))
+      {:noreply, next(%{state | waiting: ahead ++ [place | behind]})}
     end
   end
 

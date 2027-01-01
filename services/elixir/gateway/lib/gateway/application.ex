@@ -19,27 +19,7 @@ defmodule Intercord.Gateway.Application do
 
         config ->
           Application.put_env(:gateway, :membership, config)
-          [
-            {MemberStore, Map.take(config, [:origin, :community, :executable])},
-            {Intercord.Gateway.VoiceLeases, []},
-            ReadFeed,
-            {Intercord.Gateway.UploadSlots, []},
-            {Intercord.Gateway.SearchLimit, []},
-            Intercord.Gateway.CommunityIcon,
-            NoticeTurns,
-            UnreadFeed,
-            Intercord.Gateway.ThreadFeed,
-            LiveFrames,
-            LiveFeed,
-            Endpoint
-          ] ++ voice_sfu(config) ++ [
-            # Last, so that their end takes nothing above down. LinkPreviews uses
-            # Thumbnails and starts again with it.
-            {Intercord.Gateway.Thumbnails,
-             address: config.media_socket && {:local, config.media_socket}, port: 0},
-            {Intercord.Gateway.LinkPreviews,
-             address: config.unfurl_socket && {:local, config.unfurl_socket}, port: 0}
-          ]
+          member_children(config)
       end
 
     # A store restart can straddle a durable write and its notification.
@@ -57,6 +37,31 @@ defmodule Intercord.Gateway.Application do
       :ok = WebSocketFile.open!(endpoint)
       {:ok, pid}
     end
+  end
+
+  @doc false
+  def member_children(config) do
+    [
+      {MemberStore, Map.take(config, [:origin, :community, :executable])},
+      {Intercord.Gateway.VoiceLeases, []},
+      ReadFeed,
+      {Intercord.Gateway.UploadSlots, []},
+      {Intercord.Gateway.SearchLimit, []},
+      Intercord.Gateway.CommunityIcon,
+      NoticeTurns,
+      UnreadFeed,
+      Intercord.Gateway.ThreadFeed,
+      LiveFrames,
+      LiveFeed,
+      Endpoint
+    ] ++ voice_sfu(config) ++ [
+      # Last, so that their end takes nothing above down. LinkPreviews uses
+      # Thumbnails and starts again with it.
+      {Intercord.Gateway.Thumbnails,
+       address: config.media_socket && {:local, config.media_socket}, port: 0},
+      {Intercord.Gateway.LinkPreviews,
+       address: config.unfurl_socket && {:local, config.unfurl_socket}, port: 0}
+    ]
   end
 
   # Its end takes down the thumbnails and link previews only. If they came first,

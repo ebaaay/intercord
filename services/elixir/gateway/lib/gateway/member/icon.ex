@@ -16,7 +16,7 @@ defmodule Intercord.Gateway.Member.Icon do
 
   # The whole answer must fit the 15 seconds that nginx waits. The worker needs
   # up to five of them after the thumbnail.
-  @thumbnail_limits %{turn_ms: 2_000, accept_ms: 2_000, result_ms: 4_000}
+  @thumbnail_limits %{turn_ms: 2_000, accept_ms: 2_000, result_ms: 4_000, priority: :high}
   @thumbnail_ms 8_000
 
   @impl true
