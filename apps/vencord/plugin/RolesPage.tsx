@@ -7,11 +7,11 @@ import { problemText, TextField } from "./CommunityOverview";
 import { type Role, type RoleAction, roleColor, rolePatch, type RoleResult, type RoleSettings, type RoleValues, roleValues } from "./membershipRoles";
 import { hasPermission, knownRoleBits, rolePermissions, withPermission } from "./roleCatalog";
 import { RoleMembers } from "./RoleMembers";
-import { RoleIconField } from "./RoleIconField";
+import { type IconDraft, RoleIconField, saveIcon } from "./RoleIconField";
 import { SettingsForm, type SettingsPageProps, useSettingsStatus } from "./SettingsParts";
 
 type Draft =
-    | { kind: "create" | "edit"; id?: string; values: RoleValues; }
+    | { kind: "create" | "edit"; id?: string; values: RoleValues; icon?: IconDraft; }
     | { kind: "delete"; id: string; }
     | { kind: "order"; ids: string[]; };
 const empty: RoleValues = { name: "new role", color: null, hoist: false, permissions: "0" };
@@ -27,6 +27,7 @@ export function RolesPage({ session, source, server, guard, onSaved }: SettingsP
     const [busy, setBusy] = useState(false);
     const [pending, setPending] = useState<{ action: RoleAction; id: string; }>();
     const { status, tell, note } = useSettingsStatus();
+    const [preparing, setPreparing] = useState(false);
     const running = useRef(false);
     const formTitle = useRef<HTMLHeadingElement>(null);
     const open = useOpen();
@@ -64,12 +65,14 @@ export function RolesPage({ session, source, server, guard, onSaved }: SettingsP
     const canOrder = !reorder || ids.length === startingOrder.length && ids.every((id, index) =>
         id === startingOrder[index] || base?.roles.find(role => role.id === id)?.editable);
     const edit = draft?.kind === "edit" && (!patch || Object.keys(patch.to).length > 0);
-    const dirty = !!pending || !!edit || !!reorder || draft?.kind === "create" || draft?.kind === "delete";
+    // The icon has a request of its own, which follows that of the other fields.
+    const icon = draft?.kind === "edit" ? draft.icon : undefined;
+    const dirty = !!pending || !!edit || icon !== undefined || !!reorder || draft?.kind === "create" || draft?.kind === "delete";
     const readOnly = guard.ended || !!guard.revoked || busy;
     const disabled = readOnly || !!pending || draft?.kind === "edit" && !role;
     const mask = BigInt(base?.own ?? "0");
     const permissionChange = values && (BigInt(values.permissions) ^ BigInt(before?.permissions ?? "0"));
-    const blocked = readOnly || !base || !pending && (
+    const blocked = readOnly || preparing || !base || !pending && (
         (draft?.kind === "edit" || draft?.kind === "delete") && !role?.editable ||
         draft?.kind === "order" && (!canOrder || !!review) ||
         !!values && (!!permissionChange && !!(permissionChange & ~(mask & knownRoleBits)) ||
@@ -102,9 +105,22 @@ export function RolesPage({ session, source, server, guard, onSaved }: SettingsP
                 : reorder ? { action: "move", from: startingOrder, to: ids }
                 : role && edit && patch ? { action: "update", id: role.id, ...patch } : undefined
         );
-        if (!action) return;
+        if (!action && icon === undefined) return;
         running.current = true;
         setBusy(true);
+        if (!action) {
+            const problem = await saveIcon(source, role!.id, icon!);
+            if (!open.current || !authorized()) return;
+            if (!problem) {
+                setDraft(undefined);
+                setReview(undefined);
+            }
+            tell(problem ?? "Saved.", !!problem);
+            onSaved();
+            running.current = false;
+            setBusy(false);
+            return;
+        }
         const attempt = pending ?? { action, id: crypto.randomUUID() };
         const result = await request(action, attempt.id);
         if (!open.current || !authorized()) return;
@@ -118,10 +134,16 @@ export function RolesPage({ session, source, server, guard, onSaved }: SettingsP
                 const latest = await read();
                 if (!open.current || !authorized()) return;
                 if (result.state === "saved") {
-                    setBase(latest);
-                    setDraft(undefined);
+                    const problem = action.action === "update" && icon !== undefined ? await saveIcon(source, action.id, icon) : undefined;
+                    if (!open.current || !authorized()) return;
+                    // With a problem, only the icon is still unsaved.
+                    const now = latest ?? (problem && base ? { ...base, roles: base.roles.map(role => action.action === "update" && role.id === action.id ? { ...role, ...action.to } : role) } : undefined);
+                    const saved = problem && action.action === "update" ? now?.roles.find(role => role.id === action.id) : undefined;
+                    setBase(now);
+                    setDraft(saved && { kind: "edit", id: saved.id, values: roleValues(saved), icon });
                     setReview(undefined);
-                    tell(latest ? "Saved." : "Saved. Reload to see the current roles.");
+                    if (problem) tell("The other changes were saved. " + problem, true);
+                    else tell(latest ? "Saved." : "Saved. Reload to see the current roles.");
                 } else if (latest) {
                     const alreadyMoved = action.action === "move" && same(action.to, orderOf(latest));
                     setReview(action.action === "create" || alreadyMoved ? undefined : latest);
@@ -131,7 +153,7 @@ export function RolesPage({ session, source, server, guard, onSaved }: SettingsP
                         if (fresh && before && values) {
                             const changed = BigInt(before.permissions) ^ BigInt(values.permissions);
                             const permissions = String(BigInt(fresh.permissions) & ~changed | BigInt(values.permissions) & changed);
-                            setDraft({ kind: "edit", id: fresh.id, values: { ...roleValues(fresh), ...action.to, permissions } });
+                            setDraft({ kind: "edit", id: fresh.id, values: { ...roleValues(fresh), ...action.to, permissions }, icon });
                         }
                     }
                     setBase(latest);
@@ -189,7 +211,8 @@ export function RolesPage({ session, source, server, guard, onSaved }: SettingsP
                         <TextInput id="ic-role-color" aria-label="Role color" value={values.color ?? ""} placeholder="#5865F2" maxLength={7}
                             readOnly={disabled || role?.editable === false} onChange={color => update({ color: color || null })} />
                     </section>
-                    {role?.editable && <RoleIconField key={role.id} {...{ id: role.id, source, server, tell, note, onSaved }} locked={dirty || disabled} />}
+                    {role?.editable && <RoleIconField key={role.id} {...{ id: role.id, source, server, tell, disabled: disabled || preparing }} draft={icon} preparing={setPreparing}
+                        choose={next => setDraft(current => current?.kind === "edit" && current.id === role.id ? { ...current, icon: next } : current)} />}
                     <FormSwitch title="Display role members separately" value={values.hoist}
                         disabled={disabled || role?.editable === false} onChange={hoist => update({ hoist })} /></>}
                     <h3>Permissions</h3>

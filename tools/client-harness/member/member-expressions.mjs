@@ -173,14 +173,28 @@ export async function run({operators: [host], openSecond, ...first}) {
     stage = "role icon";
     const crest = await makeRole("Fixture crest", "0");
     await give(crest, true);
-    // Only a role that is shown as its own group has a heading.
-    await api(alice.auth(), base + "/role-settings/" + crest, "PATCH", {from: {hoist: false}, to: {hoist: true}, requestId: randomUUID()});
     await alice.settings("Roles");
     await alice.button("Fixture crest").click();
+    const roleId = (await api(alice.auth(), "/api/v10/guilds/" + memberDiscordApi.guildId)).roles.find(({name}) => name === "Fixture crest").id;
+    const changes = () => host.received.filter(({via, method, path}) => via === alice.via && method === "PATCH" && (path.endsWith("/roles/" + roleId) || path.endsWith("/role-settings/" + crest)))
+      .map(({path, status}) => [path.startsWith("/api/") ? "icon" : "role", status]);
+    const now = () => colorOf(alice.dialog.locator(".ic-role-icon-now img"));
+    const unsaved = alice.dialog.getByRole("group", {name: "Unsaved changes"});
+    const grouped = alice.dialog.locator("label.vc-form-switch-wrapper").filter({hasText: "Display role members separately"});
+    await alice.pick("Choose Image", picture("red", "other.png"));
+    await alice.client.eventually(now, "red", "The page must show the chosen icon");
+    await alice.button("Reset").click();
+    await alice.button("Fixture crest").click();
+    await alice.dialog.locator(".ic-role-icon-now").getByText("None").waitFor();
     await alice.pick("Choose Image", picture("blue", "crest.png"));
-    await alice.status.getByText("The role icon was changed.").waitFor();
-    await alice.client.eventually(() => colorOf(alice.dialog.locator(".ic-role-icon-now img")), "blue", "The page must show the new icon");
+    await grouped.click();
+    await alice.client.eventually(now, "blue", "The page must show the chosen icon");
+    await unsaved.waitFor();
+    assert.deepEqual(changes(), [], "Nothing may be sent before Save");
     await alice.dialog.screenshot({path: join(results, "member-expressions-role.png"), animations: "disabled"});
+    await alice.button("Save changes").click();
+    await alice.status.getByText("Saved.", {exact: true}).waitFor();
+    assert.deepEqual(changes(), [["role", 200], ["icon", 200]], "One Save must send both, the icon last");
     for (const {page} of views) {
       const show = page.getByRole("button", {name: "Show Member List", exact: true});
       if (await show.isVisible()) await show.click();
@@ -191,14 +205,18 @@ export async function run({operators: [host], openSecond, ...first}) {
     await both(({page}) => page.locator(`[data-ic-member="${id}"] img[alt*="Fixture crest"]`).count(), 0, "No icon may stand beside a name in the member list");
     await bob.page.screenshot({path: join(results, "member-expressions-rows.png"), animations: "disabled"});
     await both(view => colorOf(beside(view)), "blue", "Both members must see the icon beside the name in a message");
+    await alice.button("Fixture crest").click();
     await alice.button("Choose emoji").click();
     const choices = alice.page.getByRole("dialog", {name: "Choose emoji"});
     await choices.locator('[role="gridcell"] button').first().waitFor();
     await alice.page.keyboard.type("shield");
     await choices.locator('button[data-name="shield"], [role="gridcell"] button').first().waitFor();
     await alice.page.keyboard.press("Enter");
+    await alice.button("Save changes").click();
     await both(async view => /^(?:https:\/\/discord\.com)?\/assets\//.test(await heading(view).getAttribute("src").catch(() => "") ?? ""), true, "The emoji must replace the picture for both");
+    await alice.button("Fixture crest").click();
     await alice.button("Remove role icon").click();
+    await alice.button("Save changes").click();
     await both(view => heading(view).count(), 0, "The icon must go for both");
     await alice.close();
 

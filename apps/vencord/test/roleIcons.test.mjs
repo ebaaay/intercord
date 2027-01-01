@@ -62,8 +62,8 @@ test("in the member list the icon stands at the heading of the role's group, and
 });
 
 // The real roles page with one role open.
-async function open({ icon, change = true, answer = { state: "saved" }, capability = { change }, editable = true, problem } = {}) {
-    const calls = [];
+async function open({ icon, change = true, answer = { state: "saved" }, answers = [answer], saved = () => ({ state: "saved" }), capability = { change }, editable = true, problem } = {}) {
+    const calls = [], order = [];
     let refreshed = 0;
     const ui = createRuntime({ commit(_tree, all) { for (const { props } of all(({ props }) => props.ref && !props.ref.current)) props.ref.current = { focus() {}, click() {} }; }, globals: { document: { activeElement: null } } });
     const { createSettingsSource, SettingsScreen } = ui.load("SettingsScreen.tsx", "", {
@@ -74,54 +74,106 @@ async function open({ icon, change = true, answer = { state: "saved" }, capabili
     const row = { id: "mods", name: "Mods", position: 1, color: null, hoist: false, permissions: "0", editable }, kept = pictures();
     kept.come();
     const server = { name: "Retro", members: [], can: { editRoles: true }, memberRoles: { version: 1 }, roles: [role("mods", 1, icon)], expressions: { guildId: "9", roleIcons: capability } };
-    const source = createSettingsSource({ roleSettings: async () => ({ own: "0", roles: [row, { ...row, id: "everyone", name: "@everyone", position: 0 }] }) }, server, () => { refreshed++; }, undefined,
-        () => ({ view: () => ({ pictures: kept }), change: async action => { calls.push(structuredClone(action)); return answer; } }));
+    async function roleSettings(action) {
+        if (!action) return { own: "0", roles: [{ ...row }, { ...row, id: "everyone", name: "@everyone", position: 0 }] };
+        order.push(structuredClone(action.to));
+        const result = saved();
+        if (result.state === "saved") Object.assign(row, action.to);
+        return result;
+    }
+    const source = createSettingsSource({ roleSettings }, server, () => { refreshed++; }, undefined,
+        () => ({ view: () => ({ pictures: kept }), change: async action => { calls.push(structuredClone(action)); order.push("icon"); return answers.length > 1 ? answers.shift() : answers[0]; } }));
     ui.render(SettingsScreen, { modal: {}, source, section: "roles", onLeave() {} });
     await ui.settle();
     const run = async work => { work(); await ui.settle(); };
     const button = name => ui.find(name) ?? ui.button(name);
     await run(() => ui.button("Mods").props.onClick());
     return {
-        ui, calls, run, button, refreshed: () => refreshed, press: name => run(() => button(name).props.onClick()),
+        ui, calls, order, run, button, bar: () => !!ui.find("Unsaved changes"), shown: () => ui.all(({ type }) => type === "img").map(({ props }) => props.src),
+        rename: name => run(() => ui.find("Role name").props.onChange(name)), name: () => ui.find("Role name")?.props.value,
+        save: () => run(() => ui.all(({ type }) => type === "form")[0].props.onSubmit({ preventDefault() {} })),
+        reopen: () => run(() => ui.button(row.name).props.onClick()), refreshed: () => refreshed, press: name => run(() => button(name).props.onClick()),
         choose: name => run(() => ui.all(({ props }) => props.type === "file")[0].props.onChange({ currentTarget: { files: [{ name }], value: "x" } })),
         status: () => ui.text(ui.all(({ props }) => props.className === "ic-settings-status")[0]),
         update: next => run(() => source.update({ ...server, ...next }))
     };
 }
 
-test("a role's icon is set as a picture or an emoji and removed, each at once", async () => {
-    const page = await open();
-    assert.equal(page.button("Remove role icon"), undefined);
-    await page.choose("crest.png");
-    assert.equal(page.status(), "The role icon was changed.");
-    await page.press("Choose emoji");
-    await page.press("shield");
-    await page.update({ roles: [role("mods", 1, { icon: hash })] });
-    assert.equal(page.ui.all(({ type }) => type === "img")[0].props.src, src);
-    await page.press("Remove role icon");
-    assert.equal(page.status(), "The role icon was removed.");
-    assert.deepEqual(page.calls, [{ data: "small crest.png" }, { emoji: "🛡️" }, null].map(icon => ({ action: "roleIcon", role: "21", icon })));
+test("an icon is chosen as a picture or an emoji or removed, and only Save sends it", async () => {
+    const page = await open({ icon: { icon: hash } });
+    assert.deepEqual([page.shown(), page.bar()], [[src], false]);
+    for (const [pick, icon, shown] of [
+        [() => page.choose("crest.png"), { data: "small crest.png" }, ["data:image/png;base64,small crest.png"]],
+        [async () => { await page.press("Choose emoji"); await page.press("shield"); }, { emoji: "🛡️" }, ["/assets/🛡️.svg"]],
+        [() => page.press("Remove role icon"), null, []]
+    ]) {
+        const before = page.calls.length;
+        await pick();
+        assert.deepEqual([page.shown(), page.bar(), page.calls.length], [shown, true, before]);
+        await page.save();
+        assert.deepEqual([page.calls.at(-1), page.status(), page.bar()], [{ action: "roleIcon", role: "21", icon }, "Saved.", false]);
+        await page.reopen();
+    }
     assert.equal(page.refreshed(), 3, "the directory says what the icon is now");
 });
 
-test("a refusal says why, and an unclear answer reads the directory again", async () => {
-    for (const [answer, said, reads] of [[{ state: "denied" }, /don’t have permission/, 0], [{ state: "unclear" }, /Couldn’t confirm the change/, 1], [{ state: "gone" }, /role was deleted/, 1]]) {
-        const page = await open({ answer });
-        await page.choose("crest.png");
-        assert.match(page.status(), said);
-        assert.equal(page.refreshed(), reads);
-    }
-    const moving = await open({ problem: "Animated pictures can’t be used here." });
-    await moving.choose("party.gif");
-    assert.deepEqual([moving.calls.length, moving.status()], [0, "Animated pictures can’t be used here."]);
+test("Reset takes the icon back, and a new one that is removed again leaves nothing to save", async () => {
+    const page = await open({ icon: { icon: hash } });
+    await page.choose("crest.png");
+    await page.rename("Divers");
+    await page.press("Reset");
+    await page.reopen();
+    assert.deepEqual([page.shown(), page.name(), page.bar(), page.order.length], [[src], "Mods", false, 0]);
+    const bare = await open();
+    await bare.choose("crest.png");
+    await bare.press("Remove role icon");
+    assert.deepEqual([bare.bar(), bare.shown(), bare.calls.length], [false, [], 0]);
 });
 
-test("nobody is offered what the host or the rank does not allow, nor while other changes are unsaved", async () => {
+test("Save sends the other changes first, and then the icon", async () => {
+    const page = await open();
+    await page.choose("crest.png");
+    await page.rename("Divers");
+    await page.save();
+    assert.deepEqual([page.order, page.status(), page.bar()], [[{ name: "Divers" }, "icon"], "Saved.", false]);
+});
+
+test("if only the other changes are saved, the page says so and the icon stays unsaved", async () => {
+    for (const [answer, said] of [[{ state: "denied" }, /refused the role icon/], [{ state: "limited", seconds: 7 }, /in 7 seconds/], [{ state: "invalid" }, /Choose another one/], [{ state: "unclear" }, /Couldn’t confirm whether the role icon was saved/]]) {
+        const page = await open({ answers: [answer, { state: "saved" }] });
+        await page.choose("crest.png");
+        await page.rename("Divers");
+        await page.save();
+        assert.match(page.status(), /^The other changes were saved\. /);
+        assert.match(page.status(), said);
+        assert.deepEqual([page.name(), page.bar(), page.shown().length], ["Divers", true, 1]);
+        await page.save();
+        assert.deepEqual([page.order, page.status(), page.bar()], [[{ name: "Divers" }, "icon", "icon"], "Saved.", false], "the rest is not sent again");
+    }
+    const alone = await open({ answer: { state: "denied" } });
+    await alone.choose("crest.png");
+    await alone.save();
+    assert.deepEqual([alone.status(), alone.bar()], ["The server refused the role icon.", true]);
+});
+
+test("if the other changes are not saved, the icon is not sent and both stay unsaved", async () => {
+    for (const state of ["denied", "conflict", "invalid", "indeterminate"]) {
+        const results = [{ state }, { state: "saved" }], page = await open({ saved: () => results.shift() });
+        await page.choose("crest.png");
+        await page.rename("Divers");
+        await page.save();
+        assert.deepEqual([page.calls.length, page.bar(), page.name(), page.shown().length], [0, true, "Divers", 1], state);
+        await page.save();
+        assert.deepEqual([page.calls.length, page.status(), page.bar()], [1, "Saved.", false], state + ", then saved");
+    }
+});
+
+test("a moving picture is refused at once, and nobody is offered what the host or the rank does not allow", async () => {
+    const moving = await open({ problem: "Animated pictures can’t be used here." });
+    await moving.choose("party.gif");
+    assert.deepEqual([moving.bar(), moving.status()], [false, "Animated pictures can’t be used here."]);
     assert.equal((await open({ capability: null })).ui.text().includes("Role icon"), false, "an older host");
     assert.equal((await open({ editable: false })).ui.text().includes("Role icon"), false);
     const waiting = await open({ change: false });
     assert.deepEqual(["Choose Image", "Choose emoji"].map(name => !!waiting.button(name).props.disabled), [true, false]);
-    const page = await open();
-    await page.run(() => page.ui.find("Role name").props.onChange("Divers"));
-    assert.deepEqual(["Choose Image", "Choose emoji"].map(name => !!page.button(name).props.disabled), [true, true]);
 });
