@@ -17,7 +17,7 @@ import type { Member, Message } from "./chat";
 import { type FindMessages, MemberRoles, openMemberMenu } from "./MemberRoles";
 import { pictureAddress } from "./memberProfile";
 import { mentionContent } from "./MentionText";
-import { emojiToken, mentionDraft, mentionsReader, mentionWire, messageText, type Names } from "./mentions";
+import { emojiToken, mentionDraft, mentionsReader, mentionWire, messageText, type Names, withEmoji } from "./mentions";
 import { authorColor } from "./nameColor";
 import { openMessageMenu } from "./MessageMenu";
 import { escapeFirst, handleSubmitKey, messageAction, quickDelete } from "./messageKeys";
@@ -125,9 +125,9 @@ function InlineEdit({ message, save, close, names }: {
     // Mentions are names here. The first ones stay what they are, whoever is renamed meanwhile.
     const [{ text: shown, picked }, setShown] = useState(mentionDraft(message.content, names));
     const [value, setValue] = useState(shown);
-    const wire = mentionWire(value, picked);
     // The text that this edit started from. Another device can change it meanwhile.
     const [base, setBase] = useState(message.content);
+    const wire = value === shown ? base : mentionWire(value, withEmoji(value, picked, names?.emoji));
     const [busy, setBusy] = useState(false);
     const [failed, setFailed] = useState<string>();
     const valid = (!!value.trim() || !!message.attachments && !value) && Array.from(wire).length <= 2000;

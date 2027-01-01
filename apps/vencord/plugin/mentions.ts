@@ -2,7 +2,8 @@
 // itself. The host decides which of them take effect and says so with each
 // message. A name is only ever text, taken from the member directory.
 import type { Member, Role } from "./chat";
-import type { EmojiView } from "./emojiList";
+import { emojiLabels, type EmojiView } from "./emojiList";
+import type { CustomEmoji } from "./expressions";
 import { validMember } from "./membershipFeature";
 import { record } from "./validation";
 
@@ -21,7 +22,8 @@ export interface Names {
 
 export type Suggestion = { kind: "member"; id: string; name: string; token: string; member: Member; } |
     { kind: "role"; id: string; name: string; token: string; role: Role; } |
-    { kind: "everyone"; id: string; name: string; };
+    { kind: "everyone"; id: string; name: string; } |
+    { kind: "emoji"; id: string; name: string; label: string; emoji: CustomEmoji; };
 
 const UNKNOWN_MEMBER = "Unknown member", UNKNOWN_ROLE = "Unknown role";
 
@@ -84,6 +86,7 @@ export const mentionToken = /<@([!&]?)(\d+)>/;
 const tokens = new RegExp(mentionToken, "g");
 export const emojiToken = /<a?:(\w{2,32}):(\d+)>/;
 const emojiTokens = new RegExp(emojiToken, "g");
+const emojiStart = new RegExp("^" + emojiToken.source);
 
 function known(names: Names, sign: string, id: string) {
     return sign === "&" ? names.roles.get(id)?.name : names.members.get(id)?.name;
@@ -110,6 +113,15 @@ export const messageText = ({ content, poll }: { content: string; poll?: unknown
 // without spaces has no such end, and Korean puts endings right after a name.
 const goesOn = /^(?![\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}])[\p{L}\p{N}]/u;
 
+// As in Discord, a name that is typed between colons is an emoji too. What was
+// picked before keeps its meaning, unless that emoji is gone.
+export function withEmoji(text: string, before: Picked[] = [], view: EmojiView | undefined) {
+    const gone = ({ token }: Picked) => !!view?.list && !view.byId.has(emojiStart.exec(token)?.[2] ?? "") && emojiStart.test(token);
+    const picked = before.some(gone) ? before.filter(entry => !gone(entry)) : before;
+    const typed = view && text.includes(":") ? emojiLabels(view.list).filter(({ label }) => text.includes(label) && !picked.some(entry => entry.label === label)) : [];
+    return typed.length ? [...picked, ...typed.map(({ label, token }) => ({ label, token }))] : picked;
+}
+
 // What is sent for a text that shows names.
 export function mentionWire(text: string, picked: Picked[] = []) {
     if (!picked.length) return text;
@@ -117,7 +129,15 @@ export function mentionWire(text: string, picked: Picked[] = []) {
     return outsideCode(text, part => {
         let wire = "";
         for (let at = 0; at < part.length;) {
-            const found = part[at] === "@" && longest.find(({ label }) => part.startsWith(label, at) && !goesOn.test(part.slice(at + label.length)));
+            const found = (part[at] === "@" || part[at] === ":") && longest.find(({ label }) => part.startsWith(label, at) &&
+                (part[at] === ":" || !goesOn.test(part.slice(at + label.length))));
+            // The rest of a token that the text already has, such as "<:frog:1>".
+            const token = !found && part[at] === "<" && emojiStart.exec(part.slice(at));
+            if (token) {
+                wire += token[0];
+                at += token[0].length;
+                continue;
+            }
             wire += found ? found.token : part[at];
             at += found ? found.label.length : 1;
         }
@@ -135,6 +155,12 @@ export function mentionDraft(text: string, names: Names | undefined): { text: st
         if (name === undefined) return token;
         const { label } = pickMention(picked, name, token);
         return label;
+    }).replace(emojiTokens, (token, _name, id) => {
+        const own = emojiLabels(names.emoji?.list).find(({ emoji }) => emoji.id === id);
+        if (!own) return token;
+        // With the token of the text, whatever the emoji is called now.
+        if (!picked.some(({ label }) => label === own.label)) picked.push({ label: own.label, token });
+        return own.label;
     }));
     return mentionWire(shown, picked) === text ? { text: shown, picked } : { text, picked: [] };
 }
@@ -155,6 +181,15 @@ export function pickMention(picked: Picked[], name: string, token: string): Pick
 
 const folded = (text: string) => text.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase();
 const LIMIT = 10;
+
+// As in Discord: from two letters, and first the names that begin with them.
+export function suggestEmoji(query: string, view: EmojiView | undefined): Suggestion[] {
+    const wanted = query.toLowerCase();
+    if (!/^\w{2,}$/.test(wanted)) return [];
+    const found = emojiLabels(view?.list).map(entry => ({ ...entry, at: entry.emoji.name.toLowerCase().indexOf(wanted) })).filter(({ at }) => at >= 0);
+    return found.sort((a, b) => Math.sign(a.at) - Math.sign(b.at) || a.label.localeCompare(b.label)).slice(0, LIMIT)
+        .map(({ emoji, label }) => ({ kind: "emoji", id: emoji.id, name: emoji.name, label, emoji }));
+}
 
 // As in Discord: at most ten, members first, and only the beginning of a role's
 // name. An empty query begins with whoever wrote last.

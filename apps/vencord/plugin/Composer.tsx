@@ -11,7 +11,8 @@ import { canAttach, canPost, type Member, type Message } from "./chat";
 import { DEFAULT_ATTACHMENT_LIMITS } from "./attachment";
 import { forumMemberName } from "./memberProfile";
 import { type Editor, plainEditor, useMentionPicker } from "./MentionPicker";
-import { mentionWire, pickMention, type Suggestion } from "./mentions";
+import { EmojiButton } from "./EmojiPicker";
+import { mentionWire, pickMention, type Suggestion, withEmoji } from "./mentions";
 import { authorColor } from "./nameColor";
 import { ReplyBar } from "./replyBar";
 import { escapeFirst, handleSubmitKey } from "./messageKeys";
@@ -44,7 +45,9 @@ const unsentTexts: Record<Unsent, string> = {
     failed: "A file couldn’t be uploaded, so this message wasn’t sent. It was kept with its files."
 };
 
-function DiscordComposer({ place, audience, draft, extra, change, submit, attach, editor }: {
+function DiscordComposer({ place, audience, draft, extra, change, submit, attach, buttons, editor }: {
+    // At the right end of the box.
+    buttons?: () => ReactNode;
     // How much longer the shown text is than the one that is sent.
     extra: number; editor: { current: Editor | null; };
     attach?: (className?: string) => ReactNode; place: string; audience: string; draft: Draft; change: (text: string) => void; submit: () => Promise<boolean>;
@@ -62,7 +65,7 @@ function DiscordComposer({ place, audience, draft, extra, change, submit, attach
     const [typed, setTyped] = useState<{ text: string; value: unknown }>();
     return <TextArea className="ic-native-editor" channel={channel} type={type}
         placeholder={`Message ${place}`} accessibilityLabel={`Message ${place} ${audience}`}
-        renderAttachButton={attach && ((_replying: boolean, className?: string) => attach(className))}
+        renderButtons={buttons} renderAttachButton={attach && ((_replying: boolean, className?: string) => attach(className))}
         maxCharacterCount={2000 + extra} setEditorRef={(next: Editor | null) => { editor.current = next; }} textValue={draft.text}
         richValue={typed?.text === draft.text ? typed.value : built}
         onChange={(_event: unknown, text: string, value: unknown) => {
@@ -87,7 +90,9 @@ export function Composer({ room, polls, messages, people, draft, update, send, s
     const sender = session ? forumMemberName(people, session.memberId) : "Lab guest";
     const audience = session ? "as " + sender : "publicly as Lab guest";
     const { text, failedNonce, refused, reply, limited, picked } = draft;
-    const wire = mentionWire(text, picked);
+    // What an unconfirmed message said stays as it was sent.
+    const named = failedNonce ? picked : withEmoji(text, picked, room.names?.emoji);
+    const wire = mentionWire(text, named);
     const rules = limitRules(room);
     const waitSeconds = useSecondsLeft(limited, rules);
     const sending = !!draft.sending;
@@ -137,7 +142,7 @@ export function Composer({ room, polls, messages, people, draft, update, send, s
         setFileError(false);
         setNews("");
         try {
-            const delivered = await deliverDraft(draft, update, send, rules);
+            const delivered = await deliverDraft(named === picked ? draft : { ...draft, picked: named }, update, send, rules);
             // A failure has its own alert.
             setNews(delivered && files.length ? "Message sent." : "");
             if (!delivered) return false;
@@ -151,11 +156,13 @@ export function Composer({ room, polls, messages, people, draft, update, send, s
     }
 
     const nativeEditor = useRef<Editor | null>(null);
+    const shownEditor = () => draft.plain ? editor.current && plainEditor(editor.current, write) : nativeEditor.current;
     const suggestions = useMentionPicker({
         names: canSend && !sending ? room.names : undefined, all: channel.canMentionAll === true, text, box: footer, pictures: room.avatarReceipts,
         recent: () => [...new Set(messages?.map(message => message.authorId).reverse())],
-        editor: () => draft.plain ? editor.current && plainEditor(editor.current, write) : nativeEditor.current,
+        editor: shownEditor,
         pick(suggestion: Suggestion) {
+            if (suggestion.kind === "emoji") return suggestion.label;
             if (suggestion.kind === "everyone") return "@everyone";
             const next = [...picked ?? []];
             const { label } = pickMention(next, suggestion.name, suggestion.token);
@@ -163,6 +170,10 @@ export function Composer({ room, polls, messages, people, draft, update, send, s
             return label;
         }
     });
+
+    const emojiView = room.names?.emoji;
+    const emojiButton = emojiView && canSend ? () => <EmojiButton disabled={sending} name={server.name} view={emojiView} insert={emoji => shownEditor()?.appendText(emoji, null, false)}
+        restoreFocus={() => footer.current?.querySelector<HTMLElement>("[contenteditable=true],textarea")?.focus()} /> : undefined;
 
     function cancelReply() {
         if (busy.current || sending) return;
@@ -296,7 +307,7 @@ export function Composer({ room, polls, messages, people, draft, update, send, s
         {canSend && <ErrorBoundary key={sentCount} fallback={() => null} onError={() => update(current => ({ ...current, plain: true }))}>
             {!draft.plain && <div className="ic-native-editor" inert={sending}>
                 <DiscordComposer place={place} audience={audience} draft={draft} editor={nativeEditor} extra={Array.from(text).length - Array.from(wire).length} change={write}
-                    submit={submit} attach={attach} />
+                    submit={submit} attach={attach} buttons={emojiButton} />
             </div>}
         </ErrorBoundary>}
         {(!canSend || draft.plain) && <div className={input.channelTextArea}>
@@ -310,6 +321,7 @@ export function Composer({ room, polls, messages, people, draft, update, send, s
                             handleSubmitKey(e, submit);
                             if (e.key !== "Escape") e.stopPropagation();
                         }} />
+                    {emojiButton?.()}
                     <Tooltip text="Send message">
                         {props => <Button {...props} variant="none" size="iconOnly" aria-label="Send message"
                             disabled={!ready} onClick={() => { editor.current?.focus(); submit(); }}>

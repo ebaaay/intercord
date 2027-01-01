@@ -17,11 +17,16 @@ interface Visit {
     expressionPicture: (name: PictureName) => Promise<PictureAnswer>;
 }
 
-// Two emoji can have one name. As in Discord, the later ones get a number.
+// Names of Unicode emoji, which Discord's editor turns into those at once. Only the view knows them.
+let taken: (name: string) => boolean = () => false;
+export function takeNames(unicode: typeof taken) { taken = unicode; }
+
+// Two emoji can have one name. As in Discord, the later ones get a number, and the
+// first one too if a Unicode emoji has the name.
 export function emojiLabels(list: CustomEmoji[] = []) {
     const used = new Map<string, number>();
     return list.map(emoji => {
-        const count = used.get(emoji.name) ?? 0;
+        const count = used.get(emoji.name) ?? Number(taken(emoji.name));
         used.set(emoji.name, count + 1);
         return { emoji, label: `:${emoji.name}${count ? "~" + count : ""}:`, token: `<${emoji.animated ? "a" : ""}:${emoji.name}:${emoji.id}>` };
     });

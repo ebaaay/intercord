@@ -49,6 +49,16 @@ function label({ emoji, count, me }: Reaction) {
 
 // Discord's picker as it shows it for channel names, without anyone's custom emoji.
 // It gets neither channel nor message, so that nothing of the community reaches it.
+export function UnicodePicker({ choose, close }: { choose: (emoji: string) => void; close: () => void; }) {
+    return <Picker location="intercord" pickerIntention={UNICODE_ONLY} showOnlyUnicode showAddEmojiButton={false}
+        closePopout={close} onNavigateAway={close}
+        onSelectEmoji={({ emoji, willClose }: { emoji?: { id?: string; surrogates?: string; optionallyDiverseSequence?: string; }; willClose: boolean; }) => {
+            const text = emoji && !emoji.id && (emoji.optionallyDiverseSequence ?? emoji.surrogates);
+            if (text) choose(text);
+            if (willClose) close();
+        }} />;
+}
+
 export function ReactionPicker({ choose, close, name = discordText("7Xqzdj", "Reaction Picker"), inDialog }: {
     choose: (emoji: string) => void; close: () => void; name?: string; inDialog?: boolean;
 }) {
@@ -67,13 +77,7 @@ export function ReactionPicker({ choose, close, name = discordText("7Xqzdj", "Re
                     close();
                 }}>
                 <ErrorBoundary noop>
-                    <Picker location="intercord" pickerIntention={UNICODE_ONLY} showOnlyUnicode showAddEmojiButton={false}
-                        closePopout={close} onNavigateAway={close}
-                        onSelectEmoji={({ emoji, willClose }: { emoji?: { id?: string; surrogates?: string; optionallyDiverseSequence?: string; }; willClose: boolean; }) => {
-                            const text = emoji && !emoji.id && (emoji.optionallyDiverseSequence ?? emoji.surrogates);
-                            if (text) choose(text);
-                            if (willClose) close();
-                        }} />
+                    <UnicodePicker choose={choose} close={close} />
                 </ErrorBoundary>
             </div>}>
             {() => null}

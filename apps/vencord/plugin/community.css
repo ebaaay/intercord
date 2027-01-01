@@ -1815,3 +1815,65 @@
 span.ic-emoji {
     display: inline-block;
 }
+
+.ic-emoji-button {
+    align-self: center;
+    padding: 8px;
+}
+
+.ic-emoji-picker {
+    display: grid;
+    overflow: hidden;
+    border-radius: 8px;
+    background: var(--background-surface-high);
+    box-shadow: var(--shadow-high);
+}
+
+.ic-emoji-part {
+    padding: 12px 16px 8px;
+    border-bottom: 1px solid var(--border-subtle);
+}
+
+.ic-emoji-part h3 {
+    overflow: hidden;
+    margin: 0 0 8px;
+    color: var(--text-muted);
+    font-size: 12px;
+    font-weight: 600;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.ic-emoji-grid {
+    display: grid;
+    max-height: 132px;
+    grid-template-columns: repeat(9, 40px);
+    overflow-y: auto;
+}
+
+.ic-emoji-grid button {
+    display: grid;
+    overflow: hidden;
+    width: 40px;
+    height: 40px;
+    padding: 4px;
+    border-radius: 4px;
+    place-items: center;
+    background: none;
+    color: var(--text-muted);
+    font-size: 10px;
+}
+
+.ic-emoji-grid button:is(:hover, :focus-visible) {
+    background: var(--interactive-background-hover);
+}
+
+.ic-emoji-grid .ic-emoji {
+    width: 32px;
+    height: 32px;
+}
+
+.ic-mention-picker .ic-emoji {
+    width: 24px;
+    height: 24px;
+}
