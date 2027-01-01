@@ -154,26 +154,40 @@ defmodule Intercord.Gateway.VoiceSfuServiceTest do
     Map.merge(person, %{name: name, pid: pid, lease: lease})
   end
 
+  defp view(%{pid: pid, lease: lease}) do
+    {:ok, view} = VoiceClient.run(pid, fn -> VoiceCalls.view(lease.seat_id) end)
+    view
+  end
+
+  defp people(seat), do: Map.new(view(seat).people, fn {member, entry} -> {member, entry.slot} end)
+
   test "calls open, replace and end real seats" do
     calls()
-    call(:ann)
-    assert_receive {:ann, {:answer, "v=0" <> _}}, 5_000
+    ann = call(:ann)
+    assert_receive {:ann, {:answer, "v=0" <> _, %{people: people}}}, 5_000
+    assert Map.keys(people) == [ann.member]
     bob = call(:bob)
-    assert_receive {:bob, {:answer, "v=0" <> _}}, 5_000
-    call(:eve, %{channel: "lounge", seat: "listen"})
-    assert_receive {:eve, {:answer, "v=0" <> _}}, 5_000
+    assert_receive {:bob, {:answer, "v=0" <> _, _}}, 5_000
+    eve = call(:eve, %{channel: "lounge", seat: "listen"})
+    assert_receive {:eve, {:answer, "v=0" <> _, _}}, 5_000
+    assert people(ann) == %{ann.member => nil, bob.member => 0}
+    assert people(bob) == %{ann.member => 0, bob.member => nil}
+    assert people(eve) == %{eve.member => nil}
     assert {:ok, %{seats: 3, rooms: 2}} = VoiceSfu.health()
 
     # The SFU takes one seat of a member at a time, so the first is gone by then.
     again = call(:again, %{person: %{bob | session: VoiceClient.person().session}, takeover: true})
     assert_receive {:bob, {:closed, :replaced}}
-    assert_receive {:again, {:answer, _}}, 5_000
+    assert_receive {:again, {:answer, _, _}}, 5_000
     assert {:ok, %{seats: 3}} = VoiceSfu.health()
+    # His old slot rests for a while.
+    assert people(ann) == %{ann.member => nil, bob.member => 1}
 
     :ok = VoiceLeases.finish_review(@scope, [again.lease.token], nil)
     assert_receive {:again, {:closed, :authority}}
     assert VoiceSfu.settled() == :ok
     assert {:ok, %{seats: 2}} = VoiceSfu.health()
+    assert people(ann) == %{ann.member => nil}
 
     call(:cat, %{sdp: String.replace(sdp("publish"), "a=sendonly", "a=inactive")})
     assert_receive {:cat, {:closed, :protocol}}, 5_000
@@ -181,7 +195,7 @@ defmodule Intercord.Gateway.VoiceSfuServiceTest do
     for _ <- 1..20 do
       :ok = VoiceLeases.cancel_authority(@scope)
       call(:dan)
-      assert_receive {:dan, {:answer, _}}, 5_000
+      assert_receive {:dan, {:answer, _, _}}, 5_000
     end
 
     for name <- [:ann, :eve], do: assert_received({^name, {:closed, :authority}})

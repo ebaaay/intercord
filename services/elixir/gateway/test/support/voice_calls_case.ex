@@ -68,8 +68,8 @@ defmodule Intercord.Gateway.VoiceCallsCase do
     offer(seat)
     {from, request} = opened(seat)
     answer(from, seat, hears, heard_by)
-    assert_receive {^name, {:answer, "answer"}}
-    Map.put(seat, :request, request)
+    assert_receive {^name, {:answer, "answer", view}}
+    Map.merge(seat, %{view: view, request: request})
   end
 
   def enter(name, changes \\ %{}) do

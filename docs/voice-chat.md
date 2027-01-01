@@ -320,7 +320,7 @@ An admission reserves its place before the worker is asked. A revocation that ha
 These parts are still open:
 
 - `Intercord.Gateway.VoiceSfu` passes each cancellation to the SFU, and its `settled/1` waits for the acknowledgement. The routes do not wait for it yet. The voice socket must add that before a kick or timeout can report success under the rule above.
-- `Intercord.Gateway.VoiceCalls` keeps the seats: who has which, its flags and grants, and why it ends. It does not tell clients yet who else is in the room. Nothing starts it yet. The signaling socket, its route and its other limits are still missing.
+- `Intercord.Gateway.VoiceCalls` keeps the rooms: who has which seat, its flags, grants and slots, whom each client sees, who speaks and why a seat ends. Nothing starts it yet. The signaling socket, its route and its other limits are still missing.
 - Voice is off: no setting turns it on, and the voice routes answer 404. The release step adds the setting.
 - A worker can commit a change after the gateway's five-second limit, when the seats were already ended. While such a change is open, a worker that knows deadlines gives and renews no seat, or for 90 seconds if it never learns the result. A seat can still slip in through a second worker, after a worker restart, or if MongoDB is stuck for longer than that. It is then noticed only at its next renewal, within one minute.
 - A change made without this gateway, such as by a second gateway or directly in the database, is noticed at the next renewal, within one minute.

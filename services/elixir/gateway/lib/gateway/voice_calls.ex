@@ -1,6 +1,6 @@
 defmodule Intercord.Gateway.VoiceCalls do
   @moduledoc """
-  The calls of this community: who has which seat, and why it ends.
+  The calls of this community: who has which seat, and what each client is told.
 
   A seat belongs to one lease. `VoiceLeases` says when it has ended, and `VoiceSfu`
   carries the audio. This process joins the two. It decides nothing about rights and
@@ -9,8 +9,14 @@ defmodule Intercord.Gateway.VoiceCalls do
   Each client has a process that owns its seat and calls the functions below. It
   receives `{:voice, message}` with one of these messages:
 
-  - `{:answer, sdp}`: the SFU has answered the last offer
+  - `{:answer, sdp, view}`: the SFU has answered the offer. `view` is the room for the
+    first offer, and `nil` for a later one
+  - `:changed`: ask for `view/1` soon. No second one follows before that, so a slow
+    client has no queue here
   - `{:closed, reason}`: the seat has ended, with a reason of `docs/voice-chat.md`
+
+  A view is `%{people: %{member => %{muted, deafened, slot}}, speaking: [member]}`.
+  It leaves out a speaker whose slot is not known yet.
   """
 
   use GenServer
@@ -42,6 +48,9 @@ defmodule Intercord.Gateway.VoiceCalls do
 
   @doc "The lease of the seat was renewed. Returns the next `ready`."
   def renewed(lease, pid \\ self()), do: call({:renewed, lease, pid})
+
+  @doc "What the client of this process should know now."
+  def view(seat_id), do: call({:view, seat_id, self()})
 
   @doc "End the seat because its own client left or broke a rule. It is told nothing."
   def finish(seat_id), do: call({:finish, seat_id, self()})
@@ -80,6 +89,8 @@ defmodule Intercord.Gateway.VoiceCalls do
          seats: %{},
          # Each member has one seat.
          members: %{},
+         # The slot in which a listener hears a speaker, by their seat IDs.
+         slots: %{},
          # The relay ID of each member, and when it was last used.
          relays: %{},
          requests: :gen_server.reqids_new()
@@ -125,6 +136,12 @@ defmodule Intercord.Gateway.VoiceCalls do
   end
 
   def handle_call({:renewed, _, _}, _from, state), do: {:reply, {:error, :unavailable}, state}
+
+  def handle_call({:view, id, pid}, _from, state) do
+    if owns?(state, id, pid) and state.seats[id].stage == :open,
+      do: {:reply, {:ok, view_of(state, id)}, put_in(state.seats[id].told, false)},
+      else: {:reply, {:error, :unavailable}, state}
+  end
 
   def handle_call({:finish, id, pid}, _from, state),
     do: {:reply, :ok, if(owns?(state, id, pid), do: end_seat(state, id, nil), else: state)}
@@ -188,7 +205,14 @@ defmodule Intercord.Gateway.VoiceCalls do
   defp add_seat(state, lease, options, pid) do
     old = state.seats[state.members[lease.member]]
 
-    state = if old, do: drop_seat(state, old.lease.seat_id, :replaced), else: state
+    # In the same room the others go on seeing the earlier seat until the new one
+    # has audio, so nobody is told that the member left.
+    before =
+      if old && old.lease.channel == lease.channel do
+        if old.stage == :open, do: Map.take(old, [:muted, :deafened, :lease]), else: old.before
+      end
+
+    state = if old, do: drop_seat(state, old.lease.seat_id, :replaced, before), else: state
 
     seat = %{
       lease: lease,
@@ -197,12 +221,15 @@ defmodule Intercord.Gateway.VoiceCalls do
       socket: {pid, Process.monitor(pid)},
       # :new until the first offer, :opening until the SFU has answered it
       stage: :new,
+      before: before,
       # What the SFU knows: the flags, and the end of the grant.
       sent: nil,
       granted: nil,
       # The offer that waits for its answer, and the time of the last one.
       offer: nil,
-      offered_at: nil
+      offered_at: nil,
+      speaking: false,
+      told: false
     }
 
     %{
@@ -282,8 +309,9 @@ defmodule Intercord.Gateway.VoiceCalls do
 
   defp set_flags(state, id, flags) do
     seat = state.seats[id]
-    state = put_in(state.seats[id], Map.merge(seat, flags))
-    if seat.stage == :open, do: tell_sfu(state, id), else: state
+    changed = Map.merge(seat, flags)
+    state = put_in(state.seats[id], changed)
+    if seat.stage == :open and changed != seat, do: state |> tell_sfu(id) |> tell_room(seat.lease.channel), else: state
   end
 
   defp tell_sfu(state, id) do
@@ -309,10 +337,17 @@ defmodule Intercord.Gateway.VoiceCalls do
   defp ask(state, request, label),
     do: %{state | requests: VoiceSfu.ask(request, label, state.requests)}
 
-  defp answered({:open, id, _}, {:ok, %{sdp: sdp}}, state) do
-    seat = %{state.seats[id] | stage: :open, offer: nil}
-    tell(seat, {:answer, sdp})
-    put_in(state.seats[id], seat) |> tell_sfu(id) |> extend(id)
+  defp answered({:open, id, _}, {:ok, %{sdp: sdp, hears: hears, heard_by: heard_by}}, state) do
+    pairs = for(%{seat_id: speaker, slot: slot} <- hears, do: {{id, speaker}, slot}) ++
+              for(%{seat_id: listener, slot: slot} <- heard_by, do: {{listener, id}, slot})
+
+    state = Enum.reduce(pairs, state, &place/2)
+    seat = state.seats[id]
+    state = forget_slots(state, before_id(seat))
+    seat = %{seat | stage: :open, before: nil, offer: nil}
+    state = put_in(state.seats[id], seat) |> tell_sfu(id) |> extend(id)
+    tell(seat, {:answer, sdp, view_of(state, id)})
+    tell_room(state, seat.lease.channel, id)
   end
 
   # A grant from the same millisecond as the last end of a community, or from
@@ -322,7 +357,7 @@ defmodule Intercord.Gateway.VoiceCalls do
   defp answered({:restart, id, offer}, {:ok, sdp}, state) do
     case state.seats[id] do
       %{offer: ^offer} = seat ->
-        tell(seat, {:answer, sdp})
+        tell(seat, {:answer, sdp, nil})
         put_in(state.seats[id].offer, nil)
 
       _ ->
@@ -348,9 +383,31 @@ defmodule Intercord.Gateway.VoiceCalls do
   defp answered(label, {:error, {:refused, :limit}}, state), do: end_seat(state, elem(label, 1), :full)
   defp answered(label, {:error, _}, state), do: end_seat(state, elem(label, 1), :unavailable)
 
+  defp sfu({:speaking, id, speaking}, state) do
+    case state.seats do
+      %{^id => %{speaking: known} = seat} when known != speaking ->
+        put_in(state.seats[id].speaking, speaking) |> tell_room(seat.lease.channel)
+
+      _ ->
+        state
+    end
+  end
+
+  defp sfu({:slot, listener, speaker, slot}, state) do
+    placed = place({{listener, speaker}, slot}, state)
+    if placed == state, do: state, else: tell_change(placed, listener)
+  end
+
   defp sfu({:closed, id, :expired}, state), do: end_seat(state, id, ending(:expired, state.seats[id]))
   defp sfu({:closed, id, _}, state), do: end_seat(state, id, :unavailable)
   defp sfu(_, state), do: state
+
+  # One of the two can have ended after the SFU wrote this.
+  defp place({{listener, speaker} = pair, slot}, state) do
+    if is_map_key(state.seats, listener) and is_map_key(state.seats, speaker),
+      do: put_in(state.slots[pair], slot),
+      else: state
+  end
 
   ## Ending
 
@@ -364,17 +421,73 @@ defmodule Intercord.Gateway.VoiceCalls do
     drop_seat(state, id, reason)
   end
 
-  # Without a reason the client is told nothing, because it already knows.
-  defp drop_seat(state, id, _) when not is_map_key(state.seats, id), do: state
+  # `before` is what the others go on seeing. Without a reason the client is told
+  # nothing, because it already knows.
+  defp drop_seat(state, id, reason, before \\ nil)
+  defp drop_seat(state, id, _, _) when not is_map_key(state.seats, id), do: state
 
-  defp drop_seat(state, id, reason) do
+  defp drop_seat(state, id, reason, before) do
     {seat, seats} = Map.pop!(state.seats, id)
     Process.demonitor(elem(seat.socket, 1), [:flush])
     if reason, do: tell(seat, {:closed, reason})
-    %{state | seats: seats, members: Map.delete(state.members, seat.lease.member)}
+    state = %{state | seats: seats, members: Map.delete(state.members, seat.lease.member)}
+    # The slots of a seat that the others still see go with its successor.
+    state = if before, do: state, else: state |> forget_slots(id) |> forget_slots(before_id(seat))
+    tell_room(state, seat.lease.channel)
   end
 
-  defp tell(%{socket: {pid, _}}, message), do: send(pid, {:voice, message})
+  defp before_id(%{before: %{lease: lease}}), do: lease.seat_id
+  defp before_id(_), do: nil
+
+  defp forget_slots(state, id),
+    do: %{state | slots: Map.reject(state.slots, fn {{listener, speaker}, _} -> id in [listener, speaker] end)}
+
+  ## What clients know
+
+  defp tell(%{socket: {pid, _}}, message) when is_pid(pid), do: send(pid, {:voice, message})
+  defp tell(_, _), do: :ok
+
+  defp tell_room(state, channel, except \\ nil) do
+    for({id, seat} <- state.seats, seat.lease.channel == channel, id != except, do: id)
+    |> Enum.reduce(state, &tell_change(&2, &1))
+  end
+
+  defp tell_change(state, id) do
+    case state.seats[id] do
+      %{stage: :open, told: false, socket: {pid, _}} = seat when is_pid(pid) ->
+        tell(seat, :changed)
+        put_in(state.seats[id].told, true)
+
+      _ ->
+        state
+    end
+  end
+
+  defp view_of(state, id) do
+    channel = state.seats[id].lease.channel
+    room = for {_, seat} <- state.seats, seat.lease.channel == channel, do: seat
+    open = for %{stage: :open} = seat <- room, entry = entry(state, id, seat, seat.lease), do: entry
+
+    # The earlier seat of somebody who is joining again. Its slot may already carry
+    # another person.
+    taken = for {_, %{slot: slot}} <- open, slot != nil, do: slot
+
+    waiting =
+      for %{stage: stage, before: %{lease: lease} = before} when stage != :open <- room,
+          {member, entry} <- [entry(state, id, before, lease)],
+          do: {member, if(entry.slot in taken, do: %{entry | slot: nil}, else: entry)}
+
+    people = Map.new(open ++ waiting)
+    speaking = for %{stage: :open, speaking: true, lease: %{member: member}} <- room, is_map_key(people, member), do: member
+    %{people: people, speaking: Enum.sort(speaking)}
+  end
+
+  defp entry(state, id, flags, lease) do
+    slot = state.slots[{id, lease.seat_id}]
+
+    if lease.seat == "listen" or lease.seat_id == id or slot != nil,
+      do: {lease.member, %{muted: flags.muted, deafened: flags.deafened, slot: slot}}
+  end
 
   defp now, do: System.monotonic_time(:millisecond)
   defp wall, do: System.system_time(:millisecond)

@@ -75,7 +75,7 @@ defmodule Intercord.Gateway.VoiceCallsTest do
       # What the SFU says afterwards changes nothing.
       event(calls, {:closed, bob.id, :media})
       settle(calls)
-      refute_received {_, _}
+      refute_received {:bob, _}
       assert live?(ann)
     end
 
@@ -154,10 +154,14 @@ defmodule Intercord.Gateway.VoiceCallsTest do
   test "a client has one offer on its way, and not one after another", %{calls: calls} do
     ann = enter(:ann)
     offer(ann)
-    opened(ann)
+    {from, _} = opened(ann)
     offer(ann)
     assert_receive {:ann, {:closed, :protocol}}
     nothing_asked(calls)
+    # The answer to the first one comes too late.
+    answer(from, ann)
+    assert settle(calls).seats == %{}
+    refute_received {:ann, _}
 
     # However long the SFU takes.
     cat = enter(:cat)
@@ -185,7 +189,7 @@ defmodule Intercord.Gateway.VoiceCallsTest do
     offer(ann, "again")
     assert_receive {:sfu, from, {:restart, ^id, "again"}}
     GenServer.reply(from, {:ok, "second"})
-    assert_receive {:ann, {:answer, "second"}}
+    assert_receive {:ann, {:answer, "second", nil}}
 
     wait(calls, ann)
     offer(ann, "third")
