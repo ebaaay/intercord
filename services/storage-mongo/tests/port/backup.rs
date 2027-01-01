@@ -212,6 +212,7 @@ fn a_community_in_use_can_be_saved() {
         manifest["upgrades"],
         json!([
             "attach-files",
+            "embed-links",
             "message-mentions",
             "message-search",
             "stored-sign-ins",
@@ -281,6 +282,7 @@ fn a_community_in_use_can_be_saved() {
     assert_eq!(
         manifest["upgrades"],
         json!([
+            "embed-links",
             "message-mentions",
             "message-search",
             "stored-sign-ins",
@@ -289,7 +291,7 @@ fn a_community_in_use_can_be_saved() {
             "thread-members"
         ])
     );
-    assert_eq!(rows(&path, "upgrades").len(), 6);
+    assert_eq!(rows(&path, "upgrades").len(), 7);
     upgrades.insert_one(finished).run().checked();
 }
 

@@ -459,8 +459,9 @@ impl Community {
     }
 
     /// The first rows of a community. Members can see the one channel, read its
-    /// history, post in it, attach files, start polls and mention everyone. They can
-    /// talk in every voice channel that is added later.
+    /// history, post in it, attach files, show cards for links, start polls and
+    /// threads, and mention everyone. They can talk in every voice channel that is
+    /// added later.
     fn rows(&self, scope: Scope, invite: OwnerInvite) -> [(&'static str, Vec<Document>); 5] {
         let key = rows::key(scope);
         let config = Config {
@@ -475,6 +476,7 @@ impl Community {
                     | roles::VIEW_CHANNEL
                     | roles::SEND_MESSAGES
                     | roles::READ_MESSAGE_HISTORY
+                    | roles::EMBED_LINKS
                     | roles::ATTACH_FILES
                     | roles::MENTION_EVERYONE
                     | roles::SEND_POLLS
@@ -917,7 +919,9 @@ mod tests {
         survey.compare();
         assert_eq!(survey.verdict(), Verdict::Sound);
         // The upgrade has nothing left to grant.
-        assert!(!roles::grant_attach_files(&mut config.clone()));
+        for permission in [roles::ATTACH_FILES, roles::EMBED_LINKS] {
+            assert!(!roles::grant_to_senders(&mut config.clone(), permission));
+        }
     }
 
     #[test]

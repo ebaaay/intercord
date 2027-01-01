@@ -538,23 +538,24 @@ fn may_write(
     Ok(channel_bits(config, member, owner, channel)? & required == required)
 }
 
-/// Add `ATTACH_FILES` wherever `SEND_MESSAGES` is granted, so that everyone who
-/// could upload before that permission existed still can. An overwrite that
-/// already denies it stays as it is. Returns whether anything changed.
+/// Add one permission wherever `SEND_MESSAGES` is granted, so that everyone who
+/// may post has it in a community from before that permission existed. An
+/// overwrite that already denies it stays as it is. Returns whether anything
+/// changed.
 ///
 /// Run this once per community. A second run would undo later decisions.
-pub fn grant_attach_files(config: &mut Config) -> bool {
-    let grants = |bits: u64| bits & SEND_MESSAGES != 0 && bits & ATTACH_FILES == 0;
+pub fn grant_to_senders(config: &mut Config, permission: u64) -> bool {
+    let grants = |bits: u64| bits & SEND_MESSAGES != 0 && bits & permission == 0;
     let mut changed = false;
     for role in &mut config.roles {
         if grants(role.permissions) {
-            role.permissions |= ATTACH_FILES;
+            role.permissions |= permission;
             changed = true;
         }
     }
     for overwrite in config.channels.iter_mut().flat_map(|c| &mut c.overwrites) {
-        if grants(overwrite.allow) && overwrite.deny & ATTACH_FILES == 0 {
-            overwrite.allow |= ATTACH_FILES;
+        if grants(overwrite.allow) && overwrite.deny & permission == 0 {
+            overwrite.allow |= permission;
             changed = true;
         }
     }
@@ -1214,7 +1215,7 @@ mod tests {
             ];
             let before = can_post(&config, member, None, "general").unwrap();
             assert_eq!(can_attach(&config, member, None, "general"), Ok(false));
-            grant_attach_files(&mut config);
+            grant_to_senders(&mut config, ATTACH_FILES);
             assert_eq!(validate(&config, |_| Some(1)), Ok(()));
             assert_eq!(
                 can_post(&config, member, None, "general"),
@@ -1226,13 +1227,13 @@ mod tests {
                 Ok(before),
                 "{mix}"
             );
-            assert!(!grant_attach_files(&mut config));
+            assert!(!grant_to_senders(&mut config, ATTACH_FILES));
         }
 
         // An explicit denial stays, and roles that cannot send get nothing.
         let mut config = config();
         config.channels[0].overwrites = vec![role_overwrite("member", SEND_MESSAGES, ATTACH_FILES)];
-        assert!(grant_attach_files(&mut config));
+        assert!(grant_to_senders(&mut config, ATTACH_FILES));
         assert_eq!(config.channels[0].overwrites[0].allow, SEND_MESSAGES);
         assert_eq!(config.roles[0].permissions & ATTACH_FILES, 0);
         assert_eq!(config.roles[1].permissions, SEND_MESSAGES | ATTACH_FILES);

@@ -368,7 +368,7 @@ fn creates_what_the_worker_needs() {
         // The first entry describes the collection, then its index on _id.
         let rows = found[name].len() - 2 - indexes.len();
         // One for each step of `--upgrade`.
-        let steps = 6 * usize::from(name == "upgrades");
+        let steps = 7 * usize::from(name == "upgrades");
         assert_eq!(rows, usize::from(SEEDED.contains(&name)) + steps, "{name}");
     }
 
@@ -764,7 +764,7 @@ fn two_runs_at_once() {
         for name in SEEDED {
             let rows = db.collection::<Document>(name);
             // One for each step of `--upgrade`.
-            let steps = 6 * u64::from(name == "upgrades") + 1;
+            let steps = 7 * u64::from(name == "upgrades") + 1;
             assert_eq!(rows.count_documents(doc! {}).run().checked(), 2 * steps);
         }
     }

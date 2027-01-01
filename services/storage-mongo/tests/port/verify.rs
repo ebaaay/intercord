@@ -613,7 +613,7 @@ fn a_community_in_use_is_sound() {
     unchecked(verify(&fixture), "This community does not exist.");
     assert!(fixture.open(COMMUNITY, "Retro Games"));
     // Nobody has joined yet.
-    assert!(sound(&fixture).starts_with("Checked 11 rows and 0 attachment files."));
+    assert!(sound(&fixture).starts_with("Checked 12 rows and 0 attachment files."));
     let mut port = populate(&fixture);
     let db = fixture.database();
     for collection in collections() {
@@ -2778,7 +2778,7 @@ fn single_channel_changes_are_compared() {
     open(&fixture, 1);
     audit.insert_one(lost).run().checked();
     assert!(!sound(&fixture).contains(note));
-    // As before the upgrade that grants ATTACH_FILES.
+    // As before the upgrades that grant ATTACH_FILES and EMBED_LINKS.
     let old = doc! {"$set":{"roles.$[].permissions":"68608"}};
     config.update_one(doc! {}, old).run().checked();
     db.collection::<Document>("upgrades")
@@ -2786,7 +2786,7 @@ fn single_channel_changes_are_compared() {
         .run()
         .checked();
     super::upgrade::upgrade(&fixture);
-    open(&fixture, 1);
+    open(&fixture, 2);
 
     // Whoever replaces all channels leaves no word about what changed.
     let revision = send(json!({"op":"roles"}))["revision"].as_i64().unwrap();
@@ -2795,7 +2795,7 @@ fn single_channel_changes_are_compared() {
         revision,
         json!([{"id":"general","overwrites":[]}]),
     ));
-    assert!(sound(&fixture).contains(&format!("{note}2\n")));
+    assert!(sound(&fixture).contains(&format!("{note}3\n")));
 }
 
 /// Rows that parse, one by one, and that no command could have left together.

@@ -1,9 +1,11 @@
-//! `--upgrade`: the one-time grant of ATTACH_FILES and the state of old files.
+//! `--upgrade`: the one-time grants of ATTACH_FILES and EMBED_LINKS, and the
+//! state of old files.
 use super::attachment_permission::{
     accepted, file_id, join, member, post_with, upload_to, ATTACH, SEND,
 };
 use super::*;
 
+const EMBED: u64 = 1 << 14;
 const OTHER: &str = "0194ad36-298f-7b7a-aee5-a860e50fef24";
 
 /// Runs the command. Returns whether it worked and what it printed as an error.
@@ -90,7 +92,8 @@ fn bits(db: &Database, community: &str) -> (Vec<u64>, Vec<u64>) {
     )
 }
 
-/// The roles of a community from before ATTACH_FILES existed.
+/// The roles of a community from before ATTACH_FILES and EMBED_LINKS. One overwrite
+/// denies each of them.
 fn old_roles(revision: i64) -> Value {
     json!({
         "op":"replace_roles","session":hash("owner"),"revision":revision,
@@ -101,7 +104,7 @@ fn old_roles(revision: i64) -> Value {
         "assignments":[],
         "channels":[{"id":"general","overwrites":[
             {"type":"role","id":"everyone","generation":null,"allow":"0","deny":"2048"},
-            {"type":"role","id":"silent","generation":null,"allow":"2048","deny":"0"},
+            {"type":"role","id":"silent","generation":null,"allow":"2048","deny":"16384"},
             {"type":"role","id":"chosen","generation":null,"allow":"2048","deny":"32768"}]}]
     })
 }
@@ -112,7 +115,7 @@ fn forget_upgrade(db: &Database) {
 
 #[test]
 #[ignore = "supply a pinned local mongod for the private temporary server"]
-fn upgrade_grants_attach_files_once() {
+fn upgrade_grants_files_and_link_cards_once() {
     let fixture = Fixture::create();
     fixture.skip_final_check("it changes finished upgrades by hand");
     let db = fixture.database();
@@ -141,8 +144,8 @@ fn upgrade_grants_attach_files_once() {
     let old = (vec![68608, 66560, SEND | ATTACH], vec![0, SEND, SEND]);
     assert_eq!(bits(&db, COMMUNITY), old);
 
-    // Roles and overwrites that let people send now let them attach. The
-    // explicit denial stays. The worker's own rights are enough.
+    // Roles and overwrites that let people send now let them attach and show
+    // link cards. An explicit denial of either stays. The worker's own rights are enough.
     refuse_mistakes(&fixture);
     assert_eq!(bits(&db, COMMUNITY), old);
     fixture.grant(Some(super::two_communities::WORKER_RIGHTS));
@@ -150,11 +153,11 @@ fn upgrade_grants_attach_files_once() {
     fixture.grant(None);
     check(&fixture, true);
     let new = (
-        vec![68608 | ATTACH, 66560, SEND | ATTACH],
-        vec![0, SEND | ATTACH, SEND],
+        vec![68608 | ATTACH | EMBED, 66560, SEND | ATTACH | EMBED],
+        vec![0, SEND | ATTACH, SEND | EMBED],
     );
     assert_eq!(bits(&db, COMMUNITY), new);
-    assert_eq!(config(&db, COMMUNITY).get_i64("revision"), Ok(2));
+    assert_eq!(config(&db, COMMUNITY).get_i64("revision"), Ok(3));
     assert_eq!(config(&db, OTHER), before);
     let done = db
         .collection::<Document>("upgrades")
@@ -165,15 +168,30 @@ fn upgrade_grants_attach_files_once() {
     // A second run changes nothing, not even after the owner took the
     // permission away.
     upgrade(&fixture);
-    assert_eq!(config(&db, COMMUNITY).get_i64("revision"), Ok(2));
+    assert_eq!(config(&db, COMMUNITY).get_i64("revision"), Ok(3));
     let mut port = Port::start(&fixture);
-    assert_eq!(port.send(old_roles(2))["revision"], 3);
+    assert_eq!(port.send(old_roles(3))["revision"], 4);
     upgrade(&fixture);
     assert_eq!(bits(&db, COMMUNITY), old);
-    assert_eq!(config(&db, COMMUNITY).get_i64("revision"), Ok(3));
+    assert_eq!(config(&db, COMMUNITY).get_i64("revision"), Ok(4));
     let upgrades = db.collection::<Document>("upgrades");
     assert_eq!(upgrades.find_one(doc! {}).run().checked(), done);
-    assert_counts(&db, &[("upgrades", 7)]);
+    assert_counts(&db, &[("upgrades", 8)]);
+
+    // One that lacks only the newest grant gets that one, and no other again.
+    let newest = doc! {"_id.upgrade":"embed-links"};
+    upgrades.delete_one(newest).run().checked();
+    check(&fixture, true);
+    drop(Port::start(&fixture));
+    upgrade(&fixture);
+    let cards = (
+        vec![68608 | EMBED, 66560, SEND | ATTACH | EMBED],
+        vec![0, SEND, SEND | EMBED],
+    );
+    assert_eq!(bits(&db, COMMUNITY), cards);
+    let mut port = Port::start(&fixture);
+    assert_eq!(port.send(old_roles(5))["revision"], 6);
+    drop(port);
 
     // Later versions can add fields and steps that this one does not know.
     let mut later = key();

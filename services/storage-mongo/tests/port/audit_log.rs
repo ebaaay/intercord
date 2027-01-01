@@ -439,7 +439,7 @@ fn a_whole_list_has_one_entry_with_every_difference_that_fits() {
             {"type":"role","id":"helper","allow":"0","deny":"2048"}]}]});
     let expected = json!({"action":31,"changes":[
         {"key":"$add","id":member("one"),"about":"helper","new":"Helper"},
-        {"key":"permissions","id":"everyone","old":"563327913921600","new":"68608"},
+        {"key":"permissions","id":"everyone","old":"563327913937984","new":"68608"},
         {"key":"name","id":"helper","new":"Helper"},
         {"key":"permissions","id":"helper","new":"0"},
         {"key":"hoist","id":"helper","new":false},

@@ -75,7 +75,7 @@ const STEPS: &[Step] = &[
         oldest_worker: 1,
         collections: &[],
         repeat: |store| store.backfill_attachment_states(),
-        once: |store, session| store.grant_attach_files(session),
+        once: |store, session| store.grant_to_senders(session, roles::ATTACH_FILES),
     },
     // Workers keep the rows of new messages from the start, with or without it.
     Step {
@@ -131,6 +131,16 @@ const STEPS: &[Step] = &[
         collections: &[SIGN_INS],
         repeat: |_| Ok(()),
         once: |_, _| Ok(()),
+    },
+    // `EMBED_LINKS` is granted wherever `SEND_MESSAGES` is. Without it, links stay
+    // without a card. Older workers ignore the permission.
+    Step {
+        name: "embed-links",
+        required: false,
+        oldest_worker: 1,
+        collections: &[],
+        repeat: |_| Ok(()),
+        once: |store, session| store.grant_to_senders(session, roles::EMBED_LINKS),
     },
 ];
 
@@ -444,10 +454,10 @@ impl Store<'_> {
         Ok(())
     }
 
-    fn grant_attach_files(&self, session: &mut ClientSession) -> MongoResult<()> {
+    fn grant_to_senders(&self, session: &mut ClientSession, permission: u64) -> MongoResult<()> {
         let current = self.roles(session)?;
         let mut next = current.clone();
-        if roles::grant_attach_files(&mut next) {
+        if roles::grant_to_senders(&mut next, permission) {
             self.replace_roles(session, &current, &next)?;
         }
         Ok(())
