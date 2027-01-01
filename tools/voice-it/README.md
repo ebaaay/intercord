@@ -14,7 +14,7 @@ Both clients get the same TURN addresses, UDP first. The network of client b dro
 There are two kinds of run:
 
 - **`run.sh`** checks the call engine with test-only stubs for the SFU, the signaling and the TURN configuration. It is quick, and it never accepts milestone 15.
-- **`real-client.sh`** makes calls with every part real. Its [seven groups](#runs-with-real-parts) together are the acceptance check of milestone 15. **The milestone is not accepted today**, because one check is still missing, see `NOT_IMPLEMENTED` in [lib/checks.mjs](lib/checks.mjs).
+- **`real-client.sh`** makes calls with every part real. Its [seven groups](#runs-with-real-parts) together are the acceptance check of milestone 15. `NOT_IMPLEMENTED` in [lib/checks.mjs](lib/checks.mjs) names what is still missing. It is empty.
 
 ## Run it
 
@@ -44,7 +44,7 @@ On a disposable hosted Linux runner, after `npm ci` in the repository, `bash rea
 | `access` | Who may join, and every way to lose the right: kick, ban, timeout, role, channel, leaving, signing out. For the first change of each check while the client asks for a seat, while it talks, while the gateway holds its seat, and while it asks for the held seat again. The others go on hearing each other |
 | `room` | The 17th speaker and the 65th person, slots and names, who speaks, and two devices of one member |
 | `lease` | Old and foreign grants, renewals, wrong clocks, and a gateway that stands still |
-| `restarts` | The gateway and its worker ending |
+| `restarts` | The gateway and its worker ending, and who comes back |
 | `network` | A changed client, TLS to the relay and to the host, a change of network, packet loss, and the SFU and coturn ending |
 | `long` | One call until 16 minutes after the sign-in. By then a lease (1 minute), a permission at the relay (5), a relay and its channel (10) and a sign-in (15) would all be over without a renewal |
 
@@ -61,7 +61,7 @@ A third client, c, stays in the calls of `access` and is the crowd of a full roo
 
 These things differ from a real host: the harness says that the host offers voice, because no host does yet. Outside of the check for HTTPS the main process reaches the gateway directly over loopback and without TLS. The browsers and the main process trust an authority made for the run, and find the host in a hosts file. The relay has an address that counts as public, and nothing leaves the sandbox.
 
-**After a restart of the gateway or its worker nobody comes back alone.** The host never stores a sign-in, so both end every sign-in. The apps then end the call and say so, and one sign-in is enough to join again. That is what `restarts` checks.
+**After a restart of the gateway, its worker or both, the calls come back alone.** `restarts` kills them with SIGKILL and presses nothing afterwards. It requires a closed microphone and the same words in the panel for as long as the host gives no seat, then both tones, each with a new seat. Somebody who was kicked or got a timeout meanwhile has to stay out.
 
 ## How a run is judged
 

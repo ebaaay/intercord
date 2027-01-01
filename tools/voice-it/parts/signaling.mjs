@@ -4,7 +4,7 @@ import { spawn } from "node:child_process";
 import { generateKeyPairSync, randomBytes, randomUUID, sign } from "node:crypto";
 import { lookup } from "node:dns";
 import { EventEmitter } from "node:events";
-import { chownSync, mkdirSync, writeFileSync } from "node:fs";
+import { chownSync, mkdirSync, readdirSync, readlinkSync, realpathSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { registerHooks } from "node:module";
 import { connect, createServer } from "node:net";
@@ -63,7 +63,7 @@ export default function createSignaling({ turnSecret, turnUrls, work, log, kill 
     const windows = new Map();
     let port = 0;
     let people = 0n;
-    let gateway = null, worker = null;
+    let gateway = null;
     // Until then the gateway takes no voice decision.
     let quietUntil = 0;
 
@@ -142,7 +142,7 @@ export default function createSignaling({ turnSecret, turnUrls, work, log, kill 
                 error || !found.every(({ address }) => address === TURN_ADDRESS) ? done(new Error("Not the relay"), []) : done(null, found)),
             voice(_origin, path, credential, signal, handlers) {
                 window.bearers.add(window.bearer = credential);
-                const seen = { joined: undefined, resumed: undefined, readies: 0, closed: undefined };
+                const seen = { joined: undefined, takeover: undefined, resumed: undefined, readies: 0, closed: undefined };
                 window.sockets.push(seen);
                 const open = https ? (abort, told) => route.voice(ORIGIN, path, credential, abort, told)
                     : (abort, told) => voiceSocket(`ws://127.0.0.1:${line.port}${path}`, {
@@ -160,8 +160,8 @@ export default function createSignaling({ turnSecret, turnUrls, work, log, kill 
                 });
                 return {
                     send(text) {
-                        const { type, resume } = JSON.parse(text);
-                        if (type === "join") seen.joined = resume === false ? "fresh" : "resume";
+                        const { type, resume, takeover } = JSON.parse(text);
+                        if (type === "join") Object.assign(seen, { joined: resume === false ? "fresh" : "resume", takeover });
                         if (/ typ (?!relay)/.test(text)) window.direct += 1;
                         socket.send(text);
                     },
@@ -284,13 +284,12 @@ export default function createSignaling({ turnSecret, turnUrls, work, log, kill 
                 INTERCORD_MEMBER_STORE: process.env.VOICE_IT_STORE, INTERCORD_MONGO_URI_FILE: `${database}/uri`,
                 INTERCORD_ATTACHMENT_OBJECT_DIR: `${database}/objects`, INTERCORD_ATTACHMENT_MAX_BYTES: "1048576", INTERCORD_ATTACHMENT_MAX_FILES: "2",
                 INTERCORD_ID_PUBLIC_KEY_FILE: `${directory}/public`, INTERCORD_MEMBER_KEY_FILE: `${directory}/admission`,
-                INTERCORD_TURN_URLS: turnUrls.join(), INTERCORD_TURN_SECRET_FILE: `${directory}/turn`, INTERCORD_SFU_SOCKET: sfu.socket, INTERCORD_HARNESS_PROCESS_IDS: "1"
+                INTERCORD_TURN_URLS: turnUrls.join(), INTERCORD_TURN_SECRET_FILE: `${directory}/turn`, INTERCORD_SFU_SOCKET: sfu.socket
             }
         });
         port = await deadline("the gateway", 30_000, new Promise((resolve, reject) => {
             createInterface({ input: gateway.stdout }).on("line", text => {
                 if (text.startsWith("ready ")) resolve(Number(text.slice(6)));
-                else if (/^\d+ \d+$/.test(text)) worker = Number(text.split(" ")[1]);
             });
             gateway.on("exit", code => reject(new Error(`the gateway stopped with ${code}`)));
         }));
@@ -403,16 +402,22 @@ export default function createSignaling({ turnSecret, turnUrls, work, log, kill 
         setChannels, setRights, createWindow, knock, serveHttps,
         /** Like SIGKILL for the gateway. Its worker ends with it, and the database stays. */
         async kill() { if (gateway) await kill(gateway); },
-        /** The sign-ins of everybody are over, because the host never stores them. */
+        /** Everybody stays signed in, because the host stores their sign-ins. */
         async restart() {
             await startGateway();
             await restoreOwner();
         },
         restoreOwner,
         killWorker() {
-            process.kill(worker, "SIGKILL");
+            // The gateway starts a new one by itself after each end, so only the system knows it.
+            const workers = readdirSync("/proc").filter(name => {
+                try { return /^\d+$/.test(name) && readlinkSync(`/proc/${name}/exe`) === realpathSync(process.env.VOICE_IT_STORE); } catch { return false; /* It has ended. */ }
+            });
+            if (workers.length !== 1) throw new Error(`the gateway has ${workers.length} workers`);
+            process.kill(Number(workers[0]), "SIGKILL");
             quietUntil = Date.now() + QUIET_MS;
         },
+        get givesSeatsAt() { return quietUntil; },
         /** Joins before that are refused and would use up the limit of the member. */
         decides: () => sleep(Math.max(0, quietUntil + 1000 - Date.now())),
         get pid() { return gateway?.pid ?? null; },

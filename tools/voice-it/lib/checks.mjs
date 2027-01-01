@@ -25,13 +25,9 @@ export const IMPLEMENTED = [
     "every_end_stops_the_microphone"
 ];
 
-// What the milestone also needs and no run shows. Each one keeps it from being accepted. To implement one, move its name
-// to its group below, add its function and add a fault that it catches.
-export const NOT_IMPLEMENTED = [
-    // The host never stores a sign-in, so a restart of the gateway or its worker ends them all, and the member has to sign
-    // in again before the call can go on. The group "restarts" checks that. Without a new sign-in nobody comes back.
-    "client_comes_back_by_itself_after_a_restart_of_the_real_gateway"
-];
+// What the milestone also needs and no run shows. Each name here keeps it from being accepted. To implement one, move its
+// name to its group below, add its function and add a fault that it catches.
+export const NOT_IMPLEMENTED = [];
 
 // The checks of the runs with real parts, real-client.sh. Each group is a run of its own, so that they can go side by
 // side on separate machines. Milestone 15 is accepted by all of them together, see verdict.mjs.
@@ -100,8 +96,10 @@ export const ACCEPTANCE = {
     // The end of the gateway and of its worker. Each one costs the 95 seconds that the gateway waits after its start
     restarts: [
         "sfu_closes_every_seat_after_losing_the_gateway",
-        "a_gateway_restart_ends_the_call_and_a_sign_in_brings_it_back",
-        "a_worker_restart_ends_the_call_and_a_sign_in_brings_it_back"
+        "client_comes_back_by_itself_after_a_restart_of_the_real_gateway",
+        "client_comes_back_by_itself_after_a_restart_of_the_real_worker",
+        "client_comes_back_by_itself_after_a_restart_of_both",
+        "who_lost_the_right_during_a_restart_stays_out"
     ],
     // The ways between the clients and the host
     network: [

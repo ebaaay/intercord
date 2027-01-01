@@ -50,7 +50,7 @@ concurrency:
 
 jobs:
   two-networks:
-    name: Two networks (milestone 15 not accepted yet)
+    name: Two networks with stubs (accepts nothing)
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
@@ -172,7 +172,7 @@ jobs:
           path: ${{ runner.temp }}/results
           retention-days: 7
   acceptance:
-    name: All groups together (milestone 15 not accepted yet)
+    name: All groups together (milestone 15)
     needs: [groups, real-client]
     # Also after a group that failed. A job that is skipped would count as passed.
     if: ${{ !cancelled() && needs.groups.outputs.long == 'true' }}
@@ -191,5 +191,4 @@ jobs:
           path: results
           pattern: voice-*
           merge-multiple: true
-      # Without the flag this fails as long as a check is missing.
-      - run: node tools/voice-it/lib/verdict.mjs --acceptance --allow-not-implemented results/*.jsonl
+      - run: node tools/voice-it/lib/verdict.mjs --acceptance results/*.jsonl

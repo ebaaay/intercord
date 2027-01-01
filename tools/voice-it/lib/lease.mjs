@@ -5,6 +5,8 @@ import { sleep, until } from "./util.mjs";
 const LEASE = 60_000;
 // The SFU gives up a lost gateway after this long.
 const ALONE = 10_000;
+// The longest wait of a client between two tries, see voiceEngine.ts.
+const LAST_WAIT = 15_000;
 
 export function leaseChecks(kit) {
     const { browsers, fail, faults, hears, join, live, sfu, signaling, state, TONE, transport, waitForSilence } = kit;
@@ -38,9 +40,9 @@ export function leaseChecks(kit) {
     // Also right after a restart. The gateway takes no voice decision in its first 95 seconds.
     async function inCall() {
         await signaling().decides();
-        // They may still learn from their first try that their sign-in is over.
+        // The check before this one may have ended somebody's sign-in.
         await until("a and b being in a call", 40_000, async () => {
-            await signedIn("a", "b");
+            await signedIn("a", "b", "c");
             return await Promise.all([join("a"), join("b")]).then(() => true, error => error.message.split("\n")[0]);
         }, 5000);
         await Promise.all([hearing("a", [TONE.b]), hearing("b", [TONE.a])]);
@@ -54,25 +56,56 @@ export function leaseChecks(kit) {
         return Math.max(...now.map(({ lastPacketAt }) => lastPacketAt)) - from;
     }
 
-    // The gateway is over, and with it every sign-in. What the client does then, and that one sign-in is enough.
-    async function comesBack(what, start) {
-        const grants = sfu().opened().length;
-        await start();
-        // It tries again with a growing delay, and learns that the sign-in is over.
-        await Promise.all(["a", "b"].map(who => until(`${who} ending after ${what}`, 45_000, async () => await ended(who) === "idle session" || await ended(who))));
-        if (await live("a") || await live("b")) fail(`a microphone is open after ${what}`);
-        await Promise.all(["a", "b"].map(who => signaling().window(who).signIn()));
+    // What a member sees and sends until the host gives seats again. Nobody presses anything meanwhile.
+    async function waitsForSeats(names, what) {
+        const problem = async who => {
+            const [{ phase, ended: why }, microphones, panel] = await Promise.all([state(who), live(who), browsers[who].run("return window.voiceScreens.text('panel')")]);
+            if (phase === "idle") fail(`${who} gave up after ${what}: ${why}`);
+            return !["waiting", "joining"].includes(phase) ? `${who} is ${phase}` : microphones ? `a microphone of ${who} is open` :
+                !/^Reconnecting.*Your microphone is closed until then/.test(panel) ? `the panel of ${who} says "${panel}"` : null;
+        };
+        const problems = async () => (await Promise.all(names.map(problem))).filter(Boolean).join(", ");
+        // For its first ten seconds without the host the client hopes for the seat that it had.
+        await until(`everybody waiting with a closed microphone after ${what}`, 20_000, async () => await problems() || true);
+        // The harness starts to count a little later than the gateway.
+        while (Date.now() < signaling().givesSeatsAt - 4000) {
+            const wrong = await problems();
+            if (wrong) fail(`while the host gave no seat after ${what}, ${wrong}`);
+            await sleep(500);
+        }
+    }
+
+    // `heard` are the tones that each of them hears again. Resolves with what is worth telling.
+    async function comesBack(what, heard, counts) {
+        const names = Object.keys(heard);
+        await waitsForSeats(names, what);
+        const left = signaling().givesSeatsAt - Date.now() + LAST_WAIT + 10_000;
+        // Somebody without a call hears nothing either.
+        await Promise.all(names.map(who => until(`${who} being in the call and hearing ${heard[who].join(" and ") || "nothing"}`, left, async () =>
+            (await state(who)).phase === "connected" ? hears(who, heard[who]) : ended(who))));
+        const took = Date.now() - signaling().givesSeatsAt;
+        const fresh = sfu().opened().slice(counts.opened).map(({ grant }) => JSON.parse(Buffer.from(grant.split(".")[1], "base64url").toString()).seat_id);
+        if (new Set(fresh).size !== names.length || fresh.some(id => counts.seats.has(id))) fail(`${new Set(fresh).size} new seats instead of ${names.length}, or an old one again`);
+        const tries = names.map(who => {
+            const sockets = signaling().window(who).sockets.slice(counts.sockets[who]);
+            // A try of its own may never take the seat of another device.
+            if (sockets.at(-1).joined !== "fresh" || sockets.some(({ takeover }) => takeover)) fail(`${who} came back as if it had been clicked`);
+            return sockets.length;
+        });
+        if (Math.max(...tries) > 40) fail(`${tries.join(" and ")} tries are too many`);
+        for (const who of names) if (await live(who) !== 1) fail(`${who} has not exactly one open microphone after coming back`);
+        return `the tones were back ${(took / 1000).toFixed(1)} s after the host could give seats, with ${tries.join(" and ")} tries and nobody clicking`;
+    }
+    const counted = () => ({
+        opened: sfu().opened().length, seats: new Set(sfu().opened().map(({ grant }) => JSON.parse(Buffer.from(grant.split(".")[1], "base64url").toString()).seat_id)),
+        sockets: Object.fromEntries(["a", "b", "c"].map(who => [who, signaling().window(who).sockets.length]))
+    });
+    async function endedWorker() {
         const from = Date.now();
-        // The gateway takes no voice decision in its first 95 seconds.
-        await signaling().decides();
-        await until(`a and b coming back after ${what}`, 40_000, async () => {
-            const results = await Promise.allSettled(["a", "b"].map(async who => (await state(who)).phase === "connected" || join(who)));
-            return results.every(({ status }) => status === "fulfilled") || results.find(({ reason }) => reason)?.reason.message.split("\n")[0];
-        }, 5000);
-        await Promise.all([hearing("a", [TONE.b]), hearing("b", [TONE.a])]);
-        const fresh = sfu().opened().slice(grants);
-        if (fresh.length < 2) fail("the SFU got no new grant");
-        return Math.round((Date.now() - from) / 1000);
+        if (!faults.nothing) signaling().killWorker();
+        await until("the audio ending with the worker", 8000, async () =>
+            (await Promise.all([hears("a", []), hears("b", [])])).every(value => value === true)).catch(error => fail(error.message));
+        return Date.now() - from;
     }
 
     return {
@@ -255,22 +288,69 @@ export function leaseChecks(kit) {
             return `the last packet came ${(last / 1000).toFixed(1)} s after the gateway was killed, and ${ALONE / 1000} s are allowed. Both clients went on sending`;
         },
 
-        async a_gateway_restart_ends_the_call_and_a_sign_in_brings_it_back() {
+        async client_comes_back_by_itself_after_a_restart_of_the_real_gateway() {
             await inCall();
+            const counts = counted();
             await signaling().kill();
-            const seconds = await comesBack("a restart of the gateway", () => faults.nothing ? null : signaling().restart());
-            return `both clients ended their call as signed out, and ${seconds} s after a new sign-in both tones were back`;
+            // Longer than the SFU and the clients keep a seat without it.
+            await sleep(ALONE + 2000);
+            if (faults.nothing) await signaling().window("a").act("signOut");
+            await signaling().restart();
+            return comesBack("a restart of the gateway", { a: [TONE.b], b: [TONE.a] }, counts);
         },
 
-        async a_worker_restart_ends_the_call_and_a_sign_in_brings_it_back() {
+        async client_comes_back_by_itself_after_a_restart_of_the_real_worker() {
             await inCall();
-            const from = Date.now();
-            if (!faults.nothing) signaling().killWorker();
-            await until("the audio ending with the worker", 8000, async () =>
-                (await Promise.all([hears("a", []), hears("b", [])])).every(value => value === true)).catch(error => fail(error.message));
-            const silent = Date.now() - from;
-            const seconds = await comesBack("a restart of the worker", () => null);
-            return `silent ${silent} ms after the worker was killed. The gateway started it again, both clients ended as signed out, and ${seconds} s after a new sign-in both tones were back`;
+            const counts = counted();
+            await browsers.a.run("await window.voiceClient.setMuted(true)");
+            await hearing("b", []);
+            await browsers.a.run("await window.voiceClient.setMuted(false)");
+            await hearing("b", [TONE.a]);
+            const silent = await endedWorker();
+            // Also what the member changes while there is no call.
+            await browsers.a.run("await window.voiceClient.setMuted(true)");
+            const back = await comesBack("a restart of the worker", { a: [TONE.b], b: [] }, counts);
+            await sleep(2000);
+            if (await hears("b", []) !== true) fail("a came back without its mute");
+            await browsers.a.run("await window.voiceClient.setMuted(false)");
+            await hearing("b", [TONE.a]);
+            return `silent ${silent} ms after the worker was killed. ${back}. a was still muted`;
+        },
+
+        async client_comes_back_by_itself_after_a_restart_of_both() {
+            await inCall();
+            const counts = counted();
+            signaling().killWorker();
+            // The gateway has started another worker and refuses the first tries.
+            await sleep(5000);
+            await signaling().kill();
+            if (!faults.nothing) await signaling().restart();
+            return comesBack("a restart of both", { a: [TONE.b], b: [TONE.a] }, counts);
+        },
+
+        async who_lost_the_right_during_a_restart_stays_out() {
+            await inCall();
+            await join("c");
+            await Promise.all([hearing("a", [TONE.b, TONE.c]), hearing("b", [TONE.a, TONE.c])]);
+            const counts = counted();
+            await endedWorker();
+            // Only the next worker can save anything.
+            await until("the host answering the owner again", 20_000, () => signaling().restoreOwner().then(() => true, error => error.message), 500);
+            if (!faults.noKick) await signaling().moderate("c", "kick");
+            await signaling().moderate("b", "timeout", { seconds: 600 });
+            try {
+                const back = await comesBack("a restart of the worker", { a: [] }, counts);
+                // Longer than the longest wait of a client.
+                await sleep(LAST_WAIT + 3000);
+                const said = Object.fromEntries(await Promise.all(["b", "c"].map(async who => [who, await ended(who)])));
+                if (said.b !== "idle denied" || said.c !== "idle session") fail(`b is ${said.b} and c is ${said.c}`);
+                if (await live("b") || await live("c")) fail("a microphone is open of somebody who has to stay out");
+                if (sfu().opened().length !== counts.opened + 1) fail("the SFU got a grant for somebody who has to stay out");
+                if (await hears("a", []) !== true) fail("a hears somebody who has to stay out");
+                return `a was back alone. b had a timeout and ended as denied, c was kicked and ended as signed out. For a, ${back}`;
+            } finally {
+                await signaling().moderate("b", "endTimeout").catch(() => {});
+            }
         }
     };
 }
@@ -298,7 +378,9 @@ export function leaseFaults({ faults, sfu, signaling }) {
         ["losing_the_voice_capability_closes_the_call", "the host goes on offering voice", set, /the microphone closing did not happen/],
         ["lease_expiry_ends_media_with_the_gateway_stopped", "the audio has to end long before the lease", set, /the audio has not ended/],
         ["sfu_closes_every_seat_after_losing_the_gateway", "the gateway lives on", set, /audio went on for 1[2-9]\d\d\d ms after the gateway was gone/],
-        ["a_gateway_restart_ends_the_call_and_a_sign_in_brings_it_back", "the gateway stays down", () => { set(); return async () => { delete faults.nothing; await signaling().restart(); }; }, /ending after a restart of the gateway did not happen|could not sign in/],
-        ["a_worker_restart_ends_the_call_and_a_sign_in_brings_it_back", "the worker lives on", set, /the audio ending with the worker did not happen/]
+        ["client_comes_back_by_itself_after_a_restart_of_the_real_gateway", "a signs out while the gateway is down", set, /a gave up after a restart of the gateway/],
+        ["client_comes_back_by_itself_after_a_restart_of_the_real_worker", "the worker lives on", set, /the audio ending with the worker did not happen/],
+        ["client_comes_back_by_itself_after_a_restart_of_both", "the gateway stays down", () => { set(); return async () => { delete faults.nothing; await signaling().restart(); }; }, /being in the call and hearing (440|880) did not happen/],
+        ["who_lost_the_right_during_a_restart_stays_out", "nobody kicks c", () => { faults.noKick = true; return () => { delete faults.noKick; }; }, /c is connected/]
     ];
 }

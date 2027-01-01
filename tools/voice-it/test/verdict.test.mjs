@@ -37,10 +37,13 @@ test("every implemented check is required by name", () => {
 });
 
 test("an unfinished check can neither disappear nor claim a pass", () => {
-    for (const name of NOT_IMPLEMENTED) {
-        assert.deepEqual(partial(good().filter(line => line.name !== name)).problems, [`${name}: missing`]);
-        assert.equal(partial(good().map(line => line.name === name ? { name, status: "pass" } : line)).code, EXIT.failed);
-    }
+    // The list is empty now, and has to work for the next one.
+    const name = "one_more", unfinished = lines => judge(lines, { allowNotImplemented: true, notImplemented: [name] });
+    const lines = [...good().slice(0, -1), { name, status: "not implemented" }, { end: true }];
+    assert.equal(unfinished(lines).code, EXIT.ok);
+    assert.equal(judge(lines, { notImplemented: [name] }).code, EXIT.notImplemented);
+    assert.deepEqual(unfinished(good()).problems, [`${name}: missing`]);
+    assert.equal(unfinished(lines.map(line => line.name === name ? { name, status: "pass" } : line)).code, EXIT.failed);
 });
 
 test("a run that stops early, repeats itself or reports unknown names fails", () => {
@@ -131,8 +134,8 @@ const REQUIRED = [
     "a_call_goes_on_while_another_view_is_open", "every_way_out_closes_the_microphone_and_the_seat",
     "an_own_address_never_leaves_the_client", "the_page_never_got_a_bearer",
     "a_client_that_hears_nothing_of_its_kick_is_silent_too", "strangers_and_other_communities_are_refused", "ban_ends_media",
-    "a_full_room_refuses_the_next_one", "a_gateway_restart_ends_the_call_and_a_sign_in_brings_it_back",
-    "a_worker_restart_ends_the_call_and_a_sign_in_brings_it_back", "packet_loss_and_jitter_leave_the_call_audible",
+    "a_full_room_refuses_the_next_one", "client_comes_back_by_itself_after_a_restart_of_the_real_worker",
+    "client_comes_back_by_itself_after_a_restart_of_both", "who_lost_the_right_during_a_restart_stays_out", "packet_loss_and_jitter_leave_the_call_audible",
     "a_silent_member_keeps_the_call", "client_reconnects_by_itself_after_an_sfu_restart",
     "client_reconnects_by_itself_after_a_coturn_restart", "a_call_works_through_https_with_a_checked_certificate"
 ];

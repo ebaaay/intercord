@@ -348,7 +348,9 @@ The client treats a denied admission, expired lease, revoked session, removed ch
 
 An SFU restart invalidates its in-memory seats. Clients reconnect through the gateway, which admits them again and signs new grants. Durable membership and role state remain the authority.
 
-**A restart of the gateway or its worker ends every sign-in,** because the host never stores one. The client gets 401 on its next try, ends the call as `session`, and the member has to sign in again before joining. The gateway then takes its first voice decision 95 seconds after its start. Nobody comes back into a call without that.
+**A restart of the gateway or its worker ends every seat, and the calls come back by themselves.** The member stays signed in, because the host stores sign-ins. The SFU closes the old seats as soon as the gateway is back, or 10 seconds after it lost it. The client closes its microphone, tries again as for `unavailable`, and is back in the same room with a new seat and a new grant within about 20 seconds after the host gives seats again. Mute and deafen stay as they were. The member's click counts for this one call only: after leaving, signing out, a call in Discord, another room, a reload of the app or five minutes, nothing comes back without a new click. A try never takes the seat of another device. Who was kicked, banned or timed out meanwhile, or lost the right to the channel, gets that answer on the next try.
+
+**Why the host gives no seat for 95 seconds after a start.** The gateway ends a seat when a right is lost, and it knows that only from its own requests. If the worker died while it saved a kick, nobody knows whether MongoDB still has that change open. A seat given before the change lands would go on beside it until its next renewal. An unfinished transaction lives for up to 60 seconds and MongoDB looks for old ones every 30, and the worker may have worked on it for 5. So after 95 seconds it is saved or gone. Old seats are no reason to wait, because the SFU ends them before it takes a new one. A shorter wait needs a worker that can prove at its start that no earlier change is open.
 
 ## Acceptance boundary
 
