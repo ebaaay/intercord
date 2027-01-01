@@ -203,16 +203,12 @@ const steps = {
                 assert.equal(await reaches(community, method + " " + path), 404);
             }
         }
-        for (const path of ["/api/v10/guilds/123/emojis", "/api/v10/guilds/123/emojis/7"]) {
+        for (const path of ["/api/v10/guilds/123/emojis", "/api/v10/guilds/123/emojis/7", "/api/v10/guilds/123/stickers", "/api/v10/guilds/123/stickers/7"]) {
             for (const method of ["GET", "POST", "PATCH", "DELETE"]) {
                 assert.equal(await reaches(community, method + " " + path), "community", method + " " + path);
                 assert.equal(await reaches(signIn, method + " " + path), 404);
             }
             for (const method of ["HEAD", "PUT", "OPTIONS"]) assert.equal(await reaches(community, method + " " + path), 404);
-        }
-        for (const path of ["/api/v10/guilds/123/stickers", "/api/v10/guilds/123/stickers/7"]) {
-            assert.equal(await reaches(community, "GET " + path), "community");
-            for (const method of ["HEAD", "POST", "PUT", "PATCH", "DELETE"]) assert.equal(await reaches(community, method + " " + path), 404);
         }
         assert.equal(await reaches(community, "PATCH /api/v10/guilds/123/roles/7"), "community");
         for (const line of ["GET /api/v10/guilds/123/roles/7", "DELETE /api/v10/guilds/123/roles/7", "PATCH /api/v10/guilds/123/roles",
@@ -518,10 +514,11 @@ const steps = {
         assert.equal((await put(500_000, { "x-test-stranger": "1" })).status, 401);
         assert.equal((await call(community, base + "/icon/" + "a".repeat(32))).status, 200);
         assert.equal(s.seen.filter(line => line === "community PUT " + base + "/settings/icon").length, 1);
-        for (const [method, path] of [["POST", "/api/v10/guilds/123/emojis"], ["PATCH", "/api/v10/guilds/123/roles/7"]]) {
+        for (const [method, path, most] of [["POST", "/api/v10/guilds/123/emojis", 512], ["PATCH", "/api/v10/guilds/123/roles/7", 512],
+            ["POST", "/api/v10/guilds/123/stickers", 720]]) {
             const add = size => call(community, path, { method, headers: { "content-length": size }, body: Buffer.alloc(size) });
-            assert.equal((await add(512 * 1024)).status, 200);
-            assert.equal((await add(512 * 1024 + 1)).status, 413);
+            assert.equal((await add(most * 1024)).status, 200);
+            assert.equal((await add(most * 1024 + 1)).status, 413);
         }
         await s.close();
     },

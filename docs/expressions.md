@@ -71,21 +71,30 @@ A role can have a picture or one Unicode emoji, never both. The storage worker
 
 A community has up to five stickers, which are still pictures. The routes are those
 of Discord for [stickers](https://docs.discord.com/developers/resources/sticker), with
-the rights and the answers of emoji. Nobody can add or change one on these routes yet.
+the rights, the order of the checks, the notice and the answers of emoji.
 
 | Route | Answer |
 | --- | --- |
 | `GET /api/v10/guilds/{guild}/stickers` | All stickers, the oldest first |
 | `GET /api/v10/guilds/{guild}/stickers/{id}` | One sticker, or 404 with code 10060 |
+| `POST /api/v10/guilds/{guild}/stickers`, a `multipart/form-data` with `name`, `tags`, `file` and perhaps `description` | 201 and the sticker |
+| `PATCH /api/v10/guilds/{guild}/stickers/{id}` with any of `name`, `tags` and `description` | The sticker |
+| `DELETE /api/v10/guilds/{guild}/stickers/{id}` | 204 |
 | `GET /v1/communities/{community}/stickers/{id}` | The picture, as that of an emoji |
 
 - **Fields** are Discord's. `type` is 2, `format_type` is always 1 and `available` true.
   `name` has 2 to 30 characters, `tags` 1 to 200 and `description` 2 to 100. An empty
   description counts as none, which is null. `user` is there under the rule of emoji.
-- **Pictures** have at most 320 by 320 pixels, PNG or JPEG. A JPEG has `format_type` 1
-  too, because Discord has no number for it, so read the type from the answer with the
-  picture.
-- `memberStickers` in the metadata has the same form as `memberEmoji`. `change` is false.
+- **The file** is a PNG, JPEG or WebP of at most 512 KiB. What is kept is a new picture
+  of at most 320 by 320 pixels, PNG or JPEG. A JPEG has `format_type` 1 too, because
+  Discord has no number for it, so read the type from the answer with the picture.
+- **Errors** are those of emoji, with code 30039 for the sixth sticker, 10060 for an
+  unknown one and 413 above 720 KiB for the whole request.
+- **Different from Discord.** Animated pictures, GIF and Lottie are refused, and JPEG
+  and WebP are accepted. `description` may be missing. A reason in `X-Audit-Log-Reason`
+  is not kept. `GET /api/v10/guilds/{guild}` has no `stickers`, so a client asks for
+  the list.
+- `memberStickers` in the metadata has the same form as `memberEmoji`.
 
 ## What the host keeps
 
@@ -97,7 +106,6 @@ that still have it. Everything here stays when the member who added it leaves.
 ## In the desktop client
 
 The client does not offer stickers yet.
-
 
 - **When.** Only with `memberDiscordApi`, `memberMentions` and `memberEmoji` or
   `memberRoleIcons` in the metadata. Without them nothing changes.

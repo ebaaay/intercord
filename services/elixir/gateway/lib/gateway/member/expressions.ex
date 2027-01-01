@@ -1,6 +1,6 @@
 defmodule Intercord.Gateway.Member.Expressions do
   @moduledoc """
-  What changes of emoji and role icons have in common.
+  What changes of emoji, stickers and role icons have in common.
 
   There is one thumbnail process for everybody. So the worker says first whether
   the member may make the change, and only then is a picture read and cleaned. The
@@ -12,9 +12,8 @@ defmodule Intercord.Gateway.Member.Expressions do
   import Intercord.Gateway.MemberGateway, only: [announce_change: 2, bearer: 1, body: 2, expression_body: 1]
   import Intercord.Gateway.MemberProof, only: [snowflake?: 1]
 
-  # As Discord, for the file that somebody uploads.
+  # As Discord, for the file of an emoji or a role icon.
   @max_upload 262_144
-  @max_encoded 4 * div(@max_upload + 2, 3)
   @max_fields 4_096
   # Sharp at the sizes that clients show, and never more than 70 KB.
   @side 128
@@ -22,17 +21,17 @@ defmodule Intercord.Gateway.Member.Expressions do
   @change_ms 14_000
 
   @doc "The sign-in and the member of a change, and until when it has to be done."
-  def member(conn, guild) do
+  def member(conn, guild, offered \\ MemberStore.expressions?()) do
     deadline = now() + @change_ms
 
-    with {:ok, session} <- access(conn, guild), do: auth(session, deadline)
+    with {:ok, session} <- access(conn, guild, offered), do: auth(session, deadline)
   end
 
-  @doc "As `member/2`, for a request that can have a picture. Its place ends with the request."
-  def uploader(conn, guild) do
+  @doc "As `member/3`, for a request that can have a picture. Its place ends with the request."
+  def uploader(conn, guild, offered \\ MemberStore.expressions?()) do
     deadline = now() + @change_ms
 
-    with {:ok, session} <- access(conn, guild),
+    with {:ok, session} <- access(conn, guild, offered),
          :ok <- UploadSlots.take(session),
          {:ok, change} <- auth(session, deadline),
          :ok <- UploadSlots.admit(change.member),
@@ -67,7 +66,7 @@ defmodule Intercord.Gateway.Member.Expressions do
   def body(conn), do: conn |> expression_body() |> fields()
 
   @doc "As `body/1`, for a request without a picture, which takes no upload place."
-  def small_body(conn), do: conn |> body(@max_fields) |> fields()
+  def small_body(conn, most \\ @max_fields), do: conn |> body(most) |> fields()
 
   defp fields({:error, code}) when code in [415, 422], do: {:error, 400}
   defp fields(result), do: result
@@ -77,8 +76,13 @@ defmodule Intercord.Gateway.Member.Expressions do
   SHA-256 of the upload. Nothing else of the upload is kept.
   """
   def picture(data, change, config) do
-    with {:ok, bytes} <- upload(data),
-         {:ok, %{type: type, bytes: output}} <- clean(bytes, change, config) do
+    with {:ok, bytes} <- upload(data, @max_upload), do: file(bytes, change, config, {@max_upload, @side})
+  end
+
+  @doc "As `picture/3`, for an upload that came as a file."
+  def file(bytes, change, config, {most, side}) do
+    with true <- byte_size(bytes) in 1..most || {:error, 400},
+         {:ok, %{type: type, bytes: output}} <- clean(bytes, change, config, side) do
       {:ok, %{type: type, data: Base.encode64(output), source: digest(bytes)}}
     else
       # Refused, or no result although the service had it.
@@ -87,17 +91,18 @@ defmodule Intercord.Gateway.Member.Expressions do
     end
   end
 
-  defp clean(bytes, change, config) do
+  defp clean(bytes, change, config, side) do
     if Thumbnails.sides?(),
-      do: Pictures.clean(bytes, change.member, config, change.deadline, %{side: @side}),
+      do: Pictures.clean(bytes, change.member, config, change.deadline, %{side: side}),
       else: {:error, 503}
   end
 
   # The type in the text decides nothing: the service looks at the content.
-  defp upload("data:image/" <> rest) do
+  defp upload("data:image/" <> rest, most) do
     with [type, data] when type in ~w(png jpeg jpg webp) <- String.split(rest, ";base64,", parts: 2),
-         true <- byte_size(data) in 1..@max_encoded,
-         {:ok, bytes} when byte_size(bytes) in 1..@max_upload <- Base.decode64(data),
+         true <- byte_size(data) in 1..(4 * div(most + 2, 3)),
+         {:ok, bytes} <- Base.decode64(data),
+         true <- byte_size(bytes) in 1..most,
          true <- Base.encode64(bytes) == data do
       {:ok, bytes}
     else
@@ -105,7 +110,7 @@ defmodule Intercord.Gateway.Member.Expressions do
     end
   end
 
-  defp upload(_), do: {:error, 400}
+  defp upload(_, _), do: {:error, 400}
 
   @doc "Send a change to the worker. Tell the other members if it changed something or may have."
   def change(command, change, config) do

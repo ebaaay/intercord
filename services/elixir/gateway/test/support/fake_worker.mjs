@@ -35,7 +35,7 @@ function answer(text) {
         const { member, sign_in, active = true } = frame.command ?? frame;
         reply({ ok: true, active, member, ...(sign_in && { sign_in }) });
     }
-    if (op === "icon_set") reply({ ok: true, length: text.length });
+    if (["icon_set", "sticker_add"].includes(op)) reply({ ok: true, length: text.length });
     if (["size", "icon_get", "discord_messages"].includes(op)) {
         const empty = JSON.stringify({ ok: true, fill: "" }).length;
         reply({ ok: true, fill: "x".repeat((frame.command ?? frame).bytes - empty) });

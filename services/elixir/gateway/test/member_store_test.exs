@@ -215,6 +215,16 @@ defmodule Intercord.Gateway.MemberStoreTest do
     assert MemberStore.request(%{command | op: "echo"}) == {:error, 413}
   end
 
+  test "the largest sticker fits" do
+    fake(store(), true)
+    # 524,288 bytes as base64, with words of four bytes for each character.
+    command = %{op: "sticker_add", data: String.duplicate("A", 4 * div(524_288 + 2, 3)), words: String.duplicate("🟩", 330)}
+    assert {:ok, %{"length" => length}} = MemberStore.request(command)
+    # The worker counts two for each of these characters.
+    assert length > byte_size(command.data) + 660
+    assert MemberStore.request(%{command | op: "echo"}) == {:error, 413}
+  end
+
   test "64 callers at once cannot get past the queue limit" do
     pid = store()
     fake(pid, true)

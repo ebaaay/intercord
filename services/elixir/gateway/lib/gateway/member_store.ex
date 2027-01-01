@@ -535,6 +535,8 @@ defmodule Intercord.Gateway.MemberStore do
     do: @max_attachment_request
 
   defp request_limit(%{op: "icon_set"}), do: 2 * 1024 * 1024
+  # The largest picture as base64, and the words.
+  defp request_limit(%{op: "sticker_add"}), do: 768 * 1024
 
   # With all exempt IDs and four-byte words the compact JSON can exceed 256 KiB.
   defp request_limit(%{op: "automod_save"}), do: 512 * 1024

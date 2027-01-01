@@ -62,6 +62,7 @@ defmodule Intercord.Gateway.MemberGateway do
     Directory,
     DiscordApi,
     Fields,
+    FormData,
     Forum,
     Icon,
     Invites,
@@ -701,6 +702,20 @@ defmodule Intercord.Gateway.MemberGateway do
 
   @doc "An emoji or a role icon: 256 KiB as base64 and a few more fields. nginx has the same limit."
   def expression_body(conn), do: read(conn, &RequestBody.read_slowly(&1, 512 * 1024, 45_000))
+
+  @doc "The fields of a form with a file, which has at most 512 KiB. nginx has the same limit."
+  def form_body(conn) do
+    with [type] <- get_req_header(conn, "content-type"),
+         {:ok, "multipart", "form-data", %{"boundary" => boundary}} <- Plug.Conn.Utils.media_type(type) do
+      case RequestBody.read_slowly(conn, 720 * 1024, 45_000) do
+        {:ok, data} -> FormData.parse(data, boundary)
+        :error -> {:error, 400}
+        :too_large -> {:error, 413}
+      end
+    else
+      _ -> {:error, 415}
+    end
+  end
 
   defp read(conn, read_body) do
     with [type] <- get_req_header(conn, "content-type"),

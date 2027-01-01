@@ -29,6 +29,9 @@ defmodule Intercord.Gateway.Member.ChangesTest do
     {"PATCH", {:discord, "guilds/:id/emojis/:id"}, :keeps_voice},
     {"DELETE", {:discord, "guilds/:id/emojis/:id"}, :keeps_voice},
     {"PATCH", {:discord, "guilds/:id/roles/:id"}, :keeps_voice},
+    {"POST", {:discord, "guilds/:id/stickers"}, :keeps_voice},
+    {"PATCH", {:discord, "guilds/:id/stickers/:id"}, :keeps_voice},
+    {"DELETE", {:discord, "guilds/:id/stickers/:id"}, :keeps_voice},
     {"PUT", {:community, "/automod"}, :keeps_voice},
     {"POST", {:community, "/channel-settings"}, :keeps_voice},
     {"PATCH", {:community, "/channel-settings/:id"}, :channels},
@@ -226,6 +229,8 @@ defmodule Intercord.Gateway.Member.ChangesTest do
     everyone = %{helper | id: "everyone", discordId: "9", position: 0}
     icons = %{roles: [helper, everyone], own: "0"}
     emojis = %{emojis: [%{id: "123", name: "retro", animated: false}], canAdd: true, me: user}
+    sticker = %{id: "123", name: "Cat", tags: "cat", description: nil}
+    stickers = %{stickers: [sticker], canAdd: true, me: user}
     reacted = %{changed: true, reactions: [%{emoji: "👍", count: 1, me: true}]}
     reactions = "/channels/:id/messages/:id/reactions"
     pin_replies = [%{changed: true}]
@@ -269,6 +274,12 @@ defmodule Intercord.Gateway.Member.ChangesTest do
        asked ++ [emojis, %{emoji: "123", changed: false, retry: false}], :not_told},
       {"PATCH", {:discord, "guilds/:id/roles/:id"}, %{unicode_emoji: "🎉"},
        asked ++ [icons, %{icon: nil, emoji: "🎉", changed: true, retry: false}], :told},
+      {"POST", {:discord, "guilds/:id/stickers"}, {:form, %{"name" => "Cat", "tags" => "cat", "file" => "picture"}},
+       asked ++ [stickers, %{sticker: "123", changed: true, retry: false}], :told},
+      {"PATCH", {:discord, "guilds/:id/stickers/:id"}, %{name: "Dog"},
+       asked ++ [stickers, %{sticker: "123", changed: true, retry: false}], :told},
+      {"DELETE", {:discord, "guilds/:id/stickers/:id"}, nil,
+       asked ++ [stickers, %{sticker: "123", changed: false, retry: false}], :not_told},
       {"PUT", {:community, "/automod"}, %{revision: 1, rules: [], request_id: "r"},
        asked ++ [%{revision: 2, retry: false}], :not_told},
       {"POST", {:community, "/channel-settings"}, %{name: "News", type: "text", parent: nil, request_id: "c"},
@@ -320,6 +331,19 @@ defmodule Intercord.Gateway.Member.ChangesTest do
 
   # Another member is in a call while the request runs. Each reply is a worker
   # answer, or `nil` when it never comes.
+  defp offer_pictures do
+    names = [:expressions, :stickers]
+    for name <- names, do: :persistent_term.put({MemberStore, name}, true)
+    on_exit(fn -> for name <- names, do: :persistent_term.erase({MemberStore, name}) end)
+  end
+
+  defp encoded({:form, fields}) do
+    parts = for {name, value} <- fields, do: ~s(--x\r\nContent-Disposition: form-data; name="#{name}"\r\n\r\n#{value}\r\n)
+    {"multipart/form-data; boundary=x", Enum.join(parts) <> "--x--"}
+  end
+
+  defp encoded(body), do: {"application/json", body && Jason.encode!(body)}
+
   defp outcome(method, route, body, replies) do
     scope = {"https://intercord.test", id()}
     :ok = VoiceLeases.cancel_authority(scope)
@@ -336,7 +360,8 @@ defmodule Intercord.Gateway.Member.ChangesTest do
 
     task =
       Task.async(fn ->
-        dispatch(auth(random()), @endpoint, method, url(route), body && Jason.encode!(body))
+        {type, body} = encoded(body)
+        random() |> auth() |> put_req_header("content-type", type) |> dispatch(@endpoint, method, url(route), body)
       end)
 
     for reply <- List.wrap(replies) do
@@ -392,8 +417,7 @@ defmodule Intercord.Gateway.Member.ChangesTest do
   test "a route that tells clients also does so when its answer was lost, and ends no seat", context do
     {:ok, _, _} = LiveFeed.subscribe_catalog("https://intercord.test", id(), nil)
 
-    :persistent_term.put({MemberStore, :expressions}, true)
-    on_exit(fn -> :persistent_term.erase({MemberStore, :expressions}) end)
+    offer_pictures()
     :persistent_term.put({MemberStore, :onboarding}, true)
     on_exit(fn -> :persistent_term.erase({MemberStore, :onboarding}) end)
     thumbnail_service(context.config)
@@ -618,8 +642,7 @@ defmodule Intercord.Gateway.Member.ChangesTest do
       :persistent_term.erase({MemberStore, :polls})
       :persistent_term.erase({MemberStore, :private_threads})
     end)
-    :persistent_term.put({MemberStore, :expressions}, true)
-    on_exit(fn -> :persistent_term.erase({MemberStore, :expressions}) end)
+    offer_pictures()
     start_supervised!(CommunityIcon)
     thumbnail_service(context.config)
     samples = keeping(context)
@@ -630,7 +653,7 @@ defmodule Intercord.Gateway.Member.ChangesTest do
     for {method, route, body, replies, told} <- samples do
       # Without a reaction, the answer still names the others.
       status = if route == @pin_route or (method == "DELETE" and not (inspect(route) =~ ~r{/reactions|/members/})), do: 204, else: 200
-      status = if route == {:discord, "guilds/:id/emojis"}, do: 201, else: status
+      status = if route in [{:discord, "guilds/:id/emojis"}, {:discord, "guilds/:id/stickers"}], do: 201, else: status
       assert outcome(method, route, body, replies) == {status, 1, told}, "#{method} #{inspect(route)}"
     end
   end
