@@ -108,6 +108,21 @@ test("a try that waits and a microphone that went away are explained too", () =>
     assert.deepEqual(describeCall({ ...idle, ended: "leave" }), { title: "Voice Disconnected", tone: "bad" });
 });
 
+test("a call that comes back says the same during all of its tries, and when the microphone is closed", () => {
+    const { ui, voice, show, labels } = setup();
+    const back = "You’ll be back in the call when the community’s voice server answers.";
+    for (const phase of ["waiting", "joining", "waiting"]) {
+        voice.set({ phase, place, seat: "publish", returning: true, ended: "unavailable" });
+        show();
+        assert.equal(ui.text(ui.all(({ props }) => props.role === "status")), `Reconnecting${back} Your microphone is closed until then.`);
+        assert.deepEqual(labels(), ["Lounge / Retro, go to channel", "Mute", "Deafen", "Disconnect"]);
+    }
+    const call = { ...idle, seat: "publish", returning: true };
+    assert.deepEqual(describeCall({ ...call, phase: "waiting", seat: "listen" }), { title: "Reconnecting", tone: "busy", problem: back });
+    // There is a seat again, or the earlier one is still held.
+    for (const phase of ["joining", "reconnecting"]) assert.deepEqual(describeCall({ ...call, phase, microphone: true }), { title: "Reconnecting", tone: "busy" });
+});
+
 test("a call in Discord blocks ours, and joining one ends ours", () => {
     const { voice, store, toasts, show, joinVoice } = setup();
     show();

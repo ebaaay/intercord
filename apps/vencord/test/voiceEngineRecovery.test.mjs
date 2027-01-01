@@ -223,6 +223,29 @@ for (const [what, end, left] of [
     });
 }
 
+test("only a call that the member was in is coming back", async t => {
+    const world = setup(t);
+    await world.join();
+    await losing(world, 2);
+    assert.equal(world.state().returning, false);
+    world.engine.leave();
+    await world.connect();
+    assert.equal(world.state().returning, false);
+    world.states.length = 0;
+    await losing(world, 3);
+    assert.deepEqual([...new Set(world.states.map(({ phase, returning }) => `${phase} ${returning}`))], ["waiting true", "joining true"]);
+    world.wire().ready();
+    await settle();
+    world.wire().give("answer", { sdp: "v=0\r\n" });
+    world.peer().become("connected");
+    assert.deepEqual([world.state().phase, world.state().returning], ["connected", false]);
+    world.wire().give("closed", { reason: "denied" });
+    assert.equal(world.state().returning, false);
+    await world.join();
+    await losing(world, 1);
+    assert.equal(world.state().returning, false, "another call");
+});
+
 test("leaving between two tries ends them", async t => {
     for (const reason of [undefined, "discord"]) {
         const world = setup(t);

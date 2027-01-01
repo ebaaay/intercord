@@ -50,16 +50,22 @@ export function createVoiceEngine(devices: VoiceDevices, changed: (snapshot: Voi
     let retries = 0;
     let lostAt: { monotonic: number; wall: number; } | undefined;
     let authorityRetried = false;
+    // Whether the member has been in this call already.
+    let beenIn = false;
     const { after, clear, has, reset } = createVoiceTimers(() => call);
 
     function snapshot(): VoiceSnapshot {
         return {
             phase, muted, deafened, participants, speaking, ended, error,
             channelId: place?.channelId, seat: place?.seat,
+            returning: beenIn && phase !== "connected" && phase !== "idle",
             microphone: call?.stream?.getTracks().some(track => track.readyState === "live") ?? false
         };
     }
-    const notify = () => changed(snapshot());
+    function notify() {
+        beenIn = phase === "connected" || beenIn && phase !== "idle";
+        changed(snapshot());
+    }
 
     // Capture and media stop before anything else, whatever ended the call and
     // whatever fails afterwards. Only then is the host told.

@@ -37,6 +37,8 @@ export interface VoiceSnapshot {
     deafened: boolean;
     /** Whether a microphone track is live now. */
     microphone: boolean;
+    /** The member was in this call and it is coming back by itself. */
+    returning: boolean;
     participants: ReadonlyMap<string, VoiceParticipant>;
     speaking: ReadonlySet<string>;
     /** Why the last call ended, or why the next try waits. */

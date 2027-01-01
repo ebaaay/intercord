@@ -32,14 +32,21 @@ function microphoneText(error?: string) {
     return "Your microphone couldn’t be opened. Another app may be using it.";
 }
 
+const comingBack = "You’ll be back in the call when the community’s voice server answers.";
+
 const phases = { joining: "Connecting", connected: "Voice Connected", reconnecting: "Reconnecting", waiting: "Trying again" } as const;
 
 export type CallTone = "good" | "busy" | "bad";
 
 /** `problem` is why the call ended or waits, in words. */
-export function describeCall({ phase, ended, error, removal }: VoiceCallState): { title: string; tone: CallTone; problem?: string; } {
+export function describeCall({ phase, seat, microphone, returning, ended, error, removal }: VoiceCallState): { title: string; tone: CallTone; problem?: string; } {
     const problem = ended === "microphone" ? microphoneText(error) : ended === "session" && removal ? removals[removal] : ended && ends[ended];
     if (phase === "idle") return { title: "Voice Disconnected", tone: "bad", ...problem && { problem } };
+    // One text for all tries, which take turns with waits for up to five minutes.
+    if (returning) return {
+        title: phases.reconnecting, tone: "busy",
+        ...phase !== "reconnecting" && !microphone && { problem: comingBack + (seat === "publish" ? " Your microphone is closed until then." : "") }
+    };
     // The call goes on without a microphone, or with the old one.
     const silent = phase === "connected" && error !== undefined;
     return {

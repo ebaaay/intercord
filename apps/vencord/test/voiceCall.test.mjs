@@ -232,3 +232,59 @@ test("the state for the screens has no secret of the call", async t => {
     const seen = JSON.stringify(states);
     for (const secret of ["secret", resumeToken, turn.credential, turn.username, "v=0"]) assert.ok(!seen.includes(secret), secret);
 });
+
+// The host is gone: every socket ends at once, until `wait` milliseconds have passed.
+async function hostGone(w, wait) {
+    w.sockets.at(-1).give("closed", { reason: "unavailable" });
+    for (let waited = 0; waited < wait; waited += 500) {
+        await settle();
+        const { length } = w.sockets;
+        mock.timers.tick(500);
+        await settle();
+        if (w.sockets.length > length) w.sockets.at(-1).end();
+    }
+    await settle();
+}
+
+test("a lost call comes back without a click, as the same call, and opens the microphone only with the new seat", async t => {
+    const w = setup(t);
+    await w.connect();
+    w.sockets[0].give("answer", { sdp: "v=0\r\n" });
+    await settle();
+    w.peer.become("connected");
+    w.clicked = false;
+    await hostGone(w, 20_000);
+    assert.equal(w.live(), 0);
+    assert.deepEqual([w.voice.snapshot().returning, w.voice.snapshot().place], [true, place]);
+    const { length } = w.sockets;
+    while (w.sockets.length === length) { mock.timers.tick(500); await settle(); }
+    assert.equal(w.live(), 0, "before the host has agreed");
+    const { channel_id: channel, takeover, resume } = w.sockets.at(-1).sent[0];
+    assert.deepEqual([channel, takeover, resume], ["lounge", false, false]);
+    w.sockets.at(-1).give("ready", { expires_in_ms: 60_000, resumed: false, resume_token: resumeToken, turn });
+    await settle();
+    assert.equal(w.live(), 1);
+    assert.equal(w.names().filter(name => name === "voiceStart").length, 1);
+});
+
+for (const [what, end, after] of [
+    ["signing out", w => w.voice.signedOut(() => true), ["idle", undefined]],
+    ["a kick that another request hears of", w => w.voice.signedOut(() => true, "kicked"), ["idle", "session"]],
+    ["a host without voice", w => w.voice.leaveIf(() => true), ["idle", undefined]]
+]) {
+    test(`${what} ends a call that is coming back at once`, async t => {
+        const w = setup(t);
+        await w.connect();
+        await hostGone(w, 10_000);
+        assert.notEqual(w.voice.snapshot().phase, "idle");
+        end(w);
+        assert.deepEqual([w.voice.snapshot().phase, w.voice.snapshot().ended], after);
+        await settle();
+        assert.equal(w.names().at(-1), "voiceStop");
+        const { length } = w.sockets;
+        mock.timers.tick(400_000);
+        await settle();
+        assert.equal(w.sockets.length, length);
+        assert.equal(w.live(), 0);
+    });
+}
