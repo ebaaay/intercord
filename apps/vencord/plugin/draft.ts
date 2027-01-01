@@ -1,5 +1,6 @@
 import { AutoModBlock } from "./autoModBlock.ts";
 import type { Channel, Message } from "./chat";
+import type { SentSticker } from "./expressions";
 import type { ForumVisibility } from "./forum";
 import type { CleanedFile } from "./imageMetadata";
 import type { Picked } from "./mentions";
@@ -10,7 +11,7 @@ export interface DraftAttachment extends CleanedFile {
     nonce: string;
 }
 
-export type Unsent = "stopped" | "left" | "failed";
+export type Unsent = "stopped" | "left" | "failed" | "sticker";
 
 export interface ReplyDraft {
     text: string;
@@ -47,6 +48,8 @@ export interface Draft {
     // Why the last attempt ended before the message was posted.
     unsent?: Unsent;
     attachments?: DraftAttachment[];
+    // One at a time, as Discord's own box has it.
+    stickers?: SentSticker[];
 }
 
 export type DraftChange = Draft | ((current: Draft) => Draft);
@@ -96,7 +99,7 @@ export function changeDraft(draft: Draft, text: string, reply?: Message, quiet?:
     const silent = quiet ?? (draft.reply?.id === reply?.id && draft.quiet);
     return {
         text, reply, plain: draft.plain, ...reply && silent && { quiet: true }, ...text && draft.picked && { picked: draft.picked },
-        ...draft.attachments && { attachments: draft.attachments },
+        ...draft.attachments && { attachments: draft.attachments }, ...draft.stickers && { stickers: draft.stickers },
         ...draft.limited && { limited: draft.limited }
     };
 }
@@ -107,6 +110,17 @@ export function changeDraftAttachments(draft: Draft, attachments: DraftAttachmen
     delete next.failedNonce;
     delete next.refused;
     if (!attachments.length) delete next.attachments;
+    return next;
+}
+
+// Another sticker, or none, is another message for the host.
+export function changeDraftSticker(draft: Draft, sticker?: SentSticker): Draft {
+    if (draft.sending) return draft;
+    const next: Draft = { ...draft, ...sticker && { stickers: [{ id: sticker.id, name: sticker.name }] } };
+    delete next.failedNonce;
+    delete next.refused;
+    delete next.unsent;
+    if (!sticker) delete next.stickers;
     return next;
 }
 
@@ -150,6 +164,14 @@ export async function uploadDraftAttachments(
     }
 }
 
+// The host posts nothing with a sticker that is gone, and answers a repeated post before it looks for one.
+export function stickerRefused(error: unknown) {
+    // A file that was refused before has its own reason.
+    if (!(error instanceof Error) || unposted.has(error) || !/\bUnexpected HTTP status 422\b/.test(error.message)) return false;
+    unposted.set(error, "sticker");
+    return true;
+}
+
 // A failed native editor must keep its working textarea, not its sent payload.
 export function clearSentDraft(draft: Draft): Draft {
     return { text: "", plain: draft.plain };
@@ -189,7 +211,7 @@ export async function deliverDraft(draft: Draft, update: (change: DraftChange) =
         const { limited } = error as Partial<RateLimitedResponse>;
         // An earlier try with this nonce may have been posted without our knowing.
         const unclear = draft.failedNonce && !draft.unsent && !draft.refused;
-        const unsent = unclear ? undefined : unposted.get(error as object);
+        const reason = unposted.get(error as object), unsent = unclear && reason !== "sticker" ? undefined : reason;
         const refused = !unclear && refusedByHost(error);
         update(current => current.sending === attempt
             ? { ...current, sending: undefined, failedNonce: attempt.nonce, ...unsent && { unsent }, ...refused && { refused },

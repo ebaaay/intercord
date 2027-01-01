@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "@webpack/
 import { api as Native, attachmentApi, live, memberPolls as pollApi, messageLive, webLive } from "./api";
 import type { Message } from "./chat";
 import { readAttachmentFile, uploadName } from "./attachment";
-import { refusedByHost, uploadDraftAttachments, type Draft } from "./draft";
+import { refusedByHost, stickerRefused, uploadDraftAttachments, type Draft } from "./draft";
 import { type NewPoll, type Poll, PollClosed, PollPosted } from "./membershipPolls";
 import { applyWishes, createWishes, grant, sameEmoji, withReactions, type Wish } from "./membershipReactions";
 import { applyHistoryChanges, createHistorySync, guardHistoryWrite, memberHistoryRefreshHasGap, mergeHistoryPages, refreshHistory, type TouchedMessages, touchMessages } from "./historySync";
@@ -395,10 +395,12 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
         const keepOlder = expanded.current || memberMode.current;
         setMessages((old = []) => old.some(m => m.id === saved.id) ? old : [...old, saved].slice(keepOlder ? 0 : -50));
     }
-    function send({ text: shown, reply, failedNonce, attachments, picked, quiet }: Draft, nonce: string) {
-        const text = mentionWire(shown, picked);
+    function send({ text: shown, reply, failedNonce, attachments, picked, quiet, stickers }: Draft, nonce: string) {
+        const wire = mentionWire(shown, picked), text = stickers && !wire.trim() ? "" : wire;
         // Nobody mentions themselves with a reply.
         const mention: [boolean?] = memberMentions && reply ? [!quiet && reply.authorId !== session?.memberId] : [];
+        const more: [boolean?, string[]?] = stickers ? [mention[0], stickers.map(({ id }) => id)] : mention;
+        const plain: [undefined?, boolean?, string[]?] = more.length ? [undefined, ...more] : [];
         return sync.write(
             async () => {
                 let saved: Message;
@@ -414,10 +416,9 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
                         return uploaded.id;
                     });
                     saved = unlessLimited(await api.send(address, origin, id, channel.id, text.trim() ? text : "", nonce,
-                        reply?.id, undefined, session.visit, files, ...mention));
+                        reply?.id, undefined, session.visit, files, ...more));
                 } else {
-                    saved = unlessLimited(await Native.send(address, origin, id, channel.id, text, nonce, reply?.id, reply?.discordId, session?.visit,
-                        ...mention.length ? [undefined, ...mention] as const : []));
+                    saved = unlessLimited(await Native.send(address, origin, id, channel.id, text, nonce, reply?.id, reply?.discordId, session?.visit, ...plain));
                 }
                 if (session && saved.authorId !== session.memberId) {
                     session.disconnect();
@@ -431,7 +432,7 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
             session?.check();
             // The host refused this post, so the directory's permissions are out of
             // date. Read them now instead of offering Retry until the next poll.
-            if (session && refusedByHost(error)) refreshDirectory.current();
+            if (session && refusedByHost(error) || stickers && stickerRefused(error)) refreshDirectory.current();
             throw error;
         });
     }

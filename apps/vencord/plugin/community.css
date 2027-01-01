@@ -1846,6 +1846,81 @@ li > .ic-message-stickers {
     overflow-wrap: anywhere;
 }
 
+.ic-sticker-draft {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 16px;
+}
+
+.ic-sticker-remove {
+    display: grid;
+    color: var(--interactive-text-default);
+    cursor: pointer;
+}
+
+.ic-sticker-picker {
+    box-sizing: border-box;
+    width: 400px;
+    max-width: 90vw;
+    padding: 16px;
+    border-radius: 8px;
+    background: var(--background-surface-high);
+    box-shadow: var(--shadow-high);
+    color: var(--text-default);
+}
+
+.ic-sticker-picker h3 {
+    overflow: hidden;
+    margin: 12px 0 8px;
+    color: var(--text-muted);
+    font-size: 12px;
+    font-weight: 600;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.ic-sticker-search {
+    box-sizing: border-box;
+    width: 100%;
+    padding: 8px;
+    border: 1px solid var(--input-border-default, var(--border-subtle));
+    border-radius: 8px;
+    background: var(--input-background-default, var(--background-base-lowest));
+    color: var(--text-default);
+    font: inherit;
+}
+
+.ic-sticker-grid {
+    display: grid;
+    max-height: 300px;
+    gap: 4px;
+    grid-template-columns: repeat(4, 88px);
+    overflow-y: auto;
+}
+
+.ic-sticker-grid button {
+    display: grid;
+    overflow: hidden;
+    width: 88px;
+    height: 88px;
+    padding: 4px;
+    border-radius: 8px;
+    place-items: center;
+    background: none;
+    color: var(--text-default);
+}
+
+.ic-sticker-grid button:is(:hover, :focus-visible) {
+    background: var(--interactive-background-hover);
+}
+
+/* Discord's picker is outside the community, whose rule for the focus does not reach it. */
+.ic-sticker-grid button:focus-visible {
+    outline: 2px solid var(--focus-primary, #7acaff);
+    outline-offset: -2px;
+}
+
 .ic-emoji-button {
     align-self: center;
     padding: 8px;

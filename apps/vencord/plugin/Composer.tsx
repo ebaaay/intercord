@@ -12,11 +12,15 @@ import { DEFAULT_ATTACHMENT_LIMITS } from "./attachment";
 import { forumMemberName } from "./memberProfile";
 import { type Editor, plainEditor, useMentionPicker } from "./MentionPicker";
 import { EmojiButton } from "./EmojiPicker";
+import type { StickerView } from "./emojiList";
+import type { SentSticker } from "./expressions";
+import { StickerButton } from "./StickerPicker";
+import { StickerPicture } from "./Stickers";
 import { mentionWire, pickMention, type Suggestion, withEmoji } from "./mentions";
 import { authorColor } from "./nameColor";
 import { ReplyBar } from "./replyBar";
 import { escapeFirst, handleSubmitKey } from "./messageKeys";
-import { changeDraft, changeDraftAttachments, deliverDraft, richValue, type Draft, type DraftChange, type SendDraft, type Unsent } from "./draft";
+import { changeDraft, changeDraftAttachments, changeDraftSticker, deliverDraft, richValue, type Draft, type DraftChange, type SendDraft, type Unsent } from "./draft";
 import { discordText } from "./discordText";
 import { draftAttachment } from "./imageMetadata";
 import { limitRules } from "./rateLimit";
@@ -42,8 +46,12 @@ const input = findCssClassesLazy("channelTextArea", "scrollableContainer", "them
 const unsentTexts: Record<Unsent, string> = {
     stopped: "This message wasn’t sent. It was kept with its files.",
     left: "This message wasn’t sent, because you left the channel during the upload. It was kept with its files.",
-    failed: "A file couldn’t be uploaded, so this message wasn’t sent. It was kept with its files."
+    failed: "A file couldn’t be uploaded, so this message wasn’t sent. It was kept with its files.",
+    sticker: "This message wasn’t sent, because its sticker was deleted. Remove it or choose another one."
 };
+
+// A draft can outlive the right place for its sticker, which then is only a name.
+const noStickers = { failed: true, byId: new Map() } as unknown as StickerView;
 
 function DiscordComposer({ place, audience, draft, extra, change, submit, attach, buttons, editor }: {
     // At the right end of the box.
@@ -76,7 +84,9 @@ function DiscordComposer({ place, audience, draft, extra, change, submit, attach
         onSubmit={async () => ({ shouldClear: await submit(), shouldRefocus: true })} />;
 }
 
-export function Composer({ room, polls, messages, people, draft, update, send, sent, clearSearch, place = "#" + room.channel.name, check }: {
+export function Composer({ room, polls, messages, people, draft, update, send, sent, clearSearch, place = "#" + room.channel.name, check, stickers }: {
+    // Only where messages can have them.
+    stickers?: StickerView;
     // Where the text goes, for the label of the box.
     place?: string;
     // What else must be right before it may be sent.
@@ -127,6 +137,7 @@ export function Composer({ room, polls, messages, people, draft, update, send, s
     const attachmentLimits = canSend && session && server.messageAttachments && attachmentApi && canAttach(channel)
         ? server.attachmentLimits ?? DEFAULT_ATTACHMENT_LIMITS : undefined;
     const files = draft.attachments ?? [];
+    const sticker = draft.stickers?.[0];
     const fileSizeLimit = attachmentLimits?.maxFileBytes;
     const fileSizeLabel = fileSizeLimit === undefined ? undefined : fileSizeLimit % (1024 * 1024) === 0
         ? `${fileSizeLimit / (1024 * 1024)} MiB` : `${fileSizeLimit.toLocaleString()} bytes`;
@@ -134,17 +145,18 @@ export function Composer({ room, polls, messages, people, draft, update, send, s
     const draftExceedsLimits = !!attachmentLimits &&
         (files.length > attachmentLimits.maxFilesPerMessage || files.some(({ file }) => exceedsFileSize(file)));
     const remaining = 2000 - Array.from(wire).length;
-    const ready = canSend && (files.length ? !!attachmentLimits && (!draftExceedsLimits || !!failedNonce) : !!text.trim()) &&
+    const ready = canSend && (!sticker || !!stickers) && (files.length ? !!attachmentLimits && (!draftExceedsLimits || !!failedNonce) : !!text.trim() || !!sticker) &&
         remaining >= 0 && !sending && !waitSeconds;
-    async function submit() {
-        if (!ready || busy.current || check?.() === false) return false;
+    const submit = () => ready ? deliver(draft) : Promise.resolve(false);
+    async function deliver(now: Draft) {
+        if (busy.current || check?.() === false) return false;
         busy.current = true;
         setFileError(false);
         setNews("");
         try {
-            const delivered = await deliverDraft(named === picked ? draft : { ...draft, picked: named }, update, send, rules);
+            const delivered = await deliverDraft(named === picked ? now : { ...now, picked: named }, update, send, rules);
             // A failure has its own alert.
-            setNews(delivered && files.length ? "Message sent." : "");
+            setNews(!delivered ? "" : files.length ? "Message sent." : now.stickers ? "Sticker sent." : "");
             if (!delivered) return false;
             sent();
             // The native Slate instance retains its internal document after an external send.
@@ -153,6 +165,14 @@ export function Composer({ room, polls, messages, people, draft, update, send, s
         } finally {
             busy.current = false;
         }
+    }
+
+    // As in Discord, a sticker alone goes out at once. Beside a text, a file or a wait it stays with the message.
+    function chooseSticker(chosen?: SentSticker) {
+        if (busy.current || sending) return;
+        if (chosen && canSend && !text.trim() && !files.length && !waitSeconds) return void deliver(changeDraftSticker(draft, chosen));
+        update(current => changeDraftSticker(current, chosen));
+        setNews(chosen ? `Sticker ${chosen.name} added to your message.` : "Sticker removed.");
     }
 
     const nativeEditor = useRef<Editor | null>(null);
@@ -172,8 +192,11 @@ export function Composer({ room, polls, messages, people, draft, update, send, s
     });
 
     const emojiView = room.names?.emoji;
+    const focusBox = () => footer.current?.querySelector<HTMLElement>("[contenteditable=true],textarea")?.focus();
     const emojiButton = emojiView && canSend ? () => <EmojiButton disabled={sending} name={server.name} view={emojiView} insert={emoji => shownEditor()?.appendText(emoji, null, false)}
-        restoreFocus={() => footer.current?.querySelector<HTMLElement>("[contenteditable=true],textarea")?.focus()} /> : undefined;
+        restoreFocus={focusBox} /> : undefined;
+    const stickerButton = stickers && canSend ? () => <StickerButton disabled={sending} name={server.name} view={stickers} choose={chooseSticker} restoreFocus={focusBox} /> : undefined;
+    const buttons = stickerButton || emojiButton ? () => <>{stickerButton?.()}{emojiButton?.()}</> : undefined;
 
     function cancelReply() {
         if (busy.current || sending) return;
@@ -247,6 +270,11 @@ export function Composer({ room, polls, messages, people, draft, update, send, s
         // For React the menu of the plus button is in here, but not on the page.
         if (footer.current && !footer.current.contains(e.target as Node)) return;
         if (suggestions.keyDown(e)) return;
+        // Discord's editor sends nothing by itself while it is empty.
+        if (sticker && !text.trim() && (e.target as Element).matches("[contenteditable=true],textarea")) {
+            handleSubmitKey(e, () => void submit());
+            if (e.defaultPrevented) return e.stopPropagation();
+        }
         if (e.key === "Escape" && (reply || sending) && !e.nativeEvent.isComposing) {
             e.preventDefault();
             e.stopPropagation();
@@ -261,7 +289,7 @@ export function Composer({ room, polls, messages, people, draft, update, send, s
         {canSend && <RateLimitNotice limit={limited} seconds={waitSeconds} />}
         {draft.autoModNotice && <div className="ic-status" role="alert">{draft.autoModNotice}</div>}
         {canSend && failedNonce && !limited && !sending && <div className="ic-status" role="alert">
-            {refused ? "This message wasn’t sent. The community refused it." : draft.unsent ? unsentTexts[draft.unsent] : "Couldn’t confirm delivery."} <Button size="small" onClick={submit} disabled={!ready}>Retry</Button>
+            {refused ? "This message wasn’t sent. The community refused it." : draft.unsent ? unsentTexts[draft.unsent] : "Couldn’t confirm delivery."} {draft.unsent !== "sticker" && <Button size="small" onClick={submit} disabled={!ready}>Retry</Button>}
         </div>}
         {sending && session && files.length > 0 && <UploadStatus files={files} done={room.attachmentReceipts} visit={session.visit} say={setNews} />}
         {canSend && (attachmentLimits || files.length > 0) && <div className="ic-attachment-controls">
@@ -303,11 +331,19 @@ export function Composer({ room, polls, messages, people, draft, update, send, s
                 </li>)}
             </ul>}
         </div>}
+        {canSend && sticker && <div className="ic-sticker-draft">
+            <StickerPicture sticker={sticker} view={stickers ?? noStickers} size={48} />
+            <Clickable className="ic-sticker-remove" aria-label={discordText("BGAQRd", `Remove attached ${sticker.name} sticker from message`, { name: sticker.name })} aria-disabled={sending} onClick={() => {
+                chooseSticker();
+                focusBox();
+            }}><CloseIcon size="sm" color="currentColor" aria-hidden /></Clickable>
+            {!stickers && <span role="alert">You can’t send stickers in this channel. Remove it to send your message.</span>}
+        </div>}
         {canSend && <InviteWarning text={text} />}
         {canSend && <ErrorBoundary key={sentCount} fallback={() => null} onError={() => update(current => ({ ...current, plain: true }))}>
             {!draft.plain && <div className="ic-native-editor" inert={sending}>
                 <DiscordComposer place={place} audience={audience} draft={draft} editor={nativeEditor} extra={Array.from(text).length - Array.from(wire).length} change={write}
-                    submit={submit} attach={attach} buttons={emojiButton} />
+                    submit={submit} attach={attach} buttons={buttons} />
             </div>}
         </ErrorBoundary>}
         {(!canSend || draft.plain) && <div className={input.channelTextArea}>
@@ -321,7 +357,7 @@ export function Composer({ room, polls, messages, people, draft, update, send, s
                             handleSubmitKey(e, submit);
                             if (e.key !== "Escape") e.stopPropagation();
                         }} />
-                    {emojiButton?.()}
+                    {buttons?.()}
                     <Tooltip text="Send message">
                         {props => <Button {...props} variant="none" size="iconOnly" aria-label="Send message"
                             disabled={!ready} onClick={() => { editor.current?.focus(); submit(); }}>

@@ -156,7 +156,7 @@ export function Conversation({ threads, messageThreads, markRead, arrived, newAf
                     people={people} filter={hostSearch.enabled ? "" : filter} authorId={hostSearch.enabled || typeof query === "string" ? undefined : query.authorId}
                     older={older} loadOlder={loadOlder} loadAttachment={loadAttachment} avatarReceipts={server.memberPins || names ? room.avatarReceipts : undefined} />
                     : <div className="ic-loading" role="status">{!offline && "Loading messages…"}</div>}
-                <Composer room={room} polls={room.session && server.memberPolls && { allowed: canPoll, create: createPoll }} messages={messages} people={people} draft={draft} update={update} send={send}
+                <Composer room={room} polls={room.session && server.memberPolls && { allowed: canPoll, create: createPoll }} messages={messages} people={people} draft={draft} update={update} send={send} stickers={room.stickers}
                     clearSearch={hasReplyTarget(draft, messages) ? () => setFilter("") : undefined}
                     sent={() => setFilter("")} />
                 {/* Lab clients share one guest, so another client's posts count as the reader's own. */}
