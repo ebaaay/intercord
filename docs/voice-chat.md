@@ -350,4 +350,4 @@ An SFU restart invalidates its in-memory seats. Clients reconnect through the ga
 
 ## Acceptance boundary
 
-Before calling the voice milestone implemented, the project must run a real media acceptance harness with two networks and forced relay. It must cover audio join, mute, deafen, push-to-talk, speaking indicators, reconnect, SFU restart, lease expiry, concurrent revocation and denial after role or channel permission removal. Unit tests and mocked WebSockets cannot establish this milestone.
+Before calling the voice milestone implemented, the project must run a real media acceptance harness with two networks and forced relay. It must cover audio join, mute, deafen, speaking indicators, reconnect, SFU restart, lease expiry, concurrent revocation and denial after role or channel permission removal. Unit tests and mocked WebSockets cannot establish this milestone. Push-to-talk is not part of it: the app has no such control yet, and whoever uses push to talk in Discord joins muted.

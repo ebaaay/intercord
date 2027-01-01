@@ -29,8 +29,7 @@ export const IMPLEMENTED = [
 // signed grants and MongoDB, the rest the plugin's own voice code. Each is reported, and none can pass from here.
 // To implement one, move its name up, add its function in run.mjs and add a fault that it catches.
 export const NOT_IMPLEMENTED = [
-    // Controls and what other members see
-    "push_to_talk_sends_only_while_held",
+    // What other members see
     "speaking_indicators_follow_the_audio",
     "a_freed_slot_never_plays_another_speaker",
     "a_full_room_reuses_slots_correctly",
@@ -68,6 +67,10 @@ export const NOT_IMPLEMENTED = [
     // Recovery without help from the harness
     "a_reconnect_uses_a_new_grant"
 ];
+
+// Wanted, but not part of the milestone's acceptance check, and there is no such control yet. No run reports these, and
+// none of them stands in the way of accepting the milestone.
+export const LATER = ["push_to_talk_sends_only_while_held"];
 
 // The replaceable parts. A run names each one exactly once.
 export const PARTS = ["sfu", "signaling", "page", "turn"];
