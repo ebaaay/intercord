@@ -1,12 +1,18 @@
 //! Threads that close by themselves, with real MongoDB transactions. The clock
 //! cannot be moved here, so these tests make a thread older instead.
-use super::message_actions::{ANN, OWNER};
+use super::message_actions::{ANN, BOB, OWNER};
 use super::text_threads::{measured, ok, resume_owner, setup, start};
 use super::*;
 use std::time::Instant;
 
 /// Four years, after which every date comes again.
 const PAST_MS: i64 = 1_461 * 24 * 60 * 60 * 1_000;
+const MANAGE: u64 = 1 << 34;
+
+fn lasting(mut request: Value, minutes: i64) -> Value {
+    request["auto_archive"] = json!(minutes);
+    request
+}
 
 fn update(seed: &str, thread: &str, field: &str, value: impl Into<Value>) -> Value {
     let mut request = forum_update(seed, thread, &test_nonce(), None, None, None);
@@ -154,11 +160,12 @@ fn a_quiet_thread_closes_and_activity_opens_it() {
         assert_eq!(after_activity(&db, id), 1_440 * 60_000);
         assert_eq!(listed(&mut port, "ann", visibility), found(false));
 
-        // What is not activity leaves the time as it was: an unchanged state,
-        // a lock, and the same reply again.
+        // What is not activity leaves the time as it was: an unchanged state, the
+        // same duration, a lock, and the same reply again.
         let before = *row(&db, id).get_datetime("archivesAt").unwrap();
         for (field, value) in [
             ("archived", json!(false)),
+            ("auto_archive", json!(1_440)),
             ("locked", json!(true)),
             ("locked", json!(false)),
         ] {
@@ -166,12 +173,24 @@ fn a_quiet_thread_closes_and_activity_opens_it() {
         }
         assert_eq!(ok(&mut port, reply)["replay"], true);
         assert_eq!(row(&db, id).get_datetime("archivesAt"), Ok(&before));
+        // Another duration counts from now, not from the last message.
+        let shorter = update("ann", id, "auto_archive", 60);
+        let changed = ok(&mut port, shorter.clone());
+        assert_eq!(changed["thread"]["autoArchive"], 60);
+        let left = after_activity(&db, id);
+        assert!((60 * 60_000 + 1..1_440 * 60_000).contains(&left), "{left}");
+        sound(&fixture);
+
         // One that closed by itself and is locked then stays closed.
         age(&db, id);
         let locked = ok(&mut port, update("owner", id, "locked", true));
         assert_eq!(locked["thread"]["archived"], true);
         port.reject(forum_reply("ann", id, &test_nonce(), "Locked"), "denied");
         port.reject(update("ann", id, "archived", false), "denied");
+        port.reject(update("ann", id, "auto_archive", 1_440), "denied");
+        assert_eq!(ok(&mut port, shorter)["replay"], true);
+        let longer = ok(&mut port, update("owner", id, "auto_archive", 10_080));
+        assert_eq!(longer["thread"]["archived"], true);
         assert_eq!(listed(&mut port, "ann", visibility), found(true));
         // Opening it starts the time again.
         ok(&mut port, update("owner", id, "locked", false));
@@ -179,7 +198,9 @@ fn a_quiet_thread_closes_and_activity_opens_it() {
         let open = ok(&mut port, update("ann", id, "archived", false));
         assert_eq!(open["thread"]["archived"], false);
         assert_eq!(listed(&mut port, "ann", visibility), found(false));
+        let before = *row(&db, id).get_datetime("archivesAt").unwrap();
         ok(&mut port, update("ann", id, "archived", true));
+        assert_eq!(row(&db, id).get_datetime("archivesAt"), Ok(&before));
         assert_eq!(listed(&mut port, "ann", visibility), found(true));
         sound(&fixture);
     }
@@ -190,11 +211,62 @@ fn a_quiet_thread_closes_and_activity_opens_it() {
     let entries = log["entries"].as_array().unwrap().iter().rev();
     let changes: Vec<_> = entries.map(|entry| entry["changes"].clone()).collect();
     let lock = |to: bool| json!([{"key":"locked","old":!to,"new":to}]);
+    let minutes = |old, new| json!([{"key":"auto_archive_duration","old":old,"new":new}]);
     let archived = |to: bool| json!([{"key":"archived","old":!to,"new":to}]);
-    let moderated = [lock(true), lock(false), lock(true), lock(false)];
+    let moderated = [
+        lock(true),
+        lock(false),
+        lock(true),
+        minutes(60, 10_080),
+        lock(false),
+    ];
     let mut public = moderated.to_vec();
+    public.insert(2, minutes(1_440, 60));
     public.extend([archived(false), archived(true)]);
     assert_eq!(changes, [public, moderated.to_vec()].concat());
+}
+
+#[test]
+#[ignore = "requires pinned MongoDB"]
+fn who_chooses_the_duration() {
+    let fixture = Fixture::create();
+    let mut port = setup(&fixture);
+    let mut channels = forum_channels("Help", forum_tags(&[("bug", "Bug", false, false)]));
+    channels[0]["overwrites"] = json!([{"type":"member","id":BOB,"generation":1,
+        "allow":MANAGE.to_string(),"deny":"0"}]);
+    ok(&mut port, replace_channels("owner", 0, channels));
+    let first = || start("ann", "general", &test_nonce(), None);
+    for minutes in [0, -60, 61, 1_441, 20_160] {
+        port.reject(lasting(first(), minutes), "invalid");
+    }
+    let id = opened(&mut port, lasting(first(), 4_320));
+    assert_eq!(after_activity(&fixture.database(), &id), 4_320 * 60_000);
+    port.reject(update("ann", &id, "auto_archive", 61), "invalid");
+    let mut shorter = update("ann", &id, "auto_archive", 60);
+    ok(&mut port, shorter.clone());
+    shorter["auto_archive"] = json!(1_440);
+    port.reject(shorter, "conflict");
+    ok(&mut port, update("bob", &id, "auto_archive", 10_080));
+    // The request with a duration is another one than that without.
+    let same = first();
+    ok(&mut port, same.clone());
+    port.reject(lasting(same, 1_440), "conflict");
+
+    let bobs = opened(&mut port, start("bob", "general", &test_nonce(), None));
+    port.reject(update("ann", &bobs, "auto_archive", 60), "denied");
+    let secret = opened(&mut port, lasting(private("bob"), 60));
+    port.reject(update("ann", &secret, "auto_archive", 60), "not_found");
+
+    // Forums keep their own rules, and their answers have no such field.
+    let post = || forum_post("owner", "help", &test_nonce(), "Post", &[], "Starter");
+    port.reject(lasting(post(), 60), "invalid");
+    let post = ok(&mut port, post());
+    assert!(post["thread"].get("autoArchive").is_none());
+    let post = post["thread"]["id"].as_str().unwrap();
+    port.reject(update("owner", post, "auto_archive", 60), "invalid");
+    age(&fixture.database(), post);
+    let found = ok(&mut port, forum_list("owner", "help"));
+    assert_eq!(thread_ids(&found), [post]);
 }
 
 #[test]
@@ -260,6 +332,11 @@ fn nothing_changes_before_the_operator_upgrades() {
     let fixture = Fixture::create();
     let mut port = setup(&fixture);
     let db = fixture.database();
+    let offered = |port: &mut Port| {
+        let ping = ok(port, json!({"op":"ping"}));
+        ping["textThreads"].get("autoArchive").cloned()
+    };
+    assert_eq!(offered(&mut port), Some(json!(1)));
     let steps = db.collection::<Document>("upgrades");
     let step = doc! {"_id.upgrade":"thread-auto-archive"};
     let done = steps.find_one_and_delete(step).run().checked();
@@ -267,11 +344,15 @@ fn nothing_changes_before_the_operator_upgrades() {
     let threads = db.collection::<Document>("forum_threads");
     threads.drop_indexes().run().checked();
 
+    assert_eq!(offered(&mut port), None);
     let first = start("ann", "general", &test_nonce(), None);
     let post = ok(&mut port, first.clone());
     assert!(post["thread"].get("autoArchive").is_none());
     let id = post["thread"]["id"].as_str().unwrap();
     assert_eq!(row(&db, id).len(), 16);
+    let asked = lasting(start("ann", "general", &test_nonce(), None), 60);
+    port.reject(asked, "invalid");
+    port.reject(update("ann", id, "auto_archive", 60), "invalid");
 
     // The worker from before this change, if there is one here.
     let old = std::env::var_os("INTERCORD_TEST_WORKER_BEFORE_ARCHIVE").map(|binary| {
@@ -314,7 +395,7 @@ fn nothing_changes_before_the_operator_upgrades() {
         closed.push(made.clone());
     }
 
-    // A thread from before stays open, however old, until somebody closes it.
+    // A thread from before stays open, however old, until somebody chooses.
     age(&db, id);
     ok(
         &mut port,
@@ -329,6 +410,14 @@ fn nothing_changes_before_the_operator_upgrades() {
     both[0].sort();
     assert_eq!(found, both);
     assert_eq!(ok(&mut port, first)["replay"], true);
+    let chosen = ok(&mut port, update("ann", id, "auto_archive", 60));
+    assert_eq!(chosen["thread"]["archived"], false);
+    age(&db, id);
+    closed.push(id.to_owned());
+    let mut found = listed(&mut port, "ann", "public");
+    found[1].sort();
+    closed.sort();
+    assert_eq!(found, [vec![new], closed]);
 }
 
 #[test]
@@ -339,10 +428,13 @@ fn backup_and_verify_agree_with_the_time() {
     let db = fixture.database();
     // The last event is the start, a reply, an update, and a reply after one.
     let threads: Vec<_> = (0..4)
-        .map(|_| opened(&mut port, start("ann", "general", &test_nonce(), None)))
+        .map(|_| {
+            let first = lasting(start("ann", "general", &test_nonce(), None), 60);
+            opened(&mut port, first)
+        })
         .collect();
     for id in [&threads[2], &threads[3]] {
-        ok(&mut port, update("ann", id, "archived", false));
+        ok(&mut port, update("ann", id, "auto_archive", 4_320));
     }
     for id in [&threads[1], &threads[3]] {
         ok(&mut port, forum_reply("ann", id, &test_nonce(), "Text"));

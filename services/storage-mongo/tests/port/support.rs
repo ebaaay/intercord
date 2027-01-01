@@ -70,6 +70,12 @@ impl Port {
         // Missing until `--upgrade` has filled the word index. search.rs tests it.
         let search = ping.as_object_mut().unwrap().remove("messageSearch");
         assert!(search.is_none_or(|version| version == 1));
+        // The same for the step that lets threads close. thread_archive.rs tests it.
+        let archive = ping["textThreads"]
+            .as_object_mut()
+            .unwrap()
+            .remove("autoArchive");
+        assert!(archive.is_none_or(|version| version == 1));
         assert!(
             ping == json!({
                 "ok":true,"origin":ORIGIN,"communityId":COMMUNITY,"direct":true,

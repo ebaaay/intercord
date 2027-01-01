@@ -133,6 +133,7 @@ pub(super) struct PostRequest<'a> {
     pub(super) visibility: Visibility,
     pub(super) source: Option<MessageId>,
     pub(super) invitable: Option<bool>,
+    pub(super) auto_archive: Option<i64>,
 }
 
 pub(super) struct ListRequest<'a> {
@@ -158,6 +159,7 @@ pub(super) struct UpdateRequest<'a> {
     pub(super) locked: Option<bool>,
     pub(super) archived: Option<bool>,
     pub(super) invitable: Option<bool>,
+    pub(super) auto_archive: Option<i64>,
 }
 
 pub(super) fn valid_title(value: &str) -> bool {
@@ -363,6 +365,7 @@ fn request_hash(value: &Value) -> MongoResult<String> {
 /// The hash of a request for a new thread. It depends on the order of the
 /// fields, so that must never change. Receipts from before private threads
 /// do not name a visibility.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn post_hash(
     channel: &str,
     content: &str,
@@ -371,6 +374,7 @@ pub(super) fn post_hash(
     visibility: Option<Visibility>,
     source: Option<MessageId>,
     invitable: Option<bool>,
+    auto_archive: Option<i64>,
 ) -> MongoResult<String> {
     let mut request = json!({
         "channel": channel,
@@ -387,6 +391,9 @@ pub(super) fn post_hash(
     if let Some(invitable) = invitable {
         request["invitable"] = json!(invitable);
     }
+    if let Some(minutes) = auto_archive {
+        request["autoArchive"] = json!(minutes);
+    }
     request_hash(&request)
 }
 
@@ -401,6 +408,7 @@ pub(super) fn update_hash(
     locked: Option<bool>,
     archived: Option<bool>,
     invitable: Option<bool>,
+    auto_archive: Option<i64>,
 ) -> MongoResult<String> {
     let mut request = Map::new();
     request.insert("thread".to_owned(), json!(thread));
@@ -413,6 +421,9 @@ pub(super) fn update_hash(
         if let Some(value) = value {
             request.insert(name.to_owned(), json!(value));
         }
+    }
+    if let Some(minutes) = auto_archive {
+        request.insert("autoArchive".to_owned(), json!(minutes));
     }
     request_hash(&Value::Object(request))
 }
@@ -1194,6 +1205,9 @@ impl Store<'_> {
         if request.invitable.is_some() && !private
             || request.source.is_some() && (private || !text)
             || text && !request.tags.is_empty()
+            || request
+                .auto_archive
+                .is_some_and(|minutes| !text || !thread_archive::valid(minutes))
         {
             return Ok(Err(Failure::Invalid));
         }
@@ -1215,6 +1229,7 @@ impl Store<'_> {
                 visibility,
                 request.source,
                 invitable,
+                request.auto_archive,
             )
         };
         let hash = hashed(Some(request.visibility))?;
@@ -1284,10 +1299,13 @@ impl Store<'_> {
             None => None,
         };
         let minutes = if text {
-            self.minutes_for_new(session)?
+            self.minutes_for_new(session, request.auto_archive)?
         } else {
             None
         };
+        if minutes.is_none() && request.auto_archive.is_some() {
+            return Ok(Err(Failure::Invalid));
+        }
         let tags = match if text {
             if !self.thread_has_room(session, &entry.id, private.then_some(access))? {
                 return Ok(Err(Failure::TooMany));
@@ -1776,11 +1794,16 @@ impl Store<'_> {
             || (request.pinned.is_none()
                 && request.locked.is_none()
                 && request.archived.is_none()
-                && request.invitable.is_none())
+                && request.invitable.is_none()
+                && request.auto_archive.is_none())
         {
             return Ok(Err(Failure::Invalid));
         }
-        if request.invitable.is_some() && thread.invitable.is_none() {
+        if request.invitable.is_some() && thread.invitable.is_none()
+            || request
+                .auto_archive
+                .is_some_and(|minutes| !thread.text || !thread_archive::valid(minutes))
+        {
             return Ok(Err(Failure::Invalid));
         }
         let mut manages = false;
@@ -1800,6 +1823,7 @@ impl Store<'_> {
             request.locked,
             request.archived,
             request.invitable,
+            request.auto_archive,
         )?;
         let nonce_key = self.nonce_key("update", request.thread, access.member, request.nonce);
         let seen = self.counter(session)?;
@@ -1831,12 +1855,18 @@ impl Store<'_> {
                 || request
                     .invitable
                     .is_some_and(|value| response["thread"]["invitable"].as_bool() != Some(value))
+                || request
+                    .auto_archive
+                    .is_some_and(|value| response["thread"]["autoArchive"].as_i64() != Some(value))
             {
                 return Err(corrupt());
             }
             return Ok(Ok(with_replay(response, true)?));
         }
 
+        if request.auto_archive.is_some() && !self.archives_threads(session)? {
+            return Ok(Err(Failure::Invalid));
+        }
         let previous_revision = thread.revision;
         if thread.text && thread.locked && !manages {
             return Ok(Err(Failure::Denied));
@@ -1875,8 +1905,10 @@ impl Store<'_> {
                 .timestamp_millis()
                 .max(thread.activity_at.timestamp_millis()),
         );
-        if before[2] && !thread.archived {
-            thread.restart(now);
+        let old_minutes = thread.auto_archive.map(|auto| auto.minutes);
+        let minutes = request.auto_archive.or(old_minutes);
+        if minutes != old_minutes || before[2] && !thread.archived {
+            thread.auto_archive = minutes.map(|minutes| AutoArchive::after(minutes, now));
         }
         let summary = self.thread_value(&thread)?;
         let core = json!({"ok": true, "thread": summary});
@@ -1933,6 +1965,10 @@ impl Store<'_> {
             .filter(|(_, (old, new))| old != new)
             .map(|(key, (old, new))| audit_log::Change::new(key, Some(old), Some(new)))
             .collect::<Vec<_>>();
+        if minutes != old_minutes {
+            let change = audit_log::Change::new("auto_archive_duration", old_minutes, minutes);
+            changes.push(change);
+        }
         if thread.invitable.is_some() {
             if thread.invitable != invited {
                 changes.push(audit_log::Change::new(
