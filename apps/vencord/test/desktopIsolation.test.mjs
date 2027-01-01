@@ -76,7 +76,7 @@ function fixture() {
     }
     const host = {
         ...directory, ...drafts, ...history, canAttach, canPost, createViewIds, api, live,
-        findByCodeLazy: () => stub, findCssClassesLazy: () => ({}), findByPropsLazy: stub,
+        findByCodeLazy: () => stub, findCssClassesLazy: () => ({}), findByPropsLazy: stub, findStoreLazy: () => ({}), getUserSettingLazy: () => ({}),
         findExportedComponentLazy: stub, findComponentByCodeLazy: stub, classes: stub,
         ReplyBar: "reply", useChannelRecord: stub, useReadState: () => ({}), ReactDOM: { createPortal: stub },
         trackLastChannel(key, load) { load(); return { stop: stub }; },
@@ -98,7 +98,7 @@ function fixture() {
     const globals = {
         React, crypto, window: { innerWidth: 1200, document: {}, addEventListener: stub, removeEventListener: stub },
         document: { addEventListener: stub, removeEventListener: stub, getElementById: stub },
-        setTimeout: stub, clearTimeout: stub, setInterval: stub, clearInterval: stub
+        performance, setTimeout: stub, clearTimeout: stub, setInterval: stub, clearInterval: stub
     };
     const { Community } = createLoader({ host, globals })("Community.tsx");
     function draw(element, slots) {

@@ -24,6 +24,9 @@ defmodule Intercord.Gateway.MemberProof do
   @bound_keys ~w(iss aud community_id discord_id sub jti iat exp intent)
   @profile_keys ~w(iss aud community_id discord_id sub jti username global_name avatar)
   @max_ms 120_000
+  # A new proof arrives within a moment, so a host whose clock is a little behind
+  # the sign-in service would refuse all of them.
+  @skew_ms 5_000
   @max_discord_id 18_446_744_073_709_551_615
   @unauthorized {:error, 401}
 
@@ -309,7 +312,7 @@ defmodule Intercord.Gateway.MemberProof do
   defp live?(issued, expires) do
     now = System.system_time(:millisecond)
 
-    is_integer(issued) and is_integer(expires) and issued <= now and now < expires and
+    is_integer(issued) and is_integer(expires) and issued <= now + @skew_ms and now < expires and
       (expires - issued) in 1..@max_ms
   end
 

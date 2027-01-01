@@ -129,6 +129,7 @@ impl Store<'_> {
         // Nobody lets themselves back in with an invite of their own.
         self.end_invites_of(session, member.id)?;
         self.forget_profile(session, member)?;
+        self.forget_interest(session, member.id)?;
         // A departure revokes any pending offer to receive ownership.
         self.db
             .collection::<Document>("ownership_consents")

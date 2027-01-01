@@ -248,6 +248,7 @@ impl Store<'_> {
             .map(|channel| channel.id.as_str())
             .collect::<Vec<_>>();
         self.replace_roles(session, current, next)?;
+        self.end_webhooks_in(session, &removed)?;
         for channel in removed {
             self.db
                 .collection::<Document>("channel_tombstones")
@@ -320,6 +321,9 @@ impl MemberCommand for ReplaceChannels {
             assignments: current.assignments.clone(),
             channels,
         };
+        if ctx.store.event_loses_voice(ctx.session, &current, &next)? {
+            return Ok(Err(Failure::Invalid));
+        }
         ctx.store.replace_channels(ctx.session, &current, &next)?;
         let changes = audit_changes::all(&current, &next)?;
         let found = (audit_log::Action::ChannelUpdate, None, changes);
