@@ -588,7 +588,7 @@ fn a_community_in_use_is_sound() {
     unchecked(verify(&fixture), "This community does not exist.");
     assert!(fixture.open(COMMUNITY, "Retro Games"));
     // Nobody has joined yet.
-    assert!(sound(&fixture).starts_with("Checked 10 rows and 0 attachment files."));
+    assert!(sound(&fixture).starts_with("Checked 11 rows and 0 attachment files."));
     let mut port = populate(&fixture);
     let db = fixture.database();
     for collection in collections() {
@@ -778,6 +778,7 @@ fn each_kind_of_damage_is_found() {
             "reaction_limits",
             "read_states",
             "role_icons",
+            "sign_ins",
         ];
         // Reactions come and go, so nothing says that all of them are lost.
         // The word index is made anew from the messages.

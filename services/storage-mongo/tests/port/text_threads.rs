@@ -156,7 +156,6 @@ fn source_replay_and_races() {
     let fixture = Fixture::create();
     let mut first = setup(&fixture);
     let mut second = Port::start(&fixture);
-    resume_owner(&mut second);
     for nonce in ["first", "second"] {
         ok(&mut first, say("owner", "general", nonce, "Original"));
     }
@@ -198,7 +197,6 @@ fn source_replay_and_races() {
     );
     drop((first, second));
     let mut port = Port::start(&fixture);
-    resume_owner(&mut port);
     let mut replay = made.clone();
     replay["replay"] = json!(true);
     assert_eq!(port.send(post.clone()), replay);

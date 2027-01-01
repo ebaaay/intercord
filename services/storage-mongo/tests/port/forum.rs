@@ -1153,12 +1153,11 @@ fn forum_restart_generation_and_binding_enforcement() {
         json!([created["starter"], reply["message"]])
     );
 
-    // Worker replacement with MongoDB still running loses grants but not
-    // durable forum state, nonces, audit/outbox rows, or the counter fence.
+    // Worker replacement with MongoDB still running keeps sign-ins, forum state,
+    // nonces, audit/outbox rows and the counter fence.
     drop(port);
     let mut port = Port::start(&fixture);
-    port.reject(forum_thread("forum-member", &t1), "unauthorized");
-    port.reject(forum_list("forum-member", "help"), "unauthorized");
+    assert_eq!(port.send(forum_thread("forum-member", &t1)), detail);
     assert!(port.send(proof(&owner, "forum-owner-restart", None))["active"] == true);
     assert!(port.send(proof(&member, "forum-member-restart", None))["active"] == true);
     assert_eq!(port.send(forum_thread("forum-member-restart", &t1)), detail);

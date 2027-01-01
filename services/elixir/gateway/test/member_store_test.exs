@@ -323,7 +323,7 @@ defmodule Intercord.Gateway.MemberStoreTest do
     assert :check in Enum.take(served(21), 2)
   end
 
-  test "bearers that nobody knows share one place in the line and are forgotten with the worker" do
+  test "bearers that nobody knows share one place in the line, and the others keep theirs without the worker" do
     pid = store()
     fake(pid, true)
     assert {:ok, _} = MemberStore.request(%{op: "auth", session: "ann", member: "ann"})
@@ -343,7 +343,8 @@ defmodule Intercord.Gateway.MemberStoreTest do
     assert length(served(7)) == 7
 
     assert {:error, 503} = MemberStore.request(%{op: "exit"})
-    assert :sys.get_state(pid).members == %{}
+    # A member stays signed in when the worker ends, and does not wait with strangers.
+    assert Map.keys(:sys.get_state(pid).members) == ["ann"]
   end
 
   # The process's own state and answers, without a worker, a caller or a clock.

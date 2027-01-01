@@ -414,11 +414,12 @@ fn signing_out_works_while_four_commands_are_stuck() {
         );
     }
     let sign_out = json!({"op":"revoke","session":hash("member")});
+    // Refused from now on. That it is over can only be said once it is stored.
     let (reply, took) = within(&mut port, 1_000, sign_out);
-    assert_eq!(reply, json!({"ok":true,"ended":true}));
+    assert_eq!(reply, refused("unavailable"));
     assert!(took < Duration::from_millis(100), "took {took:?}");
     fixture.fail_commands("off", doc! {});
-    thread::sleep(Duration::from_secs(3));
+    thread::sleep(Duration::from_secs(5));
     port.reject(
         json!({"op":"auth","session":hash("member")}),
         "unauthorized",

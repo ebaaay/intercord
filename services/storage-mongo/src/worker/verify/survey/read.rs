@@ -14,6 +14,7 @@ use crate::{
         audit_log as log, automod, channel_commands, chat, community_icon, community_settings,
         corrupt, custom_emoji as emoji,
         forum::{self, Visibility, POST_CREATED, REPLY_CREATED, THREAD_UPDATED},
+        grants::stored as sign_ins,
         invites, message_actions, message_changes, message_reactions as reactions, pairwise, pins,
         profiles::Profile,
         read_state, role_commands, role_icon, scheduled_events, search_index,
@@ -1651,6 +1652,25 @@ pub(in crate::worker) fn role_icons(survey: &mut Survey<'_>, row: &Document) -> 
         survey.problem("role_icons", "an icon whose content changed");
     }
     survey.role_icons.insert(role.to_owned(), icon.to_owned());
+    Ok(())
+}
+
+/// Digests of what signed-in members hold. Two members never share one.
+pub(in crate::worker) fn sign_ins(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
+    let id = text(id(row)?, "member")?;
+    require(pairwise(id))?;
+    let scope = survey.layout.scope;
+    let (generations, keys) = self::sign_ins::survey(Member { scope, id }, row)?;
+    for key in keys {
+        if !survey.sign_in_keys.insert(key) {
+            survey.problem("sign_ins", "one sign-in for two members");
+        }
+    }
+    let member = survey.name(id);
+    let found = generations
+        .into_iter()
+        .map(|generation| (member, generation));
+    survey.sign_ins.extend(found);
     Ok(())
 }
 

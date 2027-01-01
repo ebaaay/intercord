@@ -441,6 +441,9 @@ pub(in crate::worker) struct Survey<'a> {
     removed_reactions: HashMap<Removal, i64>,
     /// Pinned messages of each channel, with who pinned them and when.
     pins: HashMap<Name, Vec<(i64, Name, DateTime)>>,
+    /// The member and the generation of each sign-in, and all their digests.
+    sign_ins: Vec<(Name, i64)>,
+    sign_in_keys: HashSet<Hash>,
     /// Whom each message mentions: the author, the members and the edit.
     mentions: HashMap<(Name, i64), Mentioned>,
     /// The poll of each message, and what the rows of its voters add up to.
@@ -549,6 +552,8 @@ impl<'a> Survey<'a> {
             removals: HashMap::new(),
             removed_reactions: HashMap::new(),
             pins: HashMap::new(),
+            sign_ins: Vec::new(),
+            sign_in_keys: HashSet::new(),
             mentions: HashMap::new(),
             polls: HashMap::new(),
             votes: HashMap::new(),

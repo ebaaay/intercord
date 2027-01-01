@@ -91,11 +91,11 @@ async function checkDiscordHistory(route) {
     assert.equal(guild.channels.find(row => row.id === channel).last_message_id, first[0].id);
 }
 
-// Ask the host itself. Two sessions ended with the old worker and one signed
-// out just now. Only the other member's session may still be accepted.
+// Ask the host itself. One of the two sessions signed out just now. Only the
+// other member's session, from before the restart, may still be accepted.
 async function checkSessions(route) {
     const { credentials, ended } = traffic;
-    assert.ok(credentials.size === 4 && credentials.has(ended));
+    assert.ok(credentials.size === 2 && credentials.has(ended));
     const accepted = [];
     for (const authorization of [...credentials]) {
         const response = await open(route, community + "/channels", { authorization });

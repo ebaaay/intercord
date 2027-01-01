@@ -13,7 +13,8 @@ const DESCRIPTION: &str = "A community for classic games, hardware and high scor
 /// Discord's audit log has no entry for it either.
 const NOT_LOGGED: &str = "\
     attachment_upload consent_ownership event_interest forum_post forum_reply join leave mark_read \
-    message_edit poll_create poll_end poll_vote post react reactions_remove resume thread_leave";
+    message_edit poll_create poll_end poll_vote post react reactions_remove renew resume revoke \
+    thread_leave";
 
 fn id(ch: char) -> String {
     format!("m_{}", ch.to_string().repeat(43))

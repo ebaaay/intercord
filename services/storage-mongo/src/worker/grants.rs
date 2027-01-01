@@ -1,9 +1,9 @@
 //! The live sign-ins and their bearers, and the rules for replacing a bearer from
 //! docs/host-membership-increment.md, "Session renewal".
 //!
-//! Nothing here asks the database. sign_ins.rs keeps one for the whole process,
-//! and dispatch confirms the member before it acts on a grant.
-#[cfg_attr(not(test), expect(dead_code, reason = "the next change stores them"))]
+//! Nothing here asks the database. sign_ins.rs fills this from a stored row, or
+//! keeps one for the whole process, and dispatch confirms the member before it
+//! acts on a grant.
 pub(super) mod stored;
 
 use super::{now, Failure, MAX_MEMBERS};
@@ -292,6 +292,12 @@ impl Grants {
     pub(super) fn rests(&self, key: &Key) -> bool {
         let rested = self.bearer(key).and_then(|(_, grant)| grant.rested);
         rested.is_some_and(|rested| rested.live())
+    }
+
+    /// Take over the sign-ins of another member.
+    pub(super) fn add(&mut self, other: Self) {
+        self.sign_ins.extend(other.sign_ins);
+        self.bearers.extend(other.bearers);
     }
 
     fn bearer(&self, key: &Key) -> Option<(&Bearer, &Grant)> {

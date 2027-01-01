@@ -31,7 +31,7 @@ const SEEDED: [&str; 5] = [
 /// Every collection and index that a community needs, by the server's names.
 /// Written out by hand on purpose. The table in schema.rs drives `--init`, the
 /// checks and the other tests, so an entry lost there would go unnoticed.
-const EXPECTED: [(&str, &[&str]); 44] = [
+const EXPECTED: [(&str, &[&str]); 45] = [
     ("attachment_dimensions", &[]),
     ("attachment_nonces", &[]),
     ("attachments", &[]),
@@ -102,6 +102,10 @@ const EXPECTED: [(&str, &[&str]); 44] = [
     ("role_config", &[]),
     ("role_icons", &[]),
     ("scheduled_events", &[]),
+    (
+        "sign_ins",
+        &["_id.origin_1__id.community_1_keys_1", "expires_1 expiry"],
+    ),
     (
         "thread_members",
         &["_id.origin_1__id.community_1__id.thread_1__id.member_1"],
@@ -359,7 +363,7 @@ fn creates_what_the_worker_needs() {
         // The first entry describes the collection, then its index on _id.
         let rows = found[name].len() - 2 - indexes.len();
         // One for each step of `--upgrade`.
-        let steps = 5 * usize::from(name == "upgrades");
+        let steps = 6 * usize::from(name == "upgrades");
         assert_eq!(rows, usize::from(SEEDED.contains(&name)) + steps, "{name}");
     }
 
@@ -439,12 +443,13 @@ fn the_worker_requires_all_but_five_entries() {
             "read_states",
             "role_icons",
             "scheduled_events",
+            "sign_ins",
             "thread_members",
             "thread_sources",
             "webhooks",
         ];
         fixture.rename(name, "elsewhere");
-        if name == "message_search" {
+        if ["message_search", "sign_ins"].contains(&name) {
             assert!(advice(&fixture).contains("Run `intercord-mongo --upgrade`"));
         } else {
             check(&fixture, later.contains(&name));
@@ -468,6 +473,7 @@ fn the_worker_requires_all_but_five_entries() {
                 "bans",
                 "forum_threads",
                 "message_mentions",
+                "sign_ins",
                 "thread_members",
             ]
             .contains(&name)
@@ -490,6 +496,9 @@ fn the_worker_requires_all_but_five_entries() {
                 let options_wanted = match (wanted.unique, partial) {
                     (Some(true), Some(partial)) => format!(", {{ unique: true, {partial} }})\n"),
                     (None, Some(partial)) => format!(", {{ {partial} }})\n"),
+                    (None, None) if wanted.expire_after.is_some() => {
+                        ", { expireAfterSeconds: 0 })\n".to_owned()
+                    }
                     (None, None) => ")\n".to_owned(),
                     other => panic!("{other:?}"),
                 };
@@ -744,7 +753,7 @@ fn two_runs_at_once() {
         for name in SEEDED {
             let rows = db.collection::<Document>(name);
             // One for each step of `--upgrade`.
-            let steps = 5 * u64::from(name == "upgrades") + 1;
+            let steps = 6 * u64::from(name == "upgrades") + 1;
             assert_eq!(rows.count_documents(doc! {}).run().checked(), 2 * steps);
         }
         release(&admin);

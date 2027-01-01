@@ -236,12 +236,11 @@ export async function createDesktopAcceptance({ gatewayCA, gatewayPort, network,
             assert.ok(renewed);
             assert.equal(clients.length, 2);
             gateway.ca = renewed;
-            for (const c of clients) {
-                await assert.rejects(c.directory(), { message: "Member access revoked" });
-                assert.deepEqual(await c.status(), { state: "disconnected" });
+            // Everything was replaced but the clients. Nobody has to sign in again.
+            for (const [slot, c] of clients.entries()) {
+                await c.directory();
+                assert.deepEqual(await c.status(), { state: "active", memberId: members[slot] });
             }
-            close();
-            for (const [slot, native] of bridges.entries()) clients.push(await client(native, slot, members[slot]));
             await checkHistories();
             await checkReads();
 

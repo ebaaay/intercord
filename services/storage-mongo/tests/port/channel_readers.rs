@@ -85,7 +85,7 @@ fn one_question_answers_like_channel_read_for_every_member() {
     same(&mut port, "talk", [no; 8]);
     same(&mut port, "missing", [no; 8]);
 
-    // Another worker changes rights. This one keeps the sign-ins in its memory.
+    // Another worker changes rights.
     let timeout = apply_timeout("moderator", &id('d'), 1, 600, "t-1");
     assert_eq!(other.send(timeout)["ok"], true);
     assert_eq!(
@@ -103,8 +103,8 @@ fn one_question_answers_like_channel_read_for_every_member() {
     assert_eq!(ask(&mut port, "general", &everybody), expected);
     assert_eq!(
         ask(&mut other, "general", &["back", "crew"]),
-        json!({"ok":true,"allowed":[true, false]}),
-        "each worker knows its own sign-ins"
+        json!({"ok":true,"allowed":[true, true]}),
+        "both workers know every sign-in"
     );
 
     // A live socket keeps the sign-in's ID, which a renewal does not change.

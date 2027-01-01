@@ -242,6 +242,7 @@ const FEATURES: &[Feature] = &[
     search::FEATURE,
     search_index::FEATURE,
     session::FEATURE,
+    sign_ins::FEATURE,
     thread_members::FEATURE,
     upgrade::FEATURE,
     voice::FEATURE,
@@ -303,12 +304,17 @@ pub fn run_port(
             }
             return Ended::Done;
         }
+        // Without knowing where the sign-ins are, it must not let anybody in.
+        if worker.open_sign_ins().is_err() {
+            return Ended::Failed;
+        }
         // Rows that an older worker left behind go now. Nothing waits for this,
         // and a failure leaves them for the next start.
         let threads = cleanup.during(&deadline);
         thread::spawn(move || cleanup.forget_ended_profiles(&deadline));
         thread::spawn(move || thread_members::keep_removing(&threads));
         let runner = Runner::new(worker);
+        runner.keep_ending_sign_ins();
         let served = wire::serve(input, output, |within, op, body| {
             runner.run(within, op, body)
         });

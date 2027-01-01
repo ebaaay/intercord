@@ -1,6 +1,6 @@
 //! What the directory says about threads is what the commands do.
 use super::message_actions::{say, ANN, BOB};
-use super::text_threads::{ok, resume_owner, setup, start};
+use super::text_threads::{ok, setup, start};
 use super::*;
 
 const READ: u64 = (1 << 10) | (1 << 16);
@@ -84,7 +84,6 @@ fn the_directory_says_what_the_commands_do_with_threads() {
     let fixture = Fixture::create();
     let mut port = setup(&fixture);
     let mut other = Port::start(&fixture);
-    resume_owner(&mut other);
     let rule = |kind: &str, id: &str, allow: u64| {
         let generation = (kind == "member").then_some(1);
         json!({"type":kind,"id":id,"generation":generation,"allow":allow.to_string(),

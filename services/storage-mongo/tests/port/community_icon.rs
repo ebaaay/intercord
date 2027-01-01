@@ -100,7 +100,7 @@ fn the_picture_follows_the_rights_and_survives_a_crash() {
     let mut other = Port::start(&fixture);
     seen(&mut other, None);
     port.reject(set("bob", None, Some("bob"), "b-1"), "denied");
-    other.reject(set("ann", None, Some("x"), "x"), "unauthorized");
+    other.reject(set("nobody", None, Some("x"), "x"), "unauthorized");
     assert_eq!(count(&db, "community_icons", doc! {}), 0);
 
     let first = set("ann", None, Some("one"), "a-1");

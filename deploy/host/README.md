@@ -84,7 +84,7 @@ systemctl start intercord-host
 
 If `--upgrade` says that MongoDB is not available, the database is still starting. Wait a few seconds and run it again. Go on only when it and `--check` succeed. It is safe to repeat, and [can take some minutes](../../services/storage-mongo/README.md#upgrading-an-existing-community) with many files.
 
-`mongo --check` can also pass and still recommend `--upgrade`, for the search in older messages. Then the same steps can wait for a quiet moment.
+`mongo --check` can also pass and still recommend `--upgrade`, for example for the search in older messages, or so that members stay signed in when the host restarts. Then the same steps can wait for a quiet moment.
 
 To stay on the old version instead, run `rollback` before `--upgrade`. If you went back later, run `--upgrade` again when you return to the new version.
 

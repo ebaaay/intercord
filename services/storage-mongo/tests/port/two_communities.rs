@@ -34,7 +34,7 @@ pub const WORKER_RIGHTS: &[&str] = &[
 
 /// Everything a community stores. The second community must have a row in each,
 /// or an unchanged snapshot would say nothing about that collection.
-const COLLECTIONS: [&str; 43] = [
+const COLLECTIONS: [&str; 44] = [
     "attachment_dimensions",
     "attachment_nonces",
     "attachments",
@@ -74,6 +74,7 @@ const COLLECTIONS: [&str; 43] = [
     "role_config",
     "role_icons",
     "scheduled_events",
+    "sign_ins",
     "thread_members",
     "thread_sources",
     "upgrades",
@@ -947,15 +948,15 @@ fn communities_sharing_a_database_stay_separate() {
     assert_eq!(observe(&mut two, "ann-2"), second_view);
     not_owner(&mut two, ("bob-2", &bob), 2, &cara_two, 0);
 
-    // Restart both workers. Sessions end, and everything else holds.
+    // Restart both workers. Everyone stays signed in, each in their community.
     drop(one);
     drop(two);
     let mut one = Port::start(&fixture);
     let mut two = start_second(&fixture);
-    for seed in ["ann-1", "ann-2"] {
-        one.reject(read(seed, "general"), "unauthorized");
-        two.reject(read(seed, "general"), "unauthorized");
-    }
+    assert_eq!(one.send(read("ann-1", "general"))["ok"], true);
+    assert_eq!(two.send(read("ann-2", "general"))["ok"], true);
+    one.reject(read("ann-2", "general"), "unauthorized");
+    two.reject(read("ann-1", "general"), "unauthorized");
     assert_unchanged(&second, &snapshot(&fixture, &db, SECOND));
 
     one.reject(resume_two("cara-z1"), "conflict");

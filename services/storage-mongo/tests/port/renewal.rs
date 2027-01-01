@@ -62,8 +62,8 @@ fn renewal_needs_a_member_in_good_standing() {
         ENDED,
     );
 
-    // Another worker changes the durable state, so this one still holds each
-    // session and must find out from the database.
+    // Another worker changes the durable state, and this one must find out from
+    // the database.
     let mut other = Port::start(&fixture);
     assert_eq!(other.send(proof(&owner, "elsewhere", None))["active"], true);
     assert_eq!(
@@ -179,12 +179,9 @@ fn a_renewal_during_an_outage_changes_nothing_and_can_be_repeated() {
     let renewed = port.send(renew("one", "two"));
     assert_eq!(renewed["sign_in"], before["sign_in"]);
     assert_eq!(port.send(auth("two"))["active"], true);
-    // A restarted worker knows no bearer at all.
+    // Another worker gives the same answer.
     let mut restarted = Port::start(&fixture);
-    for (seed, next) in [("one", "two"), ("two", "three")] {
-        restarted.reject(auth(seed), ENDED);
-        restarted.reject(renew(seed, next), ENDED);
-    }
+    assert_eq!(restarted.send(renew("one", "two")), renewed);
 }
 
 #[test]
@@ -295,10 +292,10 @@ fn a_member_with_too_many_sign_ins_loses_their_own_oldest() {
     for (member, seed) in [(&greedy, "g0"), (&other, "other")] {
         assert_eq!(port.send(proof(member, seed, Some(0)))["revision"], 1);
     }
-    // A second worker of the community has a table of its own.
+    // Those of a second worker count as well.
     let mut second = Port::start(&fixture);
     assert_eq!(second.send(proof(&greedy, "s0", None))["active"], true);
-    for n in 1..10 {
+    for n in 1..9 {
         assert_eq!(
             port.send(proof(&greedy, &format!("g{n}"), None))["active"],
             true
@@ -306,11 +303,11 @@ fn a_member_with_too_many_sign_ins_loses_their_own_oldest() {
     }
     assert_eq!(port.send(renew("g0", "g0-2"))["ok"], true);
     // Ten live side by side. Each further one ends the oldest that is left.
-    for n in 10..60 {
-        let oldest = if n == 10 {
-            "g0-2".to_owned()
-        } else {
-            format!("g{}", n - 10)
+    for n in 9..60 {
+        let oldest = match n {
+            9 => "g0-2".to_owned(),
+            10 => "s0".to_owned(),
+            _ => format!("g{}", n - 10),
         };
         assert_eq!(port.send(auth(&oldest))["active"], true);
         assert_eq!(
@@ -323,16 +320,17 @@ fn a_member_with_too_many_sign_ins_loses_their_own_oldest() {
     for seed in ["other", "g50", "g59"] {
         assert_eq!(port.send(auth(seed))["active"], true);
     }
-    assert_eq!(second.send(auth("s0"))["active"], true);
+    second.reject(auth("s0"), ENDED);
+    assert_eq!(second.send(proof(&greedy, "s1", None))["active"], true);
     // A proof for somebody who has left signs nobody in, and ends nothing.
     assert_eq!(
-        second.send(json!({"op":"leave","session":hash("s0")}))["error"],
+        second.send(json!({"op":"leave","session":hash("s1")}))["error"],
         "denied",
         "the owner cannot leave"
     );
     assert_eq!(port.send(kick("g59", &other, 1, "kick"))["ok"], true);
     assert_eq!(port.send(proof(&other, "again", None))["active"], false);
-    assert_eq!(port.send(auth("g50"))["active"], true);
+    assert_eq!(port.send(auth("g51"))["active"], true);
 }
 
 #[test]

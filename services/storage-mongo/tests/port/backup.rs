@@ -214,6 +214,7 @@ fn a_community_in_use_can_be_saved() {
             "attach-files",
             "message-mentions",
             "message-search",
+            "stored-sign-ins",
             "text-threads",
             "thread-auto-archive",
             "thread-members"
@@ -222,8 +223,14 @@ fn a_community_in_use_can_be_saved() {
     assert_eq!(manifest["origin"], ORIGIN);
     assert_eq!(manifest["community"], COMMUNITY);
     let listed = manifest["collections"].as_array().unwrap();
-    assert_eq!(listed.len(), collections().len());
-    for (collection, entry) in collections().iter().zip(listed) {
+    // Whoever is signed in now must not be so again after a restore.
+    let signed_in = db.collection::<Document>("sign_ins");
+    assert!(signed_in.count_documents(doc! {}).run().checked() > 0);
+    assert!(!names(&first.join("rows")).contains(&"sign_ins.bson".to_owned()));
+    let mut all = collections();
+    all.retain(|collection| collection.name != "sign_ins");
+    assert_eq!(listed.len(), all.len());
+    for (collection, entry) in all.iter().zip(listed) {
         let stored = db.collection::<RawDocumentBuf>(collection.name);
         let stored = stored.find(doc! {}).run().checked().map(Checked::checked);
         let sorted = |rows: Vec<RawDocumentBuf>| {
@@ -276,12 +283,13 @@ fn a_community_in_use_can_be_saved() {
         json!([
             "message-mentions",
             "message-search",
+            "stored-sign-ins",
             "text-threads",
             "thread-auto-archive",
             "thread-members"
         ])
     );
-    assert_eq!(rows(&path, "upgrades").len(), 5);
+    assert_eq!(rows(&path, "upgrades").len(), 6);
     upgrades.insert_one(finished).run().checked();
 }
 

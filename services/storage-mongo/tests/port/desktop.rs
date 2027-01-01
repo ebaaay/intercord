@@ -359,7 +359,8 @@ fn stored_state(db: &Database, community: &str) -> BTreeMap<String, String> {
         .run()
         .checked()
         .into_iter()
-        .filter(|name| name != "proofs")
+        // These change with every sign-in, and a restore brings none back.
+        .filter(|name| !["proofs", "sign_ins"].contains(&name.as_str()))
         .map(|name| {
             let mut hash = Sha256::new();
             for row in ordered_rows(db, &name, filter.clone()) {

@@ -26,7 +26,7 @@ client's `.ts` modules change. Run only the Cargo entry point. It owns a private
 keys and child processes. The test keeps the ID service, native clients and
 loopback TLS proxy alive while replacing Phoenix and its worker around a Mongo crash
 and recovery. It checks direct admission, author-scoped retries and conflicts,
-stale sessions, fresh sign-in without rejoining and both histories. Two messages
+that both members stay signed in, and both histories. Two messages
 and two nonce records must survive the crash. After Alice signs out, the host
 must refuse Alice's old session. Bob's next post must increase both counts to
 three while the join count stays at two.
@@ -282,7 +282,7 @@ It cannot notice a loss that nothing else records:
 - what a member has read, and their recent times in `message_limits` and `reaction_limits`,
 - several collections that are all from the same older moment, for example `messages`, `nonces` and `chat_counters`, or `attachments` and `attachment_nonces`. Always restore a whole backup.
 
-Sessions are never stored, so there are none to check.
+- a sign-in that is lost, because signing out and time remove them too.
 
 On a small virtual machine with three cores that was also busy with other work, 400,000 messages, a tenth of them edited, took 10 seconds and 120 MB of memory. Each further message needs about 190 bytes. The word index, which came later, adds a few dozen; that is not measured. MongoDB lets one consistent read take 300 seconds by default. A community that needs longer ends with exit code 2, and the answer names the setting to change, `minSnapshotHistoryWindowInSeconds`, and a value for it. Attachment files are read afterwards and do not count. The answer suggests at most four hours, because a few large uploads that are stored in MongoDB can make the estimate far too high.
 
@@ -356,7 +356,7 @@ A finished backup can be [restored](#restore-a-community).
 
 `intercord-mongo --restore <backup>` puts a backup into a place that has nothing of its community: neither a row in the database nor a file in the attachment directory. It uses the settings and the system user of the worker. The database user needs the [rights](#database-rights) of `--init` and of the worker, which `readWrite` covers. `INTERCORD_ORIGIN` and `INTERCORD_COMMUNITY_ID` must be those of the backup, which `--check-backup` prints.
 
-**Stop the gateway and every worker of this community first, and start them only at the end.** A worker that was running keeps its sign-ins in memory. After the restore they would go on, and new messages would get the IDs of messages that were lost, which clients may still show. Someone who signs in while the place is empty also leaves a row there: the restore then refuses with `already has data in the collection proofs`, for up to two minutes.
+**Stop the gateway and every worker of this community first, and start them only at the end.** A worker that was running would go on with what it remembers, and new messages would get the IDs of messages that were lost, which clients may still show. Someone who signs in while the place is empty also leaves a row there: the restore then refuses with `already has data in the collection proofs`, for up to two minutes.
 
 ```sh
 intercord-mongo --restore <backup> && intercord-mongo --check && intercord-mongo --verify
@@ -457,7 +457,7 @@ The gateway verifies a versioned Intercord ID proof and the matching host-signed
 
 For a canonical proof the gateway submits the verified `discord_id`, the pairwise member pseudonym, the version-separated replay digest `SHA256([op, 0, "icp2", 0, jti])`, the verified expiry (at most 120 seconds remaining) and a fresh bearer digest. For a legacy proof it omits `discord_id` and sends the original digest `SHA256([op, 0, jti])`. The selected version and digest stay fixed across retries. An absent `discord_id` selects the legacy `recover`/`admit` paths, while a present value selects `recover_bound`/`admit_bound`; explicit `null`, malformed values and duplicate fields are rejected before dispatch. Legacy commands never invent or clear a canonical mapping, and legacy grants do not require one. Canonical commands bind a legacy row atomically on first verified use or verify the existing mapping, failing closed on conflict, cross-scope ownership or corruption. A proof is spent even when admission later fails. Resume never joins and, for a confirmed-absent member, does not insert a row. Session digests live only in memory, for at most 900 seconds. Restarting the worker requires fresh sign-in, not a new membership. Revocation removes one session. Departure atomically advances the member generation, drops its receipt, retains the canonical mapping, records the event and fences concurrent posts. Every authorized operation rechecks the current revision; a canonical grant also rechecks the persisted one-to-one canonical binding in its transaction.
 
-`renew` replaces a bearer digest with the client's next one, by the [renewal rules](../../docs/host-membership-increment.md#session-renewal). It first runs the same transaction as `auth`. Both answer with `sign_in`, an ID that the gateway may send as `session` in every command except `renew`, `resume` and `join`. Sign-ins and replaced digests live in the worker's memory only, in [`grants.rs`](src/worker/grants.rs). Each member has at most ten there. `renew` answers `reused` when it has ended a sign-in that two parties used, and `revoke` adds `"ended":true` when there was a sign-in to end.
+`renew` replaces a bearer digest with the client's next one, by the [renewal rules](../../docs/host-membership-increment.md#session-renewal). It first runs the same transaction as `auth`. Both answer with `sign_in`, an ID that the gateway may send as `session` in every command except `renew`, `resume` and `join`. The rules are in [`grants.rs`](src/worker/grants.rs), and sign-ins with their replaced digests are [stored](../../docs/host-membership-increment.md#what-the-host-stores) in `sign_ins`. Without that collection they live in the worker's memory and end with it. Each member has at most ten. `renew` answers `reused` when it has ended a sign-in that two parties used, and `revoke` adds `"ended":true` when there was a sign-in to end. Both answer `unavailable` or `unknown` while that is not stored for certain. The worker then refuses the sign-in and stores its end later.
 
 The first admitted member creates the scoped ownership record. While the community has an [owner invite](#the-owner-invite), only its holder can be that member. Before an owner
 can call `POST /v1/communities/{id}/ownership/transfer`, the authenticated
@@ -984,7 +984,7 @@ Without a finished step that is required, `--check` and the worker print one lin
 
 **How long it takes.** It goes through every message and every stored file. In small steps for long messages in Chinese, Japanese or Thai, because each pair of characters is a word there. In a test with 100,000 files in 90,000 messages it took between one and a half and four and a half minutes. It shows no progress meanwhile.
 
-It works through a list of steps in order, and `upgrades` holds one row for each finished step. A step also creates the collections that it introduces. Once it has finished, a missing collection is an error again, because an incomplete restore looks the same. The worker does without a step that is not `required`, and without its collection. There are six steps now, and a file repair:
+It works through a list of steps in order, and `upgrades` holds one row for each finished step. A step also creates the collections that it introduces. Once it has finished, a missing collection is an error again, because an incomplete restore looks the same. The worker does without a step that is not `required`, and without its collection. There are seven steps now, and a file repair:
 
 - **`attach-files`.** Uploading needs `ATTACH_FILES` (bit 15), which existing roles lack. The step adds it to every role and channel overwrite that grants `SEND_MESSAGES`, so the same people can upload as before. An overwrite that already denies the bit keeps denying it. The change raises the role revision by one, and is recorded in `upgrades` in the same transaction. Later runs do not grant it again, so an owner can take it away for good.
 - **State of stored files.** Files in a message become `attached` and all others `pending`. Every run repeats this part for files that lack the right state. **After a rollback, run the command again before you return to this version**, also if it had finished before. Files that an older worker stored or posted meanwhile are otherwise readable only by their uploaders, and `--check` does not notice, because looking for them would read every file's row.
@@ -993,11 +993,22 @@ It works through a list of steps in order, and `upgrades` holds one row for each
 - **`text-threads`.** Creates `thread_sources` and the two optional `forum_threads` list indexes. Both have the prefix `(_id.origin, _id.community, channel, archived, pinned DESC)`, then `activityOrder DESC` or `createdOrder DESC`, then `_id.thread DESC`. `--init` creates the same entries. Existing communities can serve threads immediately and read more rows per list until the indexes are installed.
 - **`message-mentions`**, not required. It creates `message_mentions` with its index. Mentions work without it, but a large community needs it to count them. Messages from before mention nobody.
 - **`thread-members`**, not required. It creates `thread_members` with its index on the thread. Private threads work without it, but showing or changing the members of one then reads the members of all of them.
+- **`stored-sign-ins`**, not required. It creates `sign_ins` with its two indexes. Without it a restart of the worker signs everybody out, as in earlier versions. Everyone signs in once more after the gateway's next start, and stays signed in from then on. `--check` recommends the step while it is missing. Older versions leave the collection alone. But as long as it has rows, their `--verify` reports a collection that they do not know, and their `--backup` refuses. After going back, [delete the rows](#sign-everybody-out) or wait 16 minutes before you use these.
 - **`thread-auto-archive`**, not required. From then on, new threads in text and announcement channels [close by themselves](#threads-that-close-by-themselves), and it creates the index that finds the open ones among them. Threads from before stay as they are. **Older versions cannot read these new threads.** After going back, such a thread and the list of open threads in its channel are `unavailable`, and `--verify` and `--backup` of the older version report the rows as problems. Everything else works, and nothing is lost when you return to this version. Without the step nothing changes. A community made by `--init` starts with it.
 
 An older worker ignores the new permission, the state and the `upgrades` collection, so this upgrade itself does not stand in the way of going back. New threads that close by themselves, replies, edits, deletions and bans [do](#running-the-private-port) once somebody has used them. While it runs, any member who can read the channel can read an unposted file whose ID they know, as before.
 
 **Versions that do not match.** Each row in `upgrades` names the oldest worker that may still run after its step, as `oldestWorker`. A worker checks every row of its community, also of steps that it does not know. If one needs a newer worker, it exits with code 4, says so in one line, and `--upgrade` refuses too. Then run the newer version, or restore a backup from before that upgrade. Versions from before `upgrades` cannot check this.
+
+### Sign everybody out
+
+A restart signs nobody out. To end every sign-in of a community at once, for example if somebody may have stolen some, run this in the MongoDB shell as a user who may write, with the community's own values. The gateway can keep running:
+
+```js
+db.sign_ins.deleteMany({ "_id.origin": "https://community.example", "_id.community": "the ID" })
+```
+
+Everyone then signs in again, also you. Calls that are running end within a minute.
 
 ## Bans
 
@@ -1157,7 +1168,7 @@ The private `voice_review` command accepts up to 64 live seats from one communit
 
 The private `channel_readers` command takes a channel and up to 256 `sessions`, as bearer digests or sign-in IDs, and returns one Boolean per session in request order: whether `channel_read` would accept it. An unknown or ended session, a departed member and a removed channel are `false`. All of them are decided in one snapshot with the same few reads, whatever their number. No route passes its answer to a member. With `messages: {"from": "msg-5", "to": "msg-9"}` it adds `mentions`, one number per session: how many of these messages mention that member, 0 to 100, and 0 where `allowed` is `false`. It does not look at what the member has read. Of more than 1,000 messages with a mention only the newest 1,000 count.
 
-The gateway gives a command five seconds, including its time in the queue. It allows two more for the worker's answer before it gives up the worker, which ends every session. One command is with the worker at a time and at most 32 wait; more are refused at once. A worker that reports `deadlines: 1` in its ping receives the time that is left, as `{"within_ms":4200,"command":{...}}`.
+The gateway gives a command five seconds, including its time in the queue. It allows two more for the worker's answer before it gives up the worker, which starts again. Members stay signed in, and calls end. One command is with the worker at a time and at most 32 wait; more are refused at once. A worker that reports `deadlines: 1` in its ping receives the time that is left, as `{"within_ms":4200,"command":{...}}`.
 
 The worker answers by that deadline, even if MongoDB does not. It keeps running, so nobody is signed out. Retries of a transaction stop at the same deadline. There are three outcomes without a result, which clients all see as 503:
 
@@ -1280,6 +1291,7 @@ Use a complete, validated database on a replica set. `--init` creates one. The a
 | automod_rules | origin, community | Positive int64 revision, one for each save, and rules, see [Automatic moderation](#automatic-moderation). `trigger_type` and `mention_total_limit` are int32. Made by the first save and never deleted |
 | scheduled_events | origin, community, event | Positive int64 revision, `status` (`scheduled` or `active`), pairwise creator, `details` with the fields of the [command](#scheduled-events) (start and end as int64 Unix milliseconds), and `interested`, the IDs of the interested members, sorted and different. Made by the first event and deleted when the event ends or its channel goes |
 | proofs | origin, community, proof (lowercase SHA-256 hex) | BSON datetime expires, TTL index with expireAfterSeconds 0 |
+| sign_ins | origin, community, member | Not in backups. `sign_ins`, an array of 1 to 10, each with `id` (lowercase SHA-256 hex), positive int64 `generation`, BSON datetimes `ends` (seven days after the proof) and `expires`, `bearers` and the `discord_id` if the proof had one. Each of the `bearers` has a `digest`, and a replaced one also `by`, the digest that replaced it, and the BSON datetime `replaced`. `keys`, the sorted list of all IDs and digests, with an optional index on origin, community and keys. BSON datetime `expires`, the latest of them, with an optional TTL index with expireAfterSeconds 0. Without that index old rows stay and let nobody in |
 | chat_counters | origin, community | int64 next, initially 0, the highest number given out: a forum write moves it to its time-based number, everything else by one; optional int64 departures fence |
 | message_search | origin, community, channel, seq (int64) | BSON datetime `at`, the message's createdAt, and `tokens`: `@` with the author, then the different words, sorted. Optional index on origin, community, tokens, channel, `at` descending and seq descending, which `--upgrade` creates. Made from `messages` alone, so it can be made anew |
 | messages | origin, community, channel, seq (int64) | author, content, BSON datetime createdAt, logical `messageId` decimal string and UTC `bucket` (legacy rows derive these from seq); optional attachments, replyTo (an earlier seq, int64) and BSON datetime editedAt, not before createdAt. A deleted message retains BSON datetime deletedAt and, on new tombstones, its original createdAt |
