@@ -1,3 +1,4 @@
+import type { NewThreads } from "./threadNews";
 import type { ViewIds } from "./viewIds";
 import type { useReadState } from "./readState";
 import type { api as Native, OwnershipState } from "./api";
@@ -15,6 +16,11 @@ export type Room = {
     ids: ViewIds; address: string; server: Directory; channel: Channel; session?: MemberVisit;
     revoked: () => void; refreshDirectory: React.MutableRefObject<() => void>;
     forumRefresh?: React.MutableRefObject<(idle?: boolean) => void>;
+    // Whether a thread covers the channel, so that nobody sees what arrives in it.
+    covered?: React.MutableRefObject<boolean>;
+    // Private threads with something new, in every channel.
+    threadNews?: NewThreads;
+    readThreads?: (change: (news: NewThreads) => NewThreads) => void;
     // Whom a mention can name. Only for hosts with mentions.
     names?: Names;
     alerts?: Pick<ReturnType<typeof createMentionAlerts>, "page">;

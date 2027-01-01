@@ -16,12 +16,13 @@ import { offerModeration } from "./ModerationMenu";
 import { offerOwnership } from "./Ownership";
 import { createSettingsSource, offerSettings, openSettings } from "./SettingsScreen";
 import { leaveServer } from "./discordText";
-import { api as Native, directoryLive, type OwnershipState, webLive } from "./api";
+import { api as Native, directoryLive, forum as ForumApi, type OwnershipState, webLive } from "./api";
 import type { MemberVisit } from "./Membership";
 import type { Channel } from "./chat";
 import { createMentionAlerts } from "./mentionAlert";
 import { closeReadAlerts, mayAlert, showMention } from "./mentionNotice";
 import { mentionNames } from "./mentions";
+import { heard, listed, type NewThreads, only } from "./threadNews";
 import { forumMemberName } from "./memberProfile";
 import { messageNumber } from "./membershipReadState";
 import { subscribePlaces, takeChannel } from "./openPlace";
@@ -36,7 +37,7 @@ import { iconSource, rememberIcon } from "./CommunityIcon";
 import { refreshWhenShown } from "./shownRefresh";
 import { useTimeoutEnd } from "./TimeoutNotice";
 import type { Directory, OwnershipSummary, OwnershipView } from "./room";
-import { Conversation } from "./Conversation";
+import { TextChannel } from "./TextChannel";
 import { VoiceConversation } from "./VoiceConversation";
 import { ForumConversation } from "./ForumConversation";
 
@@ -135,6 +136,26 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
     useLayoutEffect(() => {
         if (server && read.isRead) closeReadAlerts(accountId, address, read.isRead);
     }, [accountId, address, server, read]);
+    const covered = useRef(false);
+    const [threadNews, setThreadNews] = useState<NewThreads>(() => new Map());
+    // A mark goes with its channel.
+    useEffect(() => {
+        if (server) setThreadNews(news => only(news, (_id, channel) => server.channels.some(({ id }) => id === channel)));
+    }, [server?.channels]);
+    // Nobody tells a member that they were removed, so a marked channel is asked again now and then.
+    const checkThreads = useRef<() => void>(() => {});
+    const checked = useRef(new Map<string, number>());
+    checkThreads.current = () => {
+        const due = [...new Set(threadNews.values())].find(id => performance.now() - (checked.current.get(id) ?? -Infinity) >= 60_000);
+        if (!due || !session || !server?.privateThreads || document.hidden) return;
+        checked.current.set(due, performance.now());
+        const before = threadNews;
+        ForumApi?.forumList(address, server.origin, server.id, due, session.visit, { visibility: "private", limit: 50 }).then(result => {
+            const ids = typeof result === "object" && "threads" in result ? result.threads.map(({ thread }) => thread.id) : result === "revoked" ? [] : undefined;
+            // News that came meanwhile may be newer than this list.
+            if (ids) setThreadNews(news => only(news, id => !before.has(id) || listed(before, due, ids).has(id)));
+        }).catch(() => {});
+    };
     const now = useRef({ read, channel });
     now.current = { read, channel };
     const alerts = useMemo(() => session && createMentionAlerts({
@@ -148,10 +169,10 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
             return server?.memberMentionCounts && server.channels.some(channel => channel.id === id)
                 ? { names: mentionNames(server, session.memberId), muted: now.current.read.muted.has(id) } : undefined;
         },
-        open: id => now.current.channel?.id === id,
+        open: id => now.current.channel?.id === id && !covered.current,
         hidden: () => document.hidden,
         allowed: mayAlert,
-        attended: id => now.current.channel?.id === id && !unattended(),
+        attended: id => now.current.channel?.id === id && !covered.current && !unattended(),
         isRead: (id, number) => now.current.read.isRead?.(id, number) ?? false,
         counted(id, newest, numbers) {
             setView(current => {
@@ -261,6 +282,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
     const followUnread = !!source?.unreadNotices;
     const followMentions = !!source?.memberMentionCounts;
     const followTyping = !!source?.memberTyping;
+    const followThreads = !!source?.privateThreadNotices;
     useEffect(() => {
         const live = directoryLive;
         if (origin === undefined || communityId === undefined || !session || !live) return;
@@ -270,9 +292,9 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
         let pause = 2000;
         const next = async () => {
             try {
-                const first = followReads || followTyping
+                const first = followReads || followTyping || followThreads
                     ? live.watchDirectory(key, session.visit, origin, communityId, {
-                        ...followReads && { reads: true }, ...followUnread && { unread: true }, ...followUnread && followMentions && { mentions: true }, ...followTyping && { typing: true }
+                        ...followReads && { reads: true }, ...followUnread && { unread: true }, ...followUnread && followMentions && { mentions: true }, ...followTyping && { typing: true }, ...followThreads && { threads: true }
                     })
                     : live.watchDirectory(key, session.visit, origin, communityId);
                 // The open channel asks for its notices on this same socket.
@@ -286,13 +308,19 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
                         notice = await live.nextDirectoryUpdate(key);
                         continue;
                     }
-                    if (typeof notice === "object") {
+                    if (typeof notice === "object" && "unread" in notice) {
                         const { unread } = notice;
                         setView(current => {
                             const server = current && withNewest(current.server, unread);
                             return server === current?.server ? current : { ...current!, server: server! };
                         });
                         for (const [id, message, count] of unread) alerts?.announced(id, message, count);
+                        notice = await live.nextDirectoryUpdate(key);
+                        continue;
+                    }
+                    if (typeof notice === "object") {
+                        const { threads } = notice;
+                        setThreadNews(news => heard(news, { threads }));
                         notice = await live.nextDirectoryUpdate(key);
                         continue;
                     }
@@ -310,6 +338,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
                     }
                     // An idle notice comes after about 20 quiet seconds.
                     forumRefresh.current(notice === "idle");
+                    if (notice === "idle") checkThreads.current();
                     notice = await live.nextDirectoryUpdate(key);
                 }
                 if (notice === "revoked") {
@@ -342,7 +371,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
             setLiveKey(current => current === key ? undefined : current);
             live.unwatchDirectory(key);
         };
-    }, [address, origin, communityId, session, directoryTimer, followReads, followUnread, followMentions, followTyping, accountId, alerts]);
+    }, [address, origin, communityId, session, directoryTimer, followReads, followUnread, followMentions, followTyping, followThreads, accountId, alerts]);
 
     // The sign-in screens, the leave dialog and the sidebar still have the name
     // from the start of the visit.
@@ -484,7 +513,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
             header={<ServerHeader guildId={ids.guild} name={server?.name ?? address} description={server?.branding?.description}
                 onMenu={onMenu} onInvite={onInvite} />}
             list={channel && server && <GuildChannels ids={ids} address={address} onInvite={onInvite} read={read}
-                channels={server.channels} categories={server.categories} selected={channel.id}
+                channels={server.channels} categories={server.categories} selected={channel.id} newThreads={new Set(threadNews.values())}
                 manage={session && server.can?.manageChannels
                     ? target => settings.current && openSettings(settings.current, "channels", target) : undefined}
                 select={next => {
@@ -527,8 +556,8 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
                     restoreAdmissionFocus={session?.admissionFocus && (title => session.admissionFocus?.restore({
                         accountId, address, visit: session.visit, origin: server.origin, id: server.id
                     }, channel, title))} />
-                : <Conversation markRead={read.markRead} key={draftKey} arrived={read.arrived} newAfter={read.newAfter} room={{ ids, server, address, channel, session, refreshDirectory,
-                avatarReceipts, attachmentReceipts, liveKey, messageRefresh, alerts: server.memberMentionCounts && alerts,
+                : <TextChannel markRead={read.markRead} key={draftKey} arrived={read.arrived} newAfter={read.newAfter} room={{ ids, server, address, channel, session, refreshDirectory,
+                avatarReceipts, attachmentReceipts, liveKey, messageRefresh, forumRefresh, covered, threadNews, readThreads: setThreadNews, alerts: server.memberMentionCounts && alerts,
                 publicDirectory: publicHistory ? directoryTimer : undefined,
                 beginDelete: read.beginDelete,
                 revoked: session && !server.memberMessageActions ? session.disconnect : closeChannel

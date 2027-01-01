@@ -73,7 +73,7 @@ export async function openFront({path, tls, assets, operators, faults, via, sess
     if (faults.offline) return incoming.socket.destroy();
     if (incoming.method === "POST" && incoming.url.endsWith("/attachments")) await faults.attachmentReceipt;
     // The operator has stored the message, poll, vote or reaction. Only its answer is lost. A read mark can come in between.
-    if ((incoming.method === "POST" && /\/(?:messages|polls)$/.test(incoming.url) || /\/(?:@me|vote)$/.test(incoming.url)) && faults.dropAcknowledgements > 0) {
+    if ((incoming.method === "POST" && /\/(?:messages|polls|threads)$/.test(incoming.url) || /\/(?:@me|vote)$/.test(incoming.url) || incoming.method === "PUT" && /\/threads\/[^/]+\/members\/[^/]+$/.test(incoming.url)) && faults.dropAcknowledgements > 0) {
       faults.dropAcknowledgements--;
       return incoming.socket.destroy();
     }

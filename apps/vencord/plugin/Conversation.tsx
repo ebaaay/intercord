@@ -3,6 +3,8 @@ import { classes } from "@utils/misc";
 import { findExportedComponentLazy } from "@webpack";
 import { useLayoutEffect, useMemo, useRef, useState } from "@webpack/common";
 
+import type { ReactNode } from "react";
+
 import { ChannelView, useChannelRecord } from "./ChannelView";
 import type { Reads } from "./memberReads";
 import { MemberList } from "./MemberList";
@@ -29,11 +31,15 @@ import { useReactionDetails } from "./ReactionsDialog";
 const AnnouncementsIcon = findExportedComponentLazy("AnnouncementsIcon");
 const SearchIcon = findExportedComponentLazy("MagnifyingGlassIcon");
 
-export function Conversation({ markRead, arrived, newAfter, room: visited, draft, update, expanded, toggle, restoreAdmissionFocus }: {
+export interface ConversationProps {
     markRead: Reads["markRead"]; arrived?: Reads["arrived"]; newAfter?: Reads["newAfter"];
     room: Room; draft: Draft; update: (change: DraftChange) => void; expanded: boolean; toggle: () => void;
     restoreAdmissionFocus?: (title: HTMLElement | null) => void;
-}) {
+    // The button for the threads of the channel.
+    threads?: ReactNode;
+}
+
+export function Conversation({ threads, markRead, arrived, newAfter, room: visited, draft, update, expanded, toggle, restoreAdmissionFocus }: ConversationProps) {
     const { memberMentions, members, roles } = visited.server, self = visited.session?.memberId;
     const names = useMemo(() => memberMentions && mentionNames({ members, roles }, self), [!!memberMentions, members, roles, self]);
     const room = { ...visited, names };
@@ -108,7 +114,7 @@ export function Conversation({ markRead, arrived, newAfter, room: visited, draft
     const searchName = discordText("LDZtFO", `Search #${channel.name}`, { name: "#" + channel.name });
     const Icon = channel.type === "announcement" ? AnnouncementsIcon : TextIcon;
     const header = <Header className={chat.title} aria-label={channel.name} toolbar={<>
-            {pins.header}
+            {threads}{pins.header}
             <span className="ic-member-toggle">
                 <Header.Icon icon={MembersIcon} selected={expanded} onClick={toggle}
                     aria-expanded={expanded} tooltip={expanded ? "Hide Member List" : "Show Member List"} />

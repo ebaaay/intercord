@@ -26,6 +26,7 @@ export const directoryLive = desktop?.watchDirectory ? desktop : undefined;
 export const messageLive = desktop?.watchMessages ? desktop : undefined;
 // Forum routes require a member visit; the credential-free browser client stays read-only.
 export const forum = desktop?.forumList ? desktop : undefined;
+export const privateThreads = desktop?.threadMembers ? desktop : undefined;
 export const attachmentApi = desktop?.attachmentUpload ? desktop : undefined;
 
 export const memberPolls = desktop?.pollVote ? desktop : undefined;

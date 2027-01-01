@@ -14,6 +14,7 @@ import { publicNetwork, releaseDesktop } from "../../../../apps/vencord/fixtures
 import { startIdentity } from "../../../identity/src/startIdentity.mjs";
 import { ephemeralTls } from "../../../identity/test/ephemeralTls.mjs";
 import { browser, host as login, issuer, materials, provider, scope } from "../../../identity/test/productPeer.mjs";
+import { fail } from "./failure.mjs";
 import { createHostProxy, leaks } from "./hostProxy.mjs";
 
 const { origin, community_id: id } = scope;
@@ -337,6 +338,5 @@ async function run() {
     }
 }
 
-// Rust reports only the expected phase. Never print exceptions, assertions,
-// HTTP bodies, process output or private credentials.
-run().then(() => process.exit(0), () => process.exit(1));
+// Rust reports the expected phase and the line that this prints.
+run().then(() => process.exit(0), error => fail(import.meta.url, error));
