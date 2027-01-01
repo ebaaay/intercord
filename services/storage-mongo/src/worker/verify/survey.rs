@@ -10,7 +10,11 @@ mod compare;
 pub(in crate::worker) mod read;
 
 use super::{
-    super::{schema::Collection, Layout},
+    super::{
+        schema::Collection,
+        webhooks::{Version, Webhook},
+        Layout,
+    },
     Verdict,
 };
 use crate::rows;
@@ -324,6 +328,11 @@ pub(in crate::worker) struct Survey<'a> {
     /// The revision of the rules of automatic moderation, and of each save.
     automod_revision: i64,
     automod_saves: Vec<i64>,
+    webhooks: Vec<Webhook>,
+    /// A webhook before and after each request to change it, by its ID.
+    webhook_edits: Vec<(String, Option<Version>, Option<Version>)>,
+    /// Who made each webhook, by its ID.
+    webhook_makers: HashMap<String, String>,
     /// The finished upgrades.
     upgrades: Vec<String>,
     /// Channels that a member made, changed or moved.
@@ -447,6 +456,9 @@ impl<'a> Survey<'a> {
             icon_changes: Vec::new(),
             automod_revision: 0,
             automod_saves: Vec::new(),
+            webhooks: Vec::new(),
+            webhook_edits: Vec::new(),
+            webhook_makers: HashMap::new(),
             upgrades: Vec::new(),
             kept_channels: Vec::new(),
             deleted_channels: Vec::new(),

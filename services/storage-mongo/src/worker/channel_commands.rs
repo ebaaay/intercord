@@ -80,8 +80,8 @@ request!(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Edit<T> {
-    from: T,
-    to: T,
+    pub(super) from: T,
+    pub(super) to: T,
 }
 
 #[derive(Deserialize)]
@@ -206,7 +206,7 @@ pub(super) struct ManageChannels;
 pub(super) struct Manager {
     pub(super) config: Config,
     pub(super) owner: String,
-    owner_generation: i64,
+    pub(super) owner_generation: i64,
 }
 
 impl Policy for ManageChannels {
@@ -589,7 +589,7 @@ impl MemberCommand for CreateChannel {
 
 /// Take a wanted value if the stored one is still the one that was seen, or is
 /// already the wanted one. `false` is a conflict.
-fn apply<T: PartialEq + Clone>(stored: &mut T, from: &T, to: &T) -> bool {
+pub(super) fn apply<T: PartialEq + Clone>(stored: &mut T, from: &T, to: &T) -> bool {
     let current = *stored == *from || *stored == *to;
     if current {
         stored.clone_from(to);
