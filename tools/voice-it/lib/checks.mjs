@@ -28,22 +28,13 @@ export const IMPLEMENTED = [
 // What the milestone also needs and no run shows. Each one keeps it from being accepted. To implement one, move its name
 // to its group below, add its function and add a fault that it catches.
 export const NOT_IMPLEMENTED = [
-    "grant_for_another_room_is_refused",
-    "replayed_old_grant_is_refused",
-    "a_reconnect_uses_a_new_grant",
-    "losing_the_voice_capability_closes_the_call",
-    "a_renewed_lease_keeps_the_call",
-    "client_ends_the_call_itself_when_its_lease_runs_out",
-    "clock_skew_neither_breaks_nor_extends_a_call",
-    "lease_expiry_ends_media_with_the_gateway_stopped",
-    "sfu_closes_every_seat_after_losing_the_gateway",
     "a_client_offering_direct_candidates_stays_relayed",
     "a_call_works_over_turn_with_tls_on_tcp",
     "a_network_change_keeps_the_call",
     "a_long_call_stays_up",
     "a_renewed_session_keeps_the_call",
     // The host never stores a sign-in, so a restart of the gateway or its worker ends them all, and the member has to sign
-    // in again before the call can go on. Without a new sign-in nobody comes back.
+    // in again before the call can go on. The group "restarts" checks that. Without a new sign-in nobody comes back.
     "client_comes_back_by_itself_after_a_restart_of_the_real_gateway"
 ];
 
@@ -99,6 +90,23 @@ export const ACCEPTANCE = {
         "a_full_room_refuses_the_next_one",
         "a_full_room_reuses_slots_correctly",
         "a_freed_slot_never_plays_another_speaker"
+    ],
+    // Grants and leases
+    lease: [
+        "grant_for_another_room_is_refused",
+        "replayed_old_grant_is_refused",
+        "a_reconnect_uses_a_new_grant",
+        "losing_the_voice_capability_closes_the_call",
+        "a_renewed_lease_keeps_the_call",
+        "client_ends_the_call_itself_when_its_lease_runs_out",
+        "clock_skew_neither_breaks_nor_extends_a_call",
+        "lease_expiry_ends_media_with_the_gateway_stopped"
+    ],
+    // The end of the gateway and of its worker. Each one costs the 95 seconds that the gateway waits after its start
+    restarts: [
+        "sfu_closes_every_seat_after_losing_the_gateway",
+        "a_gateway_restart_ends_the_call_and_a_sign_in_brings_it_back",
+        "a_worker_restart_ends_the_call_and_a_sign_in_brings_it_back"
     ]
 };
 
