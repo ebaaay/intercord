@@ -34,7 +34,7 @@ pub(super) const EVENT: &str = "icon_changed";
 pub(super) const ACTION: &str = "changed";
 /// What the thumbnail service writes at most.
 const MAX_BYTES: usize = 1_100_000;
-const MAX_SIDE: u32 = 512;
+pub(super) const MAX_SIDE: u32 = 512;
 /// How much of the SHA-256 is public. Libraries for Discord accept no other length.
 const HASH: usize = 32;
 
@@ -102,17 +102,25 @@ pub(super) struct Change {
     icon: Option<Icon>,
 }
 
-fn public_hash(sha256: &str) -> &str {
+pub(super) fn public_hash(sha256: &str) -> &str {
     &sha256[..HASH]
 }
 
-fn sha256(value: &str) -> bool {
+pub(super) fn sha256(value: &str) -> bool {
     super::digest(value).is_some()
+}
+
+/// Whether this can be the public part of a hash.
+pub(super) fn is_hash(value: &str) -> bool {
+    value.len() == HASH
+        && value
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// The type and sides that the first bytes name. Not a decoder. A JPEG must have
 /// the baseline header, the only one that the thumbnail service writes.
-fn measure(bytes: &[u8]) -> Option<(&'static str, u32, u32)> {
+pub(super) fn measure(bytes: &[u8]) -> Option<(&'static str, u32, u32)> {
     if let Some(sides) = bytes.strip_prefix(b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR") {
         let side = |at| Some(u32::from_be_bytes(*sides.get(at..)?.first_chunk()?));
         return Some(("image/png", side(0)?, side(4)?));
@@ -270,11 +278,8 @@ impl MemberCommand for IconSet {
     const MAY_TAKE_RIGHTS: bool = false;
 
     fn prepare(self) -> Result<(Digest, Change), Failure> {
-        let hash = |hash: &String| {
-            hash.len() == HASH && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-        };
         if !valid_id(&self.request_id)
-            || !self.from.as_ref().is_none_or(hash)
+            || !self.from.as_ref().is_none_or(|from| is_hash(from))
             || self.source.is_some() != self.image.is_some()
         {
             return Err(Failure::Invalid);

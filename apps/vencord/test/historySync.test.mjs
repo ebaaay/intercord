@@ -200,3 +200,10 @@ test("refreshHistory resets to a gapped member page instead of hiding the missed
     const contiguous = Array.from({ length: 50 }, (_, index) => memberRow(101 + index));
     assert.deepEqual(refreshHistory(old, contiguous, true), [...old, ...contiguous]);
 });
+
+test("a pin change alone replaces the loaded row", () => {
+    const row = { id: "msg-1", authorId: "m_fixture", content: "a pin", createdAt: "2026-12-01T12:00:00.000Z" };
+    const pinned = { ...row, pinned: true };
+    assert.deepEqual(refreshHistory([row], [pinned], false), [pinned]);
+    assert.deepEqual(refreshHistory([pinned], [row], false), [row]);
+});

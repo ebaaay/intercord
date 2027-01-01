@@ -7,6 +7,7 @@ import { resolveCommunity } from "./discover";
 import { type Category, DIRECTORY_LIMIT, type DirectoryRights, type DirectoryState, readMemberDirectory } from "./memberDirectory";
 import { type Mentions, parseMentions } from "./mentions";
 import { parsePins, pinTime } from "./membershipPins";
+import { ownChoice, parsePoll, parsePollChange, type Poll, pollChoice } from "./membershipPolls";
 import { parseReactions, reactionPath, type Reaction } from "./membershipReactions";
 import { parseAddress } from "./protocol";
 import { RateLimitedResponse, UntimedLimitResponse } from "./rateLimit";
@@ -106,6 +107,8 @@ export interface Message {
     pinned?: true;
     // Whom the host says it mentions. Members who left and deleted roles are left out.
     mentions?: Mentions;
+    // Its content is the question, as far as the author has not edited it with an older host.
+    poll?: Poll;
 }
 
 export type AttachmentReference = ReturnType<typeof parseAttachmentReference>;
@@ -127,6 +130,7 @@ export interface HistoryChanges {
     reset: boolean;
     canManage: boolean;
     canPin?: boolean;
+    canPoll?: boolean;
 }
 
 export interface Attachment {
@@ -472,8 +476,13 @@ function ascending(ids: string[]) {
     return ids.every((id, i) => i === 0 || memberMessageSequence(ids[i - 1]) < memberMessageSequence(id));
 }
 
-export function parseMessagePage(doc: unknown, before?: bigint, since?: string, reactions = false, pins = false, mentions = false): HistoryPage {
-    const plain = reactions ? parseReactedMessage : parseMemberMessage;
+export function parseMessagePage(doc: unknown, before?: bigint, since?: string, reactions = false, pins = false, mentions = false, polls = false): HistoryPage {
+    const bare = reactions ? parseReactedMessage : parseMemberMessage;
+    const plain = (row: unknown): Message => {
+        if (!polls || !record(row) || !("poll" in row)) return bare(row);
+        const { poll, ...rest } = row;
+        return { ...bare(rest), poll: parsePoll(poll) };
+    };
     const base = (row: unknown): Message => {
         if (!mentions || !record(row) || !("mentions" in row)) return plain(row);
         const { mentions: named, ...rest } = row;
@@ -485,8 +494,8 @@ export function parseMessagePage(doc: unknown, before?: bigint, since?: string, 
         if (pinned !== true) throw new Error("Invalid pinned message");
         return { ...base(plain), pinned };
     };
-    if (!record(doc) || Object.keys(doc).length !== (pins ? 9 : 8) ||
-        (pins ? typeof doc.canPin !== "boolean" : "canPin" in doc)) throw new Error("Invalid member history page");
+    if (!record(doc) || Object.keys(doc).length !== 8 + Number(pins) + Number(polls) ||
+        (pins ? typeof doc.canPin !== "boolean" : "canPin" in doc) || (polls ? typeof doc.canPoll !== "boolean" : "canPoll" in doc)) throw new Error("Invalid member history page");
     const { messages, authors, nextCursor, canManage, change, updated: changed, deleted: gone, reset } = doc;
     if (typeof canManage !== "boolean" || typeof reset !== "boolean" || !changeMarker(change) ||
         !Array.isArray(changed) || changed.length > 100 || !Array.isArray(gone) || gone.length > 100 ||
@@ -503,7 +512,7 @@ export function parseMessagePage(doc: unknown, before?: bigint, since?: string, 
     if (!ascending(updated.map(message => message.id)) || !ascending(deleted) || deleted.some(item => existing.has(item))) {
         throw new Error("Invalid message changes");
     }
-    return { ...page, changes: { latest: change, updated, deleted, reset, canManage, ...typeof doc.canPin === "boolean" && { canPin: doc.canPin } } };
+    return { ...page, changes: { latest: change, updated, deleted, reset, canManage, ...typeof doc.canPin === "boolean" && { canPin: doc.canPin }, ...typeof doc.canPoll === "boolean" && { canPoll: doc.canPoll } } };
 }
 
 // Opaque. The client only hands it back.
@@ -618,6 +627,7 @@ export type Write =
     | { method: "DELETE"; messageId: string; body?: { nonce: string; }; }
     // A reaction or pin. Its path says everything.
     | { method: "PUT" | "DELETE"; messageId?: undefined; body?: undefined; }
+    | { method: "PUT"; messageId?: undefined; body: { answers: number[]; }; }
     | { method: "POST"; body: { nonce: string; title: string; tags: string[]; content: string; visibility?: ForumVisibility; } |
         { nonce: string; content: string; attachments: string[]; replyTo?: string; mentionAuthor?: boolean; } | { nonce: string; content: string; } |
         { channel: string; nonce: string; filename: string; contentType: string; data: string; scoped?: true; } };
@@ -866,9 +876,10 @@ export function createChat(connect: (address: string) => Connection) {
         const memberReactions = memberActions && !!data.memberMessageReactions;
         const memberPins = memberActions && !!data.memberPins;
         const memberMentions = memberActions && !!data.memberMentions;
+        const memberPolls = memberActions && !!data.memberPolls;
         const base = `/v1/communities/${data.id}/channels/${channel.id}`;
         const scoped = base + "/messages";
-        const extras = [memberReactions && "reactions", memberPins && "pins", memberMentions && "mentions"].filter(Boolean).join(",");
+        const extras = [memberReactions && "reactions", memberPins && "pins", memberMentions && "mentions", memberPolls && "polls"].filter(Boolean).join(",");
         const readable = canRead(channel);
         function pinsPath() {
             if (!memberPins || !readable) throw new Error("Unsupported member pins");
@@ -900,7 +911,7 @@ export function createChat(connect: (address: string) => Connection) {
                     }
                     // The page authors are authoritative for this page, including
                     // departed authors who are not in the active directory.
-                    if (memberActions) return parseMessagePage(doc, before, since, memberReactions, memberPins, memberMentions);
+                    if (memberActions) return parseMessagePage(doc, before, since, memberReactions, memberPins, memberMentions, memberPolls);
                     return parseHistoryPage(doc, before, memberAttachments);
                 }
                 if (cursor !== undefined && !channel.discordId) throw new Error("Pagination requires Discord history");
@@ -950,6 +961,20 @@ export function createChat(connect: (address: string) => Connection) {
                 } catch (error) {
                     if (error instanceof NonceConflict) return "full" as const;
                     if (error instanceof ForbiddenResponse) return "refused" as const;
+                    throw error;
+                }
+            },
+            // The whole choice, so a repeated request never votes twice.
+            async vote(id: string, answers: unknown) {
+                const choice = pollChoice(answers);
+                memberMessageSequence(id);
+                if (!memberPolls || connection.canSend !== true || !readable) throw new Error("Unsupported member polls");
+                try {
+                    const poll = parsePollChange(await connection.request(host, `${base}/polls/${id}/vote`, 16 * 1024, { method: "PUT", body: { answers: choice } }));
+                    if (ownChoice(poll).join() !== choice.join()) throw new Error("Unexpected vote acknowledgement");
+                    return poll;
+                } catch (error) {
+                    if (error instanceof NonceConflict) return "closed" as const;
                     throw error;
                 }
             },
@@ -1236,6 +1261,9 @@ export function createChat(connect: (address: string) => Connection) {
         },
         async pin(address: string, origin: string, id: string, channelId: string, messageId: string, pinned: boolean) {
             return (await messages(address, origin, id, channelId)).pin(messageId, pinned);
+        },
+        async pollVote(address: string, origin: string, id: string, channelId: string, messageId: string, answers: unknown) {
+            return (await messages(address, origin, id, channelId)).vote(messageId, answers);
         },
         async react(address: string, origin: string, id: string, channelId: string, messageId: string, emoji: unknown, reacted: boolean) {
             return (await messages(address, origin, id, channelId)).react(messageId, emoji, reacted);

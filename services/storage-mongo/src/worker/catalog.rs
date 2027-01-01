@@ -248,6 +248,7 @@ impl Store<'_> {
             .map(|channel| channel.id.as_str())
             .collect::<Vec<_>>();
         self.replace_roles(session, current, next)?;
+        self.end_webhooks_in(session, &removed)?;
         for channel in removed {
             self.db
                 .collection::<Document>("channel_tombstones")

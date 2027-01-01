@@ -6,7 +6,7 @@ Vencord is the first plugin host supported by Intercord. A plugin host loads the
 
 The [chat client](../apps/vencord/plugin/chat.ts) accepts a connection factory. It owns discovery, channel and history parsing, identity checks and message actions. Its [discovery code](../apps/vencord/plugin/discover.ts) takes a request function so it can work independently of the UI. The source currently lives with the plugin because the [Vencord build](../apps/vencord/README.md) copies that folder as a unit. The [plugin license](../apps/vencord/plugin/LICENSE) applies to reused code.
 
-For a read-only prototype, start with [createWebClient](../apps/vencord/plugin/webClient.ts). It takes a trusted HTTPS hostname set by the integration. It uses standard web APIs, omits cookies, limits response sizes and rejects redirects, cross-host discovery and writes. Use the [web tests](../apps/vencord/test/web.test.mjs) to try this with synthetic data.
+For a read-only prototype, start with [createWebClient](../apps/vencord/plugin/webClient.ts). It takes a trusted HTTPS hostname set by the integration. It uses standard web APIs, omits cookies, limits response sizes and rejects redirects, cross-host discovery and writes. A program outside a plugin host can use the [client library](../packages/client/README.md) instead, which is under the AGPL. Use the [web tests](../apps/vencord/test/web.test.mjs) to try this with synthetic data.
 
 ```ts
 // Example for a bundler that resolves TypeScript modules.

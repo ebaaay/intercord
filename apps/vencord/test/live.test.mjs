@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
 import test from "node:test";
+
 import { createLive } from "../plugin/live.ts";
+
+const hooks = registerHooks({ resolve(name, context, next) { return next(/^\.\/\w+$/.test(name) ? name + ".ts" : name, context); } });
+const { liveBridge } = await import("../plugin/liveBridge.ts");
+hooks.deregister();
 
 function fixture(t, reads) {
     t.mock.timers.enable({ apis: ["setTimeout"] });
@@ -244,4 +250,38 @@ test("unread notices are asked for on every connection, and only exact ones coun
         assert.deepEqual(sockets.at(-1).sent, ['{"op":"unread"}']);
     }
     assert.equal(news.length, 1);
+});
+
+test("numbers of mentions come only when asked for, and a burst adds them up once", async t => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const ready = '{"op":"ready","epoch":"boot-1","seq":0}';
+    const news = (message, mentions, channel = "news") => JSON.stringify({ op: "unread", channel, message: "msg-" + message, mentions });
+    function open(follow) {
+        const sockets = [];
+        const bridge = liveBridge((_query, handlers) => {
+            const socket = { ...handlers, sent: [], closed: false, send(text) { this.sent.push(text); }, close() { this.closed = true; } };
+            sockets.push(socket);
+            return socket;
+        }, follow);
+        t.after(bridge.stop);
+        sockets[0].message(ready);
+        return { bridge, socket: sockets[0] };
+    }
+    const { bridge, socket } = open({ unread: true, mentions: true });
+    assert.deepEqual(socket.sent, ['{"op":"unread","mentions":true}']);
+    assert.equal(await bridge.wait(), "refresh");
+    for (const frame of [news(5, 1), news(6, 2), news(6, 2), news(7), news(3, undefined, "other")]) socket.message(frame);
+    assert.deepEqual(await bridge.wait(), { unread: [["news", "msg-7", 3], ["other", "msg-3"]] });
+    const next = bridge.wait();
+    socket.message(news(8, 100));
+    assert.deepEqual(await next, { unread: [["news", "msg-8", 100]] });
+    for (const wrong of [0, 101, 1.5, "1", null, true]) {
+        const { socket } = open({ unread: true, mentions: true });
+        socket.message(news(9, wrong));
+        assert.equal(socket.closed, true, String(wrong));
+    }
+    const older = open({ unread: true }).socket;
+    assert.deepEqual(older.sent, ['{"op":"unread"}']);
+    older.message(news(9, 1));
+    assert.equal(older.closed, true, "a host may not send what was not asked for");
 });

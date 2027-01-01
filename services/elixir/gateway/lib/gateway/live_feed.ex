@@ -34,6 +34,10 @@ defmodule Intercord.Gateway.LiveFeed do
     GenServer.cast(__MODULE__, {:message, {origin, community}, channel, kind})
   end
 
+  @doc "Join poll changes in one channel into a single content-free update."
+  def publish_poll_update(origin, community, channel),
+    do: GenServer.cast(__MODULE__, {:poll_update, {origin, community}, channel})
+
   @doc "A member is typing. The sockets decide who may know, and nothing is kept."
   def publish_typing(origin, community, channel, member),
     do: GenServer.cast(__MODULE__, {:tell, {origin, community}, {:typing, channel, member}})
@@ -148,6 +152,20 @@ defmodule Intercord.Gateway.LiveFeed do
     tell(state, scope, {:message, channel, Atom.to_string(kind)})
   end
 
+  def handle_cast({:poll_update, scope, channel}, state) do
+    key = {:catalog, scope}
+    current = stream(state, key)
+    pending = Map.get(current, :poll_updates, %{})
+
+    if map_size(current.listeners) == 0 or is_map_key(pending, channel) do
+      {:noreply, state}
+    else
+      wait = Application.get_env(:gateway, :poll_update_ms, 1_000)
+      timer = Process.send_after(self(), {:poll_update, scope, channel}, wait)
+      {:noreply, put_in(state[key][:poll_updates], Map.put(pending, channel, timer))}
+    end
+  end
+
   def handle_cast({:tell, scope, message}, state), do: tell(state, scope, message)
 
   defp publish_to(state, channel, kind) do
@@ -195,6 +213,18 @@ defmodule Intercord.Gateway.LiveFeed do
   end
 
   @impl true
+  def handle_info({:poll_update, scope, channel}, state) do
+    pending = get_in(state, [{:catalog, scope}, :poll_updates]) || %{}
+
+    if is_map_key(pending, channel) do
+      state
+      |> put_in([{:catalog, scope}, :poll_updates], Map.delete(pending, channel))
+      |> tell(scope, {:message, channel, "update"})
+    else
+      {:noreply, state}
+    end
+  end
+
   def handle_info({:timeout, timer, :web_tick}, %{web_tick: %{timer: timer, dirty: dirty}} = state) do
     streams = Map.delete(state, :web_tick)
     readers = for {key, stream} <- streams, {ref, {_, {:web, n}} = reader} <- stream.listeners,

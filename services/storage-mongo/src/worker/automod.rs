@@ -472,10 +472,10 @@ mod tests {
     /// Fields that hold an ID, a number, a choice or a file.
     const NO_TEXT: &str = "accept action actor after archived assignments attachment attachments \
         author before bucket channel color contentType current cursor data digest direct discord_id \
-        duration_seconds emoji event expires generation give guild hoist hours interested invite known limit locked marks \
-        max_age max_uses member mentionAuthor mentions message messages multiple next nonce parent permissions pinned post private profiles \
-        proof reacted replyTo request_id revision role roleIds scoped seat seats session sessions since sort status \
-        tag tags target target_generation thread type visibility with";
+        duration_seconds emoji event expires generation generations give guild hoist hours interested invitable invite known limit locked marks \
+        max_age max_uses member mentionAuthor mentions message messages multiple next nonce parent permissions pinned post present private profiles \
+        proof reacted replyTo request_id revision role roleIcons roleIds scoped seat seats session sessions since sort status \
+        tag tags target target_generation thread type visibility webhook with";
     /// The port test `every_way_to_write_refuses_a_text_and_keeps_nothing_of_it`
     /// sends each of these.
     const CHECKED: &[&str] = &[
@@ -492,13 +492,13 @@ mod tests {
     /// and the names that a person has at Discord.
     const NOT_CHECKED: &str =
         "apply_timeout.reason attachment_upload.filename automod_save.rules ban.reason \
-        create_channel.forum create_channel.name delete_channel.name event_create.details event_update.details forum_post.source icon_set.from icon_set.image icon_set.source join.profile kick.reason \
+        create_channel.forum create_channel.name delete_channel.name emoji_add.name emoji_rename.from emoji_rename.name event_create.details event_update.details forum_post.source icon_set.from icon_set.image icon_set.source join.profile kick.reason \
         move_channel.from move_channel.to poll_vote.answers remove_timeout.reason replace_channels.channels \
-        replace_roles.channels replace_roles.roles resume.profile role_create.name role_move.from \
+        replace_roles.channels replace_roles.roles resume.profile role_create.name role_icon_set.from role_icon_set.image role_icon_set.source role_move.from \
         role_move.to role_update.from role_update.to search.content \
         sync_channel_permissions.from unban.reason update_channel.changes \
         update_channel_permissions.changes update_settings.description update_settings.from \
-        update_settings.name";
+        update_settings.name webhook_create.name webhook_update.changes";
 
     /// A new field fails here until it is in one of the lists.
     #[test]

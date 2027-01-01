@@ -15,6 +15,7 @@ use super::{
     schema::{collection, collections, IndexState},
     search_index::{SEARCH, STEP as MESSAGE_SEARCH},
     text_threads::SOURCES,
+    thread_members::{self, MEMBERS},
     verify::survey::read,
 };
 use crate::{Store, StoreError};
@@ -97,6 +98,14 @@ const STEPS: &[Step] = &[
         required: false,
         oldest_worker: 1,
         collections: &[MENTIONS],
+        repeat: |_| Ok(()),
+        once: |_, _| Ok(()),
+    },
+    Step {
+        name: thread_members::STEP,
+        required: false,
+        oldest_worker: 1,
+        collections: &[MEMBERS],
         repeat: |_| Ok(()),
         once: |_, _| Ok(()),
     },

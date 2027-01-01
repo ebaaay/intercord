@@ -57,7 +57,7 @@ pub(super) const FEATURE: Feature = Feature {
 /// One emoji in the one spelling that is stored. Others for the same emoji,
 /// such as a heart without its variation selector, are accepted and replaced.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-pub(super) struct Emoji(&'static str);
+pub(super) struct Emoji(pub(super) &'static str);
 
 impl Emoji {
     fn parse(raw: &str) -> Option<Self> {

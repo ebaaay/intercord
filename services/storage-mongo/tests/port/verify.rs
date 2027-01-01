@@ -103,6 +103,10 @@ pub fn populate(fixture: &Fixture) -> Port {
     let mut join = proof(&cara, "cara", Some(0));
     join["invite"] = json!(hash("an invite"));
     send(join);
+    // A private thread of a text channel, while everybody may start one.
+    let mut hidden = forum_post("bob", "general", &test_nonce(), "Private", &[], CONTENT);
+    hidden["visibility"] = json!("private");
+    let hidden = send(hidden)["thread"]["id"].clone();
     // Eve leaves, joins again and leaves.
     send(json!({"op":"leave","session":hash("eve")}));
     send(proof(&eve, "eve-2", Some(2)));
@@ -225,6 +229,18 @@ pub fn populate(fixture: &Fixture) -> Port {
         "private",
     ));
 
+    // The owner brings a guest into the private thread and closes invitations.
+    send(
+        json!({"op":"thread_member","session":hash("ann"),"thread":hidden,"member":cara,
+        "generation":1,"present":true,"request_id":"guest"}),
+    );
+    send(
+        json!({"op":"forum_update","session":hash("ann"),"thread":hidden,"invitable":false,
+        "nonce":test_nonce()}),
+    );
+    let hidden = hidden.as_str().unwrap();
+    send(forum_reply("ann", hidden, &test_nonce(), CONTENT));
+
     // One channel is deleted. In the other one, messages are answered, edited
     // and deleted, by their author and by the owner.
     let create = |name: &str| {
@@ -232,6 +248,12 @@ pub fn populate(fixture: &Fixture) -> Port {
         "parent":null,"request_id":name})
     };
     let gone = send(create("gone"))["channel"].clone();
+    let webhook = |channel: &str, name: &str| {
+        json!({"op":"webhook_create","session":hash("ann"),"channel":channel,"name":name,
+        "request_id":name})
+    };
+    // It goes with its channel.
+    send(webhook(gone.as_str().unwrap(), "Short"));
     send(
         json!({"op":"delete_channel","session":hash("ann"),"channel":gone,"name":"gone",
         "request_id":"delete-gone"}),
@@ -297,6 +319,18 @@ pub fn populate(fixture: &Fixture) -> Port {
         send(super::community_icon::set("ann", from, Some(to), to));
     }
 
+    // One emoji is renamed, and another one is removed.
+    let picture = super::custom_emoji::still("one");
+    let add = |name: &str| super::custom_emoji::add("ann", name, &picture, name);
+    let kept = send(add("kept"))["emoji"].clone();
+    let gone = send(add("gone"))["emoji"].clone();
+    for request in [
+        super::custom_emoji::rename("ann", kept.as_str().unwrap(), "kept", "named", "e-1"),
+        super::custom_emoji::remove("ann", gone.as_str().unwrap(), "e-2"),
+    ] {
+        send(request);
+    }
+
     let mut named = proof(&bob, "bob-named", None);
     named["profile"] = json!({"username":"bob.b","global_name":"Bob the Builder"});
     send(named);
@@ -305,6 +339,15 @@ pub fn populate(fixture: &Fixture) -> Port {
     let helper = send(role_create("ann", "Helper", "1"))["role"].clone();
     send(role_update("ann", &helper, json!({"name":"Guide"}), "2"));
     let other = send(role_create("ann", "Other", "3"))["role"].clone();
+    // One gets a picture and then an emoji. The other one's goes with its role.
+    for (role, from, to, request) in [
+        (&helper, None, "guide", "8"),
+        (&helper, Some("guide"), "🎉", "9"),
+        (&other, None, "other", "10"),
+    ] {
+        let role = role["id"].as_str().unwrap();
+        send(super::role_icons::set("ann", role, from, Some(to), request));
+    }
     send(role_delete("ann", &other, "4"));
 
     // The roles change places, and Cara gets one of them and loses it again.
@@ -323,6 +366,17 @@ pub fn populate(fixture: &Fixture) -> Port {
         let rules = json!([super::automod::words(&[word])]);
         send(super::automod::save("ann", revision, word, rules));
     }
+
+    // Two webhooks stay, one of them with another name and channel. One is
+    // deleted.
+    send(webhook("general", "Builds"));
+    let moved = send(webhook("general", "Alerts"))["webhook"].clone();
+    send(
+        json!({"op":"webhook_update","session":hash("ann"),"webhook":moved,"request_id":"moved",
+        "changes":{"name":{"from":"Alerts","to":"Alarms"},"channel":{"from":"general","to":news}}}),
+    );
+    let ended = send(webhook("general", "Ended"))["webhook"].clone();
+    send(json!({"op":"webhook_delete","session":hash("ann"),"webhook":ended,"request_id":"ended"}));
 
     // An event that somebody changed and two look forward to, and one that was cancelled.
     let party = scheduled_events::outside("Party", DateTime::now().timestamp_millis() + 86_400_000);
@@ -526,7 +580,7 @@ fn a_community_in_use_is_sound() {
     unchecked(verify(&fixture), "This community does not exist.");
     assert!(fixture.open(COMMUNITY, "Retro Games"));
     // Nobody has joined yet.
-    assert!(sound(&fixture).starts_with("Checked 8 rows and 0 attachment files."));
+    assert!(sound(&fixture).starts_with("Checked 9 rows and 0 attachment files."));
     let mut port = populate(&fixture);
     let db = fixture.database();
     for collection in collections() {
@@ -710,9 +764,11 @@ fn each_kind_of_damage_is_found() {
             "message_mentions",
             "message_search",
             "ownership_consents",
+            "private_audit_log",
             "proofs",
             "reaction_limits",
             "read_states",
+            "role_icons",
         ];
         // Reactions come and go, so nothing says that all of them are lost.
         // The word index is made anew from the messages.
@@ -748,9 +804,12 @@ fn each_kind_of_damage_is_found() {
                 || found.get_str("event") == Ok("settings_changed")
                 || found.get_str("event") == Ok("channel_changed")
                 || found.get_str("event") == Ok("role_changed")
+                // This webhook went with its channel.
+                || found.get_document("_id").unwrap().get_str("request") == Ok("Short")
                 || found.get_str("event") == Ok("member_role_changed")
                 // A picture that was replaced since. Losing its row is a note.
                 || found.get_str("event") == Ok("icon_changed") && found.is_null("before")
+                || found.get_str("event") == Ok("role_icon_changed") && found.is_null("before")
                 // Only the message counter showed these, before forum numbers
                 // followed the clock.
                 || found.get_str("event") == Ok("reactions_removed")
@@ -1314,7 +1373,7 @@ fn changed_details_are_found() {
     for (name, problem, lost) in [
         (
             "forum_messages",
-            "forum_messages: first messages that are missing: 3",
+            "forum_messages: first messages that are missing: 4",
             &starter as &dyn Fn(&Document) -> bool,
         ),
         (
@@ -1331,7 +1390,7 @@ fn changed_details_are_found() {
         ),
         (
             "members",
-            "forum_threads: threads of an unknown member: 1",
+            "forum_threads: threads of an unknown member: 2",
             &bobs,
         ),
         (
@@ -1657,6 +1716,103 @@ fn changed_details_are_found() {
         created(row) && row.get_document("_id").unwrap().get_str("request") == Ok("keep")
     };
     each("audit", gone, &kept, &set("actorGeneration", 9_i64.into()));
+    // Webhooks, compared with the requests that changed them.
+    {
+        let differs = "webhooks: webhooks that differ from the audit history: 1";
+        each("webhooks", differs, &all, &set("name", "Other".into()));
+        each("webhooks", differs, &all, &set("channel", "help".into()));
+        // The list would send people to the tokens of the wrong member.
+        each(
+            "webhooks",
+            differs,
+            &all,
+            &set("creator", member('b').into()),
+        );
+        // An old row came back, with a name and channel that it once had.
+        let renamed = |row: &Document| row.get_str("name") == Ok("Alarms");
+        each("webhooks", differs, &renamed, &|row| {
+            row.insert("name", "Alerts");
+            row.insert("channel", "general");
+        });
+        let unknown = "webhooks: webhooks by an unknown member: 1";
+        each(
+            "webhooks",
+            unknown,
+            &all,
+            &set("creator", member('z').into()),
+        );
+        let unreadable_hook = "webhooks: rows that the worker cannot read: 1";
+        for (field, value) in [
+            ("name", Bson::from(" ")),
+            ("creator", "x".into()),
+            ("digest", "x".into()),
+            (
+                "digest",
+                Binary {
+                    subtype: BinarySubtype::Generic,
+                    bytes: vec![7; 31],
+                }
+                .into(),
+            ),
+            ("createdAt", 1.into()),
+        ] {
+            each("webhooks", unreadable_hook, &all, &set(field, value));
+        }
+        let full = "webhooks: channels with more than 15 webhooks: 1";
+        spoil(&fixture, &db, "webhooks", full, |rows| {
+            for n in 0..15 {
+                let mut another = rows[0].clone();
+                set_key("webhook", &format!("webhook-{n:032x}"))(&mut another);
+                rows.push(another);
+            }
+        });
+        let missing = "webhooks: webhooks that are missing: 2";
+        spoil(&fixture, &db, "webhooks", missing, |rows| rows.clear());
+        let hooks = db.collection::<Document>("audit");
+        let hooked = |action: &str| {
+            let row = hooks.find_one(doc! {"event":"webhook_changed","action":action});
+            row.run().checked().unwrap()
+        };
+        let ended = hooked("deleted").get_str("target").unwrap().to_owned();
+        spoil(
+            &fixture,
+            &db,
+            "webhooks",
+            "webhooks: webhooks that were deleted: 1",
+            |rows| {
+                let mut back = rows[0].clone();
+                set_key("webhook", &ended)(&mut back);
+                rows.push(back);
+            },
+        );
+        let lost = "audit: changes of webhooks that are missing: 1";
+        spoil(&fixture, &db, "audit", lost, |rows| {
+            rows.retain(|row| row.get_document("_id").unwrap().get_str("request") != Ok("Builds"));
+        });
+        // Only a renewal is left of a webhook that works. It was not deleted.
+        let builds = |row: &Document| {
+            row.get_str("event") == Ok("webhook_changed")
+                && row.get_document("_id").unwrap().get_str("request") == Ok("Builds")
+        };
+        each("audit", lost, &builds, &|row| {
+            row.insert("action", "renewed");
+            row.insert("before", row.get("after").unwrap().clone());
+        });
+        let gone = hooks.find_one(doc! {"event":"webhook_changed","_id.request":"Short"});
+        let gone = gone.run().checked().unwrap();
+        let row = gone.get_document("after").unwrap();
+        let left = doc! {"_id":{"origin":ORIGIN,"community":COMMUNITY,
+            "webhook":gone.get_str("target").unwrap()},
+        "channel":row.get_str("channel").unwrap(),"name":"Short",
+        "digest":Binary { subtype: BinarySubtype::Generic, bytes: vec![7; 32] },
+        "creator":member('a'),"createdAt":DateTime::now()};
+        let rows = db.collection::<Document>("webhooks");
+        rows.insert_one(&left).run().checked();
+        assert!(sound(&fixture).contains("Note webhooks: webhooks that an older worker left"));
+        let left = doc! {"_id":left.get("_id")};
+        assert_eq!(rows.delete_one(left).run().checked().deleted_count, 1);
+    }
+
     let differs = "bans: bans that differ from their receipt";
     each("bans", differs, &all, &set("actor", member('c').into()));
     each("bans", differs, &all, &set("reason", "other".into()));
