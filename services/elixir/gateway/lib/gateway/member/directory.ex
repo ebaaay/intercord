@@ -71,6 +71,7 @@ defmodule Intercord.Gateway.Member.Directory do
       metadata = if policy.message_mentions, do: Map.put(metadata, :memberMentions, %{version: 1}), else: metadata
       metadata = if policy.mention_counts, do: Map.put(metadata, :memberMentionCounts, %{version: 1}), else: metadata
       metadata = if policy.message_polls, do: Map.put(metadata, :memberPolls, %{version: 1}), else: metadata
+      metadata = if policy.private_threads, do: Map.put(metadata, :privateThreads, %{version: 1}), else: metadata
       metadata = if policy.message_pins, do: Map.put(metadata, :memberPins, %{version: 1}), else: metadata
 
       metadata =
@@ -206,6 +207,8 @@ defmodule Intercord.Gateway.Member.Directory do
              true <- not Map.has_key?(reply, "messagePolls") or
                        (reply["messagePolls"] === 1 and reply["messageActions"] === 1),
              true <- Map.get(reply, "mentionCounts", 1) === 1,
+             # A worker can have threads in text channels without private ones.
+             true <- match?(%{"version" => 1}, Map.get(reply, "textThreads", %{"version" => 1})),
              true <- not Map.has_key?(reply, "messagePins") or
                        (reply["messagePins"] === 1 and Map.has_key?(reply, "messageActions")),
              # Reactions are part of the pages that came with message actions.
@@ -229,6 +232,7 @@ defmodule Intercord.Gateway.Member.Directory do
              message_search: Map.has_key?(reply, "messageSearch"),
              message_pins: reply["messagePins"] === 1,
              message_polls: reply["messagePolls"] === 1,
+             private_threads: match?(%{"private" => 1}, reply["textThreads"]),
              message_mentions: reply["messageMentions"] === 1,
              mention_counts: reply["mentionCounts"] === 1,
              message_actions: Map.has_key?(reply, "messageActions"),

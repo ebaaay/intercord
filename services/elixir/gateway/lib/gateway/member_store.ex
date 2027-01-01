@@ -71,6 +71,9 @@ defmodule Intercord.Gateway.MemberStore do
 
   def polls?, do: :persistent_term.get({__MODULE__, :polls}, :unknown)
 
+  @doc "Whether the worker keeps private threads in text channels. `:unknown` as for pins."
+  def private_threads?, do: :persistent_term.get({__MODULE__, :private_threads}, :unknown)
+
   def message_mentions?, do: :persistent_term.get({__MODULE__, :message_mentions}, :unknown)
   def mention_counts?, do: :persistent_term.get({__MODULE__, :mention_counts}, :unknown)
 
@@ -226,6 +229,7 @@ defmodule Intercord.Gateway.MemberStore do
     :persistent_term.erase({__MODULE__, :community_icon})
     :persistent_term.erase({__MODULE__, :pins})
     :persistent_term.erase({__MODULE__, :polls})
+    :persistent_term.erase({__MODULE__, :private_threads})
     :persistent_term.erase({__MODULE__, :message_mentions})
     :persistent_term.erase({__MODULE__, :mention_counts})
     Process.flag(:trap_exit, true)
@@ -401,6 +405,7 @@ defmodule Intercord.Gateway.MemberStore do
         :persistent_term.put({__MODULE__, :community_icon}, ping["communityIcon"] === 1)
         :persistent_term.put({__MODULE__, :pins}, ping["messagePins"] === 1 and ping["messageActions"] === 1)
         :persistent_term.put({__MODULE__, :polls}, ping["messagePolls"] === 1 and ping["messageActions"] === 1)
+        :persistent_term.put({__MODULE__, :private_threads}, match?(%{"version" => 1, "private" => 1}, ping["textThreads"]))
         :persistent_term.put({__MODULE__, :message_mentions}, ping["messageMentions"] === 1)
         :persistent_term.put({__MODULE__, :mention_counts}, ping["mentionCounts"] === 1)
         {:noreply, next(%{state | deadlines: ping["deadlines"] == 1, told: nil})}
@@ -496,6 +501,7 @@ defmodule Intercord.Gateway.MemberStore do
     :persistent_term.erase({__MODULE__, :community_icon})
     :persistent_term.erase({__MODULE__, :pins})
     :persistent_term.erase({__MODULE__, :polls})
+    :persistent_term.erase({__MODULE__, :private_threads})
     :persistent_term.erase({__MODULE__, :message_mentions})
     :persistent_term.erase({__MODULE__, :mention_counts})
     if state.port && Port.info(state.port), do: Port.close(state.port)
