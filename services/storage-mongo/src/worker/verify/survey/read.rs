@@ -1080,14 +1080,24 @@ pub(in crate::worker) fn forum_nonces(survey: &mut Survey<'_>, row: &Document) -
                 .map(serde_json::from_value)
                 .transpose()
                 .map_err(|_| corrupt())?;
-            let hashed = |visibility| {
-                let invitable = state.invitable;
-                forum::post_hash(target, content, &tags, title, visibility, source, invitable)
+            // The request may leave the minutes out.
+            let hashed = |visibility, minutes| {
+                let (tags, invitable) = (&tags, state.invitable);
+                forum::post_hash(
+                    target, content, tags, title, visibility, source, invitable, minutes,
+                )
             };
             answered(survey, ForumWrite::Post { thread }, &response["starter"])?;
             match response["thread"]["visibility"].as_str() {
-                Some("private") => vec![hashed(Some(Visibility::Private))?],
-                _ => vec![hashed(Some(Visibility::Public))?, hashed(None)?],
+                Some("private") => vec![
+                    hashed(Some(Visibility::Private), None)?,
+                    hashed(Some(Visibility::Private), state.auto_archive)?,
+                ],
+                _ => vec![
+                    hashed(Some(Visibility::Public), None)?,
+                    hashed(Some(Visibility::Public), state.auto_archive)?,
+                    hashed(None, None)?,
+                ],
             }
         }
         "reply" => {
@@ -1113,10 +1123,14 @@ pub(in crate::worker) fn forum_nonces(survey: &mut Survey<'_>, row: &Document) -
                     value(2, state.locked),
                     value(4, state.archived),
                     state.invitable.filter(|_| sent & 8 != 0),
+                    state.auto_archive.filter(|_| sent & 16 != 0),
                 )
             };
-            let most = if state.invitable.is_some() { 16 } else { 8 };
-            (1..most).map(hashed).collect::<MongoResult<_>>()?
+            let has = 7
+                | u8::from(state.invitable.is_some()) << 3
+                | u8::from(state.auto_archive.is_some()) << 4;
+            let possible = (1..32).filter(|sent| sent & !has == 0);
+            possible.map(hashed).collect::<MongoResult<_>>()?
         }
         _ => return Err(corrupt()),
     };

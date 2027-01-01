@@ -331,6 +331,10 @@ impl Host<'_> {
         self.store.offers_search()
     }
 
+    pub(super) fn offers_auto_archive(&self) -> bool {
+        self.store.offers_auto_archive()
+    }
+
     pub(super) fn settings(&self) -> Result<CommunitySettings, StoreError> {
         self.store.settings()
     }

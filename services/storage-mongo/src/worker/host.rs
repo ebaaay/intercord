@@ -43,6 +43,10 @@ impl PublicCommand for Ping {
         if host.offers_search() {
             reply["messageSearch"] = json!(1);
         }
+        // Not before `--upgrade`, before which no thread closes by itself.
+        if host.offers_auto_archive() {
+            reply["textThreads"]["autoArchive"] = json!(1);
+        }
         Ok(reply)
     }
 }
