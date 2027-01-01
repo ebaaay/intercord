@@ -99,9 +99,8 @@ defmodule Intercord.Gateway.VoiceLeases do
   end
 
   @doc """
-  The worker does not know this digest. If it is the newest one here, the worker
-  has restarted and the sign-in is over. A replaced one can be long out of use,
-  and ends nothing.
+  The worker does not know this digest. If it is the newest one here, the sign-in
+  is over. A replaced one can be long out of use, and ends nothing.
   """
   def revoke_unknown(scope, session, now \\ System.system_time(:millisecond)) do
     call({:revoke_unknown, scope, session, now})

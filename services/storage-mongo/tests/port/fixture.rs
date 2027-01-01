@@ -398,6 +398,24 @@ impl Fixture {
         ended.run().checked();
     }
 
+    /// Let the server's log go on at a later time, as if its clock had been set
+    /// back since. The next write has that time.
+    pub fn advance_time(&self, time: mongodb::bson::Timestamp) {
+        // Only this role may name a time that no server has signed.
+        let password = random();
+        let setup = client(&self.setup).database("admin");
+        let user = doc! {"createUser":"clock","pwd":&password,"roles":["__system"]};
+        setup.run_command(user).run().checked();
+        let uri = self.setup.split_once('@').unwrap().1;
+        let admin = client(&format!("mongodb://clock:{password}@{uri}")).database("admin");
+        let unsigned = doc! {"hash": mongodb::bson::Binary {
+        subtype: mongodb::bson::spec::BinarySubtype::Generic, bytes: vec![0; 20] },
+        "keyId": 0_i64};
+        let note = doc! {"appendOplogNote": 1, "data": {"note": "time"},
+        "$clusterTime": {"clusterTime": time, "signature": unsigned}};
+        admin.run_command(note).run().checked();
+    }
+
     pub fn fail_point(&self, name: &str, mode: impl Into<Bson>, data: Document) {
         client(&self.faults)
             .database("admin")

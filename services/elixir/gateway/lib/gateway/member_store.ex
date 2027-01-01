@@ -12,7 +12,7 @@ defmodule Intercord.Gateway.MemberStore do
 
   @timeout 5_000
   # The worker answers by the deadline that it was given. Giving it up ends
-  # every session, so allow for a busy machine.
+  # every call and refuses all others meanwhile, so allow for a busy machine.
   @grace 2_000
   # The caller waits longer than that, so that it hears what happened.
   @call_timeout @timeout + @grace + 1_000
