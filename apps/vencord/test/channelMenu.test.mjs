@@ -16,7 +16,7 @@ function fixture(preferences = {}, i18n) {
     const stub = () => {};
     const host = {
         i18n,
-        findComponentByCodeLazy: stub, findExportedComponentLazy: stub, findCssClassesLazy: () => ({ modeUnreadImportant: "unread" }),
+        useCallIn: stub, findComponentByCodeLazy: stub, findExportedComponentLazy: stub, findCssClassesLazy: () => ({ modeUnreadImportant: "unread" }),
         findByCodeLazy: key => key.includes("GUILD_TEXT") ? channel => channel : stub,
         classes: (...names) => names.filter(Boolean).join(" "), getIntlMessageFromHash: key => key,
         useMemo: make => make(), useRef: stub, useState: value => [value], useLayoutEffect: stub,

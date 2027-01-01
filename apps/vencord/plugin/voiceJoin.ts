@@ -7,6 +7,8 @@ import type { VoiceCallState, VoicePlace } from "./voiceCall";
 import { inDiscordCall } from "./voiceScreen";
 import type { VoiceSeat } from "./voiceSignal";
 
+/** Only the desktop app can open the socket of a call. */
+export const canCall = !!voice;
 export const discordCallRunning = () => !!SelectedChannelStore.getVoiceChannelId();
 
 let watching = false;
@@ -38,4 +40,17 @@ const noCall = () => undefined;
 export function useVoiceCall(): VoiceCallState & { place: VoicePlace; } | undefined {
     const state = React.useSyncExternalStore(voice?.subscribe ?? none, voice?.snapshot ?? noCall);
     return state?.place && { ...state, place: state.place };
+}
+
+type Call = NonNullable<ReturnType<typeof useVoiceCall>>;
+const callIn = (call: Call | undefined, accountId: string, address: string) =>
+    call && call.place.accountId === accountId && call.place.address === address ? call : undefined;
+
+/** The same, if the call is in this community. Redraws its caller for everyone who speaks, so use it low in a view. */
+export const useCallIn = (accountId: string, address: string) => callIn(useVoiceCall(), accountId, address);
+
+/** For a click, without following the call. */
+export function inChannel(accountId: string, address: string, channelId: string) {
+    const state = voice?.snapshot();
+    return !!state?.place && state.phase !== "idle" && !!callIn({ ...state, place: state.place }, accountId, address) && state.place.channelId === channelId;
 }

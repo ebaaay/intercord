@@ -79,3 +79,61 @@
     outline: 2px solid var(--__adaptive-focus-ring-color, var(--border-focus));
     outline-offset: 2px;
 }
+
+.ic-voice-view {
+    display: grid;
+    gap: 16px;
+    align-content: center;
+    justify-items: center;
+    flex: 1;
+    padding: 16px;
+    color: var(--text-default);
+    text-align: center;
+}
+
+.ic-voice-view .ic-voice-controls {
+    width: 240px;
+}
+
+.ic-voice-people {
+    margin: 0;
+    padding: 0 8px 4px 36px;
+    list-style: none;
+    text-align: start;
+}
+
+.ic-voice-view .ic-voice-people {
+    width: min(100%, 320px);
+    padding: 0;
+    overflow-y: auto;
+}
+
+.ic-voice-people li {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: 32px;
+    color: var(--interactive-text-default);
+    font-size: 14px;
+}
+
+.ic-voice-people bdi {
+    flex: 1;
+}
+
+.ic-voice-avatar {
+    display: grid;
+    flex-shrink: 0;
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    background: var(--background-mod-normal);
+}
+
+.ic-voice-speaking .ic-voice-avatar {
+    box-shadow: 0 0 0 2px var(--status-speaking, #23a55a);
+}
+
+.ic-voice-speaking bdi {
+    color: var(--interactive-text-hover);
+}

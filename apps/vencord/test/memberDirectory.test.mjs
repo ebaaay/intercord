@@ -426,7 +426,7 @@ test("two hosts with the same IDs keep separate directories", async () => {
 const stub = () => {};
 const React = { createElement: (type, props, ...children) => ({ type, ...props, children }) };
 const host = {
-    default: stub, React, classes: () => "", findComponentByCodeLazy: key => key, findByCodeLazy: () => () => ({}),
+    default: stub, React, classes: () => "", useCallIn: stub, findComponentByCodeLazy: key => key, findByCodeLazy: () => () => ({}),
     findCssClassesLazy: () => ({}), findExportedComponentLazy: name => name, useMemo: make => make(), useCallback: run => run,
     useRef: () => ({}), useState: value => [value, stub], useLayoutEffect: stub, useStateFromStores: () => false,
     useRowNavigator: () => ({ containerProps: { ref: {} } }), useKeptFocus: stub
