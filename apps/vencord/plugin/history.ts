@@ -30,6 +30,7 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
     const [addRefused, setAddRefused] = useState(false);
     const shown = useMemo(() => applyWishes(messages, wished), [messages, wished]);
     const expanded = useRef(false);
+    const openEdits = useRef(0);
     const viewOpen = useRef(false);
     const pollNow = useRef<() => void>(() => {});
     const memberMode = useRef(false);
@@ -68,6 +69,8 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
         let queued = false;
         // A read was due while the client was hidden.
         let missed = false;
+        // The host no longer knows the place of the oldest row.
+        let restart = false;
         let streaming = !session && !!live && !!liveDelivery;
         let webHealthy = false;
         let stopWeb: (() => void) | undefined;
@@ -139,6 +142,8 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
                     refreshDirectory.current();
                     return;
                 }
+                // New messages must not push out a row whose text is being changed.
+                const keepRows = expanded.current || openEdits.current > 0 && !restart;
                 let resetMemberHistory = false;
                 if (!Array.isArray(result)) {
                     memberMode.current = true;
@@ -148,13 +153,13 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
                     // Reset to the refreshed page and keep its cursor usable.
                     resetMemberHistory = result.nextCursor === null || !!result.changes?.reset ||
                         memberHistoryRefreshHasGap(loaded.current ?? [], page);
-                    if (!expanded.current || resetMemberHistory) {
+                    if (!keepRows || resetMemberHistory) {
                         pageCursor.current = result.nextCursor;
                         if (expanded.current) setOlder(result.nextCursor === null ? "end" : "idle");
                     }
                 }
                 // The server returns a complete recent page, including edits and deletions.
-                const keepOlder = expanded.current && !resetMemberHistory &&
+                const keepOlder = keepRows && !resetMemberHistory &&
                     (Array.isArray(result) || result.nextCursor !== null);
                 const changes = Array.isArray(result) ? undefined : result.changes;
                 if (changes) {
@@ -165,6 +170,7 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
                 }
                 wishes.dropDone();
                 setMessages(old => refreshHistory(changes ? applyHistoryChanges(old, changes) : old, page, keepOlder));
+                restart = false;
                 setOffline(false);
                 success = true;
                 if (!Array.isArray(result)) alerts?.page(channel.id, page);
@@ -205,6 +211,7 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
                     if (pageCursor.current !== cursor) return failOlder();
                     // It is lost, so go on from the newest page.
                     expanded.current = false;
+                    restart = true;
                     setOlder("restarted");
                     poll();
                     return;
@@ -447,6 +454,12 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
             throw error;
         }
     }
+    // Until the editor closes, the loaded range only grows, as after loading older
+    // messages. The host still says which of its messages were edited or deleted.
+    function holdRows() {
+        openEdits.current++;
+        return () => { openEdits.current--; };
+    }
     function edit(message: Message, content: string) {
         return sync.write(
             () => session ? attempt(["edit", message.id, content, message.editedAt], async nonce =>
@@ -530,7 +543,7 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
         confirmDeleted();
     }
     return {
-        messages: shown, offline, refresh, addRefused, older, loadOlder, authors: pageAuthors, canManage, pinState, canPoll,
+        messages: shown, offline, refresh, addRefused, older, loadOlder, holdRows, authors: pageAuthors, canManage, pinState, canPoll,
         send: guardHistoryWrite(viewOpen, send),
         edit: guardHistoryWrite(viewOpen, edit),
         react: guardHistoryWrite(viewOpen, react),
