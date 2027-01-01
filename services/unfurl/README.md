@@ -2,7 +2,7 @@
 
 `intercord-unfurl` turns one link into a title, a description, a site name and the bytes of a preview image. It is a separate process because it connects to sites that strangers choose. It has no database, secrets or member data. It learns the link and nothing about who posted it.
 
-**It is off, and nothing calls it yet.** The gateway will do so in a later change. With previews on, the host contacts every linked site and shows it the host's IP address.
+**It is off, and no message uses it yet.** The gateway can ask it for a preview, and messages will do so in a later change. With previews on, the host contacts every linked site and shows it the host's IP address.
 
 ## What it refuses
 
@@ -67,6 +67,20 @@ The socket belongs to the group `intercord`. The first line creates it, or does 
 Replace `192.0.2.53` with a public DNS server you trust. It sees the names of linked sites. A local or private server does not work, because the unit blocks those addresses.
 
 `systemctl enable --now intercord-unfurl.socket` turns it on. Only root and the `intercord` group can use `/run/intercord-unfurl.sock`. systemd starts one process for each request, four at most, under a user of its own.
+
+Then set `INTERCORD_UNFURL_SOCKET=/run/intercord-unfurl.sock` for the gateway and restart it. Without this setting the gateway never connects. **Setting it means that your host contacts the sites that members link to, and that each of them sees your host's IP address.** Leave it out if that address should stay unknown, for example behind a tunnel.
+
+[The gateway](../elixir/gateway/lib/gateway/link_previews.ex) limits what this costs:
+
+| Limit | Value |
+| --- | --- |
+| Links at once | 3, with 8 more waiting for at most 8 seconds |
+| Links at once for one member | 1 |
+| One link, with its thumbnail | 12 seconds |
+| Answers kept in memory | 256, with 8 MiB of thumbnails |
+| Kept for | 1 hour, or 5 minutes for a failure or a missing thumbnail |
+
+It asks a site once for a link that is posted many times while the answer is kept. It writes no link and no text of a page to its log. An image needs the [thumbnail service](../media/README.md) too. Without it, previews have only text.
 
 The [unit](../../deploy/intercord-unfurl@.service) blocks the same address ranges in the kernel. Some containers cannot do that. systemd then starts the service anyway and logs that the system "does not support BPF/cgroup firewalling". Do not turn previews on there without another firewall.
 
