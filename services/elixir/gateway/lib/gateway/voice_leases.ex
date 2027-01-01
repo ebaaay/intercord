@@ -119,7 +119,7 @@ defmodule Intercord.Gateway.VoiceLeases do
   before `at` for any other seat has ended. This process reads `at` together
   with the seats, so no seat can come and go unseen in between. Monitor the
   returned process: if it stops, every seat has ended and the subscriber must
-  subscribe again.
+  subscribe again. A process that is subscribed already gets a new snapshot only.
   """
   def subscribe(scope), do: call({:subscribe, scope})
 
@@ -315,7 +315,8 @@ defmodule Intercord.Gateway.VoiceLeases do
   def handle_call({:subscribe, scope}, {pid, _}, state) do
     now = System.system_time(:millisecond)
     live = Enum.filter(state.leases, fn {_, lease} -> lease.scope == scope end)
-    state = put_in(state.subscribers[Process.monitor(pid)], {scope, pid})
+    known? = Enum.any?(state.subscribers, fn {_, subscriber} -> subscriber == {scope, pid} end)
+    state = if known?, do: state, else: put_in(state.subscribers[Process.monitor(pid)], {scope, pid})
     {:reply, {:ok, %{at: now, seats: seats(live)}, self()}, state}
   end
 
