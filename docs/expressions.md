@@ -66,3 +66,27 @@ A role can have a picture or one Unicode emoji, never both. The storage worker
 - Whoever may rename the role can change its icon, as the worker decides, before
   and after the picture is cleaned. An unknown role answers 404 with code 10011.
 - `memberRoleIcons` in the metadata has the same form as `memberEmoji`.
+
+## In the desktop client
+
+- **When.** Only with `memberDiscordApi`, `memberMentions` and `memberEmoji` or
+  `memberRoleIcons` in the metadata. Without them nothing changes.
+- **Messages** hold `<:name:id>`. An emoji in the community's list is drawn, large
+  in a message of at most 30 emoji and nothing else. Any other one shows `:name:`,
+  and its ID is not asked for. Nothing is loaded from Discord.
+- **Writing.** The message box shows `:name:` and sends the ID. A later emoji with
+  the same name is `:name~1:`, as in Discord, and so is one whose name a Unicode
+  emoji has.
+- **Pictures** load once they are on the screen, through the main process and with
+  the member's session. At most four load at once and, after the first eight, about
+  seven a second, because a host allows each client about 20 requests a second for
+  everything together. After a 429 all of them wait for the time that it names.
+  The app takes only a still PNG or JPEG of at most 256 KiB and 512 pixels, and an
+  icon only if it has the hash in its name. Pictures stay in memory by their ID or
+  hash, at most about 12 MiB, until the community is closed or the sign-in or
+  account changes.
+- **The list** is read at the start, after each notice and own change, when the
+  window is shown again, and after an unclear answer.
+- **Uploads** are drawn again at 128 pixels or less before they leave the computer.
+- **Not there:** animated emoji, custom emoji as reactions, which the host does not
+  take, emoji of other communities, and custom emoji in the text boxes of forums.

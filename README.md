@@ -35,7 +35,7 @@ An operator can instead run the gateway for one community with individual member
 
 This is not ready for general use. The project has not chosen the sign-in service's address, so ordinary desktop builds cannot sign in. The [hosting guide](docs/self-hosting.md) goes from an empty Debian machine to the first message, but you need a desktop build with your sign-in service's [address set](apps/vencord/README.md#member-sign-in). Member sign-in is desktop only.
 
-Voice calls work in the desktop app if the operator of a community has [set them up](docs/voice-turn.md#switch-voice-on). The host can hear them. No public community offers them yet. The [link preview fetcher](services/unfurl) is a separate program that is not part of a working feature. The [thumbnail maker](services/media) is installed with a [community host](deploy/host/README.md), for the picture of the community, and for custom emoji, role icons and thumbnails of attachments, which the client does not show yet. See the [roadmap](docs/compatibility-roadmap.md) for the remaining work.
+Voice calls work in the desktop app if the operator of a community has [set them up](docs/voice-turn.md#switch-voice-on). The host can hear them. No public community offers them yet. The [link preview fetcher](services/unfurl) is a separate program that is not part of a working feature. The [thumbnail maker](services/media) is installed with a [community host](deploy/host/README.md), for the picture of the community, custom emoji, role icons and thumbnails of attachments. No client shows these thumbnails yet. See the [roadmap](docs/compatibility-roadmap.md) for the remaining work.
 
 ## Try the sample community
 

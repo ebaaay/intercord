@@ -25,6 +25,7 @@ export const required = [
   "member-ownership",
   "member-host-restart",
   "member-icon",
+  "member-expressions",
   "member-media",
   "member-voice",
   "discord-return",
