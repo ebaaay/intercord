@@ -48,6 +48,7 @@ interface Head {
     can: DirectoryRights;
     catalogRevision?: number;
     timedOutUntil?: number;
+    banner?: string | null;
     roles: Role[];
     categories: Category[];
     channels: Channel[];
@@ -226,6 +227,8 @@ function parseHead(value: unknown): Head {
         ownerId: memberId(doc.owner), can, roles, categories,
         // Missing unless this member is timed out, and from older hosts.
         ...doc.timedOutUntil !== undefined && { timedOutUntil: whole(doc.timedOutUntil, 1, LAST_DATE) },
+        // Only from hosts with a banner. Null while there is none.
+        ...doc.banner !== undefined && { banner: doc.banner === null || iconHash(doc.banner) ? doc.banner : invalid("banner") },
         // Needed to save roles.
         ...can.manageRoles && { catalogRevision: whole(doc.revision, 0, Number.MAX_SAFE_INTEGER) },
         channels: listed.filter(item => item.type !== "category" && kinds.has(item.type)).map(item => parseChannel(item, names))
@@ -320,10 +323,10 @@ export function projectDirectory({ head, latest, members }: DirectoryState): Dir
     }).sort((a, b) => a.id < b.id ? -1 : 1);
     unique(people.filter(person => person.discordId), person => person.discordId);
     if (!people.some(person => person.id === head.ownerId)) invalid("owner");
-    const { ownerId, can, roles, categories, catalogRevision, timedOutUntil } = head;
+    const { ownerId, can, roles, categories, catalogRevision, timedOutUntil, banner } = head;
     return {
         ownerId, can, roles, categories, members: people, ...catalogRevision !== undefined && { catalogRevision },
-        ...timedOutUntil !== undefined && { timedOutUntil },
+        ...timedOutUntil !== undefined && { timedOutUntil }, ...banner !== undefined && { banner },
         channels: head.channels.map(channel => {
             const message = latest.get(channel.id);
             return message ? { ...channel, latestMessageId: message } : channel;

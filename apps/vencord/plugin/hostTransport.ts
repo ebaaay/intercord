@@ -1,6 +1,6 @@
 // The native process's own HTTPS and WebSocket transport. Nothing here takes a
 // proxy, cookie, redirect, shared agent or address from a host or a renderer.
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import dns from "node:dns";
 import type { ClientRequest } from "node:http";
 import https from "node:https";
@@ -16,7 +16,7 @@ import { autoModTextWrite, parseAutoModBlock } from "./autoModBlock";
 import { parseRateLimit, RateLimitedResponse, UntimedLimitResponse } from "./rateLimit";
 import type { Transfer } from "./uploads";
 import { record } from "./validation";
-import { MAX_PICTURE_BYTES, MAX_PICTURE_SIDE } from "./expressions";
+import { MAX_LARGE_BYTES, MAX_PICTURE_BYTES, MAX_PICTURE_SIDE, MAX_STICKER_SIDE } from "./expressions";
 import { imagePreviewSize } from "./imagePreview";
 
 export const TIMEOUT_MS = 5000;
@@ -109,19 +109,39 @@ function sendPieces(request: ClientRequest, body: Buffer, moved: Transfer["moved
     next();
 }
 
-// A member's emoji or role icon. The name of an icon is its hash.
-const picturePath = /^\/v1\/communities\/[^/]+\/(?:emojis\/[0-9]+|role-icons\/[^/]+\/([0-9a-f]{32}))$/;
-function picture(bytes: Buffer, type: string | undefined, hash: string | undefined) {
-    if (type !== "image/png" && type !== "image/jpeg" || bytes.length > MAX_PICTURE_BYTES ||
+// A member's emoji, sticker, role icon or banner. The name of the last two is a hash.
+const picturePath = /^\/v1\/communities\/[^/]+\/(?:emojis\/[0-9]+|(stickers)\/[0-9]+|(?:(banner)|role-icons\/[^/]+)\/([0-9a-f]{32}))$/;
+function picture(bytes: Buffer, type: string | undefined, [, sticker, banner, hash]: RegExpExecArray) {
+    if (type !== "image/png" && type !== "image/jpeg" || bytes.length > (sticker || banner ? MAX_LARGE_BYTES : MAX_PICTURE_BYTES) ||
         hash && createHash("sha256").update(bytes).digest("hex").slice(0, 32) !== hash) throw new Error("Invalid picture");
     const { width, height } = imagePreviewSize(bytes, type);
-    if (width > MAX_PICTURE_SIDE || height > MAX_PICTURE_SIDE) throw new Error("Invalid picture");
+    const side = sticker ? MAX_STICKER_SIDE : MAX_PICTURE_SIDE;
+    if (width > side || height > side) throw new Error("Invalid picture");
     return { type, data: bytes.toString("base64") };
 }
 
-const newEmoji = ({ method, path }: https.RequestOptions) => method === "POST" && /^\/api\/v10\/guilds\/[0-9]+\/emojis$/.test(path ?? "");
+const newExpression = ({ method, path }: { method?: string; path?: string | null; }) =>
+    method === "POST" ? /^\/api\/v10\/guilds\/[0-9]+\/(emojis|stickers)$/.exec(path ?? "")?.[1] : undefined;
 
-export function requestJson(options: https.RequestOptions, signal: AbortSignal, maxBytes: number, body?: string, token?: string, member = false,
+// JSON, except for a new sticker, which Discord takes as a form. Its fields were
+// checked before: a text has no line break, so none can end its part.
+export function encodeBody({ method, path, body }: { method: string; path: string; body?: object; }) {
+    if (!body || newExpression({ method, path }) !== "stickers") {
+        const text = JSON.stringify(body);
+        return text === undefined ? undefined : { type: "application/json", content: text };
+    }
+    const boundary = "intercord-" + randomUUID(), { file, ...words } = body as Record<string, string>;
+    const part = (name: string, more = "") => `--${boundary}\r\nContent-Disposition: form-data; name="${name}"${more}\r\n\r\n`;
+    return {
+        type: "multipart/form-data; boundary=" + boundary,
+        content: Buffer.concat([
+            ...Object.entries(words).map(([name, value]) => Buffer.from(part(name) + value + "\r\n")),
+            Buffer.from(part("file", '; filename="sticker.png"\r\nContent-Type: image/png')), Buffer.from(file, "base64"), Buffer.from(`\r\n--${boundary}--\r\n`)
+        ])
+    };
+}
+
+export function requestJson(options: https.RequestOptions, signal: AbortSignal, maxBytes: number, body?: string | Buffer, token?: string, member = false,
     moved?: Transfer["moved"]) {
     return new Promise<unknown>((resolve, reject) => {
         const fail = () => reject(new UnavailableResponse(signal.aborted ? "Community request timed out" : "Could not reach a public HTTPS host"));
@@ -156,10 +176,10 @@ export function requestJson(options: https.RequestOptions, signal: AbortSignal, 
                     new InvalidResponse("Unexpected HTTP status 422")));
                 return;
             }
-            const adding = member && !!token && newEmoji(options);
+            const adding = member && !!token && newExpression(options);
             // Discord's answer if there is no free place. Only its number counts.
             if (adding && response.statusCode === 400) {
-                void smallAnswer(response).then(doc => reject(record(doc) && doc.code === 30008 ? new FullResponse() : new BadRequestResponse()));
+                void smallAnswer(response).then(doc => reject(record(doc) && doc.code === (adding === "emojis" ? 30008 : 30039) ? new FullResponse() : new BadRequestResponse()));
                 return;
             }
             // Discord's numbers for too few channels. Only they count.
@@ -201,7 +221,7 @@ export function requestJson(options: https.RequestOptions, signal: AbortSignal, 
             content.on("end", () => {
                 try {
                     const pictured = member && token && options.method === "GET" && picturePath.exec(options.path ?? "");
-                    if (pictured) return resolve(picture(Buffer.concat(chunks), response.headers["content-type"], pictured[1]));
+                    if (pictured) return resolve(picture(Buffer.concat(chunks), response.headers["content-type"], pictured));
                     const json = new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks));
                     const doc = JSON.parse(json);
                     // A misconfigured operator might echo authorization data.

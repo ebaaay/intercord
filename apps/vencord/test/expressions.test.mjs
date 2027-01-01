@@ -1,67 +1,16 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { EventEmitter } from "node:events";
-import https from "node:https";
-import { registerHooks } from "node:module";
-import { Readable } from "node:stream";
 import test from "node:test";
-import { setImmediate } from "node:timers/promises";
 
+import {
+    alice, answering, BadRequestResponse, base, fail, ForbiddenResponse, FullResponse, guild, guildId, id, NotFoundResponse, origin, picture, RateLimitedResponse,
+    readMemberDirectory, resolveCommunity, send, signedIn, TooLargeResponse, UnauthorizedResponse, UnreadyResponse, UntimedLimitResponse
+} from "./expressionsFixture.mjs";
 import { directoryHost, everyone } from "./memberDirectoryHost.mjs";
 
-const hooks = registerHooks({ resolve: (name, context, next) => next(context.parentURL?.includes("/vencord/plugin/") && /^\.\/\w+$/.test(name) ? name + ".ts" : name, context) });
-const { createDesktopMembership } = await import("../plugin/desktopMembership.ts");
-const { BadRequestResponse, ForbiddenResponse, FullResponse, NotFoundResponse, TooLargeResponse, UnauthorizedResponse, UnreadyResponse } = await import("../plugin/chat.ts");
-const { RateLimitedResponse, UntimedLimitResponse } = await import("../plugin/rateLimit.ts");
-const { requestJson } = await import("../plugin/hostTransport.ts");
-const { resolveCommunity } = await import("../plugin/discover.ts");
-const { readMemberDirectory } = await import("../plugin/memberDirectory.ts");
-hooks.deregister();
-
-const origin = "https://intercord.test", id = "retro", base = "/v1/communities/" + id;
-const alice = "m_" + "A".repeat(43), credential = "c".repeat(43), visit = "00000000-0000-4000-8000-000000000001";
-const guildId = "123456789012345678", guild = "/api/v10/guilds/" + guildId, png = "data:image/png;base64,";
-
-// The header of a PNG, which is all that the main process reads.
-function picture(width = 128, height = width, { size = 0, animated = false } = {}) {
-    const chunk = (type, data) => {
-        const length = Buffer.alloc(4);
-        length.writeUInt32BE(data.length);
-        return Buffer.concat([length, Buffer.from(type), data, Buffer.alloc(4)]);
-    };
-    const header = Buffer.alloc(13);
-    header.writeUInt32BE(width);
-    header.writeUInt32BE(height, 4);
-    return Buffer.concat([Buffer.from("89504e470d0a1a0a", "hex"), chunk("IHDR", header), ...animated ? [chunk("acTL", Buffer.alloc(8))] : [],
-        chunk("IDAT", Buffer.alloc(size)), chunk("IEND", Buffer.alloc(0))]);
-}
+const png = "data:image/png;base64,";
 const data = picture().toString("base64");
 const row = (emoji, name, more) => ({ id: emoji, name, animated: false, roles: [], require_colons: true, managed: false, available: true, ...more });
-const fail = error => () => { throw error; };
-
-async function signedIn(reply) {
-    const requests = [], sender = new EventEmitter();
-    const membership = createDesktopMembership({
-        anonymous: { discover: async () => ({ domain: "intercord.test", origin, id, name: "Retro", membership: { version: 1, direct: true } }) },
-        connect: () => assert.fail("Unexpected anonymous request"), configured: () => true, trusts: () => true,
-        identify: async () => ({ memberId: alice, proof: "proof", format: "icp2" }),
-        async request(target, { signal: _signal, ...request }) {
-            assert.equal(target, origin, "nothing may go to another host");
-            if (request.path === base + "/membership/resume") return { metadata: { origin, community_id: id, member_id: alice, remaining_ms: 60_000 }, credential };
-            assert.equal(request.credential, credential);
-            requests.push([request.method, request.path, request.body, !!request.upload]);
-            return reply(request);
-        }
-    });
-    await membership.observe({ sender }, visit, "101", "intercord.test/retro");
-    membership.action(sender, visit, "resume", origin, id);
-    while (membership.status(sender, visit).state === "pending") await setImmediate();
-    return {
-        requests, state: () => membership.status(sender, visit).state,
-        act: action => membership.expressions(sender, visit, { guildId, ...action }),
-        picture: name => membership.expressionPicture(sender, visit, name)
-    };
-}
 
 test("each action is Discord's request, and only an upload may take long", async () => {
     const answers = [
@@ -146,13 +95,6 @@ test("a picture comes by its name, and a missing one differs from a failure", as
     assert.equal(await ended.picture({ emoji: "1" }), undefined);
     assert.equal(ended.state(), "disconnected");
 });
-
-function answering(t, statusCode, headers, body) {
-    t.mock.method(https, "request", (_options, reply) => Object.assign(new EventEmitter(), {
-        end() { reply(Object.assign(Readable.from([body]), { statusCode, headers })); }
-    }));
-}
-const send = (method, path, member = true) => requestJson({ method, path }, AbortSignal.timeout(5000), 262_144, undefined, credential, member);
 
 test("the transport takes only a small still picture, an icon only with its own hash", async t => {
     const bytes = picture(), hash = createHash("sha256").update(bytes).digest("hex").slice(0, 32), type = { "content-type": "image/png" };

@@ -5,7 +5,7 @@ import type { LookupFunction } from "node:net";
 
 import { identify } from "./desktopIdentity";
 import type { MemberLiveHandlers, MemberLiveSocket, Sender } from "./desktopMembership";
-import { memberSocket, publicLookup, requestJson, TIMEOUT_MS } from "./hostTransport";
+import { encodeBody, memberSocket, publicLookup, requestJson, TIMEOUT_MS } from "./hostTransport";
 import type { WireFormat } from "./identityWire";
 import type { Profile } from "./memberProfile";
 import { ENDS_VOICE_MS, type MemberRequest, voiceHeader } from "./membershipFeature";
@@ -56,7 +56,7 @@ export const noMemberRoute: MemberRoute = {
 function publicRequest(origin: string, request: MemberRequest) {
     const { path, method, credential, limit = 16 * 1024 } = request;
     const { hostname } = new URL(httpsOrigin(origin));
-    const body = JSON.stringify(request.body);
+    const body = encodeBody(request);
     const signal = AbortSignal.any([request.signal, request.upload?.signal ?? AbortSignal.timeout(request.endsVoice ? ENDS_VOICE_MS : TIMEOUT_MS)]);
     signal.throwIfAborted();
     const options: https.RequestOptions = {
@@ -69,10 +69,10 @@ function publicRequest(origin: string, request: MemberRequest) {
             ...credential && { Authorization: `Bearer ${credential}` },
             ...request.profile !== undefined && { "Intercord-Profile": request.profile },
             ...voiceHeader(request),
-            ...body && { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(body) }
+            ...body && { "Content-Type": body.type, "Content-Length": Buffer.byteLength(body.content) }
         }
     };
-    return requestJson(options, signal, limit, body, credential, true, request.upload?.moved);
+    return requestJson(options, signal, limit, body?.content, credential, true, request.upload?.moved);
 }
 
 function pinned(value: unknown) {

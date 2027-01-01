@@ -5,7 +5,7 @@ import { X509Certificate } from "node:crypto";
 
 import type { Connection } from "../plugin/chat";
 import { identify } from "../plugin/desktopIdentity";
-import { memberSocket, publicLookup, requestJson, TIMEOUT_MS } from "../plugin/hostTransport";
+import { encodeBody, memberSocket, publicLookup, requestJson, TIMEOUT_MS } from "../plugin/hostTransport";
 import type { IdentityLab } from "../plugin/identityLab";
 import { readCommunityIcon } from "../plugin/nativeCommunityIcon";
 import { ENDS_VOICE_MS, type MemberRequest, voiceHeader } from "../plugin/membershipFeature";
@@ -42,7 +42,7 @@ function address(route: TestRoute, host: string) {
 function privateRequest(route: TestRoute, host: string, request: MemberRequest) {
     checkPins(route);
     const { path, method, credential, limit = 16 * 1024 } = request;
-    const body = JSON.stringify(request.body);
+    const body = encodeBody(request);
     const signal = AbortSignal.any([request.signal, request.upload?.signal ?? AbortSignal.timeout(request.endsVoice ? ENDS_VOICE_MS : TIMEOUT_MS)]);
     signal.throwIfAborted();
     return requestJson({
@@ -53,9 +53,9 @@ function privateRequest(route: TestRoute, host: string, request: MemberRequest) 
             ...credential && { Authorization: `Bearer ${credential}` },
             ...request.profile !== undefined && { "Intercord-Profile": request.profile },
             ...voiceHeader(request),
-            ...body && { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(body) }
+            ...body && { "Content-Type": body.type, "Content-Length": Buffer.byteLength(body.content) }
         }
-    }, signal, limit, body, credential, true, request.upload?.moved);
+    }, signal, limit, body?.content, credential, true, request.upload?.moved);
 }
 
 function connection({ gateway }: TestPins, signal: AbortSignal): Connection {

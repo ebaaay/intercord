@@ -1,8 +1,8 @@
-// The pictures of emoji and role icons that an open community has shown. They
+// The pictures of emoji, stickers, role icons and the banner that an open community has shown. They
 // stay in memory only, and go with the view: with another community, sign-in or
 // account.
 import type { IconImage } from "./communityIconCache";
-import { MAX_PICTURE_BYTES, type PictureAnswer, type PictureName, pictureKey } from "./expressions";
+import { MAX_LARGE_BYTES, type PictureAnswer, type PictureName, pictureKey } from "./expressions";
 
 const AT_ONCE = 4;
 // A host allows each member about 20 requests a second for everything together.
@@ -22,11 +22,11 @@ const states = { waiting: { state: "waiting" }, missing: { state: "missing" }, f
 
 export function pictureSource(image: unknown) {
     const { type, data } = (image ?? {}) as Partial<IconImage>;
-    if ((type === "image/png" || type === "image/jpeg") && typeof data === "string" && data.length <= 4 * Math.ceil(MAX_PICTURE_BYTES / 3) &&
+    if ((type === "image/png" || type === "image/jpeg") && typeof data === "string" && data.length <= 4 * Math.ceil(MAX_LARGE_BYTES / 3) &&
         /^[A-Za-z0-9+/]+={0,2}$/.test(data)) return `data:${type};base64,${data}`;
 }
 
-export function createPictures(load: (name: PictureName) => Promise<PictureAnswer>, gone: () => void = () => {}) {
+export function createPictures(load: (name: PictureName) => Promise<PictureAnswer>, gone: (name: PictureName) => void = () => {}) {
     // In the order of their last use.
     const entries = new Map<string, Entry & { shown: Shown; }>();
     const listeners = new Set<() => void>();
@@ -64,7 +64,7 @@ export function createPictures(load: (name: PictureName) => Promise<PictureAnswe
             if (delay) entry.timer = setTimeout(() => ask(key), delay * (1 + Math.random()));
         }
         changed();
-        if (answer === "missing") gone();
+        if (answer === "missing") gone(entry.name);
     }
     // How long until the next one may start.
     function wait() {

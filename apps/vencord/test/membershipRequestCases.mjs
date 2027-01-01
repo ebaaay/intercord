@@ -123,6 +123,13 @@ export const requests = [
     ["onboarding", "PUT", guild + "/onboarding-responses", {
         onboarding_responses: ["4"], added_channel_ids: [], removed_channel_ids: ["1"], show_all_channels: false, revision: 0, onboarding_revision: 1
     }],
+    ["expressions", "GET", guild + "/stickers"],
+    ["expressions", "POST", guild + "/stickers", { name: "Retro cat", tags: "🐱", file: "AAAA" }],
+    ["expressions", "PATCH", guild + "/stickers/18446744073709551615", { name: "Retro cat", tags: "🐱", description: null }],
+    ["expressions", "DELETE", guild + "/stickers/1"],
+    ["expressions", "PATCH", guild, { banner: "data:image/jpeg;base64,AAAA" }],
+    ["expressions", "GET", base + "/stickers/18446744073709551615"],
+    ["expressions", "GET", base + "/banner/" + "a".repeat(32)],
     ["icon", "PUT", base + "/settings/icon", { from: null, request_id: "r", data: null }],
     ["roles", "GET", base + "/role-settings"],
     ["roles", "POST", base + "/role-settings", { name: "Helper", color: null, hoist: false, permissions: "0", requestId: "r" }],

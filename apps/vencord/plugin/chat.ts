@@ -107,6 +107,8 @@ export interface Directory {
     can?: DirectoryRights;
     // Set while this member is timed out. The host's own time in milliseconds.
     timedOutUntil?: number;
+    // The hash of the banner's picture.
+    banner?: string | null;
 }
 
 export interface Message {
