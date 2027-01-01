@@ -48,6 +48,8 @@ interface Props {
     members?: Member[];
     // Channels with something new in a private thread of this member.
     newThreads?: ReadonlySet<string>;
+    // What the list shows, if the community has onboarding and not all is shown.
+    listed?: ReadonlySet<string>;
 }
 
 interface Position { section: number; row: number; }
@@ -110,11 +112,13 @@ function sections(channels: Channel[], categories?: CategoryEntry[]) {
     return [...Array.from(groups, ([key, items]) => ({ key, name: items[0].category, items })), ...listed];
 }
 
-export function GuildChannels({ ids, accountId, address, onInvite, read, channels, categories, selected, select, manage, members = [], newThreads }: Props) {
+export function GuildChannels({ ids, accountId, address, onInvite, read, channels, categories, selected, select, manage, members = [], newThreads, listed }: Props) {
     // The host names nobody in the other channels.
     const call = useCallIn(accountId, address);
     const [collapsed, setCollapsed] = useState(new Set<string>());
-    const groups = sections(channels, categories).map(({ key, name, items }) => ({
+    // As in Discord, a channel outside the list is there while it is open or has a mention.
+    const shown = (c: Channel) => !listed || listed.has(c.id) || c.id === selected || !!read.mentions?.has(c.id) || !!newThreads?.has(c.id) || c.id === call?.place?.channelId;
+    const groups = sections(listed ? channels.filter(shown) : channels, categories).filter(({ items }) => !listed || items.length).map(({ key, name, items }) => ({
         key, name, // As in Discord, a channel with a mention stays in a closed category, also when muted.
         items: items.filter(c => c.id === selected || read.mentions?.has(c.id) || (!collapsed.has(key) && !(read.hideMuted && read.muted.has(c.id))))
             .sort((a, b) => Number(read.pinned.has(b.id)) - Number(read.pinned.has(a.id)))

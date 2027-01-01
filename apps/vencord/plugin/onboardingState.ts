@@ -63,6 +63,14 @@ export function choose(question: Question, chosen: readonly string[], id: string
     return [...chosen.filter(one => !question.answers.some(answer => answer.id === one)), id];
 }
 
+// The same wishes with other answers. What a new answer brings is shown, also if
+// the member had hidden it before.
+export function withAnswers(questions: Question[], wishes: Wishes, answers: string[]): Wishes {
+    const fresh = questions.flatMap(question => question.answers).filter(({ id }) => id !== undefined && answers.includes(id) && !wishes.answers.includes(id));
+    const opened = new Set(fresh.flatMap(({ channels }) => channels));
+    return { ...wishes, answers, removed: wishes.removed.filter(number => !opened.has(number)) };
+}
+
 // Answers that somebody has not sent yet, for as long as Discord's page lives.
 // `left` is the visit in which they closed the questions.
 interface Started { place: { accountId: string; address: string; }; chosen: string[]; step: number; left?: string; }

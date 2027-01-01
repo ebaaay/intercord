@@ -10,6 +10,7 @@ import { setUnreadBadge } from "./unreadBadge";
 import { trackLastChannel, unattended, useReadState } from "./readState";
 import { GuildSidebar } from "./GuildSidebar";
 import { GuildChannels } from "./GuildChannels";
+import { createOnboardingState, joiningQuestions, listedChannels, type OnboardingView } from "./onboardingState";
 import { PageTitle } from "./PageTitle";
 import { ServerHeader } from "./ServerHeader";
 import { offerModeration } from "./ModerationMenu";
@@ -153,7 +154,46 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
             setEmoji(undefined);
         };
     }, [session, emojiGuild, hasEmoji, ids]);
-    const unread = read.loaded === true && [...read.unread].some(id => !read.muted.has(id));
+    // What the member answered decides what the channel list shows, and nothing else.
+    const [onboarding, setOnboarding] = useState<OnboardingView>();
+    const onboardingState = useRef<ReturnType<typeof createOnboardingState> | undefined>(undefined);
+    const onboardingGuild = session && server?.onboarding?.guildId;
+    useLayoutEffect(() => {
+        if (!session || !onboardingGuild) return;
+        const state = onboardingState.current = createOnboardingState(session, onboardingGuild);
+        setOnboarding(state.view());
+        state.subscribe(setOnboarding);
+        return () => {
+            state.stop();
+            onboardingState.current = undefined;
+            setOnboarding(undefined);
+        };
+    }, [session, onboardingGuild]);
+    // Also for a channel that appeared or went without a live notice.
+    const channelKey = onboardingGuild && server?.channels.map(({ id }) => id).join();
+    useEffect(() => { if (channelKey !== undefined) void onboardingState.current?.refresh(); }, [onboardingGuild, channelKey]);
+    const settled = !onboardingGuild || !!onboarding?.settled;
+    const inSidebar = useMemo(() => server && listedChannels(server.channels, onboarding), [server?.channels, onboarding]);
+    const listedNow = useRef(inSidebar);
+    listedNow.current = inSidebar;
+    const inList = (channels: Channel[]) => channels.find(({ id }) => listedNow.current?.has(id)) ?? channels[0];
+    // Whether somebody chose the open channel. Otherwise it has to be one of the list.
+    const picked = useRef(false);
+    useLayoutEffect(() => {
+        if (!onboarding?.settled || picked.current) return;
+        picked.current = true;
+        setView(current => current?.channel && listedNow.current && !listedNow.current.has(current.channel.id)
+            ? { ...current, channel: inList(current.server.channels) } : current);
+    }, [onboarding?.settled]);
+    // Without a question there is nothing to ask, and the community learns that once.
+    const asked = useRef(false);
+    useEffect(() => {
+        if (asked.current || !onboarding?.own?.pending || joiningQuestions(onboarding).length) return;
+        asked.current = true;
+        void onboardingState.current?.answer((_setup, own) => own);
+    }, [onboarding]);
+    // As in Discord, only a mention tells of a channel outside the list.
+    const unread = read.loaded === true && [...read.unread].some(id => !read.muted.has(id) && (!inSidebar || inSidebar.has(id)));
     // Also those in muted channels, as in Discord.
     const mentions = read.mentions?.values().reduce((sum, count) => sum + count, 0) ?? 0;
     useLayoutEffect(() => {
@@ -252,6 +292,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
             refreshDirectory.current();
             reloadReads.current?.();
             void emojiList.current?.refresh();
+            void onboardingState.current?.refresh();
         });
     }, [publicWeb]);
 
@@ -272,7 +313,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
                 const server = reconcileDirectory(started, current.server, next);
                 return {
                     source: next, server,
-                    channel: server.channels.find(c => c.id === current.channel?.id) ?? server.channels[0],
+                    channel: server.channels.find(c => c.id === current.channel?.id) ?? inList(server.channels),
                     ...syncChannelDrafts(server.channels, current)
                 };
             });
@@ -363,6 +404,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
                             readOwnership(true);
                             refreshDirectory.current();
                             void emojiList.current?.refresh();
+                            void onboardingState.current?.refresh();
                             messageRefresh.current();
                         });
                     }
@@ -436,6 +478,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
             if (stopped) return;
             const open = (saved?: string) => {
                 const called = takeReturn(address);
+                if (called) picked.current = true;
                 const initial = data.channels.find(c => c.id === called) ?? data.channels.find(c => c.id === saved) ?? data.channels.find(c => c.type === "text" && c.name === "general");
                 const channel = initial ?? data.channels[0];
                 if (session) focus?.expectChannel({ accountId, address, visit: session.visit, origin: data.origin, id: data.id }, channel);
@@ -491,6 +534,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
             const wanted = takeChannel(accountId, address), next = visible.current?.channels.find(({ id }) => id === wanted);
             if (!next) return;
             chosen.current = next.id;
+            picked.current = true;
             // The alert was about a message of the channel, which its thread covers.
             if (next.id === now.current.channel?.id) leaveThread.current();
             setView(current => current && { ...current, channel: current.server.channels.find(({ id }) => id === next.id) ?? current.channel });
@@ -530,6 +574,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
         if (!next) return;
         takeReturn(address);
         chosen.current = next.id;
+        picked.current = true;
         setView(current => current && { ...current, channel: current.server.channels.find(c => c.id === next.id) ?? current.channel });
     }), [address]);
 
@@ -563,31 +608,33 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
             const channels = current.server.channels.filter(c => c.id !== channel.id);
             return {
                 source: current.source, server: { ...current.server, channels },
-                channel: current.channel?.id === channel.id ? channels[0] : current.channel,
+                channel: current.channel?.id === channel.id ? inList(channels) : current.channel,
                 ...syncChannelDrafts(channels, current)
             };
         });
+    }
+    function choose(next: Channel) {
+        if (!channel || visible.current !== server) return;
+        // As in Discord, the channel of an open thread leads back to its messages.
+        if (next.id === channel.id) leaveThread.current();
+        // As in Discord, a click joins. Inside the call it only opens the channel.
+        if (!inChannel(accountId, address, next.id)) joinChannel(next);
+        setView(current => current && current.server === server ? { ...current, channel: next } : current);
+        lastChannel.current?.choose(next.id);
+        chosen.current = next.id;
+        picked.current = true;
     }
     return <>
         {server && <PageTitle location={server.name} subsection={channel && (channel.type === "voice" ? "" : "#") + channel.name} />}
         {ReactDOM.createPortal(<GuildSidebar guildId={ids.guild} name={server?.name ?? address} onMenu={onMenu} onKeyDown={navigateChannels}
             header={<ServerHeader guildId={ids.guild} name={server?.name ?? address} description={server?.branding?.description}
                 onMenu={onMenu} onInvite={onInvite} />}
-            list={channel && server && <GuildChannels ids={ids} address={address} onInvite={onInvite} read={read}
-                channels={server.channels} categories={server.categories} selected={channel.id} newThreads={new Set(threadNews.values())}
+            list={channel && server && settled && <GuildChannels ids={ids} address={address} onInvite={onInvite} read={read}
+                channels={server.channels} categories={server.categories} selected={channel.id} listed={inSidebar} newThreads={new Set(threadNews.values())}
                 accountId={accountId} members={server.members}
                 manage={session && server.can?.manageChannels
                     ? target => settings.current && openSettings(settings.current, "channels", target) : undefined}
-                select={next => {
-                    if (visible.current !== server) return;
-                    // As in Discord, the channel of an open thread leads back to its messages.
-                    if (next.id === channel.id) leaveThread.current();
-                    // As in Discord, a click joins. Inside the call it only opens the channel.
-                    if (!inChannel(accountId, address, next.id)) joinChannel(next);
-                    setView(current => current?.server === server ? { ...current, channel: next } : current);
-                    lastChannel.current?.choose(next.id);
-                    chosen.current = next.id;
-                }} />} />, sidebar)}
+                select={choose} />} />, sidebar)}
         <div className="ic-community" ref={page} onKeyDownCapture={event => {
         scrollPage(event);
         if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f") {
@@ -600,7 +647,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
             }
         }
     }}>
-            {view && server && channel && draftKey && owner ? channel.type === "forum"
+            {settled && view && server && channel && draftKey && owner ? channel.type === "forum"
                 ? <ForumConversation key={draftKey} room={{ ids, server, address, channel, session, emoji, refreshDirectory,
                     forumRefresh,
                     beginDelete: read.beginDelete,
@@ -639,7 +686,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
                     {failed ? <>
                         <span>Couldn’t open <bdi>{address}</bdi>.</span>
                         <Button onClick={() => retry(i => i + 1)}>Retry</Button>
-                    </> : server ? "No channels are available." : "Opening community…"}
+                    </> : server && settled ? "No channels are available." : "Opening community…"}
                     {session && <Button variant="secondary" onClick={session.signOut}>Sign out</Button>}
                     {session && <Button variant="secondary" onClick={() => session.leave()}>{leaveServer()}</Button>}
                 </div>}
