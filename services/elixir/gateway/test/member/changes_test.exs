@@ -42,6 +42,7 @@ defmodule Intercord.Gateway.Member.ChangesTest do
     {"POST", {:community, "/bans"}, :ends_member},
     {"POST", {:community, "/bans/removals"}, :keeps_voice},
     {"PUT", {:discord, "guilds/:id/onboarding"}, :keeps_voice},
+    {"PUT", {:discord, "guilds/:id/onboarding-responses"}, :keeps_voice},
     {"POST", {:community, "/ownership/transfer"}, :transfers},
     {"POST", {:community, "/ownership/consent"}, :keeps_voice},
     {"POST", {:community, "/read-state"}, :keeps_voice},
@@ -229,6 +230,8 @@ defmodule Intercord.Gateway.Member.ChangesTest do
     reactions = "/channels/:id/messages/:id/reactions"
     pin_replies = [%{changed: true}]
     questions = %{guild_id: "9", mode: 0, enabled: false, intercord_revision: 1, prompts: [], default_channel_ids: []}
+    wishes = %{onboarding_responses: [], added_channel_ids: [], removed_channel_ids: [], show_all_channels: true,
+               revision: 0, onboarding_revision: 1}
     poll = %{question: "Hi", answers: [%{id: 1, text: "Yes", count: 0, me: false}],
              multiple: false, endsAt: "2026-01-03T03:04:05.000Z", ended: false, voters: 0}
 
@@ -294,6 +297,9 @@ defmodule Intercord.Gateway.Member.ChangesTest do
        [%{changed: false, poll: %{poll | ended: true}}], :not_told},
       {"PUT", {:discord, "guilds/:id/onboarding"}, %{enabled: false},
        [%{onboarding: questions, changed: true, retry: false}], :told},
+      {"PUT", {:discord, "guilds/:id/onboarding-responses"}, wishes,
+       [%{responses: Map.merge(wishes, %{guild_id: "9", intercord_id: me, enabled: true, pending: false, channel_ids: nil})}],
+       :not_told},
       {"PUT", @pin_route, nil, pin_replies, :not_told},
       {"DELETE", @pin_route, nil, pin_replies, :not_told},
       {"PUT", {:community, reactions <> "/:id/@me"}, nil, [reacted], :not_told},

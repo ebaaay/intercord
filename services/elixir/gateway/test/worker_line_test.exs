@@ -190,6 +190,6 @@ defmodule Intercord.Gateway.WorkerLineTest do
     # The check is for a member, but the gateway makes it.
     assert WorkerLine.place(%{op: "channel_read", session: a}) == {:host, {:host, "channel_read"}}
     assert WorkerLine.place(%{op: "ping"}) == {:short, :anyone}
-    for op <- ~w(onboarding), do: assert({:read, _} = WorkerLine.place(%{op: op, session: a}))
+    for op <- ~w(onboarding onboarding_mine), do: assert({:read, _} = WorkerLine.place(%{op: op, session: a}))
   end
 end

@@ -1,9 +1,11 @@
 defmodule Intercord.Gateway.Member.Onboarding do
   @moduledoc """
-  Discord's onboarding: the questions for new members on Discord's v10 route.
+  Discord's onboarding: the questions for new members on Discord's v10 route, and
+  beside it the member's own answers. docs/onboarding.md has the form of both.
 
-  The worker decides who may change them, and leaves out every channel that the
-  member does not see.
+  The worker decides who may change the questions, and leaves out every channel
+  that the member does not see. An answer changes only what their channel list
+  shows, so nobody else hears of it.
   """
 
   @behaviour Intercord.Gateway.MemberGateway
@@ -13,13 +15,15 @@ defmodule Intercord.Gateway.Member.Onboarding do
   import Intercord.Gateway.MemberGateway, only: [bearer: 1, body: 2]
   import MemberProof, only: [snowflake?: 1]
 
-  # A little more than the largest valid body.
+  # nginx has the same limits. A little more than the largest valid body.
   @max_questions 192 * 1024
+  @max_answers 16 * 1024
   @max_channels 200
   @max_prompts 3
   @max_options 10
   @max_revision Fields.max_revision()
   @flags ~w(single_select required in_onboarding)
+  @lists ~w(onboarding_responses added_channel_ids removed_channel_ids)
 
   @doc "Whether this module has the route, below `/api/v10/`."
   def path?(path), do: match?({_, _}, route(path))
@@ -27,6 +31,7 @@ defmodule Intercord.Gateway.Member.Onboarding do
   defp route(path) do
     case String.split(path, "/") do
       ["guilds", guild, "onboarding"] -> {:questions, guild}
+      ["guilds", guild, "onboarding-responses"] -> {:answers, guild}
       _ -> nil
     end
   end
@@ -35,7 +40,9 @@ defmodule Intercord.Gateway.Member.Onboarding do
   def dispatch(conn, config, method, {:discord, path}) do
     case {method, route(path)} do
       {"GET", {:questions, guild}} -> ask(conn, guild, "onboarding", "onboarding", &questions?/2)
+      {"GET", {:answers, guild}} -> ask(conn, guild, "onboarding_mine", "responses", &answers?/2)
       {"PUT", {:questions, guild}} -> save(conn, config, guild)
+      {"PUT", {:answers, guild}} -> answer(conn, guild)
       _ -> {:error, 404}
     end
   end
@@ -49,7 +56,8 @@ defmodule Intercord.Gateway.Member.Onboarding do
   @impl true
   def changes do
     [
-      {"PUT", {:discord, "guilds/:id/onboarding"}, :keeps_voice}
+      {"PUT", {:discord, "guilds/:id/onboarding"}, :keeps_voice},
+      {"PUT", {:discord, "guilds/:id/onboarding-responses"}, :keeps_voice}
     ]
   end
 
@@ -137,6 +145,15 @@ defmodule Intercord.Gateway.Member.Onboarding do
 
   defp below(_), do: {:discord, 400, "Cannot update onboarding while below requirements", 350_001}
 
+  defp answer(conn, guild) do
+    with {:ok, session} <- access(conn, guild),
+         {:ok, fields} <- fields(conn, @max_answers),
+         true <- wishes?(fields) || {:error, 400} do
+      command = Map.merge(fields, %{op: "onboarding_answer", session: session, guild: guild})
+      send_command(command, "responses", &answers?/2)
+    end
+  end
+
   # Discord answers 400 to whatever is wrong with a body.
   defp fields(conn, limit) do
     case body(conn, limit) do
@@ -201,6 +218,12 @@ defmodule Intercord.Gateway.Member.Onboarding do
       Enum.all?(@flags, &is_boolean(prompt[&1]))
   end
 
+  defp wishes?(fields) do
+    map_size(fields) == 6 and Enum.all?(@lists, &ids?(fields[&1], @max_channels)) and
+      is_boolean(fields["show_all_channels"]) and
+      revision?(fields["revision"]) and revision?(fields["onboarding_revision"])
+  end
+
   # From here on: what the worker answers.
   defp questions?(
          %{
@@ -242,6 +265,18 @@ defmodule Intercord.Gateway.Member.Onboarding do
   end
 
   defp option?(_), do: false
+
+  defp answers?(
+         %{"guild_id" => guild, "intercord_id" => member, "enabled" => enabled, "pending" => pending, "channel_ids" => shown} =
+           value,
+         guild
+       ) do
+    map_size(value) == 11 and MemberProof.member?(member) and is_boolean(enabled) and is_boolean(pending) and
+      wishes?(Map.drop(value, ~w(guild_id intercord_id enabled pending channel_ids))) and
+      (is_nil(shown) or (enabled and ids?(shown, @max_channels)))
+  end
+
+  defp answers?(_, _), do: false
 
   defp ids?(ids, most),
     do: is_list(ids) and length(ids) <= most and Enum.all?(ids, &snowflake?/1) and unique?(ids)

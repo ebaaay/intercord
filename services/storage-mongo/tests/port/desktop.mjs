@@ -146,6 +146,7 @@ async function ready(route, name, voice) {
         memberMessageActions: { version: 1 },
         memberMessageReactions: { version: 1 },
         memberPins: { version: 1 },
+        memberOnboarding: { version: 1 },
         memberPolls: { version: 1 },
         privateThreads: { version: 1 },
         privateThreadNotices: { version: 1 },

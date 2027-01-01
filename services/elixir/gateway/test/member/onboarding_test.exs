@@ -5,6 +5,8 @@ defmodule Intercord.Gateway.Member.OnboardingTest do
   alias Intercord.Gateway.{LiveFeed, MemberStore}
 
   @path "/api/v10/guilds/123/onboarding"
+  @mine "/api/v10/guilds/123/onboarding-responses"
+  @me "m_" <> String.duplicate("A", 43)
 
   setup do
     :persistent_term.put({MemberStore, :onboarding}, true)
@@ -55,6 +57,27 @@ defmodule Intercord.Gateway.Member.OnboardingTest do
     )
   end
 
+  defp wishes(changes \\ %{}) do
+    Map.merge(
+      %{
+        "onboarding_responses" => ["11"],
+        "added_channel_ids" => ["40"],
+        "removed_channel_ids" => ["20"],
+        "show_all_channels" => false,
+        "revision" => 1,
+        "onboarding_revision" => 4
+      },
+      changes
+    )
+  end
+
+  defp mine(changes \\ %{}) do
+    wishes()
+    |> Map.merge(%{"guild_id" => "123", "intercord_id" => @me, "enabled" => true, "pending" => false})
+    |> Map.merge(%{"channel_ids" => ["21", "31", "40"]})
+    |> Map.merge(changes)
+  end
+
   # As `PUT` takes it: without the emoji object, which Discord refuses there.
   defp new_option(changes \\ %{}), do: option() |> Map.delete("emoji") |> Map.merge(changes)
   defp asks(changes), do: %{prompts: [prompt(Map.merge(%{"options" => [new_option()]}, changes))]}
@@ -68,10 +91,12 @@ defmodule Intercord.Gateway.Member.OnboardingTest do
     if told, do: assert_received({:live, %{kind: "update"}}), else: refute_received({:live, _})
   end
 
-  test "a member reads the questions", %{token: token} do
+  test "a member reads the questions and their own answers", %{token: token} do
     for {path, op, field, value} <- [
           {@path, "onboarding", "onboarding", questions()},
-          {@path, "onboarding", "onboarding", questions(%{"below_requirements" => false, "enabled" => false})}
+          {@path, "onboarding", "onboarding", questions(%{"below_requirements" => false, "enabled" => false})},
+          {@mine, "onboarding_mine", "responses", mine()},
+          {@mine, "onboarding_mine", "responses", mine(%{"channel_ids" => nil, "enabled" => false})}
         ] do
       task = Task.async(fn -> get(auth(token), path) end)
       answer(%{"op" => op, "session" => sha(token), "guild" => "123"}, %{field => value})
@@ -102,6 +127,14 @@ defmodule Intercord.Gateway.Member.OnboardingTest do
     end
   end
 
+  test "an answer stays between the member and the host", %{token: token, config: config} do
+    {:ok, _, _} = LiveFeed.subscribe_catalog(config.origin, id(), nil)
+    task = send_put(token, @mine, wishes())
+    answer(Map.merge(wishes(), %{"op" => "onboarding_answer", "session" => sha(token), "guild" => "123"}), %{responses: mine()})
+    assert json_response(Task.await(task), 200) == mine()
+    told?(false)
+  end
+
   test "refusals have Discord's form and codes", %{token: token, config: config} do
     {:ok, _, _} = LiveFeed.subscribe_catalog(config.origin, id(), nil)
 
@@ -113,7 +146,10 @@ defmodule Intercord.Gateway.Member.OnboardingTest do
           {@path, %{enabled: true}, "below_requirements", 400, 350_000},
           {@path, %{prompts: []}, "below_requirements", 400, 350_001},
           {@path, %{enabled: true}, "unauthorized", 401, 0},
-          {@path, %{enabled: true}, "unavailable", 503, 0}
+          {@path, %{enabled: true}, "unavailable", 503, 0},
+          {@mine, wishes(), "not_found", 404, 10004},
+          {@mine, wishes(), "invalid", 400, 50035},
+          {@mine, wishes(), "conflict", 409, 0}
         ] do
       task = send_put(token, path, body)
       {from, _} = command()
@@ -122,7 +158,7 @@ defmodule Intercord.Gateway.Member.OnboardingTest do
       told?(false)
     end
 
-    task = send_put(token, @path, %{enabled: true})
+    task = send_put(token, @mine, wishes())
     {from, _} = command()
     respond(from, %{ok: false, error: "rate_limited", retryAfterMs: 1_500, slowmode: false})
     assert %{"retry_after" => 1.5} = json_response(Task.await(task), 429)
@@ -186,21 +222,37 @@ defmodule Intercord.Gateway.Member.OnboardingTest do
       assert put(auth(token), @path, Jason.encode!(body)).status == 400, inspect(body)
     end
 
+    for {field, bad} <- [
+          {"other", 1},
+          {"onboarding_responses", nil},
+          {"onboarding_responses", ["x"]},
+          {"added_channel_ids", ["4", "4"]},
+          {"removed_channel_ids", many.(201)},
+          {"show_all_channels", nil},
+          {"revision", "1"},
+          {"onboarding_revision", -1}
+        ] do
+      assert put(auth(token), @mine, Jason.encode!(wishes(%{field => bad}))).status == 400, field
+    end
+
+    for field <- Map.keys(wishes()),
+        do: assert(put(auth(token), @mine, Jason.encode!(Map.delete(wishes(), field))).status == 400)
+
     # The same key twice, other content and too much of it.
     assert put(auth(token), @path, ~s({"enabled":true,"enabled":false})).status == 400
     assert auth(token) |> put_req_header("content-type", "text/plain") |> put(@path, "{}") |> Map.fetch!(:status) == 400
 
-    for {path, limit} <- [{@path, 192 * 1024}] do
+    for {path, limit} <- [{@path, 192 * 1024}, {@mine, 16 * 1024}] do
       large = Jason.encode!(%{other: long.(limit)})
       assert json_response(put(auth(token), path, large), 413)["code"] == 40005
     end
 
     assert put(request(), @path, "{}").status == 401
-    assert get(request(), @path).status == 401
+    assert get(request(), @mine).status == 401
     assert get(auth(token), @path <> "?a=1").status == 400
     assert get(auth(token), "/api/v10/guilds/0/onboarding").status == 404
     assert get(auth(token), @path <> "/7").status == 404
-    assert post(auth(token), @path, "{}").status == 404
+    assert post(auth(token), @mine, "{}").status == 404
     refute_received {:"$gen_call", _, _}
   end
 
@@ -212,7 +264,11 @@ defmodule Intercord.Gateway.Member.OnboardingTest do
           {@path, "onboarding", questions(%{"default_channel_ids" => ["general"]})},
           {@path, "onboarding", questions(%{"prompts" => [prompt(), prompt()]})},
           {@path, "onboarding", questions(%{"prompts" => [prompt(%{"options" => [option(%{"role_ids" => ["5"]})]})]})},
-          {@path, "onboarding", questions(%{"prompts" => [prompt(%{"options" => [option(%{"emoji" => nil})]})]})}
+          {@path, "onboarding", questions(%{"prompts" => [prompt(%{"options" => [option(%{"emoji" => nil})]})]})},
+          {@mine, "responses", mine(%{"channel_ids" => ["general"]})},
+          {@mine, "responses", mine(%{"enabled" => false})},
+          {@mine, "responses", mine(%{"intercord_id" => "someone"})},
+          {@mine, "responses", mine(%{"secret" => 1})}
         ] do
       task = Task.async(fn -> get(auth(token), path) end)
       {from, _} = command()
@@ -221,8 +277,22 @@ defmodule Intercord.Gateway.Member.OnboardingTest do
     end
   end
 
-  test "only a worker with onboarding is asked", %{token: token} do
-    for {available, status} <- [{false, 404}, {:unknown, 503}], path <- [@path] do
+  test "only a worker with onboarding is asked, and only its community says so", %{token: token} do
+    ping = %{origin: "https://intercord.test", communityId: id(), direct: true, discordApi: %{version: 1, guildId: "123"}}
+
+    for {ping, expected} <- [
+          {ping, nil},
+          {Map.put(ping, :onboarding, 1), %{"version" => 1}},
+          {Map.put(ping, :onboarding, 2), nil},
+          {ping |> Map.put(:onboarding, 1) |> Map.delete(:discordApi), nil}
+        ] do
+      task = Task.async(fn -> get(request(), community()) end)
+      answer(%{"op" => "ping"}, ping)
+      answer(%{"op" => "settings"}, %{name: "Retro", branding: %{version: 1}})
+      assert json_response(Task.await(task), 200)["memberOnboarding"] == expected
+    end
+
+    for {available, status} <- [{false, 404}, {:unknown, 503}], path <- [@path, @mine] do
       :persistent_term.put({MemberStore, :onboarding}, available)
       assert get(auth(token), path).status == status
       assert put(auth(token), path, "{}").status == status

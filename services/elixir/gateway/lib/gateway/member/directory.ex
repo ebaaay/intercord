@@ -95,6 +95,7 @@ defmodule Intercord.Gateway.Member.Directory do
       metadata = if policy.thread_auto_archive, do: Map.put(metadata, :threadAutoArchive, %{version: 1}), else: metadata
       metadata = if policy.message_threads, do: Map.put(metadata, :messageThreads, %{version: 1}), else: metadata
       metadata = if policy.message_window, do: Map.put(metadata, :memberMessageWindow, %{version: 1}), else: metadata
+      metadata = if policy.onboarding, do: Map.put(metadata, :memberOnboarding, %{version: 1}), else: metadata
       metadata = if policy.message_pins, do: Map.put(metadata, :memberPins, %{version: 1}), else: metadata
 
       metadata =
@@ -268,6 +269,8 @@ defmodule Intercord.Gateway.Member.Directory do
              message_attachments: attachments === 1,
              message_search: Map.has_key?(reply, "messageSearch"),
              attachment_dimensions: reply["attachmentDimensions"] === 1,
+             # Its routes are under Discord's ID of the community.
+             onboarding: reply["onboarding"] === 1 and discord_api != nil,
              message_pins: reply["messagePins"] === 1,
              message_polls: reply["messagePolls"] === 1,
              private_threads: match?(%{"private" => 1}, reply["textThreads"]),

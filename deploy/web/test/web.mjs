@@ -185,6 +185,16 @@ const steps = {
             assert.equal(await reaches(signIn, line), 404, line);
         }
         assert.equal(await reaches(community, "PUT " + reactions + "/" + thumb + "/@them"), 404);
+        for (const path of ["/api/v10/guilds/123/onboarding", "/api/v10/guilds/123/onboarding-responses"]) {
+            for (const method of ["GET", "PUT"]) {
+                assert.equal(await reaches(community, method + " " + path), "community", method + " " + path);
+                assert.equal(await reaches(signIn, method + " " + path), 404);
+            }
+            for (const method of ["HEAD", "POST", "PATCH", "DELETE", "OPTIONS"]) assert.equal(await reaches(community, method + " " + path), 404);
+            for (const wrong of ["?a=1", "/", "/7"]) assert.equal(await reaches(community, "GET " + path + wrong), 404);
+            assert.equal(await reaches(community, "GET " + path.replace("123", "0123")), 404);
+            assert.equal(await reaches(community, "GET " + path.replace("onb", "%6Fnb")), 404);
+        }
         for (const path of ["/api/v10/guilds/123", "/api/v10/channels/123/messages?limit=4&before=7"]) {
             assert.equal(await reaches(community, "GET " + path), "community");
             assert.equal(s.seen.at(-1), "community GET " + path);
@@ -508,6 +518,18 @@ const steps = {
             const add = size => call(community, path, { method, headers: { "content-length": size }, body: Buffer.alloc(size) });
             assert.equal((await add(512 * 1024)).status, 200);
             assert.equal((await add(512 * 1024 + 1)).status, 413);
+        }
+        await s.close();
+    },
+
+    async onboarding() {
+        const s = await standIns();
+        for (const [path, limit] of [["onboarding", 192 * 1024], ["onboarding-responses", 16 * 1024]]) {
+            const put = size => call(community, "/api/v10/guilds/123/" + path, {
+                method: "PUT", headers: { "content-length": size }, body: Buffer.alloc(size)
+            });
+            assert.equal((await put(limit)).status, 200);
+            assert.equal((await put(limit + 1)).status, 413);
         }
         await s.close();
     },
