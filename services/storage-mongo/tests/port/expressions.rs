@@ -1,4 +1,4 @@
-//! Emoji and role icons through the real gateway, worker, MongoDB and thumbnail maker.
+//! Emoji, role icons, stickers and the banner through the real gateway, worker, MongoDB and thumbnail maker.
 use super::*;
 use std::{
     os::unix::fs::PermissionsExt,
@@ -55,6 +55,17 @@ fn thumbnail_service(folder: &Path) -> Service {
 #[test]
 #[ignore = "supply a pinned local mongod for the private temporary server"]
 fn emoji_and_role_icons_over_http() {
+    over_http("expressions.exs");
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn stickers_and_the_banner_over_http() {
+    over_http("stickers.exs");
+}
+
+/// Five members are there, and a sixth can join.
+fn over_http(script: &str) {
     let fixture = Fixture::create();
     let _service = thumbnail_service(&fixture.dir);
     let mut port = Port::start(&fixture);
@@ -80,10 +91,10 @@ fn emoji_and_role_icons_over_http() {
     fs::write(&file, json!({ "people": people }).to_string()).unwrap();
     let mut mix = Command::new("mix");
     fixture.configure(&mut mix);
-    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/port/expressions.exs");
+    let script = format!("{}/tests/port/{script}", env!("CARGO_MANIFEST_DIR"));
     mix.current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../elixir/gateway"))
         .env("MIX_ENV", "test")
-        .args(["run", "--no-start", script])
+        .args(["run", "--no-start", script.as_str()])
         .arg(env!("CARGO_BIN_EXE_intercord-mongo"))
         .arg(&file)
         .arg(&fixture.dir);
