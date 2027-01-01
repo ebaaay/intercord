@@ -45,9 +45,12 @@ defmodule Intercord.Gateway.VoiceClient do
 
   def person, do: %{member: "m_" <> MemberProof.mint(), session: MemberProof.digest(MemberProof.mint())}
 
-  @doc "Join as the worker has allowed it. `changes` overrides the seat and the options."
+  @doc """
+  Join as the worker has allowed it. `changes` overrides the seat and the options.
+  With a token in `resume` the client comes back.
+  """
   def enter(pid, scope, person, changes \\ %{}) do
-    with :ok <- VoiceCalls.spend(:join, person.member),
+    with :ok <- VoiceCalls.spend(if(changes[:resume], do: :resume, else: :join), person.member),
          do: admitted(pid, scope, person, changes)
   end
 
@@ -55,7 +58,7 @@ defmodule Intercord.Gateway.VoiceClient do
     {:ok, reservation} = VoiceLeases.reserve(scope, person.session)
     expires = System.system_time(:millisecond) + 900_000
     seat = %{member: person.member, generation: 3, channel: "voice", seat: "publish", session_expires: expires}
-    options = %{muted: false, deafened: false, takeover: false, resume: false}
+    options = %{muted: false, deafened: false, takeover: false, resume: false, session: person.session}
     VoiceCalls.enter(reservation, override(seat, changes), override(options, changes), pid)
   end
 

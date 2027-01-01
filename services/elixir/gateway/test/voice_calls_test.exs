@@ -263,7 +263,7 @@ defmodule Intercord.Gateway.VoiceCallsTest do
 
   test "a lost client or a refused admission leaves nothing behind", %{calls: calls} do
     {:ok, _, _} = VoiceLeases.subscribe(@scope)
-    ann = join(:ann)
+    ann = enter(:ann)
     id = ann.id
     VoiceClient.stop(ann.pid)
     assert_receive {:voice_cancel, %{reason: :leave, seats: [%{seat_id: ^id}]}}
@@ -279,7 +279,7 @@ defmodule Intercord.Gateway.VoiceCallsTest do
     {:ok, reservation} = VoiceLeases.reserve(@scope, person().session)
     :ok = VoiceLeases.cancel_authority(@scope)
     seat = %{member: person().member, generation: 3, channel: "voice", seat: "listen", session_expires: System.system_time(:millisecond) + 60_000}
-    options = %{muted: false, deafened: false, takeover: true, resume: false}
+    options = %{muted: false, deafened: false, takeover: true, resume: false, session: person().session}
     assert VoiceCalls.enter(reservation, seat, options) == {:error, :authority}
     for i <- 1..16, do: enter(:many, %{person: person(), channel: "full#{div(i, 99)}"})
     assert VoiceClient.enter(VoiceClient.start(:bob), @scope, person(), %{channel: "full0"}) == {:error, :full}
