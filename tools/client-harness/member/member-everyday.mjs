@@ -238,9 +238,13 @@ export async function run({operators: [host], openSecond, ...first}) {
     await actor.pin(mine.pin);
     await actor.page.locator("li").filter({hasText: ended}).getByRole("article").click({button: "right"});
     await actor.client.choose("End Poll Now");
-    await actor.button(actor.page.getByRole("alertdialog", {name: "End Poll Now?"}), "Okay").click();
-    // The end changes the list, which would scroll a toolbar away from under the mouse.
+    const confirmation = actor.page.getByRole("alertdialog", {name: "End Poll Now?"});
+    await actor.button(confirmation, "Okay").click();
+    // The end changes the list, which would scroll a toolbar away from under the mouse. So would
+    // the confirmation, which covers the list for a moment longer: Playwright then tries other
+    // places for the row, one of them at the upper edge, where the toolbar is out of sight.
     await actor.page.locator(".ic-poll").filter({hasText: ended}).getByText("Poll closed", {exact: true}).waitFor();
+    await confirmation.waitFor({state: "hidden"});
     await actor.client.action(actor.row(mine.top), "Reply");
     await actor.client.write(`An orchard answer ${number}`);
     await actor.client.row(`An orchard answer ${number}`).waitFor();
