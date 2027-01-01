@@ -201,6 +201,12 @@ fn every_command_during_a_timeout() {
         }
         request["session"] = json!(hash("muted"));
         let reply = port.send(request);
+        // There are no questions here. `onboarding_answers.rs` has some.
+        if command.op == "onboarding_answer" {
+            assert_eq!(reply, json!({"ok":false,"error":"conflict"}));
+            works.push(command.op);
+            continue;
+        }
         if command.op == "discord_messages" {
             let file_row = &reply["messages"][0]["attachments"][0];
             assert_eq!(file_row["intercord_id"], file);
@@ -223,7 +229,7 @@ fn every_command_during_a_timeout() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:?}");
-    assert_eq!(works.len(), 31, "{works:?}");
+    assert_eq!(works.len(), 32, "{works:?}");
 
     // The session renews, and they may leave. Coming back does not help.
     let mut renew = session("renew", "muted");

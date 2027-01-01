@@ -39,6 +39,8 @@ impl PublicCommand for Ping {
                     "attachmentLimits":{"version":1,
                         "maxFileBytes": host.attachment_limits().max_file_bytes,
                         "maxFilesPerMessage": host.attachment_limits().max_files_per_message}});
+        // The questions for new members, and what each of them answered.
+        reply["onboarding"] = json!(1);
         // Not before `--upgrade` has added the older messages.
         if host.offers_search() {
             reply["messageSearch"] = json!(1);

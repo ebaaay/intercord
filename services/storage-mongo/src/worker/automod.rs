@@ -470,7 +470,7 @@ mod tests {
     use super::super::dispatch::commands;
 
     /// Fields that hold an ID, a number, a choice or a file.
-    const NO_TEXT: &str = "default_channel_ids enabled mode \
+    const NO_TEXT: &str = "added_channel_ids default_channel_ids enabled mode onboarding_responses onboarding_revision removed_channel_ids show_all_channels \
         accept action actor after archived assignments attachment attachments auto_archive \
         author before bucket channel color contentType current cursor data digest direct discord_id \
         duration_seconds emoji event expires generation generations give guild hoist hours interested invitable invite known limit locked marks \

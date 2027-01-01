@@ -1,8 +1,8 @@
 //! What a member answered to the questions of onboarding, and which channels
 //! they want in their list.
 //!
-//! Only that member gets this, and it changes only what their list shows. A
-//! channel that the member does not see now is left out. The row
+//! Only that member gets this, and it changes only what their list shows. Every
+//! channel in an answer is checked against what the member sees now. The row
 //! belongs to one membership: leaving, a kick and a ban delete it, and whoever
 //! comes back is asked again. It is not logged, and no receipt outlives it.
 //!
@@ -23,7 +23,7 @@ use super::{
 };
 use crate::valid_discord_id;
 use intercord_storage::admission::{Member, Scope};
-use mongodb::bson::{doc, from_document, to_document};
+use mongodb::bson::{doc, from_document, to_document, DateTime};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -31,7 +31,7 @@ use std::collections::HashSet;
 pub(super) const ANSWERS: &str = "onboarding_answers";
 
 pub(super) const FEATURE: Feature = Feature {
-    commands: &[member::<MyOnboarding>()],
+    commands: &[member::<MyOnboarding>(), member::<OnboardingAnswer>()],
     collections: &[optional(ANSWERS, read::onboarding_answers)],
 };
 
@@ -238,11 +238,116 @@ impl MemberCommand for MyOnboarding {
     }
 
     fn run(guild: &String, ctx: &mut Context<'_>, (): ()) -> MongoResult<Reply> {
-        answer(ctx, guild)
+        answer(ctx, guild, None)
     }
 }
 
-fn answer(ctx: &mut Context<'_>, guild: &str) -> MongoResult<Reply> {
+/// Everything about it as it should be, in place of what was read.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct OnboardingAnswer {
+    session: Digest,
+    guild: String,
+    /// The revisions of the member's answers and of the questions that were read.
+    revision: i64,
+    onboarding_revision: i64,
+    onboarding_responses: Vec<String>,
+    added_channel_ids: Vec<String>,
+    removed_channel_ids: Vec<String>,
+    show_all_channels: bool,
+}
+
+request!(
+    OnboardingAnswer,
+    "onboarding_answer",
+    optional: [],
+    example: { "session": "b".repeat(64), "guild": "1", "revision": 0, "onboarding_revision": 1,
+        "onboarding_responses": ["1"], "added_channel_ids": ["2"], "removed_channel_ids": ["3"],
+        "show_all_channels": false }
+);
+
+impl OnboardingAnswer {
+    /// What the member asks for, or why not. A channel that they do not see is
+    /// as unknown as none, and so is an option that nobody is offered.
+    fn wishes(
+        &self,
+        setup: &Setup,
+        view: &View<'_>,
+        before: Option<&Answers>,
+    ) -> Result<Wishes, Failure> {
+        let mut options = Vec::new();
+        let mut fits = true;
+        for question in &setup.questions {
+            let offered = question.options.iter().map(|option| option.id);
+            let chosen: Vec<_> = offered
+                .filter(|id| self.onboarding_responses.contains(&id.to_string()))
+                .collect();
+            fits &= !question.single || chosen.len() <= 1;
+            fits &= !question.must_be_answered() || !chosen.is_empty();
+            options.extend(chosen);
+        }
+        // Whoever only changes their channels is not held up by a question that
+        // came later, or has become required or one for a single answer.
+        let answered = before.filter(|found| found.revision > 0);
+        let offered = |id: &&i64| {
+            let mut all = setup.questions.iter().flat_map(|one| &one.options);
+            all.any(|option| option.id == **id)
+        };
+        let same = answered.is_some_and(|found| {
+            let kept = found.wishes.options.iter().filter(offered);
+            kept.collect::<HashSet<_>>() == options.iter().collect()
+        });
+        let added = view.named(&self.added_channel_ids)?;
+        let removed = view.named(&self.removed_channel_ids)?;
+        if options.len() != self.onboarding_responses.len()
+            || !fits && !same
+            || added.iter().any(|id| removed.contains(id))
+        {
+            return Err(Failure::Invalid);
+        }
+        Ok(Wishes {
+            options,
+            added,
+            removed,
+            all: self.show_all_channels,
+        })
+    }
+}
+
+impl MemberCommand for OnboardingAnswer {
+    type Input = Self;
+    type Policy = AnyMember;
+    const NEEDS_SETTLED: bool = false;
+    const MAY_TAKE_RIGHTS: bool = false;
+    /// It changes only their own list, and the questions must not trap anybody.
+    const DURING_TIMEOUT: bool = true;
+
+    fn prepare(self) -> Result<(Digest, Self), Failure> {
+        let revisions = [self.revision, self.onboarding_revision];
+        if !valid_discord_id(&self.guild)
+            || !revisions
+                .iter()
+                .all(|one| (0..MAX_GENERATION).contains(one))
+        {
+            return Err(Failure::Invalid);
+        }
+        Ok((self.session, self))
+    }
+
+    fn policy(_: &Self) -> AnyMember {
+        AnyMember
+    }
+
+    fn run(input: &Self, ctx: &mut Context<'_>, (): ()) -> MongoResult<Reply> {
+        answer(ctx, &input.guild, Some(input))
+    }
+}
+
+fn answer(
+    ctx: &mut Context<'_>,
+    guild: &str,
+    input: Option<&OnboardingAnswer>,
+) -> MongoResult<Reply> {
     let (store, actor) = (ctx.store, ctx.actor);
     if guild != guild_id(store.scope) {
         return Ok(Err(Failure::NotFound));
@@ -253,7 +358,44 @@ fn answer(ctx: &mut Context<'_>, guild: &str) -> MongoResult<Reply> {
     let found = store.onboarding(ctx.session)?;
     let setup = asked(found.as_ref(), &view);
     let of = found.as_ref().map_or(0, |found| found.revision);
-    let answers = store.answers(ctx.session, (&actor.member, actor.revision))?;
+    let mut answers = store.answers(ctx.session, (&actor.member, actor.revision))?;
+    if let Some(input) = input {
+        // Off, or not what the member read. They read again.
+        let Some(setup) = setup.as_ref().filter(|_| input.onboarding_revision == of) else {
+            return Ok(Err(Failure::Conflict));
+        };
+        let wishes = match input.wishes(setup, &view, answers.as_ref()) {
+            Ok(wishes) => wishes,
+            Err(failure) => return Ok(Err(failure)),
+        };
+        let seen = answers.as_ref().map_or(0, |found| found.revision);
+        // A repeat finds what it stored the first time, and changes nothing.
+        let done = seen > 0 && answers.as_ref().is_some_and(|found| found.wishes == wishes);
+        if !done {
+            if input.revision != seen {
+                return Ok(Err(Failure::Conflict));
+            }
+            if let Some(limit) =
+                store.spend_reaction(ctx.session, &actor.member, DateTime::now())?
+            {
+                return Ok(Err(Failure::RateLimited(limit)));
+            }
+            // A departure writes the same row, so nothing is left behind it.
+            store.departure_fence(ctx.session)?;
+            let key = rows::member_key(Member {
+                scope: store.scope,
+                id: &actor.member,
+            });
+            let row = Answers {
+                key,
+                generation: actor.revision,
+                revision: seen + 1,
+                wishes,
+            };
+            store.write_answers(ctx.session, &row)?;
+            answers = Some(row);
+        }
+    }
     let mine = reply(
         (store.scope, &actor.member),
         (setup.as_ref(), of),

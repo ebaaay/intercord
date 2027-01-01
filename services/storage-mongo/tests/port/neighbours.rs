@@ -394,9 +394,12 @@ fn no_command_reads_the_rows_of_other_communities() {
         by("leave", "a"),
         by("revoke", "b-3"),
     ];
+    // It needs seven channels. A test in `onboarding_answers.rs` looks at its reads.
+    let missing = ["onboarding_answer"];
     let mut listed: Vec<_> = requests.iter().map(|r| r["op"].as_str().unwrap()).collect();
     listed.sort_unstable();
     let mut every: Vec<_> = commands().map(|command| command.op).collect();
+    every.retain(|op| !missing.contains(op));
     every.sort_unstable();
     assert_eq!(listed, every, "each command needs one request in this test");
 

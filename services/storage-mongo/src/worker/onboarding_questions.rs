@@ -55,6 +55,11 @@ pub(super) struct Question {
 }
 
 impl Question {
+    /// Nobody gets past it without an answer.
+    pub(super) fn must_be_answered(&self) -> bool {
+        self.required && self.joining
+    }
+
     /// The same question without its numbers.
     fn unnumbered(&self) -> Self {
         let mut plain = self.clone();
