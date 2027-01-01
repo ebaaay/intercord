@@ -696,3 +696,65 @@ test("a live notice offers consent again after someone else becomes the owner", 
     assert.deepEqual(reads, [true]);
     assert.deepEqual([entry(carol), entry(bob)], ["Agree to become the owner", undefined]);
 });
+
+test("forum texts may have as many characters as the host allows, and longer ones are kept but not sent", async () => {
+    const sent = [];
+    const forum = await openForum({
+        forumList: async () => page(1),
+        forumThread: async () => detail(1),
+        forumPost: async (...args) => { sent.push([args[4].title, args[4].content]); return { thread: thread(1), starter: message(10) }; },
+        forumReply: async (...args) => { sent.push(args[5].content); return { thread: thread(1), message: message(11, args[5].content) }; }
+    });
+    const title = "😀".repeat(100), text = "😀".repeat(2000);
+    const write = async (label, value) => {
+        await forum.type(label, value);
+        assert.equal(forum.ui.find(label).props.value, value);
+        assert.equal(forum.ui.find(label).props.maxLength, undefined, label);
+    };
+    await write("New thread title", title + "a");
+    await write("Starter message", text);
+    await forum.submit();
+    assert.match(forum.ui.text(), /Use at most 100 characters in the title/);
+    await write("New thread title", title);
+    await write("Starter message", text + "a");
+    await forum.submit();
+    assert.match(forum.ui.text(), /Use at most 2,000 characters in the starter message/);
+    assert.deepEqual(sent, []);
+    await write("Starter message", text);
+    await forum.submit();
+    assert.deepEqual(sent, [[title, text]]);
+    await write("Reply to thread", text + "a");
+    await forum.submit();
+    assert.match(forum.ui.text(), /Use at most 2,000 characters/);
+    assert.equal(forum.ui.find("Reply to thread").props.value, text + "a");
+    assert.equal(sent.length, 1);
+    await write("Reply to thread", text);
+    await forum.submit();
+    assert.deepEqual(sent, [[title, text], text]);
+});
+
+test("spaces around a forum title are neither counted nor sent", async () => {
+    const sent = [];
+    const forum = await openForum({
+        forumList: async () => page(1),
+        forumThread: async () => detail(1),
+        forumPost: async (...args) => {
+            sent.push(args[4]);
+            if (sent.length === 1) throw new Error("No answer");
+            return { thread: thread(1), starter: message(10) };
+        }
+    });
+    const title = "😀".repeat(100);
+    await forum.type("Starter message", "Content");
+    await forum.type("New thread title", " " + title + "a ");
+    await forum.submit();
+    assert.match(forum.ui.text(), /Use at most 100 characters in the title/);
+    assert.deepEqual(sent, []);
+    await forum.type("New thread title", title + " ");
+    await forum.submit();
+    assert.match(forum.ui.text(), /No answer/);
+    await forum.type("New thread title", " " + title + " ");
+    await forum.submit();
+    assert.deepEqual(sent.map(post => post.title), [title, title]);
+    assert.equal(sent[1].nonce, sent[0].nonce, "another space is still the same post");
+});

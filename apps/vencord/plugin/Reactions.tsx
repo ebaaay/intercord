@@ -31,11 +31,12 @@ export interface Reacting {
 
 export const addReaction = () => discordText("lfIHs4", "Add Reaction");
 
+export function reactionError(error: unknown) {
+    return error instanceof RateLimitedResponse ? discordText("Whhv4w", "You are being rate limited.") : getIntlMessage("INLINE_NOTICE_GENERIC_ERROR");
+}
+
 export function setReaction({ set }: Reacting, message: Message, emoji: string, reacted: boolean) {
-    set(message, emoji, reacted).catch(error => showToast({
-        text: error instanceof RateLimitedResponse ? discordText("Whhv4w", "You are being rate limited.") : getIntlMessage("INLINE_NOTICE_GENERIC_ERROR"),
-        variant: "critical"
-    }));
+    set(message, emoji, reacted).catch(error => showToast({ text: reactionError(error), variant: "critical" }));
 }
 
 function label({ emoji, count, me }: Reaction) {
@@ -48,14 +49,23 @@ function label({ emoji, count, me }: Reaction) {
 
 // Discord's picker as it shows it for channel names, without anyone's custom emoji.
 // It gets neither channel nor message, so that nothing of the community reaches it.
-export function ReactionPicker({ choose, close }: { choose: (emoji: string) => void; close: () => void; }) {
+export function ReactionPicker({ choose, close, name = discordText("7Xqzdj", "Reaction Picker"), inDialog }: {
+    choose: (emoji: string) => void; close: () => void; name?: string; inDialog?: boolean;
+}) {
     const anchor = useRef<HTMLSpanElement>(null);
     return <>
         <span className="ic-reaction-anchor" ref={anchor} aria-hidden />
-        <Popout targetElementRef={anchor} position="left" align="center" nudgeAlignIntoViewport animation={Popout.Animation.NONE} shouldShow onRequestClose={close}
-            renderPopout={() => <div role="dialog" aria-label={discordText("7Xqzdj", "Reaction Picker")}
+        <Popout targetElementRef={anchor} position={inDialog ? "bottom" : "left"} align="center" nudgeAlignIntoViewport animation={Popout.Animation.NONE} shouldShow onRequestClose={close}
+            renderPopout={() => <div role="dialog" aria-label={name}
                 // For React the picker is inside the list of messages, whose arrow keys would move away.
-                onKeyDown={e => { if (e.key !== "Escape") e.stopPropagation(); }}>
+                onKeyDown={e => {
+                    if (e.key !== "Escape") return e.stopPropagation();
+                    if (!inDialog) return;
+                    // Only the picker closes, not the dialog that opened it.
+                    e.preventDefault();
+                    e.stopPropagation();
+                    close();
+                }}>
                 <ErrorBoundary noop>
                     <Picker location="intercord" pickerIntention={UNICODE_ONLY} showOnlyUnicode showAddEmojiButton={false}
                         closePopout={close} onNavigateAway={close}

@@ -102,6 +102,15 @@ export function applyHistoryChanges(old: Message[] | undefined, { updated, delet
         (message.replyTo && gone.has(message.replyTo) ? { ...message, parentDeleted: true as const } : message));
 }
 
+// The change that last named each message, and the last one that may have changed any of them.
+export interface TouchedMessages { any?: string; messages: Record<string, string>; }
+
+export function touchMessages(old: TouchedMessages, { latest, updated, reset }: HistoryChanges, since?: string): TouchedMessages {
+    if (reset || since === undefined) return { any: latest, messages: {} };
+    if (!updated.length) return old;
+    return { ...old, messages: { ...old.messages, ...Object.fromEntries(updated.map(({ id }) => [id, latest])) } };
+}
+
 export function refreshHistory(old: Message[] | undefined, page: Message[], expanded: boolean) {
     // Member pages use opaque sequence cursors and may shrink after deletions
     // while still covering the known older history. Legacy Discord pages keep

@@ -13,7 +13,7 @@ import type { Channel, Member, Message } from "./chat";
 import { DiscordMessage } from "./DiscordMessage";
 import { RowNavigatorProvider, useRowNavigator } from "./listNavigator";
 import { createRowMemory, focusComposer, limitTabStops } from "./rowFocus";
-import { PollCard, type Polling } from "./PollCard";
+import { PollCard } from "./PollCard";
 import { Reactions } from "./Reactions";
 import { MessageAttachments } from "./MessageAttachments";
 import type { LoadAttachment } from "./picture";
@@ -43,7 +43,7 @@ export function Transcript({ ids, record, messages, channel, people, filter, aut
     find: FindMessages;
     ids: ViewIds;
     record: ChannelRecord;
-    actions: (NonNullable<ComponentProps<typeof DiscordMessage>["actions"]> & { polls?: Polling; }) | undefined;
+    actions: ComponentProps<typeof DiscordMessage>["actions"];
     messages: Message[]; channel: Channel; people: Member[]; filter: string; authorId?: string;
     older: ReturnType<typeof useHistory>["older"]; loadOlder: ReturnType<typeof useHistory>["loadOlder"];
     loadAttachment?: LoadAttachment;
