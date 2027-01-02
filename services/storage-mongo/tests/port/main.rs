@@ -63,6 +63,7 @@ mod search;
 mod search_index;
 mod sessions;
 mod slowmode;
+mod start_refused;
 mod stored_sign_ins;
 mod support;
 mod text_threads;

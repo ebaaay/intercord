@@ -4,9 +4,11 @@
 
 mod attempt;
 mod display;
+mod panics;
 mod rows;
 mod worker;
 
+pub use panics::report_panics;
 pub use worker::{
     commands, explain_usage, run_backup, run_check_backup, run_init, run_owner_invite, run_port,
     run_remove_unfinished_restore, run_restore, run_upgrade, run_verify, schema, Access, Command,

@@ -2,8 +2,7 @@ use intercord_storage_mongo::{Ended, Mismatch, Verdict};
 use std::{env, io, process::ExitCode};
 
 fn main() -> ExitCode {
-    // Neither private frames nor database errors may reach the parent logs.
-    std::panic::set_hook(Box::new(|_| {}));
+    intercord_storage_mongo::report_panics();
     let mut args = env::args_os().skip(1);
     let done = match args.next() {
         Some(flag) if flag == "--init" => {

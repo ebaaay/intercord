@@ -290,6 +290,8 @@ Every attachment file is read in full, one after the other: about 85 MB a second
 
 Every collection that a feature lists must name its check in [read.rs](src/worker/verify/survey/read.rs), or the worker does not compile. Links to other rows belong in [compare.rs](src/worker/verify/survey/compare.rs). Every storage test ends with `--verify`, so a new field, event or row that its check does not know fails the tests of the feature that writes it. A test that damages rows itself calls `skip_final_check` and says why.
 
+**Exit code 101**, from any command, means that the program itself failed, and stderr says so in one line. The usual reason is that the system refused it a thread while it started. Then nothing was read or changed. Look at `TasksMax` of the service, `ulimit -u` and the free memory, and run the command again. Before this version the program waited forever in that case.
+
 ## Back up a community
 
 `intercord-mongo --backup` saves one community while it is in use, with the same settings and system user as the worker. It needs the same rights as [`--verify`](#check-a-communitys-data) and never writes to the database. Make a directory that only this user can open, here the user `intercord-host`:
