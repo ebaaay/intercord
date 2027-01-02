@@ -367,7 +367,8 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
         if (!messageRefresh || !memberMessageActions) return;
         messageRefresh.current = () => {
             setAddRefused(false);
-            setPinState(old => old && { ...old, allowed: false });
+            // What the host said last stays until it answers, as for the other rights. Without
+            // that, every change of a role or channel would take Pin Message away for a moment.
             pollNow.current();
         };
         return () => { messageRefresh.current = () => {}; };

@@ -124,3 +124,62 @@ test("a second message can be pinned while the first pin is on its way", async (
     first.resolve();
     await ui.settle();
 });
+
+test("a change of roles keeps Pin Message and its open question until the host says otherwise", async () => {
+    const ui = createRuntime(), reads = [], closed = [];
+    const { useHistory } = ui.load("history.ts", "useHistory", { api: { history() {
+        const read = Promise.withResolvers();
+        reads.push(read);
+        return read.promise;
+    } } });
+    const { usePins } = ui.load("PinsPopout.tsx", "usePins", {
+        memberPins: {},
+        openModal(_render, { onCloseCallback }) {
+            gone = onCloseCallback;
+            return "question";
+        },
+        // As in Discord, whoever opened it hears of the end.
+        closeModal(key) {
+            closed.push(key);
+            gone();
+        }
+    });
+    const page = canPin => ({ messages: [message], authors: [message.authorId], nextCursor: null,
+        changes: { latest: "0", updated: [], deleted: [], reset: false, canManage: false, canPin } });
+    const messageRefresh = { current() {} };
+    const place = { ...room, server: { ...room.server, memberMessageActions: { version: 1 } },
+        session: { ...room.session, memberId: message.authorId }, messageRefresh, revoked() {}, refreshDirectory: { current() {} }, beginDelete: () => () => {} };
+    let menu, gone;
+    ui.render(() => {
+        const { messages, offline, pinState, refresh } = useHistory(place);
+        menu = usePins(place, messages, !offline && pinState?.allowed === true, pinState?.change, refresh, () => {}).menu;
+        return null;
+    }, {});
+    const answer = async (act, value) => {
+        reads.shift()[act](value);
+        await ui.settle();
+    };
+    await answer("resolve", page(true));
+    assert.equal(menu.state(message.id), "Pin Message");
+    menu.choose(message);
+
+    messageRefresh.current();
+    await ui.settle();
+    assert.equal(reads.length, 1, "a change of roles must ask the host");
+    assert.equal(menu.state(message.id), "Pin Message", "the right must stay while the host is asked");
+    await answer("resolve", page(true));
+    assert.equal(menu.state(message.id), "Pin Message");
+    assert.deepEqual(closed, [], "the open question must stay");
+
+    messageRefresh.current();
+    await answer("resolve", page(false));
+    assert.equal(menu.state(message.id), undefined, "a lost right must go with the answer");
+    assert.deepEqual(closed, ["question"]);
+
+    messageRefresh.current();
+    await answer("resolve", page(true));
+    assert.equal(menu.state(message.id), "Pin Message");
+    messageRefresh.current();
+    await answer("reject", new Error("unavailable"));
+    assert.equal(menu.state(message.id), undefined, "without an answer nothing is offered");
+});
