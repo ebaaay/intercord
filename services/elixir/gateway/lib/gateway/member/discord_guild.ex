@@ -137,6 +137,19 @@ defmodule Intercord.Gateway.Member.DiscordGuild do
     UploadSlots.snapshot_done()
   end
 
+  @doc """
+  As the check of a member's snapshot, for one that a bot gets. It lists only the bot,
+  so nobody in it can be the owner.
+  """
+  def for_bot?(%{"members" => [%{"user" => %{"bot" => true} = user} = row], "owner_id" => owner} = snapshot, community, guild, bot) do
+    members = [%{row | "user" => Map.delete(user, "bot")}]
+    snowflake?(owner) and valid?(%{snapshot | "members" => members}, community, guild, bot, false)
+  end
+
+  def for_bot?(_, _, _, _), do: false
+
+  defp valid?(snapshot, community, guild, caller, everybody \\ true)
+
   defp valid?(
          %{
            "id" => guild,
@@ -153,7 +166,8 @@ defmodule Intercord.Gateway.Member.DiscordGuild do
          } = snapshot,
          community,
          guild,
-         caller
+         caller,
+         everybody
        )
        when map_size(snapshot) == 11 and mode in ["all", "own"] do
     with true <-
@@ -172,7 +186,7 @@ defmodule Intercord.Gateway.Member.DiscordGuild do
          users = Enum.map(members, & &1["user"]),
          user_ids = MapSet.new(users, & &1["id"]),
          true <-
-           unique?(users, "intercord_id") and MapSet.member?(user_ids, owner) and
+           unique?(users, "intercord_id") and (not everybody or MapSet.member?(user_ids, owner)) and
              Fields.strictly_increasing?(Enum.map(users, &String.to_integer(&1["id"]))),
          %{"user" => %{"id" => caller_id}, "roles" => held} <-
            Enum.find(members, &(&1["user"]["intercord_id"] == caller)) do
@@ -189,7 +203,7 @@ defmodule Intercord.Gateway.Member.DiscordGuild do
     end
   end
 
-  defp valid?(_, _, _, _), do: false
+  defp valid?(_, _, _, _, _), do: false
 
   defp role?(
          %{

@@ -55,8 +55,7 @@ defmodule Intercord.Gateway.Member.DiscordApi do
          {:ok, command} <- asking(command, :mentions, MemberStore.discord_mentions?()),
          {:ok, command} <- asking(command, :stickers, MemberStore.message_stickers?()),
          {:ok, %{"messages" => messages} = reply} <- MemberStore.request(command),
-         true <- map_size(reply) == 1 and is_list(messages) and length(messages) <= limit,
-         true <- rows?(messages, @max_sequence + 1, channel, config) do
+         true <- map_size(reply) == 1 and page?(messages, limit, channel, config) do
       {:ok, messages}
     else
       # The old worker has no such command. The gateway already checked the input.
@@ -66,6 +65,10 @@ defmodule Intercord.Gateway.Member.DiscordApi do
       _ -> {:error, 503}
     end
   end
+
+  @doc "Whether these are at most `limit` messages of the channel, newest first and as the worker shows them to members."
+  def page?(messages, limit, channel, config),
+    do: is_list(messages) and length(messages) <= limit and rows?(messages, @max_sequence + 1, channel, config)
 
   # An older worker refuses the field. Its pages mention nobody and have no stickers.
   defp asking(command, field, true), do: {:ok, Map.put(command, field, true)}

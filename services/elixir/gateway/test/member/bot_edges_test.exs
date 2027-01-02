@@ -13,4 +13,13 @@ defmodule Intercord.Gateway.Member.BotEdgesTest do
         # A route that asks nothing more: whoever gets in hears 403 here.
         do: assert(answer_later(fn -> get(as(bot), "/api/v10/nowhere") end, [{"auth", wrong}]).status == 503)
   end
+
+  test "a place that the channel does not have or two at once is 400", %{bot: bot} do
+    path = "/api/v10/channels/88/messages"
+    unknown = {"discord_messages", %{ok: false, error: "not_found"}}
+    conn = answer_later(fn -> get(as(bot), path <> "?after=5") end, [signed(bot), unknown])
+    assert %{"code" => 50_035} = json_response(conn, 400)
+    assert get(as(bot), path <> "?after=5&before=6").status == 400
+    nothing_asked()
+  end
 end

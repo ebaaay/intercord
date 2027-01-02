@@ -8,7 +8,9 @@ defmodule Intercord.Gateway.BotCase do
   import Intercord.Gateway.MemberCase, only: [active: 1, command: 0, random: 0, request: 0, respond: 2, sha: 1]
   import Plug.Conn, only: [put_req_header: 3]
 
-  alias Intercord.Gateway.{BotAccess, MemberStore}
+  alias Intercord.Gateway.{BotAccess, MemberStore, UploadSlots}
+
+  @base 1_000_000
 
   def bots(_) do
     ExUnit.Callbacks.start_supervised!(BotAccess)
@@ -89,7 +91,57 @@ defmodule Intercord.Gateway.BotCase do
   def signed(bot), do: {"auth", active(bot.member) |> Map.merge(%{sign_in: bot.session, bot: true})}
   @doc "The answer about a person who took the digest of a bot's token for their own sign-in."
   def person, do: {"auth", active("m_" <> random())}
+  def page(rows), do: {"discord_messages", %{messages: rows}}
 
-  @doc "The counts of a bot start again."
+  @doc "The counts of a bot start again, and it may read a snapshot at once."
   def reset(_), do: :ets.match_delete(BotAccess, {{:count, :_, :_}, :_, :_})
+
+  def rest_snapshots do
+    now = System.monotonic_time(:millisecond)
+    :sys.replace_state(UploadSlots, &%{&1 | snapshots: %{}, reading: nil, rested_at: now, line: now})
+  end
+
+  def id(n), do: Integer.to_string(@base + n)
+
+  def user(id, member, name, bot \\ false) do
+    user = %{"id" => id, "username" => member, "global_name" => name, "avatar" => nil, "discriminator" => "0", "intercord_id" => member}
+    if bot, do: Map.put(user, "bot", true), else: user
+  end
+
+  def writer, do: user("5", "m_" <> String.duplicate("a", 43), "Ann")
+
+  def row(n, changes \\ %{}) do
+    Map.merge(
+      %{
+        "id" => id(n), "channel_id" => "88", "author" => writer(), "content" => "text #{n}", "type" => 0,
+        "timestamp" => "2026-12-29T19:00:00.000Z", "edited_timestamp" => nil, "intercord_id" => "msg-#{n}", "tts" => false,
+        "flags" => 0, "pinned" => false, "mention_everyone" => false, "mentions" => [], "mention_roles" => [], "embeds" => [],
+        "attachments" => []
+      },
+      changes
+    )
+  end
+
+  def channel(local, id, position, last) do
+    %{
+      "id" => id, "guild_id" => "77", "type" => 0, "name" => local, "position" => position, "parent_id" => nil, "topic" => nil,
+      "rate_limit_per_user" => 0, "last_message_id" => last, "permission_overwrites" => [], "intercord_id" => local
+    }
+  end
+
+  def guild(bot, channels \\ [channel("general", "88", 0, id(1))]) do
+    everyone = %{
+      "id" => "77", "intercord_id" => "everyone", "name" => "@everyone", "position" => 0, "color" => 0, "intercord_color" => nil,
+      "hoist" => false, "permissions" => "68608", "managed" => false, "mentionable" => false
+    }
+
+    {"discord_guild",
+     %{
+       guild: %{
+         "id" => "77", "intercord_id" => Intercord.Gateway.MemberCase.id(), "name" => "Retro", "icon" => nil, "owner_id" => "5",
+         "intercord_version" => 1, "intercord_snapshot" => "abcdefghijklmnop", "intercord_overwrites" => "all", "roles" => [everyone],
+         "members" => [%{"user" => user(bot.id, bot.member, "Dice", true), "roles" => [], "nick" => nil}], "channels" => channels
+       }
+     }}
+  end
 end
