@@ -12,7 +12,7 @@ const hooks = registerHooks({
 const { allowedLivePath, allowedMemberRequest, allowedRequest, memberRequests } = await import("../plugin/membershipRequests.ts");
 hooks.deregister();
 
-const chatClient = ["chat", "attachments", "forum", "voice"];
+const chatClient = ["chat", "attachments", "forum"];
 
 test("each request is allowed by its own feature only, and by the chat client only for its features", () => {
     for (const [feature, method, path, body] of requests) {
@@ -47,7 +47,7 @@ test("no feature can change a table, its own or another", () => {
         assert.throws(() => rules.push({ method: "GET", allows: () => true }), TypeError);
         assert.throws(() => { rules[0].allows = () => true; }, TypeError);
     }
-    assert.throws(() => { memberRequests.voice = memberRequests.ownership; }, TypeError);
+    assert.throws(() => { memberRequests.chat = memberRequests.ownership; }, TypeError);
 });
 
 test("a request that differs in one way is refused by its feature and by the chat client", () => {

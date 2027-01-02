@@ -12,7 +12,6 @@ import { readStateRequests } from "./membershipReadState";
 import { roleRequests } from "./membershipRoles";
 import { searchRequests } from "./membershipSearch";
 import { settingsRequests } from "./membershipSettings";
-import { voiceRequests } from "./membershipVoice";
 
 // Every request that can carry a member's bearer, by feature. The core adds
 // only sign-out, leave, session renewal and the live socket. A feature can send its own row only.
@@ -31,15 +30,12 @@ export const memberRequests = Object.freeze({
     readState: readStateRequests,
     roles: roleRequests,
     search: searchRequests,
-    settings: settingsRequests,
-    voice: voiceRequests
+    settings: settingsRequests
 } satisfies Record<string, readonly RequestRule[]>);
 
 // The rows open to the general chat client (chat.ts). The others can be sent
 // only by their own feature file, so adding a feature does not widen this.
-const chatClientRequests = [
-    ...memberRequests.chat, ...memberRequests.attachments, ...memberRequests.forum, ...memberRequests.voice
-];
+const chatClientRequests = [...memberRequests.chat, ...memberRequests.attachments, ...memberRequests.forum];
 
 export function allowedRequest(rules: readonly RequestRule[], communityId: string, method: MemberRequest["method"], path: string, body?: unknown) {
     if (typeof communityId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(communityId) || typeof path !== "string") return false;

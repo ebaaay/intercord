@@ -12,9 +12,9 @@ const { createRuntime } = await import("./componentRuntime.mjs");
 
 const hooks = registerHooks({
     resolve(specifier, context, next) {
-        // This copy of the core hands the voice feature's session to the test.
-        if (context.parentURL?.endsWith("?capture") && specifier === "./membershipVoice") {
-            return next("data:text/javascript,export function createVoice(session) { globalThis.testFeature = session; return {}; }");
+        // This copy of the core hands the ownership feature's session to the test.
+        if (context.parentURL?.endsWith("?capture") && specifier === "./membershipOwnership") {
+            return next("data:text/javascript,export function createOwnership(session) { globalThis.testFeature = session; return {}; }");
         }
         return next(/^\.\/\w+$/.test(specifier) ? specifier + ".ts" : specifier, context);
     }
@@ -590,53 +590,6 @@ test("an already dispatched kept mark can finish when the sign-in is reopened", 
     assert.equal(client.signIns(), 1);
 });
 
-const voice = { channelId: "voice", seat: "publish" };
-const lease = { ...voice, lease: "a".repeat(43), expiresAt: 1 };
-
-test("voice calls send only their own fields and bind the reply to the channel and seat", async () => {
-    const expiresAt = Date.now() + 60_000;
-    const reply = { version: 1, lease: "b".repeat(43), channel_id: "voice", seat: "publish", expires_at: expiresAt };
-    const { requests, call, state } = await signedIn(({ method }) => method === "DELETE" ? undefined : reply);
-    assert.deepEqual(await call("voiceAdmit", "voice", "publish"), { ...voice, lease: reply.lease, expiresAt });
-    assert.deepEqual(await call("voiceRenew", lease), { ...voice, lease: reply.lease, expiresAt });
-    assert.equal(await call("voiceLeave", lease), true);
-    assert.deepEqual(requests, [
-        ["POST", base + "/voice/admit", { channel_id: "voice", seat: "publish" }, 16 * 1024],
-        ["POST", base + "/voice/renew", { lease: lease.lease }, 16 * 1024],
-        ["DELETE", base + "/voice/lease", { lease: lease.lease }, 16 * 1024]
-    ]);
-    for (const change of [
-        { seat: "listen" }, { channel_id: "other" }, { version: 2 }, { lease: "short" }, { extra: true },
-        { expires_at: Date.now() - 1 }, { expires_at: Date.now() + 200_000 }
-    ]) {
-        const bad = await signedIn(() => ({ ...reply, ...change }));
-        await assert.rejects(bad.call("voiceAdmit", "voice", "publish"), /Voice admission failed/);
-        await assert.rejects(bad.call("voiceRenew", lease), /Voice lease renewal failed/);
-    }
-    assert.equal(state(), "active");
-});
-
-test("voice denials keep the session, revocation ends it and invalid input is not sent", async () => {
-    const calls = [["voiceAdmit", "voice", "listen"], ["voiceRenew", lease], ["voiceGrant", lease], ["voiceLeave", lease]];
-    for (const values of calls) {
-        const denied = await signedIn(fail(new ForbiddenResponse()));
-        await assert.rejects(denied.call(...values), /was denied/);
-        assert.equal(denied.state(), "active");
-        const revoked = await signedIn(fail(new UnauthorizedResponse()));
-        await assert.rejects(revoked.call(...values), UnauthorizedResponse);
-        assert.equal(revoked.state(), "disconnected");
-        await assert.rejects(revoked.call(...values), /No member session/);
-        assert.equal(revoked.requests.length, 1);
-    }
-    const { requests, call } = await signedIn(() => assert.fail("Unexpected request"));
-    await assert.rejects(call("voiceAdmit", "a/b", "listen"), /Invalid voice admission request/);
-    await assert.rejects(call("voiceAdmit", "voice", "admin"), /Invalid voice admission request/);
-    for (const name of ["voiceRenew", "voiceGrant", "voiceLeave"]) {
-        await assert.rejects(call(name, { ...lease, lease: "short" }), /Invalid voice lease/);
-    }
-    assert.equal(requests.length, 0);
-});
-
 test("ownership sends only its own fields with the generation that was read", async () => {
     const targets = [{ member: bob, generation: 7 }];
     const { requests, call } = await signedIn(({ method }) => {
@@ -654,27 +607,6 @@ test("ownership sends only its own fields with the generation that was read", as
         ["GET", base + "/ownership", undefined, 64 * 1024],
         ["POST", base + "/ownership/transfer", { target: bob, target_generation: 7, revision: 2 }, 16 * 1024]
     ]);
-});
-
-test("overlapping voice admission is refused and values that only look like text end nothing", async () => {
-    const expires_at = Date.now() + 60_000, held = Promise.withResolvers();
-    let sent = 0;
-    const { requests, call, state } = await signedIn(() => sent++ ? {} : held.promise);
-    const pending = call("voiceAdmit", "voice", "listen");
-    await assert.rejects(call("voiceAdmit", "voice", "listen"), /Voice admission already in progress/);
-    held.resolve({ version: 1, lease: lease.lease, channel_id: "voice", seat: "listen", expires_at });
-    await pending;
-    assert.equal(requests.length, 1);
-    // A one-item array passes a bare regular expression check.
-    await assert.rejects(call("voiceAdmit", ["voice"], "listen"), /Invalid voice admission request/);
-    for (const name of ["voiceRenew", "voiceGrant"]) {
-        await assert.rejects(call(name, { ...lease, channelId: ["voice"] }), /Invalid voice lease/);
-    }
-    for (const name of ["voiceRenew", "voiceGrant", "voiceLeave"]) {
-        await assert.rejects(call(name, { ...lease, lease: [lease.lease] }), /Invalid voice lease/);
-    }
-    assert.equal(requests.length, 1);
-    assert.equal(state(), "active");
 });
 
 test("a revoked session is ended by the owner channel read", async () => {
@@ -697,7 +629,7 @@ test("a feature request ends after five seconds or as soon as the visit closes",
     });
     const slow = await signedIn(hang);
     timers.length = 0;
-    const late = assert.rejects(slow.call("voiceLeave", lease), error => error.cause?.message === "too slow");
+    const late = assert.rejects(slow.call("bans"), /too slow/);
     assert.deepEqual(timers.map(({ ms }) => ms), [5000]);
     timers[0].controller.abort(new Error("too slow"));
     await late;
@@ -705,7 +637,7 @@ test("a feature request ends after five seconds or as soon as the visit closes",
 
     let sent;
     const closed = await signedIn((request, signal) => { sent ??= signal; return hang(request, signal); });
-    const cancelled = assert.rejects(closed.call("voiceLeave", lease), /Voice lease release failed/);
+    const cancelled = assert.rejects(closed.call("bans"));
     assert.equal(sent.aborted, false);
     closed.call("close");
     assert.equal(sent.aborted, true);
@@ -720,18 +652,18 @@ async function captured() {
 }
 
 test("a feature session carries no bearer and refuses requests outside its own table", async () => {
-    const body = { lease: lease.lease };
+    const body = { revision: 2 };
     const { requests, feature, state } = await captured();
     assert.deepEqual(Object.keys(feature).sort(), ["base", "currentMember", "id", "origin", "send", "status", "stop"]);
-    await feature.send({ method: "POST", path: base + "/voice/renew", body, credential: "forged", signal: null });
-    assert.deepEqual(requests, [["POST", base + "/voice/renew", body, undefined]]);
+    await feature.send({ method: "POST", path: base + "/ownership/consent", body, credential: "forged", signal: null });
+    assert.deepEqual(requests, [["POST", base + "/ownership/consent", body, undefined]]);
     assert.equal(state(), "active");
     for (const request of [
-        { method: "GET", path: base + "/ownership" },
+        { method: "GET", path: base + "/bans" },
         { method: "GET", path: base + "/channels" },
-        { method: "POST", path: "/v1/communities/other/voice/renew", body },
-        { method: "POST", path: origin + base + "/voice/renew", body },
-        { method: "DELETE", path: base + "/voice/renew", body }
+        { method: "POST", path: "/v1/communities/other/ownership/consent", body },
+        { method: "POST", path: origin + base + "/ownership/consent", body },
+        { method: "DELETE", path: base + "/ownership/consent", body }
     ]) {
         const refused = await captured();
         assert.throws(() => refused.feature.send(request), /Unsupported member request/);

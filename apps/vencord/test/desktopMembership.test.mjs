@@ -1024,37 +1024,3 @@ test("each HTTP failure has its own meaning, and only an ended session ends", as
     await assert.rejects(native.timeouts(a, aliceVisit));
     assert.deepEqual(await native.status(a, aliceVisit), { state: "disconnected" });
 });
-
-test("releasing a voice lease accepts the empty success response", async t => {
-    const { requests } = fixture(t);
-    const event = { sender: new EventEmitter() };
-    await signIn(event, aliceVisit, alice);
-    await join(event, aliceVisit, alice);
-    const lease = { lease: "a".repeat(43), channelId: "voice", seat: "listen", expiresAt: Date.now() + 60_000 };
-    assert.equal(await native.voiceLeave(event, aliceVisit, lease), true);
-    const { method, path, body } = requests.at(-1);
-    assert.deepEqual({ method, path, body }, { method: "DELETE", path: base + "/voice/lease", body: { lease: lease.lease } });
-    assert.deepEqual(await native.status(event, aliceVisit), { state: "active", memberId: alice });
-});
-
-test("a voice grant is accepted only in the bound format and for the leased seat", async t => {
-    const expiresAt = Date.now() + 60_000;
-    const lease = { lease: "a".repeat(43), channelId: "voice", seat: "publish", expiresAt };
-    const valid = { version: 1, grant: "icvg2.e30.c2ln", channel_id: "voice", seat: "publish", expires_at: expiresAt };
-    const options = { voiceGrant: valid };
-    const { requests } = fixture(t, options);
-    const event = { sender: new EventEmitter() };
-    await signIn(event, aliceVisit, alice);
-    await join(event, aliceVisit, alice);
-    assert.deepEqual(await native.voiceGrant(event, aliceVisit, lease),
-        { grant: valid.grant, channelId: "voice", seat: "publish", expiresAt });
-    const { method, path, body } = requests.at(-1);
-    assert.deepEqual({ method, path, body }, { method: "POST", path: base + "/voice/grant", body: { lease: lease.lease } });
-    for (const change of [
-        // Version 1 grants carried no generation, session or seat ID.
-        { grant: "icvg1.e30.c2ln" }, { grant: "icvg2.e30" }, { seat: "listen" }, { channel_id: "other" }, { seat_id: "extra" }
-    ]) {
-        options.voiceGrant = { ...valid, ...change };
-        await assert.rejects(native.voiceGrant(event, aliceVisit, lease), /Voice grant request failed/);
-    }
-});
