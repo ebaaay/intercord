@@ -690,13 +690,23 @@ fn a_deleted_message_takes_its_reactions_along() {
     );
 }
 
-/// Move all posts out of the burst limit.
+/// Move all posts out of the burst limit. Just after midnight that is the day
+/// before, which the message and its receipt also name.
 pub fn backdate(db: &Database) {
-    let at = DateTime::from_millis(DateTime::now().timestamp_millis() - 60_000);
-    db.collection::<Document>("messages")
-        .update_many(doc! {}, doc! {"$set":{"createdAt":at}})
-        .run()
-        .checked();
+    let at = DateTime::now().timestamp_millis() - 60_000;
+    let day = doc! {"$set":{"bucket":at.div_euclid(86_400_000)}};
+    let named = doc! {"bucket":{"$exists":true}};
+    let created = doc! {"$set":{"createdAt":DateTime::from_millis(at)}};
+    for (rows, which, change) in [
+        ("messages", doc! {}, created),
+        ("messages", named.clone(), day.clone()),
+        ("nonces", named, day),
+    ] {
+        db.collection::<Document>(rows)
+            .update_many(which, change)
+            .run()
+            .checked();
+    }
 }
 
 #[test]
