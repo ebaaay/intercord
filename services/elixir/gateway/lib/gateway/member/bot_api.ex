@@ -13,7 +13,7 @@ defmodule Intercord.Gateway.Member.BotApi do
   import Intercord.Gateway.MemberProof, only: [snowflake?: 1]
 
   alias Intercord.Gateway.{BotAccess, MemberProof, MemberStore, RequestBody}
-  alias Intercord.Gateway.Member.{BotView, DiscordApi}
+  alias Intercord.Gateway.Member.{BotPost, BotView, DiscordApi}
 
   @doc "The path of a bot's request. A host whose worker knows no bots answers as it always did."
   def path({:discord, path} = member, conn) do
@@ -64,6 +64,12 @@ defmodule Intercord.Gateway.Member.BotApi do
   defp route("GET", ["channels", channel, "messages"], conn, config, {bot, _}) do
     if snowflake?(channel),
       do: {"messages:" <> channel, fn -> history(conn, config, bot, channel) end},
+      else: {"other", fn -> {:error, :unknown_channel} end}
+  end
+
+  defp route("POST", ["channels", channel, "messages"], conn, config, who) do
+    if snowflake?(channel),
+      do: {"post:" <> channel, fn -> with(:ok <- no_query(conn), do: BotPost.create(conn, config, who, channel, MemberStore.bots())) end},
       else: {"other", fn -> {:error, :unknown_channel} end}
   end
 
@@ -166,6 +172,11 @@ defmodule Intercord.Gateway.Member.BotApi do
      |> put_resp_header("x-ratelimit-scope", if(global, do: "global", else: "user"))
      |> Plug.Conn.put_status(429)
      |> json(if(slowmode, do: Map.put(body, :code, 20_016), else: body))}
+  end
+
+  defp reply(conn, {:error, {:invalid, errors}}, _) do
+    body = %{message: "Invalid Form Body", code: 50_035, errors: errors}
+    {:reply, conn |> RequestBody.finish() |> Plug.Conn.put_status(400) |> json(body)}
   end
 
   defp reply(conn, {:error, code}, _), do: {:reply, conn |> RequestBody.finish() |> DiscordApi.error(named(code))}

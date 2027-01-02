@@ -111,6 +111,9 @@ defmodule Intercord.Gateway.MemberStore do
   """
   def bots, do: :persistent_term.get({__MODULE__, :bots}, :unknown)
 
+  @doc "Whether a post can say whom it notifies, in Discord's form. `:unknown` as for pins."
+  def allowed_mentions?, do: :persistent_term.get({__MODULE__, :allowed_mentions}, :unknown)
+
   def message_mentions?, do: :persistent_term.get({__MODULE__, :message_mentions}, :unknown)
   def mention_counts?, do: :persistent_term.get({__MODULE__, :mention_counts}, :unknown)
   def message_window?, do: :persistent_term.get({__MODULE__, :message_window}, :unknown)
@@ -190,7 +193,7 @@ defmodule Intercord.Gateway.MemberStore do
           {:error, :search_too_many_words}
 
         %{"ok" => false, "error" => "blocked"} = reply
-        when :erlang.map_get(:op, command) in ["post", "message_edit", "forum_post", "forum_reply", "poll_create"] ->
+        when :erlang.map_get(:op, command) in ["post", "message_edit", "forum_post", "forum_reply", "poll_create", "discord_post"] ->
           {:error, blocked(reply)}
 
         %{"ok" => false, "error" => error} -> {:error, Map.get(@errors, error, 503)}
@@ -298,6 +301,7 @@ defmodule Intercord.Gateway.MemberStore do
     :persistent_term.erase({__MODULE__, :message_stickers})
     :persistent_term.erase({__MODULE__, :banner})
     :persistent_term.erase({__MODULE__, :bots})
+    :persistent_term.erase({__MODULE__, :allowed_mentions})
     Process.flag(:trap_exit, true)
     send(self(), :connect)
 
@@ -487,6 +491,7 @@ defmodule Intercord.Gateway.MemberStore do
         :persistent_term.put({__MODULE__, :message_stickers}, ping["messageStickers"] === 1)
         :persistent_term.put({__MODULE__, :banner}, ping["communityBanner"] === 1)
         :persistent_term.put({__MODULE__, :bots}, bots(ping))
+        :persistent_term.put({__MODULE__, :allowed_mentions}, ping["allowedMentions"] === 1)
         {:noreply, next(%{state | deadlines: ping["deadlines"] == 1, told: nil})}
 
       _ ->
@@ -604,6 +609,7 @@ defmodule Intercord.Gateway.MemberStore do
     :persistent_term.erase({__MODULE__, :message_stickers})
     :persistent_term.erase({__MODULE__, :banner})
     :persistent_term.erase({__MODULE__, :bots})
+    :persistent_term.erase({__MODULE__, :allowed_mentions})
     if state.port && Port.info(state.port), do: Port.close(state.port)
 
     state =
