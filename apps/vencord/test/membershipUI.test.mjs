@@ -93,7 +93,7 @@ function fixture(overrides = {}, api = {}, accountId = "123", room = {}) {
         createHistorySync, guardHistoryWrite, memberHistoryRefreshHasGap, refreshHistory, mergeHistoryPages, deliverDraft,
         forgetInvite, splitInvite, waitingInvite, forgetIcon: (...args) => icons.push(args),
         dropAlerts: (...args) => dropped.push(args),
-        voice: { leaveIf(gone) { if (voice.call && gone(voice.call)) voice.call = undefined; } }
+        voice: { signedOut(gone, why) { if (voice.call && gone(voice.call)) { voice.call = undefined; voice.why = why; } } }
     };
     const load = createLoader({ host, modules: { "./unreadBadge": unreadBadges }, globals: {
         document: { addEventListener: stub, removeEventListener: stub, activeElement: { matches: () => false } }, crypto, URL,
@@ -798,6 +798,18 @@ test("a public sign-in names the service and says who learns what, in either pai
         assert.equal(ui.screen.title, "Signing in");
         assert.match(ui.screen.detail, /before or after you sign in there/);
         ui.close();
+    }
+});
+
+test("the call of a kicked or banned member says so", async () => {
+    for (const reason of ["kicked", "banned", undefined]) {
+        let status = active;
+        const ui = fixture({ observe: () => ({ ...destination, state: "active", memberId: alice }), status: () => status });
+        await setImmediate();
+        ui.voice.call = { visit: "earlier", accountId: "123", address };
+        status = { state: "disconnected", ...reason && { reason } };
+        await ui.tick(5000);
+        assert.deepEqual([ui.voice.call, ui.voice.why], [undefined, reason]);
     }
 });
 

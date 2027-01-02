@@ -23,6 +23,8 @@ export interface VoiceNews {
     frames: string[];
     closed?: true;
     status?: number;
+    /** With 401, if the host said why the member is out. */
+    removal?: Removal;
     over?: true;
 }
 
@@ -83,9 +85,9 @@ export function createVoiceLine(channelId: string, seat: VoiceSeat, open: (handl
             if (!end) timer = setTimeout(() => finish(), PAGE_MS);
             resolve(news);
         }
-        function finish(status?: number) {
+        function finish(status?: number, removal?: Removal) {
             if (end) return;
-            end = { closed: true, ...status !== undefined && { status } };
+            end = { closed: true, ...status !== undefined && { status }, ...removal && { removal } };
             clearTimeout(timer);
             socket?.close();
             answer();

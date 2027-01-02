@@ -22,6 +22,8 @@ const ends: Record<VoiceEnd, string | undefined> = {
     unsupported: "The call couldn’t start. This community has voice calls turned off, or you’re no longer signed in."
 };
 
+const removals = { kicked: "You were kicked from this community.", banned: "You were banned from this community." };
+
 function microphoneText(error?: string) {
     if (error === "NotAllowedError") return "Discord isn’t allowed to use your microphone. Allow it in your system’s settings, then join again.";
     if (error === "NotFoundError" || error === "OverconstrainedError") return "No microphone was found. Connect one, then join again.";
@@ -33,8 +35,8 @@ const phases = { joining: "Connecting", connected: "Voice Connected", reconnecti
 export type CallTone = "good" | "busy" | "bad";
 
 /** `problem` is why the call ended or waits, in words. */
-export function describeCall({ phase, ended, error }: VoiceCallState): { title: string; tone: CallTone; problem?: string; } {
-    const problem = ended === "microphone" ? microphoneText(error) : ended && ends[ended];
+export function describeCall({ phase, ended, error, removal }: VoiceCallState): { title: string; tone: CallTone; problem?: string; } {
+    const problem = ended === "microphone" ? microphoneText(error) : ended === "session" && removal ? removals[removal] : ended && ends[ended];
     if (phase === "idle") return { title: "Voice Disconnected", tone: "bad", ...problem && { problem } };
     // The call goes on without a microphone, or with the old one.
     const silent = phase === "connected" && error !== undefined;

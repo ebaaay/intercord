@@ -1,6 +1,7 @@
 // The one voice call of this window, for every view that shows or controls it.
 // The engine has the microphone and the audio, and the main process the socket.
 // Uses only browser APIs, so the voice harness runs the same code.
+import type { Removal } from "./chat";
 import type { VoiceNews } from "./voiceBridge";
 import { createVoiceEngine } from "./voiceEngine.ts";
 import type { VoiceDevices, VoiceEnd, VoiceSnapshot, VoiceWire, VoiceWireHandlers } from "./voiceEngineTypes";
@@ -22,6 +23,8 @@ export interface VoiceCallState extends Omit<VoiceSnapshot, "error"> {
     place?: VoicePlace;
     /** Only the name, such as NotAllowedError. Chromium's messages can quote a session description. */
     error?: string;
+    /** Why the sign-in of the call ended, if the host said so. */
+    removal?: Removal;
 }
 
 /** The calls of native.ts. Vencord passes them on in the order they are made. */
@@ -46,6 +49,7 @@ export function createVoiceCall({ native, newKey, clicked, ...devices }: Parts) 
     let place: VoicePlace | undefined;
     let key: string | undefined;
     let starting = false;
+    let removal: Removal | undefined;
     // One line for everything, so a late close can never hit the next socket.
     let line: Promise<unknown> = Promise.resolve();
     function inLine<T>(run: () => Promise<T>) {
@@ -65,10 +69,11 @@ export function createVoiceCall({ native, newKey, clicked, ...devices }: Parts) 
         if (!mine) throw new Error("No voice call");
         inLine(() => native.voiceConnect(mine)).then(async () => {
             while (open) {
-                const { frames, closed, status, over } = await native.voiceNext(mine);
+                const { frames, closed, status, removal: why, over } = await native.voiceNext(mine);
                 for (const frame of frames) if (open) handlers.message(frame);
                 // The main process has ended the whole call, for example with its view.
                 if (open && over) return leave();
+                if (open && closed && why) removal = why;
                 if (closed) end(status);
             }
         }).catch(() => end());
@@ -87,7 +92,7 @@ export function createVoiceCall({ native, newKey, clicked, ...devices }: Parts) 
     function current(): VoiceCallState {
         const { error, ...snapshot } = engine.snapshot();
         return {
-            ...snapshot, ...starting && { phase: "joining" as const, ended: undefined }, place,
+            ...snapshot, ...starting && { phase: "joining" as const, ended: undefined }, place, ...removal && { removal },
             ...error !== undefined && { error: error instanceof Error ? error.name : "Error" }
         };
     }
@@ -104,8 +109,9 @@ export function createVoiceCall({ native, newKey, clicked, ...devices }: Parts) 
     }
 
     /** With a reason, the screens go on showing what the call was. */
-    function leave(reason?: VoiceEnd) {
+    function leave(reason?: VoiceEnd, why?: Removal) {
         starting = false;
+        removal = why;
         if (!reason) place = undefined;
         engine.leave(reason);
     }
@@ -136,9 +142,13 @@ export function createVoiceCall({ native, newKey, clicked, ...devices }: Parts) 
             starting = false;
             await engine.join(next.channelId, seat);
         },
-        leave,
+        leave: (reason?: VoiceEnd) => leave(reason),
         /** For a view, a community or an account that is no longer there. */
         leaveIf(gone: (place: VoicePlace) => boolean) { if (place && gone(place)) leave(); },
+        /** For a sign-in that is over. Ends a running call, and leaves what an ended one says. */
+        signedOut(gone: (place: VoicePlace) => boolean, why?: Removal) {
+            if (key && place && gone(place)) leave(why && "session", why);
+        },
         setMuted: engine.setMuted,
         setDeafened: engine.setDeafened,
         changeMicrophone: engine.changeMicrophone,
