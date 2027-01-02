@@ -15,7 +15,8 @@ export type ModerationAction = { target: string; reason?: string; } & (
     | { kind: "ban" | "unban"; }
 );
 export type ModerationResult =
-    | { state: "done"; until?: number; }
+    // `voice` if the host is still closing the member's call. The change itself is saved.
+    | { state: "done"; until?: number; voice?: "closing"; }
     | { state: "limited"; seconds: number; }
     | { state: "denied" | "conflict" | "invalid" | "unauthorized" | "indeterminate"; };
 
@@ -123,15 +124,19 @@ function requestBody(action: ModerationAction, requestId: string) {
     };
 }
 
+const endsVoice = ({ kind }: ModerationAction) => kind === "kick" || kind === "ban" || kind === "timeout";
+
 // An answer that does not fit the request proves nothing about its outcome.
 function answered(doc: unknown, action: ModerationAction): ModerationResult {
     const unclear = { state: "indeterminate" } as const;
     if (!record(doc) || doc.member_id !== action.target || typeof doc.retry !== "boolean") return unclear;
-    const count = Object.keys(doc).length;
-    if (!("generation" in action)) return count === 2 ? { state: "done" } : unclear;
+    const voice = Object.hasOwn(doc, "voice") ? { voice: "closing" as const } : undefined;
+    if (voice && (doc.voice !== "closing" || !endsVoice(action))) return unclear;
+    const count = Object.keys(doc).length - (voice ? 1 : 0);
+    if (!("generation" in action)) return count === 2 ? { state: "done", ...voice } : unclear;
     if (doc.target_generation !== action.generation || !validRevision(doc.revision)) return unclear;
-    if (action.kind === "timeout") return count === 5 && validUntil(doc.until) ? { state: "done", until: doc.until } : unclear;
-    return count === 4 && (action.kind !== "kick" || doc.revision === action.generation + 1) ? { state: "done" } : unclear;
+    if (action.kind === "timeout") return count === 5 && validUntil(doc.until) ? { state: "done", until: doc.until, ...voice } : unclear;
+    return count === 4 && (action.kind !== "kick" || doc.revision === action.generation + 1) ? { state: "done", ...voice } : unclear;
 }
 
 export function createModeration({ base, status, stop, currentMember, send }: FeatureSession) {
@@ -161,7 +166,8 @@ export function createModeration({ base, status, stop, currentMember, send }: Fe
         if (!validAction(action, memberId) || !validRequestId(requestId)) return { state: "invalid" };
         try {
             const response = send({
-                path: base + paths[action.kind], method: "POST", limit: 16 * 1024, body: requestBody(action, requestId)
+                path: base + paths[action.kind], method: "POST", limit: 16 * 1024, body: requestBody(action, requestId),
+                ...endsVoice(action) && { endsVoice: true as const }
             });
             if (!response) {
                 stop("expired");

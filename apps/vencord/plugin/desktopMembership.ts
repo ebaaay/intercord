@@ -12,7 +12,7 @@ import type { EditableChannel } from "./channelCatalog";
 import { parseMemberForumRequest } from "./forum";
 import { type ChannelAction, createChannelEditor } from "./membershipChannelEditor";
 import { createChannels } from "./membershipChannels";
-import type { FeatureRequest, FeatureSession } from "./membershipFeature";
+import { ENDS_VOICE_MS, type FeatureRequest, type FeatureSession } from "./membershipFeature";
 import { validInviteCode } from "./inviteCodes";
 import { createIcon } from "./membershipIcon";
 import { createInvites } from "./membershipInvites";
@@ -403,7 +403,7 @@ function session(route: Driver, owner: Owner, target: Destination) {
     // memberRequests; the bearer, origin and deadline are added here only.
     function feature(name: keyof typeof memberRequests): FeatureSession {
         function send(request: FeatureRequest) {
-            const { path, method, body, limit } = request;
+            const { path, method, body, limit, endsVoice } = request;
             if (!allowedRequest(memberRequests[name], id, method, path, body)) {
                 stop("disconnected");
                 throw new Error("Unsupported member request");
@@ -415,13 +415,13 @@ function session(route: Driver, owner: Owner, target: Destination) {
                 })) throw new UnauthorizedResponse("No member session");
                 return response;
             });
-            const signals = [signal, AbortSignal.timeout(5000)];
+            const signals = [signal, AbortSignal.timeout(endsVoice ? ENDS_VOICE_MS : 5000)];
             if (request.signal) signals.push(request.signal);
             const deadline = AbortSignal.any(signals);
             deadline.throwIfAborted();
             let response: Promise<unknown> | undefined;
             if (!withBearer(credential => {
-                response = driver.request(origin, { path, method, body, limit, credential, signal: deadline });
+                response = driver.request(origin, { path, method, body, limit, credential, signal: deadline, ...endsVoice && { endsVoice } });
             })) return undefined;
             return response;
         }

@@ -25,7 +25,14 @@ export type MemberRequest = {
     upload?: Transfer;
     // The `Intercord-Profile` header of a sign-in request.
     profile?: string;
+    // Set for a change that can end a voice call. The host may say that its audio has not
+    // ended yet, and waits for that before it answers.
+    endsVoice?: true;
 };
+
+// The host's five seconds for the change, two for the end of the audio, and the way there and back.
+export const ENDS_VOICE_MS = 9000;
+export const voiceHeader = ({ endsVoice }: Pick<MemberRequest, "endsVoice">) => endsVoice && { "Intercord-Voice": "1" };
 
 export type FeatureRequest = Omit<MemberRequest, "credential" | "signal" | "upload" | "profile"> & {
     // A feature can shorten the native request lifetime.
