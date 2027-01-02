@@ -30,12 +30,12 @@ const clock = page => page.evaluate(() => window.voiceProbe.now());
 const live = page => page.evaluate(() => window.voiceProbe.live());
 
 export async function run({operators: [host], openSecond, ...owner}) {
-  let stage = "sign-in";
+  let stage = "sign-in", state = () => "";
   try {
     await verify();
   } catch (error) {
     const line = /member-stage\.mjs:(\d+):\d+/.exec(error.stack)?.[1];
-    throw new Error(`Stage, ${stage}${line ? " (line " + line + ")" : ""}: ${error.message.replaceAll("\n", " ").slice(0, 700)}`, {cause: error});
+    throw new Error(`Stage, ${stage}${line ? " (line " + line + ")" : ""}: ${error.message.replaceAll("\n", " ").slice(0, 400)}. ${await state()}`, {cause: error});
   }
 
   async function verify() {
@@ -62,6 +62,14 @@ export async function run({operators: [host], openSecond, ...owner}) {
     };
     const alice = window_(owner), bob = window_(second), charlie = window_(third), all = [alice, bob, charlie];
     for (const {page} of all) await page.evaluate(installProbe);
+    // What each window shows, and how the host answered the last steps.
+    state = async () => {
+      const panels = await Promise.all(all.map(async ({via, panel, shot}, index) => {
+        await shot("failed-" + index).catch(() => {});
+        return via + ": " + (await panel.innerText({timeout: 1000}).catch(() => "no panel")).replaceAll("\n", " ");
+      }));
+      return [...panels, ...host.received.filter(({path}) => path.includes("/voice-states/")).slice(-4).map(({via, status, body}) => `${via} ${status} ${body}`)].join("; ").slice(0, 1200);
+    };
 
     stage = "make a stage";
     const dialog = await openSettings(alice.client, "Channels");

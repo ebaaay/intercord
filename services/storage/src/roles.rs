@@ -937,7 +937,7 @@ mod tests {
                 .can_change_bits(0, bits)
         };
         assert!(may(&config, owner, VIEW_AUDIT_LOG));
-        assert!(!may(&config, owner, MUTE_MEMBERS));
+        assert!(!may(&config, owner, MOVE_MEMBERS));
         config.roles[1].permissions |= MANAGE_ROLES;
         assert!(!may(&config, member, VIEW_AUDIT_LOG));
         config.roles[1].permissions |= VIEW_AUDIT_LOG;
