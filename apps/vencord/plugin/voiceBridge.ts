@@ -4,6 +4,7 @@
 //
 // Both directions pass the strict decoder here. What the page sends must also
 // belong to the call that the member started, and may name only relay addresses.
+import type { Removal } from "./chat";
 import { type ClientVoiceSignal, parseVoiceSignalJson, type VoiceSeat } from "./voiceSignal.ts";
 
 export interface VoiceSocket {
@@ -13,8 +14,8 @@ export interface VoiceSocket {
 
 export interface VoiceSocketHandlers {
     message(text: string): void;
-    /** `status` is the HTTP status of a refused upgrade. */
-    close(status?: number): void;
+    /** `status` is the HTTP status of a refused upgrade. With 401 the host may say why the member is out. */
+    close(status?: number, removal?: Removal): void;
 }
 
 /** `closed` comes with the last frames of a socket, and `over` if the whole call has ended. */

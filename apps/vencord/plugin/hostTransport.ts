@@ -71,7 +71,7 @@ async function smallAnswer(response: AsyncIterable<Buffer>, limit = 1024): Promi
 }
 
 // Only two fixed words count. Nothing that the host writes is ever shown.
-async function refusedResponse(response: AsyncIterable<Buffer> & { statusCode?: number; }) {
+export async function refusedResponse(response: AsyncIterable<Buffer> & { statusCode?: number; }) {
     const doc = await smallAnswer(response);
     const code = record(doc) ? doc.code : undefined;
     const Refused = response.statusCode === 401 ? UnauthorizedResponse : ForbiddenResponse;

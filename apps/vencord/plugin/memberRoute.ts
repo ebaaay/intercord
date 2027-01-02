@@ -9,6 +9,8 @@ import type { WireFormat } from "./identityWire";
 import type { Profile } from "./memberProfile";
 import type { MemberRequest } from "./membershipFeature";
 import { httpsOrigin } from "./protocol";
+import type { VoiceSocket, VoiceSocketHandlers } from "./voiceBridge";
+import { voiceSocket } from "./voiceTransport";
 
 // A signed profile to hand to the host with the proof, and what it says.
 export type SignedProfile = { statement: string; shares: Profile; };
@@ -27,6 +29,7 @@ export interface MemberRoute {
     request: (origin: string, request: MemberRequest) => Promise<unknown>;
     watch: (origin: string, path: string, credential: string, signal: AbortSignal,
         handlers: MemberLiveHandlers) => MemberLiveSocket;
+    voice: (origin: string, path: string, credential: string, signal: AbortSignal, handlers: VoiceSocketHandlers) => VoiceSocket;
 }
 
 type PairingBrowser = Pick<typeof import("./pairingBrowser"), "openPairing" | "forgetCode" | "confirmAccount">;
@@ -40,7 +43,8 @@ export const noMemberRoute: MemberRoute = {
     trusts: () => false,
     identify: async () => unavailable(),
     request: async () => unavailable(),
-    watch: unavailable
+    watch: unavailable,
+    voice: unavailable
 };
 
 // Port 443 with ordinary public certificate checks. publicLookup is the only
@@ -107,6 +111,12 @@ export function createMemberRoute(origin: string | undefined, browser: PairingBr
         watch(target, path, credential, signal, handlers) {
             const { hostname } = new URL(httpsOrigin(host(target)));
             return memberSocket(`wss://${hostname}${path}`, {
+                lookup: publicLookup, headers: { Authorization: `Bearer ${credential}` }
+            }, signal, handlers);
+        },
+        voice(target, path, credential, signal, handlers) {
+            const { hostname } = new URL(httpsOrigin(host(target)));
+            return voiceSocket(`wss://${hostname}${path}`, {
                 lookup: publicLookup, headers: { Authorization: `Bearer ${credential}` }
             }, signal, handlers);
         }

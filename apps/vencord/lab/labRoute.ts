@@ -10,6 +10,7 @@ import type { IdentityLab } from "../plugin/identityLab";
 import { readCommunityIcon } from "../plugin/nativeCommunityIcon";
 import type { MemberRequest } from "../plugin/membershipFeature";
 import type { MemberRoute } from "../plugin/memberRoute";
+import { voiceSocket } from "../plugin/voiceTransport";
 
 const LAB_HOST = "intercord.test";
 const LAB_LOGIN = "id.intercord.test";
@@ -94,6 +95,15 @@ function createRoute(lab: TestPins): MemberRoute {
             const { gateway } = lab;
             checkPins(gateway);
             return memberSocket(`wss://${address(gateway, LAB_HOST)}:${gateway.port}${path}`, {
+                ca: gateway.ca, servername: LAB_HOST,
+                headers: { Authorization: `Bearer ${credential}`, Host: LAB_HOST }
+            }, signal, handlers);
+        },
+        voice(target, path, credential, signal, handlers) {
+            if (target !== origin) throw new Error("Invalid isolated member route");
+            const { gateway } = lab;
+            checkPins(gateway);
+            return voiceSocket(`wss://${address(gateway, LAB_HOST)}:${gateway.port}${path}`, {
                 ca: gateway.ca, servername: LAB_HOST,
                 headers: { Authorization: `Bearer ${credential}`, Host: LAB_HOST }
             }, signal, handlers);
