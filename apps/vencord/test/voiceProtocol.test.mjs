@@ -2,11 +2,13 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import vectors from "../../../packages/protocol/voice-signal-vectors.json" with { type: "json" };
+import vectorsV2 from "../../../packages/protocol/voice-signal-v2-vectors.json" with { type: "json" };
 import {
     MAX_VOICE_SDP_BYTES,
     MAX_VOICE_SIGNAL_BYTES,
     MAX_VOICE_SLOTS,
     parseVoiceSignalJson,
+    parseVoiceSignalV2Json,
 } from "../plugin/voiceSignal.ts";
 
 function expand(frame) {
@@ -19,20 +21,20 @@ function sha256(text) {
     return createHash("sha256").update(text).digest("hex");
 }
 
-function decode(frame, from, seq) {
+function decode(frame, from, seq, parse = parseVoiceSignalJson) {
     try {
-        return parseVoiceSignalJson(frame, from, seq);
+        return parse(frame, from, seq);
     } catch (error) {
         assert.equal(error.message, "Invalid voice signaling message");
         return undefined;
     }
 }
 
-test("voice signaling matches every shared vector", () => {
+function checkVectors(vectors, parse) {
     const results = [];
     for (const { name, from, seq, ok, frame } of vectors.frames) {
         const text = expand(frame);
-        const message = decode(text, from, seq);
+        const message = decode(text, from, seq, parse);
         assert.equal(message !== undefined, ok, name);
         // Only the text form can hold -0. The decoders return 0.
         if (ok) assert.deepEqual(message, JSON.parse(text, (_, value) => value === 0 ? 0 : value), name);
@@ -40,13 +42,35 @@ test("voice signaling matches every shared vector", () => {
     }
     for (const { name, from, accepted, frames } of vectors.streams) {
         const texts = frames.map(expand);
-        const refused = texts.findIndex((text, index) => !decode(text, from, index + 1));
+        const refused = texts.findIndex((text, index) => !decode(text, from, index + 1, parse));
         const count = refused === -1 ? texts.length : refused;
         assert.equal(count, accepted, name);
         results.push(`${name}\t${from}\t${count}\t${sha256(texts.join("\n"))}`);
     }
     // A vector that was skipped, removed or read differently changes this hash. The gateway suite checks the same one.
     assert.equal(sha256(results.join("\n")), vectors.digest);
+}
+
+test("voice signaling matches every shared vector", () => {
+    checkVectors(vectors, parseVoiceSignalJson);
+    checkVectors(vectorsV2, parseVoiceSignalV2Json);
+});
+
+test("version 2 changes nothing but the join of a picture and the participants", () => {
+    const inV2 = text => text.replaceAll('"version":1', '"version":2');
+    let same = 0;
+    for (const { name, from, seq, ok, frame } of vectors.frames) {
+        const text = expand(frame);
+        // A connection has one version, in both directions.
+        if (ok) assert.equal(decode(text, from, seq, parseVoiceSignalV2Json), undefined, name);
+        if (!/"version":1,/.test(text)) continue;
+        // A member in there lacks who shows a picture.
+        const expected = ok && !text.includes('"type":"participants","set":[{');
+        const message = decode(inV2(text), from, seq, parseVoiceSignalV2Json);
+        assert.equal(message !== undefined, expected, name);
+        if (expected) same += 1;
+    }
+    assert.ok(same > 20, `${same} messages`);
 });
 
 test("voice signaling limits follow from the slot count", () => {

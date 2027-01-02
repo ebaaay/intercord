@@ -3,7 +3,8 @@
 //
 // docs/voice-chat.md defines these messages. The gateway's VoiceSignal module
 // has the same limits, and voice-signal-vectors.json tests both decoders.
-// Sizes are what a text takes on the wire, in UTF-8.
+// Sizes are what a text takes on the wire, in UTF-8. Version 2 adds camera and
+// screen, and voice-signal-v2-vectors.json tests it. No host offers it yet.
 
 /** Receive slots in every offer, and the most people who can publish in a room. */
 export const MAX_VOICE_SLOTS = 16;
@@ -20,6 +21,7 @@ const MAX_LEASE_MS = 60_000;
 /** The deepest valid message holds a list inside an object inside the message. */
 const MAX_DEPTH = 3;
 
+const channelPattern = /^[A-Za-z0-9_-]{1,128}$/;
 const memberPattern = /^m_[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;
 /** 32 random bytes. The last character has only sixteen canonical values. */
 const tokenPattern = /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;
@@ -34,7 +36,10 @@ const closedReasons = [
     "leave", "session", "denied", "expired", "authority", "full", "replaced", "unavailable", "protocol",
 ] as const;
 
+export type VoiceVersion = 1 | 2;
 export type VoiceSeat = "listen" | "publish";
+export type PictureSource = "camera" | "screen";
+export type PictureSeat = "send" | "watch";
 export type VoiceClosedReason = typeof closedReasons[number];
 
 export interface VoiceTurn {
@@ -73,6 +78,21 @@ export type GatewayVoiceSignal =
 export interface VoiceSignals {
     client: ClientVoiceSignal;
     gateway: GatewayVoiceSignal;
+}
+
+/** Who shows a picture. At most one member shows each kind in a room. */
+export interface VoiceParticipantV2 extends VoiceParticipant {
+    camera: boolean;
+    screen: boolean;
+}
+
+type InV2<Message> = Message extends unknown ? Omit<Message, "version"> & { version: 2; } : never;
+
+export interface VoiceSignalsV2 {
+    client: InV2<ClientVoiceSignal>
+        | InV2<Signal<"join", { channel_id: string; source: PictureSource; seat: PictureSeat; takeover: boolean; resume: string | false; }>>;
+    gateway: InV2<Exclude<GatewayVoiceSignal, { type: "participants"; }>>
+        | InV2<Signal<"participants", { set: VoiceParticipantV2[]; left: string[]; }>>;
 }
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -163,15 +183,37 @@ function validCandidate(value: Record<string, unknown>): boolean {
         (!optional.includes("sdp_mline_index") || integer(value.sdp_mline_index, 0, MAX_VOICE_SLOTS));
 }
 
+function validResume(value: Record<string, unknown>): boolean {
+    return typeof value.takeover === "boolean" && (value.resume === false || !value.takeover && matches(value.resume, tokenPattern));
+}
+
+/** The `join` for one picture, or undefined for a message that is as in version 1. */
+function validInV2(value: Record<string, unknown>, from: keyof VoiceSignals): boolean | undefined {
+    if (from === "client" && value.type === "join" && Object.prototype.hasOwnProperty.call(value, "source")) {
+        return exact(value, ["version", "seq", "type", "channel_id", "source", "seat", "takeover", "resume"]) &&
+            matches(value.channel_id, channelPattern) && (value.source === "camera" || value.source === "screen") &&
+            (value.seat === "send" || value.seat === "watch") && validResume(value);
+    }
+    if (from === "gateway" && value.type === "participants") {
+        if (!exact(value, ["version", "seq", "type", "set", "left"]) || !Array.isArray(value.set)) return false;
+        const entries: unknown[] = value.set;
+        const keys = ["member", "muted", "deafened", "slot", "camera", "screen"];
+        if (!entries.every(entry => exact(entry, keys) && typeof entry.camera === "boolean" && typeof entry.screen === "boolean")) return false;
+        const shown = entries as VoiceParticipantV2[];
+        return shown.filter(entry => entry.camera).length <= 1 && shown.filter(entry => entry.screen).length <= 1 &&
+            validParticipants(shown.map(({ member, muted, deafened, slot }) => ({ member, muted, deafened, slot })), value.left);
+    }
+    return undefined;
+}
+
 function validBody(value: Record<string, unknown>, from: keyof VoiceSignals, checked: boolean): boolean {
     const fields = (...keys: string[]) => exact(value, ["version", "seq", "type", ...keys]);
     if (typeof value.type !== "string") return false;
     switch (`${from} ${value.type}`) {
         case "client join":
-            return fields("channel_id", "seat", "muted", "deafened", "takeover", "resume") && matches(value.channel_id, /^[A-Za-z0-9_-]{1,128}$/) &&
+            return fields("channel_id", "seat", "muted", "deafened", "takeover", "resume") && matches(value.channel_id, channelPattern) &&
                 (value.seat === "listen" || value.seat === "publish") &&
-                typeof value.muted === "boolean" && typeof value.deafened === "boolean" && typeof value.takeover === "boolean" &&
-                (value.resume === false || !value.takeover && matches(value.resume, tokenPattern));
+                typeof value.muted === "boolean" && typeof value.deafened === "boolean" && validResume(value);
         case "client offer":
         case "gateway answer":
             return fields("sdp") && boundedText(value.sdp, MAX_VOICE_SDP_BYTES);
@@ -268,13 +310,22 @@ function jsonArrayEnd(value: string, start: number, depth: number): number {
  * on any error. `checked` is for the page, whose frames come from the main process.
  */
 export function parseVoiceSignalJson<From extends keyof VoiceSignals>(value: unknown, from: From, seq: number, checked = false): VoiceSignals[From] {
+    return parse(value, from, seq, 1, checked) as unknown as VoiceSignals[From];
+}
+
+/** The same for a connection whose `join` has version 2. */
+export function parseVoiceSignalV2Json<From extends keyof VoiceSignalsV2>(value: unknown, from: From, seq: number, checked = false): VoiceSignalsV2[From] {
+    return parse(value, from, seq, 2, checked) as unknown as VoiceSignalsV2[From];
+}
+
+function parse(value: unknown, from: keyof VoiceSignals, seq: number, version: VoiceVersion, checked: boolean): Record<string, unknown> {
     if (typeof value !== "string" || value === "" || !fits(value, MAX_VOICE_SIGNAL_BYTES)) invalid();
     const end = jsonValueEnd(value, whitespace(value, 0), 0);
     if (whitespace(value, end) !== value.length) invalid();
     let parsed: unknown;
     // The gateway has no negative zero.
     try { parsed = JSON.parse(value, (_, item: unknown) => item === 0 ? 0 : item); } catch { invalid(); }
-    if (!record(parsed) || parsed.version !== 1 || !integer(seq, 1, Number.MAX_SAFE_INTEGER) ||
-        parsed.seq !== seq || !validBody(parsed, from, checked)) invalid();
-    return parsed as unknown as VoiceSignals[From];
+    if (!record(parsed) || parsed.version !== version || !integer(seq, 1, Number.MAX_SAFE_INTEGER) ||
+        parsed.seq !== seq || !((version === 2 ? validInV2(parsed, from) : undefined) ?? validBody(parsed, from, checked))) invalid();
+    return parsed;
 }

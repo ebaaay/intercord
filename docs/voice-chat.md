@@ -131,6 +131,19 @@ A decoder takes the expected sender and `seq`. It refuses unknown, missing or du
 
 Video needs a new version, which a host advertises under its own capability key. Later versions use the same endpoint, because each message carries its version. All messages on one connection have the version of its `join`. A version 1 decoder never has to skip a field it does not know.
 
+### Version 2: camera and screen
+
+**No host offers this yet,** and the voice socket still reads version 1 only. This section is the format for it. It will be advertised as `voiceChatV2` beside `voiceChat`, and version 1 stays as it is.
+
+A camera or a screen never shares the connection of the voice call. Each one that a member sends and each one that a member watches has its own signaling connection, seat, grant and peer connection. So nothing about a picture can change the sound, and stopping one is closing its seat.
+
+Both decoders read version 2 with the same rules as version 1, apart from two messages. `packages/protocol/voice-signal-v2-vectors.json` holds the frames for them.
+
+- **`join` for a picture** has exactly `channel_id`, `source`, `seat`, `takeover` and `resume`. `source` is `camera` or `screen`, and `seat` is `send` or `watch`. The `join` for voice keeps its fields, and it has no `source`.
+- **`participants`** has two more fields for each member, `camera` and `screen`, both true or false. They say who shows one now. In one message at most one member has `camera` and at most one has `screen`.
+
+After the `join` of a picture only `offer`, `candidate`, `renew`, `leave`, `ready`, `answer` and `closed` have a meaning. The decoders cannot know which `join` came before, so the socket has to refuse the others.
+
 ### From the client
 
 | Type | Fields | Meaning |

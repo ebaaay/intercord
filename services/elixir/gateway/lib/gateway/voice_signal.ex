@@ -6,6 +6,7 @@ defmodule Intercord.Gateway.VoiceSignal do
   lease, or select an SFU. `docs/voice-chat.md` defines the messages. The
   client decoder in `apps/vencord/plugin/voiceSignal.ts` has the same limits, and
   `packages/protocol/voice-signal-vectors.json` tests both. Limits count UTF-8 bytes.
+  `voice-signal-v2-vectors.json` beside it does so for version 2, with camera and screen.
   """
 
   # Receive slots in every offer, and the most people who can publish in a room.
@@ -30,20 +31,27 @@ defmodule Intercord.Gateway.VoiceSignal do
   Decode one text frame. `from` is the sender and `seq` the next number expected
   from it: 1 for its first frame, then one more each time. Close the connection
   on any error.
+
+  `versions` are the ones that may arrive now. All messages of a connection have the
+  version of its `join`.
   """
-  def decode(data, from, seq)
+  def decode(data, from, seq, versions \\ [1])
+
+  def decode(data, from, seq, versions)
       when is_binary(data) and byte_size(data) in 1..@max_signal and from in [:client, :gateway] and
-             is_integer(seq) and seq in 1..@max_seq do
+             is_integer(seq) and seq in 1..@max_seq and is_list(versions) do
     with {:ok, %Jason.OrderedObject{} = document} <- Jason.decode(data, objects: :ordered_objects),
-         {:ok, %{"version" => 1, "seq" => ^seq, "type" => type} = message} <- normalize(document),
-         true <- valid?(from, type, Map.drop(message, ["version", "seq", "type"])) do
+         {:ok, %{"version" => version, "seq" => ^seq, "type" => type} = message} <- normalize(document),
+         true <- version in [1, 2] and version in versions,
+         fields = Map.drop(message, ["version", "seq", "type"]),
+         true <- if(version == 2, do: valid_v2?(from, type, fields), else: valid?(from, type, fields)) do
       {:ok, message}
     else
       _ -> {:error, :invalid}
     end
   end
 
-  def decode(_, _, _), do: {:error, :invalid}
+  def decode(_, _, _, _), do: {:error, :invalid}
 
   @doc false
   # Ordered objects as maps, or `:error` for a duplicate key at any depth.
@@ -76,6 +84,28 @@ defmodule Intercord.Gateway.VoiceSignal do
   end
 
   def normalize(value), do: {:ok, value}
+
+  # Version 2 adds a `join` for one camera or screen, and says in `participants` who
+  # shows one. Everything else is as in version 1.
+  defp valid_v2?(
+         :client,
+         "join",
+         %{"channel_id" => channel, "source" => source, "seat" => seat, "takeover" => takeover, "resume" => resume} = fields
+       )
+       when map_size(fields) == 5 and is_boolean(takeover) and (resume == false or not takeover),
+       do:
+         matches?(channel, ~r/\A[A-Za-z0-9_-]{1,128}\z/) and source in ["camera", "screen"] and
+           seat in ["send", "watch"] and (resume == false or matches?(resume, @token))
+
+  defp valid_v2?(:gateway, "participants", %{"set" => set} = fields) when is_list(set) do
+    shown = for %{"camera" => camera, "screen" => screen} <- set, do: {camera, screen}
+
+    length(shown) == length(set) and Enum.all?(shown, fn {camera, screen} -> is_boolean(camera) and is_boolean(screen) end) and
+      Enum.count(shown, &elem(&1, 0)) <= 1 and Enum.count(shown, &elem(&1, 1)) <= 1 and
+      valid?(:gateway, "participants", %{fields | "set" => Enum.map(set, &Map.drop(&1, ["camera", "screen"]))})
+  end
+
+  defp valid_v2?(from, type, fields), do: valid?(from, type, fields)
 
   # The last argument holds every field except version, seq and type.
   defp valid?(
