@@ -1,5 +1,9 @@
 import type { VoicePlayback } from "./voiceAudio";
-import type { GatewayVoiceSignal, VoiceClosedReason, VoiceParticipant, VoiceSeat, VoiceTurn } from "./voiceSignal";
+import type { PictureSeat, PictureSource, VoiceClosedReason, VoiceParticipant, VoiceParticipantV2, VoiceSeat, VoiceSignals, VoiceSignalsV2, VoiceTurn, VoiceVersion } from "./voiceSignal";
+
+export type Received = VoiceSignals["gateway"] | VoiceSignalsV2["gateway"];
+/** From a host of version 1 it does not say who shows a picture. */
+export type Participant = VoiceParticipant & Partial<Pick<VoiceParticipantV2, PictureSource>>;
 
 export interface VoiceWire {
     send(text: string): void;
@@ -14,7 +18,7 @@ export interface VoiceWireHandlers {
 
 export interface VoiceDevices {
     /** Checks one frame strictly and throws on any fault. `seq` is the number it must have. */
-    decode(text: string, seq: number): GatewayVoiceSignal;
+    decode(text: string, seq: number, version: VoiceVersion): Received;
     connect(handlers: VoiceWireHandlers): VoiceWire;
     /** Opens the microphone. Called only after the member chose to join as a speaker. */
     capture(): Promise<MediaStream>;
@@ -23,6 +27,14 @@ export interface VoiceDevices {
     /** Milliseconds from a clock that never jumps. */
     now(): number;
     random(): number;
+    /** For one camera or screen instead of a call. It has no microphone and no room. */
+    picture?: {
+        source: PictureSource;
+        /** Adds the one section for it. */
+        wire(peer: RTCPeerConnection): void;
+        /** How long a lost one tries to come back. */
+        returnMs: number;
+    };
 }
 
 /** The last three come from this side: no microphone, the member joined a call in Discord, or the main process started none. */
@@ -32,14 +44,16 @@ export type VoicePhase = "idle" | "joining" | "connected" | "reconnecting" | "wa
 export interface VoiceSnapshot {
     phase: VoicePhase;
     channelId?: string;
-    seat?: VoiceSeat;
+    seat?: VoiceSeat | PictureSeat;
+    /** Whether this call says who shows a camera or screen. */
+    pictures: boolean;
     muted: boolean;
     deafened: boolean;
     /** Whether a microphone track is live now. */
     microphone: boolean;
     /** The member was in this call and it is coming back by itself. */
     returning: boolean;
-    participants: ReadonlyMap<string, VoiceParticipant>;
+    participants: ReadonlyMap<string, Participant>;
     speaking: ReadonlySet<string>;
     /** Why the last call ended, or why the next try waits. */
     ended?: VoiceEnd;
@@ -49,6 +63,7 @@ export interface VoiceSnapshot {
 export type Timer = "answer" | "lease" | "renew" | "resume" | "hold" | "connect" | "disconnected" | "restart" | "steady" | "retry";
 
 export interface Link {
+    version: VoiceVersion;
     abort: AbortController;
     wire?: VoiceWire;
     sent: number;
@@ -63,7 +78,8 @@ export interface Link {
 
 export interface Call {
     channelId: string;
-    seat: VoiceSeat;
+    seat: VoiceSeat | PictureSeat;
+    version: VoiceVersion;
     link?: Link;
     stream?: MediaStream;
     peer?: RTCPeerConnection;

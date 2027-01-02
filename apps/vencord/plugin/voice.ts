@@ -3,13 +3,13 @@
 import { voiceNative } from "./api";
 import { createVoiceCall, duringCalls } from "./voiceCall";
 import { captureChosen, followChoices, playChosen } from "./voiceDevices";
-import { parseVoiceSignalJson } from "./voiceSignal";
+import { parseVoiceSignalJson, parseVoiceSignalV2Json } from "./voiceSignal";
 
 export const voice = voiceNative && createVoiceCall({
     native: voiceNative,
     newKey: () => crypto.randomUUID(),
     clicked: () => navigator.userActivation.isActive,
-    decode: (text, seq) => parseVoiceSignalJson(text, "gateway", seq, true),
+    decode: (text, seq, version) => (version === 2 ? parseVoiceSignalV2Json : parseVoiceSignalJson)(text, "gateway", seq, true),
     capture: captureChosen,
     play: playChosen,
     peer: configuration => new RTCPeerConnection(configuration),

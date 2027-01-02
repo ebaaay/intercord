@@ -63,8 +63,8 @@ export async function client(native, slot, expectedMember, name = "Retro Games",
     }
     const directory = () => native.community(event, address, visit);
     try {
-        const { invites, communityIcon, voice, ...result } = await native.observe(event, visit, accountId, address);
-        for (const offered of [invites, voice]) assert.ok(offered === undefined || offered === true);
+        const { invites, communityIcon, voice, pictures: shared, ...result } = await native.observe(event, visit, accountId, address);
+        for (const offered of [invites, voice, shared]) assert.ok(offered === undefined || offered === true);
         if (communityIcon !== undefined) assert.deepEqual(communityIcon, { version: 1, hash: picture, change: pictures });
         assert.deepEqual(result, { state: "ready", domain: "intercord.test", origin, id, name, direct, aliases: [address, "intercord.test"] });
         assert.equal((await native.signIn(event, visit, origin, id)).state, "pending");

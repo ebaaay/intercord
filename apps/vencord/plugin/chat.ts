@@ -67,6 +67,8 @@ export interface Channel extends ThreadRights {
     canModerate?: boolean;
     canConnect?: boolean;
     canSpeak?: boolean;
+    // Only from hosts with cameras and screens: whether this member may share one here.
+    canStream?: boolean;
     forum?: ForumConfig;
     latestMessageId?: string;
     permissionOverwrites?: PermissionOverwrite[];
@@ -854,7 +856,7 @@ export function createChat(connect: (address: string) => Connection) {
                 connection.request(host, `/v1/communities/${info.id}/directory${query}`, DIRECTORY_LIMIT), state => {
                 if (state) unfinished.set(key, { info, state });
                 else unfinished.delete(key);
-            }, !!info.memberMentions, !!info.threadRights) : undefined;
+            }, !!info.memberMentions, !!info.threadRights, !!info.voiceChatV2) : undefined;
             const directory = read ? undefined : info.guildSnapshot
                 ? normalizeSnapshot(await connection.request(host, `/api/v10/guilds/${info.guildSnapshot.id}`, 1024 * 1024),
                     info.guildSnapshot, info.id, info.name)

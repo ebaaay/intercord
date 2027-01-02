@@ -2,10 +2,10 @@
 // The engine has the microphone and the audio, and the main process the socket.
 // Uses only browser APIs, so the voice harness runs the same code.
 import type { Removal } from "./chat";
-import type { VoiceNews } from "./voiceBridge";
 import { createVoiceEngine } from "./voiceEngine.ts";
-import type { VoiceDevices, VoiceEnd, VoiceSnapshot, VoiceWire, VoiceWireHandlers } from "./voiceEngineTypes";
-import type { VoiceSeat } from "./voiceSignal";
+import type { VoiceDevices, VoiceEnd, VoiceSnapshot } from "./voiceEngineTypes";
+import type { VoiceSeat, VoiceVersion } from "./voiceSignal";
+import { createWires, type WireNative } from "./voiceWire.ts";
 
 export interface VoicePlace {
     /** The open view that starts the call. The call outlives it and ends with its sign-in. */
@@ -27,14 +27,9 @@ export interface VoiceCallState extends Omit<VoiceSnapshot, "error"> {
     removal?: Removal;
 }
 
-/** The calls of native.ts. Vencord passes them on in the order they are made. */
-export interface VoiceNative {
-    voiceStart(visit: string, key: string, channelId: string, seat: VoiceSeat): Promise<void>;
-    voiceConnect(key: string): Promise<void>;
-    voiceNext(key: string): Promise<VoiceNews>;
-    voiceSend(key: string, text: string): Promise<void>;
-    voiceDisconnect(key: string): Promise<void>;
-    voiceStop(key: string): Promise<void>;
+export interface VoiceNative extends WireNative {
+    /** Returns the version of the call's messages. */
+    voiceStart(visit: string, key: string, channelId: string, seat: VoiceSeat): Promise<VoiceVersion>;
 }
 
 type Parts = Omit<VoiceDevices, "connect"> & {
@@ -50,44 +45,9 @@ export function createVoiceCall({ native, newKey, clicked, ...devices }: Parts) 
     let key: string | undefined;
     let starting = false;
     let removal: Removal | undefined;
-    // One line for everything, so a late close can never hit the next socket.
-    let line: Promise<unknown> = Promise.resolve();
-    function inLine<T>(run: () => Promise<T>) {
-        const result = line.then(run);
-        line = result.catch(() => {});
-        return result;
-    }
+    const wires = createWires(native, () => leave(), why => { removal = why; });
 
-    function connect(handlers: VoiceWireHandlers): VoiceWire {
-        const mine = key;
-        let open = true;
-        function end(status?: number) {
-            if (!open) return;
-            open = false;
-            handlers.close(status);
-        }
-        if (!mine) throw new Error("No voice call");
-        inLine(() => native.voiceConnect(mine)).then(async () => {
-            while (open) {
-                const { frames, closed, status, removal: why, over } = await native.voiceNext(mine);
-                for (const frame of frames) if (open) handlers.message(frame);
-                // The main process has ended the whole call, for example with its view.
-                if (open && over) return leave();
-                if (open && closed && why) removal = why;
-                if (closed) end(status);
-            }
-        }).catch(() => end());
-        return {
-            send(text) { inLine(() => native.voiceSend(mine, text)).catch(() => end()); },
-            close() {
-                if (!open) return;
-                open = false;
-                inLine(() => native.voiceDisconnect(mine)).catch(() => {});
-            }
-        };
-    }
-
-    const engine = createVoiceEngine({ ...devices, connect }, () => refresh());
+    const engine = createVoiceEngine({ ...devices, connect: wires.connect }, () => refresh());
     let state: VoiceCallState = current();
     function current(): VoiceCallState {
         const { error, ...snapshot } = engine.snapshot();
@@ -98,14 +58,12 @@ export function createVoiceCall({ native, newKey, clicked, ...devices }: Parts) 
     }
     function refresh() {
         // Over for good, not only between two tries.
-        if (!starting && engine.snapshot().phase === "idle") stopNative();
+        if (!starting && engine.snapshot().phase === "idle") {
+            key = undefined;
+            wires.stop();
+        }
         state = current();
         for (const listener of [...listeners]) listener();
-    }
-    function stopNative() {
-        const old = key;
-        key = undefined;
-        if (old) inLine(() => native.voiceStop(old)).catch(() => {});
     }
 
     /** With a reason, the screens go on showing what the call was. */
@@ -130,17 +88,12 @@ export function createVoiceCall({ native, newKey, clicked, ...devices }: Parts) 
             const mine = key = newKey();
             starting = true;
             refresh();
-            try {
-                await inLine(() => native.voiceStart(next.visit, mine, next.channelId, seat));
-            } catch {
-                // This view has no sign-in, or its host no voice.
-                if (key === mine) leave("unsupported");
-                return;
-            }
+            // The view may have no sign-in, or its host no voice.
+            const started = await wires.start(mine, () => native.voiceStart(next.visit, mine, next.channelId, seat)).catch(() => leave("unsupported"));
             // The member may have left meanwhile.
-            if (key !== mine) return;
+            if (!started || key !== mine) return;
             starting = false;
-            await engine.join(next.channelId, seat);
+            await engine.join(next.channelId, seat, started.answer === 2 ? 2 : 1);
         },
         leave: (reason?: VoiceEnd) => leave(reason),
         /** For a view, a community or an account that is no longer there. */

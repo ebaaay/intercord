@@ -11,21 +11,22 @@ const { createChat, UnauthorizedResponse, UnavailableResponse } = await import("
 
 const member = "m_" + "a".repeat(42) + "A", token = "r".repeat(42) + "A";
 const voiceChat = { version: 1, transport: "sfu", encryption: "dtls-srtp", audioOnly: true };
+const voiceChatV2 = { version: 2, transport: "sfu", encryption: "dtls-srtp", camera: true, screen: true };
 const turn = { urls: ["turn:turn.example.org:3478?transport=udp"], username: "1798300000:label", credential: "c2FtcGxlLWNyZWRlbnRpYWw=", expires_in_ms: 1 };
 
 // A call waits for its page for 15 seconds, and so would this file.
 const senders = [];
 after(() => { for (const sender of senders) sender.emit("destroyed"); });
 
-async function signedIn({ voice = voiceChat } = {}) {
-    const sockets = [], state = {};
+async function signedIn({ voice = voiceChat, pictures } = {}) {
+    const sockets = [], state = { pictures };
     let serial = 0;
     const connect = address => ({
         canSend: false,
         async request(_host, path) {
             const host = address.split("/")[0];
             if (path === "/.well-known/communities") return { version: 1, origin: "https://" + host, default: "retro", communities: { retro: "retro" } };
-            return { id: "retro", name: "Retro", membership: { version: 1, direct: true }, signIn: { version: 1, issuer: "https://signin.example" }, ...(state.voice ?? voice) && { voiceChat: state.voice ?? voice } };
+            return { id: "retro", name: "Retro", membership: { version: 1, direct: true }, signIn: { version: 1, issuer: "https://signin.example" }, ...(state.voice ?? voice) && { voiceChat: state.voice ?? voice }, ...state.pictures && { voiceChatV2: state.pictures } };
         }
     });
     const membership = createDesktopMembership({
@@ -124,6 +125,68 @@ for (const [name, end] of Object.entries(ends)) {
         assert.equal(s.sockets.length, 1);
     });
 }
+
+// A camera that is sent and a screen that is watched, beside the call.
+async function showing() {
+    const s = await signedIn({ pictures: voiceChatV2 });
+    assert.equal(s.start(), 2);
+    const ready = JSON.stringify({ version: 2, seq: 1, type: "ready", expires_in_ms: 60_000, resumed: false, resume_token: token, turn });
+    s.line().connect();
+    s.line().send(JSON.stringify({ version: 2, seq: 1, type: "join", channel_id: "lounge", seat: "publish", muted: false, deafened: false, takeover: true, resume: false }));
+    s.sockets[0].message(ready);
+    const show = (source, seat, call = s.key) => {
+        const key = randomUUID();
+        s.membership.startPicture(s.sender, call, key, source, seat);
+        const line = s.membership.call(s.sender, key), index = s.sockets.length;
+        line.connect();
+        line.send(JSON.stringify({ version: 2, seq: 1, type: "join", channel_id: "lounge", source, seat, takeover: true, resume: false }));
+        s.sockets[index].message(ready);
+        return { key, line, socket: s.sockets[index] };
+    };
+    return { ...s, show, camera: show("camera", "send"), screen: show("screen", "watch") };
+}
+
+for (const [name, end] of Object.entries(ends)) {
+    test(name + " ends the pictures too, before the call", async () => {
+        const s = await showing(), left = [];
+        for (const [index, { sent }] of s.sockets.entries()) sent.push = type => { left.push(index); return [].push.call(sent, type); };
+        const done = end(s);
+        assert.deepEqual([s.camera, s.screen].map(({ socket }) => [[...socket.sent], socket.open]), [[["join", "leave"], false], [["join", "leave"], false]]);
+        assert.deepEqual(left, [1, 2, 0]);
+        for (const { key, line } of [s.camera, s.screen]) {
+            assert.equal(s.membership.call(s.sender, key), undefined);
+            line.connect();
+        }
+        await done;
+        assert.equal(s.sockets.length, 3);
+    });
+}
+
+test("a picture belongs to the call that runs, and there is one of each kind", async () => {
+    const s = await showing(), refused = { message: "No call here" };
+    assert.deepEqual(s.sockets.map(({ path }) => path), Array(3).fill("/v1/communities/retro/voice/live"));
+    const again = s.show("camera", "send");
+    assert.deepEqual([s.camera.socket.open, s.screen.socket.open, s.sockets[0].open], [false, true, true]);
+    s.membership.stopCall(s.sender, again.key);
+    assert.deepEqual([again.socket.sent, s.screen.socket.open, s.sockets[0].open], [["join", "leave"], true, true]);
+    assert.throws(() => s.show("camera", "send", randomUUID()), refused);
+    assert.throws(() => s.membership.startPicture(s.sender, s.key, s.key, "camera", "send"), refused);
+    s.membership.stopCall(s.sender, s.key);
+    assert.equal(s.screen.socket.open, false);
+    assert.throws(() => s.show("camera", "send"), refused);
+
+    const older = await signedIn();
+    assert.equal(older.start(), 1);
+    assert.throws(() => older.membership.startPicture(older.sender, older.key, randomUUID(), "camera", "send"), refused);
+});
+
+test("a host that no longer has pictures keeps the call", async () => {
+    const s = await showing();
+    s.state.pictures = { ...voiceChatV2, version: 3 };
+    await s.open("second.example");
+    await s.open();
+    assert.deepEqual(s.sockets.map(({ open }) => open), [true, false, false]);
+});
 
 test("a call goes on while other views are open, and ends with the sign-in that is left behind", async () => {
     const s = await inCall();

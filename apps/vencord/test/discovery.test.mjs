@@ -125,3 +125,13 @@ test("only the exact voice chat capability counts as voice", async () => {
         assert.equal(parseVoiceChatCapability({ voiceChat: unknown }), undefined);
     }
 });
+
+test("only the exact second capability beside the first counts as camera and screen", async () => {
+    const { parseVoiceChatV2Capability } = await import("../plugin/protocol.ts");
+    const voiceChat = { version: 1, transport: "sfu", encryption: "dtls-srtp", audioOnly: true };
+    const voiceChatV2 = { version: 2, transport: "sfu", encryption: "dtls-srtp", camera: true, screen: true };
+    assert.deepEqual(parseVoiceChatV2Capability({ voiceChat, voiceChatV2 }), voiceChatV2);
+    for (const doc of [{}, { voiceChat }, { voiceChatV2 }, { voiceChat: { ...voiceChat, version: 2 }, voiceChatV2 },
+        ...[null, [], { ...voiceChatV2, version: 1 }, { ...voiceChatV2, camera: false }, { ...voiceChatV2, screen: 1 }, { ...voiceChatV2, encryption: "e2ee" }, { ...voiceChatV2, more: 1 }]
+            .map(wrong => ({ voiceChat, voiceChatV2: wrong }))]) assert.equal(parseVoiceChatV2Capability(doc), undefined);
+});

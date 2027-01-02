@@ -4,7 +4,7 @@
 // docs/voice-chat.md defines these messages. The gateway's VoiceSignal module
 // has the same limits, and voice-signal-vectors.json tests both decoders.
 // Sizes are what a text takes on the wire, in UTF-8. Version 2 adds camera and
-// screen, and voice-signal-v2-vectors.json tests it. No host offers it yet.
+// screen, and voice-signal-v2-vectors.json tests it.
 
 /** Receive slots in every offer, and the most people who can publish in a room. */
 export const MAX_VOICE_SLOTS = 16;

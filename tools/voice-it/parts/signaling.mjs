@@ -47,7 +47,8 @@ const { publicKey, privateKey } = generateKeyPairSync("ed25519");
 const community = {
     domain: "intercord.test", origin: ORIGIN, id: COMMUNITY, name: "voice-it", membership: { version: 1, direct: true }, signIn: { version: 1, issuer: ISSUER },
     // A host does not say this yet. The release step adds it.
-    voiceChat: { version: 1, transport: "sfu", encryption: "dtls-srtp", audioOnly: true }
+    voiceChat: { version: 1, transport: "sfu", encryption: "dtls-srtp", audioOnly: true },
+    voiceChatV2: { version: 2, transport: "sfu", encryption: "dtls-srtp", camera: true, screen: true }
 };
 
 function proofOf({ id, discord }) {

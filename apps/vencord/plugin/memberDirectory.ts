@@ -188,7 +188,10 @@ function parseChannel(doc: Record<string, unknown>, categories: Map<string, stri
                 forum: forumConfig(doc.forum)
             };
         case "voice":
-            return { ...base, type: doc.type, canSend: false, canConnect: flag(doc.canConnect), canSpeak: flag(doc.canSpeak) };
+            return {
+                ...base, type: doc.type, canSend: false, canConnect: flag(doc.canConnect), canSpeak: flag(doc.canSpeak),
+                ...doc.canStream !== undefined && { canStream: flag(doc.canStream) }
+            };
         default:
             return invalid("channel type");
     }
@@ -336,12 +339,13 @@ export function projectDirectory({ head, latest, members }: DirectoryState): Dir
 
 // `keep` receives what has arrived so far, and nothing once it is complete.
 // `roleIds` asks for what a mention needs and `rights` for what this member may do
-// with threads. Hosts without them refuse it.
+// with threads. `stream` asks where they may share a camera or screen. Hosts
+// without them refuse it.
 export async function readMemberDirectory(held: DirectoryState | undefined, get: (query: string) => Promise<unknown>,
-    keep: (state?: DirectoryState) => void = () => {}, roleIds = false, rights = false) {
+    keep: (state?: DirectoryState) => void = () => {}, roleIds = false, rights = false, stream = false) {
     let state = held ?? empty;
     for (let round = 0; round < MAX_ROUNDS; round++) {
-        const query = [state.digests.some(digest => digest !== NOTHING) && "known=" + state.digests.join(""), roleIds && "roleIds=true", rights && "threadRights=true"]
+        const query = [state.digests.some(digest => digest !== NOTHING) && "known=" + state.digests.join(""), roleIds && "roleIds=true", rights && "threadRights=true", stream && "streamRights=true"]
             .filter(Boolean).join("&");
         const next = applyDirectory(state, await get(query && "?" + query));
         ({ state } = next);
@@ -354,5 +358,5 @@ export async function readMemberDirectory(held: DirectoryState | undefined, get:
 export function allowedDirectoryPath(communityId: string, path: string) {
     const directory = "/v1/communities/" + communityId + "/directory";
     return path === directory || path.startsWith(directory + "?") &&
-        /^(?=.)(?:known=[A-Za-z0-9_-]{1056}(?:&|$))?(?:roleIds=true(?:&|$))?(?:threadRights=true)?$(?<!&)/.test(path.slice(directory.length + 1));
+        /^(?=.)(?:known=[A-Za-z0-9_-]{1056}(?:&|$))?(?:roleIds=true(?:&|$))?(?:threadRights=true(?:&|$))?(?:streamRights=true)?$(?<!&)/.test(path.slice(directory.length + 1));
 }

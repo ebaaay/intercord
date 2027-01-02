@@ -1,7 +1,7 @@
 // A voice call with everything outside the engine replaced. Frames in both directions go through the real decoder.
 import { mock } from "node:test";
 import assert from "node:assert/strict";
-import { parseVoiceSignalJson } from "../plugin/voiceSignal.ts";
+import { parseVoiceSignalJson, parseVoiceSignalV2Json } from "../plugin/voiceSignal.ts";
 import { createVoiceEngine } from "../plugin/voiceEngine.ts";
 
 export const ME = "m_" + "a".repeat(42) + "A", BO = "m_" + "b".repeat(42) + "A", CY = "m_" + "c".repeat(42) + "A";
@@ -42,21 +42,23 @@ export class Peer {
 export const resumeToken = "r".repeat(42) + "A";
 export const settle = async () => { for (let i = 0; i < 20; i += 1) await Promise.resolve(); };
 
-export function setup(t, { capture, replaceTrack, sendFails, changed, random = () => 0 } = {}) {
+export function setup(t, { capture, replaceTrack, sendFails, changed, random = () => 0, version = 1 } = {}) {
+    const parse = version === 2 ? parseVoiceSignalV2Json : parseVoiceSignalJson;
     mock.timers.enable({ apis: ["setTimeout"] });
     let now = 0;
+    const none = version === 2 ? { camera: false, screen: false } : {};
     const world = { wires: [], peers: [], streams: [], playbacks: [], states: [], captures: 0 };
     const engine = world.engine = createVoiceEngine({
-        decode: (text, seq) => parseVoiceSignalJson(text, "gateway", seq),
+        decode: (text, seq) => parse(text, "gateway", seq),
         connect(handlers) {
             const wire = {
                 sent: [], closed: false, received: 0,
                 send(text) {
                     if (sendFails?.(JSON.parse(text))) throw new Error("the socket is gone");
-                    wire.sent.push(parseVoiceSignalJson(text, "client", wire.sent.length + 1));
+                    wire.sent.push(parse(text, "client", wire.sent.length + 1));
                 },
                 close() { wire.closed = true; },
-                give(type, fields) { handlers.message(JSON.stringify({ version: 1, seq: wire.received += 1, type, ...fields })); },
+                give(type, fields) { handlers.message(JSON.stringify({ version, seq: wire.received += 1, type, ...fields })); },
                 ready(fields) { wire.give("ready", { expires_in_ms: 60_000, resumed: false, resume_token: resumeToken, turn, ...fields }); },
                 raw: handlers.message,
                 drop: handlers.close,
@@ -96,7 +98,7 @@ export function setup(t, { capture, replaceTrack, sendFails, changed, random = (
     world.mic = () => world.streams.at(-1);
     world.state = () => engine.snapshot();
     world.join = async (seat = "publish") => {
-        void engine.join("lounge", seat);
+        void engine.join("lounge", seat, version);
         await settle();
     };
     world.connect = async seat => {
@@ -105,7 +107,7 @@ export function setup(t, { capture, replaceTrack, sendFails, changed, random = (
         await settle();
         world.wire().give("answer", { sdp: "v=0\r\n" });
         await settle();
-        world.wire().give("participants", { set: [person(ME, null), person(BO, 0)], left: [] });
+        world.wire().give("participants", { set: [person(ME, null, none), person(BO, 0, none)], left: [] });
         world.peer().become("connected");
         await settle();
     };

@@ -34,7 +34,7 @@ import { createRoles, type RoleAction } from "./membershipRoles";
 import { type FailureReason, SignInFailure } from "./signInFailure";
 import { createUploads } from "./uploads";
 import { createVoiceLine, type VoiceLine, type VoiceSocket, type VoiceSocketHandlers } from "./voiceBridge";
-import type { VoiceSeat } from "./voiceSignal";
+import type { PictureSeat, PictureSource, VoiceSeat, VoiceVersion } from "./voiceSignal";
 import { createTurnCheck } from "./voiceTurn";
 
 type CommunityLocation = { domain: string; origin: string; id: string; name: string; };
@@ -42,7 +42,9 @@ type CommunityLocation = { domain: string; origin: string; id: string; name: str
 // `invites` is set if members can make and manage invites here.
 type Destination = CommunityLocation & Pick<IconCommunity, "communityIcon"> & { direct: boolean; issuer?: string; invites?: true; aliases?: string[];
     // Set if the host offers voice, in the one form this client knows.
-    voice?: true; };
+    voice?: true;
+    // And this if it has cameras and screens too.
+    pictures?: true; };
 export type MembershipObservation =
     | ({ state: "ready"; } & Destination)
     // Still signed in from an earlier visit.
@@ -473,7 +475,7 @@ export function createDesktopMembership(driver: Driver) {
     const owners = new WeakMap<Sender, Slot>();
     const kept = new WeakMap<Sender, { entries: Map<string, Kept>; stopWatching: () => void; }>();
     // A call belongs to a sign-in, not to its view, so it goes on while another one is open.
-    const calls = new WeakMap<Sender, { key: string; line: VoiceLine; session: Session; }>();
+    const calls = new WeakMap<Sender, { key: string; channelId: string; line: VoiceLine; session: Session; pictures: Map<string, { key: string; line: VoiceLine; }>; }>();
     const keptKey = (accountId: string, { domain, origin, id }: CommunityLocation) => JSON.stringify([accountId, domain, origin, id]);
 
     // The end of a sign-in on this device. The host hears of it once, if it can.
@@ -486,8 +488,16 @@ export function createDesktopMembership(driver: Driver) {
     }
 
     function endCall(sender: Sender) {
-        calls.get(sender)?.line.stop();
+        const call = calls.get(sender);
         calls.delete(sender);
+        endPictures(call);
+        call?.line.stop();
+    }
+
+    // Before the call, because the host ends them with it.
+    function endPictures(call: { pictures: Map<string, { line: VoiceLine; }>; } | undefined) {
+        for (const { line } of call?.pictures.values() ?? []) line.stop();
+        call?.pictures.clear();
     }
 
     // Takes a kept session out of the list, without ending it.
@@ -576,7 +586,7 @@ export function createDesktopMembership(driver: Driver) {
             stopWatching = onPageEnd(sender, () => close());
             // Another Discord account never meets this one's sessions.
             endKept(sender, entry => entry.accountId !== accountId);
-            const { origin, id, name, membership, signIn, invites, aliases, communityIcon, voiceChat } = await driver.anonymous.discover(address);
+            const { origin, id, name, membership, signIn, invites, aliases, communityIcon, voiceChat, voiceChatV2 } = await driver.anonymous.discover(address);
             controller.signal.throwIfAborted();
             const location = { domain, origin, id, name };
             // A community that moved is another one and needs a new approval.
@@ -596,14 +606,20 @@ export function createDesktopMembership(driver: Driver) {
                 return { state: "untrusted", ...location };
             }
             const destination = { ...location, direct: membership.direct, ...driver.issuer && { issuer: driver.issuer },
-                ...communityIcon && { communityIcon }, ...invites && { invites: true as const }, ...aliases && { aliases }, ...voiceChat && { voice: true as const } };
+                ...communityIcon && { communityIcon }, ...invites && { invites: true as const }, ...aliases && { aliases }, ...voiceChat && { voice: true as const },
+                ...voiceChatV2 && { pictures: true as const } };
             const earlier = take(sender, key);
             const status = earlier?.session.status();
             if (earlier && status?.state === "active") {
                 owner.session = earlier.session;
                 // The host may have changed this since the last visit.
                 earlier.session.target.voice = destination.voice;
-                if (!destination.voice && calls.get(sender)?.session === earlier.session) endCall(sender);
+                earlier.session.target.pictures = destination.pictures;
+                const call = calls.get(sender);
+                if (call?.session === earlier.session) {
+                    if (!destination.voice) endCall(sender);
+                    else if (!destination.pictures) endPictures(call);
+                }
                 return { state: "active", memberId: status.memberId, ...destination };
             }
             owner.session = session(driver, owner, destination);
@@ -744,20 +760,38 @@ export function createDesktopMembership(driver: Driver) {
             if (!session || status?.state !== "active") return Promise.reject(new Error("No member session"));
             return session.markRead(status.memberId, revision, marks, mentions, hidden?.readFlushes.get(visit));
         },
-        // At most one call for each window. `key` is the page's own name for it.
-        startCall(sender: Sender, visit: string, key: string, channelId: string, seat: VoiceSeat) {
+        // At most one call for each window. `key` is the page's own name for it. Returns
+        // the version of its messages.
+        startCall(sender: Sender, visit: string, key: string, channelId: string, seat: VoiceSeat): VoiceVersion {
             const owner = find(sender, visit);
             const session = owner?.session;
             if (!owner || !session?.target.voice || session.status().state !== "active") throw new Error("No voice here");
             endCall(sender);
-            calls.set(sender, { key, session, line: createVoiceLine(channelId, seat, session.voice, createTurnCheck(driver.turnLookup)) });
+            const version = session.target.pictures ? 2 : 1;
+            const line = createVoiceLine(channelId, seat, session.voice, createTurnCheck(driver.turnLookup), version);
+            calls.set(sender, { key, channelId, session, line, pictures: new Map() });
+            return version;
+        },
+        // A camera or screen of the call that runs, one of each kind. It gets a key of its own and ends with the call.
+        startPicture(sender: Sender, callKey: string, key: string, source: PictureSource, seat: PictureSeat) {
+            const call = calls.get(sender);
+            if (call?.key !== callKey || key === callKey || !call.session.target.pictures || call.session.status().state !== "active") throw new Error("No call here");
+            const kind = source + " " + seat;
+            call.pictures.get(kind)?.line.stop();
+            call.pictures.set(kind, { key, line: createVoiceLine(call.channelId, seat, call.session.voice, createTurnCheck(driver.turnLookup), 2, source) });
         },
         call(sender: Sender, key: string): VoiceLine | undefined {
             const call = calls.get(sender);
-            return call?.key === key ? call.line : undefined;
+            return call?.key === key ? call.line : [...call?.pictures.values() ?? []].find(picture => picture.key === key)?.line;
         },
         stopCall(sender: Sender, key: string) {
-            if (calls.get(sender)?.key === key) endCall(sender);
+            const call = calls.get(sender);
+            if (call?.key === key) return endCall(sender);
+            for (const [kind, picture] of call?.pictures ?? []) {
+                if (picture.key !== key) continue;
+                picture.line.stop();
+                call!.pictures.delete(kind);
+            }
         },
         watch(sender: Sender, visit: string, path: string, handlers: MemberLiveHandlers) {
             const owner = find(sender, visit);

@@ -627,7 +627,13 @@ test("a voice call reaches the host over checked HTTPS, and the page never gets 
         [visit, key, ["voice"], "publish"], [visit, key, "voice", "admin"], [visit, key, "voice"], [visit, key, "voice", "listen", "more"]]) {
         await assert.rejects(native.voiceStart(event, ...values), /Invalid voice call/);
     }
-    await native.voiceStart(event, visit, key, "voice", "listen");
+    assert.equal(await native.voiceStart(event, visit, key, "voice", "listen"), 1);
+    const picture = randomUUID();
+    for (const values of [["x", picture, "camera", "send"], [key, "x", "camera", "send"], [key, picture, "microphone", "send"],
+        [key, picture, "camera", "publish"], [key, picture, "camera"], [key, picture, "camera", "send", "more"]]) {
+        await assert.rejects(native.voicePicture(event, ...values), /Invalid picture/);
+    }
+    await assert.rejects(native.voicePicture(event, key, picture, "camera", "send"), /No call here/, "the host has none");
     await native.voiceConnect(event, key);
     assert.deepEqual(await native.voiceNext(event, key), { frames: [], closed: true, status: 403 });
     status = 0;

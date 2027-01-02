@@ -269,7 +269,14 @@ export async function auditLog({ sender }: Event, visit: string, query?: AuditQu
 export async function voiceStart(event: Event, visit: string, key: string, channelId: string, seat: "listen" | "publish") {
     if (arguments.length !== 5 || !validVisit(event, visit) || !validVisit(event, key) || typeof channelId !== "string" ||
         !/^[A-Za-z0-9_-]{1,128}$/.test(channelId) || seat !== "listen" && seat !== "publish") throw new Error("Invalid voice call");
-    membership.startCall(event.sender, visit, key, channelId, seat);
+    return membership.startCall(event.sender, visit, key, channelId, seat);
+}
+
+// A camera or screen of that call, sent or watched. What follows takes its key like that of a call.
+export async function voicePicture(event: Event, call: string, key: string, source: "camera" | "screen", seat: "send" | "watch") {
+    if (arguments.length !== 5 || !validVisit(event, call) || !validVisit(event, key) ||
+        source !== "camera" && source !== "screen" || seat !== "send" && seat !== "watch") throw new Error("Invalid picture");
+    membership.startPicture(event.sender, call, key, source, seat);
 }
 
 export async function voiceConnect({ sender }: Event, key: string) {

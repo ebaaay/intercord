@@ -164,6 +164,18 @@ test("two members in one slot is a protocol fault", async t => {
     assert.equal(world.state().ended, "protocol");
 });
 
+test("two screens in a room are a protocol fault, also in two messages", async t => {
+    const world = setup(t, { version: 2 });
+    await world.connect();
+    const shows = (member, slot, screen) => person(member, slot, { camera: false, screen });
+    world.wire().give("participants", { set: [shows(BO, 0, true)], left: [] });
+    world.wire().give("participants", { set: [shows(BO, 0, false), shows(CY, 1, true)], left: [] });
+    assert.equal(world.state().phase, "connected", "one after the other is fine");
+    world.wire().give("participants", { set: [shows(BO, 0, true)], left: [] });
+    world.silent();
+    assert.equal(world.state().ended, "protocol");
+});
+
 test("a slot may pass to another member in one message", async t => {
     const world = setup(t);
     await world.connect();

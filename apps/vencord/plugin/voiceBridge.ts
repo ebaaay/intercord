@@ -5,7 +5,7 @@
 // Both directions pass the strict decoder here. What the page sends must also
 // belong to the call that the member started, and may name only relay addresses.
 import type { Removal } from "./chat";
-import { type ClientVoiceSignal, type GatewayVoiceSignal, parseVoiceSignalJson, type VoiceSeat } from "./voiceSignal.ts";
+import { parseVoiceSignalJson, parseVoiceSignalV2Json, type PictureSeat, type PictureSource, type VoiceSeat, type VoiceSignals, type VoiceSignalsV2, type VoiceVersion } from "./voiceSignal.ts";
 import type { TurnCheck } from "./voiceTurn";
 
 export interface VoiceSocket {
@@ -45,21 +45,31 @@ function relayOnly(candidate: string) {
     return more !== undefined && !/ (?:typ|raddr) /i.test(more);
 }
 
-function hidesAddresses(signal: ClientVoiceSignal) {
+type Sent = VoiceSignals["client"] | VoiceSignalsV2["client"];
+type Received = VoiceSignals["gateway"] | VoiceSignalsV2["gateway"];
+
+/** What the connection of a camera or screen carries. The decoder cannot know that it is one. */
+const ofPictures = new Set<string>(["join", "offer", "candidate", "renew", "leave", "ready", "answer", "closed"]);
+
+function hidesAddresses(signal: Sent) {
     if (signal.type === "candidate") return relayOnly(signal.candidate);
     return signal.type !== "offer" || signal.sdp.split(/[\r\n]+/).every(line => !/^\s*a=candidate:/i.test(line) || relayOnly(line.slice(2)));
 }
 
-/** One call: a room, a seat and one socket after another. */
-export function createVoiceLine(channelId: string, seat: VoiceSeat, open: (handlers: VoiceSocketHandlers) => VoiceSocket, checkTurn: TurnCheck) {
+/** One call, or with a `source` one camera or screen: a room, a seat and one socket after another. */
+export function createVoiceLine(
+    channelId: string, seat: VoiceSeat | PictureSeat, open: (handlers: VoiceSocketHandlers) => VoiceSocket, checkTurn: TurnCheck,
+    version: VoiceVersion = 1, source?: PictureSource
+) {
+    const parse = version === 2 ? parseVoiceSignalV2Json : parseVoiceSignalJson;
     let over = false;
     // The member clicked once, so only the first join may take the seat of another device.
     let takeover = true;
     let resumeToken: string | undefined;
     let bridge: ReturnType<typeof connect> | undefined;
 
-    function joins(signal: ClientVoiceSignal & { type: "join"; }) {
-        const right = signal.channel_id === channelId && signal.seat === seat && (!signal.takeover || takeover) &&
+    function joins(signal: Sent & { type: "join"; }) {
+        const right = signal.channel_id === channelId && signal.seat === seat && ("source" in signal ? signal.source : undefined) === source && (!signal.takeover || takeover) &&
             (signal.resume === false || signal.resume === resumeToken);
         takeover = false;
         return right;
@@ -69,7 +79,7 @@ export function createVoiceLine(channelId: string, seat: VoiceSeat, open: (handl
         let frames: string[] = [];
         let bytes = 0, passed = 0;
         // What waits for the check of a `ready`, which is the first of them.
-        let held: { text: string; signal: GatewayVoiceSignal; checking?: true; }[] = [];
+        let held: { text: string; signal: Received; checking?: true; }[] = [];
         let end: Omit<VoiceNews, "frames"> | undefined;
         let waiting: ((news: VoiceNews) => void) | undefined;
         let timer = setTimeout(() => finish(), PAGE_MS);
@@ -118,7 +128,7 @@ export function createVoiceLine(channelId: string, seat: VoiceSeat, open: (handl
             }
             if (frames.length) answer();
         }
-        async function checkReady(mine: typeof held[0], ready: GatewayVoiceSignal & { type: "ready"; }) {
+        async function checkReady(mine: typeof held[0], ready: Received & { type: "ready"; }) {
             const start = Date.now();
             const urls = await checkTurn(ready.turn.urls).catch(() => []);
             // The call may have ended meanwhile.
@@ -138,9 +148,10 @@ export function createVoiceLine(channelId: string, seat: VoiceSeat, open: (handl
                     if (end) return;
                     const size = Buffer.byteLength(text);
                     if (frames.length + held.length >= MAX_WAITING_FRAMES || bytes + size > MAX_WAITING_BYTES) return finish();
-                    let signal: GatewayVoiceSignal;
+                    let signal: Received;
                     try {
-                        signal = parseVoiceSignalJson(text, "gateway", received += 1);
+                        signal = parse(text, "gateway", received += 1);
+                        if (source && !ofPictures.has(signal.type)) return refuse();
                         if (signal.type === "ready") {
                             seated = true;
                             resumeToken = signal.resume_token;
@@ -179,19 +190,20 @@ export function createVoiceLine(channelId: string, seat: VoiceSeat, open: (handl
             },
             send(text: string) {
                 if (end) return;
-                let signal: ClientVoiceSignal;
+                let signal: Sent;
                 try {
-                    signal = parseVoiceSignalJson(text, "client", sent += 1);
+                    signal = parse(text, "client", sent += 1);
                 } catch {
                     return refuse();
                 }
-                if ((sent === 1) !== (signal.type === "join") || signal.type === "join" && !joins(signal) || !hidesAddresses(signal)) return refuse();
+                if ((sent === 1) !== (signal.type === "join") || signal.type === "join" && !joins(signal) ||
+                    source && !ofPictures.has(signal.type) || !hidesAddresses(signal)) return refuse();
                 if (signal.type === "leave") seated = false;
                 socket?.send(text);
             },
             /** With `leaving` the host need not hold the seat. */
             close(leaving = false) {
-                if (leaving && seated && !end) socket?.send(JSON.stringify({ version: 1, seq: sent + 1, type: "leave" }));
+                if (leaving && seated && !end) socket?.send(JSON.stringify({ version, seq: sent + 1, type: "leave" }));
                 finish();
             }
         };

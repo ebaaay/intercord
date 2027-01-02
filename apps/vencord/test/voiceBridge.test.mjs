@@ -11,27 +11,27 @@ const closed = { frames: [], closed: true };
 const refused = { frames: [""], closed: true };
 
 // The page's side has its own numbers, as the engine does.
-function call(t, open) {
+function call(t, open, seat = "publish", version = 1, source) {
     mock.timers.enable({ apis: ["setTimeout", "Date"] });
     t.after(() => mock.timers.reset());
     const sockets = [];
-    const line = createVoiceLine("lounge", "publish", open ?? (handlers => {
+    const line = createVoiceLine("lounge", seat, open ?? (handlers => {
         const socket = {
             sent: [], closed: 0, seq: 0, end: handlers.close, raw: handlers.message,
             give(type, fields) {
-                const text = JSON.stringify({ version: 1, seq: socket.seq += 1, type, ...fields });
+                const text = JSON.stringify({ version, seq: socket.seq += 1, type, ...fields });
                 handlers.message(text);
                 return text;
             }
         };
         sockets.push(socket);
         return { send: text => socket.sent.push(JSON.parse(text)), close: () => { socket.closed += 1; } };
-    }), async urls => urls);
+    }), async urls => urls, version, source);
     let seq = 0;
     return {
         line, sockets, socket: () => sockets.at(-1),
         connect() { seq = 0; line.connect(); },
-        say: (type, fields) => line.send(JSON.stringify({ version: 1, seq: seq += 1, type, ...fields })),
+        say: (type, fields) => line.send(JSON.stringify({ version, seq: seq += 1, type, ...fields })),
         join(fields) { this.say("join", { channel_id: "lounge", seat: "publish", muted: false, deafened: false, takeover: false, resume: false, ...fields }); },
         ready: fields => sockets.at(-1).give("ready", { expires_in_ms: 60_000, resumed: false, resume_token: token, turn, ...fields })
     };
@@ -179,6 +179,54 @@ test("no address but the relay's leaves the page, in an offer or after it", asyn
             mock.timers.reset();
         }
     }
+});
+
+// What is there now, without a wait for what never comes.
+function soon(c) {
+    const news = c.line.next();
+    mock.timers.tick(5000);
+    return news;
+}
+
+test("the line of a picture carries that picture and nothing of the call", async t => {
+    const fields = { channel_id: "lounge", source: "screen", seat: "watch", takeover: true, resume: false };
+    const open = () => {
+        const c = call(t, undefined, "watch", 2, "screen");
+        c.connect();
+        return c;
+    };
+    const good = open();
+    good.say("join", fields);
+    const ready = good.ready(), answer = good.socket().give("answer", { sdp: "v=0" });
+    good.say("renew");
+    assert.deepEqual(await good.line.next(), { frames: [ready, answer] });
+    good.line.stop();
+    assert.deepEqual(good.socket().sent.map(({ type, version }) => [type, version]), [["join", 2], ["renew", 2], ["leave", 2]]);
+    mock.timers.reset();
+
+    const wrong = {
+        "the other picture": c => c.say("join", { ...fields, source: "camera" }),
+        "sending instead of watching": c => c.say("join", { ...fields, seat: "send" }),
+        "the call itself": c => c.join(),
+        "another room": c => c.say("join", { ...fields, channel_id: "other" }),
+        "a mute": c => { c.say("join", fields); c.say("mute", { muted: true }); },
+        "version 1": c => c.line.send(JSON.stringify({ version: 1, seq: 1, type: "renew" })),
+        "the room from the host": c => c.socket().give("participants", { set: [], left: ["m_" + "a".repeat(42) + "A"] }),
+        "the speakers from the host": c => c.socket().give("speaking", { members: [] })
+    };
+    for (const [name, act] of Object.entries(wrong)) {
+        const c = open();
+        act(c);
+        assert.deepEqual(await soon(c), refused, name);
+        assert.ok(c.socket().sent.every(({ type }) => type === "join"), name);
+        mock.timers.reset();
+    }
+
+    // And a call opens no picture.
+    const talk = call(t, undefined, "publish", 2);
+    talk.connect();
+    talk.say("join", fields);
+    assert.deepEqual(await soon(talk), refused);
 });
 
 test("the end of the call says leave once, and nothing opens again", async t => {

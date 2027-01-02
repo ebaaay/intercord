@@ -1,8 +1,8 @@
 import { stopVoiceCapture, voicePeerConfiguration, wireVoiceMedia } from "./voiceAudio.ts";
 import { createVoiceTimers } from "./voiceEngineTimers.ts";
 import { MAX_VOICE_PARTICIPANTS, MAX_VOICE_SLOTS } from "./voiceSignal.ts";
-import type { Call, Link, VoiceDevices, VoiceEnd, VoicePhase, VoiceSnapshot } from "./voiceEngineTypes";
-import type { GatewayVoiceSignal, VoiceParticipant, VoiceSeat } from "./voiceSignal";
+import type { Call, Link, Participant, Received, VoiceDevices, VoiceEnd, VoicePhase, VoiceSnapshot } from "./voiceEngineTypes";
+import type { PictureSeat, VoiceSeat, VoiceVersion } from "./voiceSignal";
 
 const ANSWER_MS = 10_000;
 /** The gateway holds a seat this long after its socket dropped. */
@@ -39,11 +39,13 @@ function isUdpRelay(candidate: RTCIceCandidate & { url?: string | null; }): bool
 export function createVoiceEngine(devices: VoiceDevices, changed: (snapshot: VoiceSnapshot) => void) {
     let call: Call | undefined;
     let phase: VoicePhase = "idle";
-    let place: { channelId: string; seat: VoiceSeat; } | undefined;
+    const { picture } = devices;
+    const returnMs = picture?.returnMs ?? RETURN_MS;
+    let place: { channelId: string; seat: VoiceSeat | PictureSeat; version: VoiceVersion; } | undefined;
     let muted = false;
     let deafened = false;
     let told = { muted, deafened };
-    let participants = new Map<string, VoiceParticipant>();
+    let participants = new Map<string, Participant>();
     let speaking = new Set<string>();
     let ended: VoiceEnd | undefined;
     let error: unknown;
@@ -57,7 +59,7 @@ export function createVoiceEngine(devices: VoiceDevices, changed: (snapshot: Voi
     function snapshot(): VoiceSnapshot {
         return {
             phase, muted, deafened, participants, speaking, ended, error,
-            channelId: place?.channelId, seat: place?.seat,
+            channelId: place?.channelId, seat: place?.seat, pictures: place?.version === 2,
             returning: beenIn && phase !== "connected" && phase !== "idle",
             microphone: call?.stream?.getTracks().some(track => track.readyState === "live") ?? false
         };
@@ -101,12 +103,12 @@ export function createVoiceEngine(devices: VoiceDevices, changed: (snapshot: Voi
             place = undefined;
         } else {
             phase = "waiting";
-            const { channelId, seat } = place;
+            const again = place;
             const from = lostAt ?? clocks();
             after(undefined, "retry", wait, () => {
                 // The computer may have slept during the wait, and the microphone must not open long after the loss.
-                if (lostFor(from) > RETURN_MS + LATE_MS) finish(reason, cause);
-                else void begin(channelId, seat, false);
+                if (lostFor(from) > returnMs + LATE_MS) finish(reason, cause);
+                else void begin(again, false);
             });
         }
         notify();
@@ -117,7 +119,7 @@ export function createVoiceEngine(devices: VoiceDevices, changed: (snapshot: Voi
     const lostFor = (at: ReturnType<typeof clocks>) => Math.max(devices.now() - at.monotonic, Date.now() - at.wall);
 
     /** A seat ends within a minute of its last `ready`, so this one was lost long ago. */
-    const slept = ({ seenAt }: Call) => !!seenAt && lostFor(seenAt) > RETURN_MS;
+    const slept = ({ seenAt }: Call) => !!seenAt && lostFor(seenAt) > returnMs;
 
     function retryDelay(reason: VoiceEnd): number | undefined {
         if (reason === "authority" && !authorityRetried) {
@@ -127,7 +129,7 @@ export function createVoiceEngine(devices: VoiceDevices, changed: (snapshot: Voi
         if (reason !== "unavailable" && reason !== "expired") return undefined;
         lostAt ??= clocks();
         // Nobody expects a call back hours later.
-        const left = RETURN_MS - lostFor(lostAt);
+        const left = returnMs - lostFor(lostAt);
         if (left <= 0) return undefined;
         // A restart loses every call in the same moment, so the longest wait is three times the shortest.
         const delay = Math.min(2000 * 2 ** retries, MAX_RETRY_MS) * (0.5 + devices.random());
@@ -135,10 +137,10 @@ export function createVoiceEngine(devices: VoiceDevices, changed: (snapshot: Voi
         return Math.min(delay, left);
     }
 
-    async function begin(channelId: string, seat: VoiceSeat, takeover: boolean) {
+    async function begin({ channelId, seat, version }: NonNullable<typeof place>, takeover: boolean) {
         release();
         const current: Call = call = {
-            channelId, seat, playbacks: [], offering: false, applying: false, unanswered: false, answered: false, offeredAt: -Infinity, renewedAt: -Infinity,
+            channelId, seat, version, playbacks: [], offering: false, applying: false, unanswered: false, answered: false, offeredAt: -Infinity, renewedAt: -Infinity,
             restart: false, wholeRoom: true, resumes: 0, choice: 0, early: []
         };
         phase = "joining";
@@ -212,7 +214,7 @@ export function createVoiceEngine(devices: VoiceDevices, changed: (snapshot: Voi
     function open(current: Call, resume: boolean, takeover: boolean) {
         if (call !== current) return;
         const link: Link = current.link = {
-            abort: new AbortController(), sent: 0, received: 0, ready: false, resume, closed: false, readyAt: 0, fail: () => { if (active()) lost(current, link); }
+            version: current.version, abort: new AbortController(), sent: 0, received: 0, ready: false, resume, closed: false, readyAt: 0, fail: () => { if (active()) lost(current, link); }
         };
         const active = () => call === current && current.link === link && !link.closed;
         after(current, "answer", ANSWER_MS, () => lost(current, link));
@@ -224,7 +226,10 @@ export function createVoiceEngine(devices: VoiceDevices, changed: (snapshot: Voi
             if (!active()) return wire.close();
             link.wire = wire;
             told = { muted, deafened };
-            send(link, "join", { channel_id: current.channelId, seat: current.seat, muted, deafened, takeover, resume: resume && current.resumeToken || false });
+            send(link, "join", {
+                channel_id: current.channelId, seat: current.seat, ...picture ? { source: picture.source } : { muted, deafened },
+                takeover, resume: resume && current.resumeToken || false
+            });
         } catch {
             if (active()) lost(current, link);
         }
@@ -233,7 +238,7 @@ export function createVoiceEngine(devices: VoiceDevices, changed: (snapshot: Voi
     function send(link: Link, type: string, body: object = {}) {
         link.sent += 1;
         try {
-            link.wire?.send(JSON.stringify({ version: 1, seq: link.sent, type, ...body }));
+            link.wire?.send(JSON.stringify({ version: link.version, seq: link.sent, type, ...body }));
         } catch {
             queueMicrotask(link.fail);
         }
@@ -269,7 +274,7 @@ export function createVoiceEngine(devices: VoiceDevices, changed: (snapshot: Voi
 
     function receive(current: Call, link: Link, text: string) {
         try {
-            const signal = devices.decode(text, link.received += 1);
+            const signal = devices.decode(text, link.received += 1, link.version);
             if (signal.type === "closed") return finish(signal.reason);
             if (!link.ready && signal.type !== "ready") throw new Error("Expected ready");
             switch (signal.type) {
@@ -287,13 +292,14 @@ export function createVoiceEngine(devices: VoiceDevices, changed: (snapshot: Voi
                     return;
                 }
                 case "participants": {
-                    const next = current.wholeRoom ? new Map<string, VoiceParticipant>() : new Map(participants);
+                    const next = current.wholeRoom ? new Map<string, Participant>() : new Map(participants);
                     current.wholeRoom = false;
                     for (const member of signal.left) next.delete(member);
                     for (const entry of signal.set) next.set(entry.member, entry);
                     const slots = [...next.values()].flatMap(({ slot }) => slot === null ? [] : [slot]);
+                    const shown = (["camera", "screen"] as const).map(source => [...next.values()].filter(entry => entry[source]).length);
                     // Otherwise one voice could play under two names, or a list grow without end.
-                    if (next.size > MAX_VOICE_PARTICIPANTS || new Set(slots).size !== slots.length) throw new Error("Impossible room");
+                    if (next.size > MAX_VOICE_PARTICIPANTS || new Set(slots).size !== slots.length || Math.max(...shown) > 1) throw new Error("Impossible room");
                     participants = next;
                     applyControls();
                     return notify();
@@ -307,7 +313,7 @@ export function createVoiceEngine(devices: VoiceDevices, changed: (snapshot: Voi
         }
     }
 
-    function ready(current: Call, link: Link, { expires_in_ms: expires, turn, resumed, resume_token: resumeToken }: GatewayVoiceSignal & { type: "ready"; }) {
+    function ready(current: Call, link: Link, { expires_in_ms: expires, turn, resumed, resume_token: resumeToken }: Received & { type: "ready"; }) {
         const first = !link.ready;
         // Only the first `ready` of a connection can bring a new seat, and only a resume can keep one.
         if (first ? resumed && !link.resume : !resumed) throw new Error("Unexpected seat");
@@ -362,7 +368,8 @@ export function createVoiceEngine(devices: VoiceDevices, changed: (snapshot: Voi
         speaking = new Set();
         const peer = current.peer = devices.peer(voicePeerConfiguration(current.turn!));
         const active = () => call === current && current.peer === peer;
-        wireVoiceMedia(peer, current.stream, current.playbacks, devices.play, MAX_VOICE_SLOTS);
+        if (picture) picture.wire(peer);
+        else wireVoiceMedia(peer, current.stream, current.playbacks, devices.play, MAX_VOICE_SLOTS);
         applyControls();
         peer.onconnectionstatechange = () => { if (active()) mediaChanged(current, peer); };
         after(current, "connect", CONNECT_MS, () => finish("unavailable"));
@@ -512,14 +519,14 @@ export function createVoiceEngine(devices: VoiceDevices, changed: (snapshot: Voi
     return {
         snapshot,
         /** Only for a click by the member. Takes the seat from another device. */
-        join(channelId: string, seat: VoiceSeat) {
+        join(channelId: string, seat: VoiceSeat | PictureSeat, version: VoiceVersion = 1) {
             if (place) leave();
-            place = { channelId, seat };
+            place = { channelId, seat, version };
             retries = 0;
             lostAt = undefined;
             authorityRetried = false;
             ended = error = undefined;
-            return begin(channelId, seat, true);
+            return begin(place, true);
         },
         setMuted: (value: boolean) => control({ muted: value }),
         setDeafened: (value: boolean) => control({ deafened: value }),

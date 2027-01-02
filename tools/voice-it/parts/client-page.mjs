@@ -6,7 +6,7 @@ import { installScreens, screenModules } from "./screens.mjs";
 export const stub = false;
 
 async function installClient({ call, audio, decoder }) {
-    const [{ createVoiceCall }, { captureVoice, playVoice }, { parseVoiceSignalJson }] =
+    const [{ createVoiceCall }, { captureVoice, playVoice }, { parseVoiceSignalJson, parseVoiceSignalV2Json }] =
         await Promise.all([call, audio, decoder].map(source => import(source)));
     const wire = window.voiceWire.open();
     const waiting = new Map();
@@ -26,7 +26,7 @@ async function installClient({ call, audio, decoder }) {
     const devices = {
         newKey: () => `00000000-0000-4000-8000-${String(count).padStart(12, "0")}`,
         clicked: () => navigator.userActivation.isActive,
-        decode: (text, seq) => parseVoiceSignalJson(text, "gateway", seq, true),
+        decode: (text, seq, version) => (version === 2 ? parseVoiceSignalV2Json : parseVoiceSignalJson)(text, "gateway", seq, true),
         // The tones must arrive as they are.
         capture: () => captureVoice({ echoCancellation: false, noiseSuppression: false, autoGainControl: false }),
         play(track) {
@@ -124,7 +124,8 @@ export default async () => {
     const engine = await moduleUrl("apps/vencord/plugin/voiceEngine.ts", {
         "./voiceAudio.ts": audio, "./voiceSignal.ts": decoder, "./voiceEngineTimers.ts": timers
     });
-    const call = await moduleUrl("apps/vencord/plugin/voiceCall.ts", { "./voiceEngine.ts": engine });
+    const wires = await moduleUrl("apps/vencord/plugin/voiceWire.ts");
+    const call = await moduleUrl("apps/vencord/plugin/voiceCall.ts", { "./voiceEngine.ts": engine, "./voiceWire.ts": wires });
     return `await (${installClient})(${JSON.stringify({ call, audio, decoder })});
         window.voiceClient.openScreens(${JSON.stringify(await screenModules())}, ${installScreens}, "voice-it");`;
 };

@@ -120,6 +120,24 @@ export function parseVoiceChatCapability(doc: unknown): VoiceChatCapability | un
     return { version: 1, transport: "sfu", encryption: "dtls-srtp", audioOnly: true };
 }
 
+export interface VoiceChatV2Capability {
+    version: 2;
+    transport: "sfu";
+    encryption: "dtls-srtp";
+    camera: true;
+    screen: true;
+}
+
+/** Cameras and screens, beside the first version. Any other form means sound only. */
+export function parseVoiceChatV2Capability(doc: unknown): VoiceChatV2Capability | undefined {
+    if (!parseVoiceChatCapability(doc) || !record(doc)) return undefined;
+    const capability = doc.voiceChatV2;
+    if (!record(capability) || Object.keys(capability).length !== 5 ||
+        capability.version !== 2 || capability.transport !== "sfu" ||
+        capability.encryption !== "dtls-srtp" || capability.camera !== true || capability.screen !== true) return undefined;
+    return { version: 2, transport: "sfu", encryption: "dtls-srtp", camera: true, screen: true };
+}
+
 export interface MembershipCapability { version: 1; direct: boolean; }
 
 export function parseMembership(doc: unknown): MembershipCapability | undefined {
