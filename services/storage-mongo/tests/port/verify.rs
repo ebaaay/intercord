@@ -408,7 +408,8 @@ pub fn populate(fixture: &Fixture) -> Port {
     send(json!({"op":"webhook_delete","session":hash("ann"),"webhook":ended,"request_id":"ended"}));
 
     // A bot that stays, and one that was removed.
-    send(bots::create("ann", "Dice", &["general"]));
+    let dice = send(bots::create("ann", "Dice", &["general"]))["bot"].clone();
+    send(bots::on("bot_renew", "ann", dice.as_str().unwrap()));
     let ended = send(bots::create("ann", "Ended", &["general", &news]))["bot"].clone();
     send(bots::on("bot_delete", "ann", ended.as_str().unwrap()));
 
@@ -856,6 +857,8 @@ fn each_kind_of_damage_is_found() {
                 || found.get_str("event") == Ok("settings_changed")
                 || found.get_str("event") == Ok("channel_changed")
                 || found.get_str("event") == Ok("role_changed")
+                // A bot's new token.
+                || found.get_str("action") == Ok("renewed")
                 // This webhook went with its channel.
                 || found.get_document("_id").unwrap().get_str("request") == Ok("Short")
                 || found.get_str("event") == Ok("member_role_changed")

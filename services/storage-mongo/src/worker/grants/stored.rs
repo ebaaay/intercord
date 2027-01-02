@@ -231,6 +231,7 @@ impl Grants {
                     id: entry.id,
                     ends,
                     rested,
+                    bot: false,
                 },
             );
         }

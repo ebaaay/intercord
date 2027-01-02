@@ -182,6 +182,7 @@ Everything is as it was at the time of the backup.
 | What | Afterwards |
 | --- | --- |
 | Sign-ins | Everyone signs in again. Nobody needs a new invite |
+| Bots | None can sign in. The owner makes a new token for each that should go on, and removes the others |
 | Messages, files, reactions and members since the backup | Gone. New members have to join again |
 | Messages that were deleted or edited since | They are back, with their old text. Delete them again |
 | People who were kicked or banned since | They are members again. Repeat it |

@@ -335,6 +335,7 @@ fn no_command_reads_the_rows_of_other_communities() {
         json!({"op":"webhooks","session":hash("a"),"channel":"general"}),
         bots::create("a", "Third", &["general"]),
         bots::list("a"),
+        bots::on("bot_renew", "a", bot),
         bots::on("bot_delete", "a", bot),
         rename_hook,
         on_hook("webhook_renew", "h-4"),
@@ -500,7 +501,7 @@ fn no_command_reads_the_rows_of_other_communities() {
     not_logged.sort_unstable();
     assert_eq!(
         logged.join(" "),
-        "apply_timeout automod_save ban banner_set bot_create bot_delete create_channel delete_channel emoji_add emoji_remove \
+        "apply_timeout automod_save ban banner_set bot_create bot_delete bot_renew create_channel delete_channel emoji_add emoji_remove \
          emoji_rename event_create event_update forum_update icon_set invite_create \
          invite_revoke kick member_role message_delete move_channel onboarding_set pin remove_timeout \
          replace_channels replace_roles role_create role_delete role_icon_set role_move role_update \

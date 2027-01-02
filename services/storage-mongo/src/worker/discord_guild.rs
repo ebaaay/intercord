@@ -58,6 +58,7 @@ impl MemberCommand for DiscordGuild {
     const NEEDS_SETTLED: bool = false;
     const MAY_TAKE_RIGHTS: bool = false;
     const DURING_TIMEOUT: bool = true;
+    const FOR_BOTS: bool = true;
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {
         if !valid_discord_id(&self.guild) {
@@ -77,15 +78,15 @@ impl MemberCommand for DiscordGuild {
             return Ok(Err(Failure::NotFound));
         }
         let config = store.roles(ctx.session)?;
-        let limited = ctx
-            .timed_out_until
-            .map(|_| config.clone().for_a_timed_out_member());
+        let limited = ctx.limited(config.clone());
+        // A bot learns what its own roles leave it, and no role of others.
+        let config = if ctx.bot.is_some() {
+            limited.clone()
+        } else {
+            config
+        };
         let (owner, generation) = store.ownership_binding(ctx.session)?;
-        let shown = directory::visible_channels(
-            limited.as_ref().unwrap_or(&config),
-            ctx.actor,
-            (&owner, generation),
-        );
+        let shown = directory::visible_channels(&limited, ctx.actor, (&owner, generation));
         let settings = store
             .read(ctx.session, "community_settings", rows::key(scope))?
             .ok_or_else(corrupt)?;
@@ -103,12 +104,19 @@ impl MemberCommand for DiscordGuild {
             })
             .collect();
         let profiles = store.profiles(ctx.session, keys)?;
-        let (people, members) = members(scope, &config, &roster, &profiles)?;
-        let owner_id = &people
+        let (mut people, mut members) = members(scope, &config, &roster, &profiles)?;
+        let owner_id = people
             .get(owner.as_str())
             .filter(|(_, of)| *of == generation)
             .ok_or_else(corrupt)?
-            .0;
+            .0
+            .clone();
+        if ctx.bot.is_some() {
+            // In Discord, the list of members is a privilege that a bot has to
+            // ask for. Here it sees itself.
+            people.retain(|id, _| *id == ctx.actor.member);
+            members.retain(|row| row["user"]["intercord_id"] == *ctx.actor.member);
+        }
         let held = |member: &str, generation| {
             config
                 .assignments

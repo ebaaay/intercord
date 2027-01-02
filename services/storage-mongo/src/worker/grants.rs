@@ -6,7 +6,7 @@
 //! acts on a grant.
 pub(super) mod stored;
 
-use super::{now, Failure, MAX_MEMBERS};
+use super::{bots::GENERATION, now, Failure, MAX_MEMBERS};
 use serde_json::{json, Value};
 use sha2::{Digest as _, Sha256};
 use std::{
@@ -89,9 +89,27 @@ pub(super) struct Grant {
     ends: Deadline,
     /// Until then, no further renewal.
     rested: Option<Deadline>,
+    /// Whether a bot's token stands for it and no sign-in. Every command then
+    /// reads what the bot may do and whether that is still its token.
+    pub(super) bot: bool,
 }
 
 impl Grant {
+    /// For one command, or until the gateway asks again.
+    pub(super) fn of_bot(member: String, token: Key) -> Self {
+        let deadline = Deadline::after(SESSION_MS);
+        Self {
+            member,
+            discord_id: None,
+            revision: GENERATION,
+            deadline,
+            id: token,
+            ends: deadline,
+            rested: None,
+            bot: true,
+        }
+    }
+
     pub(super) fn response(&self) -> Value {
         json!({"ok":true, "member":self.member, "active":true,
             "revision":self.revision, "expires":self.deadline.expires})
@@ -259,6 +277,7 @@ impl Grants {
                 id,
                 ends: Deadline::after(SIGN_IN_MS),
                 rested: None,
+                bot: false,
             },
         );
         self.sign_ins.get(&id)

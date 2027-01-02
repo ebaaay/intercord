@@ -73,6 +73,7 @@ impl MemberCommand for DiscordMessages {
     const NEEDS_SETTLED: bool = false;
     const MAY_TAKE_RIGHTS: bool = false;
     const DURING_TIMEOUT: bool = true;
+    const FOR_BOTS: bool = true;
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {
         if !valid_discord_id(&self.channel)

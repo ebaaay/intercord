@@ -876,7 +876,7 @@ fn webhook_event(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
 
 fn bot_event(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
     let action = text(row, "action")?;
-    if !["created", "deleted"].contains(&action) {
+    if !["created", "renewed", "deleted"].contains(&action) {
         survey.problem("audit", UNKNOWN_EVENT);
         return Ok(());
     }

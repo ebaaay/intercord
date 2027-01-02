@@ -8,6 +8,7 @@
 use super::{
     access::{Access, Policy},
     attachment_objects::AttachmentObjects,
+    bots::Bot,
     community_icon::Icon,
     config::AttachmentLimits,
     denied, directory,
@@ -64,6 +65,8 @@ pub struct Command {
     pub optional: &'static [&'static str],
     /// Whether a member may use it while timed out.
     pub during_timeout: bool,
+    /// Whether a bot may use it.
+    pub for_bots: bool,
     /// Refuse while an earlier change of rights has no known outcome.
     settled: bool,
     /// Its commit can take a right away from somebody.
@@ -122,6 +125,12 @@ pub(super) trait MemberCommand: Request {
     /// command that says nothing is refused. One that sets this to `true` must
     /// read the rights of its actor through `Context::roles`.
     const DURING_TIMEOUT: bool = false;
+
+    /// Whether a bot may use the command with its token. To any other command a
+    /// bot's token is an unknown session. One that sets this to `true` must read
+    /// the rights of its actor through `Context::roles`, which leaves only what
+    /// the bot was given, and must decide what else of its answer a bot may see.
+    const FOR_BOTS: bool = false;
 
     /// Check the shape of the request. This runs before anything else and has
     /// no access to the database.
@@ -217,7 +226,10 @@ pub(super) const fn sign_out<C: SignOutCommand>() -> Command {
 pub(super) const fn member<C: MemberCommand>() -> Command {
     let mut registered = command::<C>(<C::Policy as Policy>::ACCESS, |worker, store, body| {
         let (session, input) = parse::<C>(body)?.prepare()?;
-        let grant = worker.sign_ins.presented(store, &session.0)?;
+        let grant = match worker.sign_ins.presented(store, &session.0) {
+            Err(Failure::Unauthorized) if C::FOR_BOTS => store.bot_of(&session.0)?,
+            found => found?,
+        };
         if C::HAS_SLOW_PART {
             let (needed, _) =
                 worker.authorized::<C>(store, &grant, &input, |input, ctx, granted| {
@@ -247,6 +259,7 @@ pub(super) const fn member<C: MemberCommand>() -> Command {
     registered.settled = C::NEEDS_SETTLED;
     registered.takes_rights = C::MAY_TAKE_RIGHTS;
     registered.during_timeout = C::DURING_TIMEOUT;
+    registered.for_bots = C::FOR_BOTS;
     registered
 }
 
@@ -289,6 +302,7 @@ const fn command<C: Request>(
         example: C::example,
         optional: C::OPTIONAL,
         during_timeout: false,
+        for_bots: false,
         settled: false,
         takes_rights: false,
         run,
@@ -349,6 +363,8 @@ pub(super) struct Context<'a> {
     pub(super) actor: &'a Grant,
     /// Set while they are timed out.
     pub(super) timed_out_until: Option<i64>,
+    /// Set if they are a bot: the most that it may do.
+    pub(super) bot: Option<Bot>,
     pub(super) membership: Membership<'a>,
     pub(super) attachment_limits: &'a AttachmentLimits,
     pub(super) attachment_objects: Option<&'a AttachmentObjects>,
@@ -376,13 +392,22 @@ impl Context<'_> {
     }
 
     /// The roles, for deciding what the actor may do. While they are timed out,
-    /// no role gives them more than reading. Never store this.
+    /// no role gives them more than reading, and a bot never has more than it
+    /// was given. Never store this.
     pub(super) fn roles(&mut self) -> MongoResult<Config> {
         let config = self.store.roles(self.session)?;
-        Ok(match self.timed_out_until {
-            Some(_) => config.for_a_timed_out_member(),
-            None => config,
-        })
+        Ok(self.limited(config))
+    }
+
+    /// The same for roles that were read already.
+    pub(super) fn limited(&self, mut config: Config) -> Config {
+        if let Some(bot) = &self.bot {
+            config = config.for_a_bot(bot.permissions, &bot.channels);
+        }
+        if self.timed_out_until.is_some() {
+            config = config.for_a_timed_out_member();
+        }
+        config
     }
 }
 
@@ -516,6 +541,11 @@ impl Worker<'_> {
                     |why| Ok((Err(Failure::Removed(why)), After::Nothing)),
                 );
             }
+            let bot = if grant.bot {
+                Some(store.bot_with(s, member, &grant.id)?.ok_or_else(denied)?)
+            } else {
+                None
+            };
             // A refusal, and not the end of the session.
             let timed_out = active_timeout(&state.timeout, now());
             if timed_out && !C::DURING_TIMEOUT {
@@ -526,6 +556,7 @@ impl Worker<'_> {
                 session: s,
                 actor: grant,
                 timed_out_until: state.timeout.filter(|_| timed_out).map(|entry| entry.until),
+                bot,
                 membership: state.membership,
                 attachment_limits: &self.attachment_limits,
                 attachment_objects: self.attachment_objects.as_ref(),
@@ -753,6 +784,12 @@ mod tests {
                 let example = (command.example)();
                 let mut without = example.clone();
                 without.as_object_mut().unwrap().remove("session");
+                // Only the database knows whether it is the token of a bot.
+                let unknown_to_all = if command.for_bots {
+                    "unavailable"
+                } else {
+                    "unauthorized"
+                };
                 let (missing, unknown) = match command.access {
                     Access::Public | Access::Gateway => {
                         assert!(example.get("session").is_none(), "{}", command.op);
@@ -762,7 +799,7 @@ mod tests {
                     Access::Proof => (refused("invalid"), refused("denied")),
                     Access::SignOut => (refused("invalid"), json!({"ok":true})),
                     Access::Member | Access::Permission | Access::Owner => {
-                        (refused("invalid"), refused("unauthorized"))
+                        (refused("invalid"), refused(unknown_to_all))
                     }
                 };
                 assert_eq!(answer(worker, &without), missing, "{}", command.op);
@@ -887,6 +924,16 @@ mod tests {
         );
     }
 
+    /// What a bot may use. Adding one here is a decision, see
+    /// `MemberCommand::FOR_BOTS`.
+    #[test]
+    fn only_these_commands_are_open_to_bots() {
+        let open = commands().filter(|command| command.for_bots);
+        let mut open: Vec<_> = open.map(|command| command.op).collect();
+        open.sort_unstable();
+        assert_eq!(open, ["auth", "discord_guild", "discord_messages"]);
+    }
+
     /// These need no permission. Adding one here is a decision: any member can
     /// then use it, so it must act on themselves or filter its own answer.
     #[test]
@@ -937,6 +984,7 @@ mod tests {
             [
                 "bot_create",
                 "bot_delete",
+                "bot_renew",
                 "bots",
                 "replace_channels",
                 "replace_roles",

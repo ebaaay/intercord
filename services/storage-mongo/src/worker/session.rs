@@ -273,6 +273,7 @@ impl MemberCommand for Auth {
     const NEEDS_SETTLED: bool = false;
     const MAY_TAKE_RIGHTS: bool = false;
     const DURING_TIMEOUT: bool = true;
+    const FOR_BOTS: bool = true;
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {
         Ok((self.session, self))
@@ -283,7 +284,13 @@ impl MemberCommand for Auth {
     }
 
     fn run(_: &Self, ctx: &mut Context<'_>, (): ()) -> MongoResult<Reply> {
-        Ok(Ok(ctx.actor.identified()))
+        let mut answer = ctx.actor.identified();
+        // A person who knows a bot's token can sign in with its digest. The
+        // gateway must be able to tell that from the bot.
+        if ctx.bot.is_some() {
+            answer["bot"] = json!(true);
+        }
+        Ok(Ok(answer))
     }
 }
 

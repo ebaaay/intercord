@@ -215,6 +215,7 @@ fn only_the_owner_manages_bots() {
         for request in [
             list(seed),
             create(seed, "Mine", &["general"]),
+            on("bot_renew", seed, &bot),
             on("bot_delete", seed, &bot),
         ] {
             port.reject(request, "denied");
@@ -325,6 +326,7 @@ fn a_community_has_five_bots_and_they_count_as_members() {
     let next = next.as_str().unwrap();
     for request in [
         create("owner-2", "fast", &["general"]),
+        on("bot_renew", "owner-2", next),
         on("bot_delete", "owner-2", next),
     ] {
         assert!(!two.limited(request).1);

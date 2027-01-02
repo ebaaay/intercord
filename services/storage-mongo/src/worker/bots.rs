@@ -15,7 +15,7 @@ use super::{
     chat::{exact_key, timestamp},
     corrupt,
     dispatch::{member, Context, Feature, MemberCommand},
-    grants::Key,
+    grants::{Grant, Key},
     pairwise,
     profiles::Profile,
     rows,
@@ -27,15 +27,16 @@ use super::{
     wire_ids::person,
     Failure, Reply, MAX_MEMBERS,
 };
-use crate::{Snapshot, Store, StoreError};
+use crate::{classify, Snapshot, Store, StoreError};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use intercord_storage::{
     admission::{Member, Membership, Method, Request as Admission, Scope},
     roles::{READ_MESSAGE_HISTORY, SEND_MESSAGES, VIEW_CHANNEL},
 };
 use mongodb::{
-    bson::{doc, DateTime, Document},
+    bson::{doc, spec::BinarySubtype, Binary, DateTime, Document},
     error::{Error, Result as MongoResult},
+    options::ReadConcern,
     sync::ClientSession,
 };
 use serde::Deserialize;
@@ -57,6 +58,7 @@ pub(super) const FEATURE: Feature = Feature {
     commands: &[
         member::<Bots>(),
         member::<BotCreate>(),
+        member::<BotRenew>(),
         member::<BotDelete>(),
     ],
     // Both start empty, and MongoDB creates them with the first bot.
@@ -100,6 +102,23 @@ request!(
     optional: [],
     example: { "session": "b".repeat(64), "name": "Dice", "permissions": "68608",
         "channels": ["general"], "request_id": "req-1" }
+);
+
+/// Replace the token. The old one ends at once.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct BotRenew {
+    pub session: Digest,
+    pub bot: String,
+    pub request_id: String,
+}
+
+request!(
+    BotRenew,
+    "bot_renew",
+    optional: [],
+    example: { "session": "b".repeat(64), "bot": "m_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "request_id": "req-1" }
 );
 
 #[derive(Deserialize)]
@@ -236,6 +255,49 @@ pub(super) fn token(scope: Scope, row: &Document) -> MongoResult<(String, Key)> 
 }
 
 impl Store<'_> {
+    /// The bot that presents this token. Its copy can be out of date by the time
+    /// it is used, so every command asks again with `bot_with`.
+    pub(super) fn bot_of(&self, presented: &Key) -> Result<Grant, Failure> {
+        self.still_wanted().map_err(classify)?;
+        let mut ours = rows::of_community(self.scope);
+        let digest = Binary {
+            subtype: BinarySubtype::Generic,
+            bytes: presented.to_vec(),
+        };
+        ours.insert("digest", digest);
+        let rows = self.db.collection::<Document>(TOKENS);
+        // Only what a crash cannot take back, as for a person's sign-in.
+        let found = rows
+            .find_one(ours)
+            .read_concern(ReadConcern::majority())
+            .run()
+            .map_err(classify)?;
+        let row = found.ok_or(Failure::Unauthorized)?;
+        let (bot, digest) = token(self.scope, &row).map_err(classify)?;
+        if digest != *presented {
+            return Err(Failure::Unavailable);
+        }
+        Ok(Grant::of_bot(bot, digest))
+    }
+
+    /// What the bot may do at most, if this is its token now. The caller has
+    /// found it to be a member.
+    pub(super) fn bot_with(
+        &self,
+        session: &mut ClientSession,
+        bot: Member<'_>,
+        presented: &Key,
+    ) -> MongoResult<Option<Bot>> {
+        let Some(row) = self.read(session, TOKENS, rows::member_key(bot))? else {
+            return Ok(None);
+        };
+        if token(self.scope, &row)?.1 != *presented {
+            return Ok(None);
+        }
+        let row = self.read(session, BOTS, rows::member_key(bot))?;
+        Bot::from_row(self.scope, &row.ok_or_else(corrupt)?).map(Some)
+    }
+
     /// Every bot that is a member now, oldest first.
     fn bots(&self, session: &mut ClientSession) -> MongoResult<Vec<Bot>> {
         let rows = self.db.collection::<Document>(BOTS);
@@ -457,6 +519,51 @@ impl MemberCommand for BotCreate {
         changes.extend(channels.map(|id| Change::new("channel_id", None, Some(id.clone()))));
         record(&request, ctx, &bot.member, (Action::BotAdd, changes))?;
         let made = answer(ctx.store.scope, &bot.member, false)?;
+        Ok(Ok(with_token(made, Some(&token))))
+    }
+}
+
+impl MemberCommand for BotRenew {
+    type Input = Self;
+    type Policy = OwnerOnly;
+    // As for a new bot.
+    const NEEDS_SETTLED: bool = false;
+    const MAY_TAKE_RIGHTS: bool = false;
+
+    fn prepare(self) -> Result<(Digest, Self), Failure> {
+        if !pairwise(&self.bot) || !valid_id(&self.request_id) {
+            return Err(Failure::Invalid);
+        }
+        Ok((self.session, self))
+    }
+
+    fn policy(_: &Self) -> OwnerOnly {
+        OwnerOnly
+    }
+
+    fn run(input: &Self, ctx: &mut Context<'_>, (): ()) -> MongoResult<Reply> {
+        let request = Request::new(&input.request_id, EVENT, "renewed", &json!([input.bot]));
+        if let Some(reply) = completed(&request, ctx)? {
+            return Ok(reply.map(|reply| with_token(reply, None)));
+        }
+        if active(ctx, &input.bot)?.is_none() {
+            return Ok(Err(Failure::NotFound));
+        }
+        if let Err(failure) = request.check_limit(ctx)? {
+            return Ok(Err(failure));
+        }
+        // A message that the bot sends with the old token writes the same counter.
+        ctx.store.departure_fence(ctx.session)?;
+        let token = ctx.store.give_token(ctx.session, &input.bot)?;
+        // The log says that there is a new token, and nothing about it.
+        let renewed = vec![Change::new("token_renewed", None, Some(true))];
+        record(
+            &request,
+            ctx,
+            &input.bot,
+            (Action::IntegrationUpdate, renewed),
+        )?;
+        let made = answer(ctx.store.scope, &input.bot, false)?;
         Ok(Ok(with_token(made, Some(&token))))
     }
 }

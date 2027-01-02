@@ -65,7 +65,7 @@ The names are those of [Discord's audit log](https://docs.discord.com/developers
 | 60, 61, 62 | Custom emoji added, renamed, removed. The one change has the key `name` |
 | 72 | Author of a message that someone else deleted |
 | 74, 75 | Author of a message that was pinned, unpinned. The one change has the key `message_id`, which Discord has in `options` |
-| 82 | Bot that the owner removed. Discord calls it an integration. A kick or ban of a bot is 20 or 22 |
+| 81, 82 | Bot that got a new token, that the owner removed. Discord calls it an integration. A kick or ban of a bot is 20 or 22 |
 | 90, 91, 92 | Sticker added, changed, removed. The changes have the keys `name`, `description` and `tags` |
 | 100, 101 | Scheduled event made, changed. Starting, ending and cancelling it are changes of `status` |
 | 111 | Thread that was pinned, locked or archived, or not any more |
@@ -99,7 +99,7 @@ These keys and values are not as in Discord. A route that promises Discord's for
 | `synced` | Whether a channel follows its category's rules | None |
 | `direct` | Whether anyone can join without an invite | None |
 | `uses_left` | Of an invite when it was revoked | `uses` and `max_uses` |
-| `token_renewed` | Of a webhook that got a new token, always true. The token itself is never in the log | None |
+| `token_renewed` | Of a webhook or bot that got a new token, always true. The token itself is never in the log | None |
 | `pinned` on a thread | A boolean | The pinned bit of `flags` |
 
 All other keys have Discord's name and type. A client shows a key that it does not know by its name, and does not refuse the entry.

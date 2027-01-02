@@ -160,7 +160,26 @@ impl Config {
     /// that member may do, never to store it. The owner and administrators are
     /// exempt from timeouts, so nobody whom it is for loses sight of a channel.
     pub fn for_a_timed_out_member(mut self) -> Self {
-        let kept = VIEW_CHANNEL | READ_MESSAGE_HISTORY;
+        self.keep_only(VIEW_CHANNEL | READ_MESSAGE_HISTORY);
+        self
+    }
+
+    /// The same roles, with nothing beyond the permissions and channels that
+    /// this bot was given. Any other channel is gone, except for the categories
+    /// of these, whose rules they may follow. Use it to decide what the bot may
+    /// do and to show it the community, never to store it.
+    pub fn for_a_bot(mut self, permissions: u64, channels: &[String]) -> Self {
+        // A bot is never an administrator, who would hold everything everywhere.
+        self.keep_only(permissions & !ADMINISTRATOR);
+        let given = |channel: &Channel| channels.contains(&channel.id);
+        let chosen = self.channels.iter().filter(|channel| given(channel));
+        let parents: Vec<_> = chosen.filter_map(|one| one.parent_id.clone()).collect();
+        self.channels
+            .retain(|channel| given(channel) || parents.contains(&channel.id));
+        self
+    }
+
+    fn keep_only(&mut self, kept: u64) {
         for role in &mut self.roles {
             role.permissions &= kept;
         }
@@ -169,7 +188,6 @@ impl Config {
                 overwrite.allow &= kept;
             }
         }
-        self
     }
 }
 

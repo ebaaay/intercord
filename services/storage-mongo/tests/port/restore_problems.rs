@@ -551,6 +551,8 @@ fn other_problems_stay_refused() {
     unnoticed.sort_unstable();
     unnoticed.dedup();
     let known = [
+        // A new token of a bot.
+        "bot_changed",
         "invite_revoked",
         "ownership_transfer_receipt",
         "reactions_removed",
