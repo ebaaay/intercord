@@ -25,6 +25,9 @@ pub const SPEAKER_PACKETS: usize = 100;
 /// RTP header with extensions, SRTP tag and the relay's own header.
 pub const PACKET_OVERHEAD: usize = 52;
 
+/// The largest datagram from a client. Browsers stay below 1,300 bytes.
+pub const LARGEST_DATAGRAM: usize = 1_500;
+
 // A full room of speakers at their limit must fit, or a few of them could cut
 // off everyone else.
 const _: () = {
