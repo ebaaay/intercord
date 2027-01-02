@@ -106,6 +106,32 @@ fn refused(error: &str) -> Value {
     json!({"ok":false,"error":error})
 }
 
+/// The server would keep the open transaction for a minute, and with it the
+/// row that every post changes.
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn a_refused_commit_holds_up_no_other_worker() {
+    let fixture = Fixture::create();
+    let mut port = start(&fixture);
+    let mut other = Port::start(&fixture);
+    // The refusal comes in time, and after the deadline of the command.
+    for (delay, ms) in [(0, 5_000), (1_500, 500)] {
+        fixture.fail_commands(
+            doc! {"times": 1},
+            doc! {"failCommands": ["commitTransaction"], "errorCode": 8000,
+            "blockConnection": delay > 0, "blockTimeMS": delay as i64},
+        );
+        let (lost, next) = (test_nonce(), test_nonce());
+        let (reply, _) = within(&mut port, ms, message(&lost));
+        assert_eq!(reply, refused("unknown"));
+        thread::sleep(Duration::from_millis(delay + 500));
+        let (reply, took) = within(&mut other, 5_000, message(&next));
+        assert_eq!(reply["ok"], true, "{reply} after {took:?}");
+        // Nothing of the first one is there, and a retry stores it once.
+        assert_eq!(port.send(message(&lost))["replay"], false);
+    }
+}
+
 #[test]
 #[ignore = "supply a pinned local mongod for the private temporary server"]
 fn a_slow_command_ends_at_its_deadline_and_never_commits() {

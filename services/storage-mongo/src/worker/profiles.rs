@@ -202,7 +202,7 @@ impl Store<'_> {
             ids.collect::<Vec<_>>()
         };
         let mut session = self.client.start_session().run()?;
-        run_transaction(&mut session, deadline, |session| {
+        run_transaction(&self.db, &mut session, deadline, |session| {
             let mut found = profiles.find(ours.clone()).session(&mut *session).run()?;
             let mut ended = found.iter(session).collect::<MongoResult<Vec<_>>>()?;
             let members = self.db.collection::<Document>("members");
