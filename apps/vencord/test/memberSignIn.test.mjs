@@ -575,6 +575,44 @@ test("the member socket follows no redirect and drops a message over 1 KiB", asy
     }
 });
 
+test("a voice call reaches the host over checked HTTPS, and the page never gets the bearer", async t => {
+    const sockets = new WebSocketServer({ noServer: true }), heard = [];
+    let status = 403;
+    const w = await world(t, { upgrade: (req, socket, head) => {
+        if (status) return void socket.end("HTTP/1.1 " + status + " No\r\nConnection: close\r\n\r\n");
+        sockets.handleUpgrade(req, socket, head, live => {
+            live.on("message", data => heard.push(JSON.parse(data)));
+            // A host that answers with what it was sent.
+            live.send(JSON.stringify({ version: 1, seq: 1, type: "answer", sdp: req.headers.authorization.slice(7) }));
+        });
+    } });
+    w.metadata.voiceChat = { version: 1, transport: "sfu", encryption: "dtls-srtp", audioOnly: true };
+    await w.signIn();
+    await w.join();
+    const key = randomUUID(), { native, event, visit } = w;
+    for (const values of [["x", key, "voice", "publish"], [visit, "x", "voice", "publish"], [visit, key, "a/b", "publish"],
+        [visit, key, ["voice"], "publish"], [visit, key, "voice", "admin"], [visit, key, "voice"], [visit, key, "voice", "listen", "more"]]) {
+        await assert.rejects(native.voiceStart(event, ...values), /Invalid voice call/);
+    }
+    await native.voiceStart(event, visit, key, "voice", "listen");
+    await native.voiceConnect(event, key);
+    assert.deepEqual(await native.voiceNext(event, key), { frames: [], closed: true, status: 403 });
+    status = 0;
+    await native.voiceConnect(event, key);
+    await native.voiceSend(event, key, JSON.stringify({ version: 1, seq: 1, type: "join", channel_id: "voice", seat: "listen", muted: false, deafened: false, takeover: true, resume: false }));
+    const news = await native.voiceNext(event, key);
+    assert.deepEqual(news, { frames: [], closed: true }, "the echoed bearer must not reach the page");
+    while (!heard.length) await delay(5);
+    assert.equal(heard[0].type, "join");
+    const upgrades = w.host.requests.filter(r => r.method === "UPGRADE");
+    assert.deepEqual(upgrades.map(r => r.path), Array(2).fill(base + "/voice/live"));
+    assert.ok(upgrades.every(r => r.headers.authorization === "Bearer " + [...w.sessions][0] && !r.headers.cookie && !r.headers.origin));
+    const other = { sender: new EventEmitter() }, over = { frames: [], closed: true, over: true };
+    assert.deepEqual(await native.voiceNext(other, key), over);
+    await native.voiceStop(event, key);
+    assert.deepEqual(await native.voiceNext(event, key), over);
+});
+
 test("a build without a valid sign-in service has no sign-in, whatever the host says", async t => {
     for (const pin of [() => undefined, () => "", issuer => issuer.slice(8), issuer => issuer.replace("https", "http"),
         issuer => issuer + "/", issuer => issuer + ":443", issuer => issuer + "/pair", () => "https://127.0.0.1", () => "https://[::1]",
