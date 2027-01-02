@@ -170,6 +170,12 @@ defmodule Intercord.Gateway.VoiceSignal do
   defp valid?(:gateway, "speaking", %{"members" => members} = fields) when map_size(fields) == 1,
     do: unique_list?(members, 0, @max_slots, &valid_member?/1)
 
+  # Only in a stage.
+  defp valid?(:gateway, "stage", %{"hands" => hands, "invited" => invited} = fields) when map_size(fields) == 2 do
+    unique_list?(hands, 0, @max_participants, &valid_member?/1) and
+      unique_list?(invited, 0, @max_participants, &valid_member?/1) and unique?(hands ++ invited)
+  end
+
   defp valid?(:gateway, "closed", %{"reason" => reason} = fields) when map_size(fields) == 1,
     do: reason in @closed_reasons
 

@@ -10,7 +10,7 @@ const stored = (id, type, parent = null, more = {}) =>
 
 // The settings window at the channels section, over a host in memory. A test can
 // answer an action itself, or let the host do it.
-async function open(target, answer, slow = false, rights = { manageChannels: true }) {
+async function open(target, answer, slow = false, rights = { manageChannels: true }, offers = {}) {
     const focused = [], reloads = [];
     const ui = createRuntime({ globals: { document: { hidden: false, activeElement: null, getElementById: id => ({ focus: () => focused.push(id) }) } } });
     const actions = [], closed = [];
@@ -19,7 +19,7 @@ async function open(target, answer, slow = false, rights = { manageChannels: tru
         stored("chess", "text", "Games", { topic: "Moves" }), stored("help", "forum", "Games", { slowmode: 7 }), stored("lobby", "voice", "Work"), ...target?.id === "Empty" ? [stored("Empty", "category")] : []
     ];
     const directory = (can = rights) => ({
-        name: "Retro", can, members: [], categories: host.filter(({ type }) => type === "category").map(({ id, name }) => ({ id, name })),
+        ...offers, name: "Retro", can, members: [], categories: host.filter(({ type }) => type === "category").map(({ id, name }) => ({ id, name })),
         channels: host.filter(({ type }) => type !== "category").map(({ id, name, type, parent }) => ({ id, name, type, ...parent && { categoryId: parent } }))
     });
     function perform(action) {
@@ -254,6 +254,20 @@ test("nothing typed on the create page is lost, also while a channel is created"
     await page.submit();
     assert.equal(page.actions[1].channel.name, "one two");
     assert.notEqual(page.actions[1].requestId, page.actions[0].requestId);
+});
+
+test("a stage is offered only by a host that has them, and nobody can turn a channel into one", async () => {
+    const types = page => page.ui.all(({ type }) => type === "option").map(({ props }) => props.value);
+    assert.ok(!types(await open({ action: "create", id: null })).includes("stage"));
+    const page = await open({ action: "create", id: null }, undefined, false, undefined, { stageChannels: { version: 1 } });
+    assert.ok(types(page).includes("stage"));
+    await page.choose("Announcement", "stage");
+    await page.type("Name", "Hall");
+    await page.submit();
+    assert.deepEqual(page.actions[0].channel, { name: "Hall", type: "stage", parent: null });
+    await page.press("Edit Hall, Stage");
+    assert.match(page.text(), /Topic/);
+    assert.doesNotMatch(page.text(), /Slowmode|Announcement channel/);
 });
 
 test("a private channel is made in one step and then asks who may see it", async () => {

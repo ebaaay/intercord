@@ -66,12 +66,17 @@ export function createVoiceLine(
     // The member clicked once, so only the first join may take the seat of another device.
     let takeover = true;
     let resumeToken: string | undefined;
+    // In a stage the member is in the audience, until the host has let them speak. Then
+    // one join may ask for the seat that speaks, and only that seat can be resumed.
+    let permitted = false, speaks = false;
     let bridge: ReturnType<typeof connect> | undefined;
 
     function joins(signal: Sent & { type: "join"; }) {
-        const right = signal.channel_id === channelId && signal.seat === seat && ("source" in signal ? signal.source : undefined) === source && (!signal.takeover || takeover) &&
-            (signal.resume === false || signal.resume === resumeToken);
-        takeover = false;
+        const speaking = signal.seat === "publish" && seat === "listen" && (signal.resume === false ? permitted : speaks);
+        const right = signal.channel_id === channelId && (signal.seat === seat || speaking) && ("source" in signal ? signal.source : undefined) === source &&
+            (!signal.takeover || takeover || speaking) && (signal.resume === false || signal.resume === resumeToken);
+        takeover = permitted = false;
+        speaks = speaking;
         return right;
     }
 
@@ -218,6 +223,8 @@ export function createVoiceLine(
         next: (): Promise<VoiceNews> => bridge?.next() ?? Promise.resolve({ frames: [], closed: true, ...over && { over } }),
         send(text: string) { bridge?.send(text); },
         disconnect() { bridge?.close(); },
+        /** The host has let this member speak in the stage. Only for a line that began in the audience. */
+        permit() { permitted = true; },
         /** Ends the call for good, also if the page asks for another socket. */
         stop() {
             if (over) return;

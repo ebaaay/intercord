@@ -8,7 +8,7 @@ import { textProblem } from "./protocol";
 import { RateLimitedResponse } from "./rateLimit";
 import { record } from "./validation";
 
-export const channelTypes = ["text", "announcement", "voice", "forum", "category"] as const;
+export const channelTypes = ["text", "announcement", "voice", "stage", "forum", "category"] as const;
 export type ChannelType = typeof channelTypes[number];
 
 export const MAX_CHANNEL_NAME = 100;

@@ -75,6 +75,7 @@ mod search;
 mod search_index;
 mod sessions;
 mod slowmode;
+mod stage;
 mod stickers;
 mod stored_sign_ins;
 mod support;

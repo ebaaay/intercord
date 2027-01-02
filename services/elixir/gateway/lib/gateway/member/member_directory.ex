@@ -30,7 +30,7 @@ defmodule Intercord.Gateway.Member.MemberDirectory do
   @thread_rights ["canCreatePublicThreads", "canCreatePrivateThreads", "canSendInThreads", "canManageThreads"]
   @stream_rights ["canStream"]
   @flags ["roleIds=true", "threadRights=true", "streamRights=true"]
-  @kinds ["category", "text", "announcement", "forum", "voice"]
+  @kinds ["category", "text", "announcement", "forum", "voice", "stage"]
 
   # One change makes every client ask at once, which can fill the queue of the
   # worker. A read that was never sent can safely be tried again.
@@ -378,6 +378,9 @@ defmodule Intercord.Gateway.Member.MemberDirectory do
 
   defp valid_rights?(%{"canConnect" => connect, "canSpeak" => speak} = channel, "voice"),
     do: map_size(channel) == 8 and is_boolean(connect) and is_boolean(speak)
+
+  defp valid_rights?(%{"canConnect" => connect, "canRequestToSpeak" => ask, "canModerateStage" => moderate} = channel, "stage"),
+    do: map_size(channel) == 9 and is_boolean(connect) and is_boolean(ask) and is_boolean(moderate)
 
   # A worker from before `canReact` does not send it.
   defp valid_rights?(%{"canReact" => react} = channel, type) when type in ["text", "announcement"],

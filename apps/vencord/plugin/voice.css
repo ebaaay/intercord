@@ -254,3 +254,117 @@
 .ic-voice-speaking bdi {
     color: var(--interactive-text-hover);
 }
+
+.ic-stage-count {
+    color: var(--text-muted);
+}
+
+.ic-voice-view.ic-stage-view {
+    align-content: start;
+    justify-items: stretch;
+    overflow-y: auto;
+}
+
+.ic-stage-view > .ic-voice-controls,
+.ic-stage-view > .ic-stage-buttons,
+.ic-stage-view > .ic-stage-invitation {
+    justify-self: center;
+}
+
+.ic-stage-topic {
+    color: var(--text-strong, var(--text-default));
+    font-size: 20px;
+    font-weight: 600;
+    line-height: 24px;
+}
+
+.ic-stage-group {
+    display: grid;
+    gap: 12px;
+}
+
+.ic-stage-group h2 {
+    color: var(--text-muted);
+    font-size: 14px;
+    font-weight: 600;
+    line-height: 20px;
+}
+
+.ic-stage-speakers,
+.ic-stage-audience {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 16px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.ic-stage-person {
+    display: grid;
+    align-content: start;
+    justify-items: center;
+    gap: 8px;
+    width: 176px;
+    min-width: 0;
+}
+
+.ic-stage-speakers .ic-stage-person {
+    box-sizing: border-box;
+    width: 216px;
+    padding: 24px 12px 16px;
+    border-radius: var(--radius-sm, 8px);
+    background: var(--background-mod-subtle);
+}
+
+.ic-stage-audience .ic-voice-avatar {
+    width: 48px;
+    height: 48px;
+}
+
+.ic-stage-speakers .ic-voice-avatar {
+    width: 80px;
+    height: 80px;
+}
+
+.ic-stage-name {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    max-width: 100%;
+    font-size: 14px;
+    line-height: 20px;
+}
+
+.ic-stage-note {
+    color: var(--text-muted);
+    font-size: 12px;
+    line-height: 16px;
+}
+
+.ic-stage-hand {
+    flex-shrink: 0;
+    color: var(--text-feedback-warning, var(--status-warning, #f0b232));
+}
+
+.ic-stage-buttons {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 8px;
+}
+
+.ic-stage-invitation {
+    display: grid;
+    gap: 8px;
+    padding: 12px;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm, 8px);
+    background: var(--background-mod-subtle);
+    color: var(--text-default);
+}
+
+.ic-voice-panel .ic-stage-buttons {
+    justify-content: start;
+}

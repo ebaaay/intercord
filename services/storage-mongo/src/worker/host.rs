@@ -55,6 +55,10 @@ impl PublicCommand for Ping {
         if host.offers_auto_archive() {
             reply["textThreads"]["autoArchive"] = json!(1);
         }
+        // Not before `--upgrade`, after which no older worker can read this community.
+        if host.offers_stages() {
+            reply["stageChannels"] = json!(1);
+        }
         Ok(reply)
     }
 }

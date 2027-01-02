@@ -47,6 +47,7 @@ defmodule Intercord.Gateway.Member.ChangesTest do
     {"POST", {:community, "/bans/removals"}, :keeps_voice},
     {"PUT", {:discord, "guilds/:id/onboarding"}, :keeps_voice},
     {"PUT", {:discord, "guilds/:id/onboarding-responses"}, :keeps_voice},
+    {"PATCH", {:discord, "guilds/:id/voice-states/:id"}, :keeps_voice},
     {"POST", {:community, "/ownership/transfer"}, :transfers},
     {"POST", {:community, "/ownership/consent"}, :keeps_voice},
     {"POST", {:community, "/read-state"}, :keeps_voice},
@@ -651,7 +652,8 @@ defmodule Intercord.Gateway.Member.ChangesTest do
     thumbnail_service(context.config)
     samples = keeping(context)
     keeps = for {method, route, :keeps_voice} <- listed(), do: {method, route}
-    voice = for {_, {:community, "/voice/" <> _}} = route <- keeps, do: route
+    # These have tests of their own, as they need the calls to run. stage_test.exs has the second.
+    voice = for {_, {kind, path}} = route <- keeps, {kind, path} == {:discord, "guilds/:id/voice-states/:id"} or String.starts_with?(path, "/voice/"), do: route
     assert Enum.sort(keeps -- voice) == Enum.sort(for {method, route, _, _, _} <- samples, do: {method, route})
 
     for {method, route, body, replies, told} <- samples do

@@ -1,5 +1,5 @@
 import { parseAttachmentLimits } from "./attachment";
-import { parseAddress, parseBranding, parseCommunityIcon, parseDiscovery, parseMembership, parseMetadata, parseSignIn, parseVoiceChatCapability, parseVoiceChatV2Capability } from "./protocol";
+import { parseAddress, parseBranding, parseCommunityIcon, parseDiscovery, parseMembership, parseMetadata, parseSignIn, parseStageChannels, parseVoiceChatCapability, parseVoiceChatV2Capability } from "./protocol";
 import { parseSnapshotMetadata } from "./snapshot";
 import { parseExpressions } from "./expressions";
 import { parseOnboardingCapability } from "./onboarding";
@@ -25,6 +25,7 @@ export async function resolveCommunity(address: string, getJson: GetJson) {
     const guildSnapshot = parseSnapshotMetadata(metadata);
     const voiceChat = parseVoiceChatCapability(metadata);
     const voiceChatV2 = parseVoiceChatV2Capability(metadata);
+    const stageChannels = voiceChat && parseStageChannels(metadata);
     let messageActions: { version: 1; } | undefined;
     if (record(metadata) && "messageActions" in metadata) {
         if (!record(metadata.messageActions) || metadata.messageActions.version !== 1) {
@@ -157,7 +158,7 @@ export async function resolveCommunity(address: string, getJson: GetJson) {
         ...membership && record(metadata) && record(metadata.memberSearch) && metadata.memberSearch.version === 1 &&
             Object.keys(metadata.memberSearch).length === 1 && { memberSearch: { version: 1 as const } },
         ...readState && { readState }, ...unreadNotices && { unreadNotices }, ...memberTyping && { memberTyping },
-        ...autoModeration && { autoModeration }, ...auditLog && { auditLog }, ...memberDirectory && { memberDirectory }, ...voiceChat && { voiceChat }, ...voiceChatV2 && { voiceChatV2 },
+        ...autoModeration && { autoModeration }, ...auditLog && { auditLog }, ...memberDirectory && { memberDirectory }, ...voiceChat && { voiceChat }, ...voiceChatV2 && { voiceChatV2 }, ...memberDirectory && stageChannels && { stageChannels },
         ...memberDirectory && record(metadata) && record(metadata.memberRoles) && metadata.memberRoles.version === 1 && Object.keys(metadata.memberRoles).length === 1 && { memberRoles: { version: 1 as const } },
         ...attachmentLimits && { attachmentLimits }
     };

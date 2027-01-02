@@ -176,7 +176,8 @@ async function ready(route, name, voice) {
         attachmentDimensions: { version: 1 },
         ...voice && {
             voiceChat: { version: 1, transport: "sfu", encryption: "dtls-srtp", audioOnly: true },
-            voiceChatV2: { version: 2, transport: "sfu", encryption: "dtls-srtp", camera: true, screen: true }
+            voiceChatV2: { version: 2, transport: "sfu", encryption: "dtls-srtp", camera: true, screen: true },
+            stageChannels: { version: 1 }
         }
     });
 }

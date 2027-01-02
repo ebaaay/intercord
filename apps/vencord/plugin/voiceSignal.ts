@@ -74,6 +74,8 @@ export type GatewayVoiceSignal =
     | Signal<"candidate", { candidate: string; sdp_mid?: string; sdp_mline_index?: number; }>
     | Signal<"participants", { set: VoiceParticipant[]; left: string[]; }>
     | Signal<"speaking", { members: string[]; }>
+    /** Only in a stage: the raised hands in their order, and who is invited to speak. */
+    | Signal<"stage", { hands: string[]; invited: string[]; }>
     | Signal<"closed", { reason: VoiceClosedReason; }>;
 
 export interface VoiceSignals {
@@ -236,6 +238,10 @@ function validBody(value: Record<string, unknown>, from: keyof VoiceSignals, che
             return fields("set", "left") && validParticipants(value.set, value.left);
         case "gateway speaking":
             return fields("members") && uniqueList(value.members, 0, MAX_VOICE_SLOTS, validMember);
+        case "gateway stage":
+            return fields("hands", "invited") && uniqueList(value.hands, 0, MAX_VOICE_PARTICIPANTS, validMember) &&
+                uniqueList(value.invited, 0, MAX_VOICE_PARTICIPANTS, validMember) &&
+                new Set([...value.hands, ...value.invited]).size === value.hands.length + value.invited.length;
         case "gateway closed":
             return fields("reason") && closedReasons.some(reason => reason === value.reason);
         default:

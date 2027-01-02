@@ -80,13 +80,13 @@ pub fn validate_metadata(channels: &[Channel]) -> Result<(), &'static str> {
                 }
                 categories.insert(channel.id.as_str());
             }
-            "text" | "announcement" | "voice" => {
+            "text" | "announcement" | "voice" | "stage" => {
                 if channel.forum.is_some()
                     || channel
                         .topic
                         .as_ref()
                         .is_some_and(|topic| !valid_text(topic, MAX_TOPIC_CHARS))
-                    || channel.kind == "voice" && channel.slowmode_seconds != 0
+                    || channel.has_calls() && channel.slowmode_seconds != 0
                     || !matches!(channel.permissions_mode.as_str(), "custom" | "category")
                     || channel.permissions_mode == "category" && channel.parent_id.is_none()
                 {
@@ -167,7 +167,7 @@ mod tests {
     }
 
     #[test]
-    fn accepts_audio_only_voice_channels_without_slowmode() {
+    fn accepts_voice_and_stage_channels_without_slowmode() {
         let mut value = catalog();
         value.push(Channel {
             id: "voice".into(),
@@ -181,9 +181,13 @@ mod tests {
             overwrites: vec![],
             forum: None,
         });
-        assert!(validate_metadata(&value).is_ok());
-        value[2].slowmode_seconds = 1;
-        assert!(validate_metadata(&value).is_err());
+        for kind in ["voice", "stage"] {
+            value[2].kind = kind.into();
+            value[2].slowmode_seconds = 0;
+            assert!(validate_metadata(&value).is_ok());
+            value[2].slowmode_seconds = 1;
+            assert!(validate_metadata(&value).is_err());
+        }
     }
 
     #[test]

@@ -152,7 +152,7 @@ function forumConfig(value: unknown) {
 }
 
 // Kinds that a newer host may add have no view here, so they are left out.
-const kinds = new Set<unknown>(["category", "text", "announcement", "forum", "voice"]);
+const kinds = new Set<unknown>(["category", "text", "announcement", "forum", "voice", "stage"]);
 
 const threadRights = ["canCreatePublicThreads", "canCreatePrivateThreads", "canSendInThreads", "canManageThreads"] as const;
 
@@ -191,6 +191,11 @@ function parseChannel(doc: Record<string, unknown>, categories: Map<string, stri
             return {
                 ...base, type: doc.type, canSend: false, canConnect: flag(doc.canConnect), canSpeak: flag(doc.canSpeak),
                 ...doc.canStream !== undefined && { canStream: flag(doc.canStream) }
+            };
+        case "stage":
+            return {
+                ...base, type: doc.type, canSend: false, canConnect: flag(doc.canConnect),
+                canRequestToSpeak: flag(doc.canRequestToSpeak), canModerateStage: flag(doc.canModerateStage)
             };
         default:
             return invalid("channel type");

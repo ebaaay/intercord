@@ -49,6 +49,8 @@ import { inChannel, joinVoice } from "./voiceJoin";
 import { onReturnToCall, takeReturn } from "./voiceReturn";
 import type { Directory, OwnershipSummary, OwnershipView } from "./room";
 import { TextChannel } from "./TextChannel";
+import { StageConversation } from "./StageConversation";
+import { hasCalls, nameMark } from "./stageScreen";
 import { VoiceConversation } from "./VoiceConversation";
 import { ForumConversation } from "./ForumConversation";
 
@@ -102,6 +104,8 @@ function navigateChannels(event: KeyboardEvent<HTMLElement>) {
     items.at(next % items.length)?.focus();
 }
 
+const stageRights = ({ canRequestToSpeak, canModerateStage }: Channel) => ({ canAsk: !!canRequestToSpeak, canModerate: !!canModerateStage });
+
 function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite }: Props) {
     const sessionOwnership = session?.ownership;
     const sessionMember = session?.memberId;
@@ -122,7 +126,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
     const channel = view?.channel;
     useLayoutEffect(() => { if (source) void rememberIcon(accountId, address, source); }, [accountId, address, source]);
     const publicWeb = !session && server?.liveDelivery?.publicStream === 1 ? webLive : undefined;
-    const publicHistory = publicWeb && channel && channel.type !== "forum" && channel.type !== "voice";
+    const publicHistory = publicWeb && channel && channel.type !== "forum" && !hasCalls(channel.type);
     const visible = useRef(server);
     const ids = useMemo(createViewIds, [server?.origin, server?.id, server?.guildSnapshot?.id]);
     const refreshDirectory = useRef<() => void | Promise<void>>(() => {});
@@ -670,12 +674,17 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
         if (!loaded || !channels) return;
         voice?.setCanStream(place => place.accountId === accountId && place.address === address
             ? !!channels.find(({ id }) => id === place.channelId)?.canStream : undefined);
+        voice?.setStage(place => {
+            const stage = place.accountId === accountId && place.address === address && channels.find(({ id }) => id === place.channelId);
+            return stage ? stageRights(stage) : undefined;
+        });
     }, [loaded, channels, accountId, address]);
+    const CallConversation = channel?.type === "stage" ? StageConversation : VoiceConversation;
     // Only for a click, because it opens the microphone.
     function joinChannel(next: Channel) {
-        if (!session || !server?.voiceChat || next.type !== "voice" || !next.canConnect) return;
+        if (!session || !server?.voiceChat || !hasCalls(next.type) || !next.canConnect || next.type === "stage" && !server.stageChannels) return;
         joinVoice({ visit: session.visit, accountId, address, channelId: next.id, channelName: next.name, communityName: server.name,
-            memberId: server.memberId, canStream: !!next.canStream },
+            memberId: server.memberId, canStream: !!next.canStream, ...next.type === "stage" && { stage: stageRights(next) } },
             next.canSpeak ? "publish" : "listen");
     }
 
@@ -716,7 +725,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
         setBrowsing(false);
     }
     return <>
-        {server && <PageTitle location={server.name} subsection={browsed ? browseTitle(onboarding) : channel && (channel.type === "voice" ? "" : "#") + channel.name} />}
+        {server && <PageTitle location={server.name} subsection={browsed ? browseTitle(onboarding) : channel && nameMark(channel.type) + channel.name} />}
         {ReactDOM.createPortal(<GuildSidebar guildId={ids.guild} name={server?.name ?? address} onMenu={onMenu} onKeyDown={navigateChannels}
             header={<ServerHeader guildId={ids.guild} name={server?.name ?? address} description={server?.branding?.description}
                 onMenu={onMenu} onInvite={onInvite} banner={shownBanner && { src: shownBanner.src, scrolled: bannerMoves, broken: () => pictures?.broken({ banner: shownBanner.hash }) }} />}
@@ -767,8 +776,8 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
                         accountId, address, visit: session.visit, origin: server.origin, id: server.id
                     }, channel, title))}
                     draft={draft} update={updateDraft} />
-                : channel.type === "voice"
-                ? <VoiceConversation key={draftKey} room={{ ids, server, address, channel, session, refreshDirectory,
+                : hasCalls(channel.type)
+                ? <CallConversation key={draftKey} room={{ ids, server, address, channel, session, refreshDirectory,
                     beginDelete: read.beginDelete,
                     revoked: session?.disconnect ?? closeChannel
                 }} accountId={accountId} join={() => joinChannel(channel)}

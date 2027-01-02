@@ -12,7 +12,7 @@ use super::{
     directory::shown,
     dispatch::{member, Context, Feature, MemberCommand},
     grants::Grant,
-    rows, valid_id,
+    rows, stages, valid_id,
     wire::{optional_non_null, request, Digest},
     Failure, Reply,
 };
@@ -348,15 +348,11 @@ fn end_of(channels: &[Channel], channel: &Channel) -> usize {
     }
 }
 
-/// The voice channels whose calls must end: deleted ones, and those where
+/// The voice and stage channels whose calls must end: deleted ones, and those where
 /// someone may have lost a right.
 fn ended_calls(before: &Config, after: &Config) -> MongoResult<Vec<String>> {
     let mut ended = vec![];
-    for channel in before
-        .channels
-        .iter()
-        .filter(|channel| channel.kind == "voice")
-    {
+    for channel in before.channels.iter().filter(|channel| channel.has_calls()) {
         let same = match after.channels.iter().find(|other| other.id == channel.id) {
             Some(now) => same_overwrites(&effective(before, channel)?, &effective(after, now)?),
             None => false,
@@ -513,7 +509,14 @@ impl MemberCommand for CreateChannel {
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {
         let forum = self.forum.clone().map(forum_from_wire);
-        let kinds = ["category", "text", "announcement", "forum", "voice"];
+        let kinds = [
+            "category",
+            "text",
+            "announcement",
+            "forum",
+            "voice",
+            "stage",
+        ];
         if !displayable(&self.name, MAX_NAME_CHARS)
             || !kinds.contains(&self.kind.as_str())
             || self.parent.as_deref().is_some_and(|id| !valid_id(id))
@@ -543,6 +546,9 @@ impl MemberCommand for CreateChannel {
         let request = Request::new(&input.request_id, "created", &content);
         if let Some(reply) = request.completed(ctx)? {
             return Ok(reply);
+        }
+        if input.kind == "stage" && !ctx.store.has_step(ctx.session, stages::STEP)? {
+            return Ok(Err(Failure::Invalid));
         }
         if let Some(parent) = &input.parent {
             // Someone else may have deleted it.

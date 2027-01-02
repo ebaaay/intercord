@@ -34,9 +34,13 @@ pub const READ_MESSAGE_HISTORY: u64 = 1 << 16;
 pub const MENTION_EVERYONE: u64 = 1 << 17;
 pub const CONNECT: u64 = 1 << 20;
 pub const SPEAK: u64 = 1 << 21;
+/// Decides who speaks in a stage channel. Nothing in a voice channel needs it yet.
+pub const MUTE_MEMBERS: u64 = 1 << 22;
 pub const MANAGE_ROLES: u64 = 1 << 28;
 pub const MANAGE_WEBHOOKS: u64 = 1 << 29;
 pub const MANAGE_GUILD_EXPRESSIONS: u64 = 1 << 30;
+/// Raises a hand in a stage channel.
+pub const REQUEST_TO_SPEAK: u64 = 1 << 32;
 pub const MANAGE_EVENTS: u64 = 1 << 33;
 pub const MANAGE_THREADS: u64 = 1 << 34;
 pub const CREATE_PUBLIC_THREADS: u64 = 1 << 35;
@@ -64,6 +68,8 @@ const ROLE_EDITOR_BITS: u64 = CREATE_INSTANT_INVITE
     | ADD_REACTIONS
     | VIEW_AUDIT_LOG
     | STREAM
+    | MUTE_MEMBERS
+    | REQUEST_TO_SPEAK
     | VIEW_CHANNEL
     | SEND_MESSAGES
     | MANAGE_MESSAGES
@@ -89,10 +95,8 @@ const ROLE_EDITOR_BITS: u64 = CREATE_INSTANT_INVITE
     | EMBED_LINKS;
 
 // Named for later features. Nothing checks these yet.
-pub const MUTE_MEMBERS: u64 = 1 << 22;
 pub const MOVE_MEMBERS: u64 = 1 << 24;
 pub const USE_APPLICATION_COMMANDS: u64 = 1 << 31;
-pub const REQUEST_TO_SPEAK: u64 = 1 << 32;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Role {
@@ -146,6 +150,14 @@ pub struct Channel {
     pub permissions_mode: String,
     pub overwrites: Vec<Overwrite>,
     pub forum: Option<ForumConfig>,
+}
+
+impl Channel {
+    /// Whether members can be in a call here. Whatever takes a right away must
+    /// end the seats in all of these.
+    pub fn has_calls(&self) -> bool {
+        matches!(self.kind.as_str(), "voice" | "stage")
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -213,6 +225,28 @@ pub enum VoiceSeat {
     Send,
     /// Receive the camera or the screen of somebody else.
     Watch,
+    /// Raise a hand in a stage. It opens nothing.
+    Ask,
+    /// Speak in a stage after an accepted invitation. Only the gateway knows of
+    /// the invitation, and this is what the member needs besides it.
+    Speak,
+    /// Speak in a stage by right, and decide who else does.
+    Moderate,
+}
+
+/// What a seat needs in a channel of this kind, or nothing if there is no such
+/// seat. So nobody publishes in a stage as in a voice channel.
+pub fn seat_rights(kind: &str, seat: VoiceSeat) -> Option<u64> {
+    let more = match (kind, seat) {
+        ("voice", VoiceSeat::Listen | VoiceSeat::Watch) => 0,
+        ("voice", VoiceSeat::Publish) => SPEAK,
+        ("voice", VoiceSeat::Send) => STREAM,
+        ("stage", VoiceSeat::Listen | VoiceSeat::Speak) => 0,
+        ("stage", VoiceSeat::Ask) => REQUEST_TO_SPEAK,
+        ("stage", VoiceSeat::Moderate) => MUTE_MEMBERS,
+        _ => return None,
+    };
+    Some(VIEW_CHANNEL | CONNECT | more)
 }
 
 fn valid_id(value: &str) -> bool {
@@ -576,14 +610,14 @@ fn may_write(
     Ok(channel_bits(config, member, owner, channel)? & required == required)
 }
 
-/// Add one permission wherever `SEND_MESSAGES` is granted, so that everyone who
-/// may post has it in a community from before that permission existed. An
-/// overwrite that already denies it stays as it is. Returns whether anything
-/// changed.
+/// Add one permission wherever `beside` is granted, for example `SEND_MESSAGES`,
+/// so that everyone who may post has it in a community from before that
+/// permission existed. An overwrite that already denies it stays as it is.
+/// Returns whether anything changed.
 ///
 /// Run this once per community. A second run would undo later decisions.
-pub fn grant_to_senders(config: &mut Config, permission: u64) -> bool {
-    let grants = |bits: u64| bits & SEND_MESSAGES != 0 && bits & permission == 0;
+pub fn grant_beside(config: &mut Config, beside: u64, permission: u64) -> bool {
+    let grants = |bits: u64| bits & beside != 0 && bits & permission == 0;
     let mut changed = false;
     for role in &mut config.roles {
         if grants(role.permissions) {
@@ -612,7 +646,7 @@ pub fn skips_slowmode(
     Ok(channel_bits(config, Some(member), Some(owner), channel)? & BYPASS_SLOWMODE != 0)
 }
 
-/// Resolve admission bits for a seat in a voice channel.
+/// Resolve admission bits for a seat in a voice or stage channel.
 ///
 /// This checks the durable channel kind before applying the shared permission
 /// resolver. It does not create a lease or authorize an SFU transport.
@@ -623,25 +657,27 @@ pub fn voice_permissions(
     channel: &str,
     seat: VoiceSeat,
 ) -> Result<u64, &'static str> {
-    if config
-        .channels
-        .iter()
-        .find(|entry| entry.id == channel)
-        .is_none_or(|entry| entry.kind != "voice")
-    {
-        return Err("not a voice channel");
-    }
-    permissions(
-        config,
-        member,
-        owner,
-        channel,
-        match seat {
-            VoiceSeat::Listen | VoiceSeat::Watch => Action::Connect,
-            VoiceSeat::Publish => Action::Speak,
-            VoiceSeat::Send => Action::Stream,
-        },
-    )
+    let entry = config.channels.iter().find(|entry| entry.id == channel);
+    let rights = entry
+        .and_then(|entry| seat_rights(&entry.kind, seat))
+        .ok_or("no such seat in this channel")?;
+    Ok(channel_bits(config, member, owner, channel)? & rights)
+}
+
+/// Whether a member may have a seat. There is none for others, and none of a
+/// kind that the channel does not know.
+pub fn may_sit(
+    config: &Config,
+    member: Option<(&str, i64)>,
+    owner: Option<&str>,
+    channel: &str,
+    seat: VoiceSeat,
+) -> Result<bool, &'static str> {
+    let entry = config.channels.iter().find(|entry| entry.id == channel);
+    let Some(rights) = entry.and_then(|entry| seat_rights(&entry.kind, seat)) else {
+        return Ok(false);
+    };
+    Ok(channel_bits(config, member, owner, channel)? & rights == rights)
 }
 
 fn assigned_role_bits(config: &Config, member: Option<(&str, i64)>) -> u64 {
@@ -1255,7 +1291,7 @@ mod tests {
             ];
             let before = can_post(&config, member, None, "general").unwrap();
             assert_eq!(can_attach(&config, member, None, "general"), Ok(false));
-            grant_to_senders(&mut config, ATTACH_FILES);
+            grant_beside(&mut config, SEND_MESSAGES, ATTACH_FILES);
             assert_eq!(validate(&config, |_| Some(1)), Ok(()));
             assert_eq!(
                 can_post(&config, member, None, "general"),
@@ -1267,13 +1303,13 @@ mod tests {
                 Ok(before),
                 "{mix}"
             );
-            assert!(!grant_to_senders(&mut config, ATTACH_FILES));
+            assert!(!grant_beside(&mut config, SEND_MESSAGES, ATTACH_FILES));
         }
 
         // An explicit denial stays, and roles that cannot send get nothing.
         let mut config = config();
         config.channels[0].overwrites = vec![role_overwrite("member", SEND_MESSAGES, ATTACH_FILES)];
-        assert!(grant_to_senders(&mut config, ATTACH_FILES));
+        assert!(grant_beside(&mut config, SEND_MESSAGES, ATTACH_FILES));
         assert_eq!(config.channels[0].overwrites[0].allow, SEND_MESSAGES);
         assert_eq!(config.roles[0].permissions & ATTACH_FILES, 0);
         assert_eq!(config.roles[1].permissions, SEND_MESSAGES | ATTACH_FILES);
@@ -1341,7 +1377,14 @@ mod tests {
             .collect();
         let mut config = config();
         let mut posts = 0;
-        for kind in ["text", "announcement", "forum", "voice", "category"] {
+        for kind in [
+            "text",
+            "announcement",
+            "forum",
+            "voice",
+            "stage",
+            "category",
+        ] {
             config.channels[0].kind = kind.into();
             for &role in &sets {
                 config.roles[0].permissions = role;
@@ -1369,6 +1412,7 @@ mod tests {
             ("announcement", true),
             ("forum", false),
             ("voice", false),
+            ("stage", false),
             ("category", false),
         ] {
             config.channels[0].kind = kind.into();
@@ -1741,8 +1785,59 @@ mod tests {
                 "general",
                 VoiceSeat::Listen
             ),
-            Err("not a voice channel")
+            Err("no such seat in this channel")
         );
+    }
+
+    #[test]
+    fn each_kind_of_channel_has_its_own_seats() {
+        use VoiceSeat::{Ask, Listen, Moderate, Publish, Send, Speak, Watch};
+        let all = [Listen, Publish, Send, Watch, Ask, Speak, Moderate];
+        let seats = |kind: &str| {
+            let given = all
+                .iter()
+                .filter(|seat| seat_rights(kind, **seat).is_some());
+            given.copied().collect::<Vec<_>>()
+        };
+        assert_eq!(seats("voice"), [Listen, Publish, Send, Watch]);
+        // No camera or screen, and above all no seat that speaks by `SPEAK`.
+        assert_eq!(seats("stage"), [Listen, Ask, Speak, Moderate]);
+        for kind in ["text", "announcement", "forum", "category", "other"] {
+            assert_eq!(seats(kind), []);
+        }
+    }
+
+    #[test]
+    fn a_stage_seat_needs_each_of_its_rights() {
+        let mut config = config();
+        config.channels[0].kind = "stage".into();
+        config.roles[1].permissions = 0;
+        let sits = |config: &Config, seat| {
+            may_sit(config, Some((MEMBER, 1)), None, "general", seat).unwrap()
+        };
+        let all = VIEW_CHANNEL | CONNECT | SPEAK | STREAM | REQUEST_TO_SPEAK | MUTE_MEMBERS;
+        for (seat, needed) in [
+            (VoiceSeat::Listen, 0),
+            (VoiceSeat::Speak, 0),
+            (VoiceSeat::Ask, REQUEST_TO_SPEAK),
+            (VoiceSeat::Moderate, MUTE_MEMBERS),
+        ] {
+            let needed = needed | VIEW_CHANNEL | CONNECT;
+            config.channels[0].overwrites.clear();
+            config.roles[0].permissions = needed;
+            assert!(sits(&config, seat), "{seat:?}");
+            config.roles[0].permissions = all;
+            for bit in (0..64).map(|bit| 1_u64 << bit).filter(|bit| all & bit != 0) {
+                config.channels[0].overwrites = vec![role_overwrite("everyone", 0, bit)];
+                assert_eq!(sits(&config, seat), needed & bit == 0, "{seat:?} {bit}");
+            }
+        }
+        // Not even the owner publishes, or shows a picture, as in a voice channel.
+        let owner = |seat| may_sit(&config, Some((MEMBER, 1)), Some(MEMBER), "general", seat);
+        for seat in [VoiceSeat::Publish, VoiceSeat::Send, VoiceSeat::Watch] {
+            assert_eq!(owner(seat), Ok(false));
+        }
+        assert_eq!(owner(VoiceSeat::Moderate), Ok(true));
     }
 
     #[test]

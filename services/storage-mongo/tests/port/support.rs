@@ -76,6 +76,9 @@ impl Port {
             let known = ping.as_object_mut().unwrap().remove(feature);
             assert_eq!(known, Some(json!(1)), "{feature}");
         }
+        // Missing until `--upgrade` allows stages. stage.rs tests it.
+        let stages = ping.as_object_mut().unwrap().remove("stageChannels");
+        assert!(stages.is_none_or(|version| version == 1));
         // The same for the step that lets threads close. thread_archive.rs tests it.
         let archive = ping["textThreads"]
             .as_object_mut()

@@ -275,7 +275,7 @@ export async function startMemberOperator(_host, {assets, build, extraPeople, tw
             ["member bearer", headers.authorization?.split(" ")[1]]);
         }
         for (const channel of directory.channels) {
-          if (!["forum", "voice"].includes(channel.type)) {
+          if (!["forum", "voice", "stage"].includes(channel.type)) {
             for (const message of await messages(channel.id).history()) data.push(["message", message.content]);
           }
         }

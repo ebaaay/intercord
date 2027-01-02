@@ -33,6 +33,8 @@ import { type CommunitySettings, createSettings, type SettingsValues } from "./m
 import { createRoles, type RoleAction } from "./membershipRoles";
 import { type FailureReason, SignInFailure } from "./signInFailure";
 import { createUploads } from "./uploads";
+import { createStage, knowsNumbers } from "./membershipStage";
+import type { StageResult, StageStep } from "./stageCall";
 import { createVoiceLine, type VoiceLine, type VoiceSocket, type VoiceSocketHandlers } from "./voiceBridge";
 import type { PictureSeat, PictureSource, VoiceSeat, VoiceVersion } from "./voiceSignal";
 import { createTurnCheck } from "./voiceTurn";
@@ -44,7 +46,9 @@ type Destination = CommunityLocation & Pick<IconCommunity, "communityIcon"> & { 
     // Set if the host offers voice, in the one form this client knows.
     voice?: true;
     // And this if it has cameras and screens too.
-    pictures?: true; };
+    pictures?: true;
+    // And this if its channels can be stages.
+    stages?: true; };
 export type MembershipObservation =
     | ({ state: "ready"; } & Destination)
     // Still signed in from an earlier visit.
@@ -450,6 +454,7 @@ function session(route: Driver, owner: Owner, target: Destination) {
         ...createSearch(feature("search")),
         roleSettings: createRoles(feature("roles")),
         ...createSettings(feature("settings")),
+        stage: createStage(feature("stage")),
         target, start, status, stop, revoke, watch, voice, uploads, readFlushes, chat: () => {
             const current = status();
             return current.state === "active" ? active?.chat : undefined;
@@ -586,7 +591,7 @@ export function createDesktopMembership(driver: Driver) {
             stopWatching = onPageEnd(sender, () => close());
             // Another Discord account never meets this one's sessions.
             endKept(sender, entry => entry.accountId !== accountId);
-            const { origin, id, name, membership, signIn, invites, aliases, communityIcon, voiceChat, voiceChatV2 } = await driver.anonymous.discover(address);
+            const { origin, id, name, membership, signIn, invites, aliases, communityIcon, voiceChat, voiceChatV2, stageChannels } = await driver.anonymous.discover(address);
             controller.signal.throwIfAborted();
             const location = { domain, origin, id, name };
             // A community that moved is another one and needs a new approval.
@@ -607,7 +612,7 @@ export function createDesktopMembership(driver: Driver) {
             }
             const destination = { ...location, direct: membership.direct, ...driver.issuer && { issuer: driver.issuer },
                 ...communityIcon && { communityIcon }, ...invites && { invites: true as const }, ...aliases && { aliases }, ...voiceChat && { voice: true as const },
-                ...voiceChatV2 && { pictures: true as const } };
+                ...voiceChatV2 && { pictures: true as const }, ...knowsNumbers(origin, id, stageChannels?.guildId) && { stages: true as const } };
             const earlier = take(sender, key);
             const status = earlier?.session.status();
             if (earlier && status?.state === "active") {
@@ -615,6 +620,7 @@ export function createDesktopMembership(driver: Driver) {
                 // The host may have changed this since the last visit.
                 earlier.session.target.voice = destination.voice;
                 earlier.session.target.pictures = destination.pictures;
+                earlier.session.target.stages = destination.stages;
                 const call = calls.get(sender);
                 if (call?.session === earlier.session) {
                     if (!destination.voice) endCall(sender);
@@ -779,6 +785,15 @@ export function createDesktopMembership(driver: Driver) {
             const kind = source + " " + seat;
             call.pictures.get(kind)?.line.stop();
             call.pictures.set(kind, { key, line: createVoiceLine(call.channelId, seat, call.session.voice, createTurnCheck(driver.turnLookup), 2, source) });
+        },
+        // A step on the stage of the call that runs. Only after the host's yes may the page ask for the seat that speaks.
+        async stage(sender: Sender, key: string, step: StageStep): Promise<StageResult> {
+            const call = calls.get(sender);
+            const status = call?.session.status();
+            if (call?.key !== key || !call.session.target.stages || status?.state !== "active") return { state: "unauthorized" };
+            const result = await call.session.stage(status.memberId, call.channelId, step);
+            if (step.do === "speak" && result.state === "done" && calls.get(sender) === call) call.line.permit();
+            return result;
         },
         call(sender: Sender, key: string): VoiceLine | undefined {
             const call = calls.get(sender);

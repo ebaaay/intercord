@@ -4,6 +4,7 @@
 import type { Removal } from "./chat";
 import { createVoiceEngine } from "./voiceEngine.ts";
 import type { VoiceDevices, VoiceEnd, VoiceSnapshot } from "./voiceEngineTypes";
+import type { StageResult, StageStep } from "./stageCall";
 import type { VoiceSeat, VoiceVersion } from "./voiceSignal";
 import { createWires, type WireNative } from "./voiceWire.ts";
 
@@ -19,6 +20,8 @@ export interface VoicePlace {
     /** This member there, and whether they may share a camera or screen. */
     memberId?: string;
     canStream?: boolean;
+    /** Set in a stage: what the member may do besides listening. */
+    stage?: { canAsk: boolean; canModerate: boolean; };
 }
 
 export interface VoiceCallState extends Omit<VoiceSnapshot, "error"> {
@@ -33,6 +36,7 @@ export interface VoiceCallState extends Omit<VoiceSnapshot, "error"> {
 export interface VoiceNative extends WireNative {
     /** Returns the version of the call's messages. */
     voiceStart(visit: string, key: string, channelId: string, seat: VoiceSeat): Promise<VoiceVersion>;
+    voiceStage(key: string, step: StageStep): Promise<StageResult>;
 }
 
 type Parts = Omit<VoiceDevices, "connect"> & {
@@ -87,8 +91,9 @@ export function createVoiceCall({ native, newKey, clicked, ...devices }: Parts) 
         callKey: () => starting ? undefined : key,
         relayUrl: engine.relayUrl,
         /** Opens the microphone, so it does nothing without a click. */
-        async join(next: VoicePlace, seat: VoiceSeat) {
+        async join(next: VoicePlace, wanted: VoiceSeat) {
             if (!clicked()) return;
+            const seat = next.stage ? "listen" : wanted;
             leave();
             place = { ...next };
             const mine = key = newKey();
@@ -99,8 +104,23 @@ export function createVoiceCall({ native, newKey, clicked, ...devices }: Parts) 
             // The member may have left meanwhile.
             if (!started || key !== mine) return;
             starting = false;
-            await engine.join(next.channelId, seat, started.answer === 2 ? 2 : 1);
+            await engine.join(next.channelId, seat, started.answer === 2 ? 2 : 1, !!next.stage);
         },
+        /**
+         * A step in the stage of the running call. `speak` opens the microphone, after the host has agreed, and so
+         * needs a click. Undefined if there was none, or no stage.
+         */
+        async stageStep(step: StageStep): Promise<StageResult | undefined> {
+            const mine = key;
+            if (!mine || starting || !place?.stage || step.do === "speak" && !clicked()) return;
+            const result: StageResult = await native.voiceStage(mine, step).catch(() => ({ state: "unclear" }));
+            // The member may have left meanwhile, or have gone to another call.
+            if (key !== mine) return;
+            if (step.do === "speak" && result.state === "done") void engine.speak();
+            return result;
+        },
+        /** Back to the audience. Closes the microphone at once, whatever the host says. */
+        listen: () => void engine.listen(),
         leave: (reason?: VoiceEnd) => leave(reason),
         /** For a view, a community or an account that is no longer there. */
         leaveIf(gone: (place: VoicePlace) => boolean) { if (place && gone(place)) leave(); },
@@ -113,6 +133,13 @@ export function createVoiceCall({ native, newKey, clicked, ...devices }: Parts) 
             const canStream = place && of(place);
             if (!place || canStream === undefined || canStream === place.canStream) return;
             place = { ...place, canStream };
+            refresh();
+        },
+        /** The same for what the member may do in a stage. */
+        setStage(of: (place: VoicePlace) => VoicePlace["stage"]) {
+            const next = place?.stage && of(place);
+            if (!place || !next || next.canAsk === place.stage!.canAsk && next.canModerate === place.stage!.canModerate) return;
+            place = { ...place, stage: next };
             refresh();
         },
         setMuted: engine.setMuted,

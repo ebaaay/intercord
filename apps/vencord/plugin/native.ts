@@ -31,6 +31,7 @@ import { reportLimit } from "./rateLimit";
 import { signInOrigin } from "./signInOrigin";
 import { identifier, record } from "./validation";
 import type { EditableChannel } from "./channelCatalog";
+import type { StageStep } from "./stageCall";
 import type { VoiceNews } from "./voiceBridge";
 
 const LAB_HOST = "intercord.test";
@@ -277,6 +278,12 @@ export async function voicePicture(event: Event, call: string, key: string, sour
     if (arguments.length !== 5 || !validVisit(event, call) || !validVisit(event, key) ||
         source !== "camera" && source !== "screen" || seat !== "send" && seat !== "watch") throw new Error("Invalid picture");
     membership.startPicture(event.sender, call, key, source, seat);
+}
+
+// Raise a hand in the stage of that call, accept, invite somebody, or send them back.
+export async function voiceStage(event: Event, key: string, step: StageStep) {
+    if (arguments.length !== 3 || !validVisit(event, key) || !record(step)) throw new Error("Invalid step");
+    return membership.stage(event.sender, key, step);
 }
 
 export async function voiceConnect({ sender }: Event, key: string) {

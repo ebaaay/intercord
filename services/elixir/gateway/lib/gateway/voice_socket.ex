@@ -80,6 +80,8 @@ defmodule Intercord.Gateway.VoiceSocket do
          # What the client knows of its room, and since when.
          people: %{},
          speaking: [],
+         # The hands and invitations of a stage, as `VoiceFloor.view/2` has them.
+         floor: nil,
          updated_at: nil,
          update_due: false
        })}
@@ -157,12 +159,23 @@ defmodule Intercord.Gateway.VoiceSocket do
     with :ok <- VoiceCalls.spend(kind, place),
          # A change of rights while the worker answers removes the reservation.
          {:ok, reservation} <- VoiceLeases.reserve(state.scope, state.session) do
-      {:ok, ask(%{state | reservation: reservation}, join["channel_id"], join["seat"], :join)}
+      {:ok, ask(%{state | reservation: reservation}, join["channel_id"], wanted(join, state), :join)}
     else
       {:error, :refused} -> close(state)
       _ -> fail(state, :unavailable)
     end
   end
+
+  # Only in a stage somebody has a permission. Without one the worker is asked for
+  # `publish`, which it gives in no stage.
+  defp wanted(%{"seat" => "publish", "channel_id" => channel}, state) do
+    case VoiceLeases.speaks_by(state.scope, channel, state.session, state.member) do
+      right when is_binary(right) -> right
+      _ -> "publish"
+    end
+  end
+
+  defp wanted(%{"seat" => seat}, _), do: seat
 
   defp joined({:ok, %{member: member} = seat}, %{member: member, join: join} = state) do
     seat = if join["source"], do: Map.put(seat, :source, join["source"]), else: seat
@@ -194,7 +207,7 @@ defmodule Intercord.Gateway.VoiceSocket do
 
   # Nothing of the bearer stays, and a lease has a digest too.
   defp seated(state, lease) do
-    lease = Map.take(lease, [:token, :seat_id, :member, :generation, :channel, :seat])
+    lease = Map.take(lease, [:token, :seat_id, :member, :generation, :channel, :seat, :right])
     %{Map.delete(state, :session) | stage: :seated, join: nil, lease: lease}
   end
 
@@ -204,7 +217,7 @@ defmodule Intercord.Gateway.VoiceSocket do
     asked_at = System.system_time(:millisecond)
 
     case VoiceLeases.held(state.scope, lease.token) do
-      {:ok, %{stamp: stamp}} -> ask(state, lease.channel, lease.seat, {:renew, asked_at, stamp})
+      {:ok, %{stamp: stamp}} -> ask(state, lease.channel, lease[:right] || lease.seat, {:renew, asked_at, stamp})
       # It has ended, and the message that says why is on the way.
       _ -> state
     end
@@ -337,16 +350,18 @@ defmodule Intercord.Gateway.VoiceSocket do
 
   # After a resume the client starts again with the whole room, and hears who speaks
   # also when nobody does.
-  defp update(messages, %{people: people, speaking: speaking}, what, state) do
+  defp update(messages, %{people: people, speaking: speaking} = view, what, state) do
     # Version 1 knows no pictures.
     people = if state.version == 2, do: people, else: Map.new(people, fn {member, entry} -> {member, Map.drop(entry, [:camera, :screen])} end)
     left = for {member, _} <- state.people, not is_map_key(people, member), do: member
     set = for {member, entry} <- people, state.people[member] != entry, do: Map.put(entry, :member, member)
     participants = if set ++ left == [], do: [], else: [{"participants", %{set: set, left: left}}]
     speakers = if what == :whole or speaking != state.speaking, do: [{"speaking", %{members: speaking}}], else: []
-    state = %{state | people: people, speaking: speaking, updated_at: now()}
+    # Nobody else gets this message, so a client from before stages never sees it.
+    floor = if Map.get(view, :floor) not in [nil, state.floor], do: [{"stage", view.floor}], else: []
+    state = %{state | people: people, speaking: speaking, floor: view[:floor], updated_at: now()}
 
-    case messages ++ participants ++ speakers do
+    case messages ++ participants ++ speakers ++ floor do
       [] -> {:ok, state}
       messages -> push(messages, state)
     end

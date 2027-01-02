@@ -79,6 +79,15 @@ defmodule Intercord.Gateway.Member.VoiceTest do
     end
   end
 
+  test "stages are beside it, once the operator has upgraded the community", %{config: config} do
+    ping = %{historyPagination: 1, memberDirectory: 1, stageChannels: 1, discordApi: %{version: 1, guildId: "81"}}
+    assert offered(config, "stageChannels", ping) == {:ok, %{"version" => 1}}
+    assert offered(%{config | voice_enabled: false}, "stageChannels", ping) == :error
+    for change <- [%{stageChannels: 2}, %{stageChannels: true}], do: assert(offered(config, "stageChannels", Map.merge(ping, change)) == :error)
+    for name <- [:stageChannels, :discordApi], do: assert(offered(config, "stageChannels", Map.delete(ping, name)) == :error)
+    assert offered(config) |> elem(0) == :ok
+  end
+
   test "without the operator's setting there is no voice, also for a member", %{config: config} do
     for config <- [Map.delete(config, :voice_enabled), %{config | voice_enabled: false}] do
       Application.put_env(:gateway, :membership, config)

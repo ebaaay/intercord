@@ -13,6 +13,7 @@ In plain words, for the page where you tell people about your community:
 - **After a kick or ban** the member's sound stops at once, and a moderator can learn that the member was in some call within the last minute, but not in which channel.
 - **Your microphone** opens when you click a voice channel to join it and closes when you leave. If you have muted or deafened yourself in Discord, or use push to talk there, you join muted. In Vesktop, Discord's own button can show a muted microphone until Discord has used it once. Look at the panel, which shows the state of this call. The panel above your account shows a running call the whole time.
 - **The host can see what you share.** A camera or screen goes the same way as the sound, so whoever runs the host could watch or record it. The app says so beside the buttons, before you share anything. Nothing of it is stored.
+- **On a stage** nobody hears you before you click to speak, and you can do that only if a moderator has invited you or you may decide who speaks. Everybody in the stage sees who has raised a hand. When you go back to the audience, your microphone closes.
 - **Your camera and your screen** open only when you click their buttons, each on its own, and the others see who shows something. Nobody gets a picture before they click to watch it. Both close when you stop them, leave, lose the right or the call, sign out or close Discord. After a lost call they stay off until you click again. Sharing a screen shares no sound.
 
 ## Privacy model
@@ -23,7 +24,7 @@ Communities that require protection from the host need an MLS/DAVE-style end-to-
 
 ## Scope
 
-The first release supports one host, audio-only voice channels, an associated existing text channel and one isolated media service. It excludes camera, screen sharing, recording, stages, direct peer-to-peer media and arbitrary client-selected SFUs or TURN servers.
+The first release supports one host, audio-only voice channels, an associated existing text channel and one isolated media service. It excludes camera, screen sharing, recording, direct peer-to-peer media and arbitrary client-selected SFUs or TURN servers.
 
 The gateway remains the control plane. Caddy carries HTTPS and WSS signaling. The SFU and TURN service use their own explicitly configured media addresses and firewall rules. UDP media never passes through the Caddy HTTP listener.
 
@@ -169,6 +170,42 @@ The rules for the seats:
 - **A picture depends on the voice seat** of the same sign-in and membership in the same channel. Without one there is no seat. When it ends, for whatever reason, the member's pictures end in the same step and with the same reason. Replacing the voice seat ends them too.
 - **Watching depends on the sender's seat.** When the picture ends, the seats of its viewers end as `leave` if it was stopped, and as `lost` if only its own connection was. Everything else is `leave` too, also the end of the sender's call, because their client then closes the camera for good. A `join` that comes too late for the call gets `leave`, and one that comes too late for the picture gets what its viewers got within the last 45 seconds, otherwise `leave`. Whoever shows a picture next is a new choice for them, so nobody gets a picture that they did not ask for.
 
+### Stages
+
+A stage is a channel of its own type in which only some people are heard. It uses the same sockets, seats, grants and voice service as a voice channel. A host that offers them has, beside `voiceChat`:
+
+```json
+{ "stageChannels": { "version": 1 } }
+```
+
+It is there only with voice on, and after the operator has run the worker's [upgrade step `stages`](../services/storage-mongo/README.md#upgrading-an-existing-community). Camera and screen do not exist in a stage.
+
+**Everybody joins as `listen`,** also moderators, and so does every automatic return. In a stage the worker knows no `publish`. To be heard, a member needs a permission that the gateway keeps in its memory, and it has two sources:
+
+- **An accepted invitation.** A moderator invites, and the member accepts. At that moment the worker checks both: whoever invited must still have the right, and the member must still be allowed to listen.
+- **One's own right,** `MUTE_MEMBERS` in this channel.
+
+| Step | Request | Needs, besides `VIEW_CHANNEL` and `CONNECT` |
+| --- | --- | --- |
+| Raise a hand | `@me`, `request_to_speak_timestamp` with a time | `REQUEST_TO_SPEAK` |
+| Take it back | `@me`, `request_to_speak_timestamp: null` | nothing |
+| Accept, or speak by right | `@me`, `suppress: false` | the invitation, or `MUTE_MEMBERS` |
+| Decline, or go back to the audience | `@me`, `suppress: true` | nothing |
+| Invite | `{user}`, `suppress: false` | `MUTE_MEMBERS` and a seat in the stage |
+| Dismiss, withdraw, or send back to the audience | `{user}`, `suppress: true` | `MUTE_MEMBERS` |
+
+These are Discord's own [voice state routes](https://docs.discord.com/developers/resources/voice), `PATCH /api/v10/guilds/{guild}/voice-states/@me` and `/{user}`, with Discord's numbers. Each body also has the `channel_id`. The member must be in this stage, with the same sign-in that asks. The answer is 204. It is 403 without the right or the invitation, 404 with code 10065 if somebody is not in this stage, 409 if sixteen people speak already, and 429 after twenty steps at once. The time of a hand says nothing: the order is that in which the host hears of them.
+
+**A permission** counts for the sign-in that accepted, for 15 seconds, and for one seat: the member's next `join` with `publish` and `takeover: true`. It then lives as long as that seat, also over a resume, and no longer. An invitation lasts 60 seconds. It ends with the seat of the invited member, and when whoever invited has no seat in the stage any more. A change of rights while the worker answers makes that answer worthless.
+
+**Sent back to the audience.** The gateway first forgets the permission, then ends the seat, and then waits for the voice service to confirm that its sound has stopped. Only then it answers 204, so nobody hears the member after that answer, whatever their app does. Without a confirmation within two seconds the answer is `{"voice": "closing"}`, and the last grant ends within a minute. The member's client gets `closed` with `authority`. It closes the microphone first and joins again as `listen` within half a second, without a click. In between it hears nothing.
+
+**What else ends a seat that speaks.** Everything that ends a seat in a voice channel. A review asks for the right by which somebody speaks, so a moderator who loses `MUTE_MEMBERS` goes back to the audience, and those whom they invited before speak on. Discord does not document this case.
+
+**The message `stage`** goes only to clients in a stage, so a client from before stages never gets it. `hands` are the members who want to speak, in their order, and `invited` those who have not answered yet. Each has at most 64 members, nobody is in both, and everybody in the stage may know them. The first one follows the first `participants` and each resume. Who speaks is in `participants`: a member with a `slot`.
+
+After a restart of the gateway nobody has a hand, an invitation or a permission. Everybody comes back as audience with a closed microphone.
+
 ### From the client
 
 | Type | Fields | Meaning |
@@ -196,6 +233,7 @@ The gateway checks each client candidate and then drops it. The SFU does not nee
 | `candidate` | as above | One ICE candidate of the SFU. The answer already has the SFU's only address, so the gateway does not need to send this |
 | `participants` | `set`, `left` | Who is in the room |
 | `speaking` | `members` | Everyone speaking now, at most 16 member IDs. It replaces the previous list and comes from media the SFU observed |
+| `stage` | `hands`, `invited` | Only in a [stage](#stages): who wants to speak, and who is invited |
 | `closed` | `reason` | The seat has ended. The last message |
 
 `expires_in_ms` is the time left on the lease, at most 60000. It is a duration so that a wrong client clock does not matter.

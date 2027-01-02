@@ -446,7 +446,7 @@ fn backup_and_verify_agree_with_the_time() {
     let (backup, manifest) = super::backup::saved(&fixture, &target);
     assert_eq!(
         (&manifest["sound"], &manifest["worker"]),
-        (&json!(true), &json!(1))
+        (&json!(true), &json!(2))
     );
 
     let place = Fixture::empty(&[]);

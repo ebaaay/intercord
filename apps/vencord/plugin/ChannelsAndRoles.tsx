@@ -16,6 +16,7 @@ import type { OnboardingResult, Question, Setup, Wishes } from "./onboarding";
 import { choose, follow, listOf, type OnboardingState, type OnboardingView, unanswered, waiting, wishesNow, withAnswers } from "./onboardingState";
 import type { Directory } from "./room";
 import { StatusBox, useSettingsStatus } from "./SettingsParts";
+import { hasCalls } from "./stageScreen";
 
 const BrowseIcon = findExportedComponentLazy("ChannelListMagnifyingGlassIcon");
 
@@ -106,7 +107,7 @@ function Browse({ server, view, wishes, locked, change, open }: Pick<Props, "ser
     const numbers = server.channels.flatMap(({ number }) => number ?? []);
     const shown = (number?: string) => !list || number !== undefined && list.has(number);
     // Where a click joins the call, and the microphone may open, the button says that.
-    const action = ({ type, canConnect }: Channel) => type === "voice" && server.voiceChat && canConnect ? "Join Voice" : discordText("W/A4Qp", "View Channel");
+    const action = ({ type, canConnect }: Channel) => hasCalls(type) && server.voiceChat && canConnect && (type === "voice" || server.stageChannels) ? type === "stage" ? "Join Stage" : "Join Voice" : discordText("W/A4Qp", "View Channel");
     const set = (channels: Channel[], on: boolean) => change((before, setup) => follow(setup, before, channels.flatMap(({ number }) => number ?? []), on, numbers));
     return <>
         <FormSwitch title={discordText("FB2ZZV", "Show All Channels")} description="Also those that are added later." value={!list} disabled={locked}

@@ -6,7 +6,9 @@
 //! delta and the paging. A digest names content and never grants anything.
 use super::{
     access::AnyMember,
-    catalog::{attaches, can_post_forum, forum_value, listed, may_stream, posts, voice_seats},
+    catalog::{
+        attaches, can_post_forum, forum_value, listed, may_sit, may_stream, posts, voice_seats,
+    },
     chat::exact_key,
     community_icon::BANNER,
     corrupt,
@@ -26,7 +28,7 @@ use crate::Store;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use intercord_storage::{
     admission::{Member, Membership},
-    roles::{self, Channel, Config},
+    roles::{self, Channel, Config, VoiceSeat},
 };
 use mongodb::{
     bson::{doc, Document},
@@ -670,6 +672,13 @@ fn directory_channel(
                 voice_seats(config, grant, owner, &channel.id).ok_or_else(corrupt)?;
             value["canConnect"] = json!(connect);
             value["canSpeak"] = json!(speak);
+        }
+        "stage" => {
+            let seats = [VoiceSeat::Listen, VoiceSeat::Ask, VoiceSeat::Moderate];
+            let [connect, ask, moderate] = may_sit(config, grant, owner, &channel.id, seats)?;
+            value["canConnect"] = json!(connect);
+            value["canRequestToSpeak"] = json!(ask);
+            value["canModerateStage"] = json!(moderate);
         }
         "forum" => {
             let forum = channel.forum.as_ref().ok_or_else(corrupt)?;

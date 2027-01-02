@@ -7,6 +7,7 @@ use super::{
     roles_ops::{decimal, OverwriteInput},
     rows,
     schema::collection,
+    stages,
     verify::survey::read,
     wire::{request, Digest},
     Failure, Reply,
@@ -119,10 +120,10 @@ pub(super) fn visible_id(config: &Config, grant: &Grant, owner: &str, channel: &
     })
 }
 
-/// Whether the directory lists a channel. Voice has no history to read, so
-/// seeing the channel is enough.
+/// Whether the directory lists a channel. Voice and stages have no history to
+/// read, so seeing the channel is enough.
 pub(super) fn listed(config: &Config, grant: &Grant, owner: &str, channel: &Channel) -> bool {
-    if channel.kind != "voice" {
+    if !channel.has_calls() {
         return visible_id(config, grant, owner, &channel.id);
     }
     roles::voice_permissions(
@@ -187,6 +188,22 @@ pub(super) fn voice_seats(
         allowed(roles::VoiceSeat::Listen, connect)?,
         allowed(roles::VoiceSeat::Publish, connect | roles::SPEAK)?,
     ))
+}
+
+/// Whether the member may have each of these seats, as `voice_admit` decides.
+pub(super) fn may_sit<const N: usize>(
+    config: &Config,
+    grant: &Grant,
+    owner: &str,
+    channel: &str,
+    seats: [roles::VoiceSeat; N],
+) -> MongoResult<[bool; N]> {
+    let member = Some((grant.member.as_str(), grant.revision));
+    let mut may = [false; N];
+    for (may, seat) in may.iter_mut().zip(seats) {
+        *may = roles::may_sit(config, member, Some(owner), channel, seat).map_err(|_| corrupt())?;
+    }
+    Ok(may)
 }
 
 /// Whether the member may share a camera or screen there, as `voice_admit` decides.
@@ -335,7 +352,9 @@ impl MemberCommand for ReplaceChannels {
             assignments: current.assignments.clone(),
             channels,
         };
-        if ctx.store.event_loses_voice(ctx.session, &current, &next)? {
+        if stages::differ(&current, &next)
+            || ctx.store.event_loses_voice(ctx.session, &current, &next)?
+        {
             return Ok(Err(Failure::Invalid));
         }
         ctx.store.replace_channels(ctx.session, &current, &next)?;
@@ -357,15 +376,17 @@ fn channels_response(ctx: &mut Context<'_>) -> MongoResult<Value> {
         Some((&grant.member, grant.revision)),
         Some((owner, owner_generation)),
     );
+    // Clients of this list refuse a type that they do not know. The directory has stages.
+    let listed =
+        |channel: &Channel| channel.kind != "stage" && listed(&config, grant, owner, channel);
     let visible = config
         .channels
         .iter()
-        .filter(|channel| channel.kind == "category" || listed(&config, grant, owner, channel))
+        .filter(|channel| channel.kind == "category" || listed(channel))
         .filter(|channel| {
             channel.kind != "category"
                 || config.channels.iter().any(|child| {
-                    child.parent_id.as_deref() == Some(channel.id.as_str())
-                        && listed(&config, grant, owner, child)
+                    child.parent_id.as_deref() == Some(channel.id.as_str()) && listed(child)
                 })
         })
         .collect::<Vec<_>>();

@@ -11,6 +11,7 @@ import type { AuditChange, AuditEntry, AuditValue } from "./membershipAudit";
 import { ReactionIcon } from "./Reactions";
 import { channelPermissions } from "./roleCatalog";
 import type { Directory } from "./room";
+import { nameMark } from "./stageScreen";
 
 type IconType = ComponentType<{ size?: string; color?: string; }>;
 // Discord's message and the English text that stands in for it.
@@ -74,7 +75,7 @@ export const UnknownIcon = ServerIcon;
 
 const madeChannel: Record<string, Words> = {
     category: ["T3KIjz", "{user} created a category {target}"], forum: ["VvNgHX", "{user} created a forum channel {target}"],
-    voice: ["NPOy4G", "{user} created a voice channel {target}"], announcement: ["eYP6UV", "{user} created an announcement channel {target}"]
+    voice: ["NPOy4G", "{user} created a voice channel {target}"], stage: ["", "{user} created a stage channel {target}"], announcement: ["eYP6UV", "{user} created an announcement channel {target}"]
 };
 
 // The missing, new and changed value of a key. One text can serve several.
@@ -212,7 +213,7 @@ function say([hash, text]: Words, values: Values = {}): ReactNode {
 function channelName(server: Directory, id: string) {
     const channel = server.channels.find(channel => channel.id === id);
     return server.categories?.find(category => category.id === id)?.name ??
-        (channel && (channel.type === "voice" ? "" : "#") + channel.name);
+        (channel && nameMark(channel.type) + channel.name);
 }
 const nameChange = (entry: AuditEntry) => entry.changes.find(change => (change.key === "name" || change.key === "title") && !change.targetId);
 

@@ -381,7 +381,7 @@ fn readable(ctx: &mut Context<'_>, config: &Config) -> MongoResult<Vec<String>> 
         .channels
         .iter()
         .filter(|channel| {
-            !matches!(channel.kind.as_str(), "category" | "forum" | "voice")
+            matches!(channel.kind.as_str(), "text" | "announcement")
                 && visible_id(config, ctx.actor, &owner, &channel.id)
         })
         .map(|channel| channel.id.clone())

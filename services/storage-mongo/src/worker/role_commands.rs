@@ -554,7 +554,7 @@ fn save(
         current
             .channels
             .iter()
-            .filter(|channel| channel.kind == "voice")
+            .filter(|channel| channel.has_calls())
             .map(|channel| channel.id.as_str())
             .collect()
     } else {

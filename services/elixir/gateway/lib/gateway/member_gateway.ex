@@ -83,6 +83,7 @@ defmodule Intercord.Gateway.MemberGateway do
     Roles,
     Search,
     Settings,
+    Stage,
     ThreadMembers,
     Voice
   }
@@ -277,7 +278,15 @@ defmodule Intercord.Gateway.MemberGateway do
 
   defp feature("/.well-known/communities"), do: {:ok, Directory}
   defp feature({:bot, _}), do: {:ok, BotApi}
-  defp feature({:discord, path}), do: {:ok, if(Onboarding.path?(path), do: Onboarding, else: DiscordApi)}
+
+  defp feature({:discord, path}) do
+    cond do
+      Onboarding.path?(path) -> {:ok, Onboarding}
+      Stage.path?(path) -> {:ok, Stage}
+      true -> {:ok, DiscordApi}
+    end
+  end
+
   defp feature(_), do: {:ok, Messages}
 
   defp channel_feature(path) do

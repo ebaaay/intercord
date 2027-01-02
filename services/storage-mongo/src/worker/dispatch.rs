@@ -334,6 +334,10 @@ impl Host<'_> {
         self.store.offers_auto_archive()
     }
 
+    pub(super) fn offers_stages(&self) -> bool {
+        self.store.offers_stages()
+    }
+
     pub(super) fn settings(&self) -> Result<CommunitySettings, StoreError> {
         self.store.settings()
     }
@@ -834,7 +838,7 @@ mod tests {
             .filter(|command| command.settled)
             .map(|command| command.op)
             .collect::<Vec<_>>();
-        assert_eq!(settled, ["voice_admit", "voice_review"]);
+        assert_eq!(settled, ["stage_state", "voice_admit", "voice_review"]);
     }
 
     /// Everything that can take a right away. The gateway ends all calls for
@@ -1060,6 +1064,7 @@ mod tests {
                 "role_settings",
                 "role_update",
                 "search",
+                "stage_state",
                 "sticker_add",
                 "sticker_remove",
                 "sticker_update",

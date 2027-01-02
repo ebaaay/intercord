@@ -65,7 +65,7 @@ function avatar(id: string, member?: Member) {
     return IconUtils.getDefaultAvatarURL(discordId ?? String(Number(avatarSeed(id)) * 4194304), "0");
 }
 
-export function MemberAvatar({ member, size, cached }: { member: Member; size: 24 | 32 | 40; cached?: (src: string) => boolean; }) {
+export function MemberAvatar({ member, size, cached }: { member: Member; size: 24 | 32 | 40 | 48 | 80; cached?: (src: string) => boolean; }) {
     const src = avatar(member.id, member);
     // A pin can outlive its author's visible messages. It never initiates an avatar download.
     if (cached && (!src || !cached(src))) {

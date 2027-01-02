@@ -224,7 +224,7 @@ defmodule Intercord.Gateway.MemberStore do
   defp unwrap(reply, _, {:voice, deadline}), do: if(remaining(deadline) > 0, do: reply)
   defp unwrap(reply, _, _), do: reply
 
-  defp timing(%{op: op}, deadline) when op in ["voice_admit", "voice_review"], do: {:voice, deadline}
+  defp timing(%{op: op}, deadline) when op in ["voice_admit", "voice_review", "stage_state"], do: {:voice, deadline}
 
   defp timing(%{op: op}, deadline) when op in ["poll_create", "poll_vote", "poll_end"], do: {:polls, deadline}
   defp timing(%{op: "message_page", with: extras}, deadline) when is_list(extras) do

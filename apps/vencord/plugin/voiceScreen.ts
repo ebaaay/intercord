@@ -35,19 +35,34 @@ function microphoneText(error?: string) {
 
 const comingBack = "You’ll be back in the call when the community’s voice server answers.";
 
+// The seat of a speaker was lost, and the member still hears the stage. `authority` is a moderator or a lost right,
+// and the host does not say which.
+const sentBackTexts: Partial<Record<VoiceEnd, string>> = {
+    authority: "You’re in the audience now. A moderator moved you, or you may not speak here any more.",
+    full: "There’s no free place for another speaker. You’re in the audience.",
+    denied: "The invitation is over. You’re in the audience."
+};
+const closedText = "The connection was lost for a moment. You’re in the audience, and your microphone is closed.";
+
 const phases = { joining: "Connecting", connected: "Voice Connected", reconnecting: "Reconnecting", waiting: "Trying again" } as const;
 
 export type CallTone = "good" | "busy" | "bad";
 
 /** `problem` is why the call ended or waits, in words. */
-export function describeCall({ phase, seat, microphone, returning, ended, error, removal }: VoiceCallState): { title: string; tone: CallTone; problem?: string; } {
+export function describeCall({ phase, seat, microphone, returning, ended, error, removal, place, stage, moving, sentBack }: VoiceCallState): { title: string; tone: CallTone; problem?: string; } {
     const problem = ended === "microphone" ? microphoneText(error) : ended === "session" && removal ? removals[removal] : ended && ends[ended];
     if (phase === "idle") return { title: "Voice Disconnected", tone: "bad", ...problem && { problem } };
+    if (moving) return { title: seat === "publish" ? "Joining the speakers" : "Moving to the audience", tone: "busy" };
     // One text for all tries, which take turns with waits for up to five minutes.
     if (returning) return {
         title: phases.reconnecting, tone: "busy",
         ...phase !== "reconnecting" && !microphone && { problem: comingBack + (seat === "publish" ? " Your microphone is closed until then." : "") }
     };
+    if ((place?.stage || stage) && phase === "connected") {
+        const why = sentBack && (sentBack === "microphone" ? microphoneText(error) : sentBackTexts[sentBack] ?? closedText);
+        const problem = why ?? (error !== undefined ? microphoneText(error) : undefined);
+        return { title: seat === "publish" ? "Speaking" : "In the audience", tone: "good", ...problem && { problem } };
+    }
     // The call goes on without a microphone, or with the old one.
     const silent = phase === "connected" && error !== undefined;
     return {

@@ -15,6 +15,7 @@ use super::{
     schema::{collection, collections, IndexState},
     search_index::{SEARCH, STEP as MESSAGE_SEARCH},
     sign_ins::{self, SIGN_INS},
+    stages,
     text_threads::SOURCES,
     thread_archive,
     thread_members::{self, MEMBERS},
@@ -37,7 +38,9 @@ const NAMESPACE_EXISTS: i32 = 48;
 /// Which stored data this worker understands. Add one when a step leads to
 /// rows that earlier workers would refuse, misread or overwrite, and name the
 /// new number in that step.
-pub(super) const WORKER: i32 = 1;
+///
+/// 2 knows stage channels.
+pub(super) const WORKER: i32 = 2;
 
 pub(super) const FEATURE: Feature = Feature {
     commands: &[],
@@ -141,6 +144,17 @@ const STEPS: &[Step] = &[
         collections: &[],
         repeat: |_| Ok(()),
         once: |store, session| store.grant_to_senders(session, roles::EMBED_LINKS),
+    },
+    // From then on, somebody may create a channel of the type `stage`. An older
+    // worker calls the whole community damaged then, so it must not run at all.
+    // `REQUEST_TO_SPEAK` is granted wherever `CONNECT` is.
+    Step {
+        name: stages::STEP,
+        required: false,
+        oldest_worker: 2,
+        collections: &[],
+        repeat: |_| Ok(()),
+        once: |store, session| store.grant_beside(session, roles::CONNECT, roles::REQUEST_TO_SPEAK),
     },
 ];
 
@@ -455,9 +469,18 @@ impl Store<'_> {
     }
 
     fn grant_to_senders(&self, session: &mut ClientSession, permission: u64) -> MongoResult<()> {
+        self.grant_beside(session, roles::SEND_MESSAGES, permission)
+    }
+
+    fn grant_beside(
+        &self,
+        session: &mut ClientSession,
+        beside: u64,
+        permission: u64,
+    ) -> MongoResult<()> {
         let current = self.roles(session)?;
         let mut next = current.clone();
-        if roles::grant_to_senders(&mut next, permission) {
+        if roles::grant_beside(&mut next, beside, permission) {
             self.replace_roles(session, &current, &next)?;
         }
         Ok(())

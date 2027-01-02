@@ -334,6 +334,21 @@ defmodule Intercord.Gateway.Member.MemberDirectoryTest do
         do: assert(get(auth(token), path() <> "?" <> query).status == 400, query)
   end
 
+  test "a stage has three rights of its own, and no others" do
+    token = random()
+    stage = %{"id" => "hall", "name" => "Hall", "type" => "stage", "categoryId" => "games", "topic" => nil, "slowmode" => 0,
+              "canConnect" => true, "canRequestToSpeak" => true, "canModerateStage" => false}
+    with_stage = fn stage -> update_in(full(member()), ["head", "channels"], &(&1 ++ [stage])) end
+    reply = with_stage.(stage)
+    assert read(token, nil, reply) |> json_response(200) == reply
+
+    for name <- ["canConnect", "canRequestToSpeak", "canModerateStage"], wrong <- [Map.delete(stage, name), %{stage | name => nil}],
+        do: assert(read(token, nil, with_stage.(wrong)).status == 503)
+
+    for more <- [%{"canSpeak" => true}, %{"canStream" => true}, %{"type" => "voice"}],
+        do: assert(read(token, nil, with_stage.(Map.merge(stage, more))).status == 503)
+  end
+
   test "whether a member may share a picture comes only to whoever asks, beside the rights in threads" do
     for name <- [:pictures, :thread_rights], do: on_exit(fn -> :persistent_term.erase({MemberStore, name}) end)
     token = random()

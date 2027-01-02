@@ -13,7 +13,7 @@ defmodule Intercord.Gateway.Member.ChannelPermissions do
   import MemberGateway, only: [bearer: 1, body: 1]
 
   @prefix "/channel-permissions"
-  @types ~w(category text announcement forum voice)
+  @types ~w(category text announcement forum voice stage)
   @targets ~w(role member)
   # The limits of the worker.
   @max_changes 50

@@ -12,6 +12,7 @@ import type { Channel, Member } from "./chat";
 import type { Category as CategoryEntry } from "./memberDirectory";
 import { RowNavigatorProvider, useKeptFocus, useRowNavigator } from "./listNavigator";
 import type { Reads } from "./memberReads";
+import { hasCalls } from "./stageScreen";
 import { useCallIn } from "./voiceJoin";
 import { peopleHeight, VoicePeople } from "./VoicePeople";
 import { mentionCount, mentionLabel } from "./unreadBadge";
@@ -21,11 +22,12 @@ const modes = findCssClassesLazy("modeMuted", "modeUnreadImportant", "modeSelect
 const TextIcon = findExportedComponentLazy("TextIcon");
 const AnnouncementsIcon = findExportedComponentLazy("AnnouncementsIcon");
 const VoiceIcon = findExportedComponentLazy("VoiceNormalIcon");
+const StageIcon = findExportedComponentLazy("StageIcon");
 const BrowseIcon = findExportedComponentLazy("ChannelListMagnifyingGlassIcon");
 const PinIcon = findExportedComponentLazy("PinIcon");
 const ThreadIcon = findExportedComponentLazy("ThreadIcon");
 
-export const iconOf = ({ type }: Channel) => type === "announcement" ? AnnouncementsIcon : type === "voice" ? VoiceIcon : TextIcon;
+export const iconOf = ({ type }: Channel) => type === "announcement" ? AnnouncementsIcon : type === "voice" ? VoiceIcon : type === "stage" ? StageIcon : TextIcon;
 
 // The overlay uses buttonProps for the focused element. Top-level aria-current
 // is discarded before it reaches that element.
@@ -88,7 +90,7 @@ export function bindList(render: () => ReactNode) {
     renderList = render;
 }
 
-const kinds: Partial<Record<Channel["type"], string>> = { announcement: "announcement", forum: "forum", voice: "voice" };
+const kinds: Partial<Record<Channel["type"], string>> = { announcement: "announcement", forum: "forum", voice: "voice", stage: "stage" };
 const scrollKeys = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "]);
 
 function watchScrollInput(node: HTMLElement, mark: () => void) {
@@ -203,7 +205,7 @@ export function GuildChannels({ ids, accountId, address, onInvite, read, channel
         // Before Discord's own handler, whose menu is for its servers.
         return <div key={key} onContextMenuCapture={event => openCategoryMenu(event, key, manage)}>{header}</div>;
     };
-    const hasPeople = (channel: Channel) => channel.type === "voice" && channel.id === call?.place?.channelId && call.participants.size > 0;
+    const hasPeople = (channel: Channel) => hasCalls(channel.type) && channel.id === call?.place?.channelId && call.participants.size > 0;
     const renderRow = ({ section, row }: Position) => {
         if (isBrowse(section)) return <BasicChannelRow key="browse" id="ic-browse-channels" className="ic-channel" text={browse!.label}
             aria-label={browse!.label + (browse!.waiting ? ", questions to answer" : "")} selected={browse!.selected} aria-current={browse!.selected ? "page" : undefined}

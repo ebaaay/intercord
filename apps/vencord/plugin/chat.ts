@@ -17,6 +17,7 @@ import { parseAddress } from "./protocol";
 import { RateLimitedResponse, UntimedLimitResponse } from "./rateLimit";
 import { maxSequence, parseSequenceCursor } from "./sequenceCursor";
 import { normalizeSnapshot } from "./snapshot";
+import { hasCalls } from "./stageScreen";
 import { color, identifier, label, nameColor, record, snowflake } from "./validation";
 import {
     type ForumThread, forumListQuery, parseForumConfig, parseForumList, parseForumListOptions, parseForumPostAck,
@@ -56,7 +57,7 @@ export interface Channel extends ThreadRights {
     category: string;
     categoryId?: string;
     topic: string;
-    type: "category" | "text" | "announcement" | "forum" | "voice";
+    type: "category" | "text" | "announcement" | "forum" | "voice" | "stage";
     canSend?: boolean;
     canPost?: boolean;
     canAttach?: boolean;
@@ -67,6 +68,9 @@ export interface Channel extends ThreadRights {
     canModerate?: boolean;
     canConnect?: boolean;
     canSpeak?: boolean;
+    // Of a stage: whether this member may raise a hand there, and decide who speaks.
+    canRequestToSpeak?: boolean;
+    canModerateStage?: boolean;
     // Only from hosts with cameras and screens: whether this member may share one here.
     canStream?: boolean;
     forum?: ForumConfig;
@@ -316,7 +320,7 @@ const POST_PERMISSIONS = READ_PERMISSIONS | (1n << 11n);
 const VOICE_VIEW_PERMISSION = 1n << 10n;
 
 export function canRead(channel: Channel) {
-    if (channel.type === "voice") {
+    if (hasCalls(channel.type)) {
         return channel.publicPermissions === undefined || (BigInt(channel.publicPermissions) & VOICE_VIEW_PERMISSION) !== 0n;
     }
     return channel.publicPermissions === undefined ||
@@ -917,7 +921,7 @@ export function createChat(connect: (address: string) => Connection) {
         const channel = data.channels.find(entry => entry.id === channelId);
         if (!channel) throw new Error("Unknown channel");
         if (channel.type === "forum") throw new Error("Forum channel requires thread routes");
-        if (channel.type === "voice") throw new Error("Voice channel requires voice routes");
+        if (hasCalls(channel.type)) throw new Error("Voice channel requires voice routes");
         const host = new URL(data.origin).hostname;
         const wire = data.messageActions ? snowflake(channel.discordId) : undefined;
         const legacy = `/v1/channels/${channel.id}/messages`;
@@ -1331,7 +1335,7 @@ export function createChat(connect: (address: string) => Connection) {
             const entry = cache.get(key);
             if (!entry || Date.now() >= entry.expires || !entry.data.liveDelivery ||
                 entry.data.origin !== origin || entry.data.id !== id ||
-                !entry.data.channels.some(channel => channel.id === channelId && channel.type !== "forum" && channel.type !== "voice")) throw new Error("Unverified live channel");
+                !entry.data.channels.some(channel => channel.id === channelId && channel.type !== "forum" && !hasCalls(channel.type))) throw new Error("Unverified live channel");
             return { host: new URL(entry.data.origin).hostname, path: `/v1/channels/${channelId}/live` };
         },
         async discover(address: string) {

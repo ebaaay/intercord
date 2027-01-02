@@ -1,6 +1,7 @@
 import { stopVoiceCapture, voicePeerConfiguration, wireVoiceMedia } from "./voiceAudio.ts";
 import { createVoiceTimers } from "./voiceEngineTimers.ts";
 import { MAX_VOICE_PARTICIPANTS, MAX_VOICE_SLOTS } from "./voiceSignal.ts";
+import type { StageState } from "./stageCall";
 import type { Call, Link, Participant, Received, VoiceDevices, VoiceEnd, VoicePhase, VoiceSnapshot } from "./voiceEngineTypes";
 import type { PictureSeat, VoiceSeat, VoiceVersion } from "./voiceSignal";
 
@@ -32,6 +33,9 @@ const UDP_RELAY_GRACE_MS = 2000;
 /** Waits before each try to get the seat back. The first is random, so a restarted host is not hit by everyone at once. */
 const RESUME_MS = [0, 300, 1200, 2700];
 
+/** After these, somebody who spoke in a stage has left it, or something is wrong with one of the two sides. */
+const finalForSpeakers = new Set<VoiceEnd>(["leave", "session", "replaced", "protocol", "discord", "unsupported"]);
+
 const isUdpTurn = (url: string) => url.endsWith("?transport=udp");
 
 function isUdpRelay(candidate: RTCIceCandidate & { url?: string | null; }): boolean {
@@ -45,7 +49,10 @@ export function createVoiceEngine(devices: VoiceDevices, changed: (snapshot: Voi
     let phase: VoicePhase = "idle";
     const { picture } = devices;
     const returnMs = picture?.returnMs ?? RETURN_MS;
-    let place: { channelId: string; seat: VoiceSeat | PictureSeat; version: VoiceVersion; } | undefined;
+    let place: { channelId: string; seat: VoiceSeat | PictureSeat; version: VoiceVersion; stage?: true; } | undefined;
+    let stage: StageState | undefined;
+    let moving = false;
+    let sentBack: VoiceEnd | undefined;
     let muted = false;
     let deafened = false;
     let told = { muted, deafened };
@@ -63,13 +70,15 @@ export function createVoiceEngine(devices: VoiceDevices, changed: (snapshot: Voi
     function snapshot(): VoiceSnapshot {
         return {
             phase, muted, deafened, participants, speaking, ended, error,
-            channelId: place?.channelId, seat: place?.seat, pictures: place?.version === 2,
+            channelId: place?.channelId, seat: place?.seat, pictures: place?.version === 2 && !place.stage,
+            ...place?.stage && { stage: stage ?? { hands: [], invited: [] } }, ...moving && { moving }, ...sentBack && { sentBack },
             returning: beenIn && phase !== "connected" && phase !== "idle",
             microphone: call?.stream?.getTracks().some(track => track.readyState === "live") ?? false
         };
     }
     function notify() {
         beenIn = phase === "connected" || beenIn && phase !== "idle";
+        if (phase === "connected" || phase === "idle") moving = false;
         changed(snapshot());
     }
 
@@ -91,6 +100,7 @@ export function createVoiceEngine(devices: VoiceDevices, changed: (snapshot: Voi
         drop(old.link);
         participants = new Map();
         speaking = new Set();
+        stage = undefined;
     }
     function drop(link: Link | undefined) {
         if (!link || link.closed) return;
@@ -103,8 +113,15 @@ export function createVoiceEngine(devices: VoiceDevices, changed: (snapshot: Voi
         // A computer that slept in a call hears of the loss only now.
         if (call && slept(call)) lostAt = call.seenAt;
         release();
+        // Whatever ends the seat of a speaker, they come back only to the audience, with the microphone closed.
+        if (place?.stage && place.seat === "publish" && !finalForSpeakers.has(reason)) {
+            place = { ...place, seat: "listen" };
+            sentBack = reason;
+            if (reason !== "unavailable" && reason !== "expired") return sitDown(place, cause);
+        }
         ended = reason;
         error = cause;
+        moving = false;
         const wait = retryDelay(reason);
         if (wait === undefined || !place) {
             phase = "idle";
@@ -119,6 +136,17 @@ export function createVoiceEngine(devices: VoiceDevices, changed: (snapshot: Voi
                 else void begin(again, false);
             });
         }
+        notify();
+    }
+
+    // The seat is gone, and the host gives the other one at once.
+    function sitDown(audience: NonNullable<typeof place>, cause?: unknown) {
+        phase = "waiting";
+        moving = true;
+        ended = undefined;
+        error = cause;
+        // Not everybody in the same moment, if a right was taken from many.
+        after(undefined, "retry", 100 + devices.random() * 400, () => void begin(audience, false));
         notify();
     }
 
@@ -314,6 +342,10 @@ export function createVoiceEngine(devices: VoiceDevices, changed: (snapshot: Voi
                 }
                 case "speaking":
                     speaking = new Set(signal.members);
+                    return notify();
+                case "stage":
+                    if (!place?.stage) throw new Error("This is no stage");
+                    stage = { hands: signal.hands, invited: signal.invited };
                     return notify();
             }
         } catch {
@@ -520,7 +552,7 @@ export function createVoiceEngine(devices: VoiceDevices, changed: (snapshot: Voi
         release(true);
         phase = "idle";
         ended = reason;
-        error = undefined;
+        error = sentBack = undefined;
         notify();
     }
 
@@ -536,14 +568,33 @@ export function createVoiceEngine(devices: VoiceDevices, changed: (snapshot: Voi
         snapshot,
         relayUrl,
         /** Only for a click by the member. Takes the seat from another device. */
-        join(channelId: string, seat: VoiceSeat | PictureSeat, version: VoiceVersion = 1) {
+        join(channelId: string, seat: VoiceSeat | PictureSeat, version: VoiceVersion = 1, onStage = false) {
             if (place) leave();
-            place = { channelId, seat, version };
+            // Everybody begins a stage in the audience.
+            place = onStage ? { channelId, seat: "listen", version, stage: true } : { channelId, seat, version };
+            sentBack = undefined;
             retries = 0;
             lostAt = undefined;
             authorityRetried = false;
             ended = error = undefined;
             return begin(place, true);
+        },
+        /** Only for a click, after the host has let the member speak in this stage. Opens the microphone. */
+        speak() {
+            if (!place?.stage || place.seat === "publish") return;
+            place = { ...place, seat: "publish" };
+            moving = true;
+            sentBack = undefined;
+            // The seat in the audience goes on at the host until the new one replaces it.
+            return begin(place, true);
+        },
+        /** Back to the audience. The microphone closes before the host is asked. */
+        listen() {
+            if (!place?.stage || place.seat !== "publish") return;
+            place = { ...place, seat: "listen" };
+            moving = true;
+            sentBack = undefined;
+            return begin(place, false);
         },
         setMuted: (value: boolean) => control({ muted: value }),
         setDeafened: (value: boolean) => control({ deafened: value }),

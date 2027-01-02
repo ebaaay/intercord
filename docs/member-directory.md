@@ -64,6 +64,8 @@ The head also has `"timedOutUntil": 1800000000000`, in Unix milliseconds, while 
 
 `canMentionAll` of a text or announcement channel says whether this member's posts there may mention roles and `@everyone` (`MENTION_EVERYONE` and the right to post). Only an answer to `roleIds=true` has it, beside each role's `discordId`. A worker from before this field leaves it out, and then a client offers neither. A gateway from before it refuses such an answer, so update the gateway before or together with the worker.
 
+A channel of the type `stage` has `canConnect`, `canRequestToSpeak` and `canModerateStage`, and no `canSpeak`, because nobody speaks there by `SPEAK`. Clients skip a channel of a type that they do not know. A gateway from before stages refuses a directory with one, so update it before the first stage is created.
+
 With `"threadRights": {"version": 1}` in the metadata, `?threadRights=true` adds four rights to every text and announcement channel, and to no other. It goes together with `known` and `roleIds=true`, in any order. Ask for it in every request or in none, because the digests of both answers differ.
 
 | Field | What this member may do there |

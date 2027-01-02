@@ -1,4 +1,4 @@
-//! Admission to a voice channel, and the review of seats after a change.
+//! Admission to a voice or stage channel, and the review of seats after a change.
 use super::{
     access::{Access, Policy},
     corrupt,
@@ -30,12 +30,15 @@ request!(
     example: { "session": "b".repeat(64), "channel": "voice", "seat": "publish" }
 );
 
-fn voice_seat<'de, D: Deserializer<'de>>(input: D) -> Result<VoiceSeat, D::Error> {
+pub(super) fn voice_seat<'de, D: Deserializer<'de>>(input: D) -> Result<VoiceSeat, D::Error> {
     match String::deserialize(input)?.as_str() {
         "listen" => Ok(VoiceSeat::Listen),
         "publish" => Ok(VoiceSeat::Publish),
         "send" => Ok(VoiceSeat::Send),
         "watch" => Ok(VoiceSeat::Watch),
+        "ask" => Ok(VoiceSeat::Ask),
+        "speak" => Ok(VoiceSeat::Speak),
+        "moderate" => Ok(VoiceSeat::Moderate),
         _ => Err(D::Error::custom("invalid voice seat")),
     }
 }
@@ -119,8 +122,10 @@ pub(super) const FEATURE: Feature = Feature {
     collections: &[],
 };
 
-/// One seat in one voice channel. Camera and screen need the same rights, so
-/// the gateway does not say which of them it is about.
+/// One seat in one channel. Camera and screen need the same rights, so the
+/// gateway does not say which of them it is about. In a stage, `speak` says
+/// nothing about an invitation: the gateway must know that the member has
+/// accepted one.
 pub(super) struct Seat {
     channel: String,
     seat: VoiceSeat,
@@ -128,9 +133,10 @@ pub(super) struct Seat {
 
 impl Policy for Seat {
     const ACCESS: Access = Access::Permission;
-    type Granted = ();
+    /// Whether the channel is a stage.
+    type Granted = bool;
 
-    fn check(&self, ctx: &mut Context<'_>) -> MongoResult<Result<(), Failure>> {
+    fn check(&self, ctx: &mut Context<'_>) -> MongoResult<Result<bool, Failure>> {
         let config = ctx.store.roles(ctx.session)?;
         let (owner, generation) = ctx.store.ownership_binding(ctx.session)?;
         let actor = (ctx.actor.member.as_str(), ctx.actor.revision);
@@ -142,7 +148,8 @@ impl Policy for Seat {
                 &self.channel,
                 self.seat,
             )? {
-                Ok(())
+                let mut stages = config.channels.iter().filter(|one| one.kind == "stage");
+                Ok(stages.any(|one| one.id == self.channel))
             } else {
                 Err(Failure::Denied)
             },
@@ -150,29 +157,17 @@ impl Policy for Seat {
     }
 }
 
-fn permits(
+pub(super) fn permits(
     config: &Config,
     owner: (&str, i64),
     actor: (&str, i64),
     channel: &str,
     seat: VoiceSeat,
 ) -> MongoResult<bool> {
-    if (owner.0 == actor.0 && owner.1 != actor.1)
-        || !config
-            .channels
-            .iter()
-            .any(|entry| entry.id == channel && entry.kind == "voice")
-    {
+    if owner.0 == actor.0 && owner.1 != actor.1 {
         return Ok(false);
     }
-    let required = match seat {
-        VoiceSeat::Listen | VoiceSeat::Watch => roles::VIEW_CHANNEL | roles::CONNECT,
-        VoiceSeat::Publish => roles::VIEW_CHANNEL | roles::CONNECT | roles::SPEAK,
-        VoiceSeat::Send => roles::VIEW_CHANNEL | roles::CONNECT | roles::STREAM,
-    };
-    let permissions = roles::voice_permissions(config, Some(actor), Some(owner.0), channel, seat)
-        .map_err(|_| corrupt())?;
-    Ok(permissions & required == required)
+    roles::may_sit(config, Some(actor), Some(owner.0), channel, seat).map_err(|_| corrupt())
 }
 
 /// Decide one voice seat in the transaction that proved the exact active
@@ -198,7 +193,7 @@ impl MemberCommand for VoiceAdmit {
         }
     }
 
-    fn run(input: &Self, ctx: &mut Context<'_>, (): ()) -> MongoResult<Reply> {
+    fn run(input: &Self, ctx: &mut Context<'_>, stage: bool) -> MongoResult<Reply> {
         ctx.store.stored_nothing();
         let grant = ctx.actor;
         let name = match input.seat {
@@ -206,15 +201,23 @@ impl MemberCommand for VoiceAdmit {
             VoiceSeat::Publish => "publish",
             VoiceSeat::Send => "send",
             VoiceSeat::Watch => "watch",
+            VoiceSeat::Ask => "ask",
+            VoiceSeat::Speak => "speak",
+            VoiceSeat::Moderate => "moderate",
         };
-        Ok(Ok(json!({
+        let mut reply = json!({
             "ok": true,
             "member": grant.member,
             "generation": grant.revision,
             "channel": &input.channel,
             "seat": name,
             "expires": grant.deadline.expires
-        })))
+        });
+        // Only the gateway knows who may speak there, so it must know the kind.
+        if stage {
+            reply["stage"] = json!(true);
+        }
+        Ok(Ok(reply))
     }
 }
 
@@ -241,7 +244,7 @@ mod tests {
             ("channel", json!(1)),
             ("seat", json!(null)),
             ("seat", json!("Publish")),
-            ("seat", json!("speak")),
+            ("seat", json!("stage")),
             ("seat", json!("camera")),
             ("source", json!("camera")),
             ("seat", json!({"publish":null})),

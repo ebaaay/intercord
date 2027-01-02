@@ -81,6 +81,11 @@ defmodule Intercord.Gateway.Member.Directory do
           else: metadata
 
       metadata =
+        if Map.get(config, :voice_enabled) == true and policy.stages,
+          do: Map.put(metadata, :stageChannels, %{version: 1}),
+          else: metadata
+
+      metadata =
         if policy.message_attachments and Map.get(config, :media_socket) != nil,
           do: Map.put(metadata, :attachmentThumbnails, %{version: 1}),
           else: metadata
@@ -294,6 +299,9 @@ defmodule Intercord.Gateway.Member.Directory do
              thread_rights: directory === 1 and match?(%{"rights" => 1}, reply["textThreads"]),
              # Only the directory says who may share.
              voice_pictures: directory === 1 and reply["voicePictures"] === 1,
+             # Only once the operator has upgraded the community. The routes are under
+             # Discord's ID of it, and only the directory lists stages.
+             stages: directory === 1 and reply["stageChannels"] === 1 and discord_api != nil,
              message_mentions: reply["messageMentions"] === 1,
              message_window: reply["messageWindow"] === 1,
              mention_counts: reply["mentionCounts"] === 1,

@@ -176,7 +176,7 @@ fn upgrade_grants_files_and_link_cards_once() {
     assert_eq!(config(&db, COMMUNITY).get_i64("revision"), Ok(4));
     let upgrades = db.collection::<Document>("upgrades");
     assert_eq!(upgrades.find_one(doc! {}).run().checked(), done);
-    assert_counts(&db, &[("upgrades", 8)]);
+    assert_counts(&db, &[("upgrades", 9)]);
 
     // One that lacks only the newest grant gets that one, and no other again.
     let newest = doc! {"_id.upgrade":"embed-links"};
@@ -206,7 +206,7 @@ fn upgrade_grants_files_and_link_cards_once() {
     upgrade(&fixture);
     // One that needs a newer worker stops this one, also from upgrading.
     upgrades
-        .replace_one(doc! {"_id.upgrade":"a-later-step"}, later(2))
+        .replace_one(doc! {"_id.upgrade":"a-later-step"}, later(3))
         .run()
         .checked();
     mismatch(&fixture, 4, "A newer version has upgraded this community");

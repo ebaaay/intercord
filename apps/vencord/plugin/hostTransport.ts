@@ -150,7 +150,8 @@ export function requestJson(options: https.RequestOptions, signal: AbortSignal, 
             response.on("error", fail);
             const pinWrite = member && token && (options.method === "PUT" || options.method === "DELETE") &&
                 /^\/v1\/communities\/[^/]+\/channels\/[^/]+\/pins\/msg-[1-9][0-9]{0,18}$/.test(options.path ?? "");
-            if (response.statusCode === 204 && (pinWrite || options.method === "DELETE" && (options.path?.startsWith("/api/v10/") ||
+            const stageStep = member && token && options.method === "PATCH" && /^\/api\/v10\/guilds\/[0-9]+\/voice-states\/[^/]+$/.test(options.path ?? "");
+            if (response.statusCode === 204 && (pinWrite || stageStep || options.method === "DELETE" && (options.path?.startsWith("/api/v10/") ||
                 (member && options.path?.match(/\/(?:membership(?:\/session)?|channels\/[A-Za-z0-9_-]+\/messages\/msg-[0-9]+)$/))))) {
                 response.on("end", () => resolve(undefined));
                 response.resume();

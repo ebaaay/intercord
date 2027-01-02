@@ -47,21 +47,21 @@ test("people stand under the channel of the own call only, with their state", ()
     }
 });
 
-function openCommunity({ voiceChat = capability, call, channels = [room("lounge"), room("listen", { canSpeak: false }), room("closed", { canConnect: false }), { ...room("general"), type: "text" }], session = true } = {}) {
-    const ui = createRuntime(), shown = {}, joined = [], left = [], sharing = [];
+function openCommunity({ voiceChat = capability, stageChannels = { version: 1 }, call, channels = [room("lounge"), room("listen", { canSpeak: false }), room("closed", { canConnect: false }), { ...room("general"), type: "text" }], session = true } = {}) {
+    const ui = createRuntime(), shown = {}, joined = [], left = [], sharing = [], stages = [];
     let onReturn, offered = voiceChat;
     const visit = { visit: "now", memberId: ada, domain: "host.test", origin: "https://host.test", id: "retro", check() {}, disconnect: assert.fail, renamed() {} };
-    const directory = () => ({ id: "retro", origin: "https://host.test", domain: "host.test", name: "Retro", canSend: true, members, channels, ...session && { memberId: ada }, ...offered && { voiceChat: offered } });
+    const directory = () => ({ id: "retro", origin: "https://host.test", domain: "host.test", name: "Retro", canSend: true, members, channels, ...session && { memberId: ada }, ...offered && { voiceChat: offered }, ...stageChannels && { stageChannels } });
     const { Session } = ui.load("Community.tsx", "Session", {
         ...parts, api: { community: async () => directory() }, GuildSidebar: ({ list }) => list, GuildChannels: props => { shown.list = props; return null; },
-        VoiceConversation: props => { shown.view = props; return null; }, Conversation: props => { shown.text = props; return null; },
-        joinVoice: (...args) => joined.push(args), voice: { ...voiceOf(call), leaveIf(gone) { if (gone(place)) left.push(true); }, setCanStream: of => sharing.push(of(call?.place ?? place)) },
+        VoiceConversation: props => { shown.view = props; return null; }, StageConversation: props => { shown.stage = props; return null; }, Conversation: props => { shown.text = props; return null; },
+        joinVoice: (...args) => joined.push(args), voice: { ...voiceOf(call), leaveIf(gone) { if (gone(place)) left.push(true); }, setCanStream: of => sharing.push(of(call?.place ?? place)), setStage: of => stages.push(of(call?.place ?? place)) },
         onReturnToCall: run => { onReturn = run; return () => {}; }, takeReturn: () => undefined,
         createDirectoryRefresh: (_source, _load, apply) => ({ refresh: () => apply(directory(), directory()), stop() {} }), reconcileDirectory: (_started, _server, next) => next
     });
     ui.render(Session, { reads: new Map(), address: "host.test", accountId: "1", sidebar: {}, session: session ? visit : undefined });
     return {
-        ui, shown, joined, left, sharing, back: target => onReturn(target), offer(value) { offered = value; shown.view.room.refreshDirectory.current(); },
+        ui, shown, joined, left, sharing, stages, back: target => onReturn(target), offer(value) { offered = value; shown.view.room.refreshDirectory.current(); },
         async click(id) { shown.list.select(shown.list.channels.find(channel => channel.id === id)); await ui.settle(); }
     };
 }
@@ -180,4 +180,32 @@ test("the channel's view offers what is possible and says what is not", () => {
     const ended = show({ call: inCall({ phase: "idle", ended: "full", participants: new Map() }) });
     assert.match(ended.text, /This voice channel is full/);
     assert.ok(ended.join);
+});
+
+test("a click on a stage joins its audience, and the buttons follow the rights there", async () => {
+    const hall = { id: "hall", name: "hall", type: "stage", topic: "", category: "Talk", canConnect: true, canRequestToSpeak: true, canModerateStage: false };
+    const general = { ...room("general"), type: "text" };
+    const view = openCommunity({ channels: [hall, { ...hall, id: "closed", canConnect: false }, general] });
+    await view.ui.settle();
+    await view.click("hall");
+    assert.equal(view.shown.stage.room.channel.id, "hall");
+    assert.deepEqual(view.joined.map(([{ channelId, stage }, seat]) => [channelId, { ...stage }, seat]), [["hall", { canAsk: true, canModerate: false }, "listen"]]);
+    await view.click("closed");
+    assert.equal(view.joined.length, 1);
+    // A host that has no stages any more, or never had.
+    const without = openCommunity({ stageChannels: null, channels: [hall, general] });
+    await without.ui.settle();
+    await without.click("hall");
+    assert.deepEqual(without.joined, []);
+    const during = { ...place, channelId: "hall" };
+    for (const [changes, expected] of [[{ canModerateStage: true }, { canAsk: true, canModerate: true }], [{ canRequestToSpeak: false }, { canAsk: false, canModerate: false }]]) {
+        const running = openCommunity({ call: inCall({ place: during }), channels: [{ ...hall, ...changes }, general] });
+        await running.ui.settle();
+        assert.deepEqual({ ...running.stages.at(-1) }, expected);
+    }
+    for (const other of [{ address: "second.test" }, { accountId: "2" }, { channelId: "gone" }]) {
+        const running = openCommunity({ call: inCall({ place: { ...during, ...other } }), channels: [hall, general] });
+        await running.ui.settle();
+        assert.equal(running.stages.at(-1), undefined);
+    }
 });

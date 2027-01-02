@@ -20,6 +20,8 @@ export const channelPermissions = [
     { bit: 20n, name: "Connect", detail: "Join voice channels." },
     { bit: 21n, name: "Speak", detail: "Talk in voice channels." },
     { bit: 9n, name: "Video", detail: "Share a camera or screen in voice channels." },
+    { bit: 32n, name: "Request to Speak", detail: "Raise a hand in stage channels." },
+    { bit: 22n, name: "Mute Members", detail: "Speak in stage channels, and decide who else does. Voice channels don’t use it yet." },
     { bit: 44n, name: "Create Events", detail: "Create events, and change or cancel one's own." },
     { bit: 33n, name: "Manage Events", detail: "Change or cancel events by other members." }
 ] as const;

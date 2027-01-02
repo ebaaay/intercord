@@ -150,7 +150,11 @@ fn voice_admission_checks_one_snapshot() {
         port.reject(admit(seed, channel, "listen"), "denied");
     }
     port.reject(admit("va-speaker", "bad/id", "listen"), "invalid");
-    port.reject(admit("va-speaker", "voice", "speak"), "invalid");
+    port.reject(admit("va-speaker", "voice", "stage"), "invalid");
+    // The seats of a stage are none of a voice channel, also for the owner.
+    for seat in ["ask", "speak", "moderate"] {
+        port.reject(admit("va-owner", "voice", seat), "denied");
+    }
     port.reject(admit("va-unknown", "voice", "listen"), "unauthorized");
 
     // Ownership that names another generation of the same member does not give

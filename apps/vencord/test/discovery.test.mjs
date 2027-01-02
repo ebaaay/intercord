@@ -135,3 +135,12 @@ test("only the exact second capability beside the first counts as camera and scr
         ...[null, [], { ...voiceChatV2, version: 1 }, { ...voiceChatV2, camera: false }, { ...voiceChatV2, screen: 1 }, { ...voiceChatV2, encryption: "e2ee" }, { ...voiceChatV2, more: 1 }]
             .map(wrong => ({ voiceChat, voiceChatV2: wrong }))]) assert.equal(parseVoiceChatV2Capability(doc), undefined);
 });
+
+test("stages need their exact capability and the number of the community on Discord's routes", async () => {
+    const { parseStageChannels } = await import("../plugin/protocol.ts");
+    const stageChannels = { version: 1 }, memberDiscordApi = { version: 1, guildId: "81" };
+    assert.deepEqual(parseStageChannels({ stageChannels, memberDiscordApi }), { version: 1, guildId: "81" });
+    for (const doc of [{}, { stageChannels }, { memberDiscordApi }, { stageChannels: { version: 2 }, memberDiscordApi }, { stageChannels: { version: 1, more: 1 }, memberDiscordApi },
+        { stageChannels: true, memberDiscordApi }, { stageChannels, memberDiscordApi: { version: 2, guildId: "81" } }, { stageChannels, memberDiscordApi: { version: 1, guildId: "081" } }])
+        assert.equal(parseStageChannels(doc), undefined);
+});

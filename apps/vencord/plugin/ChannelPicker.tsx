@@ -6,8 +6,9 @@ import type { Channel } from "./chat";
 import { discordText } from "./discordText";
 import { sections } from "./GuildChannels";
 import type { Directory } from "./room";
+import { nameMark } from "./stageScreen";
 
-export const channelName = ({ name, type }: Pick<Channel, "name" | "type">) => (type === "voice" ? "" : "#") + name;
+export const channelName = ({ name, type }: Pick<Channel, "name" | "type">) => nameMark(type) + name;
 
 export function ChannelPicker({ label, server, value, disabled, onChange, note }: {
     label: string; server: Directory; value: string[]; disabled: boolean;

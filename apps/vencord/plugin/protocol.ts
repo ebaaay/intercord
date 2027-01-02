@@ -138,6 +138,15 @@ export function parseVoiceChatV2Capability(doc: unknown): VoiceChatV2Capability 
     return { version: 2, transport: "sfu", encryption: "dtls-srtp", camera: true, screen: true };
 }
 
+/** Stages are beside voice calls, and their requests need the number that the host has on Discord's routes. */
+export function parseStageChannels(doc: unknown): { version: 1; guildId: string; } | undefined {
+    if (!record(doc) || !record(doc.stageChannels) || !record(doc.memberDiscordApi)) return undefined;
+    const { guildId, version } = doc.memberDiscordApi;
+    if (doc.stageChannels.version !== 1 || Object.keys(doc.stageChannels).length !== 1 || version !== 1 ||
+        typeof guildId !== "string" || !/^[1-9][0-9]{0,19}$/.test(guildId)) return undefined;
+    return { version: 1, guildId };
+}
+
 export interface MembershipCapability { version: 1; direct: boolean; }
 
 export function parseMembership(doc: unknown): MembershipCapability | undefined {

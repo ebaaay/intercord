@@ -485,6 +485,7 @@ impl Community {
                     | roles::SEND_MESSAGES_IN_THREADS
                     | roles::CONNECT
                     | roles::SPEAK
+                    | roles::REQUEST_TO_SPEAK
                     | roles::STREAM,
             }],
             assignments: vec![],
@@ -921,8 +922,11 @@ mod tests {
         assert_eq!(survey.verdict(), Verdict::Sound);
         // The upgrade has nothing left to grant.
         for permission in [roles::ATTACH_FILES, roles::EMBED_LINKS] {
-            assert!(!roles::grant_to_senders(&mut config.clone(), permission));
+            let (mut config, beside) = (config.clone(), roles::SEND_MESSAGES);
+            assert!(!roles::grant_beside(&mut config, beside, permission));
         }
+        let (mut config, more) = (config.clone(), roles::REQUEST_TO_SPEAK);
+        assert!(!roles::grant_beside(&mut config, roles::CONNECT, more));
     }
 
     #[test]

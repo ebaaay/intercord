@@ -14,7 +14,7 @@ defmodule Intercord.Gateway.Member.ChannelSettings do
   import MemberGateway, only: [bearer: 1, body: 1]
 
   @prefix "/channel-settings"
-  @types ~w(category text announcement forum voice)
+  @types ~w(category text announcement forum voice stage)
   @convertible ~w(text announcement)
   @max_name 100
   @max_topic 1024

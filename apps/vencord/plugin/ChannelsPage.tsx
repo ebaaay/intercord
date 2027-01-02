@@ -16,11 +16,12 @@ import {
 } from "./membershipChannelEditor";
 import type { Directory } from "./room";
 import { SettingsForm, type SettingsPageProps, StatusBox, useReport, useSettingsStatus } from "./SettingsParts";
+import { hasCalls } from "./stageScreen";
 
 type View = { page: "list"; } | { page: "create"; parent: string | null; } | { page: "edit" | "delete" | "permissions"; id: string; };
 
 const typeNames: Record<ChannelType, string> = {
-    text: "Text", announcement: "Announcement", voice: "Voice", forum: "Forum", category: "Category"
+    text: "Text", announcement: "Announcement", voice: "Voice", stage: "Stage", forum: "Forum", category: "Category"
 };
 const what = (type: ChannelType | undefined) => type === "category" ? "category" : "channel";
 
@@ -237,7 +238,7 @@ function CreateChannel({ session, source, server, guard, onSaved, parent: start,
         <h2>Create a channel or category</h2>
         <label className="ic-settings-field">Type
             <select value={type} disabled={readOnly} onChange={event => setType(event.currentTarget.value as ChannelType)}>
-                {(Object.keys(typeNames) as ChannelType[]).map(key => <option key={key} value={key}>{typeNames[key]}</option>)}
+                {(Object.keys(typeNames) as ChannelType[]).filter(key => key !== "stage" || server.stageChannels).map(key => <option key={key} value={key}>{typeNames[key]}</option>)}
             </select>
         </label>
         <TextField id="ic-channel-name" label="Name" value={name} max={MAX_CHANNEL_NAME} problem={name || touched ? problem : undefined}
@@ -405,7 +406,7 @@ function EditChannel({ session, server, guard, onSaved, id, back, go }: StepProp
                 description={"Only people who may manage messages can post in it. Everyone who sees it can read." + (closed ? " You are not one of them, so you can’t change this." : "")}
                 disabled={readOnly || closed}
                 value={draft.announcement} onChange={announcement => edit({ announcement })} />}
-            {base.type !== "category" && base.type !== "voice" && <label className="ic-settings-field">Slowmode
+            {base.type !== "category" && !hasCalls(base.type) && <label className="ic-settings-field">Slowmode
                 <select value={draft.slowmode} disabled={readOnly} onChange={event => edit({ slowmode: Number(event.currentTarget.value) })}>
                     {!slowmodes.some(([seconds]) => seconds === draft.slowmode) && <option value={draft.slowmode}>{draft.slowmode} seconds</option>}
                     {slowmodes.map(([seconds, label]) => <option key={seconds} value={seconds}>{label}</option>)}
@@ -431,7 +432,8 @@ export function lossText(channel: StoredChannel, server: Directory) {
             return inside
                 ? `The ${inside === 1 ? "channel" : `${inside} channels`} in it will stay, without a category, and with the same permissions. So will any that you can’t see.`
                 : "You see no channel in it. If there are any, they stay, without a category, and with the same permissions.";
-        case "voice": return "Everyone in it is disconnected.";
+        case "voice":
+        case "stage": return "Everyone in it is disconnected.";
         case "forum": return "Nobody will be able to read its posts and replies again.";
         default: return "Nobody will be able to read its messages and files again.";
     }

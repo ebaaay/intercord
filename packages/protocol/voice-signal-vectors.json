@@ -1,6 +1,6 @@
 {
   "about": "Voice signaling frames for the client and gateway decoders. <<text*3>> in a frame means text three times, and {i} inside it is the two-digit index. Both suites hash the results they got. After a change, copy the hash that both suites print into digest.",
-  "digest": "d7ddeab007491debd112bdb563e7ac95625d3e7cc4d212df6e706f18013a72b5",
+  "digest": "e18c1ecb3a2552c415dc18d579f86759bec4a04baaca7a5e35b39770b7a06204",
   "resume": [
     {"name":"same sign-in with renewed bearer","changes":{},"outcome":"resume"},
     {"name":"replaced bearer within overlap","changes":{"bearer_until":1001},"outcome":"resume"},
@@ -653,7 +653,19 @@
     {"name":"answer with control character 000c","from":"gateway","seq":1,"ok":false,"frame":"{\"version\":1,\"seq\":1,\"type\":\"answer\",\"sdp\":\"a\\u000c\"}"},
     {"name":"answer with control character 000e","from":"gateway","seq":1,"ok":false,"frame":"{\"version\":1,\"seq\":1,\"type\":\"answer\",\"sdp\":\"a\\u000e\"}"},
     {"name":"answer with control character 001f","from":"gateway","seq":1,"ok":false,"frame":"{\"version\":1,\"seq\":1,\"type\":\"answer\",\"sdp\":\"a\\u001f\"}"},
-    {"name":"answer with a space only","from":"gateway","seq":1,"ok":true,"frame":"{\"version\":1,\"seq\":1,\"type\":\"answer\",\"sdp\":\" \"}"}
+    {"name":"answer with a space only","from":"gateway","seq":1,"ok":true,"frame":"{\"version\":1,\"seq\":1,\"type\":\"answer\",\"sdp\":\" \"}"},
+    {"name":"stage with nobody waiting","from":"gateway","seq":1,"ok":true,"frame":"{\"version\":1,\"seq\":1,\"type\":\"stage\",\"hands\":[],\"invited\":[]}"},
+    {"name":"stage with a hand","from":"gateway","seq":1,"ok":true,"frame":"{\"version\":1,\"seq\":1,\"type\":\"stage\",\"hands\":[\"m_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaA\"],\"invited\":[]}"},
+    {"name":"stage with an invitation","from":"gateway","seq":1,"ok":true,"frame":"{\"version\":1,\"seq\":1,\"type\":\"stage\",\"hands\":[\"m_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbA\"],\"invited\":[\"m_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaA\"]}"},
+    {"name":"stage from the client","from":"client","seq":1,"ok":false,"frame":"{\"version\":1,\"seq\":1,\"type\":\"stage\",\"hands\":[],\"invited\":[]}"},
+    {"name":"stage with somebody twice","from":"gateway","seq":1,"ok":false,"frame":"{\"version\":1,\"seq\":1,\"type\":\"stage\",\"hands\":[\"m_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaA\",\"m_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaA\"],\"invited\":[]}"},
+    {"name":"stage with a hand of somebody invited","from":"gateway","seq":1,"ok":false,"frame":"{\"version\":1,\"seq\":1,\"type\":\"stage\",\"hands\":[\"m_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaA\"],\"invited\":[\"m_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaA\"]}"},
+    {"name":"stage with a wrong member","from":"gateway","seq":1,"ok":false,"frame":"{\"version\":1,\"seq\":1,\"type\":\"stage\",\"hands\":[\"ann\"],\"invited\":[]}"},
+    {"name":"stage without invitations","from":"gateway","seq":1,"ok":false,"frame":"{\"version\":1,\"seq\":1,\"type\":\"stage\",\"hands\":[]}"},
+    {"name":"stage with null","from":"gateway","seq":1,"ok":false,"frame":"{\"version\":1,\"seq\":1,\"type\":\"stage\",\"hands\":null,\"invited\":[]}"},
+    {"name":"stage with more","from":"gateway","seq":1,"ok":false,"frame":"{\"version\":1,\"seq\":1,\"type\":\"stage\",\"hands\":[],\"invited\":[],\"speakers\":[]}"},
+    {"name":"stage with 64 hands","from":"gateway","seq":1,"ok":true,"frame":"{\"version\":1,\"seq\":1,\"type\":\"stage\",\"hands\":[<<\"m_{i}AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",*63>>\"m_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaA\"],\"invited\":[]}"},
+    {"name":"stage with 65 hands","from":"gateway","seq":1,"ok":false,"frame":"{\"version\":1,\"seq\":1,\"type\":\"stage\",\"hands\":[<<\"m_{i}AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",*64>>\"m_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaA\"],\"invited\":[]}"}
   ],
   "streams": [
     {"name":"a whole client session","from":"client","accepted":8,"frames":["{\"version\":1,\"seq\":1,\"type\":\"join\",\"channel_id\":\"voice-1\",\"seat\":\"listen\",\"muted\":true,\"deafened\":false,\"takeover\":false,\"resume\":false}","{\"version\":1,\"seq\":2,\"type\":\"mute\",\"muted\":true}","{\"version\":1,\"seq\":3,\"type\":\"offer\",\"sdp\":\"v=0\\r\\n\"}","{\"version\":1,\"seq\":4,\"type\":\"candidate\",\"candidate\":\"candidate:1 1 udp 2130706431 192.0.2.1 50000 typ relay raddr 0.0.0.0 rport 0\",\"sdp_mid\":\"0\",\"sdp_mline_index\":0}","{\"version\":1,\"seq\":5,\"type\":\"deafen\",\"deafened\":true}","{\"version\":1,\"seq\":6,\"type\":\"renew\"}","{\"version\":1,\"seq\":7,\"type\":\"offer\",\"sdp\":\"v=0\\r\\n\"}","{\"version\":1,\"seq\":8,\"type\":\"leave\"}"]},

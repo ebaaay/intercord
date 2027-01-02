@@ -126,7 +126,7 @@ export function createOnboarding({ stop, currentMember, send }: FeatureSession) 
 // The number that Discord's routes of a host have for a channel. Every host makes
 // it in this way from the channel's ID, which docs/onboarding.md promises. The
 // directory of members has only the ID.
-const numberOf = (origin: string, community: string, kind: string, id: string) => {
+export const numberOf = (origin: string, community: string, kind: string, id: string) => {
     const digest = createHash("sha256").update(JSON.stringify(["intercord-id-v1", origin, community, kind, id])).digest();
     return String((digest.readBigUInt64BE() >> 4n) + 1n);
 };

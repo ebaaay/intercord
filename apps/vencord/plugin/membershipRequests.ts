@@ -14,6 +14,7 @@ import { readStateRequests } from "./membershipReadState";
 import { roleRequests } from "./membershipRoles";
 import { searchRequests } from "./membershipSearch";
 import { settingsRequests } from "./membershipSettings";
+import { stageRequests } from "./membershipStage";
 
 // Every request that can carry a member's bearer, by feature. The core adds
 // only sign-out, leave, session renewal and the live socket. A feature can send its own row only.
@@ -34,7 +35,8 @@ export const memberRequests = Object.freeze({
     readState: readStateRequests,
     roles: roleRequests,
     search: searchRequests,
-    settings: settingsRequests
+    settings: settingsRequests,
+    stage: stageRequests
 } satisfies Record<string, readonly RequestRule[]>);
 
 // The rows open to the general chat client (chat.ts). The others can be sent

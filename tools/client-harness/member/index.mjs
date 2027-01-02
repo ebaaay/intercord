@@ -33,6 +33,7 @@ export const required = [
   "member-voice",
   "member-link-cards",
   "member-pictures",
+  "member-stage",
   "discord-return",
   "accessibility"
 ];

@@ -11,6 +11,7 @@ import { discordText } from "./discordText";
 import type { EmojiView } from "./emojiList";
 import type { Question, Setup } from "./onboarding";
 import { choose, listOf, unanswered } from "./onboardingState";
+import { nameMark } from "./stageScreen";
 
 interface Props {
     name: string;
@@ -81,7 +82,7 @@ export function JoiningQuestions({ name, setup, channels, emoji, start, keep, fi
             <h2 id="ic-joining-title" ref={title} tabIndex={-1}><bdi>{question ? question.title : discordText("jHytat", "You're all set!")}</bdi></h2>
             {question ? <AnswerCards key={question.id} question={question} chosen={chosen} view={emoji} labelledBy="ic-joining-title" choose={pick} /> : <>
                 <p>These channels will be in your channel list. You can change them later under {discordText("h9mGOP", "Channels & Roles")}.</p>
-                <ul className="ic-joining-channels" aria-label="Your channels">{shown.map(channel => <li key={channel.id}><bdi>{channel.type === "voice" ? "" : "#"}{channel.name}</bdi></li>)}</ul>
+                <ul className="ic-joining-channels" aria-label="Your channels">{shown.map(channel => <li key={channel.id}><bdi>{nameMark(channel.type)}{channel.name}</bdi></li>)}</ul>
             </>}
             <div role="alert" className="ic-settings-problem">{problem}</div>
             <div className="ic-joining-buttons">

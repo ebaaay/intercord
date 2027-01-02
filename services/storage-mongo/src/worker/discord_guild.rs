@@ -264,6 +264,7 @@ fn channel_row(
         "voice" => 2,
         "category" => 4,
         "announcement" => 5,
+        "stage" => 13,
         "forum" => 15,
         _ => return Err(corrupt()),
     };

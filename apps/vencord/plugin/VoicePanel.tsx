@@ -4,6 +4,7 @@ import { findExportedComponentLazy } from "@webpack";
 import { useLayoutEffect } from "@webpack/common";
 
 import { PictureControls } from "./PictureControls";
+import { StageControls } from "./StageControls";
 import { voice } from "./voice";
 import { Control } from "./VoiceControl";
 import { panelShown, useVoiceCall } from "./voiceJoin";
@@ -25,7 +26,7 @@ export const voicePanelPatch = {
 };
 
 /** Mute, deafen and disconnect, for the panel and for the channel's own view. */
-export function VoiceControls({ muted, deafened, listening }: { muted: boolean; deafened: boolean; listening: boolean; }) {
+export function VoiceControls({ muted, deafened, listening, stage }: { muted: boolean; deafened: boolean; listening: boolean; stage?: boolean; }) {
     if (!voice) return null;
     const call = voice;
     const silent = soundsMuted({ muted, deafened });
@@ -38,7 +39,7 @@ export function VoiceControls({ muted, deafened, listening }: { muted: boolean; 
         <Control label={deafened ? "Undeafen" : "Deafen"} pressed={deafened} onClick={() => toggleDeafened(call)}>
             <Headphones size="sm" color="currentColor" aria-hidden />
         </Control>
-        <Control label="Disconnect" danger onClick={() => call.leave()}>
+        <Control label={stage ? "Leave Quietly" : "Disconnect"} danger onClick={() => call.leave()}>
             {/* Discord loads its own only with a server. */}
             <svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18">
                 <path fill="currentColor" d="M2 12.5c5.5-5.3 14.5-5.3 20 0l-2.6 3.3-4.1-1.8v-2.6a12 12 0 0 0-6.6 0V14l-4.1 1.8z" />
@@ -67,9 +68,9 @@ export function VoicePanel() {
         {phase === "idle"
             ? <button type="button" className="ic-voice-dismiss" onClick={() => voice?.leave()}>Dismiss</button>
             : <>
-                <p className="ic-voice-note">{hostHears}{seat === "listen" && " You can only listen here."}</p>
-                <PictureControls call={call} />
-                <VoiceControls muted={muted} deafened={deafened} listening={seat === "listen"} />
+                <p className="ic-voice-note">{hostHears}{seat === "listen" && !place.stage && " You can only listen here."}</p>
+                {place.stage ? <StageControls call={call} /> : <PictureControls call={call} />}
+                <VoiceControls muted={muted} deafened={deafened} listening={seat === "listen"} stage={!!place.stage} />
             </>}
     </section>;
 }

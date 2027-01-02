@@ -196,6 +196,14 @@ const steps = {
             assert.equal(await reaches(community, "GET " + path.replace("123", "0123")), 404);
             assert.equal(await reaches(community, "GET " + path.replace("onb", "%6Fnb")), 404);
         }
+        for (const user of ["@me", "7"]) {
+            const path = "/api/v10/guilds/123/voice-states/" + user;
+            assert.equal(await reaches(community, "PATCH " + path), "community");
+            assert.equal(await reaches(signIn, "PATCH " + path), 404);
+            for (const line of ["GET " + path, "POST " + path, "DELETE " + path, "PATCH " + path + "?a=1", "PATCH " + path + "/", "PATCH " + path.replace("123", "0123")])
+                assert.equal(await reaches(community, line), 404, line);
+        }
+        for (const wrong of ["", "/", "/@them", "/07", "/%40me"]) assert.equal(await reaches(community, "PATCH /api/v10/guilds/123/voice-states" + wrong), 404);
         for (const path of ["/api/v10/guilds/123", "/api/v10/channels/123/messages?limit=4&before=7"]) {
             assert.equal(await reaches(community, "GET " + path), "community");
             assert.equal(s.seen.at(-1), "community GET " + path);

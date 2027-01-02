@@ -1,3 +1,4 @@
+import type { StageState } from "./stageCall";
 import type { VoicePlayback } from "./voiceAudio";
 import type { PictureSeat, PictureSource, VoiceClosedReason, VoiceParticipant, VoiceParticipantV2, VoiceSeat, VoiceSignals, VoiceSignalsV2, VoiceTurn, VoiceVersion } from "./voiceSignal";
 
@@ -57,6 +58,12 @@ export interface VoiceSnapshot {
     returning: boolean;
     participants: ReadonlyMap<string, Participant>;
     speaking: ReadonlySet<string>;
+    /** In a stage: who wants to speak, and who may. */
+    stage?: StageState;
+    /** The member is changing between the audience and the speakers, and hears nothing meanwhile. */
+    moving?: true;
+    /** Why they are in the audience again without having asked for it. */
+    sentBack?: VoiceEnd;
     /** Why the last call ended, or why the next try waits. */
     ended?: VoiceEnd;
     error?: unknown;

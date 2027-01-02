@@ -38,6 +38,10 @@ defmodule Intercord.Gateway.VoiceLeases do
       {:voice_cancel, %{scope: scope, target: :seats | :community, reason: reason,
                         seats: [%{seat_id: id, expires_at: ms}]}}
 
+  In a stage nobody gets a seat that speaks without a permission. `VoiceFloor` has the
+  rules about it, and its data is here beside the seats. Each subscriber also gets
+  `{:voice_floor, channel, %{hands: [member], invited: [member]}}` after a change.
+
   After a change of rights `review/3` marks the seats that it may concern. The worker
   is asked about them in a process of its own. A seat without an answer ends here when
   its time is over, whatever became of that process or of whoever made the change.
@@ -50,7 +54,7 @@ defmodule Intercord.Gateway.VoiceLeases do
 
   use GenServer
 
-  alias Intercord.Gateway.VoiceReview
+  alias Intercord.Gateway.{VoiceFloor, VoiceReview}
 
   @ttl_ms 60_000
   # Longer than a worker request can take. A later answer is refused.
@@ -82,7 +86,7 @@ defmodule Intercord.Gateway.VoiceLeases do
   def start_link(_opts) do
     GenServer.start_link(
       __MODULE__,
-      %{leases: %{}, reservations: %{}, subscribers: %{}, transfers: %{}, first: %{}, reviewers: %{}, turn: 0, gone: %{}, lost: %{}},
+      %{leases: %{}, reservations: %{}, subscribers: %{}, transfers: %{}, first: %{}, reviewers: %{}, turn: 0, gone: %{}, lost: %{}, floor: VoiceFloor.new()},
       name: __MODULE__
     )
   end
@@ -107,6 +111,9 @@ defmodule Intercord.Gateway.VoiceLeases do
   second sender of a source in a room is `:full`. The answer is `{:error, :no_call}`
   without a voice seat. When nobody sends that source, it is `{:error, :lost}` if the last
   picture was lost a moment ago, and otherwise `{:error, :no_picture}`.
+
+  In a stage `seat` has `stage: true`, and one that speaks also the `right` that the
+  worker has checked. Without a free permission for it the answer is `{:error, :denied}`.
   """
   def admit(reservation, seat, now \\ System.system_time(:millisecond)) do
     call({:admit, reservation, seat, now})
@@ -114,6 +121,20 @@ defmodule Intercord.Gateway.VoiceLeases do
 
   @doc "Give up a reservation the worker did not admit."
   def release(reservation), do: call({:release, reservation})
+
+  @doc """
+  One step on a stage, see `VoiceFloor.step/6`. `who` has the `member` and `generation` of
+  the worker's answer, and `reservation` is from before the question. So a change of rights
+  in between makes the answer worthless, and this returns `{:error, :revoked}`. Otherwise
+  `{:ok, ended?}`, where `ended?` says that a seat that spoke has ended.
+  """
+  def floor(reservation, channel, who, step), do: call({:floor, reservation, channel, who, step})
+
+  @doc "Who has invited this sign-in to speak, or nil."
+  def invited_by(scope, channel, session, who), do: call({:invited_by, scope, channel, session, who})
+
+  @doc "By which right this sign-in may speak in a stage now, or nil. See `VoiceFloor.right/6`."
+  def speaks_by(scope, channel, session, member), do: call({:speaks_by, scope, channel, session, member})
 
   def lookup(scope, token, session, now \\ System.system_time(:millisecond)) do
     call({:lookup, scope, token, session, now})
@@ -235,7 +256,7 @@ defmodule Intercord.Gateway.VoiceLeases do
 
     turn = state.turn + 1
     ask = fn {_, token, %{check: check}}, leases -> put_in(leases[token].check, %{asked: due(check), since: nil, turn: turn}) end
-    seats = for {_, token, lease} <- batch, do: {token, Map.take(lease, [:member, :generation, :channel, :seat])}
+    seats = for {_, token, lease} <- batch, do: {token, lease |> Map.take([:member, :generation, :channel]) |> Map.put(:seat, lease[:right] || lease.seat)}
     due = batch |> Enum.map(fn {{_, due}, _, _} -> due end) |> Enum.min(fn -> nil end)
     {:reply, {:ok, seats, due}, %{state | leases: Enum.reduce(batch, state.leases, ask), turn: turn}}
   end
@@ -272,6 +293,39 @@ defmodule Intercord.Gateway.VoiceLeases do
     end
   end
 
+  def handle_call({:floor, reservation, channel, who, step}, _from, state) do
+    now = System.system_time(:millisecond)
+    {entry, state} = pop_in(state, [:reservations, reservation])
+
+    if is_nil(entry) or entry.expires_at <= now do
+      {:reply, {:error, :revoked}, state}
+    else
+      room = {entry.scope, channel}
+
+      case VoiceFloor.step(state.floor, state.leases, room, Map.put(who, :session, entry.session), step, now) do
+        {:ok, floor, ended} ->
+          Process.send_after(self(), {:floor, entry.scope}, VoiceFloor.max_wait() + 10)
+          # The permission is gone before the seat ends.
+          state = change_floor(state, floor)
+          {:reply, {:ok, ended != []}, Enum.reduce(ended, state, &end_lease(&2, &1, :authority))}
+
+        {:error, _} = error ->
+          {:reply, error, state}
+      end
+    end
+  end
+
+  def handle_call({:invited_by, scope, channel, session, who}, _from, state) do
+    now = System.system_time(:millisecond)
+    who = Map.put(who, :session, first(state, scope, session, now))
+    {:reply, VoiceFloor.invited_by(state.floor, state.leases, {scope, channel}, who, now), state}
+  end
+
+  def handle_call({:speaks_by, scope, channel, session, member}, _from, state) do
+    now = System.system_time(:millisecond)
+    {:reply, VoiceFloor.right(state.floor, state.leases, {scope, channel}, member, first(state, scope, session, now), now), state}
+  end
+
   def handle_call({:release, reservation}, _from, state) do
     {_, state} = pop_in(state, [:reservations, reservation])
     {:reply, :ok, state}
@@ -302,6 +356,10 @@ defmodule Intercord.Gateway.VoiceLeases do
 
       request[:takeover] != true and Enum.any?(earlier, fn {_, lease} -> lease.session != entry.session end) ->
         {:reply, {:error, :replaced}, state}
+
+      seat == "publish" and is_map_key(request, :stage) and
+          not VoiceFloor.free?(state.floor, state.leases, {entry.scope, channel}, %{member: member, generation: generation, session: entry.session}, request[:right], now) ->
+        {:reply, {:error, :denied}, state}
 
       picture?(request) and not in_call?(others, %{member: member, generation: generation, channel: channel, session: entry.session}) ->
         {:reply, {:error, :no_call}, state}
@@ -337,6 +395,13 @@ defmodule Intercord.Gateway.VoiceLeases do
       }
 
       lease = if picture?(request), do: Map.put(lease, :source, request.source), else: lease
+      # In a stage the right is what a renewal and a review ask about.
+      lease = Map.merge(lease, Map.take(request, [:stage, :right]))
+
+      state =
+        if seat == "publish" and is_map_key(request, :stage),
+          do: %{state | floor: VoiceFloor.take(state.floor, {entry.scope, channel}, member, token)},
+          else: state
 
       Process.send_after(self(), {:expire, token}, lease.expires_at - now)
       {:reply, {:ok, Map.put(lease, :token, token)}, put_in(state.leases[token], lease)}
@@ -475,6 +540,10 @@ defmodule Intercord.Gateway.VoiceLeases do
     now = monotonic()
     {:noreply, end_leases(state, scope, :authority, fn {_, %{check: check}} -> check != nil and due(check) <= now end)}
   end
+
+  # A seat has ended, or the time of an invitation or a permission.
+  def handle_info({:floor, _}, state),
+    do: {:noreply, change_floor(state, VoiceFloor.prune(state.floor, state.leases, System.system_time(:millisecond)))}
 
   def handle_info({:reviewer, scope}, state), do: {:noreply, start_reviewer(state, scope)}
 
@@ -639,10 +708,24 @@ defmodule Intercord.Gateway.VoiceLeases do
     notify(%{state | leases: Map.new(leases)}, scope, :community, :authority, ended)
   end
 
+  defp change_floor(%{floor: floor} = state, floor), do: state
+
+  defp change_floor(%{floor: before} = state, floor) do
+    for {scope, channel} = room <- Map.keys(Map.merge(before, floor)),
+        view = VoiceFloor.view(floor, room),
+        view != VoiceFloor.view(before, room),
+        {_, {^scope, pid}} <- state.subscribers,
+        do: send(pid, {:voice_floor, channel, view})
+
+    %{state | floor: floor}
+  end
+
   # Remembers who had a seat until no grant of it can be valid any more.
   defp notify(state, scope, target, reason, ended) do
     event = %{scope: scope, target: target, reason: reason, seats: seats(ended)}
     for {_, {^scope, pid}} <- state.subscribers, do: send(pid, {:voice_cancel, event})
+    # After the step that ended them, which may just be putting another seat in their place.
+    if state.floor != VoiceFloor.new(), do: send(self(), {:floor, scope})
     now = System.system_time(:millisecond)
     gone = Map.filter(state.gone, fn {_, until} -> until > now end)
     # An earlier seat may have had a later end than the one that replaced it.

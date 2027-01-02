@@ -17,6 +17,7 @@ defmodule Intercord.Gateway.VoiceCalls do
 
   A view is `%{people: %{member => %{muted, deafened, slot, camera, screen}}, speaking: [member]}`.
   It leaves out a speaker whose slot is not known yet. The last two say who shows a picture.
+  In a stage it also has `floor`, as `VoiceFloor.view/2` returns it.
 
   A camera or screen, sent or watched, has a seat and a client process of its own, with
   the same life as a voice seat. Its client learns nothing about the room. `VoiceLeases`
@@ -30,7 +31,7 @@ defmodule Intercord.Gateway.VoiceCalls do
 
   use GenServer
 
-  alias Intercord.Gateway.{VoiceGrant, VoiceLeases, VoiceResume, VoiceSfu, VoiceTurn}
+  alias Intercord.Gateway.{VoiceFloor, VoiceGrant, VoiceLeases, VoiceResume, VoiceSfu, VoiceTurn}
 
   # All calls share one queue to the SFU, so a client may not fill it with offers.
   @offer_gap 5_000
@@ -50,6 +51,8 @@ defmodule Intercord.Gateway.VoiceCalls do
   @least_session 2_000
   # How long to wait before a renewal is sent again that found no connection.
   @retry 1_000
+  # Steps on a stage: a hand, an invitation. A moderator may have many to decide about.
+  @steps {20, 1_000}
   # A relay ID stays with its member for longer than a relay can stay open.
   # Otherwise a member got past the limit for each ID by joining again and again.
   @relay_memory 900_000
@@ -86,9 +89,10 @@ defmodule Intercord.Gateway.VoiceCalls do
 
   @doc """
   Count one `:join` or `:resume` for a place. Call it before the worker is asked.
-  Returns `:ok`, or an error as `enter/4` does.
+  Returns `:ok`, or an error as `enter/4` does. `:step` counts one step on a stage for
+  the digest of a bearer.
   """
-  def spend(kind, place) when kind in [:join, :resume], do: call({:spend, kind, place})
+  def spend(kind, place) when kind in [:join, :resume, :step], do: call({:spend, kind, place})
 
   @doc "Whether the member has a seat there that still runs. An attempt that fails may not end it."
   def seat?(place), do: call({:seat?, place}) == true
@@ -140,6 +144,8 @@ defmodule Intercord.Gateway.VoiceCalls do
          members: %{},
          # The slot in which a listener hears a speaker, by their seat IDs.
          slots: %{},
+         # What `VoiceFloor.view/2` says of each stage.
+         floors: %{},
          # The relay ID of each member, and when it was last used.
          relays: %{},
          # When each budget is full again, which says everything about it.
@@ -259,6 +265,12 @@ defmodule Intercord.Gateway.VoiceCalls do
     {:noreply, Enum.reduce(ended, state, drop)}
   end
 
+  def handle_info({:voice_floor, channel, view}, state) do
+    nothing = VoiceFloor.view(VoiceFloor.new(), nil)
+    floors = if view == nothing, do: Map.delete(state.floors, channel), else: Map.put(state.floors, channel, view)
+    {:noreply, tell_room(%{state | floors: floors}, channel)}
+  end
+
   def handle_info({:voice_sfu, event}, state), do: {:noreply, sfu(event, state)}
   def handle_info({:extend, id}, state), do: {:noreply, extend(state, id)}
 
@@ -312,7 +324,7 @@ defmodule Intercord.Gateway.VoiceCalls do
   ## Entering
 
   defp refusal({:error, :revoked}), do: :authority
-  defp refusal({:error, reason}) when reason in [:replaced, :full], do: reason
+  defp refusal({:error, reason}) when reason in [:replaced, :full, :denied], do: reason
   # What the picture needs has just ended, so this is as if it had come a moment later.
   defp refusal({:error, reason}) when reason in [:no_call, :no_picture], do: :leave
   defp refusal({:error, :lost}), do: :lost
@@ -400,9 +412,10 @@ defmodule Intercord.Gateway.VoiceCalls do
   # The time at which the budget is full again is all there is to remember.
   defp count(state, key) do
     now = now()
-    full_at = max(Map.get(state.budgets, key, now), now) + @refill
+    {budget, refill} = if match?({:step, _}, key), do: @steps, else: {@budget, @refill}
+    full_at = max(Map.get(state.budgets, key, now), now) + refill
 
-    if full_at - now <= @budget * @refill,
+    if full_at - now <= budget * refill,
       do: {true, put_in(state.budgets[key], full_at)},
       else: {false, state}
   end
@@ -736,7 +749,11 @@ defmodule Intercord.Gateway.VoiceCalls do
     show = fn {member, entry} -> {member, Map.merge(entry, %{camera: {member, "camera"} in shows, screen: {member, "screen"} in shows})} end
     people = Map.new(open ++ waiting, show)
     speaking = for %{stage: :open, speaking: true, lease: %{member: member}} <- room, is_map_key(people, member), do: member
-    %{people: people, speaking: Enum.sort(speaking)}
+    view = %{people: people, speaking: Enum.sort(speaking)}
+
+    if is_map_key(state.seats[id].lease, :stage),
+      do: Map.put(view, :floor, Map.get(state.floors, channel) || VoiceFloor.view(VoiceFloor.new(), nil)),
+      else: view
   end
 
   defp entry(state, id, flags, lease) do

@@ -54,6 +54,7 @@ test("each action has its own sentence with names, and an unknown one is no erro
     const said = [
         [{ action: 1, targetId: null }, "Ann made changes to Retro Games"],
         [{ action: 10, targetId: "general", changes: [change("type", undefined, "forum")] }, "Ann created a forum channel #general"],
+        [{ action: 10, targetId: "talk", changes: [change("type", undefined, "stage")] }, "Ann created a stage channel Talk"],
         [{ action: 10, targetId: "talk", changes: [change("type", undefined, "constructor")] }, "Ann created a text channel Talk"],
         [{ action: 12, targetId: "gone", changes: [change("name", "old-news")] }, "Ann removed old-news"],
         [{ action: 14, targetId: "top" }, "Ann updated channel overrides for Top"],

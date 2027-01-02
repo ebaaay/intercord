@@ -297,7 +297,7 @@ test("what a newer host adds is ignored and never shown, granted or stored", asy
     // These fields are known, but this member has no right that comes with them.
     host.head.revision = 9;
     host.head.roles[0].permissions = "8";
-    host.head.channels.push({ id: "stage", name: "Stage", type: "stage", categoryId: "games", ...extra });
+    host.head.channels.push({ id: "board", name: "Board", type: "soundboard", categoryId: "games", ...extra });
     host.members = add(host.members);
     const { directory, state } = await readMemberDirectory(undefined, query => ({ ...host.answer(query ? query.slice(7) : undefined), ...extra }));
     assert.deepEqual(directory, plain);
@@ -478,4 +478,17 @@ test("the member list has one section for each hoisted role, highest first", asy
         return [title, count, Array.from(group.users, user => user.color)];
     });
     assert.deepEqual(groups, [["Blue", 1, ["#0000ff"]], ["Red", 1, ["#ff0000"]], ["Members", 2, ["", ""]]]);
+});
+
+test("a stage has three rights of its own, and each must be there", async () => {
+    const { host, read } = sample();
+    const stage = { id: "hall", name: "Hall", type: "stage", categoryId: null, topic: null, slowmode: 0, canConnect: true, canRequestToSpeak: false, canModerateStage: true };
+    const { channels } = host.head;
+    host.head.channels = [...channels, stage];
+    const { category, ...found } = (await read()).directory.channels.find(({ id }) => id === "hall");
+    assert.deepEqual(found, { id: "hall", name: "Hall", topic: "", type: "stage", canSend: false, canConnect: true, canRequestToSpeak: false, canModerateStage: true });
+    for (const name of ["canConnect", "canRequestToSpeak", "canModerateStage"]) for (const wrong of [undefined, 1]) {
+        host.head.channels = [...channels, { ...stage, [name]: wrong }];
+        await assert.rejects(read(), /Invalid member directory/, name);
+    }
 });

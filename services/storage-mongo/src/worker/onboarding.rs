@@ -143,7 +143,7 @@ pub(super) fn receipt(row: &Document) -> MongoResult<(i64, &str)> {
 fn open_to_everyone(config: &Config, channel: &Channel) -> Option<bool> {
     let needed = match channel.kind.as_str() {
         "category" => return None,
-        "voice" => roles::VIEW_CHANNEL,
+        "voice" | "stage" => roles::VIEW_CHANNEL,
         _ => roles::VIEW_CHANNEL | roles::READ_MESSAGE_HISTORY,
     };
     let bits = roles::channel_bits(config, None, None, &channel.id).unwrap_or(0);
