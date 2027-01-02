@@ -48,6 +48,7 @@ defmodule Intercord.Gateway.Application do
       ReadFeed,
       {Intercord.Gateway.UploadSlots, []},
       {Intercord.Gateway.SearchLimit, []},
+      Intercord.Gateway.BotAccess,
       Intercord.Gateway.CommunityIcon,
       NoticeTurns,
       UnreadFeed,

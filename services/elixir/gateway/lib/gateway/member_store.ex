@@ -7,7 +7,7 @@ defmodule Intercord.Gateway.MemberStore do
   use GenServer
   require Logger
 
-  alias Intercord.Gateway.WorkerLine
+  alias Intercord.Gateway.{MemberProof, WorkerLine}
   alias Intercord.Gateway.Member.AutoMod
 
   @timeout 5_000
@@ -104,6 +104,12 @@ defmodule Intercord.Gateway.MemberStore do
 
   @doc "Whether the worker keeps cards for links. `:unknown` as for pins."
   def link_previews?, do: :persistent_term.get({__MODULE__, :link_previews}, :unknown)
+
+  @doc """
+  The ID of the community on Discord's routes if the worker lets bots in, false if it
+  does not know them. `:unknown` as for pins.
+  """
+  def bots, do: :persistent_term.get({__MODULE__, :bots}, :unknown)
 
   def message_mentions?, do: :persistent_term.get({__MODULE__, :message_mentions}, :unknown)
   def mention_counts?, do: :persistent_term.get({__MODULE__, :mention_counts}, :unknown)
@@ -291,6 +297,7 @@ defmodule Intercord.Gateway.MemberStore do
     :persistent_term.erase({__MODULE__, :stickers})
     :persistent_term.erase({__MODULE__, :message_stickers})
     :persistent_term.erase({__MODULE__, :banner})
+    :persistent_term.erase({__MODULE__, :bots})
     Process.flag(:trap_exit, true)
     send(self(), :connect)
 
@@ -479,6 +486,7 @@ defmodule Intercord.Gateway.MemberStore do
         :persistent_term.put({__MODULE__, :stickers}, ping["stickers"] === 1)
         :persistent_term.put({__MODULE__, :message_stickers}, ping["messageStickers"] === 1)
         :persistent_term.put({__MODULE__, :banner}, ping["communityBanner"] === 1)
+        :persistent_term.put({__MODULE__, :bots}, bots(ping))
         {:noreply, next(%{state | deadlines: ping["deadlines"] == 1, told: nil})}
 
       _ ->
@@ -490,6 +498,11 @@ defmodule Intercord.Gateway.MemberStore do
     GenServer.reply(from, reply)
     {:noreply, next(state)}
   end
+
+  defp bots(%{"bots" => 1, "discordApi" => %{"version" => 1, "guildId" => guild}}),
+    do: if(MemberProof.snowflake?(guild), do: guild, else: false)
+
+  defp bots(_), do: false
 
   # Send the next command whose caller still waits.
   defp next(%{current: nil, port: port} = state) when port != nil do
@@ -590,6 +603,7 @@ defmodule Intercord.Gateway.MemberStore do
     :persistent_term.erase({__MODULE__, :stickers})
     :persistent_term.erase({__MODULE__, :message_stickers})
     :persistent_term.erase({__MODULE__, :banner})
+    :persistent_term.erase({__MODULE__, :bots})
     if state.port && Port.info(state.port), do: Port.close(state.port)
 
     state =

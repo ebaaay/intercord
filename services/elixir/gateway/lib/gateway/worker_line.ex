@@ -18,6 +18,8 @@ defmodule Intercord.Gateway.WorkerLine do
       third of what another lane gets.
     * `:unknown` for bearers that the worker has not named, with an eighth.
 
+  In each lane all bots together take the turns of one member, `:bots`.
+
   In each lane a member can have commands waiting as long as they are fewer than a
   sixteenth of the free places. That is 31 when nobody else waits and fewer when many
   do. Whoever has none waiting in a lane always gets a place there, so reads never
@@ -43,7 +45,7 @@ defmodule Intercord.Gateway.WorkerLine do
               ~w(icon_set role_icon_get role_icon_set search sticker_add sticker_get)
 
   @type lane :: :host | :short | :read | :long | :unknown
-  @type who :: {:member, String.t()} | {:session, String.t()} | {:host, String.t()} | :unknown | :anyone
+  @type who :: {:member, String.t()} | {:session, String.t()} | {:host, String.t()} | :unknown | :bots | :anyone
 
   @doc "The lane of a command, and in whose name it asks."
   @spec place(map) :: {lane, who}

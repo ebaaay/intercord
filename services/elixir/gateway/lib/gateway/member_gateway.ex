@@ -28,7 +28,8 @@ defmodule Intercord.Gateway.MemberGateway do
        Add the route to the tables in `test/member/changes_test.exs`.
     5. Add the first path segment to `feature/1` below.
        Add the module to the `alias` list above it. Keep member routes below
-       the community path. `DiscordApi` owns the `/api/v10` namespace.
+       the community path. `DiscordApi` owns the `/api/v10` namespace, and `BotApi`
+       answers there whoever comes with the token of a bot.
     6. Put tests in `test/member/<name>_test.exs`, with a denied case. Add the
        routes to `@routes` in `test/member_community_test.exs`.
 
@@ -55,6 +56,7 @@ defmodule Intercord.Gateway.MemberGateway do
     AuditLog,
     AutoMod,
     Bans,
+    BotApi,
     ChannelChange,
     ChannelPermissions,
     ChannelSettings,
@@ -143,7 +145,7 @@ defmodule Intercord.Gateway.MemberGateway do
 
       {:ok, config} ->
         conn = put_resp_header(conn, "cache-control", "no-store")
-        path = scoped_path(config, conn.request_path)
+        path = config |> scoped_path(conn.request_path) |> BotApi.path(conn)
         answer = route(conn, config, conn.method, path)
         conn = RequestBody.finish(conn)
 
@@ -164,7 +166,7 @@ defmodule Intercord.Gateway.MemberGateway do
           {:ok, data} ->
             json(conn, data)
 
-          {:error, error} when is_tuple(path) and elem(path, 0) == :discord ->
+          {:error, error} when is_tuple(path) and elem(path, 0) in [:discord, :bot] ->
             DiscordApi.error(conn, error)
 
           {:error, {:rate_limited, _, _} = error} when path == {:community, "/search"} ->
@@ -274,6 +276,7 @@ defmodule Intercord.Gateway.MemberGateway do
   end
 
   defp feature("/.well-known/communities"), do: {:ok, Directory}
+  defp feature({:bot, _}), do: {:ok, BotApi}
   defp feature({:discord, path}), do: {:ok, if(Onboarding.path?(path), do: Onboarding, else: DiscordApi)}
   defp feature(_), do: {:ok, Messages}
 
@@ -287,7 +290,8 @@ defmodule Intercord.Gateway.MemberGateway do
     end
   end
 
-  defp route(conn, config, method, {:discord, _} = path), do: checked(conn, config, method, path)
+  defp route(conn, config, method, {kind, _} = path) when kind in [:discord, :bot],
+    do: checked(conn, config, method, path)
 
   defp route(%{query_string: query} = conn, config, method, path) when query != "" do
     with {:ok, module} <- feature(path), true <- module.query?(method, path) do
@@ -355,6 +359,8 @@ defmodule Intercord.Gateway.MemberGateway do
   end
 
   defp effect("GET", _), do: :keeps_voice
+  # A bot has no route that changes a right, and every other one gets its own refusal.
+  defp effect(_, {:bot, _}), do: :keeps_voice
 
   defp effect(method, path) do
     Enum.find_value(changes(path), fn {listed, route, effect} ->

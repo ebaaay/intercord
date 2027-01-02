@@ -571,6 +571,7 @@ defmodule Intercord.Gateway.MemberStoreTest do
       :persistent_term.erase({MemberStore, :stickers})
       :persistent_term.erase({MemberStore, :message_stickers})
       :persistent_term.erase({MemberStore, :banner})
+      :persistent_term.erase({MemberStore, :bots})
     end)
     started("icon")
 
@@ -601,6 +602,8 @@ defmodule Intercord.Gateway.MemberStoreTest do
     end
 
     assert eventually(fn -> all?.(true) end, @start)
+    # Bots need the ID of the community on Discord's routes.
+    assert eventually(fn -> MemberStore.bots() == "77" end, @start)
 
     executable("older")
     assert MemberStore.request(%{op: "exit"}) == {:error, 503}
@@ -614,6 +617,7 @@ defmodule Intercord.Gateway.MemberStoreTest do
     assert MemberStore.stickers?() == :unknown
     assert MemberStore.message_stickers?() == :unknown
     assert MemberStore.banner?() == :unknown
+    assert MemberStore.bots() == :unknown
     assert MemberStore.pins?() == :unknown
     assert MemberStore.polls?() == :unknown
     assert MemberStore.private_threads?() == :unknown
@@ -622,6 +626,7 @@ defmodule Intercord.Gateway.MemberStoreTest do
     assert MemberStore.message_threads?() == :unknown
     assert MemberStore.pictures?() == :unknown
     assert eventually(fn -> all?.(false) end, @start)
+    assert eventually(fn -> MemberStore.bots() == false end, @start)
     assert MemberStore.request(%{op: "poll_vote", answers: []}) == {:error, 404}
     assert MemberStore.request(%{op: "message_page", with: ["polls"]}) == {:error, 404}
   end
