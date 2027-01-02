@@ -1,6 +1,6 @@
 // One real Chromium in one test network. It is driven over pipes, so no control traffic crosses the networks.
 /* global window */
-import { openSync } from "node:fs";
+import { openSync, readFileSync } from "node:fs";
 import { spawnIn, kill } from "./net.mjs";
 import { deadline, until } from "./util.mjs";
 import { installProbe } from "./probe.mjs";
@@ -57,8 +57,10 @@ export class Browser {
             `--use-file-for-fake-audio-capture=${sound}`, "--autoplay-policy=no-user-gesture-required",
             `file://${work}/page.html`
         ], { stdio: ["ignore", "ignore", openSync(`${work}/chrome-${network}.log`, "w"), "pipe", "pipe"] });
-        this.process.on("exit", () => {
-            for (const { reject } of this.#pending.values()) reject(new Error(`browser ${network} exited`));
+        this.process.on("exit", (code, signal) => {
+            let said = "";
+            try { said = readFileSync(`${work}/chrome-${network}.log`, "utf8").trim().split("\n").slice(-5).join(" | "); } catch { /* It never started. */ }
+            for (const { reject } of this.#pending.values()) reject(new Error(`browser ${network} exited with ${signal ?? code}: ${said || "it said nothing"}`));
             this.#pending.clear();
         });
         this.process.stdio[3].on("error", () => {});
