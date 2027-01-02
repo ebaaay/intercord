@@ -58,7 +58,7 @@ ip address add 2001:db8:1::1/64 dev v-client nodad
 for host in 2 3 4; do ip -n client address add "2001:db8:1::$host/64" dev eth0 nodad; done
 for network in {0..5}; do ip -n client address add "2001:db8:2:$network::1/128" dev lo nodad; done
 ip route add 2001:db8:2::/56 via 2001:db8:1::2
-for host in {100..199} {210..212}; do ip -n client address add "10.99.1.$host/24" dev eth0; done
+for host in {100..199} {210..213}; do ip -n client address add "10.99.1.$host/24" dev eth0; done
 
 export INTERCORD_TURN_LISTEN='10.99.1.1 2001:db8:1::1' INTERCORD_TURN_REALM=turn.intercord.test INTERCORD_TURN_LINK=10.213.77.0
 export INTERCORD_TURN_CERT=$work/cert.pem INTERCORD_TURN_KEY=$work/key.pem
@@ -172,7 +172,8 @@ refuse CERT INTERCORD_TURN_CERT=
 refuse certificate INTERCORD_TURN_KEY="$work/missing.pem"
 echo "ok: serve refuses $refused bad configurations"
 
-"${as_relay[@]}" "$turn" serve >"$work/turn.log" 2>&1 &
+# As many files as the unit allows.
+(ulimit -n "$(sed -n 's/^LimitNOFILE=//p' "$root/deploy/intercord-turn.service")"; exec "${as_relay[@]}" "$turn" serve) >"$work/turn.log" 2>&1 &
 wait_for ip netns exec client bash -c 'echo >/dev/tcp/10.99.1.1/5349'
 
 # Fixed relay threads: a host with many CPUs must stay below the unit's TasksMax.
@@ -224,7 +225,7 @@ fi
 
 ip netns exec client node --test-reporter=spec "$here/acceptance.mjs" "$work" | tee "$work/result.txt"
 # A test that silently disappeared must not pass.
-grep -Eq '^ℹ pass 26$' "$work/result.txt" || fail 'expected 26 passing tests'
+grep -Eq '^ℹ pass 30$' "$work/result.txt" || fail 'expected 30 passing tests'
 
 # The unit's own filters decide what reaches the journal. Here grep applies them.
 sed -n 's/^LogFilterPatterns=~//p' "$root/deploy/intercord-turn.service" >"$work/filters"

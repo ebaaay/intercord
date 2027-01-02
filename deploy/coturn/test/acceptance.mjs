@@ -1,9 +1,9 @@
 // Runs inside the client network of run.sh, against the shipped configuration.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createSocket } from "node:dgram";
 import { once } from "node:events";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { after, test } from "node:test";
 import net from "node:net";
 import { TurnClient, countReplies } from "./turn-client.mjs";
@@ -244,6 +244,110 @@ test("idle connections from one address do not keep members out", async () => {
     const again = await flood(HOST, ["10.99.1.212"]);
     assert.ok(again.length > 0);
     again.forEach(socket => socket.destroy());
+});
+
+const connect = (localAddress, port = 3478) => new Promise(resolve => {
+    const socket = net.connect({ host: HOST, port, localAddress });
+    socket.once("connect", () => resolve(socket)).on("error", () => resolve(null));
+});
+
+// Coturn may need a moment to close what is over. A place that is never freed stays taken for a minute.
+async function joins(url, stay = false) {
+    for (const end = Date.now() + 15_000; ; await sleep(250)) {
+        const turn = await client(url).catch(() => null);
+        assert.ok(turn || Date.now() < end, "no room over TCP");
+        if (!turn) continue;
+        assert.equal((await turn.allocate(credentials.valid)).code, 0);
+        // Otherwise it counts against the 24 relays of this member.
+        if (!stay) assert.equal(await turn.refresh(0), 0);
+        return turn;
+    }
+}
+
+test("connections that are over take no place from others", async () => {
+    // More than there are places, from one address and with both kinds of end.
+    for (const end of ["destroy", "resetAndDestroy"]) for (let i = 0; i < 6600; i += 33) {
+        await Promise.all(Array.from({ length: 33 }, async () => (await connect("10.99.1.211"))?.[end]()));
+        await sleep(10);
+    }
+    await joins(TCP);
+});
+
+// The relay may open as many files as in its unit, see run.sh.
+const files = () => readdirSync(`/proc/${readFileSync(`${dir}/run/turnserver.pid`, "utf8").trim()}/fd`).length;
+
+const STRANGERS = [...Array.from({ length: 100 }, (_, i) => i + 100), 210, 211, 212].map(host => `10.99.1.${host}`);
+
+// This address never hears that a connection is over, so it goes on sending.
+const DEAF = "10.99.1.213";
+// As an argument, because nftables 1.0.9 reads no rules from the socket that Node gives it as its input.
+execFileSync("nft", [`add table ip deaf; add chain ip deaf input { type filter hook input priority filter; }; add rule ip deaf input ip daddr ${DEAF} tcp flags & (fin | rst) != 0 drop`]);
+
+test("who goes on sending after the end takes no place either", async () => {
+    const sockets = [];
+    // A frame that is larger than any may be, so coturn ends the connection.
+    const nonsense = Buffer.alloc(64);
+    nonsense.writeUInt32BE(0x4001fff0);
+    for (let i = 0; i < 5280; i += 33) {
+        const some = (await Promise.all(Array.from({ length: 33 }, () => connect(DEAF)))).filter(Boolean);
+        some.forEach(socket => socket.write(nonsense));
+        await sleep(15);
+        some.forEach(socket => socket.write("more"));
+        sockets.push(...some);
+    }
+    assert.ok(sockets.length > 5000, `${sockets.length} connections`);
+    await joins(TCP);
+    sockets.forEach(socket => socket.destroy());
+});
+
+test("strangers at more than a hundred addresses leave room for calls over UDP", async () => {
+    const call = await joins(TLS, true);
+    assert.equal(await call.permit(SFU), 0);
+    let open = 0;
+    // Some places may still be taken by the last test, so go on until all are.
+    for (let round = 0; round < 64 || open < 4950 && round < 200; round++) {
+        if (round >= 64) await sleep(100);
+        await Promise.all(STRANGERS.map(async address => {
+            const socket = await connect(address, round % 2 ? 3478 : 5349);
+            if (!socket) return;
+            open++;
+            socket.resume().on("close", () => open--);
+        }));
+    }
+    await sleep(500);
+    assert.ok(open > 4800 && open <= 5000, `${open} connections stay open`);
+    assert.ok(files() < 6000, `${files()} files are open`);
+    // A refused sender who goes on does not get in.
+    const before = files();
+    const refused = await Promise.all(Array.from({ length: 60 }, () => connect(DEAF)));
+    for (let i = 0; i < 3; i++) {
+        refused.forEach(socket => socket?.write("more"));
+        await sleep(200);
+    }
+    assert.ok(files() < before + 10, `${files() - before} refused senders got in`);
+    refused.forEach(socket => socket?.destroy());
+    for (let i = 0; i < 5; i++) await joins(UDP);
+    call.send(SFU, PORT, "while full");
+    assert.equal(await call.receive(), "echo while full");
+    // Who opens no relay has to go, and then there is room over TCP as well.
+    for (const end = Date.now() + 40_000; open && Date.now() < end;) await sleep(500);
+    assert.equal(open, 0);
+    await joins(TCP);
+});
+
+test("who never answers, as with a forged address, takes no place", async () => {
+    execFileSync("nft", ["add", "rule", "ip", "deaf", "input", "ip", "saddr", HOST, "ip", "daddr", "!=", CLIENT, "tcp", "sport", "3478", "drop"]);
+    const sockets = [];
+    for (let round = 0; round < 64; round++) {
+        sockets.push(...STRANGERS.map(localAddress => net.connect({ host: HOST, port: 3478, localAddress }).on("error", () => {})));
+        await sleep(15);
+    }
+    // By then each of them has sent its first packet again.
+    await sleep(2500);
+    assert.ok(sockets.every(socket => socket.connecting));
+    await joins({ ...TCP, localAddress: CLIENT });
+    sockets.forEach(socket => socket.destroy());
+    execFileSync("nft", ["delete", "table", "ip", "deaf"]);
 });
 
 test("a client that breaks its connection or sends nonsense leaves the relay working", async () => {
