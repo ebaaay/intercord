@@ -61,13 +61,13 @@ function avatar(id: string, member?: Member) {
     return IconUtils.getDefaultAvatarURL(discordId ?? String(Number(avatarSeed(id)) * 4194304), "0");
 }
 
-export function MemberAvatar({ member, size, cached }: { member: Member; size: 32 | 40; cached?: (src: string) => boolean; }) {
+export function MemberAvatar({ member, size, cached }: { member: Member; size: 24 | 32 | 40; cached?: (src: string) => boolean; }) {
     const src = avatar(member.id, member);
     // A pin can outlive its author's visible messages. It never initiates an avatar download.
     if (cached && (!src || !cached(src))) {
         return <span className="ic-pin-avatar" aria-hidden><UserIcon size="md" color="currentColor" /></span>;
     }
-    return <Avatar size={size === 32 ? "SIZE_32" : "SIZE_40"} aria-hidden src={src} />;
+    return <Avatar size={`SIZE_${size}`} aria-hidden src={src} />;
 }
 
 interface Props {

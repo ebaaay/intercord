@@ -801,6 +801,15 @@ test("a public sign-in names the service and says who learns what, in either pai
     }
 });
 
+test("who signs in to a host with voice first hears that it can hear calls", async () => {
+    for (const voice of [true, undefined]) {
+        const ui = fixture({ observe: () => ({ ...destination, direct: true, issuer: "https://signin.unregisteredzone", ...voice && { voice } }) });
+        await setImmediate();
+        assert.equal(/can read ordinary messages and hear voice calls\./.test(ui.screen.detail), !!voice);
+        ui.close();
+    }
+});
+
 test("leaving the view keeps a working session, and coming back opens the community at once", async () => {
     const states = [];
     const ui = fixture({ observe: () => ({ ...destination, state: "active", memberId: alice }), status: () => active });

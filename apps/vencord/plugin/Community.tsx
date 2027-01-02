@@ -36,6 +36,8 @@ import { createSpread } from "./liveSpread";
 import { iconSource, rememberIcon } from "./CommunityIcon";
 import { refreshWhenShown } from "./shownRefresh";
 import { useTimeoutEnd } from "./TimeoutNotice";
+import { voice } from "./voice";
+import { inChannel, joinVoice } from "./voiceJoin";
 import { onReturnToCall, takeReturn } from "./voiceReturn";
 import type { Directory, OwnershipSummary, OwnershipView } from "./room";
 import { TextChannel } from "./TextChannel";
@@ -505,6 +507,17 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
         setView(current => current && { ...current, channel: current.server.channels.find(c => c.id === next.id) ?? current.channel });
     }), [address]);
 
+    const offersVoice = !!server?.voiceChat;
+    useEffect(() => {
+        if (loaded && !offersVoice) voice?.leaveIf(place => place.accountId === accountId && place.address === address);
+    }, [loaded, offersVoice, accountId, address]);
+    // Only for a click, because it opens the microphone.
+    function joinChannel(next: Channel) {
+        if (!session || !server?.voiceChat || next.type !== "voice" || !next.canConnect) return;
+        joinVoice({ visit: session.visit, accountId, address, channelId: next.id, channelName: next.name, communityName: server.name },
+            next.canSpeak ? "publish" : "listen");
+    }
+
     const draftKey = channel && channelDraftKey(channel);
     const owner = draftKey && view?.owners.get(draftKey);
     const draft = draftKey && view?.drafts.get(draftKey) || { text: "" };
@@ -536,12 +549,15 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
                 onMenu={onMenu} onInvite={onInvite} />}
             list={channel && server && <GuildChannels ids={ids} address={address} onInvite={onInvite} read={read}
                 channels={server.channels} categories={server.categories} selected={channel.id} newThreads={new Set(threadNews.values())}
+                accountId={accountId} members={server.members}
                 manage={session && server.can?.manageChannels
                     ? target => settings.current && openSettings(settings.current, "channels", target) : undefined}
                 select={next => {
                     if (visible.current !== server) return;
                     // As in Discord, the channel of an open thread leads back to its messages.
                     if (next.id === channel.id) leaveThread.current();
+                    // As in Discord, a click joins. Inside the call it only opens the channel.
+                    if (!inChannel(accountId, address, next.id)) joinChannel(next);
                     setView(current => current?.server === server ? { ...current, channel: next } : current);
                     lastChannel.current?.choose(next.id);
                     chosen.current = next.id;
@@ -577,7 +593,8 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
                 ? <VoiceConversation key={draftKey} room={{ ids, server, address, channel, session, refreshDirectory,
                     beginDelete: read.beginDelete,
                     revoked: session?.disconnect ?? closeChannel
-                }} expanded={expanded} toggle={() => setExpanded(!expanded)}
+                }} accountId={accountId} join={() => joinChannel(channel)}
+                    expanded={expanded} toggle={() => setExpanded(!expanded)}
                     restoreAdmissionFocus={session?.admissionFocus && (title => session.admissionFocus?.restore({
                         accountId, address, visit: session.visit, origin: server.origin, id: server.id
                     }, channel, title))} />
