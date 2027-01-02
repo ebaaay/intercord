@@ -137,11 +137,15 @@ export async function run({operators: [host], openSecond, ...first}) {
         const after = notice(screen, from, "event", "update").sequence;
         const fresh = await result(await direct(via(screen), "/directory?roleIds=true&threadRights=true"), 200, "The changed directory must be readable");
         assert.ok(fresh.digests, "The full directory must have digests");
-        await client.eventually(async () => {
+        // The client waits up to two seconds of its own time before it reads. Only the steps of its clock
+        // count here, because each of them also costs the machine time that no member waits for.
+        const followed = () => host.received.filter(directoryRead(screen)).some(row =>
+          row.answered > after && row.status === 200 && row.directoryDigests === fresh.digests);
+        for (let passed = 0; passed < 2500 && !followed(); passed += 100) {
           await client.page.clock.runFor(100);
-          return host.received.filter(directoryRead(screen)).some(row =>
-            row.answered > after && row.status === 200 && row.directoryDigests === fresh.digests);
-        }, true, "A directory answer after the role notice must match the changed directory", 3500);
+          await new Promise(resolve => setTimeout(resolve, 100));
+        }
+        await client.eventually(followed, true, "A directory answer after the role notice must match the changed directory", 1000);
       }));
       if (revocation) {
         await revocation.check(observed);

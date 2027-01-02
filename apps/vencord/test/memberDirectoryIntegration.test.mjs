@@ -252,6 +252,60 @@ test("each change is read once, over one live socket", async () => {
     assert.equal(closed, 0);
 });
 
+test("after a notice, the lists of emoji, stickers and questions wait for the directory", async () => {
+    const asked = [], notices = [], directories = [], guildId = "900000000000000001";
+    const notice = () => new Promise(resolve => notices.push(resolve));
+    const directory = {
+        id, origin, name: first.name, domain: first.domain, memberId: alice, ownerId: alice, membership: { version: 1, direct: true },
+        channels: [{ id: "general", name: "general", category: "Text", topic: "", type: "text" }],
+        members: [{ id: alice, name: "Member", role: "Members", color: "#C0C5CE" }],
+        expressions: { guildId, emoji: true, stickers: true }, onboarding: { guildId }
+    };
+    const ui = createRuntime();
+    const { Session } = ui.load("Community.tsx", "Session", {
+        api: {
+            community() {
+                asked.push("directory");
+                const read = Promise.withResolvers();
+                directories.push(read);
+                return read.promise;
+            },
+            history: async () => []
+        },
+        directoryLive: { watchDirectory: notice, nextDirectoryUpdate: notice, unwatchDirectory() {} },
+        Conversation: () => null
+    });
+    const answer = async act => {
+        act(directories.shift());
+        await ui.settle();
+    };
+    ui.render(Session, { reads: new Map(), address, accountId: "101", sidebar: {}, session: {
+        visit: aliceVisit, memberId: alice, id, origin, domain: first.domain, check() {}, renamed() {}, disconnect: assert.fail,
+        ownership: async () => ({ owner: alice, revision: 0, targets: [] }),
+        async expressions({ action }) {
+            asked.push(action);
+            return action === "list" ? { state: "list", emojis: [] } : { state: "stickers", stickers: [] };
+        },
+        expressionPicture: async () => undefined,
+        async onboarding({ action }) {
+            asked.push("onboarding " + action);
+            return { state: "unclear" };
+        }
+    } });
+    await ui.settle();
+    await answer(read => read.resolve(directory));
+    const lists = ["list", "onboarding read", "stickers"];
+    // The lists are as new as the notice also when the directory could not be read.
+    for (const act of [read => read.resolve({ ...directory, name: "New name" }), read => read.reject(new Error("unavailable"))]) {
+        asked.length = 0;
+        notices.pop()("refresh");
+        await ui.settle();
+        assert.deepEqual(asked, ["directory"], "nothing may compete with the directory");
+        await answer(act);
+        assert.deepEqual(asked.slice(1).sort(), lists, "each list once");
+    }
+});
+
 // The view of a member with a live socket and a clock that the test moves.
 function liveView(live, { owner = () => alice, ownership } = {}) {
     const timers = new Map(), reads = { directory: 0 };

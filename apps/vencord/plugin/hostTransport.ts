@@ -76,7 +76,8 @@ async function smallAnswer(response: AsyncIterable<Buffer>, limit = 1024): Promi
 // Only two fixed words count. Nothing that the host writes is ever shown.
 export async function refusedResponse(response: AsyncIterable<Buffer> & { statusCode?: number; }) {
     const doc = await smallAnswer(response);
-    const code = record(doc) ? doc.code : undefined;
+    // On the routes of Discord's API, `code` is Discord's own number.
+    const code = record(doc) ? doc.intercord_code ?? doc.code : undefined;
     const Refused = response.statusCode === 401 ? UnauthorizedResponse : ForbiddenResponse;
     return new Refused(`Unexpected HTTP status ${response.statusCode}`,
         code === "banned" || code === "kicked" && response.statusCode === 401 ? code : undefined);

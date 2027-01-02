@@ -278,17 +278,24 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
     // Poll only local status. An uncertain response must never replay an exchange
     // or submit another join. Switching screens also invalidates any pending poll.
     function watch(screen: View, delay: number, accept: (status: MembershipStatus) => void) {
-        let busy = false;
-        async function check() {
-            if (busy || current !== screen) return;
+        let running: Promise<void> | undefined, again = false;
+        async function read() {
             clearTimeout(timer);
-            busy = true;
-            const status = await bridge.status(visit).catch(() => undefined);
-            if (current !== screen) return;
-            busy = false;
-            if (!status) return disconnected();
-            accept(status);
+            do {
+                again = false;
+                const status = await bridge.status(visit).catch(() => undefined);
+                if (current !== screen) return;
+                if (!status) return disconnected();
+                accept(status);
+            } while (again && current === screen);
             if (current === screen) timer = setTimeout(check, delay);
+        }
+        // Whoever asks during a check gets a later answer, because the one on its way
+        // may not know yet that the sign-in has ended, nor why.
+        function check() {
+            if (current !== screen) return Promise.resolve();
+            if (running) again = true;
+            return running ??= read().finally(() => { running = undefined; });
         }
         timer = setTimeout(check, delay);
         return check;

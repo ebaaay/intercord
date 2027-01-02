@@ -441,6 +441,21 @@ test("an ended session says that a moderator ended it, and nothing else the host
     }
 });
 
+// There `code` is Discord's own number. After a live notice these can be the first to hear of the end.
+test("a list that is refused first also says that a moderator ended the session", async t => {
+    const guildId = "900000000000000001";
+    for (const [why, reason] of [["banned", "banned"], ["kicked", "kicked"], ["You owe us money"], [undefined]]) {
+        for (const [name, action] of [["expressions", "list"], ["expressions", "stickers"], ["onboarding", "read"]]) {
+            const w = await world(t, { host: path => path.startsWith("/api/v10/")
+                ? [401, { message: "401: Unauthorized", code: 0, ...why && { intercord_code: why } }] : undefined });
+            await w.signIn();
+            await w.join();
+            assert.deepEqual(await w.native[name](w.event, w.visit, { action, guildId }), { state: "unauthorized" });
+            assert.deepEqual(await w.native.status(w.event, w.visit), { state: "disconnected", ...reason && { reason } }, `${name} ${action} ${why}`);
+        }
+    }
+});
+
 test("a short outage while the person approves in the browser does not end the sign-in", async t => {
     let asked = 0;
     const w = await world(t, { service: (path, res) => {

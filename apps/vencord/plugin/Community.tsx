@@ -125,7 +125,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
     const publicHistory = publicWeb && channel && channel.type !== "forum" && channel.type !== "voice";
     const visible = useRef(server);
     const ids = useMemo(createViewIds, [server?.origin, server?.id, server?.guildSnapshot?.id]);
-    const refreshDirectory = useRef<() => void>(() => {});
+    const refreshDirectory = useRef<() => void | Promise<void>>(() => {});
     const directoryTimer = useMemo(() => createDirectoryTimer(() => refreshDirectory.current()), []);
     // Another device read a message that this directory doesn't have yet. The
     // timer asks at most once a minute, however fast the other device reads.
@@ -359,15 +359,21 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
     const resumeDirectory = useRef<Directory | undefined>(undefined);
     const lastChannel = useRef<ReturnType<typeof trackLastChannel> | null>(null);
 
+    // The lists come after the directory. Read at once, they would hold up a change of
+    // rights on its way to the screen.
+    async function readAgain() {
+        await refreshDirectory.current();
+        void emojiList.current?.refresh();
+        void onboardingState.current?.refresh();
+    }
+
     useTimeoutEnd(server?.timedOutUntil, () => refreshDirectory.current());
     // Outlives each directory, so that a new one neither restarts the wait nor drops a check.
     useEffect(() => {
         if (publicWeb) return;
         return refreshWhenShown(() => {
-            refreshDirectory.current();
+            void readAgain();
             reloadReads.current?.();
-            void emojiList.current?.refresh();
-            void onboardingState.current?.refresh();
         });
     }, [publicWeb]);
 
@@ -477,9 +483,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
                         spread.run(() => {
                             // The directory does not say who owns the community.
                             readOwnership(true);
-                            refreshDirectory.current();
-                            void emojiList.current?.refresh();
-                            void onboardingState.current?.refresh();
+                            void readAgain();
                             messageRefresh.current();
                         });
                     }

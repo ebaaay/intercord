@@ -938,6 +938,25 @@ test("a kicked or banned person reads that, without addresses", async t => {
     }
 });
 
+test("a banned member reads that also when the end comes during another check", async t => {
+    const answers = [];
+    const ui = await activeVisit(t, { status() {
+        const answer = Promise.withResolvers();
+        answers.push(answer);
+        return answer.promise;
+    } });
+    const { session } = ui.screen;
+    void session.check();
+    // The live connection ends now. The answer on its way is from before.
+    const ending = session.check().then(() => session.disconnect());
+    answers.shift().resolve({ state: "active", memberId: alice });
+    await setImmediate();
+    answers.shift()?.resolve({ state: "disconnected", reason: "banned" });
+    await ending;
+    assert.equal(ui.screen.title, "You are banned from this server");
+    ui.close();
+});
+
 test("a community that trusts another sign-in service offers no sign-in and no public fallback", async () => {
     const { name, domain, origin, id } = destination;
     let observations = 0;
