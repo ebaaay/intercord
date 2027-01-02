@@ -1,11 +1,12 @@
 //! Measures how much one SFU process carries. Linux only, in a release build:
 //!
 //! ```sh
-//! cargo build --release && cargo run --release --example load -- ROOMS SPEAKERS LISTENERS [SECONDS]
+//! cargo build --release && cargo run --release --example load -- ROOMS SPEAKERS LISTENERS [SECONDS [SCREEN [CAMERA]]]
 //! ```
 //!
 //! It starts the real program and fills the rooms with real clients that all
-//! talk at the same time, 50 packets a second each. The clients share the
+//! talk at the same time, 50 packets a second each. SCREEN and CAMERA are how many
+//! people in each room watch one, sent at almost the limit. The clients share the
 //! machine with the SFU, so look at the SFU's own CPU time and the loss.
 
 #[cfg(not(target_os = "linux"))]
@@ -61,14 +62,24 @@ mod linux {
         (number(11) + number(12), number(21) * 4)
     }
 
+    /// Packets of voices and of pictures.
+    fn said(clients: &[Client]) -> [u64; 2] {
+        [false, true].map(|video| {
+            let kind = clients.iter().filter(|client| client.video == video);
+            kind.map(Client::said).sum()
+        })
+    }
+
     pub fn main() {
         let numbers: Vec<usize> = std::env::args()
             .skip(1)
             .map(|text| text.parse().expect("numbers only"))
             .collect();
         let &[rooms, speakers, listeners, ref rest @ ..] = &numbers[..] else {
-            panic!("usage: load ROOMS SPEAKERS LISTENERS [SECONDS]");
+            panic!("usage: load ROOMS SPEAKERS LISTENERS [SECONDS [SCREEN [CAMERA]]]");
         };
+        let viewers = [1, 2].map(|index| rest.get(index).copied().unwrap_or(0));
+        assert!(viewers.iter().all(|count| *count <= speakers + listeners));
         let seconds = Duration::from_secs(rest.first().copied().unwrap_or(10) as u64);
 
         let directory = std::env::temp_dir().join(format!("sfu-load-{}", std::process::id()));
@@ -86,7 +97,7 @@ mod linux {
                 "origin": ORIGIN, "community": "one",
                 "public_key": BASE64URL_NOPAD.encode(signer().verifying_key().as_bytes())
             }],
-            "limits": {"seats": 1024, "rooms": 1024}
+            "limits": {"seats": 512, "rooms": 512, "pictures": 512, "viewers_per_picture": 64}
         });
         let path = directory.join("config.json");
         fs::write(&path, config.to_string()).unwrap();
@@ -117,16 +128,36 @@ mod linux {
         let mut groups: Vec<Vec<Client>> = (0..threads).map(|_| Vec::new()).collect();
         let mut opens = Vec::new();
         for room in 0..rooms {
+            let mut people = Vec::new();
             for index in 0..speakers + listeners {
                 let speaks = index < speakers;
                 let (mut client, offer) = Client::new(index as u8, speaks);
                 let role = if speaks { "publish" } else { "listen" };
                 let start = Instant::now();
-                let reply = gateway.open(&claims("one", &format!("room{room}"), role), &offer);
+                let person = claims("one", &format!("room{room}"), role);
+                let reply = gateway.open(&person, &offer);
+                people.push(person);
                 opens.push(start.elapsed());
                 client.accept(&reply);
                 client.talking = speaks;
                 groups[(room + index) % threads].push(client);
+            }
+            // Names stay below 45, because the first packet number depends on them and
+            // must fit into 16 bits. 150 and 100 packets a second, in datagrams of about 990 and 590 bytes.
+            for (source, count, parts, frame) in [
+                ("screen", viewers[0], 3, 950),
+                ("camera", viewers[1], 2, 550),
+            ] {
+                if count == 0 {
+                    continue;
+                }
+                let mut sender = picture(&mut gateway, 30, &people[0], source, "send");
+                (sender.parts, sender.frame) = (parts, frame);
+                groups[room % threads].push(sender);
+                for (index, person) in people.iter().enumerate().take(count) {
+                    let viewer = picture(&mut gateway, 31, person, source, "watch");
+                    groups[(room + index) % threads].push(viewer);
+                }
             }
         }
         opens.sort();
@@ -138,18 +169,22 @@ mod linux {
                 let phase = &phase;
                 scope.spawn(move || {
                     let mut started = false;
-                    let mut before = 0;
+                    let mut before = [0, 0];
                     while phase.load(Ordering::Relaxed) != DONE {
                         if !started && phase.load(Ordering::Relaxed) == RUNNING {
                             started = true;
-                            before = clients.iter().map(Client::said).sum();
+                            before = said(&clients);
                             clients.iter_mut().for_each(|client| client.heard.clear());
                         }
                         clients.iter_mut().for_each(Client::pump);
                         std::thread::sleep(Duration::from_micros(500));
                     }
-                    let said = clients.iter().map(Client::said).sum::<u64>() - before;
-                    let heard: usize = clients.iter().map(|client| client.heard.len()).sum();
+                    let after = said(&clients);
+                    let said = [after[0] - before[0], after[1] - before[1]];
+                    let heard = [false, true].map(|video| -> usize {
+                        let kind = clients.iter().filter(|client| client.video == video);
+                        kind.map(|client| client.heard.len()).sum()
+                    });
                     let connected = clients.iter().filter(|client| client.connected).count();
                     (said, heard, connected)
                 })
@@ -174,8 +209,8 @@ mod linux {
         });
         answers.sort();
 
-        let said: u64 = results.iter().map(|result| result.0).sum();
-        let heard: usize = results.iter().map(|result| result.1).sum();
+        let said: u64 = results.iter().map(|result| result.0[0]).sum();
+        let heard: usize = results.iter().map(|result| result.1[0]).sum();
         let connected: usize = results.iter().map(|result| result.2).sum();
         let expected = said as usize * (speakers + listeners - 1);
         let offered = rooms * speakers * 50 * (speakers + listeners - 1);
@@ -191,6 +226,21 @@ mod linux {
             // Packets on their way at the start can make it a little negative.
             (100.0 - heard as f64 * 100.0 / expected as f64).max(0.0)
         );
+        if viewers != [0, 0] {
+            let sent: usize = results.iter().map(|result| result.0[1] as usize).sum();
+            let seen: usize = results.iter().map(|result| result.1[1]).sum();
+            println!(
+                "  pictures for {viewers:?} viewers: {:.0} packets/s from the senders, {:.0} to the viewers",
+                sent as f64 / wall.as_secs_f64(),
+                seen as f64 / wall.as_secs_f64()
+            );
+            // Only comparable if each picture has the same viewers.
+            if viewers[0] == 0 || viewers[1] == 0 || viewers[0] == viewers[1] {
+                let expected = sent * viewers[0].max(viewers[1]);
+                let lost = 100.0 - seen as f64 * 100.0 / expected as f64;
+                println!("  lost {:.2}% of the pictures", lost.max(0.0));
+            }
+        }
         println!(
             "  open: median {:?}, worst {:?}; control answer: median {:?}, worst {:?}",
             opens[opens.len() / 2],
