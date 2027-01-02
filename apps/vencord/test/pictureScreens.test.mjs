@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
-import { CHOICE_UNKNOWN, CHOSEN_MISSING } from "../plugin/mediaCapture.ts";
+import { CHOICE_UNKNOWN, CHOSEN_MISSING, qualities } from "../plugin/mediaCapture.ts";
 import { describePicture } from "../plugin/pictureScreen.ts";
 import { createRuntime } from "./componentRuntime.mjs";
 
@@ -16,9 +16,10 @@ const running = (shown = {}, more) => ({
 });
 
 function setup({ vesktop = true, state = {} } = {}) {
-    const calls = [], ui = createRuntime(), snapshot = { shared: {}, watched: {}, ...state };
+    const calls = [], ui = createRuntime(), snapshot = { shared: {}, watched: {}, quality: { camera: 360, screen: 720 }, ...state };
     const pictures = { subscribe: () => () => {}, snapshot: () => snapshot, ...Object.fromEntries(["share", "stopSharing", "watch", "stopWatching"].map(name => [name, source => calls.push([name, source])])) };
-    const host = { pictures, canShare: () => vesktop, usePictures: () => snapshot, sources: ["camera", "screen"], MemberAvatar: () => null, Tooltip: ({ children }) => children[0]({}) };
+    pictures.setQuality = (...args) => calls.push(["setQuality", ...args]);
+    const host = { qualities, pictures, canShare: () => vesktop, usePictures: () => snapshot, sources: ["camera", "screen"], MemberAvatar: () => null, Tooltip: ({ children }) => children[0]({}) };
     const load = (file, name) => ui.load(file, "", host)[name];
     return {
         calls, ui, controls: (call, more) => { ui.render(load("PictureControls.tsx", "PictureControls"), { call, ...more }); return buttons(ui); },
@@ -76,6 +77,20 @@ test("a button that cannot work says why and opens nothing", () => {
     on.controls(running({}, { place: { ...place, canStream: false }, phase: "reconnecting" }));
     on.ui.find("Turn Off Camera").props.onClick();
     assert.deepEqual(on.calls, [["stopSharing", "camera"]]);
+});
+
+test("the channel's view has the quality of each, also during a share, and the panel has not", () => {
+    for (const shared of [{}, { screen: { phase: "live" } }]) {
+        const w = setup({ state: { shared, quality: { camera: 360, screen: 480 } } });
+        w.controls(running());
+        assert.equal(w.ui.all(({ type }) => type === "select").length, 0);
+        w.controls(running(), { view: true });
+        assert.match(w.ui.text(), /Video Quality 360p180p.*Stream Quality 720p480p/);
+        const chosen = w.ui.all(({ type }) => type === "select");
+        assert.deepEqual(chosen.map(({ props }) => props.value), [360, 480]);
+        chosen[1].props.onChange({ currentTarget: { value: "720" } });
+        assert.deepEqual(w.calls, [["setQuality", "screen", 720]]);
+    }
 });
 
 test("nothing is offered outside Vesktop or on a host with sound only, but there one can still watch", () => {

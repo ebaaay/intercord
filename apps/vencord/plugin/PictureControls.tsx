@@ -1,6 +1,7 @@
 import { findExportedComponentLazy } from "@webpack";
 
-import { describePicture, describeShared, hostSees, pictureButton } from "./pictureScreen";
+import { qualities } from "./mediaCapture";
+import { describePicture, describeShared, hostSees, pictureButton, qualityNames } from "./pictureScreen";
 import { sources } from "./pictures";
 import { pictures } from "./voice";
 import type { VoiceCallState, VoicePlace } from "./voiceCall";
@@ -9,11 +10,11 @@ import { canShare, usePictures } from "./voiceJoin";
 
 const icons = { camera: findExportedComponentLazy("VideoIcon"), screen: findExportedComponentLazy("ScreenArrowIcon") };
 
-/** Camera and screen of this member, for the panel and, with `view`, for the channel's own view. */
+/** Camera and screen of this member, for the panel and, with `view` and the quality, for the channel's own view. */
 export function PictureControls({ call, view }: { call: VoiceCallState & { place: VoicePlace; }; view?: boolean; }) {
     const state = usePictures();
     if (!pictures || !call.pictures) return null;
-    const { share, stopSharing } = pictures;
+    const { share, stopSharing, setQuality } = pictures;
     const problem = state.problem && describePicture(state.problem), said = problem && <p role="status">{problem}</p>;
     // Whoever can only watch also has to read why that failed.
     if (!canShare()) return said || null;
@@ -31,6 +32,13 @@ export function PictureControls({ call, view }: { call: VoiceCallState & { place
                 </Control>;
             })}
         </div>
+        {view && <div className="ic-video-quality">
+            {sources.map(source => <label key={source}>{qualityNames[source]}{" "}
+                <select value={state.quality[source]} onChange={event => setQuality(source, Number(event.currentTarget.value))}>
+                    {qualities[source].map(height => <option key={height} value={height}>{height}p</option>)}
+                </select>
+            </label>)}
+        </div>}
         {said}
     </>;
 }

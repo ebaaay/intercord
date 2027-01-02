@@ -49,7 +49,7 @@ function setup(t, { clicked = true, pictures = true } = {}) {
     w.pictures = createPictures({
         voice, native, capture: createMediaCapture({ camera: device("camera"), screen: device("screen") }),
         decode: (text, seq) => parseVoiceSignalV2Json(text, "gateway", seq),
-        send(peer, source, track) { peer.sends = [source, track]; }, receive(peer) { return peer.watches = new Track(); },
+        send(peer, source, track, quality) { peer.sends = [source, track]; peer.quality = [quality]; return next => peer.quality.push(next); }, receive(peer) { return peer.watches = new Track(); },
         peer(configuration) { const peer = new Peer(configuration); w.peers.push(peer); return peer; },
         now: () => now, random: () => 0, newKey: () => "picture-" + (keys += 1), clicked: () => w.clicked
     });
@@ -110,6 +110,28 @@ test("a click opens one kind, and only the track that came goes to the host", as
     await w.wait(500);
     assert.equal(w.peers[0].connectionState, "closed");
     assert.deepEqual([w.sent(w.sockets[0]).at(-1), w.sockets[0].open, screen.socket.open, screen.peer.connectionState], ["leave", false, true, "connected"]);
+});
+
+test("the quality is chosen before or during a share, and nobody is asked again", async t => {
+    const w = setup(t);
+    assert.deepEqual(w.state().quality, { camera: 360, screen: 720 });
+    w.pictures.setQuality("screen", 480);
+    const { socket, peer, track } = await w.share("screen");
+    const camera = await w.share("camera");
+    w.pictures.setQuality("screen", 720);
+    w.pictures.setQuality("screen", 999);
+    assert.deepEqual([w.state().quality.screen, peer.quality, camera.peer.quality], [720, [480, 720], [360]]);
+    w.pictures.setQuality("screen", 480);
+    assert.deepEqual([w.asked, w.sockets.length, w.state().shared.screen.track], [["screen", "camera"], 2, track]);
+    // It stays after a lost connection, and for the next share.
+    socket.give("closed", { reason: "unavailable" });
+    await settle();
+    await w.wait(1_000);
+    await w.accept();
+    assert.deepEqual(w.peers.at(-1).quality, [480]);
+    w.pictures.stopSharing("screen");
+    w.pictures.setQuality("screen", 720);
+    assert.deepEqual(w.peers.at(-1).quality, [480]);
 });
 
 test("cancelling, refusing and stopping while asked leave nothing behind", async t => {

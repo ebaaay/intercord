@@ -43,6 +43,8 @@ export function describeShared({ shared }: Pick<PicturesState, "shared">) {
 
 const on = { camera: "Turn On Camera", screen: "Share Your Screen" }, off = { camera: "Turn Off Camera", screen: "Stop Streaming" };
 
+export const qualityNames = { camera: "Video Quality", screen: "Stream Quality" };
+
 /** The button for one kind, with Discord's words. `refused` says why it does nothing. */
 export function pictureButton(source: PictureSource, { shared }: Pick<PicturesState, "shared">, { canStream, connected, taken }: { canStream: boolean; connected: boolean; taken: boolean; }) {
     const active = !!shared[source];

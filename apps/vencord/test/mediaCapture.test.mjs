@@ -188,14 +188,23 @@ test("each device asks for its own kind, without sound, and a shared screen stay
     track.applyConstraints = () => Promise.reject(new Error("no"));
     await screenDevice.prepare(track);
 
-    for (const [source, maxBitrate, scale, preference] of [["screen", 1_000_000, 2, "maintain-resolution"], ["camera", 400_000, 4, undefined]]) {
-        const seen = { parameters: { encodings: [{}] } };
-        sendPicture({ addTransceiver: (...args) => (seen.args = args, {
+    for (const [source, quality, maxBitrate, scale, preference, next] of [
+        ["screen", 720, 1_000_000, 2, "maintain-resolution", [480, 400_000, 3]], ["camera", 360, 400_000, 4, undefined, [180, 150_000, 8]],
+        ["screen", 480, 400_000, 3, "maintain-resolution", [720, 1_000_000, 2]]
+    ]) {
+        const seen = { parameters: { encodings: [{ active: true }] }, writes: 0, read: -1 };
+        const tune = sendPicture({ addTransceiver: (...args) => (seen.args = args, {
             setCodecPreferences(list) { seen.codecs = list.map(({ mimeType }) => mimeType); },
-            sender: { getParameters: () => seen.parameters, async setParameters(next) { seen.parameters = next; } }
-        }) }, source, track);
+            // As Chromium: only what was read since the last change.
+            sender: { getParameters: () => (seen.read = seen.writes, structuredClone(seen.parameters)), async setParameters(given) { assert.equal(seen.read, seen.writes); seen.writes += 1; seen.parameters = given; } }
+        }) }, source, track, quality);
         assert.deepEqual(seen.args, [track, { direction: "sendonly", sendEncodings: [{ maxBitrate, scaleResolutionDownBy: scale }] }]);
         assert.deepEqual(seen.codecs, ["video/VP8", "video/rtx"]);
+        await setImmediate();
         assert.equal(seen.parameters.degradationPreference, preference);
+        tune(quality);
+        tune(next[0]);
+        await setImmediate();
+        assert.deepEqual(seen.parameters, { encodings: [{ active: true, maxBitrate: next[1], scaleResolutionDownBy: next[2] }], ...preference && { degradationPreference: preference } });
     }
 });

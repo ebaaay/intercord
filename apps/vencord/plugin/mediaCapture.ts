@@ -63,6 +63,9 @@ export type MediaCapture = ReturnType<typeof createMediaCapture>;
 /** What the SFU lets through, see docs/sfu-protocol.md, "Limits". */
 const camera = { width: 640, height: 360, frameRate: 30, maxBitrate: 400_000 };
 const screen = { width: 1280, height: 720, frameRate: 15, maxBitrate: 1_000_000 };
+/** The best one first. Each is the height that the member reads. */
+export const qualities = { camera: [360, 180], screen: [720, 480] } as const;
+const lower = { camera: { width: 320, height: 180, maxBitrate: 150_000 }, screen: { width: 854, height: 480, maxBitrate: 400_000 } };
 
 /** The camera that the member chose is not there. Another one never opens instead, because nobody may be filmed by a camera that they did not choose. */
 export const CHOSEN_MISSING = "ChosenCameraMissing";
@@ -106,19 +109,28 @@ function onlyVp8(transceiver: RTCRtpTransceiver) {
     if (codecs.length) transceiver.setCodecPreferences(codecs);
 }
 
-/** The one section of a picture that is sent. */
-export function sendPicture(peer: RTCPeerConnection, source: PictureSource, track: MediaStreamTrack) {
-    const { width, height, maxBitrate } = source === "camera" ? camera : screen;
-    // A window can be larger than what it was asked for.
-    const size = track.getSettings();
-    const scale = Math.max(1, (size.width ?? 0) / width, (size.height ?? 0) / height);
-    const transceiver = peer.addTransceiver(track, { direction: "sendonly", sendEncodings: [{ maxBitrate, scaleResolutionDownBy: scale }] });
+/** The one section of a picture that is sent. Returns how to change its quality, without asking for the picture again. */
+export function sendPicture(peer: RTCPeerConnection, source: PictureSource, track: MediaStreamTrack, quality: number) {
+    function encoding(height: number) {
+        const limit = height === qualities[source][0] ? { camera, screen }[source] : lower[source];
+        // A window can be larger than what it was asked for.
+        const size = track.getSettings();
+        return { maxBitrate: limit.maxBitrate, scaleResolutionDownBy: Math.max(1, (size.width ?? 0) / limit.width, (size.height ?? 0) / limit.height) };
+    }
+    const transceiver = peer.addTransceiver(track, { direction: "sendonly", sendEncodings: [encoding(quality)] });
     onlyVp8(transceiver);
-    if (source === "camera") return;
     const { sender } = transceiver;
-    const parameters = sender.getParameters() as RTCRtpSendParameters & { degradationPreference?: string; };
-    parameters.degradationPreference = "maintain-resolution";
-    void sender.setParameters(parameters).catch(() => {});
+    // Chromium takes only parameters that were read after the last change.
+    let last: Promise<unknown> = Promise.resolve();
+    function change(next: (parameters: RTCRtpSendParameters & { degradationPreference?: string; }) => void) {
+        last = last.then(() => {
+            const parameters = sender.getParameters();
+            next(parameters);
+            return sender.setParameters(parameters);
+        }).catch(() => {});
+    }
+    if (source === "screen") change(parameters => { parameters.degradationPreference = "maintain-resolution"; });
+    return (height: number) => change(({ encodings }) => { Object.assign(encodings[0], encoding(height)); });
 }
 
 /** The one section of a picture that is watched, and its track. */

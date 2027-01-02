@@ -2,7 +2,7 @@
 // watch. Each has a connection of its own, with the engine of a call. Nothing is
 // captured or received without a click, and nothing outlives the call.
 // Uses only browser APIs, as voiceCall.ts.
-import type { MediaCapture } from "./mediaCapture";
+import { type MediaCapture, qualities } from "./mediaCapture.ts";
 import type { VoiceCall } from "./voiceCall";
 import { createVoiceEngine } from "./voiceEngine.ts";
 import type { VoiceDevices, VoiceEnd } from "./voiceEngineTypes";
@@ -31,13 +31,16 @@ export interface PicturesState {
     shared: Readonly<Partial<Record<PictureSource, Shared>>>;
     watched: Readonly<Partial<Record<PictureSource, Watched>>>;
     problem?: PictureProblem;
+    /** What this member sends at most, as a height. */
+    quality: Readonly<Record<PictureSource, number>>;
 }
 
 type Parts = Pick<VoiceDevices, "decode" | "peer" | "now" | "random"> & {
     voice: Pick<VoiceCall, "subscribe" | "snapshot" | "callKey" | "relayUrl">;
     native: PicturesNative;
     capture: MediaCapture;
-    send(peer: RTCPeerConnection, source: PictureSource, track: MediaStreamTrack): void;
+    /** Returns how to change the quality. */
+    send(peer: RTCPeerConnection, source: PictureSource, track: MediaStreamTrack, quality: number): (quality: number) => void;
     receive(peer: RTCPeerConnection): MediaStreamTrack;
     newKey(): string;
     /** Whether the member has just clicked or pressed a key. */
@@ -58,12 +61,15 @@ export function createPictures({ voice, native, capture, send, receive, newKey, 
     let shared: PicturesState["shared"] = {};
     let watched: PicturesState["watched"] = {};
     let problem: PictureProblem | undefined;
+    // For as long as this window is open.
+    let quality: PicturesState["quality"] = { camera: qualities.camera[0], screen: qualities.screen[0] };
+    const tune = new Map<PictureSource, (quality: number) => void>();
     const stoppedAt = new Map<PictureSource, number>();
-    let state: PicturesState = { shared, watched };
+    let state: PicturesState = { shared, watched, quality };
     let running: string | undefined;
 
     function notify() {
-        state = { shared, watched, ...problem && { problem } };
+        state = { shared, watched, quality, ...problem && { problem } };
         for (const listener of [...listeners]) listener();
     }
 
@@ -116,6 +122,7 @@ export function createPictures({ voice, native, capture, send, receive, newKey, 
         const line = lines[seat].get(source);
         lines[seat].delete(source);
         line?.close();
+        if (seat === "send") tune.delete(source);
         if (seat === "send") shared = { ...shared, [source]: undefined };
         else watched = { ...watched, [source]: undefined };
     }
@@ -146,7 +153,7 @@ export function createPictures({ voice, native, capture, send, receive, newKey, 
         if (!track || shared[source] !== mine) return;
         const picture = track;
         shared = { ...shared, [source]: { phase: "starting", track } };
-        const line = connection(source, "send", peer => send(peer, source, picture), (phase, ended) => {
+        const line = connection(source, "send", peer => { tune.set(source, send(peer, source, picture, quality[source])); }, (phase, ended) => {
             if (lines.send.get(source) !== line) return;
             // The member's own stop does not come through here, so these two are the host's or the main process's doing.
             if (!phase) return stopSharing(source, { reason: ended === "leave" || ended === "lost" ? "unavailable" : ended! });
@@ -233,6 +240,13 @@ export function createPictures({ voice, native, capture, send, receive, newKey, 
         stopSharing(source: PictureSource) {
             stoppedAt.set(source, devices.now());
             stopSharing(source);
+        },
+        /** Before or during a share. The picture itself goes on. */
+        setQuality(source: PictureSource, height: number) {
+            if (!qualities[source].some(known => known === height)) return;
+            quality = { ...quality, [source]: height };
+            tune.get(source)?.(height);
+            notify();
         },
         /** Only for a click. The picture of whoever shows one now. */
         async watch(source: PictureSource) {

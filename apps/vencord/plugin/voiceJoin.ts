@@ -62,7 +62,7 @@ export function joinVoice(place: VoicePlace, seat: VoiceSeat) {
 }
 
 const none = () => () => {};
-const noPictures: PicturesState = { shared: {}, watched: {} };
+const noPictures: PicturesState = { shared: {}, watched: {}, quality: { camera: 360, screen: 720 } };
 const nothingShown = () => noPictures;
 const noCall = () => undefined;
 
