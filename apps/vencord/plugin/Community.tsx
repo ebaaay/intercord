@@ -665,10 +665,17 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
     useEffect(() => {
         if (loaded && !offersVoice) voice?.leaveIf(place => place.accountId === accountId && place.address === address);
     }, [loaded, offersVoice, accountId, address]);
+    const channels = server?.channels;
+    useEffect(() => {
+        if (!loaded || !channels) return;
+        voice?.setCanStream(place => place.accountId === accountId && place.address === address
+            ? !!channels.find(({ id }) => id === place.channelId)?.canStream : undefined);
+    }, [loaded, channels, accountId, address]);
     // Only for a click, because it opens the microphone.
     function joinChannel(next: Channel) {
         if (!session || !server?.voiceChat || next.type !== "voice" || !next.canConnect) return;
-        joinVoice({ visit: session.visit, accountId, address, channelId: next.id, channelName: next.name, communityName: server.name },
+        joinVoice({ visit: session.visit, accountId, address, channelId: next.id, channelName: next.name, communityName: server.name,
+            memberId: server.memberId, canStream: !!next.canStream },
             next.canSpeak ? "publish" : "listen");
     }
 

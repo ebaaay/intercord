@@ -2,7 +2,8 @@
 // calls. Only reads Discord's store, and never changes its call.
 import { React, SelectedChannelStore, showToast } from "@webpack/common";
 
-import { voice } from "./voice";
+import type { PicturesState } from "./pictures";
+import { pictures, voice } from "./voice";
 import { duringCalls, type VoiceCallState, type VoicePlace } from "./voiceCall";
 import { silentInDiscord } from "./voiceDevices";
 import { inDiscordCall, noPanel } from "./voiceScreen";
@@ -10,6 +11,11 @@ import type { VoiceSeat } from "./voiceSignal";
 
 /** Only the desktop app can open the socket of a call. */
 export const canCall = !!voice;
+/**
+ * Vesktop shows a picker of its own. Discord's desktop app refuses the screen, and its camera is not checked yet, so
+ * there members can only watch.
+ */
+export const canShare = () => "VesktopNative" in globalThis && !!navigator.mediaDevices?.getDisplayMedia;
 /** Undefined if this version of Discord cannot tell. */
 export function discordCallRunning() {
     try {
@@ -56,6 +62,8 @@ export function joinVoice(place: VoicePlace, seat: VoiceSeat) {
 }
 
 const none = () => () => {};
+const noPictures: PicturesState = { shared: {}, watched: {} };
+const nothingShown = () => noPictures;
 const noCall = () => undefined;
 
 /** Undefined while there is no call and nothing to say about the last one. */
@@ -63,6 +71,9 @@ export function useVoiceCall(): VoiceCallState & { place: VoicePlace; } | undefi
     const state = React.useSyncExternalStore(voice?.subscribe ?? none, voice?.snapshot ?? noCall);
     return state?.place && { ...state, place: state.place };
 }
+
+/** What this member shares and watches. */
+export const usePictures = () => React.useSyncExternalStore(pictures?.subscribe ?? none, pictures?.snapshot ?? nothingShown);
 
 type Call = NonNullable<ReturnType<typeof useVoiceCall>>;
 const callIn = (call: Call | undefined, accountId: string, address: string) =>

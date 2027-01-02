@@ -85,6 +85,21 @@
     color: var(--text-feedback-critical, var(--status-danger, #f23f43));
 }
 
+.ic-voice-control.ic-voice-on {
+    background: var(--status-positive, #23a55a);
+    color: var(--white, #fff);
+}
+
+.ic-voice-control[aria-disabled] {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+
+.ic-voice-panel .ic-voice-sharing {
+    color: var(--text-default);
+    font-weight: 600;
+}
+
 .ic-voice-panel button:focus-visible {
     outline: 2px solid var(--__adaptive-focus-ring-color, var(--border-focus));
     outline-offset: 2px;

@@ -1,11 +1,11 @@
 import "./voice.css";
 
-import { classes } from "@utils/misc";
 import { findExportedComponentLazy } from "@webpack";
-import { Tooltip, useLayoutEffect } from "@webpack/common";
-import type { ReactNode } from "react";
+import { useLayoutEffect } from "@webpack/common";
 
+import { PictureControls } from "./PictureControls";
 import { voice } from "./voice";
+import { Control } from "./VoiceControl";
 import { panelShown, useVoiceCall } from "./voiceJoin";
 import { returnToCall } from "./voiceReturn";
 import { describeCall, hostHears, soundsMuted, toggleDeafened, toggleMuted } from "./voiceScreen";
@@ -23,15 +23,6 @@ export const voicePanelPatch = {
         replace: "$1$self.renderVoicePanel(),"
     }
 };
-
-function Control({ label, pressed, danger, onClick, children }: {
-    label: string; pressed?: boolean; danger?: boolean; onClick: () => void; children: ReactNode;
-}) {
-    return <Tooltip text={label}>
-        {props => <button {...props} type="button" className={classes("ic-voice-control", (pressed || danger) && "ic-voice-off")}
-            aria-label={label} onClick={() => { props.onClick?.(); onClick(); }}>{children}</button>}
-    </Tooltip>;
-}
 
 /** Mute, deafen and disconnect, for the panel and for the channel's own view. */
 export function VoiceControls({ muted, deafened, listening }: { muted: boolean; deafened: boolean; listening: boolean; }) {
@@ -77,6 +68,7 @@ export function VoicePanel() {
             ? <button type="button" className="ic-voice-dismiss" onClick={() => voice?.leave()}>Dismiss</button>
             : <>
                 <p className="ic-voice-note">{hostHears}{seat === "listen" && " You can only listen here."}</p>
+                <PictureControls call={call} />
                 <VoiceControls muted={muted} deafened={deafened} listening={seat === "listen"} />
             </>}
     </section>;

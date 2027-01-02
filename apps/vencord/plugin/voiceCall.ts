@@ -16,6 +16,9 @@ export interface VoicePlace {
     /** For the panel, which also shows while another community is open. */
     channelName: string;
     communityName: string;
+    /** This member there, and whether they may share a camera or screen. */
+    memberId?: string;
+    canStream?: boolean;
 }
 
 export interface VoiceCallState extends Omit<VoiceSnapshot, "error"> {
@@ -104,6 +107,13 @@ export function createVoiceCall({ native, newKey, clicked, ...devices }: Parts) 
         /** For a sign-in that is over. Ends a running call, and leaves what an ended one says. */
         signedOut(gone: (place: VoicePlace) => boolean, why?: Removal) {
             if (key && place && gone(place)) leave(why && "session", why);
+        },
+        /** The community has read its channels again. The host decides, and this is only for the buttons. */
+        setCanStream(of: (place: VoicePlace) => boolean | undefined) {
+            const canStream = place && of(place);
+            if (!place || canStream === undefined || canStream === place.canStream) return;
+            place = { ...place, canStream };
+            refresh();
         },
         setMuted: engine.setMuted,
         setDeafened: engine.setDeafened,

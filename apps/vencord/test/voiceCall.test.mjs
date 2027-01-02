@@ -267,6 +267,22 @@ test("a lost call comes back without a click, as the same call, and opens the mi
     assert.equal(w.names().filter(name => name === "voiceStart").length, 1);
 });
 
+test("the right to share follows the community, and only for the call's own place", async t => {
+    const w = setup(t);
+    w.voice.setCanStream(() => true);
+    assert.equal(w.voice.snapshot().place, undefined);
+    await w.connect();
+    let told = 0;
+    w.voice.subscribe(() => { told += 1; });
+    w.voice.setCanStream(({ address }) => address === place.address || undefined);
+    assert.deepEqual([w.voice.snapshot().place, told], [{ ...place, canStream: true }, 1]);
+    w.voice.setCanStream(() => true);
+    w.voice.setCanStream(() => undefined);
+    assert.equal(told, 1);
+    w.voice.setCanStream(() => false);
+    assert.equal(w.voice.snapshot().place.canStream, false);
+});
+
 for (const [what, end, after] of [
     ["signing out", w => w.voice.signedOut(() => true), ["idle", undefined]],
     ["a kick that another request hears of", w => w.voice.signedOut(() => true, "kicked"), ["idle", "session"]],

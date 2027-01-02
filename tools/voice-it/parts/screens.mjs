@@ -4,7 +4,7 @@
 import { readFile } from "node:fs/promises";
 import ts from "typescript";
 
-const FILES = ["VoicePanel.tsx", "VoiceConversation.tsx", "VoicePeople.tsx", "voiceJoin.ts", "voiceReturn.ts", "voiceScreen.ts", "voiceCall.ts"];
+const FILES = ["VoicePanel.tsx", "VoiceConversation.tsx", "VoicePeople.tsx", "VoiceControl.tsx", "PictureControls.tsx", "pictureScreen.ts", "voiceJoin.ts", "voiceReturn.ts", "voiceScreen.ts", "voiceCall.ts"];
 
 /** The screens as CommonJS by module name. */
 export async function screenModules() {

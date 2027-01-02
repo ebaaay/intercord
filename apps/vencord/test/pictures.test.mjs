@@ -67,6 +67,8 @@ function setup(t, { clicked = true, pictures = true } = {}) {
     };
     w.share = async source => { void w.pictures.share(source); await settle(); const track = await w.allow(); await w.accept(); return { track, socket: w.sockets.at(-1), peer: w.peers.at(-1) }; };
     w.watch = async source => { void w.pictures.watch(source); await settle(); await w.accept(); return { socket: w.sockets.at(-1), peer: w.peers.at(-1) }; };
+    // As when the community no longer offers pictures.
+    w.endLines = () => { for (const line of lines.values()) line.stop(); };
     w.sent = socket => socket.sent.map(({ type }) => type);
     t.after(() => { w.call({ phase: "idle" }); mock.timers.reset(); });
     return w;
@@ -196,6 +198,21 @@ test("when the host says no, the camera closes at once and the member reads why"
     await settle();
     await w.allow();
     assert.deepEqual([w.live(), w.state().problem.reason], [[], "unsupported"]);
+});
+
+test("a picture that the host or the main process ends without a reason is explained too", async t => {
+    for (const end of [({ give }) => give("closed", { reason: "leave" }), (_, w) => w.endLines()]) {
+        const w = setup(t);
+        w.show({});
+        const { socket } = await w.share("camera");
+        end(socket, w);
+        await settle();
+        assert.deepEqual([w.live(), w.phases()[0], w.state().problem], [[], {}, { source: "camera", seat: "send", reason: "unavailable" }]);
+        // Leaving says nothing more about it.
+        w.call({ phase: "idle" });
+        assert.equal(w.state().problem, undefined);
+        mock.timers.reset();
+    }
 });
 
 test("a lost picture comes back for half a minute with the same track, and then it ends", async t => {

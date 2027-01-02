@@ -829,10 +829,11 @@ test("the call of a kicked or banned member says so", async () => {
 });
 
 test("who signs in to a host with voice first hears that it can hear calls", async () => {
-    for (const voice of [true, undefined]) {
-        const ui = fixture({ observe: () => ({ ...destination, direct: true, issuer: "https://signin.unregisteredzone", ...voice && { voice } }) });
+    for (const [offers, words] of [[{}, /can read ordinary messages\./], [{ voice: true }, /can read ordinary messages and hear voice calls\./],
+        [{ voice: true, pictures: true }, /can read ordinary messages and hear voice calls and see what you share in them\./]]) {
+        const ui = fixture({ observe: () => ({ ...destination, direct: true, issuer: "https://signin.unregisteredzone", ...offers }) });
         await setImmediate();
-        assert.equal(/can read ordinary messages and hear voice calls\./.test(ui.screen.detail), !!voice);
+        assert.match(ui.screen.detail, words);
         ui.close();
     }
 });

@@ -5,8 +5,10 @@ import { useLayoutEffect, useRef } from "@webpack/common";
 import { ChannelView, useChannelRecord } from "./ChannelView";
 import { MemberList } from "./MemberList";
 import { Header, MembersIcon, chat } from "./discordParts";
+import { PictureControls } from "./PictureControls";
+import { hostSees } from "./pictureScreen";
 import type { Room } from "./room";
-import { canCall, useCallIn } from "./voiceJoin";
+import { canCall, canShare, useCallIn } from "./voiceJoin";
 import { VoiceControls } from "./VoicePanel";
 import { VoicePeople } from "./VoicePeople";
 import { describeCall, hostHears } from "./voiceScreen";
@@ -56,9 +58,11 @@ export function VoiceConversation({ room, accountId, join, expanded, toggle, res
                     {state?.problem && <p>{state.problem}</p>}
                     {refused && <p>{refused}</p>}
                 </div>
-                {!refused && <p>{hostHears}{!channel.canSpeak && " You can only listen here."}</p>}
+                {!refused && <p>{hostHears}{!channel.canSpeak && " You can only listen here."}
+                    {!running && server.voiceChatV2 && channel.canStream && canShare() && " " + hostSees}</p>}
                 {running ? <>
                     <VoicePeople call={call} members={server.members} name={channel.name} />
+                    <PictureControls call={call} view />
                     <VoiceControls muted={call.muted} deafened={call.deafened} listening={call.seat === "listen"} />
                 </> : !refused && <Button onClick={join}>Join Voice</Button>}
             </div>

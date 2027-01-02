@@ -667,7 +667,7 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
             ? "You sign in with Discord in your browser and enter your password at Discord only. The sign-in service, run by the Intercord " +
                 "project, sees your Discord sign-in and basic profile. The " +
                 "community's operator receives your Discord user ID and a member ID for this community, never a Discord password or " +
-                "token, and can read ordinary messages" + (host.voice ? " and hear voice calls" : "") + ". The community also receives your Discord display name, user name " +
+                "token, and can read ordinary messages" + (host.voice ? " and hear voice calls" : "") + (host.pictures ? " and see what you share in them" : "") + ". The community also receives your Discord display name, user name " +
                 "and picture, and shows them to its members. " + joining
             : "This test uses simulated identities, not your Discord account. The operator gets a community-specific " +
                 "member ID and can read ordinary messages. " + joining,

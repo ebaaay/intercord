@@ -19,7 +19,7 @@ export const channelPermissions = [
     { bit: 52n, name: "Bypass Slowmode", detail: "Post without waiting for a channel's slowmode." },
     { bit: 20n, name: "Connect", detail: "Join voice channels." },
     { bit: 21n, name: "Speak", detail: "Talk in voice channels." },
-    { bit: 9n, name: "Video", detail: "Share a camera or screen in voice channels, once the app offers it." },
+    { bit: 9n, name: "Video", detail: "Share a camera or screen in voice channels." },
     { bit: 44n, name: "Create Events", detail: "Create events, and change or cancel one's own." },
     { bit: 33n, name: "Manage Events", detail: "Change or cancel events by other members." }
 ] as const;

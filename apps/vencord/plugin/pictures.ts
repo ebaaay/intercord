@@ -147,7 +147,8 @@ export function createPictures({ voice, native, capture, send, receive, newKey, 
         shared = { ...shared, [source]: { phase: "starting", track } };
         const line = connection(source, "send", peer => send(peer, source, picture), (phase, ended) => {
             if (lines.send.get(source) !== line) return;
-            if (!phase) return stopSharing(source, ended === "leave" ? undefined : { reason: ended! });
+            // The member's own stop does not come through here, so this is the host's or the main process's doing.
+            if (!phase) return stopSharing(source, { reason: ended === "leave" ? "unavailable" : ended! });
             shared = { ...shared, [source]: { phase, track: picture } };
             notify();
         });

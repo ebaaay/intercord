@@ -48,20 +48,20 @@ test("people stand under the channel of the own call only, with their state", ()
 });
 
 function openCommunity({ voiceChat = capability, call, channels = [room("lounge"), room("listen", { canSpeak: false }), room("closed", { canConnect: false }), { ...room("general"), type: "text" }], session = true } = {}) {
-    const ui = createRuntime(), shown = {}, joined = [], left = [];
+    const ui = createRuntime(), shown = {}, joined = [], left = [], sharing = [];
     let onReturn, offered = voiceChat;
     const visit = { visit: "now", memberId: ada, domain: "host.test", origin: "https://host.test", id: "retro", check() {}, disconnect: assert.fail, renamed() {} };
     const directory = () => ({ id: "retro", origin: "https://host.test", domain: "host.test", name: "Retro", canSend: true, members, channels, ...session && { memberId: ada }, ...offered && { voiceChat: offered } });
     const { Session } = ui.load("Community.tsx", "Session", {
         ...parts, api: { community: async () => directory() }, GuildSidebar: ({ list }) => list, GuildChannels: props => { shown.list = props; return null; },
         VoiceConversation: props => { shown.view = props; return null; }, Conversation: props => { shown.text = props; return null; },
-        joinVoice: (...args) => joined.push(args), voice: { ...voiceOf(call), leaveIf(gone) { if (gone(place)) left.push(true); } },
+        joinVoice: (...args) => joined.push(args), voice: { ...voiceOf(call), leaveIf(gone) { if (gone(place)) left.push(true); }, setCanStream: of => sharing.push(of(call?.place ?? place)) },
         onReturnToCall: run => { onReturn = run; return () => {}; }, takeReturn: () => undefined,
         createDirectoryRefresh: (_source, _load, apply) => ({ refresh: () => apply(directory(), directory()), stop() {} }), reconcileDirectory: (_started, _server, next) => next
     });
     ui.render(Session, { reads: new Map(), address: "host.test", accountId: "1", sidebar: {}, session: session ? visit : undefined });
     return {
-        ui, shown, joined, left, back: target => onReturn(target), offer(value) { offered = value; shown.view.room.refreshDirectory.current(); },
+        ui, shown, joined, left, sharing, back: target => onReturn(target), offer(value) { offered = value; shown.view.room.refreshDirectory.current(); },
         async click(id) { shown.list.select(shown.list.channels.find(channel => channel.id === id)); await ui.settle(); }
     };
 }
@@ -71,7 +71,7 @@ test("a click on a voice channel joins it with the seat that the member may have
     await view.ui.settle();
     assert.deepEqual(view.joined, [], "opening the community joins nothing");
     await view.click("lounge");
-    const target = { visit: "now", accountId: "1", address: "host.test", channelId: "lounge", channelName: "lounge", communityName: "Retro" };
+    const target = { visit: "now", accountId: "1", address: "host.test", channelId: "lounge", channelName: "lounge", communityName: "Retro", memberId: ada, canStream: false };
     assert.deepEqual(view.joined.map(([where, seat]) => [{ ...where }, seat]), [[target, "publish"]]);
     assert.equal(view.shown.view.room.channel.id, "lounge");
     await view.click("listen");
@@ -125,6 +125,18 @@ test("the panel leads back to the channel, and only in its own community", async
     view.back({ address: "host.test", channelId: "lounge" });
     await view.ui.settle();
     assert.equal(view.shown.list.selected, "lounge");
+});
+
+test("the buttons of a call follow the right to share in its channel", async () => {
+    for (const [canStream, changes, expected] of [[true, {}, true], [false, {}, false], [undefined, {}, false], [true, { address: "second.test" }, undefined], [true, { accountId: "2" }, undefined], [true, { channelId: "gone" }, false]]) {
+        const view = openCommunity({ call: inCall({ place: { ...place, ...changes } }), channels: [room("lounge", { canStream }), { ...room("general"), type: "text" }] });
+        await view.ui.settle();
+        assert.equal(view.sharing.at(-1), expected, JSON.stringify([canStream, changes]));
+    }
+    const view = openCommunity({ channels: [room("lounge", { canStream: true }), { ...room("general"), type: "text" }] });
+    await view.ui.settle();
+    await view.click("lounge");
+    assert.equal(view.joined[0][0].canStream, true);
 });
 
 test("a host that stops offering voice ends the call", async () => {
