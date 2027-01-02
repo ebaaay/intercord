@@ -13,13 +13,19 @@ fn auth(token: &str) -> Value {
     json!({"op":"auth","session":hash(token)})
 }
 
+fn guild(seed: &str) -> Value {
+    let mut request = discord_guild::request(seed, COMMUNITY);
+    request["bots"] = json!(true);
+    request
+}
+
 /// The token works on none of these workers, for anything.
 #[track_caller]
 fn over(workers: &mut [&mut Port], token: &str) {
     for worker in workers {
         for request in [
             auth(token),
-            discord_guild::request(token, COMMUNITY),
+            guild(token),
             page(token, COMMUNITY, "general", 4),
         ] {
             worker.reject(request, "unauthorized");
@@ -51,10 +57,7 @@ fn a_token_works_everywhere_until_it_is_replaced_or_the_bot_is_gone() {
             json!({"ok":true,"member":bot,"active":true,"revision":1,"expires":seen["expires"],
                 "sign_in":hash(&token),"bot":true})
         );
-        assert_eq!(
-            worker.send(discord_guild::request(&token, COMMUNITY))["ok"],
-            true
-        );
+        assert_eq!(worker.send(guild(&token))["ok"], true);
     }
     // One that nobody made, and the parts of one that somebody did.
     let secret = token.rsplit('.').next().unwrap();
@@ -247,7 +250,7 @@ fn a_bot_has_only_its_own_channels_and_rights() {
         assert_eq!(read["messages"][0]["content"], channel, "{read}");
     }
 
-    let shown = port.send(discord_guild::request(&token, COMMUNITY))["guild"].clone();
+    let shown = port.send(guild(&token))["guild"].clone();
     let list = |list: &str, field: &str| {
         let rows = shown[list].as_array().unwrap().iter();
         rows.map(|row| row[field].as_str().unwrap().to_owned())
@@ -266,7 +269,7 @@ fn a_bot_has_only_its_own_channels_and_rights() {
     }
     // It sees itself, and of the others only who owns the community.
     let me = json!({"id":wire_id(&bot),"username":bot,"global_name":"Dice","avatar":null,
-        "discriminator":"0","intercord_id":bot});
+        "discriminator":"0","intercord_id":bot,"bot":true});
     let members = shown["members"].as_array().unwrap();
     assert_eq!(members.len(), 1, "{shown}");
     assert_eq!(members[0]["user"], me);
@@ -281,6 +284,19 @@ fn a_bot_has_only_its_own_channels_and_rights() {
     ] {
         assert!(!text.contains(hidden), "{hidden}: {text}");
     }
+    // Others see everybody, and the mark only if they ask.
+    let count = |port: &mut Port, request: Value| {
+        let shown = port.send(request)["guild"]["members"].clone();
+        let members = shown.as_array().unwrap().clone();
+        let marked = members
+            .iter()
+            .filter(|row| row["user"].get("bot").is_some());
+        (members.len(), marked.count())
+    };
+    assert_eq!(count(&mut port, guild("ann")), (4, 1));
+    let plain = discord_guild::request("ann", COMMUNITY);
+    assert_eq!(count(&mut port, plain), (4, 0));
+
     // A rule against it counts, also one that its category has.
     let hides = json!([{"type":"member","id":bot,"generation":1,"allow":"0","deny":"1024"}]);
     let set = port.send(roles(3, 68_608, [hides.clone(), json!([])]));
@@ -299,6 +315,5 @@ fn a_bot_has_only_its_own_channels_and_rights() {
     assert_eq!(port.send(page(&token, COMMUNITY, "general", 4))["ok"], true);
     // And still only its own channels.
     port.reject(page(&token, COMMUNITY, "other", 4), "denied");
-    let seen = port.send(discord_guild::request(&token, COMMUNITY));
-    assert!(!seen.to_string().contains("other"));
+    assert!(!port.send(guild(&token)).to_string().contains("other"));
 }

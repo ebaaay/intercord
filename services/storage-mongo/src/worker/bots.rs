@@ -356,6 +356,25 @@ impl Store<'_> {
         Ok(())
     }
 
+    /// Which of these members are or were bots. Only a gateway that asks is told:
+    /// an older one refuses a person with the field `bot`.
+    pub(super) fn bots_among<'a>(
+        &self,
+        session: &mut ClientSession,
+        members: impl Iterator<Item = &'a str>,
+    ) -> MongoResult<BTreeSet<String>> {
+        let keys: Vec<_> = members.map(|id| key(self.scope, id)).collect();
+        if keys.is_empty() {
+            return Ok(BTreeSet::new());
+        }
+        let rows = self.db.collection::<Document>(BOTS);
+        let found = rows.find(doc! { "_id": { "$in": keys } });
+        let mut cursor = found.session(&mut *session).run()?;
+        let bots = cursor.iter(session);
+        bots.map(|row| Ok(Bot::from_row(self.scope, &row?)?.member))
+            .collect()
+    }
+
     /// Make the only token of a bot, in place of an earlier one.
     fn give_token(&self, session: &mut ClientSession, bot: &str) -> MongoResult<String> {
         let (token, digest) = fresh_token(&format!("icb1.{}.", wire_id(self.scope, bot)?))?;

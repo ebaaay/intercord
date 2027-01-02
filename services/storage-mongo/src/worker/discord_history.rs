@@ -1,8 +1,8 @@
 //! Project a text channel's history inside the transaction that grants access.
 use super::{
     access::{Access, Policy},
-    chat::{exact_key, field, message_time, Message, PAGE},
-    chat_commands::TextChannel,
+    chat::{exact_key, field, message_time, Message, Start, PAGE},
+    chat_commands::{TextChannel, TextGrant},
     corrupt,
     dispatch::{member, Context, Feature, MemberCommand},
     rows,
@@ -30,6 +30,10 @@ pub(super) struct DiscordMessages {
     limit: i64,
     #[serde(default, deserialize_with = "optional_non_null")]
     before: Option<String>,
+    /// The messages that come right after this one. With `before` too, those
+    /// between the two.
+    #[serde(default, deserialize_with = "optional_non_null")]
+    after: Option<String>,
     /// A gateway that can pass on whom a message mentions asks for it. An older
     /// one gets the empty fields that it knows.
     #[serde(default)]
@@ -37,32 +41,45 @@ pub(super) struct DiscordMessages {
     /// The same for stickers.
     #[serde(default)]
     stickers: bool,
+    /// The same for the mark of an author who is a bot.
+    #[serde(default)]
+    bots: bool,
 }
 
-request!(DiscordMessages, "discord_messages", optional: ["before", "mentions", "stickers"],
-    example: {"session":"b".repeat(64), "channel":"123", "limit":4, "before":"456", "mentions":true, "stickers":true});
+request!(DiscordMessages, "discord_messages", optional: ["before", "after", "mentions", "stickers", "bots"],
+    example: {"session":"b".repeat(64), "channel":"123", "limit":4, "before":"456", "after":"456", "mentions":true, "stickers":true, "bots":true});
 
-pub(super) struct DiscordChannel(String);
+/// A text or announcement channel by the ID that Discord's routes show, for
+/// reading or for posting.
+pub(super) struct DiscordChannel {
+    pub(super) id: String,
+    pub(super) write: bool,
+}
 
 impl Policy for DiscordChannel {
     const ACCESS: Access = Access::Permission;
-    type Granted = (String, Config);
+    /// With the channel's own ID.
+    type Granted = (String, TextGrant);
 
-    fn check(&self, ctx: &mut Context<'_>) -> MongoResult<Result<(String, Config), Failure>> {
+    fn check(&self, ctx: &mut Context<'_>) -> MongoResult<Result<(String, TextGrant), Failure>> {
         let config = ctx.roles()?;
         let mut matched = config
             .channels
             .iter()
-            .filter(|entry| scoped_id(ctx.store.scope, "channel", &entry.id) == self.0);
+            .filter(|entry| scoped_id(ctx.store.scope, "channel", &entry.id) == self.id);
         // An unknown or ambiguous ID goes through the same reads as a hidden
         // channel. No channel has an empty ID, so it is denied after them.
         let channel = match (matched.next(), matched.next()) {
             (Some(entry), None) => entry.id.clone(),
             _ => String::new(),
         };
-        Ok(TextChannel::read(&channel)
-            .check_channel(ctx, config)?
-            .map(|granted| (channel, granted.config)))
+        let wanted = if self.write {
+            TextChannel::post(&channel)
+        } else {
+            TextChannel::read(&channel)
+        };
+        let granted = wanted.check_channel(ctx, config)?;
+        Ok(granted.map(|granted| (channel, granted)))
     }
 }
 
@@ -78,10 +95,10 @@ impl MemberCommand for DiscordMessages {
     fn prepare(self) -> Result<(Digest, Self), Failure> {
         if !valid_discord_id(&self.channel)
             || !(1..=PAGE).contains(&self.limit)
-            || self
-                .before
-                .as_deref()
-                .is_some_and(|id| !valid_discord_id(id))
+            || [&self.before, &self.after]
+                .into_iter()
+                .flatten()
+                .any(|id| !valid_discord_id(id))
         {
             return Err(Failure::Invalid);
         }
@@ -89,36 +106,92 @@ impl MemberCommand for DiscordMessages {
     }
 
     fn policy(input: &Self) -> DiscordChannel {
-        DiscordChannel(input.channel.clone())
+        DiscordChannel {
+            id: input.channel.clone(),
+            write: false,
+        }
     }
 
     fn run(
         input: &Self,
         ctx: &mut Context<'_>,
-        (channel, config): (String, Config),
+        (channel, granted): (String, TextGrant),
     ) -> MongoResult<Reply> {
         let ids = MessageIds::new(ctx.store.scope, &channel);
-        let before = match &input.before {
-            Some(raw) => {
+        let mut named = [&input.before, &input.after].map(|_| None);
+        for (raw, seq) in [&input.before, &input.after].into_iter().zip(&mut named) {
+            if let Some(raw) = raw {
                 let id = raw.parse().map_err(|_| corrupt())?;
-                let Some(seq) = ctx.store.before_seq(ctx.session, &channel, &ids, id)? else {
+                *seq = ctx.store.seq_of(ctx.session, &channel, &ids, id)?;
+                if seq.is_none() {
                     return Ok(Err(Failure::NotFound));
-                };
-                Some(seq)
+                }
             }
-            None => None,
+        }
+        let [before, after] = named;
+        let start = match (before, after) {
+            (_, Some(after)) => Start::After(after),
+            (Some(before), None) => Start::Before(before),
+            (None, None) => Start::Newest,
         };
         let mut page = ctx
             .store
-            .newest_messages(ctx.session, &channel, before, input.limit)?;
-        if input.mentions {
-            let numbered = page.iter_mut().map(|(seq, message)| (*seq, message));
-            ctx.store
-                .add_mentions(ctx.session, &channel, &config, numbered.collect())?;
+            .messages_from(ctx.session, &channel, start, input.limit)?;
+        if after.is_some() {
+            page.retain(|(seq, _)| before.is_none_or(|before| *seq < before));
+            // As in Discord, the newest comes first here too.
+            page.reverse();
         }
-        if input.stickers {
+        let place = Place {
+            id: &input.channel,
+            channel: &channel,
+            config: &granted.config,
+        };
+        let asked = Asked {
+            mentions: input.mentions,
+            stickers: input.stickers,
+            bots: input.bots,
+        };
+        let messages = ctx
+            .store
+            .discord_messages(ctx.session, &place, page, asked)?;
+        Ok(Ok(json!({"ok":true, "messages":messages})))
+    }
+}
+
+/// A channel by both of its IDs, and the roles as the reader has them.
+pub(super) struct Place<'a> {
+    pub(super) id: &'a str,
+    pub(super) channel: &'a str,
+    pub(super) config: &'a Config,
+}
+
+/// Which fields the gateway knows.
+#[derive(Clone, Copy)]
+pub(super) struct Asked {
+    pub(super) mentions: bool,
+    pub(super) stickers: bool,
+    pub(super) bots: bool,
+}
+
+impl Store<'_> {
+    /// Messages of one channel in Discord's form, in the order they come in.
+    pub(super) fn discord_messages(
+        &self,
+        session: &mut ClientSession,
+        place: &Place<'_>,
+        mut page: Vec<(i64, Message)>,
+        asked: Asked,
+    ) -> MongoResult<Vec<Value>> {
+        let channel = place.channel;
+        let ids = MessageIds::new(self.scope, channel);
+        if asked.mentions {
+            let numbered = page.iter_mut().map(|(seq, message)| (*seq, message));
+            self.add_mentions(session, channel, place.config, numbered.collect())?;
+        }
+        if asked.stickers {
             let messages = page.iter_mut().map(|(_, message)| message);
-            ctx.store.add_stickers(ctx.session, &channel, messages)?;
+            self.add_stickers(session, channel, messages)?;
         }
         let mentioned = page
             .iter()
@@ -127,14 +200,16 @@ impl MemberCommand for DiscordMessages {
             .map(String::as_str);
         let people = page.iter().map(|(_, message)| message.author_id.as_str());
         let people = people.chain(mentioned).collect();
-        let people = ctx.store.discord_people(ctx.session, people)?;
-        let parents = ctx
-            .store
-            .discord_parents(ctx.session, &channel, &ids, &page)?;
+        let mut people = self.discord_people(session, people)?;
+        if asked.bots {
+            for bot in self.bots_among(session, people.keys().map(String::as_str))? {
+                people.entry(bot).and_modify(|one| one["bot"] = json!(true));
+            }
+        }
+        let parents = self.discord_parents(session, channel, &ids, &page)?;
         let sequences = page.iter().map(|(seq, _)| *seq).collect();
-        let pinned = ctx.store.pinned_among(ctx.session, &channel, &sequences)?;
-        let messages = page
-            .into_iter()
+        let pinned = self.pinned_among(session, channel, &sequences)?;
+        page.into_iter()
             .map(|(seq, mut message)| {
                 message.pinned = pinned.contains(&seq);
                 let parent = message
@@ -142,22 +217,13 @@ impl MemberCommand for DiscordMessages {
                     .map(|parent| parents.get(&parent.0).copied().ok_or_else(corrupt))
                     .transpose()?;
                 let id = ids.id(message.created, seq)?;
-                discord_message(
-                    ctx.store.scope,
-                    &input.channel,
-                    id,
-                    message,
-                    &people,
-                    parent,
-                )
+                discord_message(self.scope, place.id, id, message, &people, parent)
             })
-            .collect::<MongoResult<Vec<_>>>()?;
-        Ok(Ok(json!({"ok":true, "messages":messages})))
+            .collect()
     }
-}
 
-impl Store<'_> {
-    fn before_seq(
+    /// The number of the message that has or had this ID.
+    pub(super) fn seq_of(
         &self,
         session: &mut ClientSession,
         channel: &str,

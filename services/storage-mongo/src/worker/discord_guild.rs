@@ -37,10 +37,13 @@ pub(super) struct DiscordGuild {
     /// The same for one from before the banner.
     #[serde(default)]
     banner: bool,
+    /// And for one from before the mark of a member who is a bot.
+    #[serde(default)]
+    bots: bool,
 }
 
-request!(DiscordGuild, "discord_guild", optional: ["roleIcons", "banner"],
-    example: {"session":"b".repeat(64), "guild":"1", "roleIcons":true, "banner":true});
+request!(DiscordGuild, "discord_guild", optional: ["roleIcons", "banner", "bots"],
+    example: {"session":"b".repeat(64), "guild":"1", "roleIcons":true, "banner":true, "bots":true});
 
 pub(super) const FEATURE: Feature = Feature {
     commands: &[member::<DiscordGuild>()],
@@ -116,6 +119,18 @@ impl MemberCommand for DiscordGuild {
             // ask for. Here it sees itself.
             people.retain(|id, _| *id == ctx.actor.member);
             members.retain(|row| row["user"]["intercord_id"] == *ctx.actor.member);
+        }
+        if input.bots {
+            let bots = store.bots_among(ctx.session, people.keys().copied())?;
+            for row in &mut members {
+                let user = &mut row["user"];
+                if user["intercord_id"]
+                    .as_str()
+                    .is_some_and(|id| bots.contains(id))
+                {
+                    user["bot"] = json!(true);
+                }
+            }
         }
         let held = |member: &str, generation| {
             config

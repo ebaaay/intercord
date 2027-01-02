@@ -427,3 +427,63 @@ fn mentions_are_those_of_the_v1_page_and_only_if_asked() {
     denied["mentions"] = json!(["members"]);
     port.reject(denied, "invalid");
 }
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn after_gives_the_next_messages_newest_first() {
+    let fixture = Fixture::create();
+    let mut port = chat::community(&fixture);
+    for n in 1..=9 {
+        chat::sent(
+            &mut port,
+            chat::say("ann", "general", &format!("p{n}"), &n.to_string()),
+        );
+    }
+    let every = port.send(page("bob", COMMUNITY, "general", 50))["messages"].clone();
+    let every = every.as_array().unwrap();
+    let id = |n: usize| every[9 - n]["id"].clone();
+    let after = |id: Value, limit: i64| {
+        let mut request = page("bob", COMMUNITY, "general", limit);
+        request["after"] = id;
+        request
+    };
+    let texts = |port: &mut Port, request: Value| {
+        let reply = port.send(request);
+        let messages = reply["messages"].as_array().expect("messages").clone();
+        messages
+            .iter()
+            .map(|one| one["content"].as_str().unwrap().to_owned())
+            .collect::<String>()
+    };
+    // The next ones, not the last ones.
+    assert_eq!(texts(&mut port, after(id(2), 3)), "543");
+    assert_eq!(texts(&mut port, after(id(5), 3)), "876");
+    assert_eq!(texts(&mut port, after(id(7), 50)), "98");
+    assert_eq!(texts(&mut port, after(id(9), 50)), "");
+    // Deleted ones are left out, and one still says where to go on.
+    for message in ["msg-3", "msg-5", "msg-9"] {
+        assert_eq!(
+            port.send(chat::delete("ann", "general", message, message))["ok"],
+            true
+        );
+    }
+    assert_eq!(texts(&mut port, after(id(2), 3)), "764");
+    assert_eq!(texts(&mut port, after(id(5), 1)), "6");
+    assert_eq!(texts(&mut port, after(id(9), 50)), "");
+    chat::sent(&mut port, chat::say("bob", "general", "p10", "new"));
+    assert_eq!(texts(&mut port, after(id(9), 50)), "new");
+
+    port.reject(after(json!("1"), 5), "not_found");
+    port.reject(after(json!("0"), 5), "invalid");
+    let other = scoped_id(COMMUNITY, "channel", "other");
+    let mut elsewhere = after(id(2), 5);
+    elsewhere["channel"] = json!(other);
+    port.reject(elsewhere, "not_found");
+    let mut both = after(id(2), 5);
+    both["before"] = id(7);
+    assert_eq!(texts(&mut port, both.clone()), "64");
+    both["before"] = json!("1");
+    port.reject(both, "not_found");
+    port.reject(after(Value::Null, 5), "invalid");
+    port.reject(after(id(2), 51), "invalid");
+}
