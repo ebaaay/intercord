@@ -8,12 +8,16 @@
 import { execFileSync, spawn } from "node:child_process";
 import { writeFileSync } from "node:fs";
 
-// The one address that both clients use for TURN, like the public address of a real host.
-export const TURN_ADDRESS = "10.77.0.1";
+// The one address that all clients use for TURN, like the public address of a real host. A run with real parts takes one
+// that counts as public, as the client does. Nothing leaves the sandbox.
+export const TURN_ADDRESS = process.env.VOICE_IT_ADDRESS || "10.77.0.1";
 export const PLACES = {
     a: { network: "a", host: "10.77.1.1", address: "10.77.1.2" },
     b: { network: "b", host: "10.77.2.1", address: "10.77.2.2" }
 };
+
+// Only in the runs with real parts.
+export const MORE_PLACES = { c: { network: "c", host: "10.77.4.1", address: "10.77.4.2" } };
 
 export const ip = (...args) => execFileSync("ip", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
 
@@ -46,6 +50,37 @@ export function blockUdp({ network }) {
     const rule = ["pref", "5", "iif", `to-${network}`, "ipproto", "udp", "blackhole"];
     ip("rule", "add", ...rule);
     return () => ip("rule", "del", ...rule);
+}
+
+// The same for one TCP port of the host, without an answer.
+export function blockPort({ network }, port) {
+    const rule = ["pref", "5", "iif", `to-${network}`, "ipproto", "tcp", "dport", String(port), "blackhole"];
+    ip("rule", "add", ...rule);
+    return () => ip("rule", "del", ...rule);
+}
+
+// Takes a client to another network, as when a laptop leaves the office: first the old one goes, then the new one comes,
+// with another address and another way to the host. The result takes it back.
+export function moveClient({ network, address, host }) {
+    const next = { host: "10.77.5.1", address: "10.77.5.2" };
+    // Without its address as well, or the client could go on sending from it.
+    ip("-n", network, "addr", "flush", "dev", "uplink");
+    ip("-n", network, "link", "set", "uplink", "down");
+    ip("link", "add", "to-elsewhere", "type", "veth", "peer", "name", "elsewhere", "netns", network);
+    ip("addr", "add", `${next.host}/24`, "dev", "to-elsewhere");
+    ip("link", "set", "to-elsewhere", "up");
+    ip("-n", network, "addr", "add", `${next.address}/24`, "dev", "elsewhere");
+    ip("-n", network, "link", "set", "elsewhere", "up");
+    ip("-n", network, "route", "add", "default", "via", next.host);
+    const back = () => {
+        ip("link", "del", "to-elsewhere");
+        ip("-n", network, "addr", "add", `${address}/24`, "dev", "uplink");
+        ip("-n", network, "link", "set", "uplink", "up");
+        ip("-n", network, "route", "replace", "default", "via", host);
+    };
+    // How many packets have come from the client and gone to it over the new network.
+    const packets = () => ["rx", "tx"].map(way => JSON.parse(ip("-s", "-j", "link", "show", "to-elsewhere"))[0].stats64[way].packets);
+    return Object.assign(back, { address: next.address, packets, unplug: () => ip("link", "set", "to-elsewhere", "down") });
 }
 
 // A bad line between a client and the TURN host, in both directions.
