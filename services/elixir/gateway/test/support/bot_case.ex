@@ -104,9 +104,9 @@ defmodule Intercord.Gateway.BotCase do
 
   ## The socket, through the real web server
 
-  def serve do
-    server =
-      ExUnit.Callbacks.start_supervised!({Bandit, plug: Intercord.Gateway.Endpoint, ip: {127, 0, 0, 1}, port: 0, startup_log: false})
+  def serve(transport \\ []) do
+    options = [plug: Intercord.Gateway.Endpoint, ip: {127, 0, 0, 1}, port: 0, startup_log: false, thousand_island_options: [transport_options: transport]]
+    server = ExUnit.Callbacks.start_supervised!({Bandit, options})
 
     Process.put({__MODULE__, :server}, server)
     {:ok, {_, port}} = ThousandIsland.listener_info(server)
@@ -187,7 +187,7 @@ defmodule Intercord.Gateway.BotCase do
     timing = Map.merge(%{rest: 5, tick: 60_000, look: 0, retry: 20}, context[:timing] || %{})
     Application.put_env(:gateway, :bot_timing, timing)
     ExUnit.Callbacks.on_exit(fn -> Application.delete_env(:gateway, :bot_timing) end)
-    %{port: serve()}
+    %{port: serve(context[:transport] || [])}
   end
 
   def open(port, bot, intents \\ 33_281, guild \\ nil) do

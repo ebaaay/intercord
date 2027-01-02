@@ -11,7 +11,7 @@ use std::{path::Path, process::Command};
 const TOOL: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tools/bot-it");
 
 /// The public half of a key that signs nothing here. The members sign in at the worker.
-fn keys(host: &Fixture) {
+pub(super) fn keys(host: &Fixture) {
     let mut command = Command::new("openssl");
     command
         .current_dir(&host.dir)

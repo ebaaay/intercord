@@ -20,4 +20,6 @@ INTERCORD_TEST_MONGOD=/path/to/mongod cargo test --manifest-path services/storag
   --test port -- --ignored --exact bot_client::answers_each_message_once_until_its_token_ends
 ```
 
+`delivery.mjs` is no library but its socket alone. `bot_delivery::follows_the_rights_and_the_text_of_the_moment` starts it to see that nothing arrives from a channel or a thread that the bot may not read, and that a message which was edited before its delivery comes as it is then.
+
 Ubuntu 24.04 needs `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0` first. With `BOT_IT_LOG=/path/to/file` the events of the bot are written there. They hold no token.

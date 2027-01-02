@@ -139,6 +139,37 @@ defmodule Intercord.Gateway.Member.BotResumeTest do
     assert %{"t" => "CHANNEL_CREATE", "d" => %{"id" => "88"}} = frame(client)
   end
 
+  @tag timing: %{look: 60_000}, transport: [send_timeout: 1_000, sndbuf: 16_384]
+  test "a bot that does not read holds up nobody, loses its connection and then no message", %{port: port, bot: bot, config: config} do
+    other = bot(1)
+    {slow, session} = open(port, bot)
+    {client, _} = open(port, other)
+    full = page(for n <- 51..2//-1, do: row(n, %{"content" => String.duplicate("\u{1F3B2}", 2_000)}))
+    notice(config)
+    reader = Task.async(fn -> for _ <- 2..52, do: frame(client)["d"]["id"] end)
+    # Both ask for this page. Only the one that reads asks for the next.
+    for _ <- 1..2, do: reply(full)
+    reply(page([row(52)]))
+    assert Task.await(reader) == Enum.map(2..52, &id/1)
+    notice(config)
+    reply(page([row(53)]))
+    assert frame(client)["d"]["id"] == id(53)
+    lost = fn lost, left -> if(:sys.get_state(BotSessions).sessions[bot.member].owner, do: (assert(left > 0); Process.sleep(50); lost.(lost, left - 1))) end
+    lost.(lost, 100)
+    :gen_tcp.close(slow)
+    client = resume(port, bot, session, 2)
+    # The old connection may have asked for its next page before it ended.
+    answer = fn answer ->
+      {from, params} = next_command()
+      again? = params["after"] == id(1)
+      respond(from, elem(if(again?, do: full, else: page([])), 1))
+      unless again?, do: answer.(answer)
+    end
+
+    answer.(answer)
+    assert for(_ <- 2..51, do: frame(client)["d"]["id"]) == Enum.map(2..51, &id/1)
+  end
+
   # A snapshot of the first connections would take the answer that is meant for the last.
   @tag timing: %{look: 60_000}
   test "a newer connection takes the place of the older one", %{port: port, bot: bot, config: config} do
