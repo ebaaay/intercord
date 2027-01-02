@@ -1,4 +1,5 @@
 use super::{attachment, digest, dispatch::MAX_RUNNING};
+use crate::panics::while_starting;
 use mongodb::{
     options::{ClientOptions, WriteConcern},
     sync::Client,
@@ -143,6 +144,10 @@ fn read_uri() -> Option<Zeroizing<String>> {
 }
 
 fn client(uri: &str) -> Option<Client> {
+    while_starting(|| driver(uri))
+}
+
+fn driver(uri: &str) -> Option<Client> {
     let mut options = ClientOptions::parse(uri).run().ok()?;
     options.connect_timeout = Some(Duration::from_secs(2));
     options.server_selection_timeout = Some(Duration::from_secs(2));
