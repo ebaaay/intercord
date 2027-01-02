@@ -65,7 +65,7 @@ defmodule Intercord.Gateway.VoiceTurn do
   def issue(config, lease, relay_id, clocks \\ clocks())
 
   def issue(%__MODULE__{} = config, %{seat: seat, expires_at: expires_at}, relay_id, {now, os_now})
-      when seat in ["listen", "publish"] and is_integer(expires_at) and is_integer(now) and
+      when seat in ["listen", "publish", "send", "watch"] and is_integer(expires_at) and is_integer(now) and
              is_integer(os_now) do
     # Coturn compares whole seconds and still accepts the second in the name.
     last_second = div(os_now + min(expires_at - now, @max_lifetime), 1_000) - 1

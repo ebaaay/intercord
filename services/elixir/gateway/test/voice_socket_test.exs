@@ -285,6 +285,124 @@ defmodule Intercord.Gateway.VoiceSocketTest do
     for {:ann, type, message} <- messages(), do: assert({type, message["left"]} == {"participants", []})
   end
 
+  @picture %{version: 2, channel_id: "voice", source: "camera", seat: "send", takeover: false, resume: false}
+
+  # Another socket of the same person for a camera or screen.
+  defp picture(name, port, person, fields \\ %{}) do
+    client = client(name, port, Map.take(person, [:member, :session, :sign_in]))
+    fields = Map.merge(@picture, fields)
+    say(client.wire, "join", fields)
+    {from, asked} = worker()
+    assert asked == %{"op" => "voice_admit", "session" => person.sign_in, "channel" => "voice", "seat" => fields.seat}
+    allow(from, client, %{seat: fields.seat})
+    assert_receive {^name, "ready", ready}
+    Map.merge(client, %{ready: ready, id: :sys.get_state(VoiceCalls).members[{person.member, fields.source, fields.seat}]})
+  end
+
+  defp open_picture(%{name: name} = client) do
+    say(client.wire, "offer", %{sdp: "offer"})
+    {from, _} = opened(client)
+    answer(from, client)
+    assert_receive {^name, "answer", %{"sdp" => "answer"}}
+    client
+  end
+
+  test "a camera goes over a socket of its own, and only version 2 hears who shows it", %{port: port, calls: calls} do
+    ann = client(:ann, port) |> ready() |> talk()
+    bob = client(:bob, port) |> ready(%{version: 2}) |> talk([{ann, 0}], [{ann, 0}])
+    assert Enum.all?(bob.participants["set"], &(&1["camera"] == false and &1["screen"] == false))
+    assert_receive {:ann, "participants", %{"set" => [entry]}}
+    refute is_map_key(entry, "camera")
+
+    camera = picture(:camera, port, ann) |> open_picture()
+    assert_receive {:bob, "participants", %{"set" => [entry], "left" => []}}
+    assert entry["member"] == ann.member and entry["camera"] and not entry["screen"] and entry["slot"] == 0
+    watch = picture(:watch, port, bob, %{seat: "watch"}) |> open_picture()
+
+    # The renewal asks for the right of this seat.
+    say(camera.wire, "renew")
+    {from, asked} = worker()
+    assert asked["seat"] == "send" and asked["session"] == ann.sign_in
+    allow(from, camera, %{seat: "send"})
+    assert_receive {:camera, "ready", %{"resumed" => true}}
+
+    # A lost socket takes nothing away.
+    VoiceWire.drop(camera.wire)
+    gone(camera.socket)
+    again = picture(:again, port, ann, %{resume: camera.ready["resume_token"]})
+    assert again.id == camera.id and again.ready["resumed"]
+    settle(calls)
+    for {name, type, _} <- messages(), name in [:again, :watch, :ann, :bob], do: flunk("#{name} got #{type}")
+
+    say(again.wire, "leave")
+    ended(again, "leave")
+    ended(watch, "leave")
+    assert_receive {:bob, "participants", %{"set" => [%{"camera" => false}]}}
+    assert runs?(ann) and runs?(bob)
+    for {:ann, type, _} <- messages(), do: flunk("version 1 got #{type}")
+  end
+
+  test "a camera and a screen run side by side, each under its own name", %{port: port} do
+    ann = client(:ann, port) |> ready(%{version: 2}) |> talk()
+    camera = picture(:camera, port, ann) |> open_picture()
+    screen = picture(:screen, port, ann, %{source: "screen"}) |> open_picture()
+    sources = for {_, %{seat: "send"} = lease} <- :sys.get_state(VoiceLeases).leases, do: lease.source
+    assert Enum.sort(sources) == ["camera", "screen"] and camera.id != nil and screen.id not in [nil, camera.id]
+
+    say(camera.wire, "leave")
+    ended(camera, "leave")
+    assert VoiceCalls.seat?({ann.member, "screen", "send"}) and not VoiceCalls.seat?({ann.member, "camera", "send"})
+    assert runs?(ann)
+  end
+
+  test "the connection of a picture takes nothing of a call, and no other version", %{port: port} do
+    ann = client(:ann, port) |> ready(%{version: 2}) |> talk()
+
+    for {wrong, index} <- [
+          &say(&1, "mute", %{muted: true}),
+          &say(&1, "deafen", %{deafened: false}),
+          &say(&1, "join", @join),
+          &raw(&1, frame(1, ~s({"version":1,"seq":3,"type":"leave"})))
+        ] |> Enum.with_index() do
+      camera = picture(:"camera#{index}", port, ann) |> open_picture()
+      wrong.(camera.wire)
+      ended(camera, "protocol")
+      assert runs?(ann) and not VoiceCalls.seat?({ann.member, "camera", "send"})
+    end
+
+    # Version 1 has no pictures, and a call keeps the version of its join.
+    other = client(:other, port)
+    say(other.wire, "join", %{@picture | version: 1})
+    ended(other, "protocol")
+    raw(ann.wire, frame(1, ~s({"version":1,"seq":3,"type":"mute","muted":true})))
+    ended(ann, "protocol")
+  end
+
+  test "a picture that is refused or loses its right leaves the call alone", %{port: port} do
+    ann = client(:ann, port) |> ready(%{version: 2}) |> talk()
+
+    for {answer, reason} <- [{refuse("denied"), "denied"}, {refuse("unauthorized"), "session"}, {%{seat: "publish"}, "unavailable"}] do
+      camera = client(:camera, port, Map.take(ann, [:member, :session, :sign_in]))
+      say(camera.wire, "join", @picture)
+      {from, _} = worker()
+      if answer[:error], do: respond(from, answer), else: allow(from, camera, answer)
+      ended(camera, reason)
+      assert runs?(ann) and :sys.get_state(VoiceLeases).reservations == %{}
+    end
+
+    camera = picture(:late, port, ann) |> open_picture()
+    say(camera.wire, "renew")
+    {from, _} = worker()
+    respond(from, refuse("denied"))
+    ended(camera, "denied")
+    assert runs?(ann)
+
+    # And the other way around it does not survive the call.
+    camera = picture(:last, port, ann) |> open_picture()
+    say(ann.wire, "leave")
+    ended(camera, "leave")
+  end
+
   defp messages(found \\ []) do
     receive do
       {_, type, %{}} = message when is_binary(type) -> messages([message | found])

@@ -11,6 +11,9 @@ defmodule Intercord.Gateway.VoiceSocket do
   The worker is asked from a process of its own. So a slow one holds up neither a
   kick nor the audio.
 
+  A connection for a camera or screen carries nothing else. It starts with the `join` of
+  version 2 that names a `source`, and refuses what belongs to a voice call.
+
   After the join this process knows its member by the ID of their sign-in and keeps
   nothing of the bearer. The client renews the bearer during a long call, and using an
   old one would end the sign-in.
@@ -63,6 +66,10 @@ defmodule Intercord.Gateway.VoiceSocket do
          # When each budget is full again.
          budgets: %{messages: now(), controls: now()},
          join: nil,
+         # That of the join, and of every message after it.
+         version: nil,
+         # The place of the seat, see `VoiceCalls.place/1`.
+         place: member,
          reservation: nil,
          # The question to the worker: its monitor, and what belongs to the answer.
          asking: nil,
@@ -86,14 +93,17 @@ defmodule Intercord.Gateway.VoiceSocket do
   @impl true
   def handle_in({data, opcode: :text}, state) do
     with {:ok, state} <- count(%{state | heard_at: now()}, :messages),
-         {:ok, signal} <- VoiceSignal.decode(data, :client, state.received + 1) do
-      receive_signal(signal, %{state | received: state.received + 1})
+         {:ok, signal} <- VoiceSignal.decode(data, :client, state.received + 1, versions(state)) do
+      receive_signal(signal, %{state | received: state.received + 1, version: signal["version"]})
     else
       _ -> fail(state, :protocol)
     end
   end
 
   def handle_in(_, state), do: fail(state, :protocol)
+
+  defp versions(%{version: nil}), do: [1, 2]
+  defp versions(%{version: version}), do: [version]
 
   # The web server has answered a ping already.
   @impl true
@@ -106,6 +116,8 @@ defmodule Intercord.Gateway.VoiceSocket do
 
   defp receive_signal(%{"type" => "join"} = join, %{stage: :waiting} = state), do: join(join, state)
   defp receive_signal(%{"type" => type}, %{stage: stage} = state) when type == "join" or stage != :seated, do: fail(state, :protocol)
+  # The decoder does not know for what this connection is.
+  defp receive_signal(%{"type" => type}, %{place: {_, _, _}} = state) when type in ["mute", "deafen"], do: fail(state, :protocol)
   defp receive_signal(%{"type" => "leave"}, state), do: fail(state, :leave)
 
   defp receive_signal(%{"type" => "offer", "sdp" => sdp}, state) do
@@ -139,9 +151,10 @@ defmodule Intercord.Gateway.VoiceSocket do
 
   defp join(join, state) do
     kind = if join["resume"], do: :resume, else: :join
-    state = %{state | stage: :joining, join: join, calls: Process.monitor(VoiceCalls)}
+    place = VoiceCalls.place(%{member: state.member, source: join["source"], seat: join["seat"]})
+    state = %{state | stage: :joining, join: join, place: place, calls: Process.monitor(VoiceCalls)}
 
-    with :ok <- VoiceCalls.spend(kind, state.member),
+    with :ok <- VoiceCalls.spend(kind, place),
          # A change of rights while the worker answers removes the reservation.
          {:ok, reservation} <- VoiceLeases.reserve(state.scope, state.session) do
       {:ok, ask(%{state | reservation: reservation}, join["channel_id"], join["seat"], :join)}
@@ -152,9 +165,12 @@ defmodule Intercord.Gateway.VoiceSocket do
   end
 
   defp joined({:ok, %{member: member} = seat}, %{member: member, join: join} = state) do
+    seat = if join["source"], do: Map.put(seat, :source, join["source"]), else: seat
+
     options = %{
-      muted: join["muted"],
-      deafened: join["deafened"],
+      # A picture has neither. It stops when its seat ends.
+      muted: join["muted"] == true,
+      deafened: join["deafened"] == true,
       takeover: join["takeover"],
       resume: join["resume"],
       session: state.session
@@ -165,6 +181,7 @@ defmodule Intercord.Gateway.VoiceSocket do
 
     case entered do
       {:ok, lease, ready} -> push([{"ready", ready}], seated(state, lease))
+      {:resumed, lease, ready, nil} -> push([{"ready", ready}], seated(state, lease))
       {:resumed, lease, ready, view} -> update([{"ready", ready}], view, :whole, seated(state, lease))
       {:error, :refused} -> close(state)
       {:error, reason} -> close(state, reason)
@@ -295,7 +312,7 @@ defmodule Intercord.Gateway.VoiceSocket do
   end
 
   defp fail(%{join: join} = state, reason) do
-    if (join == nil or join["resume"] != false) and VoiceCalls.seat?(state.member),
+    if (join == nil or join["resume"] != false) and VoiceCalls.seat?(state.place),
       do: close(state),
       else: close(state, reason)
   end
@@ -312,7 +329,7 @@ defmodule Intercord.Gateway.VoiceSocket do
   defp push(messages, state) do
     {frames, sent} =
       Enum.map_reduce(messages, state.sent, fn {type, fields}, sent ->
-        {{:text, Jason.encode!(Map.merge(fields, %{version: 1, seq: sent + 1, type: type}))}, sent + 1}
+        {{:text, Jason.encode!(Map.merge(fields, %{version: state.version || 1, seq: sent + 1, type: type}))}, sent + 1}
       end)
 
     {:push, frames, %{state | sent: sent}}
@@ -321,6 +338,8 @@ defmodule Intercord.Gateway.VoiceSocket do
   # After a resume the client starts again with the whole room, and hears who speaks
   # also when nobody does.
   defp update(messages, %{people: people, speaking: speaking}, what, state) do
+    # Version 1 knows no pictures.
+    people = if state.version == 2, do: people, else: Map.new(people, fn {member, entry} -> {member, Map.drop(entry, [:camera, :screen])} end)
     left = for {member, _} <- state.people, not is_map_key(people, member), do: member
     set = for {member, entry} <- people, state.people[member] != entry, do: Map.put(entry, :member, member)
     participants = if set ++ left == [], do: [], else: [{"participants", %{set: set, left: left}}]

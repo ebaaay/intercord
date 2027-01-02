@@ -1,7 +1,7 @@
 defmodule Intercord.Gateway.VoiceResume do
   @moduledoc """
   Classifies a resume after authentication without touching a socket or lease.
-  `seat` is the member's one seat in the community, or nil. Session is the stable
+  `seat` is the member's one seat of this kind, or nil. Session is the stable
   sign-in binding. `bearer_until` comes from authentication, never from the alias
   cache. A nil hold deadline means that a socket still looks open.
 

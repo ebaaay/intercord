@@ -7,6 +7,8 @@ defmodule Intercord.Gateway.VoiceWire do
   - `{name, :end, code}` for a close, with `nil` when the connection just ends
   - `{name, :status, status}` if the upgrade is refused
 
+  With `version: 2` in the first message, the connection has that version.
+
   It answers pings unless it was told to be `deaf/1`.
   """
 
@@ -29,7 +31,7 @@ defmodule Intercord.Gateway.VoiceWire do
           "\r\n"
         ])
 
-      loop(%{name: name, test: test, socket: socket, open: false, seen: "", sent: 0, received: 0, deaf: false})
+      loop(%{name: name, test: test, socket: socket, open: false, version: 1, seen: "", sent: 0, received: 0, deaf: false})
     end)
   end
 
@@ -69,8 +71,8 @@ defmodule Intercord.Gateway.VoiceWire do
 
       # The upgrade has to be over first.
       {:say, type, fields} when state.open ->
-        message = Map.merge(%{version: 1, seq: state.sent + 1, type: type}, fields)
-        loop(write(%{state | sent: state.sent + 1}, frame(1, Jason.encode!(message))))
+        message = Map.merge(%{version: state.version, seq: state.sent + 1, type: type}, fields)
+        loop(write(%{state | sent: state.sent + 1, version: message.version}, frame(1, Jason.encode!(message))))
     end
   end
 
@@ -109,7 +111,7 @@ defmodule Intercord.Gateway.VoiceWire do
   defp got(1, text, state) do
     seq = state.received + 1
 
-    case VoiceSignal.decode(text, :gateway, seq) do
+    case VoiceSignal.decode(text, :gateway, seq, [state.version]) do
       {:ok, message} -> send(state.test, {state.name, message["type"], message})
       _ -> send(state.test, {state.name, :invalid, text})
     end

@@ -50,7 +50,9 @@ defmodule Intercord.Gateway.VoiceClient do
   With a token in `resume` the client comes back.
   """
   def enter(pid, scope, person, changes \\ %{}) do
-    with :ok <- VoiceCalls.spend(if(changes[:resume], do: :resume, else: :join), person.member),
+    place = VoiceCalls.place(Map.merge(%{member: person.member}, Map.take(changes, [:source, :seat])))
+
+    with :ok <- VoiceCalls.spend(if(changes[:resume], do: :resume, else: :join), place),
          do: admitted(pid, scope, person, changes)
   end
 
@@ -58,6 +60,7 @@ defmodule Intercord.Gateway.VoiceClient do
     {:ok, reservation} = VoiceLeases.reserve(scope, person.session)
     expires = System.system_time(:millisecond) + 900_000
     seat = %{member: person.member, generation: 3, channel: "voice", seat: "publish", session_expires: expires}
+    seat = Map.merge(seat, Map.take(changes, [:source]))
     options = %{muted: false, deafened: false, takeover: false, resume: false, session: person.session}
     VoiceCalls.enter(reservation, override(seat, changes), override(options, changes), pid)
   end

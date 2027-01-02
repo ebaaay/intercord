@@ -133,7 +133,7 @@ Video needs a new version, which a host advertises under its own capability key.
 
 ### Version 2: camera and screen
 
-**No host offers this yet,** and the voice socket still reads version 1 only. This section is the format for it. It will be advertised as `voiceChatV2` beside `voiceChat`, and version 1 stays as it is.
+**No host advertises this yet,** but the voice socket takes it. It will be advertised as `voiceChatV2` beside `voiceChat`, and version 1 stays as it is. The first message of a connection decides its version, and a later message of the other one ends it as `protocol`. Each client in a call gets the messages of its own version, so old and new ones can share a room.
 
 A camera or a screen never shares the connection of the voice call. Each one that a member sends and each one that a member watches has its own signaling connection, seat, grant and peer connection. So nothing about a picture can change the sound, and stopping one is closing its seat.
 
@@ -142,7 +142,7 @@ Both decoders read version 2 with the same rules as version 1, apart from two me
 - **`join` for a picture** has exactly `channel_id`, `source`, `seat`, `takeover` and `resume`. `source` is `camera` or `screen`, and `seat` is `send` or `watch`. The `join` for voice keeps its fields, and it has no `source`.
 - **`participants`** has two more fields for each member, `camera` and `screen`, both true or false. They say who shows one now. In one message at most one member has `camera` and at most one has `screen`.
 
-After the `join` of a picture only `offer`, `candidate`, `renew`, `leave`, `ready`, `answer` and `closed` have a meaning. The decoders cannot know which `join` came before, so the socket has to refuse the others.
+After the `join` of a picture only `offer`, `candidate`, `renew`, `leave`, `ready`, `answer` and `closed` have a meaning. The decoders cannot know which `join` came before, so the socket refuses the others as `protocol`. The picture has no `participants`: who shows one is said in the call.
 
 The rules for the seats:
 
@@ -150,7 +150,7 @@ The rules for the seats:
 - **One camera and one screen in a room,** also of the same person. A second one is `full`.
 - **One seat for each source and direction** for a member. Asking again replaces the earlier one.
 - **A picture depends on the voice seat** of the same sign-in and membership in the same channel. Without one there is no seat. When it ends, for whatever reason, the member's pictures end in the same step and with the same reason. Replacing the voice seat ends them too.
-- **Watching depends on the sender's seat.** When the picture ends, the seats of its viewers end as `leave`. Whoever shows a picture next is a new choice for them, so nobody gets a picture that they did not ask for.
+- **Watching depends on the sender's seat.** When the picture ends, the seats of its viewers end as `leave`. A `join` that comes too late for the call or for the picture gets `leave` too. Whoever shows a picture next is a new choice for them, so nobody gets a picture that they did not ask for.
 
 ### From the client
 
@@ -269,6 +269,7 @@ The voice socket must enforce these. The decoders cannot, because they see one m
 | First `join` | Within 5 seconds of the upgrade | Sends it at once |
 | All `join` messages of one member in one community | A budget of 10, refilled by one every 6 seconds. Refused ones count too | |
 | All `join` messages of one member in one community that resume | A separate budget of 10, refilled by one every 6 seconds | |
+| Both kinds of `join` for cameras and screens | Two more budgets like these, so that pictures cannot keep a member from a call | |
 | First `offer` | Within 10 seconds of the first `ready`, unless it says `resumed: true` | After a click, opens the microphone before `join`. For an automatic retry, only after `ready` |
 | All messages | A budget of 100, refilled by 10 each second | Stays well below it |
 | `renew` | At least 10 seconds apart | Renews when half the lease is left, but never within 15 seconds of its last `renew`, answered or not |
@@ -276,7 +277,7 @@ The voice socket must enforce these. The decoders cannot, because they see one m
 | `candidate` | At most 32 after each offer | Stops at 32 |
 | `participants` and `speaking` | At most one of each every 250 ms for each connection | |
 
-Passing a limit closes the seat as `protocol`, except for the two budgets of `join` messages. Too many fresh joins give `unavailable`. Too many resumes close only the new socket while the seat still runs, as [Resuming](#resuming) describes. The client waits longer than the gateway requires, so that network delay does not cause this.
+Passing a limit closes the seat as `protocol`, except for the budgets of `join` messages. Too many fresh joins give `unavailable`. Too many resumes close only the new socket while the seat still runs, as [Resuming](#resuming) describes. The client waits longer than the gateway requires, so that network delay does not cause this.
 
 The gateway merges updates that come faster. A merged `participants` has only the last state of each member, in `set` or in `left`. `speaking` has only the newest list. For a slow connection the gateway holds at most one waiting update of each kind. It closes the connection when an update has waited for 2 seconds. That is a lost socket, so the client can resume.
 

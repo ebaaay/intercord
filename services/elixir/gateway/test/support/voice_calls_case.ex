@@ -85,6 +85,16 @@ defmodule Intercord.Gateway.VoiceCallsCase do
     Map.merge(seat, %{view: view, request: request})
   end
 
+  @doc "A camera or screen of somebody in the room, sent or watched, as far as its answer."
+  def show(name, person, source, seat \\ "send", changes \\ %{}) do
+    picture = enter(name, Map.merge(%{person: Map.take(person, [:member, :session]), source: source, seat: seat}, changes))
+    offer(picture)
+    {from, request} = opened(picture)
+    answer(from, picture)
+    assert_receive {^name, {:answer, "answer", nil}}
+    Map.put(picture, :request, request)
+  end
+
   def enter(name, changes \\ %{}) do
     pid = VoiceClient.start(name)
     person = changes[:person] || person()

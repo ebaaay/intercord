@@ -3,7 +3,7 @@ defmodule Intercord.Gateway.VoiceRoomsTest do
   use Intercord.Gateway.VoiceCallsCase, async: false
 
   defp view(seat), do: run(seat.pid, fn -> VoiceCalls.view(seat.id) end)
-  defp entry(slot, muted \\ false, deafened \\ false), do: %{muted: muted, deafened: deafened, slot: slot}
+  defp entry(slot, muted \\ false, deafened \\ false), do: %{muted: muted, deafened: deafened, slot: slot, camera: false, screen: false}
 
   # The next view after the one message that says so.
   defp changed(%{name: name} = seat) do

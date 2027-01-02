@@ -10,13 +10,17 @@ defmodule Intercord.Gateway.VoiceCalls do
   receives `{:voice, message}` with one of these messages:
 
   - `{:answer, sdp, view}`: the SFU has answered the offer. `view` is the room for the
-    first offer, and `nil` for a later one
+    first offer, and `nil` for a later one and for a picture
   - `:changed`: ask for `view/1` soon. No second one follows before that, so a slow
     client has no queue here
   - `{:closed, reason}`: the seat has ended, with a reason of `docs/voice-chat.md`
 
-  A view is `%{people: %{member => %{muted, deafened, slot}}, speaking: [member]}`.
-  It leaves out a speaker whose slot is not known yet.
+  A view is `%{people: %{member => %{muted, deafened, slot, camera, screen}}, speaking: [member]}`.
+  It leaves out a speaker whose slot is not known yet. The last two say who shows a picture.
+
+  A camera or screen, sent or watched, has a seat and a client process of its own, with
+  the same life as a voice seat. Its client learns nothing about the room. `VoiceLeases`
+  ends it together with the seat that it depends on.
 
   A seat outlives its client process for ten seconds if it has had its first answer.
   The audio uses another connection, and the client comes back with the token that
@@ -74,13 +78,20 @@ defmodule Intercord.Gateway.VoiceCalls do
   def enter(reservation, seat, options, pid \\ self()), do: call({:enter, reservation, seat, options, pid})
 
   @doc """
-  Count one `:join` or `:resume` of a member. Call it before the worker is asked.
+  What `spend/2` and `seat?/1` take: a member has one seat in each place. `seat` has the
+  `member`, and for a picture also `source` and `seat`. Voice is the member alone.
+  """
+  def place(%{member: member, source: source, seat: seat}) when source != nil, do: {member, source, seat}
+  def place(%{member: member}), do: member
+
+  @doc """
+  Count one `:join` or `:resume` for a place. Call it before the worker is asked.
   Returns `:ok`, or an error as `enter/4` does.
   """
-  def spend(kind, member) when kind in [:join, :resume], do: call({:spend, kind, member})
+  def spend(kind, place) when kind in [:join, :resume], do: call({:spend, kind, place})
 
-  @doc "Whether the member has a seat that still runs. An attempt that fails may not end it."
-  def seat?(member), do: call({:seat?, member}) == true
+  @doc "Whether the member has a seat there that still runs. An attempt that fails may not end it."
+  def seat?(place), do: call({:seat?, place}) == true
 
   @doc "The lease of the seat was renewed. Returns the next `ready`."
   def renewed(lease, pid \\ self()), do: call({:renewed, lease, pid})
@@ -125,7 +136,7 @@ defmodule Intercord.Gateway.VoiceCalls do
          # Without one of them every seat has ended.
          needs: [Process.monitor(sfu), Process.monitor(leases)],
          seats: %{},
-         # Each member has one seat.
+         # The seat in each place, see `place/1`.
          members: %{},
          # The slot in which a listener hears a speaker, by their seat IDs.
          slots: %{},
@@ -146,17 +157,17 @@ defmodule Intercord.Gateway.VoiceCalls do
   ## From clients
 
   @impl true
-  def handle_call({:spend, kind, member}, _from, state) do
-    case count(state, {kind, member}) do
+  def handle_call({:spend, kind, place}, _from, state) do
+    case count(state, budget(kind, place)) do
       {true, state} -> {:reply, :ok, state}
-      {false, state} -> {:reply, {:error, if(kind == :resume and runs?(state, member), do: :refused, else: :unavailable)}, state}
+      {false, state} -> {:reply, {:error, if(kind == :resume and runs?(state, place), do: :refused, else: :unavailable)}, state}
     end
   end
 
-  def handle_call({:seat?, member}, _from, state), do: {:reply, runs?(state, member), state}
+  def handle_call({:seat?, place}, _from, state), do: {:reply, runs?(state, place), state}
 
   def handle_call({:enter, reservation, seat, %{resume: token} = options, pid}, from, state) when token != false do
-    id = state.members[seat.member]
+    id = state.members[place(seat)]
 
     case resume(state, id, seat, options) do
       :admit ->
@@ -164,7 +175,7 @@ defmodule Intercord.Gateway.VoiceCalls do
         # not read yet. So this is a join, and counts as one.
         state = end_seat(state, id, :expired)
 
-        case count(state, {:join, seat.member}) do
+        case count(state, budget(:join, place(seat))) do
           {true, state} ->
             handle_call({:enter, reservation, seat, %{options | resume: false}, pid}, from, state)
 
@@ -178,7 +189,7 @@ defmodule Intercord.Gateway.VoiceCalls do
 
         with :resume <- decision, {:ok, ready, state} <- ready(state, state.seats[id].lease, true) do
           state = move(state, id, pid, Map.take(options, [:muted, :deafened]))
-          {:reply, {:resumed, state.seats[id].lease, ready, view_of(state, id)}, state}
+          {:reply, {:resumed, state.seats[id].lease, ready, view_for(state, id)}, state}
         else
           :replaced -> {:reply, {:error, :replaced}, state}
           _ -> {:reply, {:error, :refused}, state}
@@ -190,6 +201,7 @@ defmodule Intercord.Gateway.VoiceCalls do
     seat = Map.put(seat, :takeover, options.takeover)
 
     with true <- seat.session_expires - wall() > @least_session,
+         :ok <- needed(state, seat),
          {:ok, lease} <- VoiceLeases.admit(reservation, seat) do
       # Its event about the earlier seat comes later and finds nothing to end.
       state = add_seat(state, lease, options, pid)
@@ -221,7 +233,7 @@ defmodule Intercord.Gateway.VoiceCalls do
   def handle_call({:renewed, _, _}, _from, state), do: {:reply, {:error, :unavailable}, state}
 
   def handle_call({:view, id, pid}, _from, state) do
-    if owns?(state, id, pid) and state.seats[id].stage == :open,
+    if owns?(state, id, pid) and state.seats[id].stage == :open and not picture?(state.seats[id]),
       do: {:reply, {:ok, view_of(state, id)}, put_in(state.seats[id].told, nil)},
       else: {:reply, {:error, :unavailable}, state}
   end
@@ -301,15 +313,37 @@ defmodule Intercord.Gateway.VoiceCalls do
 
   defp refusal({:error, :revoked}), do: :authority
   defp refusal({:error, reason}) when reason in [:replaced, :full], do: reason
+  # What the picture needs has just ended, so this is as if it had come a moment later.
+  defp refusal({:error, reason}) when reason in [:no_call, :no_picture], do: :leave
   defp refusal(_), do: :unavailable
 
+  # The SFU knows a seat only when it has opened it. `VoiceLeases` checks the rest.
+  defp needed(state, %{source: source, member: member, channel: channel, seat: seat}) do
+    sent? = fn {_, other} -> other.stage == :open and other.lease.channel == channel and sends?(other, source) end
+
+    cond do
+      not match?(%{stage: :open}, state.seats[state.members[member]]) -> {:error, :no_call}
+      seat == "watch" and not Enum.any?(state.seats, sent?) -> {:error, :no_picture}
+      true -> :ok
+    end
+  end
+
+  defp needed(_, _), do: :ok
+
+  defp picture?(%{lease: lease}), do: is_map_key(lease, :source)
+  defp sends?(%{lease: lease}, source), do: lease.seat == "send" and lease.source == source
+
+  # Pictures have one of their own, so that they cannot keep a member from a call.
+  defp budget(kind, {member, _, _}), do: {{kind, :picture}, member}
+  defp budget(kind, member), do: {kind, member}
+
   defp add_seat(state, lease, options, pid) do
-    old = state.seats[state.members[lease.member]]
+    old = state.seats[state.members[place(lease)]]
 
     # In the same room the others go on seeing the earlier seat until the new one
     # has audio, so nobody is told that the member left.
     before =
-      if old && old.lease.channel == lease.channel do
+      if old && not picture?(old) && old.lease.channel == lease.channel do
         if old.stage == :open, do: Map.take(old, [:muted, :deafened, :lease]), else: old.before
       end
 
@@ -343,7 +377,7 @@ defmodule Intercord.Gateway.VoiceCalls do
     %{
       state
       | seats: Map.put(state.seats, lease.seat_id, seat),
-        members: Map.put(state.members, lease.member, lease.seat_id)
+        members: Map.put(state.members, place(lease), lease.seat_id)
     }
   end
 
@@ -373,8 +407,8 @@ defmodule Intercord.Gateway.VoiceCalls do
 
   ## Resuming
 
-  defp runs?(state, member) do
-    case state.seats[state.members[member]] do
+  defp runs?(state, place) do
+    case state.seats[state.members[place]] do
       nil -> false
       seat -> seat.lease.expires_at > wall() and (seat.hold_until == nil or seat.hold_until > wall())
     end
@@ -554,7 +588,7 @@ defmodule Intercord.Gateway.VoiceCalls do
     state = forget_slots(state, before_id(seat))
     seat = %{seat | stage: :open, before: nil, offer: nil}
     state = put_in(state.seats[id], seat) |> tell_sfu(id) |> extend(id)
-    tell(seat, {:answer, sdp, view_of(state, id)})
+    tell(seat, {:answer, sdp, view_for(state, id)})
     tell_room(state, seat.lease.channel, id)
   end
 
@@ -593,6 +627,10 @@ defmodule Intercord.Gateway.VoiceCalls do
   defp answered(label, {:error, why}, state) when why in [:offer, {:refused, :offer}],
     do: end_seat(state, elem(label, 1), :protocol)
 
+  # The voice seat or the sender ended meanwhile.
+  defp answered({:open, id, _}, {:error, {:refused, :unknown}}, state),
+    do: end_seat(state, id, if(picture?(state.seats[id]), do: :leave, else: :unavailable))
+
   defp answered(label, {:error, {:refused, :limit}}, state), do: end_seat(state, elem(label, 1), :full)
   defp answered(label, {:error, _}, state), do: end_seat(state, elem(label, 1), :unavailable)
 
@@ -628,9 +666,9 @@ defmodule Intercord.Gateway.VoiceCalls do
   defp ending(:expired, %{lease: %{expires_at: until, session_expires: until}}), do: :session
   defp ending(reason, _), do: reason
 
-  # The end of the lease is what closes the seat at the SFU.
+  # The end of the lease is what closes the seat at the SFU, and the seats that depend on it.
   defp end_seat(state, id, reason) do
-    with %{^id => %{lease: lease}} <- state.seats, do: VoiceLeases.give_up(state.scope, lease.token)
+    with %{^id => %{lease: lease}} <- state.seats, do: VoiceLeases.give_up(state.scope, lease.token, reason || :leave)
     drop_seat(state, id, reason)
   end
 
@@ -643,7 +681,7 @@ defmodule Intercord.Gateway.VoiceCalls do
     {seat, seats} = Map.pop!(state.seats, id)
     Process.demonitor(elem(seat.socket, 1), [:flush])
     if reason, do: tell(seat, {:closed, reason})
-    state = %{state | seats: seats, members: Map.delete(state.members, seat.lease.member)}
+    state = %{state | seats: seats, members: Map.delete(state.members, place(seat.lease))}
     # The slots of a seat that the others still see go with its successor.
     state = if before, do: state, else: state |> forget_slots(id) |> forget_slots(before_id(seat))
     tell_room(state, seat.lease.channel)
@@ -661,7 +699,7 @@ defmodule Intercord.Gateway.VoiceCalls do
   defp tell(_, _), do: :ok
 
   defp tell_room(state, channel, except \\ nil) do
-    for({id, seat} <- state.seats, seat.lease.channel == channel, id != except, do: id)
+    for({id, seat} <- state.seats, seat.lease.channel == channel, id != except, not picture?(seat), do: id)
     |> Enum.reduce(state, &tell_change(&2, &1))
   end
 
@@ -676,9 +714,11 @@ defmodule Intercord.Gateway.VoiceCalls do
     end
   end
 
+  defp view_for(state, id), do: if(picture?(state.seats[id]), do: nil, else: view_of(state, id))
+
   defp view_of(state, id) do
     channel = state.seats[id].lease.channel
-    room = for {_, seat} <- state.seats, seat.lease.channel == channel, do: seat
+    {pictures, room} = for({_, seat} <- state.seats, seat.lease.channel == channel, do: seat) |> Enum.split_with(&picture?/1)
     open = for %{stage: :open} = seat <- room, entry = entry(state, id, seat, seat.lease), do: entry
 
     # The earlier seat of somebody who is joining again. Its slot may already carry
@@ -690,7 +730,9 @@ defmodule Intercord.Gateway.VoiceCalls do
           {member, entry} <- [entry(state, id, before, lease)],
           do: {member, if(entry.slot in taken, do: %{entry | slot: nil}, else: entry)}
 
-    people = Map.new(open ++ waiting)
+    shows = for %{stage: :open, lease: %{seat: "send"} = lease} <- pictures, do: {lease.member, lease.source}
+    show = fn {member, entry} -> {member, Map.merge(entry, %{camera: {member, "camera"} in shows, screen: {member, "screen"} in shows})} end
+    people = Map.new(open ++ waiting, show)
     speaking = for %{stage: :open, speaking: true, lease: %{member: member}} <- room, is_map_key(people, member), do: member
     %{people: people, speaking: Enum.sort(speaking)}
   end

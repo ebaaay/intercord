@@ -134,8 +134,11 @@ defmodule Intercord.Gateway.VoiceLeases do
   def extend(scope, token, session_expires, started_at, stamp),
     do: call({:extend, scope, token, session_expires, started_at, stamp})
 
-  @doc "End the lease of a token as `:leave`, for the same process."
-  def give_up(scope, token), do: call({:give_up, scope, token})
+  @doc """
+  End the lease of a token, for the same process. `reason` is for the pictures that end
+  with a voice seat, because the client of the seat itself is told by that process.
+  """
+  def give_up(scope, token, reason \\ :leave), do: call({:give_up, scope, token, reason})
 
   def revoke(scope, token, session, reason \\ :leave) when reason in [:leave, :denied] do
     call({:revoke, scope, token, session, reason})
@@ -358,8 +361,8 @@ defmodule Intercord.Gateway.VoiceLeases do
     end
   end
 
-  def handle_call({:give_up, scope, token}, _from, state) do
-    state = if match?(%{scope: ^scope}, state.leases[token]), do: end_lease(state, token, :leave), else: state
+  def handle_call({:give_up, scope, token, reason}, _from, state) do
+    state = if match?(%{scope: ^scope}, state.leases[token]), do: end_lease(state, token, reason), else: state
     {:reply, :ok, state}
   end
 

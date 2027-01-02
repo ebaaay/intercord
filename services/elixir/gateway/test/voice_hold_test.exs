@@ -46,8 +46,8 @@ defmodule Intercord.Gateway.VoiceHoldTest do
     assert %{resumed: true, expires_in_ms: left, resume_token: token} = again.ready
     assert token == token(bob) and left in 50_000..60_000
     assert again.view.people == %{
-             ann.member => %{muted: true, deafened: false, slot: 0},
-             bob.member => %{muted: false, deafened: false, slot: nil}
+             ann.member => %{muted: true, deafened: false, slot: 0, camera: false, screen: false},
+             bob.member => %{muted: false, deafened: false, slot: nil, camera: false, screen: false}
            }
 
     nothing_asked(calls)
