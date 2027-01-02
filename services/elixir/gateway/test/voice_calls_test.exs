@@ -290,6 +290,8 @@ defmodule Intercord.Gateway.VoiceCallsTest do
   test "without the SFU's or the lease process every call ends", %{calls: calls, sfu: sfu} do
     ann = join(:ann)
     monitor = Process.monitor(calls)
+    # It may hear of the end below before it hears of the monitor.
+    settle(calls)
     Process.exit(sfu, :kill)
     assert_receive {:DOWN, ^monitor, _, _, {:shutdown, :voice_stopped}}
     assert VoiceCalls.finish(ann.id) == {:error, :unavailable}
@@ -299,6 +301,7 @@ defmodule Intercord.Gateway.VoiceCallsTest do
     calls = start_supervised!({VoiceCalls, options()}, id: :next, restart: :temporary)
     refute live?(ann)
     monitor = Process.monitor(calls)
+    settle(calls)
     :ok = stop_supervised(VoiceLeases)
     assert_receive {:DOWN, ^monitor, _, _, {:shutdown, :voice_stopped}}
   end
