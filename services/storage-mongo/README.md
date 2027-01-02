@@ -1242,7 +1242,7 @@ A webhook lets a program that is no member post in one text or announcement chan
 
 ## Bots
 
-A bot is a member that is a program. It has a name, can have roles, and can be kicked, banned and timed out like a person. Only the owner makes, lists and removes bots. Discord allows that to everyone with `MANAGE_GUILD`, but here nobody else should create a way in yet. The gateway has no route for them.
+A bot is a member that is a program. It has a name, can have roles, and can be kicked, banned and timed out like a person. Only the owner makes, lists and removes bots. Discord allows that to everyone with `MANAGE_GUILD`, but here nobody else should create a way in yet. The gateway lets a bot sign in, but has no route for these commands yet.
 
 | Command | Fields besides `session` | Answer |
 | --- | --- | --- |

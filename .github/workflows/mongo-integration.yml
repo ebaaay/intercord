@@ -11,6 +11,7 @@ on:
       - tools/check-serein.*
       - tools/port-tests.sh
       - tools/run-mongo-it.sh
+      - tools/bot-it/**
       - tools/mongo-it/**
       - services/storage/**
       - services/storage-mongo/**
@@ -33,6 +34,7 @@ on:
       - tools/check-serein.*
       - tools/port-tests.sh
       - tools/run-mongo-it.sh
+      - tools/bot-it/**
       - tools/mongo-it/**
       - services/storage/**
       - services/storage-mongo/**
@@ -89,6 +91,9 @@ jobs:
         run: |
           npm ci --ignore-scripts --no-audit --no-fund
           npm ci --prefix services/identity --ignore-scripts --no-audit --no-fund
+          npm ci --prefix tools/bot-it --ignore-scripts --no-audit --no-fund
+          # The bot of one test gets a network of its own, which Ubuntu only allows after this.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           mix deps.get --check-locked
           MIX_ENV=dev mix compile
       - name: Install the test toolchain

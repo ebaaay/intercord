@@ -10,6 +10,7 @@ mod automod;
 mod backup;
 mod backup_keep;
 mod bans;
+mod bot_client;
 mod bot_sign_in;
 mod bots;
 mod catalog;

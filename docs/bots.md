@@ -1,6 +1,6 @@
 # Bots
 
-A bot is a member that is a program. Its token stands for it, in place of a person's sign-in. The storage worker makes bots, checks their tokens and limits what they see and do. **The gateway has no route for any of this yet.** This page is the contract between the two. How the worker stores bots, and what a backup, a restore and an older worker do to them, is in [its README](../services/storage-mongo/README.md#bots).
+A bot is a member that is a program. Its token stands for it, in place of a person's sign-in. The storage worker makes bots, checks their tokens and limits what they see and do. The gateway lets a public library for Discord bots sign in with such a token. **There is no page and no route to make a bot yet.** This page says what a library finds here, and is the contract between the gateway and the worker. How the worker stores bots, and what a backup, a restore and an older worker do to them, is in [its README](../services/storage-mongo/README.md#bots).
 
 ## The token
 
@@ -82,6 +82,36 @@ A second post of the same member in the same channel with the same nonce stores 
 | `unknown` | It may be stored. The same request with the same nonce tells | 503 |
 
 Both members and bots can use these commands. A worker that has them, and the [owner's commands](../services/storage-mongo/README.md#bots) `bots`, `bot_create`, `bot_renew` and `bot_delete`, says `"bots": 1` in its answer to `ping`.
+
+## What a library finds
+
+discord.js 14.29.0 works unchanged. Only its option `rest.api` names this host, such as `https://chat.example/api`. A host whose worker does not say `"bots": 1` answers as it did before.
+
+| Route | For a bot |
+| --- | --- |
+| `GET /api/v10/users/@me` | Itself |
+| `GET /api/v10/gateway/bot` | The address of this host's socket, one shard, and the sign-ins that are left |
+| `GET /api/v10/guilds/{id}` | The community as it sees it, with its channels. Like every member it can read that once in two seconds |
+| `GET /api/v10/channels/{id}/messages` | `limit` up to 100, and `before` or `after`. Not `around` |
+| `POST /api/v10/channels/{id}/messages` | A text, perhaps as a reply, with `nonce` and `enforce_nonce` |
+| `/api/v10/gateway/live` | The socket, with `v=10&encoding=json` and without compression |
+
+**Every other route gets 403 with code 20001** (behind this project's nginx perhaps 404). These routes ask the worker nothing, so a token that has just ended can also get 403 there, for up to 15 minutes or until another request or the socket has found out. It opens nothing. A token of another form, such as a real Discord token, gets 401 and goes no further than the check of its form. A field that a bot cannot use here, such as `embeds`, gets 400 with its name. Nothing is left out in silence.
+
+**Limits.** 50 requests a second for a bot, and five in five seconds on one route of one channel, with Discord's headers. The worker's limits on messages come as a 429 as well, and slowmode with code 20016. A token that was refused is not asked about again for a minute. Unknown tokens wait behind members and known bots, and all bots together have the turns of one member. This project's nginx also stops one address at 20 requests a second after a burst of 60. Its 429 has `Retry-After` and none of Discord's other headers.
+
+**The socket** knows `HELLO`, `IDENTIFY`, `READY`, `GUILD_CREATE`, `MESSAGE_CREATE`, `CHANNEL_CREATE`, `CHANNEL_UPDATE`, `CHANNEL_DELETE`, heartbeats, `RESUME` and `RESUMED`, and Discord's close codes.
+
+- **Intents.** `GUILDS`, `GUILD_MESSAGES` and `MESSAGE_CONTENT` work as in Discord: without the last one, text and files are empty except in the bot's own messages and where it is mentioned. Nobody has to allow it first. `GUILD_MEMBERS` and `GUILD_PRESENCES` close with 4014, because a bot gets no list of members. Others do nothing.
+- **Delivery.** A notice only wakes the socket. It then reads on after the last message that it sent, with the bot's token, and sends the answer. Without any notice it looks at one of its channels every two seconds. So a message from another gateway takes up to two seconds for each channel of the bot. **Messages from before the gateway noticed that a bot got a channel, or got it back, are not delivered as events. `after` reads them.**
+- **A bot has one socket.** A newer one closes the older. It can sign in once in five seconds and 1,000 times in a day. A connection can send 120 frames in a minute, each up to 4 KiB, and has to say who it is within 20 seconds. 128 can wait for that at the same time.
+- **`RESUME`** works for five minutes after a connection is lost, and only with the same token. The gateway remembers the IDs of the last 1,000 events, not what they said, and reads the rest from the database with the rights of that moment. An edited message comes as it is then, and a deleted one not at all. After a restart of the gateway the library signs in again by itself. Messages from that gap are not delivered, but the bot can read them with `after`.
+- **The end.** After a removal, a kick, a ban or a new token the socket closes with 4004. That is at once if it happened through this gateway, and otherwise within about two seconds. No message is delivered in between, because each is read with the token.
+- **A change of rights or channels** shows in what is delivered at once, and as an event within half a minute. If it was made through another gateway, the event can take five minutes.
+
+**Only a bot's session.** Right before each command of a bot the gateway asks `auth`, and a session without `"bot": true` is refused like an unknown token. A bot's token opens none of the routes for members.
+
+**Different from Discord.** A `MESSAGE_CREATE` has no `member`. A bot without `READ_MESSAGE_HISTORY` gets no messages. `member_count` counts only the bot. Messages that are edited or deleted later cause no event. `before` and `after` need the ID of a message of that channel. `after=0` gets 400. Links get no card. With a worker that does not know `allowed_mentions` yet, a post whose text names somebody whom they leave out is refused. The same nonce gives back the first message for good, not only for some minutes.
 
 ## What a socket has to do
 

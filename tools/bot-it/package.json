@@ -1,0 +1,12 @@
+{
+  "name": "intercord-bot-it",
+  "license": "AGPL-3.0-only",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "dependencies": {
+    "discord.js": "14.29.0"
+  }
+}
