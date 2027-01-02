@@ -280,7 +280,8 @@ const STRANGERS = [...Array.from({ length: 100 }, (_, i) => i + 100), 210, 211, 
 
 // This address never hears that a connection is over, so it goes on sending.
 const DEAF = "10.99.1.213";
-execFileSync("nft", ["-f", "-"], { input: `table ip deaf { chain input { type filter hook input priority filter; ip daddr ${DEAF} tcp flags & (fin | rst) != 0 drop; }; }` });
+// As an argument, because nftables 1.0.9 reads no rules from the socket that Node gives it as its input.
+execFileSync("nft", [`add table ip deaf; add chain ip deaf input { type filter hook input priority filter; }; add rule ip deaf input ip daddr ${DEAF} tcp flags & (fin | rst) != 0 drop`]);
 
 test("who goes on sending after the end takes no place either", async () => {
     const sockets = [];
