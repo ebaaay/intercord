@@ -66,7 +66,7 @@ export async function run({operators: [host], openSecond, ...owner}) {
     stage = "make a stage";
     const dialog = await openSettings(alice.client, "Channels");
     await dialog.getByRole("button", {name: "Create channel or category", exact: true}).click();
-    await dialog.getByLabel("Type", {exact: true}).selectOption("stage");
+    await dialog.locator("label", {hasText: /^Type/}).locator("select").selectOption("stage");
     await dialog.getByLabel("Name", {exact: true}).fill(room);
     await alice.shot("editor", dialog);
     await dialog.getByRole("button", {name: "Create channel", exact: true}).click();
