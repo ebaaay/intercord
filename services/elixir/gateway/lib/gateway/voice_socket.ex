@@ -3,7 +3,7 @@ defmodule Intercord.Gateway.VoiceSocket do
   A member's voice signaling, as `docs/voice-chat.md` defines it. One connection
   carries one seat.
 
-  This process keeps the order of one connection. Its limits follow.
+  This process keeps the order, the limits and the pings of one connection.
   `VoiceCalls` has the seat and `VoiceLeases` its end, and both outlive this process.
   A connection that is lost leaves the seat to them, so the client can resume it.
   Everything else that ends the connection ends the seat first.
@@ -21,6 +21,16 @@ defmodule Intercord.Gateway.VoiceSocket do
   alias Intercord.Gateway.{LiveFrames, VoiceAdmission, VoiceCalls, VoiceLeases, VoiceSignal}
 
   @join_ms 5_000
+  @ping_ms 10_000
+  @silent_ms 15_000
+  @update_ms 250
+  @renew_gap 10_000
+  @max_candidates 32
+  # Of messages, and apart from them of pings and pongs: this many at once, then one
+  # each time.
+  @burst 100
+  @refill 100
+
   # The web server has these names and sentences for a frame that it refuses.
   @bad_frames [:max_frame_size_exceeded, :client_frame_without_mask, :deserialization_failed]
 
@@ -40,6 +50,8 @@ defmodule Intercord.Gateway.VoiceSocket do
   def init(%{scope: _, member: member, sign_in: _, session: _} = who) do
     if LiveFrames.allow?(member) do
       Process.send_after(self(), :no_join, @join_ms)
+      Process.send_after(self(), :ping, @ping_ms)
+      Process.send_after(self(), :silent?, @silent_ms)
 
       {:ok,
        Map.merge(who, %{
@@ -47,15 +59,22 @@ defmodule Intercord.Gateway.VoiceSocket do
          stage: :waiting,
          received: 0,
          sent: 0,
+         heard_at: now(),
+         # When each budget is full again.
+         budgets: %{messages: now(), controls: now()},
          join: nil,
          reservation: nil,
-         # The monitor of the question to the worker.
+         # The question to the worker: its monitor, and what belongs to the answer.
          asking: nil,
          calls: nil,
          lease: nil,
-         # What the client knows of its room.
+         renewed_at: nil,
+         candidates: 0,
+         # What the client knows of its room, and since when.
          people: %{},
-         speaking: []
+         speaking: [],
+         updated_at: nil,
+         update_due: false
        })}
     else
       LiveFrames.close(nil)
@@ -66,13 +85,24 @@ defmodule Intercord.Gateway.VoiceSocket do
 
   @impl true
   def handle_in({data, opcode: :text}, state) do
-    case VoiceSignal.decode(data, :client, state.received + 1) do
-      {:ok, signal} -> receive_signal(signal, %{state | received: state.received + 1})
+    with {:ok, state} <- count(%{state | heard_at: now()}, :messages),
+         {:ok, signal} <- VoiceSignal.decode(data, :client, state.received + 1) do
+      receive_signal(signal, %{state | received: state.received + 1})
+    else
       _ -> fail(state, :protocol)
     end
   end
 
   def handle_in(_, state), do: fail(state, :protocol)
+
+  # The web server has answered a ping already.
+  @impl true
+  def handle_control(_, state) do
+    case count(%{state | heard_at: now()}, :controls) do
+      {:ok, state} -> {:ok, state}
+      :error -> fail(state, :protocol)
+    end
+  end
 
   defp receive_signal(%{"type" => "join"} = join, %{stage: :waiting} = state), do: join(join, state)
   defp receive_signal(%{"type" => type}, %{stage: stage} = state) when type == "join" or stage != :seated, do: fail(state, :protocol)
@@ -80,15 +110,25 @@ defmodule Intercord.Gateway.VoiceSocket do
 
   defp receive_signal(%{"type" => "offer", "sdp" => sdp}, state) do
     VoiceCalls.offer(state.lease.seat_id, sdp)
-    {:ok, state}
+    {:ok, %{state | candidates: 0}}
   end
 
+  # The SFU answers only what comes from the relay, so it needs none.
+  defp receive_signal(%{"type" => "candidate"}, %{candidates: count} = state) when count < @max_candidates,
+    do: {:ok, %{state | candidates: count + 1}}
+
+  defp receive_signal(%{"type" => "candidate"}, state), do: fail(state, :protocol)
   defp receive_signal(%{"type" => "mute", "muted" => value}, state), do: flag(state, :muted, value)
   defp receive_signal(%{"type" => "deafen", "deafened" => value}, state), do: flag(state, :deafened, value)
 
-  # The SFU answers only what comes from the relay, so it needs no candidate. A seat
-  # that is not renewed ends within a minute.
-  defp receive_signal(%{"type" => type}, state) when type in ["candidate", "renew"], do: {:ok, state}
+  defp receive_signal(%{"type" => "renew"}, %{renewed_at: at} = state) do
+    cond do
+      at != nil and now() - at < @renew_gap -> fail(state, :protocol)
+      # The answer to the earlier one is still to come.
+      state.asking -> {:ok, %{state | renewed_at: now()}}
+      true -> {:ok, renew(%{state | renewed_at: now()})}
+    end
+  end
 
   defp flag(state, flag, value) do
     VoiceCalls.flag(state.lease.seat_id, flag, value)
@@ -104,7 +144,7 @@ defmodule Intercord.Gateway.VoiceSocket do
     with :ok <- VoiceCalls.spend(kind, state.member),
          # A change of rights while the worker answers removes the reservation.
          {:ok, reservation} <- VoiceLeases.reserve(state.scope, state.session) do
-      {:ok, ask(%{state | reservation: reservation}, join["channel_id"], join["seat"])}
+      {:ok, ask(%{state | reservation: reservation}, join["channel_id"], join["seat"], :join)}
     else
       {:error, :refused} -> close(state)
       _ -> fail(state, :unavailable)
@@ -141,18 +181,53 @@ defmodule Intercord.Gateway.VoiceSocket do
     %{Map.delete(state, :session) | stage: :seated, join: nil, lease: lease}
   end
 
+  ## Renewing
+
+  defp renew(%{lease: lease} = state) do
+    asked_at = System.system_time(:millisecond)
+
+    case VoiceLeases.held(state.scope, lease.token) do
+      {:ok, %{stamp: stamp}} -> ask(state, lease.channel, lease.seat, {:renew, asked_at, stamp})
+      # It has ended, and the message that says why is on the way.
+      _ -> state
+    end
+  end
+
+  defp renewed({:ok, admitted}, asked_at, stamp, %{lease: lease} = state) do
+    with true <- admitted.member == lease.member and admitted.generation == lease.generation,
+         {:ok, lease} <- VoiceLeases.extend(state.scope, lease.token, admitted.session_expires, asked_at, stamp),
+         {:ok, ready} <- VoiceCalls.renewed(lease) do
+      push([{"ready", ready}], state)
+    else
+      false -> fail(state, :denied)
+      # The worker may have answered before the change, so its answer counts no more.
+      {:error, :changed} -> {:ok, renew(state)}
+      _ -> {:ok, state}
+    end
+  end
+
+  defp renewed({:error, 401}, _, _, state), do: fail(state, :session)
+  defp renewed({:error, 403}, _, _, state), do: fail(state, :denied)
+  # Nobody has decided. The client may ask again until the lease ends.
+  defp renewed(_, _, _, state), do: {:ok, state}
+
   # The reason of its exit is the answer.
-  defp ask(%{sign_in: sign_in} = state, channel, seat) do
+  defp ask(%{sign_in: sign_in} = state, channel, seat, purpose) do
     {_, monitor} = spawn_monitor(fn -> exit({:shutdown, {:answer, VoiceAdmission.authorize(sign_in, channel, seat)}}) end)
-    %{state | asking: monitor}
+    %{state | asking: {monitor, purpose}}
   end
 
   ## From everyone else
 
   @impl true
-  def handle_info({:DOWN, monitor, _, _, reason}, %{asking: monitor} = state) do
+  def handle_info({:DOWN, monitor, _, _, reason}, %{asking: {monitor, purpose}} = state) do
     answer = with {:shutdown, {:answer, answer}} <- reason, do: answer
-    joined(answer, %{state | asking: nil})
+    state = %{state | asking: nil}
+
+    case purpose do
+      :join -> joined(answer, state)
+      {:renew, asked_at, stamp} -> renewed(answer, asked_at, stamp, state)
+    end
   end
 
   # Every seat has ended with it, and nobody else would tell the client.
@@ -162,7 +237,16 @@ defmodule Intercord.Gateway.VoiceSocket do
   def handle_info({:voice, {:answer, sdp, nil}}, state), do: push([{"answer", %{sdp: sdp}}], state)
   def handle_info({:voice, {:answer, sdp, view}}, state), do: update([{"answer", %{sdp: sdp}}], view, :changes, state)
 
+  def handle_info({:voice, :changed}, %{update_due: true} = state), do: {:ok, state}
+
   def handle_info({:voice, :changed}, state) do
+    Process.send_after(self(), :update, max(0, state.updated_at + @update_ms - now()))
+    {:ok, %{state | update_due: true}}
+  end
+
+  def handle_info(:update, state) do
+    state = %{state | update_due: false}
+
     case VoiceCalls.view(state.lease.seat_id) do
       {:ok, view} -> update([], view, :changes, state)
       # The seat has ended, and the message that says why is on the way.
@@ -171,6 +255,24 @@ defmodule Intercord.Gateway.VoiceSocket do
   end
 
   def handle_info(:no_join, %{stage: :waiting} = state), do: fail(state, :protocol)
+
+  def handle_info(:ping, state) do
+    Process.send_after(self(), :ping, @ping_ms)
+    {:push, [{:ping, ""}], state}
+  end
+
+  def handle_info(:silent?, state) do
+    case state.heard_at + @silent_ms - now() do
+      # Without waiting for a close from the client, because the hold starts when this
+      # process has ended.
+      over when over <= 0 ->
+        {:stop, {:shutdown, :lost}, 1001, state}
+
+      left ->
+        Process.send_after(self(), :silent?, left)
+        {:ok, state}
+    end
+  end
 
   def handle_info(_, state), do: {:ok, state}
 
@@ -223,11 +325,20 @@ defmodule Intercord.Gateway.VoiceSocket do
     set = for {member, entry} <- people, state.people[member] != entry, do: Map.put(entry, :member, member)
     participants = if set ++ left == [], do: [], else: [{"participants", %{set: set, left: left}}]
     speakers = if what == :whole or speaking != state.speaking, do: [{"speaking", %{members: speaking}}], else: []
-    state = %{state | people: people, speaking: speaking}
+    state = %{state | people: people, speaking: speaking, updated_at: now()}
 
     case messages ++ participants ++ speakers do
       [] -> {:ok, state}
       messages -> push(messages, state)
     end
   end
+
+  # The time at which the budget is full again is all there is to remember.
+  defp count(state, kind) do
+    now = now()
+    full_at = max(state.budgets[kind], now) + @refill
+    if full_at - now <= @burst * @refill, do: {:ok, put_in(state.budgets[kind], full_at)}, else: :error
+  end
+
+  defp now, do: System.monotonic_time(:millisecond)
 end
