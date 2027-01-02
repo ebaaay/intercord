@@ -189,6 +189,7 @@ Media uses one configured UDP address, which must be private or loopback. The SF
 | Seats in one room | 64, and at most 16 of them publish. The 64 can be lowered |
 | Seats of one member in one community | 1, configurable up to 8. A member has one voice seat, and the gateway closes the old one before it opens a new one |
 | Audio from one seat | 12,000 bytes and 100 packets per second, with half a second in a burst. The rest is dropped |
+| One datagram from a client | 1,500 bytes. A larger one is dropped |
 | Remote addresses of one seat | 8 for each ICE restart |
 | Audio streams of one seat | 16 that it really sends, over its whole life. Streams that an offer names do not count, because they are dropped |
 | Remembered seat IDs | 65,536. When full, the SFU says so in its log, refuses every `open` as `limit`, and closing an unknown ID also refuses every grant issued so far |

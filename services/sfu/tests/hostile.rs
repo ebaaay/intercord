@@ -314,6 +314,30 @@ fn a_flood_from_one_seat_is_cut_to_its_rate() {
 }
 
 #[test]
+fn a_datagram_that_no_browser_sends_is_dropped() {
+    let sfu = Sfu::start(Limits::default());
+    let mut gateway = sfu.gateway();
+    let mut clients = [1, 2, 3].map(|name| join(&mut gateway, name, "one", "voice"));
+    connect(&mut gateway, &mut clients);
+    clients[0].talking = false;
+    run(&mut gateway, &mut clients, Duration::from_millis(100));
+    let before = clients[1].count(1);
+    clients[0].frame = 1_900;
+    clients[0].say();
+    run(&mut gateway, &mut clients, Duration::from_millis(500));
+    assert_eq!(clients[1].count(1), before);
+    for client in &clients {
+        assert!(!gateway.saw("seat_closed", &client.seat));
+    }
+    clients[0].frame = 1_200;
+    clients[0].say();
+    let heard = "a large one that fits is heard";
+    until(&mut gateway, &mut clients, heard, |_, c| {
+        c[1].count(1) > before && c[1].count(3) > 20
+    });
+}
+
+#[test]
 fn headers_are_as_small_as_the_limits_assume() {
     let sfu = Sfu::start(Limits::default());
     let mut gateway = sfu.gateway();

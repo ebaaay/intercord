@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use str0m::rtp::RtpPacket;
 
 use crate::config::{Community, Limits};
-use crate::contract::{MAX_PUBLISHERS, SLOTS};
+use crate::contract::{LARGEST_DATAGRAM, MAX_PUBLISHERS, SLOTS};
 use crate::ended::Ended;
 use crate::grant::{self, Binding, Role, Room, SeatId};
 use crate::meter::{Allowance, Voice};
@@ -389,7 +389,7 @@ impl Engine {
     /// Take one datagram from the media socket. The next `tick` sends what it
     /// leads to.
     pub fn datagram(&mut self, bytes: &[u8], source: SocketAddr, now: Clock) {
-        if source.ip() != self.net.relay {
+        if source.ip() != self.net.relay || bytes.len() > LARGEST_DATAGRAM {
             return;
         }
         let Some(input) = peer::parse(bytes, source, self.net.local, now.mono) else {
