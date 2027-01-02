@@ -23,7 +23,7 @@ function setup(t, { clicked = true, start, capture, peer } = {}) {
     const native = {
         async voiceStart(visit, key, channelId, seat) {
             await start?.();
-            w.lines.set(key, createVoiceLine(channelId, seat, open));
+            w.lines.set(key, createVoiceLine(channelId, seat, open, async urls => urls));
         },
         async voiceConnect(key) { w.lines.get(key)?.connect(); },
         async voiceNext(key) { return w.lines.get(key)?.next() ?? { frames: [], closed: true, over: true }; },

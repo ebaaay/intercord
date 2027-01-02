@@ -26,7 +26,7 @@ async function installClient({ call, audio, decoder }) {
         native,
         newKey: () => `00000000-0000-4000-8000-${String(count).padStart(12, "0")}`,
         clicked: () => navigator.userActivation.isActive,
-        decode: (text, seq) => parseVoiceSignalJson(text, "gateway", seq),
+        decode: (text, seq) => parseVoiceSignalJson(text, "gateway", seq, true),
         // The tones must arrive as they are.
         capture: () => captureVoice({ echoCancellation: false, noiseSuppression: false, autoGainControl: false }),
         play: playVoice,
