@@ -1007,11 +1007,20 @@ impl Survey<'_> {
                 Some(_) => {}
             }
         }
+        // A bot cannot leave by itself.
+        let left = self.bots.iter().filter(|bot| {
+            let name = self.names.get(&bot.member);
+            let change = name.and_then(|name| self.changes.get(&(*name, GENERATION + 1)));
+            change == Some(&Change::Left) && !self.bots_ended.contains(&bot.member)
+        });
+        problems.extend(left.map(|_| ("audit", "removals of bots that are missing")));
         let stored: HashSet<_> = self.bots.iter().map(|bot| &bot.member).collect();
         let lost = self.bots_made.keys().filter(|bot| !stored.contains(bot));
         problems.extend(lost.map(|_| (BOTS, "bots that are missing")));
         let strange = self.bot_tokens.iter().filter(|bot| !stored.contains(bot));
         problems.extend(strange.map(|_| (TOKENS, "tokens of nobody who is a bot")));
+        let back = self.bots_ended.iter().filter(|bot| self.is_member(bot));
+        problems.extend(back.map(|_| (BOTS, "bots that were removed but are members")));
         let here = self.bots.iter().filter(|bot| self.is_member(&bot.member));
         if here.count() > MAX_BOTS {
             problems.push((BOTS, "more than 5 bots at once"));

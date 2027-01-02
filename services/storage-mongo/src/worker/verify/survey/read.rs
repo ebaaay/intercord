@@ -13,7 +13,7 @@ use crate::{
         attachment_dimensions::Dimensions,
         audit_log as log, automod,
         bots::{self, Bot},
-        channel_commands, chat,
+        change_request, channel_commands, chat,
         community_icon::{self, BANNER, ICON},
         community_settings, corrupt, custom_emoji as emoji,
         forum::{self, Visibility, POST_CREATED, REPLY_CREATED, THREAD_UPDATED},
@@ -876,15 +876,22 @@ fn webhook_event(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
 
 fn bot_event(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
     let action = text(row, "action")?;
-    if !["created"].contains(&action) {
+    if !["created", "deleted"].contains(&action) {
         survey.problem("audit", UNKNOWN_EVENT);
         return Ok(());
     }
     requested(survey, row, bots::EVENT)?;
     let (bot, intent) = (text(row, "target")?, text(row, "intent")?);
     require(row.len() == 8 && pairwise(bot) && attachment::digest_text(intent))?;
-    let made = (text(row, "actor")?.to_owned(), intent.to_owned());
-    survey.bots_made.insert(bot.to_owned(), made);
+    if action == "created" {
+        let made = (text(row, "actor")?.to_owned(), intent.to_owned());
+        survey.bots_made.insert(bot.to_owned(), made);
+        return Ok(());
+    }
+    require(intent == change_request::intent(action, &json!([bot])))?;
+    if action == "deleted" {
+        survey.bots_ended.push(bot.to_owned());
+    }
     Ok(())
 }
 

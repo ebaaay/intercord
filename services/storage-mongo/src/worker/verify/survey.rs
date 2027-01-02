@@ -384,6 +384,8 @@ pub(in crate::worker) struct Survey<'a> {
     bots: Vec<Bot>,
     /// Who made each bot, and what the request asked for.
     bots_made: HashMap<String, (String, String)>,
+    /// Bots that the owner removed.
+    bots_ended: Vec<String>,
     /// The bots that have a token.
     bot_tokens: HashSet<String>,
     webhooks: Vec<Webhook>,
@@ -539,6 +541,7 @@ impl<'a> Survey<'a> {
             answers: Vec::new(),
             bots: Vec::new(),
             bots_made: HashMap::new(),
+            bots_ended: Vec::new(),
             bot_tokens: HashSet::new(),
             webhooks: Vec::new(),
             webhook_edits: Vec::new(),

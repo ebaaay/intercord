@@ -936,6 +936,7 @@ mod tests {
             open(Access::Owner),
             [
                 "bot_create",
+                "bot_delete",
                 "bots",
                 "replace_channels",
                 "replace_roles",

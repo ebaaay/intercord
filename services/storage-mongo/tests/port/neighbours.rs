@@ -273,7 +273,8 @@ fn no_command_reads_the_rows_of_other_communities() {
     let on_hook = |op: &str, request: &str| json!({"op":op,"session":hash("a"),"webhook":hook,"request_id":request});
     let mut rename_hook = on_hook("webhook_update", "h-3");
     rename_hook["changes"] = json!({"name":{"from":"Builds","to":"Releases"}});
-    ok(bots::create("a", "Dice", &["general"]));
+    let bot = ok(bots::create("a", "Dice", &["general"]))["bot"].clone();
+    let bot = bot.as_str().unwrap();
     let soon = DateTime::now().timestamp_millis() + 3_600_000;
     let party = scheduled_events::outside("Party", soon);
     let event = ok(scheduled_events::create("a", &party, "e-1"))["event"].clone();
@@ -334,6 +335,7 @@ fn no_command_reads_the_rows_of_other_communities() {
         json!({"op":"webhooks","session":hash("a"),"channel":"general"}),
         bots::create("a", "Third", &["general"]),
         bots::list("a"),
+        bots::on("bot_delete", "a", bot),
         rename_hook,
         on_hook("webhook_renew", "h-4"),
         on_hook("webhook_delete", "h-5"),
@@ -498,7 +500,7 @@ fn no_command_reads_the_rows_of_other_communities() {
     not_logged.sort_unstable();
     assert_eq!(
         logged.join(" "),
-        "apply_timeout automod_save ban banner_set bot_create create_channel delete_channel emoji_add emoji_remove \
+        "apply_timeout automod_save ban banner_set bot_create bot_delete create_channel delete_channel emoji_add emoji_remove \
          emoji_rename event_create event_update forum_update icon_set invite_create \
          invite_revoke kick member_role message_delete move_channel onboarding_set pin remove_timeout \
          replace_channels replace_roles role_create role_delete role_icon_set role_move role_update \

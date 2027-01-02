@@ -1,6 +1,6 @@
 //! Bots: members that are programs, each with a token in place of a person.
 //!
-//! The owner makes and lists them. A bot is a member like any other, so
+//! The owner makes, lists and removes them. A bot is a member like any other, so
 //! its name, roles, kicks and bans need nothing of their own. Its row here says
 //! that it is one and what it may do at most. Nothing changes that row, and it
 //! stays when the bot goes, as the member's own row does.
@@ -54,7 +54,11 @@ pub(super) const GENERATION: i64 = 1;
 const MOST: u64 = VIEW_CHANNEL | READ_MESSAGE_HISTORY | SEND_MESSAGES;
 
 pub(super) const FEATURE: Feature = Feature {
-    commands: &[member::<Bots>(), member::<BotCreate>()],
+    commands: &[
+        member::<Bots>(),
+        member::<BotCreate>(),
+        member::<BotDelete>(),
+    ],
     // Both start empty, and MongoDB creates them with the first bot.
     collections: &[
         optional(BOTS, read::bots),
@@ -96,6 +100,22 @@ request!(
     optional: [],
     example: { "session": "b".repeat(64), "name": "Dice", "permissions": "68608",
         "channels": ["general"], "request_id": "req-1" }
+);
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct BotDelete {
+    pub session: Digest,
+    pub bot: String,
+    pub request_id: String,
+}
+
+request!(
+    BotDelete,
+    "bot_delete",
+    optional: [],
+    example: { "session": "b".repeat(64), "bot": "m_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "request_id": "req-1" }
 );
 
 /// A stored bot. It is one for as long as its messages are there.
@@ -333,6 +353,19 @@ fn record(
     ctx.store.log_changes(ctx.session, &ctx.actor.member, found)
 }
 
+/// A bot that is a member now.
+fn active(ctx: &mut Context<'_>, id: &str) -> MongoResult<Option<Bot>> {
+    let Some(row) = ctx
+        .store
+        .read(ctx.session, BOTS, key(ctx.store.scope, id))?
+    else {
+        return Ok(None);
+    };
+    let bot = Bot::from_row(ctx.store.scope, &row)?;
+    let here = ctx.active_generation(id)? == Some(GENERATION);
+    Ok(here.then_some(bot))
+}
+
 impl MemberCommand for Bots {
     type Input = Self;
     type Policy = OwnerOnly;
@@ -425,5 +458,46 @@ impl MemberCommand for BotCreate {
         record(&request, ctx, &bot.member, (Action::BotAdd, changes))?;
         let made = answer(ctx.store.scope, &bot.member, false)?;
         Ok(Ok(with_token(made, Some(&token))))
+    }
+}
+
+impl MemberCommand for BotDelete {
+    type Input = Self;
+    type Policy = OwnerOnly;
+    const NEEDS_SETTLED: bool = false;
+    // A bot has no seat in a call.
+    const MAY_TAKE_RIGHTS: bool = false;
+
+    fn prepare(self) -> Result<(Digest, Self), Failure> {
+        if !pairwise(&self.bot) || !valid_id(&self.request_id) {
+            return Err(Failure::Invalid);
+        }
+        Ok((self.session, self))
+    }
+
+    fn policy(_: &Self) -> OwnerOnly {
+        OwnerOnly
+    }
+
+    fn run(input: &Self, ctx: &mut Context<'_>, (): ()) -> MongoResult<Reply> {
+        let request = Request::new(&input.request_id, EVENT, "deleted", &json!([input.bot]));
+        if let Some(reply) = completed(&request, ctx)? {
+            return Ok(reply);
+        }
+        let Some(bot) = active(ctx, &input.bot)? else {
+            return Ok(Err(Failure::NotFound));
+        };
+        if let Err(failure) = request.check_limit(ctx)? {
+            return Ok(Err(failure));
+        }
+        let member = Member {
+            scope: ctx.store.scope,
+            id: &bot.member,
+        };
+        ctx.store.depart(ctx.session, member, GENERATION, "left")?;
+        let changes = vec![Change::new("name", Some(bot.name), None)];
+        let entry = (Action::IntegrationDelete, changes);
+        record(&request, ctx, &input.bot, entry)?;
+        Ok(Ok(answer(ctx.store.scope, &input.bot, false)?))
     }
 }

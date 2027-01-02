@@ -90,6 +90,8 @@ pub(super) enum Action {
     MessageDelete = 72,
     MessagePin = 74,
     MessageUnpin = 75,
+    /// A bot that was removed. Discord calls it an integration.
+    IntegrationDelete = 82,
     StickerCreate = 90,
     StickerUpdate = 91,
     StickerDelete = 92,
@@ -111,7 +113,7 @@ pub(super) enum Action {
 }
 
 fn known_action(number: i64) -> bool {
-    matches!(number, 1 | 10..=16 | 20 | 22..=25 | 28 | 30..=33 | 40 | 42 | 50..=52 | 60..=62 | 72 | 74 | 75 | 90..=92 | 100 | 101 | 111 | 140..=143 | 163..=167)
+    matches!(number, 1 | 10..=16 | 20 | 22..=25 | 28 | 30..=33 | 40 | 42 | 50..=52 | 60..=62 | 72 | 74 | 75 | 82 | 90..=92 | 100 | 101 | 111 | 140..=143 | 163..=167)
 }
 
 /// A value in the type that Discord uses for its key.

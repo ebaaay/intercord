@@ -407,7 +407,10 @@ pub fn populate(fixture: &Fixture) -> Port {
     let ended = send(webhook("general", "Ended"))["webhook"].clone();
     send(json!({"op":"webhook_delete","session":hash("ann"),"webhook":ended,"request_id":"ended"}));
 
+    // A bot that stays, and one that was removed.
     send(bots::create("ann", "Dice", &["general"]));
+    let ended = send(bots::create("ann", "Ended", &["general", &news]))["bot"].clone();
+    send(bots::on("bot_delete", "ann", ended.as_str().unwrap()));
 
     // An event that somebody changed and two look forward to, and one that was cancelled.
     let party = scheduled_events::outside("Party", DateTime::now().timestamp_millis() + 86_400_000);
