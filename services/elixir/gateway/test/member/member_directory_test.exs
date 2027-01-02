@@ -334,6 +334,48 @@ defmodule Intercord.Gateway.Member.MemberDirectoryTest do
         do: assert(get(auth(token), path() <> "?" <> query).status == 400, query)
   end
 
+  test "whether a member may share a picture comes only to whoever asks, beside the rights in threads" do
+    for name <- [:pictures, :thread_rights], do: on_exit(fn -> :persistent_term.erase({MemberStore, name}) end)
+    token = random()
+    path = path() <> "?streamRights=true"
+
+    for {known, status} <- [{false, 404}, {:unknown, 503}] do
+      :persistent_term.put({MemberStore, :pictures}, known)
+      assert get(auth(token), path).status == status
+    end
+
+    for name <- [:pictures, :thread_rights], do: :persistent_term.put({MemberStore, name}, true)
+    reply = full(member())
+    threads = %{"canCreatePublicThreads" => true, "canCreatePrivateThreads" => false, "canSendInThreads" => true, "canManageThreads" => false}
+    add = fn reply, types, fields -> update_in(reply, ["head", "channels"], fn channels -> Enum.map(channels, &if(&1["type"] in types, do: Map.merge(&1, fields), else: &1)) end) end
+    assert Enum.any?(reply["head"]["channels"], &(&1["type"] == "voice"))
+
+    ask = fn query, fields, reply ->
+      task = Task.async(fn -> get(auth(token), path() <> "?" <> query) end)
+      answer(Map.merge(%{"op" => "directory", "session" => sha(token)}, fields), reply)
+      Task.await(task)
+    end
+
+    for can <- [true, false] do
+      told = add.(reply, ["voice"], %{"canStream" => can})
+      assert ask.("streamRights=true", %{"streamRights" => true}, told) |> json_response(200) == told
+      both = add.(told, ["text", "announcement"], threads)
+      assert ask.("streamRights=true&threadRights=true", %{"streamRights" => true, "threadRights" => true}, both) |> json_response(200) == both
+      # Nobody asked.
+      assert read(token, nil, told).status == 503
+    end
+
+    for wrong <- [reply, add.(reply, ["voice"], %{"canStream" => 1}), add.(reply, ["voice", "text"], %{"canStream" => true}), add.(reply, ["voice"], %{"canStream" => true, "more" => true})],
+        do: assert(ask.("streamRights=true", %{"streamRights" => true}, wrong).status == 503)
+
+    # The longest question that a client has.
+    long = "known=#{digests([0])}&roleIds=true&threadRights=true&streamRights=true"
+    :persistent_term.put({MemberStore, :message_mentions}, false)
+    on_exit(fn -> :persistent_term.erase({MemberStore, :message_mentions}) end)
+    assert get(auth(token), path() <> "?" <> long).status == 404
+    for query <- ["streamRights=true&streamRights=true", "streamRights=1", "streamRights"], do: assert(get(auth(token), path() <> "?" <> query).status == 400)
+  end
+
   defp replace(digests, section, letter) do
     rest = (section + 1) * 16
 

@@ -75,6 +75,8 @@ With `"threadRights": {"version": 1}` in the metadata, `?threadRights=true` adds
 
 They do not say whether a thread is locked, and whoever started a thread may close it without `canManageThreads`. A host without the capability answers 404 to `threadRights=true`.
 
+With `voiceChatV2` in the metadata, `?streamRights=true` adds `canStream` to every voice channel in the same way: whether this member may share a [camera or screen](voice-chat.md#version-2-camera-and-screen) there. The host decides again at each `join`.
+
 Each role also has `icon`, the hash of a picture, and `emoji`, a Unicode emoji. At least one of them is null. [Role icons](expressions.md#role-icons) says where the picture is. A gateway sends them if the metadata has `memberRoleIcons`.
 
 The head has `banner`, the hash of the [banner](expressions.md#the-banner) or null, if the metadata has `memberBanner`.

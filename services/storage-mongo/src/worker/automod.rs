@@ -478,7 +478,7 @@ mod tests {
         author banner before bot bots bucket channel color contentType current cursor data digest direct discord_id \
         duration_seconds emoji event expires generation generations give guild hoist hours interested invitable invite known limit locked marks \
         max_age max_uses member mentionAuthor mentions message messages multiple next nonce parent permissions pinned post present private profiles \
-        proof reacted replyTo request_id revision role roleIcons roleIds scoped seat seats session sessions since sort status sticker stickers \
+        proof reacted replyTo request_id revision role roleIcons roleIds scoped seat seats session sessions since sort status sticker stickers streamRights \
         tag tags target target_generation thread threadRights type visibility webhook with";
     /// The port test `every_way_to_write_refuses_a_text_and_keeps_nothing_of_it`
     /// sends each of these.

@@ -16,6 +16,8 @@ defmodule Intercord.Gateway.Member.Directory do
 
   # Clients take exactly this value, see docs/voice-chat.md. Another version gets a key of its own.
   @voice_chat %{version: 1, transport: "sfu", encryption: "dtls-srtp", audioOnly: true}
+  # Beside it for clients that know cameras and screens.
+  @voice_chat_v2 %{version: 2, transport: "sfu", encryption: "dtls-srtp", camera: true, screen: true}
 
   @impl true
   def dispatch(conn, config, "GET", {:community, "/channels/live"}) do
@@ -71,6 +73,11 @@ defmodule Intercord.Gateway.Member.Directory do
       metadata =
         if Map.get(config, :voice_enabled) == true,
           do: Map.put(metadata, :voiceChat, @voice_chat),
+          else: metadata
+
+      metadata =
+        if Map.get(config, :voice_enabled) == true and policy.voice_pictures,
+          do: Map.put(metadata, :voiceChatV2, @voice_chat_v2),
           else: metadata
 
       metadata =
@@ -285,6 +292,8 @@ defmodule Intercord.Gateway.Member.Directory do
              message_threads: Map.has_key?(reply, "messageActions") and match?(%{"messages" => 1}, reply["textThreads"]),
              # Only the directory has them.
              thread_rights: directory === 1 and match?(%{"rights" => 1}, reply["textThreads"]),
+             # Only the directory says who may share.
+             voice_pictures: directory === 1 and reply["voicePictures"] === 1,
              message_mentions: reply["messageMentions"] === 1,
              message_window: reply["messageWindow"] === 1,
              mention_counts: reply["mentionCounts"] === 1,

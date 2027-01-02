@@ -84,6 +84,9 @@ defmodule Intercord.Gateway.MemberStore do
   @doc "Whether the worker says what a member may do with threads. `:unknown` as for pins."
   def thread_rights?, do: :persistent_term.get({__MODULE__, :thread_rights}, :unknown)
 
+  @doc "Whether the worker knows cameras and screens in calls. `:unknown` as for pins."
+  def pictures?, do: :persistent_term.get({__MODULE__, :pictures}, :unknown)
+
   @doc "Whether the worker says in a page which thread started from a message. `:unknown` as for pins."
   def message_threads?, do: :persistent_term.get({__MODULE__, :message_threads}, :unknown)
 
@@ -277,6 +280,7 @@ defmodule Intercord.Gateway.MemberStore do
     :persistent_term.erase({__MODULE__, :link_previews})
     :persistent_term.erase({__MODULE__, :private_threads})
     :persistent_term.erase({__MODULE__, :thread_rights})
+    :persistent_term.erase({__MODULE__, :pictures})
     :persistent_term.erase({__MODULE__, :message_threads})
     :persistent_term.erase({__MODULE__, :message_mentions})
     :persistent_term.erase({__MODULE__, :mention_counts})
@@ -464,6 +468,7 @@ defmodule Intercord.Gateway.MemberStore do
         :persistent_term.put({__MODULE__, :link_previews}, ping["linkPreviews"] === 1 and ping["messageActions"] === 1)
         :persistent_term.put({__MODULE__, :private_threads}, match?(%{"version" => 1, "private" => 1}, ping["textThreads"]))
         :persistent_term.put({__MODULE__, :thread_rights}, match?(%{"version" => 1, "rights" => 1}, ping["textThreads"]))
+        :persistent_term.put({__MODULE__, :pictures}, ping["voicePictures"] === 1)
         :persistent_term.put({__MODULE__, :message_threads}, match?(%{"version" => 1, "messages" => 1}, ping["textThreads"]) and ping["messageActions"] === 1)
         :persistent_term.put({__MODULE__, :message_mentions}, ping["messageMentions"] === 1)
         :persistent_term.put({__MODULE__, :mention_counts}, ping["mentionCounts"] === 1)
@@ -574,6 +579,7 @@ defmodule Intercord.Gateway.MemberStore do
     :persistent_term.erase({__MODULE__, :link_previews})
     :persistent_term.erase({__MODULE__, :private_threads})
     :persistent_term.erase({__MODULE__, :thread_rights})
+    :persistent_term.erase({__MODULE__, :pictures})
     :persistent_term.erase({__MODULE__, :message_threads})
     :persistent_term.erase({__MODULE__, :message_mentions})
     :persistent_term.erase({__MODULE__, :mention_counts})

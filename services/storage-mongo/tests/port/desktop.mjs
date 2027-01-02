@@ -174,7 +174,10 @@ async function ready(route, name, voice) {
         memberBanner: { version: 1, change: false },
         attachmentLimits: { version: 1, maxFileBytes: 1048576, maxFilesPerMessage: 2 },
         attachmentDimensions: { version: 1 },
-        ...voice && { voiceChat: { version: 1, transport: "sfu", encryption: "dtls-srtp", audioOnly: true } }
+        ...voice && {
+            voiceChat: { version: 1, transport: "sfu", encryption: "dtls-srtp", audioOnly: true },
+            voiceChatV2: { version: 2, transport: "sfu", encryption: "dtls-srtp", camera: true, screen: true }
+        }
     });
 }
 

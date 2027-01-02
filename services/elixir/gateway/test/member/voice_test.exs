@@ -51,12 +51,12 @@ defmodule Intercord.Gateway.Member.VoiceTest do
     refute_received {:"$gen_call", _, _}
   end
 
-  defp offered(config) do
+  defp offered(config, key \\ "voiceChat", ping \\ %{historyPagination: 1, memberDirectory: 1, voicePictures: 1}) do
     Application.put_env(:gateway, :membership, config)
     task = Task.async(fn -> get(request(), community()) end)
-    answer(%{"op" => "ping"}, %{origin: config.origin, communityId: id(), direct: true})
+    answer(%{"op" => "ping"}, Map.merge(%{origin: config.origin, communityId: id(), direct: true}, ping))
     answer(%{"op" => "settings"}, %{name: "Retro Games", branding: %{version: 1}})
-    Map.fetch(json_response(Task.await(task), 200), "voiceChat")
+    Map.fetch(json_response(Task.await(task), 200), key)
   end
 
   # Clients that find another value have no voice. Without the key they end a call that runs.
@@ -66,6 +66,17 @@ defmodule Intercord.Gateway.Member.VoiceTest do
     assert Process.whereis(Intercord.Gateway.VoiceSfu) == nil and Process.whereis(Intercord.Gateway.VoiceCalls) == nil
     assert offered(config) == {:ok, exact}
     for config <- [Map.delete(config, :voice_enabled), %{config | voice_enabled: false}, %{config | voice_enabled: nil}], do: assert(offered(config) == :error)
+  end
+
+  test "cameras and screens are beside it, if the worker knows them", %{config: config} do
+    exact = %{"version" => 2, "transport" => "sfu", "encryption" => "dtls-srtp", "camera" => true, "screen" => true}
+    assert offered(config, "voiceChatV2") == {:ok, exact}
+    assert offered(%{config | voice_enabled: false}, "voiceChatV2") == :error
+
+    for ping <- [%{}, %{voicePictures: 1}, %{historyPagination: 1, memberDirectory: 1}, %{historyPagination: 1, memberDirectory: 1, voicePictures: 2}] do
+      assert offered(config, "voiceChatV2", ping) == :error
+      assert {:ok, %{"version" => 1}} = offered(config, "voiceChat", ping)
+    end
   end
 
   test "without the operator's setting there is no voice, also for a member", %{config: config} do

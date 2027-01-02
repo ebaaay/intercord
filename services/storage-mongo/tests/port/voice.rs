@@ -416,6 +416,19 @@ fn a_picture_needs_every_right_at_admission_and_at_review() {
         let review = json!({"op":"voice_review","seats":[question("send", "voice"), question("watch", "voice")]});
         assert_eq!(port.send(review)["allowed"], json!([send, watch]));
     };
+    // What the directory says of this channel, and of no other one.
+    let told = |port: &mut Port, asked: bool| {
+        let mut question = json!({"op":"directory","session":hash("vp-member")});
+        if asked {
+            question["streamRights"] = json!(true);
+        }
+        let reply = port.send(question);
+        let channels = reply["head"]["channels"].as_array().unwrap();
+        let other = |channel: &&Value| channel["id"] != "voice" && !channel["canStream"].is_null();
+        assert_eq!(channels.iter().filter(other).count(), 0);
+        let channel = channels.iter().find(|channel| channel["id"] == "voice");
+        channel.map(|channel| channel.get("canStream").cloned())
+    };
     for (revision, (bits, send, watch)) in (1..).zip([
         (view | connect | stream, true, true),
         (view | connect, false, true),
@@ -427,9 +440,14 @@ fn a_picture_needs_every_right_at_admission_and_at_review() {
     ]) {
         rights(&mut port, revision, bits);
         check(&mut port, send, watch);
+        // The directory says the same, but only to a gateway that asks.
+        let visible = bits & view != 0;
+        assert_eq!(told(&mut port, true), visible.then(|| Some(json!(send))));
+        assert_eq!(told(&mut port, false), visible.then_some(None));
     }
     port.reject(admit("send", "general"), "denied");
     let timeout = apply_timeout("vp-owner", &id('b'), 1, 600, &test_nonce());
     assert_eq!(port.send(timeout)["ok"], true);
     check(&mut port, false, false);
+    assert_eq!(told(&mut port, true), Some(Some(json!(false))));
 }

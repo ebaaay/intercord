@@ -6,7 +6,7 @@
 //! delta and the paging. A digest names content and never grants anything.
 use super::{
     access::AnyMember,
-    catalog::{attaches, can_post_forum, forum_value, listed, posts, voice_seats},
+    catalog::{attaches, can_post_forum, forum_value, listed, may_stream, posts, voice_seats},
     chat::exact_key,
     community_icon::BANNER,
     corrupt,
@@ -85,6 +85,10 @@ pub(super) struct Directory {
     /// the same reason. `ping` says that this worker knows it.
     #[serde(default, rename = "threadRights")]
     pub thread_rights: bool,
+    /// Whether the member may share a camera or screen in each voice channel, in
+    /// the same way.
+    #[serde(default, rename = "streamRights")]
+    pub stream_rights: bool,
     /// The generation of every member, for a gateway that fills it into a
     /// command such as `thread_member`. It must not pass them on: to others than
     /// moderators they would say how often somebody left.
@@ -95,9 +99,10 @@ pub(super) struct Directory {
 request!(
     Directory,
     "directory",
-    optional: ["known", "profiles", "roleIds", "roleIcons", "banner", "threadRights", "generations"],
+    optional: ["known", "profiles", "roleIds", "roleIcons", "banner", "threadRights", "streamRights", "generations"],
     example: { "session": "b".repeat(64), "known": NOTHING.repeat(SECTIONS), "profiles": true,
-        "roleIds": true, "roleIcons": true, "banner": true, "threadRights": true, "generations": true }
+        "roleIds": true, "roleIcons": true, "banner": true, "threadRights": true, "streamRights": true,
+        "generations": true }
 );
 
 fn known<'de, D: Deserializer<'de>>(input: D) -> Result<Option<String>, D::Error> {
@@ -489,6 +494,7 @@ fn directory_response(
         profiles,
         role_ids,
         thread_rights,
+        stream_rights,
         role_icons,
         banner,
         generations,
@@ -570,6 +576,10 @@ fn directory_response(
                     for (name, given) in text_threads::rights(&access, channel)? {
                         value[name] = json!(given);
                     }
+                }
+                if stream_rights && channel.kind == "voice" {
+                    let may = may_stream(&config, grant, &owner, &channel.id);
+                    value["canStream"] = json!(may.ok_or_else(corrupt)?);
                 }
                 Ok(value)
             })

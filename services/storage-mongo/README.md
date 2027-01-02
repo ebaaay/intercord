@@ -1270,7 +1270,7 @@ A command from a sign-in whose membership a moderator ended answers `unauthorize
 
 `--init` gives `CONNECT`, `SPEAK` and `STREAM` to `@everyone`, as Discord does. `STREAM` is for camera and screen, which no app offers yet. **In a community from before that, only the owner and administrators can join voice channels** until a role has them. No upgrade changes it. A community without voice channels, or on a host without voice, notices nothing.
 
-`voice_admit` and `voice_review` know four kinds of `seat`: `listen` and `publish` for voice, and `send` and `watch` for a camera or screen. The rights are the same for both pictures, so the worker does not learn which one it is.
+`voice_admit` and `voice_review` know four kinds of `seat`: `listen` and `publish` for voice, and `send` and `watch` for a camera or screen. The rights are the same for both pictures, so the worker does not learn which one it is. Worker ping says `voicePictures: 1` for this, and that `directory` takes `streamRights: true`. Each voice channel then has `canStream`: whether `send` would be admitted there.
 
 The private `voice_review` command accepts up to 64 live seats from one community and returns one Boolean per seat in request order. Each batch checks current membership generations, timeouts and permissions in a snapshot. Like `voice_admit`, it is refused while this worker has an unresolved authority commit.
 

@@ -133,7 +133,21 @@ Video needs a new version, which a host advertises under its own capability key.
 
 ### Version 2: camera and screen
 
-**No host advertises this yet,** but the voice socket takes it. It will be advertised as `voiceChatV2` beside `voiceChat`, and version 1 stays as it is. The first message of a connection decides its version, and a later message of the other one ends it as `protocol`. Each client in a call gets the messages of its own version, so old and new ones can share a room.
+A host with voice advertises it beside `voiceChat`, and version 1 stays as it is:
+
+```json
+{
+  "voiceChatV2": {
+    "version": 2,
+    "transport": "sfu",
+    "encryption": "dtls-srtp",
+    "camera": true,
+    "screen": true
+  }
+}
+```
+
+Clients take exactly this value. Any other one, or none, means sound only. The first message of a connection decides its version, and a later message of the other one ends it as `protocol`. Each client in a call gets the messages of its own version, so old and new ones can share a room.
 
 A camera or a screen never shares the connection of the voice call. Each one that a member sends and each one that a member watches has its own signaling connection, seat, grant and peer connection. So nothing about a picture can change the sound, and stopping one is closing its seat.
 

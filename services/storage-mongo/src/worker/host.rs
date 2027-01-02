@@ -45,6 +45,8 @@ impl PublicCommand for Ping {
         reply["bots"] = json!(1);
         // The field of that name in `discord_post`.
         reply["allowedMentions"] = json!(1);
+        // `voice_admit` knows cameras and screens, and `directory` who may share one.
+        reply["voicePictures"] = json!(1);
         // Not before `--upgrade` has added the older messages.
         if host.offers_search() {
             reply["messageSearch"] = json!(1);

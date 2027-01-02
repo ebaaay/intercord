@@ -189,6 +189,20 @@ pub(super) fn voice_seats(
     ))
 }
 
+/// Whether the member may share a camera or screen there, as `voice_admit` decides.
+pub(super) fn may_stream(
+    config: &Config,
+    grant: &Grant,
+    owner: &str,
+    channel: &str,
+) -> Option<bool> {
+    let member = Some((grant.member.as_str(), grant.revision));
+    let required = roles::VIEW_CHANNEL | roles::CONNECT | roles::STREAM;
+    roles::voice_permissions(config, member, Some(owner), channel, roles::VoiceSeat::Send)
+        .ok()
+        .map(|bits| bits & required == required)
+}
+
 pub(super) fn forum_from_wire(input: ForumInput) -> ForumConfig {
     ForumConfig {
         guidelines: input.guidelines,

@@ -28,6 +28,8 @@ defmodule Intercord.Gateway.Member.MemberDirectory do
   @max_permissions 18_446_744_073_709_551_615
   @max_members 5_000
   @thread_rights ["canCreatePublicThreads", "canCreatePrivateThreads", "canSendInThreads", "canManageThreads"]
+  @stream_rights ["canStream"]
+  @flags ["roleIds=true", "threadRights=true", "streamRights=true"]
   @kinds ["category", "text", "announcement", "forum", "voice"]
 
   # One change makes every client ask at once, which can fill the queue of the
@@ -41,13 +43,16 @@ defmodule Intercord.Gateway.Member.MemberDirectory do
          {:ok, known, flags} <- query(conn.query_string),
          role_ids = "roleIds=true" in flags,
          rights = "threadRights=true" in flags,
+         stream = "streamRights=true" in flags,
          asked = MemberStore.profiles?(),
          icons = RoleIcons.ask?(),
          banner = MemberStore.banner?(),
          command = session |> command(known, asked, role_ids) |> RoleIcons.asking(icons) |> DiscordGuild.asking(banner),
          command = if(rights, do: Map.put(command, :threadRights, true), else: command),
+         command = if(stream, do: Map.put(command, :streamRights, true), else: command),
          {:ok, reply} <- read(command, @attempts),
-         {:ok, rest} <- check_thread_rights(reply, rights),
+         {:ok, rest} <- check_rights(reply, rights, ["text", "announcement"], @thread_rights),
+         {:ok, rest} <- check_rights(rest, stream, ["voice"], @stream_rights),
          true <- rest |> without_banner(banner) |> without_icons(icons) |> valid?(known, role_ids) and (asked or bare?(reply)) do
       {:ok, reply}
     else
@@ -112,8 +117,8 @@ defmodule Intercord.Gateway.Member.MemberDirectory do
   # At most one `known` and one of each flag, in any order.
   defp query(""), do: {:ok, nil, []}
 
-  defp query(query) when byte_size(query) <= @length + 37 do
-    {flags, known} = query |> String.split("&") |> Enum.split_with(&(&1 in ["roleIds=true", "threadRights=true"]))
+  defp query(query) when byte_size(query) <= @length + 55 do
+    {flags, known} = query |> String.split("&") |> Enum.split_with(&(&1 in @flags))
 
     with true <- Enum.uniq(flags) == flags,
          [known] <- if(known == [], do: [nil], else: known),
@@ -130,23 +135,20 @@ defmodule Intercord.Gateway.Member.MemberDirectory do
   defp known("known=" <> known), do: if(digests?(known), do: {:ok, known}, else: {:error, 400})
   defp known(_), do: {:error, 400}
 
-  # The answer without the rights that were asked for, which a text or announcement
-  # channel has all or not at all. Left in, `valid?` refuses them like any field that
-  # it does not know.
-  defp check_thread_rights(%{"head" => %{"channels" => [_ | _] = channels} = head} = reply, true) do
-    {texts, _} = Enum.split_with(channels, &text?/1)
+  # The answer without the rights that were asked for, which every channel of these
+  # kinds has. Left in, `valid?` refuses them like any field that it does not know.
+  defp check_rights(%{"head" => %{"channels" => [_ | _] = channels} = head} = reply, true, kinds, rights) do
+    concerned? = &(is_map(&1) and &1["type"] in kinds)
 
-    if Enum.all?(texts, fn channel -> Enum.all?(@thread_rights, &is_boolean(channel[&1])) end) do
-      bare = Enum.map(channels, &if(text?(&1), do: Map.drop(&1, @thread_rights), else: &1))
+    if channels |> Enum.filter(concerned?) |> Enum.all?(fn channel -> Enum.all?(rights, &is_boolean(channel[&1])) end) do
+      bare = Enum.map(channels, &if(concerned?.(&1), do: Map.drop(&1, rights), else: &1))
       {:ok, %{reply | "head" => %{head | "channels" => bare}}}
     else
       {:error, 503}
     end
   end
 
-  defp check_thread_rights(reply, _), do: {:ok, reply}
-
-  defp text?(channel), do: match?(%{"type" => type} when type in ["text", "announcement"], channel)
+  defp check_rights(reply, _, _, _), do: {:ok, reply}
 
   # Older workers refuse these fields.
   defp command(session, known, profiles, role_ids) do
@@ -182,7 +184,8 @@ defmodule Intercord.Gateway.Member.MemberDirectory do
 
   defp read(command, attempts) do
     with :ok <- Mentions.available(MemberStore.message_mentions?(), command[:roleIds] == true),
-         :ok <- Mentions.available(MemberStore.thread_rights?(), command[:threadRights] == true) do
+         :ok <- Mentions.available(MemberStore.thread_rights?(), command[:threadRights] == true),
+         :ok <- Mentions.available(MemberStore.pictures?(), command[:streamRights] == true) do
       read_once(command, attempts)
     end
   end
