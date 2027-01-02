@@ -1,0 +1,174 @@
+// Carries voice signaling between the page and the main process, which has the
+// socket and the bearer. Vencord's native helpers only answer requests, so the
+// page keeps one open and gets every frame that arrived meanwhile, in order.
+//
+// Both directions pass the strict decoder here. What the page sends must also
+// belong to the call that the member started, and may name only relay addresses.
+import { type ClientVoiceSignal, parseVoiceSignalJson, type VoiceSeat } from "./voiceSignal.ts";
+
+export interface VoiceSocket {
+    send(text: string): void;
+    close(): void;
+}
+
+export interface VoiceSocketHandlers {
+    message(text: string): void;
+    /** `status` is the HTTP status of a refused upgrade. */
+    close(status?: number): void;
+}
+
+/** `closed` comes with the last frames of a socket, and `over` if the whole call has ended. */
+export interface VoiceNews {
+    frames: string[];
+    closed?: true;
+    status?: number;
+    over?: true;
+}
+
+const MAX_WAITING_FRAMES = 256;
+const MAX_WAITING_BYTES = 1024 * 1024;
+const ANSWER_MS = 5000;
+/** A page that stops asking is gone. */
+const PAGE_MS = 15_000;
+/** No decoder accepts it, so the page ends the call as `protocol` instead of trying again. */
+const REFUSED = "";
+
+// Chromium writes the member's own address into a relay candidate only if it may
+// use other kinds too. Otherwise it writes zeros. The whole text counts, so that
+// nothing in it can hide another kind, address or line.
+function relayOnly(candidate: string) {
+    const more = /^candidate:\S+ \d+ \S+ \d+ \S+ \d+ typ relay(?: raddr (?:0\.0\.0\.0|::) rport \d+)?((?: \S+ \S+)*)$/i.exec(candidate)?.[1];
+    return more !== undefined && !/ (?:typ|raddr) /i.test(more);
+}
+
+function hidesAddresses(signal: ClientVoiceSignal) {
+    if (signal.type === "candidate") return relayOnly(signal.candidate);
+    return signal.type !== "offer" || signal.sdp.split(/[\r\n]+/).every(line => !/^\s*a=candidate:/i.test(line) || relayOnly(line.slice(2)));
+}
+
+/** One call: a room, a seat and one socket after another. */
+export function createVoiceLine(channelId: string, seat: VoiceSeat, open: (handlers: VoiceSocketHandlers) => VoiceSocket) {
+    let over = false;
+    // The member clicked once, so only the first join may take the seat of another device.
+    let takeover = true;
+    let resumeToken: string | undefined;
+    let bridge: ReturnType<typeof connect> | undefined;
+
+    function joins(signal: ClientVoiceSignal & { type: "join"; }) {
+        const right = signal.channel_id === channelId && signal.seat === seat && (!signal.takeover || takeover) &&
+            (signal.resume === false || signal.resume === resumeToken);
+        takeover = false;
+        return right;
+    }
+
+    function connect() {
+        let frames: string[] = [];
+        let bytes = 0;
+        let end: Omit<VoiceNews, "frames"> | undefined;
+        let waiting: ((news: VoiceNews) => void) | undefined;
+        let timer = setTimeout(() => finish(), PAGE_MS);
+        let socket: VoiceSocket | undefined;
+        let sent = 0, received = 0;
+        let seated = false;
+
+        function answer() {
+            if (!waiting) return;
+            clearTimeout(timer);
+            const resolve = waiting;
+            waiting = undefined;
+            const news = { frames, ...end, ...over && { over } };
+            frames = [];
+            bytes = 0;
+            if (!end) timer = setTimeout(() => finish(), PAGE_MS);
+            resolve(news);
+        }
+        function finish(status?: number) {
+            if (end) return;
+            end = { closed: true, ...status !== undefined && { status } };
+            clearTimeout(timer);
+            socket?.close();
+            answer();
+        }
+        function refuse() {
+            if (end) return;
+            frames.push(REFUSED);
+            finish();
+        }
+
+        try {
+            const opened = open({
+                message(text) {
+                    if (end) return;
+                    const size = Buffer.byteLength(text);
+                    if (frames.length >= MAX_WAITING_FRAMES || bytes + size > MAX_WAITING_BYTES) return finish();
+                    try {
+                        const signal = parseVoiceSignalJson(text, "gateway", received += 1);
+                        if (signal.type === "ready") {
+                            seated = true;
+                            resumeToken = signal.resume_token;
+                        } else if (signal.type === "closed") seated = false;
+                    } catch {
+                        return refuse();
+                    }
+                    frames.push(text);
+                    bytes += size;
+                    answer();
+                },
+                close: finish
+            });
+            // It may have ended while it opened.
+            if (end) opened.close();
+            else socket = opened;
+        } catch {
+            finish();
+        }
+
+        return {
+            next(): Promise<VoiceNews> {
+                if (waiting) throw new Error("Already waiting for voice signaling");
+                return new Promise(resolve => {
+                    waiting = resolve;
+                    if (frames.length || end) return answer();
+                    clearTimeout(timer);
+                    timer = setTimeout(answer, ANSWER_MS);
+                });
+            },
+            send(text: string) {
+                if (end) return;
+                let signal: ClientVoiceSignal;
+                try {
+                    signal = parseVoiceSignalJson(text, "client", sent += 1);
+                } catch {
+                    return refuse();
+                }
+                if ((sent === 1) !== (signal.type === "join") || signal.type === "join" && !joins(signal) || !hidesAddresses(signal)) return refuse();
+                if (signal.type === "leave") seated = false;
+                socket?.send(text);
+            },
+            /** With `leaving` the host need not hold the seat. */
+            close(leaving = false) {
+                if (leaving && seated && !end) socket?.send(JSON.stringify({ version: 1, seq: sent + 1, type: "leave" }));
+                finish();
+            }
+        };
+    }
+
+    return {
+        connect() {
+            if (over) return;
+            bridge?.close();
+            bridge = connect();
+        },
+        next: (): Promise<VoiceNews> => bridge?.next() ?? Promise.resolve({ frames: [], closed: true, ...over && { over } }),
+        send(text: string) { bridge?.send(text); },
+        disconnect() { bridge?.close(); },
+        /** Ends the call for good, also if the page asks for another socket. */
+        stop() {
+            if (over) return;
+            over = true;
+            bridge?.close(true);
+        }
+    };
+}
+
+export type VoiceLine = ReturnType<typeof createVoiceLine>;
