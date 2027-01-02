@@ -46,7 +46,7 @@ async function installClient({ engine, audio, decoder }) {
     };
 }
 
-async function moduleUrl(path, imports = {}) {
+export async function moduleUrl(path, imports = {}) {
     let source = stripTypeScriptTypes(await readFile(new URL(`../../../${path}`, import.meta.url), "utf8"));
     for (const [specifier, url] of Object.entries(imports)) {
         source = source.replace(JSON.stringify(specifier), JSON.stringify(url));
