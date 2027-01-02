@@ -625,7 +625,7 @@ fn a_community_in_use_is_sound() {
     unchecked(verify(&fixture), "This community does not exist.");
     assert!(fixture.open(COMMUNITY, "Retro Games"));
     // Nobody has joined yet.
-    assert!(sound(&fixture).starts_with("Checked 12 rows and 0 attachment files."));
+    assert!(sound(&fixture).starts_with("Checked 13 rows and 0 attachment files."));
     let mut port = populate(&fixture);
     let db = fixture.database();
     for collection in collections() {

@@ -207,7 +207,7 @@ fn a_community_in_use_can_be_saved() {
     // Exactly this community's rows, byte for byte, and the file that is left.
     assert_eq!(manifest["format"], 1);
     assert_eq!(manifest["program"], env!("CARGO_PKG_VERSION"));
-    assert_eq!(manifest["worker"], 1);
+    assert_eq!(manifest["worker"], 2);
     assert_eq!(
         manifest["upgrades"],
         json!([
@@ -215,6 +215,7 @@ fn a_community_in_use_can_be_saved() {
             "embed-links",
             "message-mentions",
             "message-search",
+            "stages",
             "stored-sign-ins",
             "text-threads",
             "thread-auto-archive",
@@ -289,13 +290,14 @@ fn a_community_in_use_can_be_saved() {
             "embed-links",
             "message-mentions",
             "message-search",
+            "stages",
             "stored-sign-ins",
             "text-threads",
             "thread-auto-archive",
             "thread-members"
         ])
     );
-    assert_eq!(rows(&path, "upgrades").len(), 7);
+    assert_eq!(rows(&path, "upgrades").len(), 8);
     upgrades.insert_one(finished).run().checked();
 }
 
