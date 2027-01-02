@@ -1,6 +1,7 @@
 //! What a bot's token opens, what it never opens, and when it ends.
 use super::{
-    bots::{create, done, made, on, wire_id},
+    backup::{saved, target},
+    bots::{create, done, list, made, on, wire_id},
     discord_history::{page, scoped_id},
     message_actions::{community, moderators, say, sent, sign_in, ANN, BOB, OWNER},
     *,
@@ -316,4 +317,162 @@ fn a_bot_has_only_its_own_channels_and_rights() {
     // And still only its own channels.
     port.reject(page(&token, COMMUNITY, "other", 4), "denied");
     assert!(!port.send(guild(&token)).to_string().contains("other"));
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn without_stored_sign_ins_a_token_ends_all_the_same() {
+    let fixture = Fixture::create();
+    let db = fixture.database();
+    // As before the upgrade that stores the sign-ins of people.
+    db.collection::<Document>("sign_ins").drop().run().checked();
+    let mut one = community(&fixture);
+    let mut two = Port::start(&fixture);
+    sign_in(&mut two, "-2");
+    let (bot, token) = made(&mut one, create("owner", "Dice", &["general"]));
+    assert_eq!(two.send(auth(&token))["ok"], true);
+    let (_, renewed) = made(&mut one, on("bot_renew", "owner", &bot));
+    over(&mut [&mut one, &mut two], &token);
+    assert_eq!(two.send(auth(&renewed))["ok"], true);
+    done(&mut two, on("bot_delete", "owner-2", &bot));
+    over(&mut [&mut one, &mut two], &renewed);
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn a_restored_backup_lets_no_bot_in() {
+    let fixture = Fixture::create();
+    let mut port = community(&fixture);
+    let (kept, old) = made(&mut port, create("owner", "Kept", &["general"]));
+    let (_, gone) = made(&mut port, create("owner", "Gone", &["general"]));
+    let (backup, _) = saved(&fixture, &target(&fixture));
+    let digests = [&old, &gone].map(|token| Sha256::digest(token.as_bytes()).to_vec());
+    for file in fs::read_dir(backup.join("rows")).unwrap() {
+        let bytes = fs::read(file.unwrap().path()).unwrap();
+        for digest in &digests {
+            let mut parts = bytes.windows(32);
+            assert!(!parts.any(|part| part == digest.as_slice()));
+        }
+    }
+    drop(port);
+    let place = Fixture::empty(&[]);
+    let output = restore::restore(&place, &backup).output().unwrap();
+    assert!(output.status.success(), "{}", backup::said(&output));
+    let mut port = Port::start(&place);
+    over(&mut [&mut port], &old);
+    over(&mut [&mut port], &gone);
+    // Both are there as bots. The owner gives one a new token.
+    sign_in(&mut port, "-2");
+    let bots = port.send(list("owner-2"))["bots"].clone();
+    assert_eq!(bots.as_array().unwrap().len(), 2, "{bots}");
+    let (_, new) = made(&mut port, on("bot_renew", "owner-2", &kept));
+    assert_eq!(port.send(auth(&new))["member"], kept.as_str());
+    over(&mut [&mut port], &old);
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn a_damaged_bot_gets_nothing() {
+    let fixture = Fixture::create();
+    fixture.skip_final_check("it changes rows by hand");
+    let db = fixture.database();
+    let mut port = community(&fixture);
+    let (bot, token) = made(&mut port, create("owner", "Dice", &["general"]));
+    let id = doc! {"_id":member_key(&bot)};
+    let bots = db.collection::<Document>("bots");
+    let row = bots.find_one(id.clone()).run().checked().unwrap();
+    for spoil in [
+        doc! {"$set":{"permissions":8_i64}},
+        doc! {"$unset":{"channels":""}},
+    ] {
+        bots.update_one(id.clone(), spoil).run().checked();
+        for request in [auth(&token), page(&token, COMMUNITY, "general", 4)] {
+            port.reject(request, "unavailable");
+        }
+        bots.replace_one(id.clone(), &row).run().checked();
+    }
+    bots.delete_one(id).run().checked();
+    port.reject(auth(&token), "unavailable");
+    bots.insert_one(&row).run().checked();
+    assert_eq!(port.send(auth(&token))["ok"], true);
+
+    // New members are asked questions. A bot is not.
+    let questions = onboarding::draft("owner", COMMUNITY, "draft", &["general"]);
+    assert_eq!(port.send(questions)["ok"], true);
+    let asks = doc! {"$set":{"setup.enabled":true}};
+    let rows = db.collection::<Document>("onboarding");
+    let changed = rows.update_one(doc! {}, asks).run().checked();
+    assert_eq!(changed.matched_count, 1);
+    made(&mut port, create("owner", "Later", &["general"]));
+    assert_counts(&db, &[("onboarding_answers", 0), ("bots", 2)]);
+    let person = proof(&format!("m_{}", "q".repeat(43)), "new", Some(0));
+    assert_eq!(port.send(person)["ok"], true);
+    assert_counts(&db, &[("onboarding_answers", 1)]);
+}
+
+/// As an older worker leaves it, which knows no tokens. With the program of
+/// such a worker in `INTERCORD_TEST_WORKER_BEFORE_BOTS`, one does that itself.
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn a_worker_from_before_bots_lets_none_in_and_ends_one() {
+    let fixture = Fixture::create();
+    let db = fixture.database();
+    let mut port = community(&fixture);
+    let (bot, token) = made(&mut port, create("owner", "Dice", &["general"]));
+    sent(&mut port, say("ann", "general", "p1", "before"));
+    let tokens = db.collection::<Document>("bot_tokens");
+    let id = doc! {"_id":member_key(&bot)};
+    let row = tokens.find_one(id.clone()).run().checked().unwrap();
+    let binary = std::env::var_os("INTERCORD_TEST_WORKER_BEFORE_BOTS");
+    println!("older worker: {}", binary.is_some());
+    if let Some(binary) = binary {
+        let mut cmd = std::process::Command::new(binary);
+        fixture.configure(&mut cmd);
+        let mut old = Port::spawn(cmd);
+        assert!(old.send(json!({"op":"ping"})).get("bots").is_none());
+        // No command of it takes the token, also after it worked elsewhere.
+        assert_eq!(port.send(auth(&token))["ok"], true);
+        for request in [
+            auth(&token),
+            discord_guild::request(&token, COMMUNITY),
+            page(&token, COMMUNITY, "general", 4),
+        ] {
+            old.reject(request, "unauthorized");
+        }
+        for command in commands().filter(|command| {
+            [Access::Member, Access::Permission, Access::Owner].contains(&command.access)
+        }) {
+            let mut request = (command.example)();
+            request["session"] = json!(hash(&token));
+            let reply = old.send(request);
+            let refusals = [json!("unauthorized"), json!("invalid"), json!("denied")];
+            assert!(
+                refusals.contains(&reply["error"]),
+                "{}: {reply}",
+                command.op
+            );
+        }
+        // To others the bot is a member like any other.
+        sign_in(&mut old, "-3");
+        let theirs = old.send(discord_guild::request("ann-3", COMMUNITY));
+        assert_eq!(theirs["guild"]["members"].as_array().unwrap().len(), 4);
+        assert_eq!(old.send(kick("owner-3", &bot, 1, "kick"))["ok"], true);
+        assert!(tokens.find_one(id).run().checked().is_some());
+    } else {
+        assert_eq!(port.send(kick("owner", &bot, 1, "kick"))["ok"], true);
+        tokens.insert_one(&row).run().checked();
+    }
+    let kicked = json!({"ok":false,"error":"unauthorized","because":"kicked"});
+    let mut restarted = Port::start(&fixture);
+    for worker in [&mut port, &mut restarted] {
+        assert_eq!(worker.send(auth(&token)), kicked);
+        assert_eq!(worker.send(page(&token, COMMUNITY, "general", 4)), kicked);
+    }
+    assert_eq!(port.send(list("owner"))["bots"], json!([]));
+    let output = command(&fixture).arg("--verify").output().unwrap();
+    let report = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        report.contains("Note bot_tokens: tokens of former members"),
+        "{report}"
+    );
 }
