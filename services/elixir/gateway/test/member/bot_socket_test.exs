@@ -81,6 +81,28 @@ defmodule Intercord.Gateway.Member.BotSocketTest do
     nothing_asked(100)
   end
 
+  @tag timing: %{rest: 50}
+  test "changes without an end hold up no message, and messages no snapshot", %{port: port, bot: bot, config: config} do
+    {client, _} = open(port, bot)
+    rest_snapshots()
+    LiveFeed.publish_catalog(config.origin, config.community)
+    notice(config)
+    :sys.get_state(LiveFeed)
+    asked =
+      for n <- 2..4 do
+        {from, %{"op" => op}} = next_command()
+        # Both are due again before this is answered.
+        LiveFeed.publish_catalog(config.origin, config.community)
+        notice(config)
+        :sys.get_state(LiveFeed)
+        respond(from, elem(if(op == "discord_guild", do: guild(bot), else: page([row(n)])), 1))
+        op
+      end
+
+    assert "discord_guild" in asked and "discord_messages" in asked
+    assert %{"t" => "MESSAGE_CREATE"} = frame(client)
+  end
+
   test "a full page is followed by the next one", %{port: port, bot: bot, config: config} do
     {client, _} = open(port, bot)
     notice(config)

@@ -34,6 +34,17 @@ defmodule Intercord.Gateway.Member.BotEdgesTest do
     assert {:ok, _, %{"a" => "1", "b" => "2"}} = BotSessions.resume(id, "bot", "who", 0)
   end
 
+  @tag timing: %{opening: 1_000}
+  test "a library hears that it has resumed, also if the worker is slow", %{port: port, bot: bot} do
+    {client, session} = open(port, bot)
+    :gen_tcp.close(client)
+    client = hello(port)
+    tell(client, %{op: 6, d: %{token: bot.token, session_id: session, seq: 2}})
+    reply(signed(bot))
+    assert {_, %{"op" => "discord_messages"}} = next_command()
+    assert %{"t" => "RESUMED"} = frame(client)
+  end
+
   test "without the source of notices a connection ends and the library comes back", %{port: port, bot: bot} do
     {client, _} = open(port, bot)
     :ok = Supervisor.terminate_child(Intercord.Gateway.Supervisor, LiveFeed)

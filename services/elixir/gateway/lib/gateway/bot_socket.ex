@@ -18,8 +18,9 @@ defmodule Intercord.Gateway.BotSocket do
   alias Intercord.Gateway.Member.BotView
 
   @heartbeat_ms 41_250
-  # A library may wait five seconds between HELLO and IDENTIFY.
-  @timing %{identify: 20_000, silent: 62_000, tick: 2_000, rest: 250, retry: 500, opening: 12_000}
+  # A library may wait five seconds between HELLO and IDENTIFY. `look` is the time between
+  # two snapshots after a change, and `always` the one without any.
+  @timing %{identify: 20_000, silent: 62_000, tick: 2_000, rest: 250, look: 30_000, always: 300_000, retry: 500, opening: 12_000}
   @max_payload 4_096
   # Discord's limit for what a connection sends.
   @max_frames 120
@@ -62,11 +63,16 @@ defmodule Intercord.Gateway.BotSocket do
         # What to ask the worker next, and the question that is open.
         dirty: [],
         check: false,
+        # false, :later with a timer, or true
+        look: false,
+        looked_at: now(),
         asking: nil,
         # The timer of the pause, or nil.
         resting: nil,
         failures: 0,
-        turn: 0
+        turn: 0,
+        # The channels that are still to be read after RESUME.
+        catching: nil
       })
 
     cond do
@@ -129,8 +135,7 @@ defmodule Intercord.Gateway.BotSocket do
 
   defp resume(%{"token" => token, "session_id" => id, "seq" => seq}, state) when is_binary(id) and is_integer(seq) do
     case BotAccess.parse(token) do
-      # No session can be resumed yet, so the library signs in anew.
-      {:ok, _} -> invalid(state)
+      {:ok, bot} -> open(%{state | bot: bot}, {:resume, id, seq})
       _ -> close(4004, state)
     end
   end
@@ -157,8 +162,11 @@ defmodule Intercord.Gateway.BotSocket do
 
   # Who may see what has changed. The bot itself may be gone.
   def handle_info({:live, _}, state) do
+    state = if state.stage == :open, do: look_soon(state), else: state
     next(%{state | check: true})
   end
+
+  def handle_info(:look, state), do: next(%{state | look: true})
 
   # The snapshot may be older than this message.
   def handle_info({:message, channel, "create"}, %{stage: :opening} = state),
@@ -168,6 +176,8 @@ defmodule Intercord.Gateway.BotSocket do
 
   def handle_info(:tick, state) do
     Process.send_after(self(), :tick, state.timing.tick)
+    # A change made through another gateway is not announced here.
+    state = if state.look == false and now() - state.looked_at > state.timing.always, do: %{state | look: true}, else: state
 
     case readable(state) do
       [] -> next(%{state | check: true})
@@ -188,6 +198,7 @@ defmodule Intercord.Gateway.BotSocket do
     end
   end
 
+  def handle_info(:caught_up?, %{catching: catching} = state) when catching != nil, do: resumed([], state)
   def handle_info(_, state), do: {:ok, state}
 
   # Every question can find out that the token has ended.
@@ -215,6 +226,11 @@ defmodule Intercord.Gateway.BotSocket do
           {:error, :spent} -> close(4008, state)
         end
 
+      {:resume, id, seq} ->
+        case BotSessions.resume(id, member, fingerprint, seq) do
+          {:ok, info, places} -> follow_on(%{state | member: member, session: id, seq: seq}, info, places)
+          :error -> invalid(state)
+        end
     end
   end
 
@@ -242,7 +258,7 @@ defmodule Intercord.Gateway.BotSocket do
         "voice_states" => [], "presences" => [], "stage_instances" => [], "guild_scheduled_events" => [], "soundboard_sounds" => []
       })
 
-    state = opened(%{state | channels: channels, places: places}, snapshot["id"])
+    state = opened(%{state | channels: channels, places: places, looked_at: now()}, snapshot["id"])
     state = %{state | dirty: Enum.filter(readable(state), &(&1 in state.dirty))}
     events = [{"READY", ready, :state}] ++ if(wants?(state, @guilds), do: [{"GUILD_CREATE", guild, :state}], else: [])
     with :ok <- keep(state), do: push(events, state), else: (_ -> close(4009, state))
@@ -262,17 +278,55 @@ defmodule Intercord.Gateway.BotSocket do
     # After a break there is no event that says where this channel begins.
     kept = if moved and messages == [], do: keep(state, channel), else: :ok
 
-    if kept == :ok, do: push(events, state), else: close(4009, state)
+    cond do
+      kept != :ok -> close(4009, state)
+      state.catching == nil -> push(events, state)
+      true -> caught(events, channel, state)
+    end
   end
 
-  # It may no longer read there, or the channel is gone.
+  # It may no longer read there, or the channel is gone. What it still sees is asked next.
   defp answered({:read, channel}, {:error, code}, state) when code in [403, 404, 422] do
-    {:ok, if(is_map_key(state.places, channel), do: put_in(state.places[channel], :closed), else: state)}
+    state = if state.places[channel] == :closed, do: state, else: look_soon(put_in(state.places[channel], :closed))
+    if state.catching == nil, do: {:ok, state}, else: caught([], channel, state)
   end
 
   # Nothing is lost by waiting: the place in the channel stays.
   defp answered({:read, channel}, _, state), do: {:ok, state |> dirty(channel) |> failed()}
   defp answered(:check, _, state), do: {:ok, state}
+
+  defp answered(:look, {:ok, snapshot}, state) do
+    channels = told(snapshot)
+    old = state.channels
+    gone = Map.drop(old, Map.keys(channels))
+    added = Map.drop(channels, Map.keys(old))
+    changed = for {local, row} <- channels, was = old[local], same(was) != same(row), into: %{}, do: {local, row}
+
+    places =
+      state.places |> Map.drop(Map.keys(gone)) |> Map.merge(Map.new(added, fn {local, row} -> {local, row["last_message_id"] || :empty} end))
+
+    state = %{state | channels: channels, places: places, looked_at: now(), dirty: state.dirty -- Map.keys(gone)}
+    state = if state.catching, do: %{state | catching: state.catching -- Map.keys(gone)}, else: state
+
+    events =
+      for {name, rows} <- [{"CHANNEL_DELETE", gone}, {"CHANNEL_CREATE", added}, {"CHANNEL_UPDATE", changed}],
+          {_, row} <- Enum.sort_by(rows, fn {_, row} -> row["position"] end),
+          wants?(state, @guilds),
+          do: {name, BotView.discord(row), :state}
+
+    with :ok <- keep(state), do: push(events, state), else: (_ -> close(4009, state))
+  end
+
+  # Others read snapshots too, one at a time.
+  defp answered(:look, {:error, {:rate_limited, wait, _}}, state) do
+    Process.send_after(self(), :look, wait)
+    {:ok, %{state | look: :later}}
+  end
+
+  defp answered(:look, _, state) do
+    Process.send_after(self(), :look, state.timing.look)
+    {:ok, %{state | look: :later}}
+  end
 
   ## Opening
 
@@ -283,22 +337,52 @@ defmodule Intercord.Gateway.BotSocket do
     end
   end
 
+  defp follow_on(state, info, places) do
+    state = %{state | intents: info.intents, channels: info.channels}
+    # A channel whose place nobody wrote down was closed when the connection ended.
+    places = Map.new(info.channels, fn {local, _} -> {local, places[local] || :closed} end)
+
+    with {:ok, state} <- follow(%{state | places: places}) do
+      state = opened(state, info.guild)
+      Process.send_after(self(), :caught_up?, state.timing.opening)
+      channels = readable(state)
+      # Its channels may have changed meanwhile.
+      state = look_soon(state)
+      if channels == [], do: resumed([], state), else: next(%{state | catching: channels, dirty: channels})
+    end
+  end
+
   defp opened(state, guild) do
     Process.send_after(self(), :tick, state.timing.tick)
     Map.merge(state, %{stage: :open, guild: guild})
   end
+
+  # RESUMED comes after what the bot has missed. A channel with more than one page goes on
+  # after it.
+  defp caught(events, channel, state) do
+    case List.delete(state.catching, channel) do
+      [] -> resumed(events, state)
+      left -> push(events, %{state | catching: left})
+    end
+  end
+
+  defp resumed(events, state), do: push(events ++ [{"RESUMED", %{_trace: []}, :note}], %{state | catching: nil})
 
   defp invalid(state), do: {:stop, :normal, 4009, [frame(9, false)], state}
 
   ## Asking the worker
 
   # One question at a time, and a pause after it. Each begins with the token, so a read is
-  # a check as well, and many changes do not hold up the messages.
+  # a check as well, and many changes do not hold up the messages. A snapshot is due once
+  # in a while only and goes first, or a busy channel would hold it up.
   defp next(%{stage: :open, asking: nil, resting: nil} = state) do
-    bot = state.bot
+    %{bot: bot, member: member} = state
     place = Map.take(state, [:origin, :community])
 
     cond do
+      state.look == true ->
+        {:ok, ask(%{state | look: false}, :look, fn -> BotView.snapshot(bot, member, place) end)}
+
       state.dirty != [] ->
         [channel | dirty] = state.dirty
         {id, from} = {state.channels[channel]["id"], state.places[channel]}
@@ -372,6 +456,14 @@ defmodule Intercord.Gateway.BotSocket do
       else: []
   end
 
+  # Snapshots cost the worker much, and the members wait for theirs in the same line.
+  defp look_soon(%{look: false} = state) do
+    Process.send_after(self(), :look, max(state.looked_at + state.timing.look - now(), 0))
+    %{state | look: :later}
+  end
+
+  defp look_soon(state), do: state
+
   defp rest(state, time) do
     pause = make_ref()
     Process.send_after(self(), {:rested, pause}, time)
@@ -422,6 +514,8 @@ defmodule Intercord.Gateway.BotSocket do
   end
 
   defp told(snapshot), do: Map.new(snapshot["channels"], &{&1["intercord_id"], &1})
+  # New messages change no channel.
+  defp same(row), do: Map.delete(row, "last_message_id")
   defp wants?(state, intent), do: Bitwise.band(state.intents, intent) != 0
 
   defp keep(state), do: BotSessions.keep(state.session, info(state), state.places |> Map.reject(fn {_, place} -> place == :closed end))
