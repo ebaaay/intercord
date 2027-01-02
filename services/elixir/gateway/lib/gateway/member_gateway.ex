@@ -321,7 +321,19 @@ defmodule Intercord.Gateway.MemberGateway do
     enabled = voice_enabled?(config)
     write = fn -> authority_write(dispatch(conn, config, method, path), config, effect, enabled) end
 
-    if enabled, do: MemberStore.with_voice_authority(effect, write), else: write.()
+    case if(enabled, do: MemberStore.with_voice_authority(effect, write), else: write.()) do
+      {:closing, data, until} -> {:ok, closing(conn, data, until)}
+      answer -> answer
+    end
+  end
+
+  # The change is saved and the seat has ended here. Only the SFU may be late, and it
+  # is told until it confirms. A client has to ask for the field, because the earlier
+  # ones take no answer with a field that they do not know.
+  defp closing(conn, data, until) do
+    if VoiceReview.closed?(until) or get_req_header(conn, "intercord-voice") != ["1"],
+      do: data,
+      else: Map.put(data, :voice, "closing")
   end
 
   defp voice_enabled?(config), do: Map.get(config, :voice_enabled) == true
@@ -397,8 +409,14 @@ defmodule Intercord.Gateway.MemberGateway do
   # end a seat then. The first one has ended the seat of that time.
   defp authority_changed(config, %{member_id: member, retry: repeat} = data, :ends_member, enabled) do
     generation = if repeat, do: 0, else: Map.get(data, :target_generation, :infinity)
-    review(config, enabled, member: {member, generation})
-    changed(config, data)
+    ended = review(config, enabled, member: {member, generation})
+    {:ok, _} = changed(config, data)
+
+    case ended do
+      # Without an SFU there is nobody to wait for.
+      {:closing, until} when is_map_key(config, :sfu_socket) and config.sfu_socket != nil -> {:closing, data, until}
+      _ -> {:ok, data}
+    end
   end
 
   defp authority_changed(config, data, _, enabled) do

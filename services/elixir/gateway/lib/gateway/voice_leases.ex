@@ -72,7 +72,7 @@ defmodule Intercord.Gateway.VoiceLeases do
   def start_link(_opts) do
     GenServer.start_link(
       __MODULE__,
-      %{leases: %{}, reservations: %{}, subscribers: %{}, transfers: %{}, first: %{}, reviewers: %{}, turn: 0},
+      %{leases: %{}, reservations: %{}, subscribers: %{}, transfers: %{}, first: %{}, reviewers: %{}, turn: 0, gone: %{}},
       name: __MODULE__
     )
   end
@@ -149,7 +149,8 @@ defmodule Intercord.Gateway.VoiceLeases do
 
   @doc """
   A change of rights was saved. `VoiceReview.change/2` describes `change`. Returns
-  `:ok`, or `:repeat` for a transfer that was handled before.
+  `{:ok, gone?}`, where `gone?` says that the named member had a seat within the last
+  minute, which the SFU may still have.
   """
   def review(scope, change, timeout \\ 5_000), do: call({:review, scope, change}, __MODULE__, timeout)
 
@@ -190,7 +191,7 @@ defmodule Intercord.Gateway.VoiceLeases do
   @impl true
   def handle_call({:review, scope, %{process: process}}, _from, state) when process != self() do
     # The replacement may have admitted a seat before the write committed.
-    {:reply, :ok, end_scope(state, scope)}
+    {:reply, {:ok, true}, end_scope(state, scope)}
   end
 
   def handle_call({:review, scope, %{transfer: transfer} = change}, _from, state) do
@@ -203,7 +204,7 @@ defmodule Intercord.Gateway.VoiceLeases do
         state = end_member(state, scope, change.member)
         # From here on every seat is checked or ends, so a repetition has nothing to do.
         state = if transfer, do: put_in(state.transfers[scope], elem(transfer, 0)), else: state
-        {:reply, :ok, mark(state, scope, change.channels, change.at + @review_ms)}
+        {:reply, {:ok, gone?(state, scope, change.member)}, mark(state, scope, change.channels, change.at + @review_ms)}
     end
   end
 
@@ -570,11 +571,19 @@ defmodule Intercord.Gateway.VoiceLeases do
     notify(%{state | leases: Map.new(leases)}, scope, :community, :authority, ended)
   end
 
+  # Remembers who had a seat until no grant of it can be valid any more.
   defp notify(state, scope, target, reason, ended) do
     event = %{scope: scope, target: target, reason: reason, seats: seats(ended)}
     for {_, {^scope, pid}} <- state.subscribers, do: send(pid, {:voice_cancel, event})
-    state
+    now = System.system_time(:millisecond)
+    gone = Map.filter(state.gone, fn {_, until} -> until > now end)
+    # An earlier seat may have had a later end than the one that replaced it.
+    add = fn {_, lease}, gone -> Map.update(gone, {scope, lease.member}, lease.expires_at, &max(&1, lease.expires_at)) end
+    %{state | gone: Enum.reduce(ended, gone, add)}
   end
+
+  defp gone?(_, _, nil), do: false
+  defp gone?(state, scope, {member, _}), do: Map.get(state.gone, {scope, member}, 0) > System.system_time(:millisecond)
 
   defp seats(leases),
     do: Enum.map(leases, fn {_, lease} -> Map.take(lease, [:seat_id, :expires_at]) end)

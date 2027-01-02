@@ -103,18 +103,18 @@ Both apply to every packet that arrives after the reply. `open` sets them from t
 
 ### Closing
 
-**`done` means that media has stopped in both directions.** Before it answers, the SFU has forgotten the transport. Nothing the client sends is forwarded and nothing is sent to it, not even a connectivity check. The last thing sent is a DTLS close and an RTCP BYE. Browsers may not react to either, so the gateway must tell the client itself. The gateway may report a kick, timeout or lost role as successful only after this reply.
+**`done` means that media has stopped in both directions.** Before it answers, the SFU has forgotten the transport. Nothing the client sends is forwarded and nothing is sent to it, not even a connectivity check. The last thing sent is a DTLS close and an RTCP BYE. Browsers may not react to either, so the gateway must tell the client itself. The gateway waits up to two seconds for this reply before it answers a kick, ban or timeout. After that it must not say that the audio has ended, as the [voice contract](voice-chat.md#cancellation) describes.
 
 - `close` ends one seat. It succeeds for an unknown `seat_id` too and then blocks it, so a close that overtakes its grant still wins.
 - `close_community` ends every seat in the community that is not listed in `keep` and refuses every grant issued at or before `before`, in Unix milliseconds. `keep` is a list of seat IDs and is empty when an authority change ends all of them. Unknown IDs in it are ignored. Use the time at which the leases were revoked, or any later one. A time in the future counts as now.
 
 These match the events of `Intercord.Gateway.VoiceLeases`: `:seats` needs a `close` for each seat, and `:community` needs one `close_community` with an empty `keep`.
 
-If the connection breaks before the reply, the outcome is unknown. Before it reports success, the gateway must reconnect and close again, or stay disconnected for more than 10 seconds.
+If the connection breaks before the reply, the outcome is unknown. Before it treats the seat as ended, the gateway must reconnect and close again, or stay disconnected for more than 10 seconds.
 
 The second is no proof if the SFU process itself hung. Its 10 seconds start when it notices the lost connection, so a seat can still be open there until the next connect closes it or its grant expires.
 
-`Intercord.Gateway.VoiceSfu.settled/1` waits for one of the two. The kick, timeout and role routes do not call it yet.
+`Intercord.Gateway.VoiceSfu.settled/1` waits for one of the two. The routes for a kick, ban or timeout call it.
 
 ## Events
 
