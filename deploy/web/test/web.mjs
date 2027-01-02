@@ -79,8 +79,9 @@ async function standIns(answer = () => {}, pair = { cert, key }) {
 
 // Open the connection for live changes, or the one of a call. Returns the socket or the refusal.
 async function openLive(from, feature = "channels") {
+    const path = feature === "bots" ? "/api/v10/gateway/live?v=10&encoding=json" : "/v1/communities/" + id + "/" + feature + "/live";
     const outgoing = request({
-        host: "127.0.0.1", port: web, path: "/v1/communities/" + id + "/" + feature + "/live", agent: false,
+        host: "127.0.0.1", port: web, path, agent: false,
         headers: { host: community, "x-forwarded-proto": "https", "cf-connecting-ip": from, connection: "upgrade", upgrade: "websocket" }
     }).end();
     const [{ statusCode, socket }] = await Promise.race([once(outgoing, "upgrade"), once(outgoing, "response")]);
@@ -200,11 +201,26 @@ const steps = {
             assert.equal(s.seen.at(-1), "community GET " + path);
             assert.equal(await reaches(signIn, "GET " + path), 404);
             for (const method of ["HEAD", "POST", "PATCH", "DELETE", "OPTIONS"]) {
-                // The banner.
-                if (method === "PATCH" && path.endsWith("/guilds/123")) assert.equal(await reaches(community, method + " " + path), "community");
+                // The banner, and the message of a bot.
+                if (method === (path.endsWith("/guilds/123") ? "PATCH" : "POST")) assert.equal(await reaches(community, method + " " + path), "community");
                 else assert.equal(await reaches(community, method + " " + path), 404);
             }
         }
+        // A bot names its token in this header, and nothing else says that it is one.
+        for (const path of ["/api/v10/users/@me", "/api/v10/gateway/bot", "/api/v10/gateway/live?v=10&encoding=json"]) {
+            assert.equal(await reaches(community, "GET " + path, { headers: { authorization: "Bot x" } }), "community");
+            assert.equal(s.seen.at(-1), "community GET " + path);
+            assert.equal(await reaches(signIn, "GET " + path), 404);
+            for (const method of ["HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]) assert.equal(await reaches(community, method + " " + path), 404);
+            for (const wrong of [path.replace("/v10/", "/v9/"), path.replace("/api/", "/%61pi/"), path.split("?")[0] + "/", path.split("?")[0] + "/x"]) {
+                assert.equal(await reaches(community, "GET " + wrong), 404, wrong);
+            }
+        }
+        for (const path of ["/api/v10/users/@me?a=1", "/api/v10/users/7", "/api/v10/gateway", "/api/v10/gateway/bot?a=1", "/api/v10/gateway/live", "/api/v10/channels/123"]) {
+            assert.equal(await reaches(community, "GET " + path), 404, path);
+        }
+        const sent = await call(community, "/api/v10/channels/123/messages", { method: "POST", headers: { authorization: "Bot x", "content-type": "application/json" }, body: "{}" });
+        assert.equal(JSON.parse(sent.body).authorization, "Bot x");
         for (const path of ["/api/v10/guilds/123/emojis", "/api/v10/guilds/123/emojis/7", "/api/v10/guilds/123/stickers", "/api/v10/guilds/123/stickers/7"]) {
             for (const method of ["GET", "POST", "PATCH", "DELETE"]) {
                 assert.equal(await reaches(community, method + " " + path), "community", method + " " + path);
@@ -217,7 +233,7 @@ const steps = {
             "PATCH /api/v10/guilds/123/roles/07", "PATCH /api/v10/guilds/123/roles/7?a=1", "PATCH /api/v10/guilds/123/roles/%37"]) {
             assert.equal(await reaches(community, line), 404, line);
         }
-        for (const path of ["/api/v10/guilds/123/members", "/api/v10/guilds/0123", "/api/v10/guilds/123/emojis/07", "/api/v10/guilds/123/emojis/7/8", "/api/v10/guilds/123/emojis?a=1", "/api/v10/guilds/123/%65mojis", "/api/v10/guilds/123/stickers/07", "/api/v10/guilds/123/stickers/7/8", "/api/v10/guilds/123/stickers?a=1", "/api/v10/guilds/123/%73tickers", "/api/v10/channels/123/messages/7", "/api/v10/users/@me", "/api/v10/guilds/%31", "/api/v10/guilds/123/../123"]) {
+        for (const path of ["/api/v10/guilds/123/members", "/api/v10/guilds/0123", "/api/v10/guilds/123/emojis/07", "/api/v10/guilds/123/emojis/7/8", "/api/v10/guilds/123/emojis?a=1", "/api/v10/guilds/123/%65mojis", "/api/v10/guilds/123/stickers/07", "/api/v10/guilds/123/stickers/7/8", "/api/v10/guilds/123/stickers?a=1", "/api/v10/guilds/123/%73tickers", "/api/v10/channels/123/messages/7", "/api/v10/guilds/%31", "/api/v10/guilds/123/../123"]) {
             assert.equal(await reaches(community, "GET " + path), 404);
         }
         console.log(routes.length + " gateway routes");
@@ -435,7 +451,7 @@ const steps = {
         assert.equal(s.seen.at(-1), "community upgrade /v1/communities/" + id + "/voice/live");
         signals.destroy();
         // They have no request body, whatever a client announces.
-        for (const [index, path] of ["/v1/communities/" + id + "/channels/live", "/v1/communities/" + id + "/voice/live", stream].entries()) {
+        for (const [index, path] of ["/v1/communities/" + id + "/channels/live", "/v1/communities/" + id + "/voice/live", stream, "/api/v10/gateway/live?v=10&encoding=json"].entries()) {
             for (const [part, length] of ["Content-Length: 9000", "Transfer-Encoding: chunked"].entries()) {
                 const bodies = Array.from({ length: 12 }, () => endless(community, path, "203.0.113." + (40 + index * 2 + part), { method: "GET", length }));
                 await delay(500);
@@ -452,6 +468,12 @@ const steps = {
         for (let i = 0; i < 22; i++) calls.push(await openLive("203.0.113.32", "voice"));
         assert.deepEqual(calls.filter(socket => typeof socket === "number"), [429, 429]);
         for (const socket of calls.slice(0, 20)) socket.destroy();
+        // Bots as well, and theirs are not those of requests either.
+        const bots = [];
+        for (let i = 0; i < 12; i++) bots.push(await openLive("203.0.113.32", "bots"));
+        assert.deepEqual(bots.filter(socket => typeof socket === "number"), [429, 429]);
+        assert.ok(s.seen.includes("community upgrade /api/v10/gateway/live?v=10&encoding=json"));
+        for (const socket of bots.slice(0, 10)) socket.destroy();
         // And calls leave room for views and requests.
         const talkers = [];
         for (let i = 0; i < 20; i++) talkers.push(await openLive("203.0.113.35", "voice"));
@@ -517,7 +539,7 @@ const steps = {
         assert.equal((await call(community, base + "/icon/" + "a".repeat(32))).status, 200);
         assert.equal(s.seen.filter(line => line === "community PUT " + base + "/settings/icon").length, 1);
         for (const [method, path, most] of [["POST", "/api/v10/guilds/123/emojis", 512], ["PATCH", "/api/v10/guilds/123/roles/7", 512],
-            ["POST", "/api/v10/guilds/123/stickers", 720], ["PATCH", "/api/v10/guilds/123", 720]]) {
+            ["POST", "/api/v10/guilds/123/stickers", 720], ["PATCH", "/api/v10/guilds/123", 720], ["POST", "/api/v10/channels/123/messages", 64]]) {
             const add = size => call(community, path, { method, headers: { "content-length": size }, body: Buffer.alloc(size) });
             assert.equal((await add(most * 1024)).status, 200);
             assert.equal((await add(most * 1024 + 1)).status, 413);
