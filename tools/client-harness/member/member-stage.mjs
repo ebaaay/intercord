@@ -26,6 +26,14 @@ const heard = page => page.evaluate(known => {
 }, Object.values(tones));
 // From this moment on, anything above the noise of an empty line counts, however short it is.
 const since = (page, at) => page.evaluate(at => window.voiceProbe.samples(at).flat().filter(({db}) => db > -60).map(({at: time, hz, db}) => [time - at, hz, Math.round(db)]), at);
+// How many voices still sent a packet after this moment. What a browser plays after the last one comes from its own buffer.
+const arrived = (page, at) => page.evaluate(async at => {
+  const open = window.voiceProbe.peers.filter(({connection}) => connection.connectionState !== "closed");
+  const stats = (await Promise.all(open.map(async ({connection}) => [...(await connection.getStats()).values()]))).flat();
+  const last = stats.filter(({type, kind, packetsReceived}) => type === "inbound-rtp" && kind === "audio" && packetsReceived > 0).map(({lastPacketReceivedTimestamp}) => lastPacketReceivedTimestamp);
+  if (!last.length || last.some(time => typeof time !== "number")) throw new Error("This browser does not say when the last packet came");
+  return {still: last.filter(time => time > at).length, latest: last.map(time => Math.round(time - at)).sort((a, b) => a - b)};
+}, at);
 const clock = page => page.evaluate(() => window.voiceProbe.now());
 const live = page => page.evaluate(() => window.voiceProbe.live());
 
@@ -174,10 +182,15 @@ export async function run({operators: [host], openSecond, ...owner}) {
         if (!(await heard(charlie.page)).includes(alice.tone)) gaps++;
       }
       for (const [who, at] of times) {
+        const packets = await arrived(who.page, at);
+        console.log(`     ${label}, last packet of each voice at ${who.via}, in ms after the host's answer: ${JSON.stringify(packets.latest)}`);
+        // Alice hears nobody else, and Charlie goes on getting Alice.
+        assert.equal(packets.still, who === alice ? 0 : 1, label + ": no packet of Bob may arrive after the host's answer");
         const late = (await since(who.page, at)).filter(([, hz]) => Math.abs(hz - bob.tone) <= 40);
         console.log(`     ${label}, heard by ${who.via} after the host's answer: ${JSON.stringify(late.slice(0, 5))}`);
-        // One measurement looks back 85 ms, and the buffer of the receiver holds a little more.
-        assert.deepEqual(late.filter(([after]) => after > 400), [], label + ": nobody may hear Bob after the host's answer");
+        // The buffer plays out and fades. One measurement also looks back 85 ms.
+        assert.ok(late.every(([, , db], index) => !index || db < late[index - 1][2]), label + ": what is left may only fade");
+        assert.deepEqual(late.filter(([after]) => after > 750), [], label + ": nobody may hear Bob after his last packet has faded");
       }
       assert.equal(gaps, 0, label + ": Charlie must go on hearing Alice");
     }
@@ -239,7 +252,7 @@ export async function run({operators: [host], openSecond, ...owner}) {
     await charlie.button("Accept").waitFor({state: "hidden", timeout: 5000});
     await bob.microphone(0, "A kick must close the microphone");
     await wait(4000);
-    assert.deepEqual((await since(alice.page, kicked)).filter(([after, hz]) => after > 400 && Math.abs(hz - bob.tone) <= 40), [], "Nobody may hear a kicked moderator");
+    assert.deepEqual((await since(alice.page, kicked)).filter(([after, hz]) => after > 750 && Math.abs(hz - bob.tone) <= 40), [], "Nobody may hear a kicked moderator");
     await charlie.hears([alice], "Alice speaks on");
 
     stage = "the host's restart";
