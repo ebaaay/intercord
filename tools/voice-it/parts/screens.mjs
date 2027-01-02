@@ -26,7 +26,7 @@ export function installScreens(sources, voice, { channel, members }) {
     const Header = Object.assign(children, { Icon: () => null, ChannelIcon: () => null, Title: children });
     const stubs = {
         React, Header, chat: {}, Button: "button", ChannelView: ({ header, chat }) => [header, chat], useChannelRecord: () => ({}), MemberList: () => null,
-        useLayoutEffect() {}, useRef: () => ({ current: null }), findExportedComponentLazy: () => () => null, MemberAvatar: () => null,
+        silentInDiscord: () => false, useLayoutEffect: run => { run(); }, useRef: () => ({ current: null }), findExportedComponentLazy: () => () => null, MemberAvatar: () => null,
         classes: (...names) => names.filter(Boolean).join(" "), Tooltip: props => props.children[0]({}), showToast: toast => { window.voiceScreens.toast = toast.text; },
         SelectedChannelStore: {
             getVoiceChannelId: () => discord.call, addChangeListener: run => discord.listeners.add(run), removeChangeListener: run => discord.listeners.delete(run)

@@ -2,11 +2,11 @@ import "./voice.css";
 
 import { classes } from "@utils/misc";
 import { findExportedComponentLazy } from "@webpack";
-import { Tooltip } from "@webpack/common";
+import { Tooltip, useLayoutEffect } from "@webpack/common";
 import type { ReactNode } from "react";
 
 import { voice } from "./voice";
-import { useVoiceCall } from "./voiceJoin";
+import { panelShown, useVoiceCall } from "./voiceJoin";
 import { returnToCall } from "./voiceReturn";
 import { describeCall, hostHears, soundsMuted, toggleDeafened, toggleMuted } from "./voiceScreen";
 
@@ -58,6 +58,7 @@ export function VoiceControls({ muted, deafened, listening }: { muted: boolean; 
 
 // Stays while any other server or community is open. The sign-in ends the call, not the view.
 export function VoicePanel() {
+    useLayoutEffect(panelShown, []);
     const call = useVoiceCall();
     if (!call) return null;
     const { place, phase, muted, deafened, seat } = call;
@@ -68,8 +69,9 @@ export function VoicePanel() {
             {problem && <p>{problem}</p>}
         </div>
         <button type="button" className="ic-voice-place" onClick={() => returnToCall(place)}
-            aria-label={`Go to ${place.channelName} in ${place.communityName}`}>
-            <bdi className="ic-ellipsis">{place.channelName} / {place.communityName}</bdi>
+            aria-label={`${place.channelName} / ${place.communityName}, go to channel`}>
+            {/* Each on its own, so that no name can hide or move the other. */}
+            <bdi className="ic-ellipsis">{place.channelName}</bdi><span>{" / "}</span><bdi className="ic-ellipsis">{place.communityName}</bdi>
         </button>
         {phase === "idle"
             ? <button type="button" className="ic-voice-dismiss" onClick={() => voice?.leave()}>Dismiss</button>

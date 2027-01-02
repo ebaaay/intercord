@@ -71,6 +71,33 @@ test("an unplugged microphone gives way to the default one, and a refusal does n
     assert.equal(refused.asked.length, 1);
 });
 
+test("a fault of the chosen microphone opens no other one", async () => {
+    const busy = setup({ input: "d1", capture: () => { throw Object.assign(new Error(), { name: "NotReadableError" }); } });
+    await assert.rejects(busy.captureChosen(), { name: "NotReadableError" });
+    assert.deepEqual(busy.asked.map(({ deviceId }) => deviceId), ["c1"]);
+});
+
+test("a call starts and ends without Discord's store", () => {
+    const { followChoices } = setup({ store: { addChangeListener: undefined, removeChangeListener: undefined } });
+    followChoices(assert.fail, assert.fail)();
+});
+
+test("muting, deafening or push to talk in Discord mutes here, and nothing there unmutes", async () => {
+    for (const [name, on, off] of [["isSelfMute", true, false], ["isSelfDeaf", true, false], ["getMode", "PUSH_TO_TALK", "VOICE_ACTIVITY"]]) {
+        let value = off, muted = 0;
+        const { change, followChoices, silentInDiscord } = setup({ store: { [name]: () => value } });
+        assert.equal(silentInDiscord(), false);
+        followChoices(assert.fail, () => { muted += 1; });
+        value = on;
+        await change({});
+        assert.equal(silentInDiscord(), true);
+        await change({});
+        value = off;
+        await change({});
+        assert.equal(muted, 1, name);
+    }
+});
+
 test("everyone is heard on the chosen speaker at the chosen volume, also after a change", async () => {
     const { played, listeners, change, playChosen, followChoices } = setup({ output: "d3", volume: 40 });
     const first = playChosen("one");
@@ -78,7 +105,7 @@ test("everyone is heard on the chosen speaker at the chosen volume, also after a
     await setImmediate();
     assert.deepEqual(played, Array(2).fill({ stopped: 0, volume: 0.4, speaker: "c3" }));
     let microphones = 0;
-    const stop = followChoices(() => { microphones += 1; });
+    const stop = followChoices(() => { microphones += 1; }, assert.fail);
     await change({});
     assert.equal(microphones, 0, "the store also tells of much else");
     await change({ input: "d1" });
