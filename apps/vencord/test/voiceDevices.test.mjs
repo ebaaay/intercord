@@ -1,0 +1,92 @@
+// The devices and the volume that were chosen in Discord, with stand-ins for its store and for Chromium's devices.
+import assert from "node:assert/strict";
+import test from "node:test";
+import { setImmediate } from "node:timers/promises";
+
+import { createRuntime } from "./componentRuntime.mjs";
+
+const device = (kind, deviceId, label) => ({ kind, deviceId, label });
+const usual = [
+    device("audioinput", "default", "Default - Headset (Acme)"), device("audioinput", "c1", "Headset (Acme) (1234:abcd)"), device("audioinput", "c2", "Webcam"),
+    device("audiooutput", "c3", "Speakers"), device("audiooutput", "c4", "Headset (Acme)")
+];
+
+function setup({ input = "default", output = "default", volume = 100, devices = usual, inputs, outputs, capture, store: broken } = {}) {
+    const asked = [], played = [], listeners = new Set();
+    const state = { input, output, volume };
+    const store = {
+        getInputDeviceId: () => state.input, getOutputDeviceId: () => state.output, getOutputVolume: () => state.volume,
+        getInputDevices: () => inputs ?? { default: { id: "default", name: "Default" }, d1: { id: "d1", name: "Headset (Acme)" }, d2: { id: "d2", name: "Webcam" } },
+        getOutputDevices: () => outputs ?? { default: { id: "default", name: "Default" }, d3: { id: "d3", name: "Speakers" } },
+        getEchoCancellation: () => false, getNoiseSuppression: () => true, getAutomaticGainControl: () => false,
+        addChangeListener: run => listeners.add(run), removeChangeListener: run => listeners.delete(run), ...broken
+    };
+    const module = createRuntime({ globals: { navigator: { mediaDevices: { enumerateDevices: async () => devices } } } }).load("voiceDevices.ts", "", {
+        MediaEngineStore: store,
+        async captureVoice(settings) { asked.push({ ...settings }); return capture?.(settings) ?? "stream"; },
+        playVoice() {
+            const seen = { stopped: 0 };
+            played.push(seen);
+            return { setSilent() {}, setVolume(value) { seen.volume = value; }, setSpeaker(id) { seen.speaker = id; }, stop() { seen.stopped += 1; } };
+        }
+    });
+    return { ...module, asked, played, listeners, async change(next) { Object.assign(state, next); for (const run of [...listeners]) run(); await setImmediate(); } };
+}
+const processing = { echoCancellation: false, noiseSuppression: true, autoGainControl: false };
+
+test("the chosen microphone is found by its ID or its name, and by nothing vague", async () => {
+    for (const [options, deviceId] of [
+        [{}, undefined], [{ input: "d1" }, "c1"], [{ input: "d2" }, "c2"], [{ input: "gone" }, undefined],
+        // Vesktop has Chromium's own IDs.
+        [{ input: "c2", inputs: { c2: { id: "c2", name: "Other" } } }, "c2"],
+        // Without permission there are no names yet.
+        [{ input: "d1", devices: usual.map(entry => ({ ...entry, label: "" })) }, undefined],
+        [{ input: "d2", devices: [...usual, device("audioinput", "c9", "Webcam")] }, undefined],
+        [{ input: "d3", inputs: { d3: { id: "d3", name: "Speakers" } } }, undefined],
+        [{ input: "d2", inputs: { d2: { id: "d2", name: "" } } }, undefined]
+    ]) {
+        const { asked, captureChosen } = setup(options);
+        assert.equal(await captureChosen(), "stream");
+        assert.deepEqual(asked, [{ ...processing, ...deviceId && { deviceId } }], JSON.stringify(options));
+    }
+});
+
+test("a store that changed means the system's default", async () => {
+    const broken = () => { throw new TypeError("gone"); };
+    const { asked, played, captureChosen, playChosen } = setup({ store: Object.fromEntries(["getInputDevices", "getOutputDevices", "getOutputVolume", "getEchoCancellation", "getNoiseSuppression", "getAutomaticGainControl"].map(name => [name, broken])) });
+    await captureChosen();
+    assert.deepEqual(asked, [{ echoCancellation: true, noiseSuppression: true, autoGainControl: true }]);
+    playChosen("track");
+    await setImmediate();
+    assert.deepEqual([played[0].volume, played[0].speaker], [1, ""]);
+});
+
+test("an unplugged microphone gives way to the default one, and a refusal does not", async () => {
+    const fail = name => ({ deviceId }) => { if (deviceId) throw Object.assign(new Error(), { name }); };
+    const gone = setup({ input: "d1", capture: fail("OverconstrainedError") });
+    assert.equal(await gone.captureChosen(), "stream");
+    assert.deepEqual(gone.asked.map(({ deviceId }) => deviceId), ["c1", undefined]);
+    const refused = setup({ input: "d1", capture: fail("NotAllowedError") });
+    await assert.rejects(refused.captureChosen(), { name: "NotAllowedError" });
+    assert.equal(refused.asked.length, 1);
+});
+
+test("everyone is heard on the chosen speaker at the chosen volume, also after a change", async () => {
+    const { played, listeners, change, playChosen, followChoices } = setup({ output: "d3", volume: 40 });
+    const first = playChosen("one");
+    playChosen("two");
+    await setImmediate();
+    assert.deepEqual(played, Array(2).fill({ stopped: 0, volume: 0.4, speaker: "c3" }));
+    let microphones = 0;
+    const stop = followChoices(() => { microphones += 1; });
+    await change({});
+    assert.equal(microphones, 0, "the store also tells of much else");
+    await change({ input: "d1" });
+    assert.equal(microphones, 1);
+    first.stop();
+    await change({ volume: 180, output: "default" });
+    assert.deepEqual(played, [{ stopped: 1, volume: 0.4, speaker: "c3" }, { stopped: 0, volume: 1, speaker: "" }]);
+    stop();
+    assert.equal(listeners.size, 0);
+    assert.equal(microphones, 1);
+});
