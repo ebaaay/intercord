@@ -33,6 +33,94 @@ defmodule Intercord.Gateway.Member.BotSocketTest do
              json_response(conn, 200)
   end
 
+  test "a notice has the channel read after the last message, and the answer goes out in order", %{port: port, bot: bot, config: config} do
+    {client, _} = open(port, bot)
+    notice(config)
+    assert after_id(reply(page([row(3), row(2)]))) == {"88", id(1), 50}
+    assert %{"t" => "MESSAGE_CREATE", "s" => 3, "d" => message} = frame(client)
+    assert %{"content" => "text 2", "guild_id" => "77", "channel_id" => "88"} = message
+    refute inspect(message) =~ "intercord_"
+    assert %{"s" => 4, "d" => %{"content" => "text 3"}} = frame(client)
+    notice(config)
+    assert after_id(reply(page([]))) == {"88", id(3), 50}
+    quiet(client)
+    # Another channel, an edit or a deletion is nothing that it would be told.
+    notice(config, "other")
+    LiveFeed.publish_message(config.origin, config.community, "general", :update)
+    :sys.get_state(LiveFeed)
+    nothing_asked(100)
+  end
+
+  test "a message from the moment of the sign-in is not left for later", %{port: port, bot: bot, config: config} do
+    rest_snapshots()
+    client = hello(port)
+    tell(client, %{op: 2, d: %{token: bot.token, intents: 33_281}})
+    reply(signed(bot))
+    {from, %{"op" => "discord_guild"}} = next_command()
+    notice(config, "hidden")
+    notice(config)
+    :sys.get_state(LiveFeed)
+    {_, shown} = guild(bot)
+    respond(from, shown)
+    for name <- ["READY", "GUILD_CREATE"], do: assert(%{"t" => ^name} = frame(client))
+    assert after_id(reply(page([row(2)]))) == {"88", id(1), 50}
+    assert frame(client)["d"]["id"] == id(2)
+    nothing_asked(50)
+  end
+
+  test "many notices during a read are one more read", %{port: port, bot: bot, config: config} do
+    {client, _} = open(port, bot)
+    notice(config)
+    {from, %{"op" => "discord_messages"}} = next_command()
+    for _ <- 1..5, do: notice(config)
+    :sys.get_state(LiveFeed)
+    Process.sleep(20)
+    respond(from, page([row(2)]) |> elem(1))
+    assert frame(client)["d"]["id"] == id(2)
+    assert after_id(reply(page([]))) == {"88", id(2), 50}
+    nothing_asked(100)
+  end
+
+  test "a full page is followed by the next one", %{port: port, bot: bot, config: config} do
+    {client, _} = open(port, bot)
+    notice(config)
+    reply(page(for n <- 51..2//-1, do: row(n)))
+    assert after_id(reply(page([row(52)]))) == {"88", id(51), 50}
+    assert for(_ <- 2..52, do: frame(client)["d"]["id"]) == Enum.map(2..52, &id/1)
+  end
+
+  test "a channel that was empty is read from its first message", %{port: port, bot: bot, config: config} do
+    {client, _} = open(port, bot, 33_281, guild(bot, [channel("general", "88", 0, nil)]))
+    notice(config)
+    first = reply(page([]))
+    assert not is_map_key(first, "after") and not is_map_key(first, "before")
+    notice(config)
+    reply(page(for n <- 60..11//-1, do: row(n)))
+    assert reply(page(for n <- 10..1//-1, do: row(n)))["before"] == id(11)
+    assert for(_ <- 1..10, do: frame(client)["d"]["id"]) == Enum.map(1..10, &id/1)
+    notice(config)
+    assert after_id(reply(page([row(11)]))) == {"88", id(10), 50}
+    assert frame(client)["d"]["id"] == id(11)
+  end
+
+  @tag timing: %{tick: 50}
+  test "without any notice it looks by itself, at one channel after the other", %{port: port, bot: bot} do
+    channels = [channel("a", "88", 0, id(1)), channel("b", "89", 1, nil), Map.put(channel("v", "90", 2, nil), "type", 2)]
+    {client, _} = open(port, bot, 33_281, guild(bot, channels))
+    seen = for _ <- 1..4, do: reply(page([]))["channel"]
+    assert seen == ["88", "89", "88", "89"]
+    reply(page([row(2)]))
+    assert frame(client)["d"]["id"] == id(2)
+  end
+
+  test "without the intent the text is empty, except in what the bot wrote or is named in", %{port: port, bot: bot, config: config} do
+    {client, _} = open(port, bot, 513)
+    me = user(bot.id, bot.member, "Dice", true)
+    notice(config)
+    reply(page([row(4, %{"mentions" => [me]}), row(3, %{"author" => me}), row(2)]))
+    assert for(_ <- 1..3, do: frame(client)["d"]["content"]) == ["", "text 3", "text 4"]
+  end
+
   @tag timing: %{tick: 50}
   test "without the intent for messages none are read, but the token still is", %{port: port, bot: bot, config: config} do
     {client, _} = open(port, bot, 1)
@@ -40,6 +128,35 @@ defmodule Intercord.Gateway.Member.BotSocketTest do
     reply(signed(bot))
     reply({"auth", %{ok: false, error: "unauthorized"}})
     assert frame(client) == {:closed, 4004}
+  end
+
+  test "the end of the token closes the connection: before a message, after a change and for good", %{port: port, bot: bot, config: config} do
+    gone = %{ok: false, error: "unauthorized", because: "kicked"}
+    {client, _} = open(port, bot)
+    notice(config)
+    reply({"discord_messages", gone})
+    assert frame(client) == {:closed, 4004}
+    assert :sys.get_state(BotSessions).sessions == %{}
+    # Nobody asks the worker again about that token.
+    client = hello(port)
+    tell(client, %{op: 2, d: %{token: bot.token, intents: 1}})
+    assert frame(client) == {:closed, 4004}
+
+    other = bot(1)
+    {client, _} = open(port, other)
+    LiveFeed.publish_catalog(config.origin, config.community)
+    reply({"auth", gone})
+    assert frame(client) == {:closed, 4004}
+    nothing_asked()
+  end
+
+  test "a worker in trouble costs no message", %{port: port, bot: bot, config: config} do
+    {client, _} = open(port, bot)
+    notice(config)
+    reply({"discord_messages", %{ok: false, error: "unavailable"}})
+    reply(page([row(2, %{"channel_id" => "89"})]))
+    assert after_id(reply(page([row(2)]))) == {"88", id(1), 50}
+    assert %{"s" => 3, "d" => %{"content" => "text 2"}} = frame(client)
   end
 
   test "a wrong first message closes with Discord's code and asks nobody", %{port: port, bot: bot} do
@@ -78,6 +195,14 @@ defmodule Intercord.Gateway.Member.BotSocketTest do
   test "a person who signed in with the digest of a token gets no connection", %{port: port, bot: bot} do
     client = hello(port)
     tell(client, %{op: 2, d: %{token: bot.token, intents: 1}})
+    reply(person())
+    assert frame(client) == {:closed, 4004}
+    nothing_asked()
+  end
+
+  test "nor does one get a message on a connection that the bot has opened", %{port: port, bot: bot, config: config} do
+    {client, _} = open(port, bot)
+    notice(config)
     reply(person())
     assert frame(client) == {:closed, 4004}
     nothing_asked()

@@ -2,11 +2,14 @@ defmodule Intercord.Gateway.BotSocket do
   @moduledoc """
   The gateway connection of a bot, in the form that Discord's libraries speak.
 
-  Every two seconds it asks whether the token still works, and at once after a change in
-  the community.
+  A notice only wakes this process. It then reads on after the last message that it sent,
+  with the bot's own token, and sends what the worker answers at that moment. So the
+  rights are those of each delivery, a lost notice costs seconds and no message, and a
+  message from another gateway arrives too. In turn it looks at one channel every two
+  seconds, which also finds out within that time that the token has ended.
 
   The worker is asked from a process of its own, one question at a time and with a pause
-  after each.
+  after each, so a busy channel costs the members of a community little.
   """
 
   @behaviour WebSock
@@ -21,8 +24,13 @@ defmodule Intercord.Gateway.BotSocket do
   # Discord's limit for what a connection sends.
   @max_frames 120
   @frames_ms 60_000
+  @page 50
+  # How far back to look for the first message of a channel that was empty.
+  @max_pages 20
 
   @guilds 1
+  @guild_messages 512
+  @message_content 32_768
   # Members, presences: lists that a bot cannot have here.
   @disallowed 2 + 256
   @max_intents 33_554_431
@@ -47,11 +55,18 @@ defmodule Intercord.Gateway.BotSocket do
         intents: 0,
         session: nil,
         seq: 0,
+        # By their local names: what the bot was told, and after which message to read on.
+        # That is an ID, `:empty` if there is none yet, or `:closed` if it may not read.
+        channels: %{},
+        places: %{},
         # What to ask the worker next, and the question that is open.
+        dirty: [],
         check: false,
         asking: nil,
         # The timer of the pause, or nil.
-        resting: nil
+        resting: nil,
+        failures: 0,
+        turn: 0
       })
 
     cond do
@@ -145,9 +160,19 @@ defmodule Intercord.Gateway.BotSocket do
     next(%{state | check: true})
   end
 
+  # The snapshot may be older than this message.
+  def handle_info({:message, channel, "create"}, %{stage: :opening} = state),
+    do: {:ok, %{state | dirty: [channel | state.dirty] |> Enum.uniq() |> Enum.take(@page)}}
+
+  def handle_info({:message, channel, "create"}, state), do: state |> dirty(channel) |> next()
+
   def handle_info(:tick, state) do
     Process.send_after(self(), :tick, state.timing.tick)
-    next(%{state | check: true})
+
+    case readable(state) do
+      [] -> next(%{state | check: true})
+      channels -> %{state | turn: state.turn + 1} |> dirty(Enum.at(channels, rem(state.turn, length(channels)))) |> next()
+    end
   end
 
   # A newer connection of this bot has its place.
@@ -194,6 +219,8 @@ defmodule Intercord.Gateway.BotSocket do
   end
 
   defp answered(:open, {:ok, snapshot}, state) do
+    channels = told(snapshot)
+    places = Map.new(channels, fn {local, row} -> {local, row["last_message_id"] || :empty} end)
     me = BotAccess.user(state.bot) || %{}
     url = url(state.origin)
 
@@ -215,7 +242,8 @@ defmodule Intercord.Gateway.BotSocket do
         "voice_states" => [], "presences" => [], "stage_instances" => [], "guild_scheduled_events" => [], "soundboard_sounds" => []
       })
 
-    state = opened(state, snapshot["id"])
+    state = opened(%{state | channels: channels, places: places}, snapshot["id"])
+    state = %{state | dirty: Enum.filter(readable(state), &(&1 in state.dirty))}
     events = [{"READY", ready, :state}] ++ if(wants?(state, @guilds), do: [{"GUILD_CREATE", guild, :state}], else: [])
     with :ok <- keep(state), do: push(events, state), else: (_ -> close(4009, state))
   end
@@ -223,6 +251,27 @@ defmodule Intercord.Gateway.BotSocket do
   # Not now. The library comes back, and a session that there is stays.
   defp answered(what, _, state) when what == :open or elem(what, 0) == :auth, do: close(4000, state)
 
+  defp answered({:read, channel}, {:ok, messages, place}, state) do
+    state = %{state | failures: 0}
+    # Rights that changed meanwhile may have taken the channel away.
+    moved = is_map_key(state.places, channel) and state.places[channel] != place
+    state = if moved, do: put_in(state.places[channel], place), else: state
+    state = if length(messages) >= @page, do: dirty(state, channel), else: state
+    events = for message <- Enum.reverse(messages), do: {"MESSAGE_CREATE", event(message, state), {channel, message["id"]}}
+
+    # After a break there is no event that says where this channel begins.
+    kept = if moved and messages == [], do: keep(state, channel), else: :ok
+
+    if kept == :ok, do: push(events, state), else: close(4009, state)
+  end
+
+  # It may no longer read there, or the channel is gone.
+  defp answered({:read, channel}, {:error, code}, state) when code in [403, 404, 422] do
+    {:ok, if(is_map_key(state.places, channel), do: put_in(state.places[channel], :closed), else: state)}
+  end
+
+  # Nothing is lost by waiting: the place in the channel stays.
+  defp answered({:read, channel}, _, state), do: {:ok, state |> dirty(channel) |> failed()}
   defp answered(:check, _, state), do: {:ok, state}
 
   ## Opening
@@ -243,10 +292,24 @@ defmodule Intercord.Gateway.BotSocket do
 
   ## Asking the worker
 
-  # One question at a time, and a pause after it. The end of the token is the most urgent.
+  # One question at a time, and a pause after it. Each begins with the token, so a read is
+  # a check as well, and many changes do not hold up the messages.
   defp next(%{stage: :open, asking: nil, resting: nil} = state) do
     bot = state.bot
-    if state.check, do: {:ok, ask(%{state | check: false}, :check, fn -> BotAccess.auth(bot) end)}, else: {:ok, state}
+    place = Map.take(state, [:origin, :community])
+
+    cond do
+      state.dirty != [] ->
+        [channel | dirty] = state.dirty
+        {id, from} = {state.channels[channel]["id"], state.places[channel]}
+        {:ok, ask(%{state | dirty: dirty, check: false}, {:read, channel}, fn -> read(bot, place, id, from) end)}
+
+      state.check ->
+        {:ok, ask(%{state | check: false}, :check, fn -> BotAccess.auth(bot) end)}
+
+      true ->
+        {:ok, state}
+    end
   end
 
   defp next(state), do: {:ok, state}
@@ -254,6 +317,30 @@ defmodule Intercord.Gateway.BotSocket do
   defp ask(state, what, question) do
     {_, monitor} = spawn_monitor(fn -> exit({:shutdown, {:answer, question.()}}) end)
     %{state | asking: {monitor, what}}
+  end
+
+  # The new messages, newest first, and the place after them.
+  defp read(bot, place, channel, :closed) do
+    with {:ok, messages} <- BotView.messages(bot, place, channel, 1, nil),
+         do: {:ok, [], if(messages == [], do: :empty, else: hd(messages)["id"])}
+  end
+
+  defp read(bot, place, channel, :empty), do: first(bot, place, channel, nil, [], @max_pages)
+
+  defp read(bot, place, channel, id) do
+    with {:ok, messages} <- BotView.messages(bot, place, channel, @page, {:after, id}),
+         do: {:ok, messages, if(messages == [], do: id, else: hd(messages)["id"])}
+  end
+
+  # Everything here is new. Begin with the oldest page.
+  defp first(bot, place, channel, from, newer, pages) do
+    case BotView.messages(bot, place, channel, @page, from) do
+      {:ok, []} -> {:ok, newer, if(newer == [], do: :empty, else: hd(newer)["id"])}
+      {:ok, messages} when length(messages) == @page and pages > 1 ->
+        first(bot, place, channel, {:before, List.last(messages)["id"]}, messages, pages - 1)
+      {:ok, messages} -> {:ok, messages, hd(messages)["id"]}
+      error -> error
+    end
   end
 
   # Ask again while nothing is decided. The library waits 15 seconds for READY.
@@ -273,10 +360,28 @@ defmodule Intercord.Gateway.BotSocket do
     end
   end
 
+  defp dirty(state, channel) do
+    if is_map_key(state.places, channel) and channel in readable(state) and channel not in state.dirty,
+      do: %{state | dirty: state.dirty ++ [channel]},
+      else: state
+  end
+
+  defp readable(state) do
+    if wants?(state, @guild_messages),
+      do: for({local, %{"type" => type}} <- Enum.sort(state.channels), type in [0, 5], do: local),
+      else: []
+  end
+
   defp rest(state, time) do
     pause = make_ref()
     Process.send_after(self(), {:rested, pause}, time)
     %{state | resting: pause}
+  end
+
+  # A worker in trouble is asked less often.
+  defp failed(state) do
+    failures = min(state.failures + 1, 8)
+    rest(%{state | failures: failures}, state.timing.rest * failures * 2)
   end
 
   ## To the bot
@@ -307,9 +412,21 @@ defmodule Intercord.Gateway.BotSocket do
 
   defp frame(op, data), do: {:text, Jason.encode!(%{op: op, d: data, s: nil, t: nil})}
 
+  defp event(message, state) do
+    message = message |> BotView.discord() |> Map.put("guild_id", state.guild)
+    mine = message["author"]["id"] == state.bot.id or Enum.any?(message["mentions"], &(&1["id"] == state.bot.id))
+
+    if mine or wants?(state, @message_content),
+      do: message,
+      else: Map.merge(message, %{"content" => "", "attachments" => [], "embeds" => []})
+  end
+
+  defp told(snapshot), do: Map.new(snapshot["channels"], &{&1["intercord_id"], &1})
   defp wants?(state, intent), do: Bitwise.band(state.intents, intent) != 0
 
-  defp keep(state), do: BotSessions.keep(state.session, Map.take(state, [:intents, :guild]))
+  defp keep(state), do: BotSessions.keep(state.session, info(state), state.places |> Map.reject(fn {_, place} -> place == :closed end))
+  defp keep(state, channel), do: BotSessions.keep(state.session, info(state), Map.take(state.places, [channel]))
+  defp info(state), do: Map.take(state, [:intents, :channels, :guild])
 
   @doc "Where a bot connects, for the library to add its version."
   def url("https://" <> host), do: "wss://" <> host <> "/api/v10/gateway/live"

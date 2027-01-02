@@ -41,6 +41,27 @@ defmodule Intercord.Gateway.Member.BotEdgesTest do
     assert frame(client) == {:closed, 1012}
   end
 
+  @tag timing: %{look: 60_000}
+  test "each refusal of a read closes the channel, and it opens at its newest message", %{port: port, bot: bot, config: config} do
+    {client, _} = open(port, bot)
+
+    for error <- ["denied", "not_found", "invalid"] do
+      notice(config)
+      reply({"discord_messages", %{ok: false, error: error}})
+      notice(config)
+      assert %{"limit" => 1} = reply(page([row(7)])), error
+    end
+
+    quiet(client)
+  end
+
+  test "an announcement channel is read as well", %{port: port, bot: bot, config: config} do
+    {client, _} = open(port, bot, 33_281, guild(bot, [%{channel("general", "88", 0, id(1)) | "type" => 5}]))
+    notice(config)
+    reply(page([row(2)]))
+    assert frame(client)["d"]["id"] == id(2)
+  end
+
   test "after the last sign-in of a day the code is that of a limit", %{port: port, bot: bot} do
     :sys.replace_state(BotSessions, &put_in(&1.starts[bot.member], {System.monotonic_time(:millisecond), 1_000, nil}))
     client = hello(port)
@@ -55,5 +76,28 @@ defmodule Intercord.Gateway.Member.BotEdgesTest do
     for _ <- 1..120, do: assert(frame(client) == 1)
     # The answer to the last one may come before the end.
     assert Enum.find([frame(client), frame(client)], &is_tuple/1) == {:closed, 4008}
+  end
+
+  test "without the intent for text there is no file either", %{port: port, bot: bot, config: config} do
+    {client, _} = open(port, bot, 513)
+    local = "att-" <> String.duplicate("a", 64)
+    url = "#{config.origin}/v1/communities/#{config.community}/attachments/#{local}"
+    file = %{"id" => "9", "filename" => "a.txt", "size" => 1, "content_type" => "text/plain", "url" => url, "intercord_id" => local}
+    notice(config)
+    reply(page([row(2, %{"attachments" => [file]})]))
+    assert %{"content" => "", "attachments" => []} = frame(client)["d"]
+  end
+
+  @tag timing: %{look: 60_000}
+  test "a read is the check of the token too", %{port: port, bot: bot, config: config} do
+    {_, _} = open(port, bot)
+    notice(config)
+    {from, %{"op" => "discord_messages"}} = next_command()
+    LiveFeed.publish_catalog(config.origin, config.community)
+    notice(config)
+    :sys.get_state(LiveFeed)
+    respond(from, page([]) |> elem(1))
+    reply(page([]))
+    nothing_asked(150)
   end
 end
