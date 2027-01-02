@@ -12,8 +12,13 @@ defmodule Intercord.Gateway.VoiceLeases do
   reservation, so an answer from before a kick cannot become a lease after it.
   `release/1` returns the place when the worker does not admit.
 
-  A member has one seat in a scope. A new one replaces it in the same step that
+  A member has one voice seat in a scope. A new one replaces it in the same step that
   records the lease, so a refused admission leaves the earlier seat as it is.
+
+  A camera and a screen have seats of their own, one for each `source` and direction
+  (`send` or `watch`). They depend on the voice seat of the same sign-in in the same
+  channel, and watching depends on the one who sends. Whatever ends the seat that
+  another one depends on ends both in the same step.
 
   A sign-in replaces its bearer every few minutes. `follow/3` records that two
   digests belong together, so that a lease and a revocation still find each
@@ -50,6 +55,8 @@ defmodule Intercord.Gateway.VoiceLeases do
   # Longer than a worker request can take. A later answer is refused.
   @reservation_ms 10_000
   @max_leases 256
+  # Counted apart, so that pictures take no place from voice.
+  @max_pictures 256
   # Every listener has a slot for each publisher. The SFU has the same numbers.
   @max_room 64
   @max_publishers 16
@@ -92,6 +99,10 @@ defmodule Intercord.Gateway.VoiceLeases do
   An earlier seat of the same sign-in ends as `:replaced`. One of another sign-in
   does so only with `takeover: true`, otherwise the answer is `{:error, :replaced}`.
   The earlier seat does not count when the room is `:full` or the scope `:busy`.
+
+  For a picture, `seat` is `send` or `watch` and `source` is `camera` or `screen`. A
+  second sender of a source in a room is `:full`. The answer is `{:error, :no_call}`
+  without a voice seat and `{:error, :no_picture}` when nobody sends that source.
   """
   def admit(reservation, seat, now \\ System.system_time(:millisecond)) do
     call({:admit, reservation, seat, now})
@@ -272,10 +283,11 @@ defmodule Intercord.Gateway.VoiceLeases do
         state
       )
       when is_binary(member) and is_integer(generation) and is_binary(channel) and
-             seat in ["listen", "publish"] and is_integer(session_expires) and is_integer(now) do
+             (seat in ["listen", "publish"] or (seat in ["send", "watch"] and :erlang.map_get(:source, request) in ["camera", "screen"])) and
+             is_integer(session_expires) and is_integer(now) do
     {entry, state} = pop_in(state, [:reservations, reservation])
     others = if entry, do: Map.filter(state.leases, fn {_, lease} -> lease.scope == entry.scope end), else: %{}
-    {earlier, others} = Map.split_with(others, fn {_, lease} -> lease.member == member end)
+    {earlier, others} = Map.split_with(others, fn {_, lease} -> lease.member == member and place(lease) == place(request) end)
 
     cond do
       is_nil(entry) or entry.expires_at <= now or session_expires <= now ->
@@ -284,10 +296,17 @@ defmodule Intercord.Gateway.VoiceLeases do
       request[:takeover] != true and Enum.any?(earlier, fn {_, lease} -> lease.session != entry.session end) ->
         {:reply, {:error, :replaced}, state}
 
-      map_size(others) >= @max_leases ->
+      picture?(request) and not in_call?(others, %{member: member, generation: generation, channel: channel, session: entry.session}) ->
+        {:reply, {:error, :no_call}, state}
+
+      seat == "watch" and not sent?(others, channel, request.source) ->
+        {:reply, {:error, :no_picture}, state}
+
+      Enum.count(others, fn {_, lease} -> picture?(lease) == picture?(request) end) >=
+          if(picture?(request), do: @max_pictures, else: @max_leases) ->
         {:reply, {:error, :busy}, state}
 
-      full?(others, channel, seat) ->
+      if(seat == "send", do: sent?(others, channel, request.source), else: seat != "watch" and full?(others, channel, seat)) ->
         {:reply, {:error, :full}, state}
 
       true ->
@@ -309,6 +328,8 @@ defmodule Intercord.Gateway.VoiceLeases do
         session_expires: session_expires,
         expires_at: min(entry.started_at + @ttl_ms, session_expires)
       }
+
+      lease = if picture?(request), do: Map.put(lease, :source, request.source), else: lease
 
       Process.send_after(self(), {:expire, token}, lease.expires_at - now)
       {:reply, {:ok, Map.put(lease, :token, token)}, put_in(state.leases[token], lease)}
@@ -511,8 +532,22 @@ defmodule Intercord.Gateway.VoiceLeases do
 
   defp lengthen(state, _, _, _, _, _, _), do: {:reply, {:error, :expired}, state}
 
+  defp picture?(lease), do: lease.seat in ["send", "watch"]
+
+  # A member has one seat in each place.
+  defp place(%{seat: seat, source: source}) when seat in ["send", "watch"], do: {source, seat}
+  defp place(_), do: :voice
+
+  defp in_call?(leases, seat) do
+    who = Map.take(seat, [:member, :generation, :channel, :session])
+    Enum.any?(leases, fn {_, lease} -> not picture?(lease) and Map.take(lease, [:member, :generation, :channel, :session]) == who end)
+  end
+
+  defp sent?(leases, channel, source),
+    do: Enum.any?(leases, fn {_, lease} -> lease.channel == channel and place(lease) == {source, "send"} end)
+
   defp full?(leases, channel, seat) do
-    seats = for {_, %{channel: ^channel} = lease} <- leases, do: lease.seat
+    seats = for {_, %{channel: ^channel} = lease} <- leases, not picture?(lease), do: lease.seat
 
     length(seats) >= @max_room or
       (seat == "publish" and Enum.count(seats, &(&1 == "publish")) >= @max_publishers)
@@ -546,14 +581,26 @@ defmodule Intercord.Gateway.VoiceLeases do
   end
 
   defp end_lease(state, token, reason) do
-    {lease, state} = pop_in(state, [:leases, token])
-    notify(state, lease.scope, :seats, reason, [{token, lease}])
+    {%{scope: scope}, _} = pop_in(state, [:leases, token])
+    end_leases(state, scope, reason, fn {each, _} -> each == token end)
   end
 
+  # A picture ends for the reason of the voice seat, and with `:leave` for a viewer whose
+  # picture is over. Nothing depends on a viewer, so this ends after two more steps.
   defp end_leases(state, scope, reason, ends?) do
     {ended, leases} = Enum.split_with(state.leases, fn {_, lease} = entry -> lease.scope == scope and ends?.(entry) end)
     state = %{state | leases: Map.new(leases)}
-    if ended == [], do: state, else: notify(state, scope, :seats, reason, ended)
+
+    if ended == [] do
+      state
+    else
+      here = Map.filter(state.leases, fn {_, lease} -> lease.scope == scope end)
+
+      state
+      |> notify(scope, :seats, reason, ended)
+      |> end_leases(scope, reason, fn {_, lease} -> picture?(lease) and not in_call?(here, lease) end)
+      |> end_leases(scope, :leave, fn {_, lease} -> lease.seat == "watch" and not sent?(here, lease.channel, lease.source) end)
+    end
   end
 
   defp end_session(state, scope, session),

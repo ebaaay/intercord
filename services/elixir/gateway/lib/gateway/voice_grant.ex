@@ -16,14 +16,18 @@ defmodule Intercord.Gateway.VoiceGrant do
 
   The signature covers the ASCII bytes `icvg2.<payload>`, where the payload is
   unpadded base64url of one JSON object with sorted keys and no whitespace.
+
+  A lease with a `source` is for one camera or screen. Its grant starts with
+  `icvg3.`, names the source and has the seat `send` or `watch`. Neither kind of
+  grant verifies as the other.
   """
 
   alias Intercord.Gateway.MemberProof
 
   @max_lifetime 60_000
   @max_generation 9_007_199_254_740_991
-  @version 2
   @prefix "icvg2."
+  @picture_prefix "icvg3."
   @seed_domain "intercord-voice-grant-v1"
   @session_domain "intercord-voice-session-v1"
 
@@ -41,7 +45,8 @@ defmodule Intercord.Gateway.VoiceGrant do
     with true <- valid_config?(config),
          true <- valid_lease?(lease),
          true <- is_integer(now) and (lease.expires_at - now) in 1..@max_lifetime do
-      signed = @prefix <> encode(payload(config, lease, now))
+      prefix = if is_map_key(lease, :source), do: @picture_prefix, else: @prefix
+      signed = prefix <> encode(payload(config, lease, now))
       signature = :crypto.sign(:eddsa, :none, signed, [seed(config), :ed25519])
 
       {:ok,
@@ -60,13 +65,13 @@ defmodule Intercord.Gateway.VoiceGrant do
   # Authenticate the exact encoded bytes before parsing anything inside them.
   def verify(public, token, now \\ System.system_time(:millisecond)) do
     with true <- is_binary(public) and byte_size(public) == 32,
-         [payload, signature] <- split(token),
+         {prefix, [payload, signature]} <- split(token),
          {:ok, <<signature::binary-size(64)>>} <- decode(signature),
          true <-
-           :crypto.verify(:eddsa, :none, @prefix <> payload, signature, [public, :ed25519]),
+           :crypto.verify(:eddsa, :none, prefix <> payload, signature, [public, :ed25519]),
          {:ok, json} <- decode(payload),
          {:ok, fields} <- Jason.decode(json),
-         true <- valid_fields?(fields, now),
+         true <- valid_kind?(prefix, fields) and valid_fields?(fields, now),
          # One spelling only. Duplicate keys, whitespace and escapes would let
          # another JSON parser read different claims.
          true <- Jason.encode!(fields) == json do
@@ -92,8 +97,9 @@ defmodule Intercord.Gateway.VoiceGrant do
   end
 
   defp payload(config, lease, now) do
-    Jason.encode!(%{
-      "version" => @version,
+    kind = if is_map_key(lease, :source), do: %{"version" => 3, "source" => lease.source}, else: %{"version" => 2}
+
+    Jason.encode!(Map.merge(kind, %{
       "audience" => "intercord-sfu",
       "origin" => config.origin,
       "community" => config.community,
@@ -105,7 +111,7 @@ defmodule Intercord.Gateway.VoiceGrant do
       "seat" => lease.seat,
       "issued_at" => now,
       "expires_at" => lease.expires_at
-    })
+    }))
   end
 
   defp valid_config?(config) do
@@ -117,23 +123,33 @@ defmodule Intercord.Gateway.VoiceGrant do
     is_map(lease) and MemberProof.member?(lease.member) and
       valid_generation?(lease.generation) and is_binary(lease.session) and
       Regex.match?(~r/\A[0-9a-f]{64}\z/, lease.session) and valid_seat_id?(lease.seat_id) and
-      valid_channel?(lease.channel) and
-      lease.seat in ["listen", "publish"] and is_integer(lease.expires_at)
+      valid_channel?(lease.channel) and valid_seat?(lease) and is_integer(lease.expires_at)
   end
 
-  defp valid_fields?(fields, now) when is_map(fields) and map_size(fields) == 12 do
-    fields["version"] === @version and fields["audience"] == "intercord-sfu" and
+  defp valid_seat?(%{source: source, seat: seat}),
+    do: source in ["camera", "screen"] and seat in ["send", "watch"]
+
+  defp valid_seat?(%{seat: seat}), do: seat in ["listen", "publish"]
+
+  # Everything in which the two formats differ.
+  defp valid_kind?(@prefix, %{"version" => 2, "seat" => seat} = fields),
+    do: map_size(fields) == 12 and seat in ["listen", "publish"]
+
+  defp valid_kind?(@picture_prefix, %{"version" => 3, "seat" => seat, "source" => source} = fields),
+    do: map_size(fields) == 13 and seat in ["send", "watch"] and source in ["camera", "screen"]
+
+  defp valid_kind?(_, _), do: false
+
+  defp valid_fields?(fields, now) do
+    fields["audience"] == "intercord-sfu" and
       valid_name?(fields["origin"]) and valid_name?(fields["community"]) and
       MemberProof.member?(fields["member"]) and valid_generation?(fields["generation"]) and
       MemberProof.token?(fields["session"]) and valid_seat_id?(fields["seat_id"]) and
-      valid_channel?(fields["channel_id"]) and
-      fields["seat"] in ["listen", "publish"] and is_integer(fields["issued_at"]) and
+      valid_channel?(fields["channel_id"]) and is_integer(fields["issued_at"]) and
       is_integer(fields["expires_at"]) and fields["issued_at"] <= now and
       now < fields["expires_at"] and
       (fields["expires_at"] - fields["issued_at"]) in 1..@max_lifetime
   end
-
-  defp valid_fields?(_, _), do: false
 
   defp valid_name?(value), do: is_binary(value) and value != ""
 
@@ -146,8 +162,9 @@ defmodule Intercord.Gateway.VoiceGrant do
 
   defp valid_channel?(id), do: is_binary(id) and Regex.match?(~r/\A[A-Za-z0-9_-]{1,128}\z/, id)
 
-  defp split(@prefix <> token) when byte_size(token) <= 8_192,
-    do: String.split(token, ".", parts: 2)
+  defp split(<<prefix::binary-size(6), token::binary>>)
+       when prefix in [@prefix, @picture_prefix] and byte_size(token) <= 8_192,
+       do: {prefix, String.split(token, ".", parts: 2)}
 
   defp split(_), do: :error
 

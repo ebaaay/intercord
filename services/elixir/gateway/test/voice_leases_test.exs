@@ -100,6 +100,136 @@ defmodule Intercord.Gateway.VoiceLeasesTest do
     refute_received {:voice_cancel, _}
   end
 
+  # A call of two members. The first one shows a camera and a screen.
+  defp pictures(now \\ 1_000) do
+    enter = fn member, fields ->
+      {:ok, reservation} = VoiceLeases.reserve(@scope, member, now)
+      VoiceLeases.admit(reservation, seat(Map.merge(%{member: member}, fields)), now)
+    end
+
+    for member <- ["ann", "ben"], do: {:ok, _} = enter.(member, %{seat: "publish"})
+    enter
+  end
+
+  defp live do
+    {:ok, %{seats: seats}, _} = VoiceLeases.subscribe(@scope)
+    Enum.map(seats, & &1.seat_id) |> Enum.sort()
+  end
+
+  defp ended(events \\ []) do
+    receive do
+      {:voice_cancel, %{reason: reason, seats: seats}} -> ended(events ++ Enum.map(seats, &{&1.seat_id, reason}))
+    after
+      0 -> Enum.sort(events)
+    end
+  end
+
+  test "a member has one seat for each source and direction beside the one for voice" do
+    enter = pictures()
+    camera = %{source: "camera", seat: "send"}
+    {:ok, first} = enter.("ann", camera)
+    assert %{source: "camera", seat: "send", channel: "voice"} = first
+    {:ok, screen} = enter.("ann", %{camera | source: "screen"})
+    {:ok, watch} = enter.("ben", %{camera | seat: "watch"})
+    {:ok, _} = enter.("ben", %{source: "screen", seat: "watch"})
+    assert length(live()) == 6
+
+    # One sender of each source in a room, whoever it is.
+    assert {:error, :full} = enter.("ben", camera)
+    # Again in the same place replaces it. Whoever watched must ask again.
+    {:ok, again} = enter.("ann", camera)
+    assert ended() == Enum.sort([{first.seat_id, :replaced}, {watch.seat_id, :leave}])
+    assert again.seat_id in live() and screen.seat_id in live()
+
+    # A second voice seat still replaces the first, and takes the pictures with it.
+    {:ok, _} = enter.("ann", %{seat: "listen"})
+    gone = ended()
+    assert length(gone) == 4
+    assert {again.seat_id, :replaced} in gone and {screen.seat_id, :replaced} in gone
+    assert length(live()) == 2
+  end
+
+  test "a picture needs the voice seat of the same sign-in, membership and room" do
+    enter = pictures()
+    camera = %{source: "camera", seat: "send"}
+    assert {:error, :no_call} = enter.("eve", camera)
+    assert {:error, :no_call} = enter.("ann", Map.put(camera, :channel, "lounge"))
+    assert {:error, :no_call} = enter.("ann", Map.put(camera, :generation, 4))
+    {:ok, other} = VoiceLeases.reserve(@scope, "other sign-in", 1_000)
+    assert {:error, :no_call} = VoiceLeases.admit(other, seat(Map.put(camera, :member, "ann")), 1_000)
+    {:ok, other} = VoiceLeases.reserve(@other, "ann", 1_000)
+    assert {:error, :no_call} = VoiceLeases.admit(other, seat(Map.put(camera, :member, "ann")), 1_000)
+
+    assert {:error, :no_picture} = enter.("ben", %{camera | seat: "watch"})
+    {:ok, _} = enter.("ann", camera)
+    assert {:error, :no_picture} = enter.("ben", %{source: "screen", seat: "watch"})
+    assert {:ok, _} = enter.("ben", %{camera | seat: "watch"})
+  end
+
+  test "no picture is left when the voice seat ends, whatever ended it" do
+    kick = fn ->
+      # No channel, so that nobody asks the worker about the others.
+      change = %{process: Process.whereis(VoiceLeases), at: System.monotonic_time(:millisecond), channels: [], transfer: nil, member: {"ann", 3}}
+      {:ok, _} = GenServer.call(VoiceLeases, {:review, @scope, change})
+    end
+
+    ends = [
+      {:leave, fn voice -> VoiceLeases.revoke(@scope, voice.token, "ann") end},
+      {:leave, fn voice -> VoiceLeases.give_up(@scope, voice.token) end},
+      {:denied, fn voice -> VoiceLeases.revoke(@scope, voice.token, "ann", :denied) end},
+      {:session, fn _ -> VoiceLeases.revoke_session(@scope, "ann") end},
+      {:expired, fn voice -> VoiceLeases.held(@scope, voice.token, voice.expires_at) end},
+      {:authority, fn _ -> kick.() end},
+      {:authority, fn voice -> VoiceLeases.finish_review(@scope, [voice.token], []) end}
+    ]
+
+    for {reason, stop} <- ends do
+      now = System.system_time(:millisecond)
+      {:ok, _, _} = VoiceLeases.subscribe(@scope)
+      far = %{session_expires: now + 900_000}
+
+      enter = fn member, fields ->
+        {:ok, reservation} = VoiceLeases.reserve(@scope, member, now)
+        {:ok, lease} = VoiceLeases.admit(reservation, seat(fields |> Map.merge(far) |> Map.put(:member, member)), now)
+        lease
+      end
+
+      [voice, ben] = for member <- ["ann", "ben"], do: enter.(member, %{seat: "publish"})
+      camera = enter.("ann", %{source: "camera", seat: "send"})
+      screen = enter.("ben", %{source: "screen", seat: "send"})
+      watches = enter.("ann", %{source: "screen", seat: "watch"})
+      watched = enter.("ben", %{source: "camera", seat: "watch"})
+      ended()
+      stop.(voice)
+
+      expected = [{voice.seat_id, reason}, {camera.seat_id, reason}, {watches.seat_id, reason}, {watched.seat_id, :leave}]
+      assert {reason, ended()} == {reason, Enum.sort(expected)}
+      assert live() == Enum.sort([ben.seat_id, screen.seat_id])
+      :ok = VoiceLeases.cancel_authority(@scope)
+      assert live() == []
+      ended()
+    end
+  end
+
+  test "losing only the right to send ends the picture and not the call" do
+    enter = pictures()
+    {:ok, camera} = enter.("ann", %{source: "camera", seat: "send"})
+    {:ok, watch} = enter.("ben", %{source: "camera", seat: "watch"})
+    before = live()
+    :ok = VoiceLeases.finish_review(@scope, [camera.token], [])
+    assert ended() == Enum.sort([{camera.seat_id, :authority}, {watch.seat_id, :leave}])
+    assert live() == before -- [camera.seat_id, watch.seat_id]
+  end
+
+  test "pictures take no place from voice" do
+    enter = pictures()
+    {:ok, _} = enter.("ann", %{source: "camera", seat: "send"})
+    {:ok, _} = enter.("ben", %{source: "camera", seat: "watch"})
+    for i <- 3..64, do: {:ok, _} = enter.("m_#{i}", %{})
+    assert {:error, :full} = enter.("m_65", %{})
+    assert length(live()) == 66
+  end
+
   test "a refused replacement leaves the earlier seat" do
     first = admit(@scope, "first", 1_000, %{member: "m_same", channel: "lounge"})
     for i <- 1..64, do: admit(@scope, "member#{i}", 1_000)

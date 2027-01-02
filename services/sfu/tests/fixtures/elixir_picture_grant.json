@@ -1,0 +1,21 @@
+{
+  "origin": "https://intercord.test",
+  "public_key": "-96CPly4jeL1aVRZe-3aDinYj29Cn9VG4Fdv2Ns_Yiw",
+  "claims": {
+    "audience": "intercord-sfu",
+    "channel_id": "voice",
+    "community": "0194ad36-298f-7b7a-aee5-a860e50fef23",
+    "expires_at": 1800000060000,
+    "generation": 3,
+    "issued_at": 1800000000000,
+    "member": "m_BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc",
+    "origin": "https://intercord.test",
+    "seat": "send",
+    "seat_id": "CQkJCQkJCQkJCQkJCQkJCQ",
+    "session": "gdk_aQbcehkQRP26ZYJpOFcHPNSgryUcRhsQTCQ45kQ",
+    "source": "camera",
+    "version": 3
+  },
+  "community": "0194ad36-298f-7b7a-aee5-a860e50fef23",
+  "grant": "icvg3.eyJhdWRpZW5jZSI6ImludGVyY29yZC1zZnUiLCJjaGFubmVsX2lkIjoidm9pY2UiLCJjb21tdW5pdHkiOiIwMTk0YWQzNi0yOThmLTdiN2EtYWVlNS1hODYwZTUwZmVmMjMiLCJleHBpcmVzX2F0IjoxODAwMDAwMDYwMDAwLCJnZW5lcmF0aW9uIjozLCJpc3N1ZWRfYXQiOjE4MDAwMDAwMDAwMDAsIm1lbWJlciI6Im1fQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3YyIsIm9yaWdpbiI6Imh0dHBzOi8vaW50ZXJjb3JkLnRlc3QiLCJzZWF0Ijoic2VuZCIsInNlYXRfaWQiOiJDUWtKQ1FrSkNRa0pDUWtKQ1FrSkNRIiwic2Vzc2lvbiI6Imdka19hUWJjZWhrUVJQMjZaWUpwT0ZjSFBOU2dyeVVjUmhzUVRDUTQ1a1EiLCJzb3VyY2UiOiJjYW1lcmEiLCJ2ZXJzaW9uIjozfQ.-qFixWXNI9inW5Cux1nXdO1HVNZURcPbvbsPPzlaZraU0_dSoyIf3a1RFCKRmY_nnftFPW0a7YJ1hmNGow7FBA"
+}

@@ -432,6 +432,12 @@ defmodule Intercord.Gateway.VoiceSfuTest do
     grant = &("icvg2." <> String.duplicate("a", &1 - 93) <> "." <> String.duplicate("a", 86))
     assert {:ok, _} = VoiceSfuWire.encode(1, @scope, {:renew, seat(1), grant.(8_192)})
     assert VoiceSfuWire.encode(1, @scope, {:renew, seat(1), grant.(8_193)}) == {:error, :invalid}
+
+    # One for voice and one for a picture, and no other kind.
+    for {kind, known?} <- [{"icvg2.", true}, {"icvg3.", true}, {"icvg1.", false}, {"icvg4.", false}] do
+      renew = {:renew, seat(1), String.replace_prefix(grant.(200), "icvg2.", kind)}
+      assert {kind, match?({:ok, _}, VoiceSfuWire.encode(1, @scope, renew))} == {kind, known?}
+    end
   end
 
   test "an SFU that stops reading does not hold up the gateway", context do

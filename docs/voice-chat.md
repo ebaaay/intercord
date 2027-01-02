@@ -144,6 +144,14 @@ Both decoders read version 2 with the same rules as version 1, apart from two me
 
 After the `join` of a picture only `offer`, `candidate`, `renew`, `leave`, `ready`, `answer` and `closed` have a meaning. The decoders cannot know which `join` came before, so the socket has to refuse the others.
 
+The rules for the seats:
+
+- **Rights.** Watching needs `VIEW_CHANNEL | CONNECT`. Sending needs `STREAM` as well, which Discord calls Video, but not `SPEAK`. A member who is timed out can do neither. The worker decides both with the same `voice_admit` and `voice_review` as for voice.
+- **One camera and one screen in a room,** also of the same person. A second one is `full`.
+- **One seat for each source and direction** for a member. Asking again replaces the earlier one.
+- **A picture depends on the voice seat** of the same sign-in and membership in the same channel. Without one there is no seat. When it ends, for whatever reason, the member's pictures end in the same step and with the same reason. Replacing the voice seat ends them too.
+- **Watching depends on the sender's seat.** When the picture ends, the seats of its viewers end as `leave`. Whoever shows a picture next is a new choice for them, so nobody gets a picture that they did not ask for.
+
 ### From the client
 
 | Type | Fields | Meaning |
@@ -310,6 +318,8 @@ A grant is `icvg2.<payload>.<signature>`. The payload is unpadded base64url of o
 | `seat_id` | A random 128-bit ID for the lease. It stays the same when the lease is renewed |
 | `issued_at`, `expires_at` | Unix milliseconds, at most one minute apart |
 
+**A camera or screen** has a grant `icvg3.<payload>.<signature>`. Its rules are the same, with three differences: `version` is `3`, there is a thirteenth claim `source` with `camera` or `screen`, and `seat` is `send` or `watch`. The signature covers the prefix, so a grant of one kind is never valid as the other.
+
 The SFU must check more than the signature.
 
 - `origin`, `community` and `channel_id` must match the room the client is joining, and `seat` must cover what it wants to do.
@@ -351,7 +361,7 @@ Then the answer waits up to two seconds until the SFU has confirmed the end of t
 
 The field is missing in two cases although the SFU has confirmed nothing. The gateway has had no connection to the SFU for more than 10 seconds, after which a working SFU has ended the seats itself. Or the gateway has just restarted and does not know who had a seat. If the SFU process hangs meanwhile, it can still have the seat until the next connect or the end of the grant.
 
-The gateway tracks a change only when it sends a validated worker request. Reviews fence older admission and renewal answers while other requests proceed. Each community allows one seat per member and at most 256 live seats, a room 64 with at most 16 publishers. A new seat replaces the member's earlier one in the step that records its lease, so a refused admission ends nothing. Reviews check up to 64 seats per batch. A batch without an answer is asked about again, after the others, until five seconds are over, and only then do its seats end.
+The gateway tracks a change only when it sends a validated worker request. Reviews fence older admission and renewal answers while other requests proceed. Each community allows one voice seat per member and at most 256 live voice seats, a room 64 with at most 16 publishers. Camera and screen have another 256, so they take no place from voice. A new seat replaces the member's earlier one in the step that records its lease, so a refused admission ends nothing. Reviews check up to 64 seats per batch. A batch without an answer is asked about again, after the others, until five seconds are over, and only then do its seats end.
 
 Run a single authority gateway per community. With two gateways, the other gateway learns a right was lost at the seat's next renewal. A grant expires within 60 seconds of the start of its authorization, including when a worker answer is delayed. After a worker disconnect, the gateway ends its leases and waits 95 seconds before taking new voice decisions. The same wait applies at startup and covers the worker budget, MongoDB's default transaction lifetime and its cleanup interval.
 

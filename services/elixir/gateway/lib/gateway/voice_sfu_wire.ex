@@ -189,7 +189,7 @@ defmodule Intercord.Gateway.VoiceSfuWire do
   defp grant?(grant),
     do:
       is_binary(grant) and byte_size(grant) <= @max_grant and
-        Regex.match?(~r/\Aicvg2\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{86}\z/, grant)
+        Regex.match?(~r/\Aicvg[23]\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{86}\z/, grant)
 
   defp sdp?(sdp),
     do: is_binary(sdp) and byte_size(sdp) in 1..@max_sdp and Regex.match?(~r/\A[\r\n\x20-\x7E]+\z/, sdp)

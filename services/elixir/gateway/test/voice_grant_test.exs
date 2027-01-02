@@ -226,6 +226,85 @@ defmodule Intercord.Gateway.VoiceGrantTest do
     end
   end
 
+  test "a picture has its own format, which never passes for voice", %{config: config, lease: lease, public: public} do
+    picture = Map.merge(lease, %{seat: "send", source: "camera"})
+    assert {:ok, %{grant: grant, seat: "send"}} = VoiceGrant.issue(config, picture, 1_000)
+    assert {:ok, fields} = VoiceGrant.verify(public, grant, 1_001)
+    {:ok, %{grant: voice}} = VoiceGrant.issue(config, lease, 1_000)
+    {:ok, voice_fields} = VoiceGrant.verify(public, voice, 1_001)
+
+    assert fields == Map.merge(voice_fields, %{"version" => 3, "seat" => "send", "source" => "camera"})
+    assert "icvg3." <> picture_rest = grant
+    assert "icvg2." <> voice_rest = voice
+    assert VoiceGrant.verify(public, "icvg2." <> picture_rest, 1_001) == {:error, :invalid}
+    assert VoiceGrant.verify(public, "icvg3." <> voice_rest, 1_001) == {:error, :invalid}
+
+    for {seat, source} <- [{"send", "screen"}, {"watch", "camera"}, {"watch", "screen"}] do
+      assert {:ok, %{grant: grant}} = VoiceGrant.issue(config, %{picture | seat: seat, source: source}, 1_000)
+      assert {:ok, %{"seat" => ^seat, "source" => ^source}} = VoiceGrant.verify(public, grant, 1_001)
+    end
+
+    for bad <- [
+          %{picture | source: "voice"},
+          %{picture | source: nil},
+          %{picture | seat: "publish"},
+          %{picture | seat: "listen"},
+          %{lease | seat: "send"},
+          %{lease | seat: "watch"}
+        ],
+        do: assert(VoiceGrant.issue(config, bad, 1_000) == {:error, :invalid})
+
+    # Correctly signed, but a mixture of the two.
+    {public, private} = :crypto.generate_key(:eddsa, :ed25519)
+
+    sign = fn prefix, claims ->
+      signed = prefix <> Base.url_encode64(Jason.encode!(claims), padding: false)
+      signed <> "." <> Base.url_encode64(:crypto.sign(:eddsa, :none, signed, [private, :ed25519]), padding: false)
+    end
+
+    assert {:ok, ^fields} = VoiceGrant.verify(public, sign.("icvg3.", fields), 1_001)
+    assert {:ok, ^voice_fields} = VoiceGrant.verify(public, sign.("icvg2.", voice_fields), 1_001)
+
+    for {prefix, claims} <- [
+          {"icvg2.", fields},
+          {"icvg3.", voice_fields},
+          {"icvg4.", fields},
+          {"icvg3.", %{fields | "version" => 2}},
+          {"icvg2.", %{voice_fields | "version" => 3}},
+          {"icvg2.", Map.put(voice_fields, "source", "camera")},
+          {"icvg2.", %{voice_fields | "seat" => "send"}},
+          {"icvg3.", Map.delete(fields, "source")},
+          {"icvg3.", %{fields | "source" => "microphone"}},
+          {"icvg3.", %{fields | "source" => nil}},
+          {"icvg3.", %{fields | "seat" => "publish"}},
+          {"icvg3.", Map.put(fields, "extra", true)}
+        ],
+        do: assert(VoiceGrant.verify(public, sign.(prefix, claims), 1_001) == {:error, :invalid})
+  end
+
+  # The SFU verifies the same file.
+  test "signs exactly the picture grant that the SFU's tests accept" do
+    path = Path.expand("../../../sfu/tests/fixtures/elixir_picture_grant.json", __DIR__)
+    %{"claims" => claims} = vector = path |> File.read!() |> Jason.decode!()
+    config = %{origin: vector["origin"], community: vector["community"], key: String.duplicate(<<7>>, 32)}
+
+    lease = %{
+      member: claims["member"],
+      generation: claims["generation"],
+      session: String.duplicate("05", 32),
+      seat_id: claims["seat_id"],
+      channel: claims["channel_id"],
+      seat: claims["seat"],
+      source: claims["source"],
+      expires_at: claims["expires_at"]
+    }
+
+    assert Base.url_encode64(VoiceGrant.public_key(config), padding: false) == vector["public_key"]
+    assert {:ok, %{grant: grant}} = VoiceGrant.issue(config, lease, claims["issued_at"])
+    assert grant == vector["grant"]
+    assert {:ok, ^claims} = VoiceGrant.verify(VoiceGrant.public_key(config), grant, claims["issued_at"])
+  end
+
   test "rejects a grant outside its lifetime and never outlives the lease", %{
     config: config,
     lease: lease,
