@@ -2,7 +2,7 @@
 
 Voice traffic reaches the SFU only through a TURN relay on the same host. This page is for the operator who runs that relay. It covers coturn, the private link behind it and the credentials that the gateway issues.
 
-**Voice does not work yet.** No gateway route hands out these credentials, and the SFU and the client audio are separate, unfinished parts of the [voice contract](voice-chat.md).
+**Voice does not work yet.** The gateway hands out these credentials on its voice socket, but the app has no button for a call. The [voice contract](voice-chat.md) lists what is missing.
 
 **You decide whether and when to deploy this.** Nothing in Intercord opens a port, creates a DNS record, requests a certificate or starts the relay for you. Do none of that before a release says that voice is ready.
 
@@ -111,7 +111,7 @@ The relay refuses to start if a setting, the secret or the certificate is missin
 INTERCORD_TURN_URLS=turn:turn.example.org:3478?transport=udp,turn:turn.example.org:3478?transport=tcp,turns:turn.example.org:5349?transport=tcp
 ```
 
-Each URL needs its port and transport. The secret file must have mode `0400` and must not be a symbolic link. If a setting is missing or wrong, voice stays off and the rest of the gateway keeps working.
+Each URL needs its port and transport. The secret file must have mode `0400` and must not be a symbolic link. The gateway also needs `INTERCORD_SFU_SOCKET`, the path of the [SFU's socket](sfu-protocol.md). If one of the three is missing or wrong, voice stays off, the gateway says so once in its log, and the rest of it keeps working.
 
 ## Certificate
 

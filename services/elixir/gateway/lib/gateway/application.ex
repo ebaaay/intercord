@@ -1,5 +1,6 @@
 defmodule Intercord.Gateway.Application do
   use Application
+  require Logger
 
   alias Intercord.Gateway.{Endpoint, LabStore, LiveFeed, LiveFrames, MemberConfig, MemberStore, NoticeTurns, ReadFeed, Retro, UnreadFeed, WebSocketFile}
 
@@ -54,7 +55,7 @@ defmodule Intercord.Gateway.Application do
       LiveFrames,
       LiveFeed,
       Endpoint
-    ] ++ voice_sfu(config) ++ [
+    ] ++ voice(config) ++ [
       # Last, so that their end takes nothing above down. LinkPreviews uses
       # Thumbnails and starts again with it.
       {Intercord.Gateway.Thumbnails,
@@ -67,6 +68,19 @@ defmodule Intercord.Gateway.Application do
 
   # Its end takes down the thumbnails and link previews only. If they came first,
   # their end would cost every seat in a call.
+  # If the lease process or the connection to the SFU ends, the calls start again after
+  # them. Without a whole configuration voice stays off and everything else works.
+  @doc false
+  def voice(%{voice_enabled: true, turn: {:ok, turn}} = config),
+    do: voice_sfu(config) ++ [{Intercord.Gateway.VoiceCalls, config: Map.take(config, [:origin, :community, :key]), turn: turn}]
+
+  def voice(config) do
+    unless config.sfu_socket == nil and config.turn == {:off, :unset},
+      do: Logger.warning("Voice is off. It needs INTERCORD_SFU_SOCKET and valid INTERCORD_TURN settings")
+
+    voice_sfu(config)
+  end
+
   defp voice_sfu(%{sfu_socket: nil}), do: []
 
   defp voice_sfu(config),

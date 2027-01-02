@@ -21,10 +21,7 @@ defmodule Intercord.Gateway.MemberCommunityTest do
   # needs no session and has its own test.
   @routes [
     {:get, "/channels/live"},
-    {:post, "/voice/admit"},
-    {:post, "/voice/grant"},
-    {:post, "/voice/renew"},
-    {:delete, "/voice/lease"},
+    {:get, "/voice/live"},
     {:post, "/membership/resume"},
     {:post, "/membership/join"},
     {:delete, "/membership/session"},

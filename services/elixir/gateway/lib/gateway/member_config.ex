@@ -1,7 +1,7 @@
 defmodule Intercord.Gateway.MemberConfig do
   @moduledoc "Operator-only profile for the single-community member gateway."
 
-  alias Intercord.Gateway.MembershipAdmission
+  alias Intercord.Gateway.{MembershipAdmission, VoiceTurn}
 
   @derive {Inspect, only: [:origin, :community, :slug, :old_slugs, :issuer]}
   defstruct [
@@ -15,7 +15,11 @@ defmodule Intercord.Gateway.MemberConfig do
     :executable,
     :media_socket,
     :unfurl_socket,
-    :sfu_socket
+    :sfu_socket,
+    # What `VoiceTurn.load/1` says.
+    turn: {:off, :unset},
+    # Members can call each other only if the operator has set up both services.
+    voice_enabled: false
   ]
 
   @legacy_slug "retro"
@@ -80,6 +84,8 @@ defmodule Intercord.Gateway.MemberConfig do
          {:ok, <<public::binary-size(32)>>} <- key(env.("INTERCORD_ID_PUBLIC_KEY_FILE")),
          {:ok, <<key::binary-size(32)>>} <- private_key(env.("INTERCORD_MEMBER_KEY_FILE")),
          true <- key != public and key != <<0::256>> and public != <<0::256>> do
+      turn = VoiceTurn.load(env)
+
       %__MODULE__{
         origin: origin,
         community: community,
@@ -91,7 +97,9 @@ defmodule Intercord.Gateway.MemberConfig do
         executable: executable,
         media_socket: media_socket,
         unfurl_socket: unfurl_socket,
-        sfu_socket: sfu_socket
+        sfu_socket: sfu_socket,
+        turn: turn,
+        voice_enabled: sfu_socket != nil and match?({:ok, _}, turn)
       }
     else
       _ -> invalid!()

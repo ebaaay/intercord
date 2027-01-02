@@ -77,10 +77,10 @@ async function standIns(answer = () => {}, pair = { cert, key }) {
     };
 }
 
-// Open the connection for live changes. Returns the socket or the refusal.
-async function openLive(from) {
+// Open the connection for live changes, or the one of a call. Returns the socket or the refusal.
+async function openLive(from, feature = "channels") {
     const outgoing = request({
-        host: "127.0.0.1", port: web, path: "/v1/communities/" + id + "/channels/live", agent: false,
+        host: "127.0.0.1", port: web, path: "/v1/communities/" + id + "/" + feature + "/live", agent: false,
         headers: { host: community, "x-forwarded-proto": "https", "cf-connecting-ip": from, connection: "upgrade", upgrade: "websocket" }
     }).end();
     const [{ statusCode, socket }] = await Promise.race([once(outgoing, "upgrade"), once(outgoing, "response")]);
@@ -405,6 +405,11 @@ const steps = {
             // The limit for requests a second may refuse some of them earlier.
             assert.ok(open.length - refused <= most && open.length - refused >= most - 5, path + ": " + refused + " of " + open.length + " refused");
         }
+        // A call has such a connection as well.
+        const signals = await openLive("203.0.113.34", "voice");
+        assert.equal(typeof signals, "object", "the voice socket was not upgraded: " + signals);
+        assert.equal(s.seen.at(-1), "community upgrade /v1/communities/" + id + "/voice/live");
+        signals.destroy();
         // They have no request body, whatever a client announces.
         for (const [index, path] of ["/v1/communities/" + id + "/channels/live", stream].entries()) {
             for (const [part, length] of ["Content-Length: 9000", "Transfer-Encoding: chunked"].entries()) {

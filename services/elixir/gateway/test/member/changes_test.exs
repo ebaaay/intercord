@@ -61,11 +61,7 @@ defmodule Intercord.Gateway.Member.ChangesTest do
     {"DELETE", {:community, "/channels/:id/messages/:id/reactions/:id/@me"}, :keeps_voice},
     {"DELETE", {:community, "/channels/:id/messages/:id/reactions/:id/:id"}, :keeps_voice},
     {"DELETE", {:community, "/channels/:id/messages/:id/reactions/:id"}, :keeps_voice},
-    {"DELETE", {:community, "/channels/:id/messages/:id/reactions"}, :keeps_voice},
-    {"POST", {:community, "/voice/admit"}, :keeps_voice},
-    {"POST", {:community, "/voice/grant"}, :keeps_voice},
-    {"POST", {:community, "/voice/renew"}, :keeps_voice},
-    {"DELETE", {:community, "/voice/lease"}, :keeps_voice}
+    {"DELETE", {:community, "/channels/:id/messages/:id/reactions"}, :keeps_voice}
   ]
 
   # Found by their behaviour, so a new feature file cannot be left out.

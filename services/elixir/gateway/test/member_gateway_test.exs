@@ -1006,6 +1006,27 @@ defmodule Intercord.Gateway.MemberGatewayTest do
     assert profile.sfu_socket == nil
     sfu = Map.put(env, "INTERCORD_SFU_SOCKET", "/run/intercord-sfu/control.sock")
     assert MemberConfig.load!(&Map.get(sfu, &1)).sfu_socket == "/run/intercord-sfu/control.sock"
+    # Voice needs both services. Half of them, or a mistake, leaves it off.
+    turn_file = Path.join(dir, "turn-secret")
+    File.write!(turn_file, String.duplicate("a", 64))
+    File.chmod!(turn_file, 0o400)
+    turn = %{"INTERCORD_TURN_URLS" => "turn:turn.example.org:3478?transport=udp", "INTERCORD_TURN_SECRET_FILE" => turn_file}
+    both = Map.merge(sfu, turn)
+    half = [env, sfu, Map.merge(env, turn), Map.delete(both, "INTERCORD_TURN_URLS"), %{both | "INTERCORD_TURN_URLS" => "turn:wrong"}]
+
+    for {settings, on?} <- [{both, true} | Enum.map(half, &{&1, false})] do
+      profile = MemberConfig.load!(&Map.get(settings, &1))
+      assert profile.voice_enabled == on?
+      refute inspect(profile) =~ String.duplicate("a", 64)
+      {children, log} = ExUnit.CaptureLog.with_log(fn -> Intercord.Gateway.Application.voice(profile) end)
+      calls = for {module, _} <- children, do: module
+      sfu? = is_map_key(settings, "INTERCORD_SFU_SOCKET")
+      expected = if(sfu?, do: [Intercord.Gateway.VoiceSfu], else: []) ++ if(on?, do: [Intercord.Gateway.VoiceCalls], else: [])
+      assert calls == expected
+      assert log =~ "Voice is off" == (not on? and settings != env)
+      refute log =~ "wrong"
+    end
+
     # An incomplete deployment must not start the public demo.
     assert_raise RuntimeError, fn ->
       MemberConfig.load!(&Map.get(%{"INTERCORD_SFU_SOCKET" => "/run/sfu.sock"}, &1))

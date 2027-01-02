@@ -55,13 +55,13 @@ The SFU receives only a short-lived audience-bound room grant. It never receives
 
 The voice signaling endpoint is the WebSocket `/v1/communities/{id}/voice/live`. It is separate from `/v1/channels/{id}/live`. The existing channel socket remains content-free catalog invalidation and must not carry SDP, ICE, room controls or media secrets.
 
-Each message is one JSON object in one WebSocket text frame. Two strict decoders check it: `apps/vencord/plugin/voiceSignal.ts` for the client and `Intercord.Gateway.VoiceSignal` for the gateway. `packages/protocol/voice-signal-vectors.json` holds the frames that both test suites run. The decoders check wire shape only. They do not admit a member, issue a lease or select an SFU, and no socket uses them yet.
+Each message is one JSON object in one WebSocket text frame. Two strict decoders check it: `apps/vencord/plugin/voiceSignal.ts` for the client and `Intercord.Gateway.VoiceSignal` for the gateway. `packages/protocol/voice-signal-vectors.json` holds the frames that both test suites run. The decoders check wire shape only. They do not admit a member, issue a lease or select an SFU. `Intercord.Gateway.VoiceSocket` is the gateway's side of the connection.
 
 This section covers the client and the gateway. The protocol between the gateway and the SFU is separate.
 
 ### The connection
 
-A call uses only this endpoint. The client's main process opens the socket with the member bearer in the `Authorization` header, never in the URL and never in a message. The first message is `join`. One connection carries one seat, so a second `join` is refused. A seat can outlive its connection for a short time, as [Resuming](#resuming) describes. The gateway also refuses every other message before it has sent `ready`. The client keeps mute changes until then, and closes the socket to give up a pending `join`.
+A call uses only this endpoint. The client's main process opens the socket with the member bearer in the `Authorization` header, never in the URL and never in a message. The gateway asks the worker about the bearer before it opens the socket, so a refusal is an HTTP status: 401, 403, or 503 if the worker cannot be reached. A host without voice answers 404. The first message is `join`. One connection carries one seat, so a second `join` is refused. A seat can outlive its connection for a short time, as [Resuming](#resuming) describes. The gateway also refuses every other message before it has sent `ready`. The client keeps mute changes until then, and closes the socket to give up a pending `join`.
 
 A member has at most one voice seat in a community, in one channel. `takeover` in `join` says what may happen to an earlier seat:
 
@@ -240,7 +240,11 @@ The voice socket must enforce these. The decoders cannot, because they see one m
 
 Passing a limit closes the seat as `protocol`, except for the two budgets of `join` messages. Too many fresh joins give `unavailable`. Too many resumes close only the new socket while the seat still runs, as [Resuming](#resuming) describes. The client waits longer than the gateway requires, so that network delay does not cause this.
 
-The gateway merges updates that come faster. A merged `participants` has only the last state of each member, in `set` or in `left`. `speaking` has only the newest list. For a slow connection the gateway holds at most one waiting update of each kind. It closes the connection when an update has waited for 2 seconds.
+The gateway merges updates that come faster. A merged `participants` has only the last state of each member, in `set` or in `left`. `speaking` has only the newest list. For a slow connection the gateway holds at most one waiting update of each kind. It closes the connection when an update has waited for 2 seconds. That is a lost socket, so the client can resume.
+
+The SFU takes the offers of all members over one connection. At most 8 are there at a time, and the others wait in the gateway in their order.
+
+Pings and pongs have a budget of their own, with the same numbers as the messages. A member who opens sockets too often, counted together with the channel sockets, gets the close code 4008.
 
 ### Size limits
 
@@ -251,7 +255,7 @@ The gateway merges updates that come faster. A merged `participants` has only th
 | `sdp_mid` | 256 | |
 | Whole message | 61440 | Twice the description limit, because JSON escaping at most doubles it, and 1024 for the other fields |
 
-The voice socket must refuse larger input before it reaches the decoder. In Bandit this takes three upgrade options: `max_frame_size: 61_448`, `max_fragmented_message_size: 61_440` and `compress: false`. The first one counts the 8-byte frame header, so 61440 there would refuse a valid message. It checks single frames only. Without the second one, a message split into fragments could reach 8 MB.
+The voice socket must refuse larger input before it reaches the decoder. In Bandit this takes three upgrade options: `max_frame_size: 61_448`, `max_fragmented_message_size: 61_440` and `compress: false`. The first one counts the 8-byte frame header, so 61440 there would refuse a valid message. It checks single frames only. Without the second one, a message split into fragments could reach 8 MB. Larger input closes the socket with code 1009 and without a `closed` message, and ends the seat.
 
 Desktop Chrome 159 made offers of 16.5 KB with one bundled transport and 18.6 KB without. Each receive slot took about 940 bytes. These offers had one local candidate for each transport. Relay candidates and later header extensions use the remaining room. The old limit of 16384 bytes was too small for 16 slots.
 
@@ -262,8 +266,6 @@ Voice channels are now accepted by the durable role aggregate and projected with
 Both admission and renewal send the worker one `voice_admit` command. It checks the exact active membership generation, timeout, channel kind, visibility and permission bits in one transaction and answers with that generation. The gateway never combines two worker replies. Each lease is bound to the sign-in, through all its bearers, and to the community, member generation, channel and requested seat. It expires after one minute, or with the member session if that is sooner. A renewal that finds another member or generation ends the lease.
 
 The gateway uses a lease to sign a short-lived Ed25519 room grant addressed to `intercord-sfu`. The grant expires with its lease and contains no member bearer, session digest, lease token or host admission secret.
-
-The HTTP routes `/v1/communities/{id}/voice/admit`, `/voice/renew`, `/voice/grant` and `/voice/lease` came before the socket. They are not part of a call and will be removed with it. New code must not use them.
 
 ### Room grant
 
@@ -298,7 +300,7 @@ A signed grant cannot be recalled, so the SFU must be told which seats have ende
 | Leaving the voice channel | That seat, reason `leave` |
 | A new seat of the same member | The earlier seat, reason `replaced` |
 | Logout | Every seat of the session, reason `session` |
-| Denied renewal | That seat, reason `denied` |
+| Denied renewal, a refused message, a passed limit, or a client that did not come back | That seat, reason `leave` |
 | Lease or session expiry | That seat, reason `expired`, sent when it expires |
 | Kick, ban, timeout, change of roles, channels or owner, or a member leaving the community | Seats that fail the authority review, reason `authority` |
 
@@ -323,9 +325,9 @@ An admission reserves its place before the worker is asked. A revocation that ha
 
 These parts are still open:
 
-- `Intercord.Gateway.VoiceSfu` passes each cancellation to the SFU, and its `settled/1` waits for the acknowledgement. The routes do not wait for it yet. The voice socket must add that before a kick or timeout can report success under the rule above.
-- `Intercord.Gateway.VoiceCalls` keeps the rooms: who has which seat, its flags, grants and slots, whom each client sees, who speaks and why a seat ends. Nothing starts it yet. The signaling socket, its route and its other limits are still missing.
-- Voice is off: no setting turns it on, and the voice routes answer 404. The release step adds the setting.
+- `Intercord.Gateway.VoiceSfu` passes each cancellation to the SFU, and its `settled/1` waits for the acknowledgement. The routes that end seats do not wait for it yet. That comes before a release, so that a kick or timeout reports success under the rule above.
+- Voice is off unless the operator has set `INTERCORD_SFU_SOCKET` and both [TURN settings](voice-turn.md#gateway-settings). Then the socket works, but the host does not advertise `voiceChat` yet, so no client uses it. The release step adds that.
+- A kick ends the seat after the review, which can take up to five seconds. Ending that member's seat first is the next step.
 - A worker can commit a change after the gateway's five-second limit, when the seats were already ended. While such a change is open, a worker that knows deadlines gives and renews no seat, or for 90 seconds if it never learns the result. A seat can still slip in through a second worker, after a worker restart, or if MongoDB is stuck for longer than that. It is then noticed only at its next renewal, within one minute.
 - A change made without this gateway, such as by a second gateway or directly in the database, is noticed at the next renewal, within one minute.
 
