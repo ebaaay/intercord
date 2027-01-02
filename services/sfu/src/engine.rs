@@ -187,6 +187,10 @@ impl Engine {
             .verify(community, &open.channel, &open.grant, now)
             .ok_or(Refusal::Grant)?;
         let binding = grant.binding;
+        // The engine cannot pass a camera or screen on yet.
+        if binding.role.is_picture() {
+            return Err(Refusal::Grant);
+        }
         if self.find(binding.seat_id).is_some()
             || self
                 .ended

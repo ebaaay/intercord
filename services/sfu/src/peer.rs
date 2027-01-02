@@ -23,6 +23,8 @@ use crate::slots::Rewritten;
 /// never forgets either. An admitted client could use that to fill the memory.
 const MAX_SOURCES: usize = 8;
 const MAX_SSRCS: usize = 16;
+/// Packets that a viewer can ask for again. All viewers share the payloads.
+const RESENDS: usize = 256;
 /// Far more than one datagram or timeout can produce.
 const MAX_OUTPUTS: usize = 1_024;
 
@@ -48,11 +50,13 @@ impl Net {
 
 pub struct Peer {
     rtc: Rtc,
-    opus: Pt,
-    /// The sections of the slots, in order.
+    /// The payload type of Opus or VP8.
+    codec: Pt,
+    /// The sections of the slots, in order. A picture has one section.
     slots: Vec<Mid>,
     sources: Vec<SocketAddr>,
     ssrcs: Vec<u32>,
+    video: bool,
     secured: bool,
     reachable: bool,
     failed: bool,
@@ -78,6 +82,13 @@ impl Peer {
                 .set_ice_lite(true)
                 .set_rtp_mode(true)
                 .clear_codecs();
+            if role.is_picture() {
+                config.codec_config().enable_vp8(true);
+                config = config.set_send_buffer_video(RESENDS);
+                let mut rtc = config.build(now);
+                rtc.add_local_candidate(Candidate::host(local, "udp").ok()?)?;
+                return Some(rtc);
+            }
             // Asks browsers to send almost nothing while nobody speaks.
             let silence = FormatParams {
                 min_p_time: Some(10),
@@ -97,16 +108,14 @@ impl Peer {
             rtc.add_local_candidate(Candidate::host(local, "udp").ok()?)?;
             Some(rtc)
         })??;
-        let (answer, opus) = negotiate(&mut rtc, plan, role)?;
+        let (answer, codec) = negotiate(&mut rtc, plan, role)?;
         let peer = Self {
             rtc,
-            opus,
-            slots: plan.mids[1..]
-                .iter()
-                .map(|m| Mid::from(m.as_str()))
-                .collect(),
+            codec,
+            slots: slots(plan, role).collect(),
             sources: Vec::new(),
             ssrcs: Vec::new(),
+            video: role.is_picture(),
             secured: false,
             reachable: false,
             failed: false,
@@ -121,14 +130,13 @@ impl Peer {
     /// has new credentials. Otherwise the connection stays as it is.
     /// A failure may leave half of it applied, so it ends the peer.
     pub fn restart(&mut self, plan: &Plan, role: Role, now: Instant) -> Option<String> {
-        let kept = plan.mids[1..].iter().map(|m| Mid::from(m.as_str()));
-        if self.failed || !kept.eq(self.slots.iter().copied()) {
+        if self.failed || !slots(plan, role).eq(self.slots.iter().copied()) {
             return None;
         }
         let before = self.credentials();
         let answer = negotiate(&mut self.rtc, plan, role);
         match answer {
-            Some((answer, opus)) if opus == self.opus => {
+            Some((answer, codec)) if codec == self.codec => {
                 let made = self.credentials();
                 self.next = now;
                 if made == before {
@@ -193,7 +201,7 @@ impl Peer {
         !self.failed && guard(|| self.rtc.accepts(input)).unwrap_or(false)
     }
 
-    /// Take a datagram that this peer accepts, and return its audio.
+    /// Take a datagram that this peer accepts, and return its media.
     pub fn receive(
         &mut self,
         input: Input<'_>,
@@ -227,20 +235,22 @@ impl Peer {
         if self.failed {
             return;
         }
-        // Only these two describe the audio. The rest belong to one hop.
+        // Only these describe the media. The rest belong to one hop.
         let extensions = ExtensionValues {
             audio_level: packet.header.ext_vals.audio_level,
             voice_activity: packet.header.ext_vals.voice_activity,
+            video_orientation: packet.header.ext_vals.video_orientation,
             ..Default::default()
         };
         let rtp = RtpWrite::new(
-            self.opus,
+            self.codec,
             position.seq.into(),
             position.time,
             now,
             packet.payload.clone(),
         )
         .marker(position.start || packet.header.marker)
+        .nackable(self.video)
         .ext_vals(extensions);
         let mid = self.slots[slot];
         let written = guard(|| {
@@ -322,37 +332,48 @@ fn credentials() -> Option<IceCreds> {
     })
 }
 
+/// For voice, the first section only sends to the SFU and is no slot.
+fn slots(plan: &Plan, role: Role) -> impl Iterator<Item = Mid> {
+    let first = usize::from(!role.is_picture());
+    plan.mids[first..].iter().map(|mid| Mid::from(mid.as_str()))
+}
+
 /// Let str0m answer, then check what it negotiated rather than what the text
-/// seemed to say. Returns the answer and the payload type of Opus.
+/// seemed to say. Returns the answer and the payload type of the one codec.
 fn negotiate(rtc: &mut Rtc, plan: &Plan, role: Role) -> Option<(String, Pt)> {
     guard(|| {
         let offer = SdpOffer::from_sdp_string(&plan.sdp).ok()?;
         let answer = rtc.sdp_api().accept_offer(offer).ok()?;
 
-        let mut opus = None;
+        let (kind, codec) = if role.is_picture() {
+            (MediaKind::Video, Codec::Vp8)
+        } else {
+            (MediaKind::Audio, Codec::Opus)
+        };
+        let mut pt = None;
         for (index, mid) in plan.mids.iter().enumerate() {
             let expected = match (index, role) {
-                (0, Role::Publish) => Direction::RecvOnly,
+                (0, Role::Publish | Role::Send(_)) => Direction::RecvOnly,
                 (0, Role::Listen) => Direction::Inactive,
                 _ => Direction::SendOnly,
             };
             let mid = Mid::from(mid.as_str());
             let media = rtc.media(mid)?;
-            if media.kind() != MediaKind::Audio || media.direction() != expected {
+            if media.kind() != kind || media.direction() != expected {
                 return None;
             }
             let agreed = *media.remote_pts().first()?;
-            if *opus.get_or_insert(agreed) != agreed {
+            if *pt.get_or_insert(agreed) != agreed {
                 return None;
             }
-            if index > 0 {
+            if expected == Direction::SendOnly {
                 rtc.direct_api().stream_tx_by_mid(mid, None)?;
             }
         }
-        let opus = opus?;
+        let pt = pt?;
         rtc.codec_config()
-            .find(|params| params.pt() == opus && params.spec().codec == Codec::Opus)?;
-        Some((answer.to_sdp_string(), opus))
+            .find(|params| params.pt() == pt && params.spec().codec == codec)?;
+        Some((answer.to_sdp_string(), pt))
     })?
 }
 
@@ -401,10 +422,13 @@ fn rtp_ssrc(bytes: &[u8]) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::grant::Source;
     use crate::offer;
 
     const PUBLISH: &str = include_str!("../tests/fixtures/chromium_publish.sdp");
     const LISTEN: &str = include_str!("../tests/fixtures/chromium_listen.sdp");
+    const SEND: &str = include_str!("../tests/fixtures/chromium_picture_send.sdp");
+    const WATCH: &str = include_str!("../tests/fixtures/chromium_picture_watch.sdp");
 
     fn open(offer: &str, role: Role) -> Option<(Peer, String)> {
         let plan = offer::check(offer, role).unwrap();
@@ -444,6 +468,35 @@ mod tests {
 
         let no_opus = PUBLISH.replace("opus/48000/2", "speex/48000/2");
         assert!(open(&no_opus, Role::Publish).is_none());
+    }
+
+    #[test]
+    fn answers_a_picture_from_chromium_with_vp8_alone() {
+        let (send, watch) = (Role::Send(Source::Camera), Role::Watch(Source::Camera));
+        for (offer, role, direction) in [(SEND, send, "a=recvonly"), (WATCH, watch, "a=sendonly")] {
+            let (mut peer, answer) = open(offer, role).unwrap();
+            assert_eq!(answer.matches("m=video").count(), 1);
+            assert!(answer.contains(direction) && answer.contains("a=ice-lite"));
+            assert!(answer.contains("VP8/90000") && answer.contains("rtx/90000"));
+            for other in ["VP9", "H264", "AV1"] {
+                assert!(offer.contains(other) && !answer.contains(other), "{other}");
+            }
+            assert!(
+                answer.contains("nack pli"),
+                "viewers may ask for key frames"
+            );
+
+            // An ICE restart keeps the section.
+            let old = offer.lines().find(|line| line.starts_with("a=ice-ufrag:"));
+            let restart = offer.replace(old.unwrap(), "a=ice-ufrag:abcd");
+            let plan = offer::check(&restart, role).unwrap();
+            assert!(peer.restart(&plan, role, Instant::now()).is_some());
+            let plan = offer::check(&restart.replace("a=mid:0", "a=mid:7"), role).unwrap();
+            assert!(peer.restart(&plan, role, Instant::now()).is_none());
+
+            let no_vp8 = offer.replace("VP8/90000", "VP7/90000");
+            assert!(open(&no_vp8, role).is_none());
+        }
     }
 
     #[test]

@@ -1,16 +1,17 @@
 //! Checks an SDP offer before str0m parses it.
 //!
-//! Every offer has the same shape: audio only, first the section that sends
-//! and then the receive slots. Nothing else reaches the SDP parser.
+//! Every offer for voice has the same shape: audio only, first the section that
+//! sends and then the receive slots. One for a camera or screen has a single video
+//! section. Nothing else reaches the SDP parser.
 
-use crate::contract::{MAX_SDP, SECTIONS};
+use crate::contract::{MAX_PICTURE_SDP, MAX_SDP, SECTIONS};
 use crate::grant::Role;
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Plan {
     /// The offer with only the lines this SFU needs.
     pub sdp: String,
-    /// The `mid` of each section. Slot `n` is section `n + 1`.
+    /// The `mid` of each section. For voice, slot `n` is section `n + 1`.
     pub mids: Vec<String>,
 }
 
@@ -37,7 +38,12 @@ const ATTRIBUTES: [&str; 13] = [
 ];
 
 pub fn check(sdp: &str, role: Role) -> Option<Plan> {
-    if sdp.len() > MAX_SDP
+    let (most, expected, kind) = if role.is_picture() {
+        (MAX_PICTURE_SDP, 1, "m=video ")
+    } else {
+        (MAX_SDP, SECTIONS, "m=audio ")
+    };
+    if sdp.len() > most
         || !sdp
             .bytes()
             .all(|b| matches!(b, b'\r' | b'\n' | b' '..=b'~'))
@@ -46,7 +52,7 @@ pub fn check(sdp: &str, role: Role) -> Option<Plan> {
     }
 
     let mut kept = String::with_capacity(sdp.len());
-    let mut mids: Vec<String> = Vec::with_capacity(SECTIONS);
+    let mut mids: Vec<String> = Vec::with_capacity(expected);
     let mut sections = 0;
     let mut directions = 0;
     for line in sdp.lines() {
@@ -55,10 +61,9 @@ pub fn check(sdp: &str, role: Role) -> Option<Plan> {
             return None;
         }
         if line.starts_with("m=") {
-            // A section without its own mid and direction ends here. Video gets
-            // its own rules when a video grant exists.
+            // A section without its own mid and direction ends here.
             let complete = mids.len() == sections && directions == sections;
-            if !complete || sections == SECTIONS || !line.starts_with("m=audio ") {
+            if !complete || sections == expected || !line.starts_with(kind) {
                 return None;
             }
             sections += 1;
@@ -76,7 +81,7 @@ pub fn check(sdp: &str, role: Role) -> Option<Plan> {
                 }
                 "sendonly" | "recvonly" | "sendrecv" | "inactive" => {
                     let expected = match (directions, role) {
-                        (0, Role::Publish) => "sendonly",
+                        (0, Role::Publish | Role::Send(_)) => "sendonly",
                         (0, Role::Listen) => "inactive",
                         _ => "recvonly",
                     };
@@ -97,7 +102,7 @@ pub fn check(sdp: &str, role: Role) -> Option<Plan> {
         kept.push_str(line);
         kept.push_str("\r\n");
     }
-    let complete = [sections, mids.len(), directions] == [SECTIONS; 3];
+    let complete = [sections, mids.len(), directions] == [expected; 3];
     complete.then_some(Plan { sdp: kept, mids })
 }
 
@@ -108,9 +113,12 @@ fn is_mid(mid: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::grant::Source;
 
     const PUBLISH: &str = include_str!("../tests/fixtures/chromium_publish.sdp");
     const LISTEN: &str = include_str!("../tests/fixtures/chromium_listen.sdp");
+    const SEND: &str = include_str!("../tests/fixtures/chromium_picture_send.sdp");
+    const WATCH: &str = include_str!("../tests/fixtures/chromium_picture_watch.sdp");
 
     #[test]
     fn plans_real_chromium_offers_for_their_own_role_only() {
@@ -129,6 +137,39 @@ mod tests {
             );
             assert!(!plan.sdp.contains("ssrc:") && !plan.sdp.contains("msid"));
             assert_eq!(check(offer, other), None);
+        }
+    }
+
+    #[test]
+    fn plans_one_video_section_for_a_picture_and_nothing_more() {
+        let (send, watch) = (Role::Send(Source::Screen), Role::Watch(Source::Camera));
+        for (offer, role, others) in [
+            (SEND, send, [watch, Role::Publish, Role::Listen]),
+            (WATCH, watch, [send, Role::Publish, Role::Listen]),
+        ] {
+            let plan = check(offer, role).unwrap();
+            assert_eq!(plan.mids, ["0"]);
+            assert!(!plan.sdp.contains("ssrc") && !plan.sdp.contains("candidate"));
+            for other in others {
+                assert_eq!(check(offer, other), None, "{other:?}");
+            }
+            let (_, section) = offer.split_once("m=video").unwrap();
+            let second = format!("{offer}m=video{}", section.replace("a=mid:0", "a=mid:1"));
+            let sound = second.replacen("m=video", "m=audio", 1);
+            let large = format!("{offer}a={}\n", "x".repeat(MAX_PICTURE_SDP));
+            let both = offer
+                .replace("a=sendonly", "a=sendrecv")
+                .replace("a=recvonly", "a=sendrecv");
+            for bad in [&second, &sound, &large, &both, PUBLISH, LISTEN] {
+                assert_eq!(check(bad, role), None);
+            }
+        }
+        for role in [send, watch] {
+            assert!(
+                [PUBLISH, LISTEN]
+                    .iter()
+                    .all(|offer| check(offer, role).is_none())
+            );
         }
     }
 

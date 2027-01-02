@@ -7,6 +7,8 @@ pub const SLOTS: usize = 16;
 pub const SECTIONS: usize = 1 + SLOTS;
 /// The session part and each section of an offer, in bytes.
 pub const MAX_SDP: usize = 4_096 + SECTIONS * 1_536;
+/// One video section with every codec of a browser, and the session part.
+pub const MAX_PICTURE_SDP: usize = 16_384;
 /// People in one room, listeners included.
 pub const MAX_ROOM: usize = 64;
 /// People who may speak in one room. A listener has a slot for each of them.

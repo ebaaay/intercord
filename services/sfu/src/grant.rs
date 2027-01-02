@@ -7,6 +7,8 @@ use ed25519_dalek::{Signature, VerifyingKey};
 use serde::{Deserialize, Serialize};
 
 const PREFIX: &str = "icvg2.";
+/// For one camera or screen.
+const PICTURE_PREFIX: &str = "icvg3.";
 const AUDIENCE: &str = "intercord-sfu";
 const MAX_TOKEN: usize = 8_192;
 const MAX_LIFETIME: u64 = 60_000;
@@ -30,9 +32,24 @@ impl fmt::Display for SeatId {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
+pub enum Source {
+    Camera,
+    Screen,
+}
+
+/// What a seat may do. Only the first two are for voice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Role {
     Listen,
     Publish,
+    Send(Source),
+    Watch(Source),
+}
+
+impl Role {
+    pub fn is_picture(self) -> bool {
+        matches!(self, Self::Send(_) | Self::Watch(_))
+    }
 }
 
 /// The one community and room a request is about.
@@ -59,6 +76,15 @@ pub struct Grant {
     pub expires_at: u64,
 }
 
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Seat {
+    Listen,
+    Publish,
+    Send,
+    Watch,
+}
+
 // Decoding also refuses unknown, missing and duplicate claims. The fields are
 // in the sorted order that the gateway encodes, because `verify` compares the
 // encoding of this struct with the signed bytes.
@@ -73,9 +99,11 @@ struct Claims {
     issued_at: u64,
     member: String,
     origin: String,
-    seat: Role,
+    seat: Seat,
     seat_id: String,
     session: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source: Option<Source>,
     version: u8,
 }
 
@@ -89,7 +117,8 @@ pub fn verify(key: &VerifyingKey, room: Room<'_>, token: &str, now: u64) -> Opti
         return None;
     }
     let (signed, signature) = token.rsplit_once('.')?;
-    let payload = signed.strip_prefix(PREFIX)?;
+    let picture = signed.starts_with(PICTURE_PREFIX);
+    let payload = signed.strip_prefix(if picture { PICTURE_PREFIX } else { PREFIX })?;
     let signature: [u8; 64] = decode(signature)?.try_into().ok()?;
     key.verify_strict(signed.as_bytes(), &Signature::from_bytes(&signature))
         .ok()?;
@@ -99,10 +128,17 @@ pub fn verify(key: &VerifyingKey, room: Room<'_>, token: &str, now: u64) -> Opti
     if serde_json::to_vec(&claims).ok()? != payload {
         return None;
     }
+    // The prefix, the version, the seat and the source must all name one kind.
+    let role = match (picture, claims.version, claims.seat, claims.source) {
+        (false, 2, Seat::Listen, None) => Role::Listen,
+        (false, 2, Seat::Publish, None) => Role::Publish,
+        (true, 3, Seat::Send, Some(source)) => Role::Send(source),
+        (true, 3, Seat::Watch, Some(source)) => Role::Watch(source),
+        _ => return None,
+    };
     let seat_id = SeatId::parse(&claims.seat_id)?;
     let lifetime = claims.expires_at.checked_sub(claims.issued_at)?;
-    let valid = claims.version == 2
-        && claims.audience == AUDIENCE
+    let valid = claims.audience == AUDIENCE
         && claims.origin == room.origin
         && claims.community == room.community
         && claims.channel_id == room.channel
@@ -119,7 +155,7 @@ pub fn verify(key: &VerifyingKey, room: Room<'_>, token: &str, now: u64) -> Opti
             member: claims.member,
             generation: claims.generation,
             session: claims.session,
-            role: claims.seat,
+            role,
         },
         issued_at: claims.issued_at,
         expires_at: claims.expires_at,
@@ -201,6 +237,63 @@ mod tests {
         let mut other = room(&vector, "voice");
         other.origin = "https://other.test";
         assert!(verify(&key, other, token, NOW).is_none());
+    }
+
+    #[test]
+    fn a_picture_grant_opens_its_own_source_and_nothing_else() {
+        let vector: Value =
+            serde_json::from_str(include_str!("../tests/fixtures/elixir_picture_grant.json"))
+                .unwrap();
+        let key = parse_key(vector["public_key"].as_str().unwrap()).unwrap();
+        let token = vector["grant"].as_str().unwrap();
+        let grant = verify(&key, room(&vector, "voice"), token, NOW).unwrap();
+        assert!(grant.binding.role == Role::Send(Source::Camera));
+        assert!(verify(&key, room(&vector, "other"), token, NOW).is_none());
+        let renamed = token.replace("icvg3.", "icvg2.");
+        assert!(verify(&key, room(&vector, "voice"), &renamed, NOW).is_none());
+
+        // Everything below is signed correctly.
+        let signer = SigningKey::from_bytes(&[2; 32]);
+        let key = signer.verifying_key();
+        let check = |prefix: &str, claims: &Value| {
+            let token = sign(&signer, prefix, claims.to_string().as_bytes());
+            verify(&key, room(&vector, "voice"), &token, NOW).map(|grant| grant.binding.role)
+        };
+        let with = |changes: Value| {
+            let mut claims = vector["claims"].clone();
+            for (claim, value) in changes.as_object().unwrap() {
+                claims[claim] = value.clone();
+            }
+            claims
+        };
+        for (seat, source, role) in [
+            ("send", "screen", Role::Send(Source::Screen)),
+            ("watch", "camera", Role::Watch(Source::Camera)),
+            ("watch", "screen", Role::Watch(Source::Screen)),
+        ] {
+            let claims = with(json!({"seat": seat, "source": source}));
+            assert!(check(PICTURE_PREFIX, &claims) == Some(role));
+            assert!(check(PREFIX, &claims).is_none());
+        }
+        for changes in [
+            json!({"version": 2}),
+            json!({"seat": "publish"}),
+            json!({"seat": "listen"}),
+            json!({"source": "microphone"}),
+            json!({"source": null}),
+            json!({"extra": 1}),
+        ] {
+            let claims = with(changes);
+            assert!(check(PICTURE_PREFIX, &claims).is_none(), "{claims}");
+        }
+        let mut voice = with(json!({"seat": "publish", "version": 2}));
+        voice.as_object_mut().unwrap().remove("source");
+        assert!(check(PREFIX, &voice) == Some(Role::Publish));
+        assert!(check(PICTURE_PREFIX, &voice).is_none());
+        voice["seat"] = json!("send");
+        assert!(check(PREFIX, &voice).is_none());
+        voice["version"] = json!(3);
+        assert!(check(PICTURE_PREFIX, &voice).is_none(), "no source");
     }
 
     #[test]
