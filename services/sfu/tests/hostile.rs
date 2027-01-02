@@ -9,6 +9,7 @@ use ed25519_dalek::SigningKey;
 use intercord_sfu::config::Limits;
 use intercord_sfu::contract::PACKET_OVERHEAD;
 use serde_json::json;
+use str0m::rtp::{ExtensionValues, RtpWrite};
 use support::*;
 
 #[test]
@@ -312,6 +313,155 @@ fn a_flood_from_one_seat_is_cut_to_its_rate() {
             |_, c| c[1].count(3) >= 20,
         );
     }
+}
+
+/// Voices of two people, a camera of the first, and two viewers of it.
+fn watched(gateway: &mut Gateway) -> Vec<Client> {
+    let people = [1, 2].map(|_| claims("one", "voice", "publish"));
+    let mut clients: Vec<_> = (1..)
+        .zip(&people)
+        .map(|(name, person)| join_with(gateway, name, person))
+        .collect();
+    clients.push(picture(gateway, 11, &people[0], "camera", "send"));
+    for (name, person) in [(21, &people[0]), (22, &people[1])] {
+        clients.push(picture(gateway, name, person, "camera", "watch"));
+    }
+    until(gateway, &mut clients, "the camera", |_, c| {
+        c[3].count(11) >= 10 && c[4].count(11) >= 10 && c[0].count(2) >= 10
+    });
+    clients
+}
+
+/// Every frame that one voice sent from now on has reached the other one in
+/// its turn, while `disturb` runs every two milliseconds for `time`.
+fn voice_stays_clean(
+    gateway: &mut Gateway,
+    clients: &mut [Client],
+    time: Duration,
+    mut disturb: impl FnMut(&mut [Client]),
+) {
+    clients[..2].iter_mut().for_each(|client| client.note = 1);
+    let said = [clients[0].said(), clients[1].said()];
+    let end = Instant::now() + time;
+    while Instant::now() < end {
+        disturb(clients);
+        run(gateway, clients, Duration::from_millis(2));
+    }
+    clients[..2]
+        .iter_mut()
+        .for_each(|client| client.talking = false);
+    run(gateway, clients, Duration::from_millis(200));
+    for (to, from) in [(0, 1), (1, 0)] {
+        let sent = (clients[from].said() - said[from]) as usize;
+        let heard: Vec<_> = clients[to].heard.iter().filter(|h| h.note == 1).collect();
+        assert!(sent > 50, "{sent}");
+        assert_eq!(heard.len(), sent, "every frame");
+        assert!(heard.windows(2).all(|pair| pair[1].seq == pair[0].seq + 1));
+    }
+}
+
+#[test]
+fn a_flood_from_a_camera_is_cut_and_leaves_the_voice_clean() {
+    // As much as the TURN server lets one client send: 360,000 bytes a second,
+    // in many small packets or in large ones.
+    for (size, per_second) in [(60, 3_000.0), (1_100, 330.0)] {
+        let sfu = Sfu::start(Limits::default());
+        let mut gateway = sfu.gateway();
+        let mut clients = watched(&mut gateway);
+        clients[2].talking = false;
+        clients[2].frame = size;
+        clients[2].note = 1;
+        let start = Instant::now();
+        let mut shown = 0;
+        voice_stays_clean(&mut gateway, &mut clients, Duration::from_secs(3), |c| {
+            // By the clock, because a busy machine comes here less often. A long
+            // pause is made up in steps that the socket can hold beside the voices.
+            let due = (start.elapsed().as_secs_f64() * per_second) as usize;
+            let now = due.saturating_sub(shown).min(50);
+            if now > 0 {
+                shown += now;
+                c[2].show(now, false);
+            }
+        });
+        let seconds = 1.0 + start.elapsed().as_secs_f64();
+        let most = (seconds * 150.0).min(seconds * 62_500.0 / size as f64) as usize;
+        for viewer in &clients[3..] {
+            // Only the first packet of a frame names its sender and note here.
+            let seen = viewer.heard.iter().filter(|heard| heard.note == 1).count();
+            assert!(shown > 2 * most, "{shown} were sent");
+            assert!((most / 4..=most + 1).contains(&seen), "{seen} of {most}");
+        }
+    }
+}
+
+#[test]
+fn a_packet_that_no_browser_sends_is_dropped() {
+    let sfu = Sfu::start(Limits::default());
+    let mut gateway = sfu.gateway();
+    let mut clients = watched(&mut gateway);
+    let camera = &mut clients[2];
+    camera.talking = false;
+    let mid = camera.publish.unwrap();
+    let codec = camera.rtc.codec_config().params()[0].pt();
+    let sequence = (camera.said() + 1).into();
+    let mut payload = vec![0x55; 1_900];
+    payload[..4].copy_from_slice(&[0x10, 0, 11, 9]);
+    let packet = RtpWrite::new(codec, sequence, 9, Instant::now(), payload);
+    let mut direct = camera.rtc.direct_api();
+    let stream = direct.stream_tx_by_mid(mid, None).unwrap();
+    stream.write_rtp(packet.ext_vals(ExtensionValues {
+        mid: Some(mid),
+        ..Default::default()
+    }));
+    run(&mut gateway, &mut clients, Duration::from_millis(500));
+    for client in &clients {
+        assert!(!gateway.saw("seat_closed", &client.seat));
+        assert_eq!(client.count_note(11, 9), 0);
+    }
+}
+
+#[test]
+fn viewers_cannot_flood_a_camera_with_requests() {
+    let sfu = Sfu::start(Limits::default());
+    let mut gateway = sfu.gateway();
+    let mut clients = watched(&mut gateway);
+    let before = clients[2].asked.len();
+    let start = Instant::now();
+    voice_stays_clean(&mut gateway, &mut clients, Duration::from_secs(4), |c| {
+        c[3].want_key();
+        c[4].want_key();
+    });
+    let asked = &clients[2].asked[before..];
+    let most = start.elapsed().as_secs() as usize + 2;
+    assert!(
+        (3..=most).contains(&asked.len()),
+        "{} requests",
+        asked.len()
+    );
+    for pair in asked.windows(2) {
+        assert!(pair[1] - pair[0] >= Duration::from_millis(900));
+    }
+    assert!(clients[3].count(11) > 100 && clients[4].count(11) > 100);
+}
+
+#[test]
+fn garbage_from_a_viewer_leaves_the_call_clean() {
+    let sfu = Sfu::start(Limits::default());
+    let mut gateway = sfu.gateway();
+    let mut clients = watched(&mut gateway);
+    let media = sfu.media;
+    voice_stays_clean(&mut gateway, &mut clients, Duration::from_secs(3), |c| {
+        // Looks like RTP, reports, a handshake and a connectivity check.
+        for first in [[128, 96], [128, 206], [22, 254], [0, 1]] {
+            let mut noise = [7; 90];
+            noise[..2].copy_from_slice(&first);
+            c[3].socket.send_to(&noise, media).unwrap();
+        }
+    });
+    let seen = clients[4].count(11);
+    until(&mut gateway, &mut clients, "the camera goes on", |_, c| {
+        c[4].count(11) >= seen + 20
+    });
 }
 
 #[test]

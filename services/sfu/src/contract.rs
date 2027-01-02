@@ -30,10 +30,24 @@ pub const PACKET_OVERHEAD: usize = 52;
 /// The largest datagram from a client. Browsers stay below 1,300 bytes.
 pub const LARGEST_DATAGRAM: usize = 1_500;
 
+/// What one camera may send in a second, as datagrams: 400 kbit/s, and a quarter
+/// more for headers, resent packets and a browser that misses its target.
+pub const CAMERA_BYTES: usize = 62_500;
+pub const CAMERA_PACKETS: usize = 150;
+/// The same for a screen at 1 Mbit/s.
+pub const SCREEN_BYTES: usize = 156_250;
+pub const SCREEN_PACKETS: usize = 300;
+/// Everything else from such a client: reports, requests, checks, the handshake.
+pub const REPORT_BYTES: usize = 25_000;
+pub const REPORT_PACKETS: usize = 100;
+
 // A full room of speakers at their limit must fit, or a few of them could cut
 // off everyone else.
 const _: () = {
     let speaker = SPEAKER_BYTES + SPEAKER_PACKETS * PACKET_OVERHEAD;
     assert!(MAX_PUBLISHERS * speaker <= RELAY_BYTES);
     assert!(SPEAKER_PACKETS <= 200);
+    // A viewer has a relay of its own. str0m resends at most 15% of the total.
+    assert!((SCREEN_BYTES + SCREEN_PACKETS * PACKET_OVERHEAD) * 100 / 85 <= RELAY_BYTES);
+    assert!(CAMERA_BYTES <= SCREEN_BYTES && CAMERA_PACKETS <= SCREEN_PACKETS);
 };

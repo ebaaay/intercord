@@ -1,6 +1,6 @@
 # Gateway to SFU protocol, version 1
 
-`services/sfu` forwards voice audio between the members of a room. The private gateway tells it which seats exist. This document defines that connection and what the SFU guarantees. [Voice chat](voice-chat.md) defines the rest: admission, leases, the grant format and the signaling with clients. Slots, room sizes and the SDP limit come from that signaling. The SFU keeps its copy of those numbers in `services/sfu/src/contract.rs`.
+`services/sfu` forwards voice, cameras and screens between the members of a room. The private gateway tells it which seats exist. This document defines that connection and what the SFU guarantees. [Voice chat](voice-chat.md) defines the rest: admission, leases, the grant format and the signaling with clients. Slots, room sizes and the SDP limit come from that signaling. The SFU keeps its copy of those numbers in `services/sfu/src/contract.rs`.
 
 `Intercord.Gateway.VoiceSfu` is the gateway's side. It runs only if the operator sets `INTERCORD_SFU_SOCKET` to the path of the socket. It keeps the connection, confirms the valid seats after each connect and closes a seat when its lease ends. Members reach it only through the [voice socket](voice-chat.md#signaling), which also needs the [TURN settings](voice-turn.md#gateway-settings). `services/sfu/tests/fixtures/gateway_messages.json` holds one message of each type, and the tests of both sides run it.
 
@@ -11,7 +11,7 @@
 - It accepts commands from one place, a Unix socket, and only from the gateway's user.
 - **It must run as its own user**, and it refuses to start as the gateway's or as root. It reads packets from strangers. If it were taken over while it ran as the gateway's user, it could read the admission key and every other secret of the gateway.
 - **The gateway and the SFU must run on the same host.** Grant times are compared with the system clock exactly, without any tolerance. On two hosts with different clocks, valid grants would be refused or live too long.
-- It handles decrypted audio. This is transport encryption, not end-to-end encryption.
+- It handles decrypted audio and pictures. This is transport encryption, not end-to-end encryption.
 
 ## Connection
 
@@ -53,7 +53,7 @@ The reply can also be `refused` with a `code`, except for `close` and `health`, 
 | `offer` | The SDP offer breaks the rules below |
 | `limit` | The SFU, room or member has no free place |
 | `unsynced` | This connection has not sent `close_community` for the community yet |
-| `unknown` | The SFU does not have this seat or does not serve this community |
+| `unknown` | The SFU does not have this seat or does not serve this community. For a camera or screen also: the seat it depends on is missing |
 
 For example:
 
@@ -66,7 +66,7 @@ For example:
 
 `origin`, `community` and `channel_id` say which room the gateway wants. The SFU picks the public key for that community, checks the signature over the exact encoded bytes, and only then decodes the claims. All of these must hold:
 
-- The prefix is `icvg2.`. The signature covers it and the encoded payload. Payload and signature are unpadded base64url in their only valid spelling.
+- The prefix is `icvg2.` for voice, and [`icvg3.`](#cameras-and-screens) for a camera or screen. The signature covers it and the encoded payload. Payload and signature are unpadded base64url in their only valid spelling.
 - The payload is canonical JSON: the twelve claims of the [grant format](voice-chat.md#room-grant) in sorted key order, without whitespace or needless escapes. A payload that does not encode to the same bytes again is refused, even if it is signed. That covers duplicate keys, spaces, escaped names and another key order.
 - `version` is 2, `audience` is `intercord-sfu`, and `origin`, `community` and `channel_id` equal the request.
 - `issued_at <= now < expires_at`, at most one minute apart.
@@ -116,6 +116,19 @@ The second is no proof if the SFU process itself hung. Its 10 seconds start when
 
 `Intercord.Gateway.VoiceSfu.settled/1` waits for one of the two. The routes for a kick, ban or timeout call it.
 
+### Cameras and screens
+
+No host offers these yet: no gateway opens such a seat. They use the same requests and events, and the grant alone says what the seat is. An SFU from before them refuses their grants as `grant` and keeps the connection, so a newer gateway can find out without harm.
+
+A picture has one sender and any number of viewers, each with a seat and a connection of their own:
+
+- **The grant** starts with `icvg3.` and has thirteen claims: `source` is `camera` or `screen`, and `seat` is `send` or `watch`. Its `version` is 3. `open` needs `muted` and `deafened` to be false, because closing the seat is how a picture stops, and `set` with either one is refused as `unknown`. `hears` and `heard_by` are empty.
+- **It depends on other seats.** The same member must have a voice seat in the room, with the same generation and session. A viewer also needs somebody who sends that source. Otherwise the answer is `unknown`.
+- **It ends with them.** When a voice seat ends, for whatever reason, the SFU ends the pictures of that member, and when a picture ends, its viewers. This happens before the reply to a `close`, so a kick needs one `close` and nothing is shown afterwards. Each of these seats has a `seat_closed` with the reason `media`. The gateway should close them itself as well.
+- **One camera and one screen in a room.** Another one is refused as `limit`, as is the second seat of a member for the same source and direction.
+- **A viewer gets its picture from a key frame on,** with packet numbers that start at 1. The SFU asks the sender for one as soon as the viewer is connected, and again every second while a viewer has none. It merges all requests: a sender gets at most one in a second, however many viewers ask.
+- **Lost packets** are sent again to the viewer who asks, if they are among the last 256. What is sent again is at most 15% of the whole. The SFU does not adapt the picture to a slow viewer, who then loses parts of it.
+
 ## Events
 
 | `type` | Fields | Meaning |
@@ -124,7 +137,7 @@ The second is no proof if the SFU process itself hung. Its 10 seconds start when
 | `connected` | `seat_id` | The client's transport is up. Sent before any `speaking`, and again when a seat is kept |
 | `speaking` | `seat_id`, `speaking` | The seat started or stopped speaking. Sent again when a seat is kept |
 | `slot` | `seat_id`, `speaker_id`, `slot` | The listener `seat_id` now hears `speaker_id` in this slot. Sent only after an `open` that answered `null` for that listener |
-| `seat_closed` | `seat_id`, `reason` | The SFU ended the seat itself. `expired`: its grant ran out. `media`: it did not connect within 20 seconds, failed, or went silent for about 15 seconds. `unconfirmed`: a new connection did not confirm it in time, as described below. Its slots are free |
+| `seat_closed` | `seat_id`, `reason` | The SFU ended the seat itself. `expired`: its grant ran out. `media`: it did not connect within 20 seconds, failed, or went silent for about 15 seconds, or it was a camera or screen and a seat that it depends on ended. `unconfirmed`: a new connection did not confirm it in time, as described below. Its slots are free |
 
 A seat that the gateway closes has no `seat_closed` event, because the reply already says so.
 
@@ -166,6 +179,8 @@ Every offer has the same [17 audio sections](voice-chat.md): first the one that 
 - the other sections are `recvonly`, and
 - it offers Opus, with one payload type for all sections.
 
+The offer for a camera or screen has one video section instead, `sendonly` for the one who sends and `recvonly` for a viewer, and at most 16,384 bytes. It must offer VP8. The answer has VP8 alone, in one quality.
+
 **The SFU reads only the lines it needs.** It drops every other line of an offer before it parses the rest, above all candidates and stream IDs (`ssrc`). So a client cannot make it contact an address or keep state for streams that do not exist. It is an ICE-lite agent. It never starts a connectivity check, only answers those that carry the seat's credentials, and it hears only the configured relay. The gateway does not need to forward `candidate` messages, and this protocol has none. The answer contains the SFU's only address. A client behind TURN needs it to ask the relay for that peer.
 
 The answer asks for discontinuous transmission (`usedtx=1`). A browser then sends about five small packets a second while its user is silent, not fifty. Most of a large room is silent most of the time.
@@ -187,14 +202,21 @@ Media uses one configured UDP address, which must be private or loopback. The SF
 | Seats | 64, configurable up to 1,024. Every seat costs time for every speaker in its room, so measure first. See the README of the service |
 | Rooms with a seat | 32, configurable up to 1,024 |
 | Seats in one room | 64, and at most 16 of them publish. The 64 can be lowered |
-| Seats of one member in one community | 1, configurable up to 8. A member has one voice seat, and the gateway closes the old one before it opens a new one |
+| Voice seats of one member in one community | 1, configurable up to 8. A member has one voice seat, and the gateway closes the old one before it opens a new one |
 | Audio from one seat | 12,000 bytes and 100 packets per second, with half a second in a burst. The rest is dropped |
 | One datagram from a client | 1,500 bytes. A larger one is dropped |
+| Cameras and screens | 64 seats, to send and to watch together, configurable up to 1,024 with the voice seats. They take no place from voice |
+| Viewers of one picture | 25, configurable up to 64 |
+| Datagrams from a camera | 62,500 bytes and 150 packets per second, with one second in a burst. The rest is dropped before it is decrypted |
+| Datagrams from a screen | 156,250 bytes and 300 packets per second, in the same way |
+| Everything else from the client of a picture | 25,000 bytes and 100 packets per second, in the same way. Media from a viewer is always dropped |
 | Remote addresses of one seat | 8 for each ICE restart |
 | Audio streams of one seat | 16 that it really sends, over its whole life. Streams that an offer names do not count, because they are dropped |
 | Remembered seat IDs | 65,536. When full, the SFU says so in its log, refuses every `open` as `limit`, and closing an unknown ID also refuses every grant issued so far |
 
 12,000 bytes are Opus at 96 kbit/s, and 100 packets are frames of 10 ms. With 52 bytes of headers for each packet, 16 speakers at both limits send 275,200 bytes per second to one listener. The TURN server carries up to 360,000 (`max-bps`), so a few modified clients cannot cut off a room. Its configuration assumes these limits, so raise neither side alone. In-band error correction (FEC) is part of the Opus bitrate and needs nothing extra. Redundant audio (RED) sends each frame twice. This version does not accept it, and adding it needs a new look at both limits.
+
+The limits for pictures allow 400 kbit/s for a camera and 1 Mbit/s for a screen, and a quarter more. The SFU cannot see the size of a picture, only its bytes. Each viewer has a relay of its own, and a screen at its limit stays below `max-bps`, also with what is sent again.
 
 At most one `open` or `restart` is handled between two rounds of audio, however many arrive together. Media is never queued. If the network cannot take a packet, it is lost.
 
@@ -204,4 +226,4 @@ The SFU logs when it starts, when the gateway connects or leaves and how many se
 
 ## Later versions
 
-Video needs a new grant version with a source for each seat, new offer rules and events for quality. Those will be version 2 of this protocol. A version 1 SFU refuses them.
+A gateway and an SFU must speak the same version. What only adds a kind of grant, such as [cameras and screens](#cameras-and-screens), needs no new version, because an older SFU refuses the grant.

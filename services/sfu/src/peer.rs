@@ -435,10 +435,13 @@ fn remember<T: PartialEq>(known: &mut Vec<T>, item: T, limit: usize) -> bool {
     false
 }
 
+pub fn is_rtp(bytes: &[u8]) -> bool {
+    bytes.len() >= 12 && bytes[0] >> 6 == 2 && !(192..=223).contains(&bytes[1])
+}
+
 /// The SSRC of an RTP packet, as opposed to RTCP, STUN or DTLS (RFC 7983).
 fn rtp_ssrc(bytes: &[u8]) -> Option<u32> {
-    let is_rtp = bytes.len() >= 12 && bytes[0] >> 6 == 2 && !(192..=223).contains(&bytes[1]);
-    is_rtp.then(|| u32::from_be_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]))
+    is_rtp(bytes).then(|| u32::from_be_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]))
 }
 
 #[cfg(test)]

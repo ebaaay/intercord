@@ -3,7 +3,8 @@
 
 use std::time::{Duration, Instant};
 
-use crate::grant::SeatId;
+use crate::grant::{Role, SeatId};
+use crate::meter::Intake;
 use crate::slots::{Position, Rewritten};
 
 /// Later packets start the picture again. SRTP receivers guess the upper
@@ -21,14 +22,16 @@ pub struct Picture {
     pub follow: Follow,
     /// For the one who sends.
     pub keys: Keys,
+    pub intake: Intake,
 }
 
 impl Picture {
-    pub fn new(needs: Vec<SeatId>) -> Self {
+    pub fn new(role: Role, needs: Vec<SeatId>, now: Instant) -> Self {
         Self {
             needs,
             follow: Follow::default(),
             keys: Keys::default(),
+            intake: Intake::new(role, now),
         }
     }
 

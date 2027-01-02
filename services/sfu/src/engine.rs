@@ -355,7 +355,7 @@ impl Engine {
             heard_by: Vec::new(),
         };
         let mut seat = Seat::new(open, community, grant, peer, now);
-        seat.picture = Some(Picture::new(needs));
+        seat.picture = Some(Picture::new(role, needs, now.mono));
         self.seats.push(seat);
         Ok(reply)
     }
@@ -499,6 +499,13 @@ impl Engine {
         let owner = self.seats.iter().rposition(|s| s.peer.accepts(&input));
         let Some(index) = owner else { return };
         let seat = &mut self.seats[index];
+        if let Some(picture) = &mut seat.picture
+            && !picture
+                .intake
+                .take(peer::is_rtp(bytes), bytes.len(), now.mono)
+        {
+            return;
+        }
         let packet = seat.peer.receive(input, source, bytes, &self.net, now.mono);
         match (packet, seat.binding.role) {
             (Some(packet), Role::Send(_)) => self.show(index, &packet, now),

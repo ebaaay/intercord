@@ -2,7 +2,11 @@
 
 use std::time::{Duration, Instant};
 
-use crate::contract::{SPEAKER_BYTES, SPEAKER_PACKETS};
+use crate::contract::{
+    CAMERA_BYTES, CAMERA_PACKETS, REPORT_BYTES, REPORT_PACKETS, SCREEN_BYTES, SCREEN_PACKETS,
+    SPEAKER_BYTES, SPEAKER_PACKETS,
+};
+use crate::grant::{Role, Source};
 
 /// A token bucket.
 struct Bucket {
@@ -53,6 +57,42 @@ impl Allowance {
 
     pub fn take(&mut self, payload: usize, now: Instant) -> bool {
         self.packets.take(1, now) && self.bytes.take(payload, now)
+    }
+}
+
+/// What may come in from the client of a picture. It counts whole datagrams
+/// before anything decrypts them. What is over the limit looks like loss to the
+/// browser that sends it, and then it sends less.
+pub struct Intake {
+    /// A viewer has none.
+    media: Option<Allowance>,
+    reports: Allowance,
+}
+
+impl Intake {
+    pub fn new(role: Role, now: Instant) -> Self {
+        // A whole second in one go, because a key frame is that large.
+        let allowance = |packets: usize, bytes: usize| Allowance {
+            packets: Bucket::new(packets as u32, packets as u32, now),
+            bytes: Bucket::new(bytes as u32, bytes as u32, now),
+        };
+        Self {
+            media: match role {
+                Role::Send(Source::Camera) => Some(allowance(CAMERA_PACKETS, CAMERA_BYTES)),
+                Role::Send(Source::Screen) => Some(allowance(SCREEN_PACKETS, SCREEN_BYTES)),
+                _ => None,
+            },
+            reports: allowance(REPORT_PACKETS, REPORT_BYTES),
+        }
+    }
+
+    pub fn take(&mut self, is_media: bool, bytes: usize, now: Instant) -> bool {
+        if is_media {
+            let media = self.media.as_mut();
+            media.is_some_and(|allowance| allowance.take(bytes, now))
+        } else {
+            self.reports.take(bytes, now)
+        }
     }
 }
 
@@ -145,6 +185,46 @@ mod tests {
         assert!((1_000..=1_050).contains(&small), "{small}");
         let large = passed(1_000, &mut (0..10_000));
         assert!((120..=126).contains(&large), "{large}");
+    }
+
+    #[test]
+    fn a_picture_fits_with_its_key_frames_and_a_flood_is_cut() {
+        let start = Instant::now();
+        let at = |us: u64| start + Duration::from_micros(us);
+        for (source, packets, bytes) in [
+            (Source::Camera, 150, 62_500),
+            (Source::Screen, 300, 156_250),
+        ] {
+            let role = Role::Send(source);
+            // The full bitrate in packets of 1,200 bytes for a minute, and every
+            // ten seconds a key frame of most of a second in a tenth of the time.
+            let mut intake = Intake::new(role, start);
+            let gap = 1_200 * 1_000_000 * 5 / 4 / bytes;
+            let mut now = 0;
+            for n in 0_u64.. {
+                now += if n % 512 < 24 { gap / 10 } else { gap };
+                if now > 60_000_000 {
+                    break;
+                }
+                assert!(intake.take(true, 1_200, at(now)), "{source:?} {n}");
+            }
+            // Ten thousand packets a second for ten seconds, small and large.
+            for size in [60, 1_200] {
+                let mut intake = Intake::new(role, start);
+                let passed = (0..100_000).filter(|n| intake.take(true, size, at(n * 100)));
+                let passed = passed.count() as u64;
+                let most = (11 * packets).min(11 * bytes / size as u64);
+                assert!(
+                    (most - most / 10..=most + 1).contains(&passed),
+                    "{passed} {most}"
+                );
+            }
+        }
+        // Reports have their own limit, and a viewer sends nothing else.
+        let mut viewer = Intake::new(Role::Watch(Source::Screen), start);
+        assert!(!viewer.take(true, 100, start));
+        let reports = (0..10_000).filter(|n| viewer.take(false, 60, at(n * 1_000)));
+        assert!((1_000..=1_101).contains(&reports.count()));
     }
 
     #[test]
