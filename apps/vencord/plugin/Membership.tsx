@@ -23,6 +23,7 @@ import { joinDisclosure, memberLabels } from "./memberProfile";
 import { failureText } from "./signInFailure";
 import { unlessLimited } from "./rateLimit";
 import { record } from "./validation";
+import { voice } from "./voice";
 import type { EditableChannel, OwnerChannelSnapshot } from "./channelCatalog";
 import type { ChannelPermissions } from "./channelRules";
 import type { ChannelAction, ChannelResult, StoredChannel } from "./membershipChannelEditor";
@@ -179,7 +180,11 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
         readLifetime = undefined;
     }
 
+    // The main process ends it too, but only after the microphone here has closed.
+    const endCall = () => voice?.leaveIf(call => call.visit === visit);
+
     function show(next: View) {
+        if (next.state !== "active") endCall();
         clearTimeout(timer);
         current = next;
         display(next);
@@ -196,6 +201,7 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
         clearTimeout(timer);
         if (retired) return;
         retired = true;
+        endCall();
         if (flush && screen?.state === "active") {
             const hidden = bridge.hide(visit, true);
             flushing = { screen, hidden };

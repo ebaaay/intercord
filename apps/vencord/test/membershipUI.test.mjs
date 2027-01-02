@@ -52,7 +52,7 @@ test("cancelling the sign-in screen returns focus to the selected pin", async ()
 // Run the real click, status, history and editor callbacks with synthetic IPC.
 // No network, host credentials, Discord runtime or real timers are involved.
 function fixture(overrides = {}, api = {}, accountId = "123", room = {}) {
-    const calls = [], icons = [], dropped = [];
+    const calls = [], icons = [], dropped = [], voice = {};
     const client = Object.fromEntries(Object.entries({
         observe: () => destination, signIn: () => inactive, join: () => active,
         status: () => active, close() {}, hide() {}, cancel() {}, signOut: () => true, ownership: () => undefined,
@@ -92,7 +92,8 @@ function fixture(overrides = {}, api = {}, accountId = "123", room = {}) {
         useChannelRecord: stub, classes: stub, canAttach, canPost, hasReplyTarget, record,
         createHistorySync, guardHistoryWrite, memberHistoryRefreshHasGap, refreshHistory, mergeHistoryPages, deliverDraft,
         forgetInvite, splitInvite, waitingInvite, forgetIcon: (...args) => icons.push(args),
-        dropAlerts: (...args) => dropped.push(args)
+        dropAlerts: (...args) => dropped.push(args),
+        voice: { leaveIf(gone) { if (voice.call && gone(voice.call)) voice.call = undefined; } }
     };
     const load = createLoader({ host, modules: { "./unreadBadge": unreadBadges }, globals: {
         document: { addEventListener: stub, removeEventListener: stub, activeElement: { matches: () => false } }, crypto, URL,
@@ -136,6 +137,7 @@ function fixture(overrides = {}, api = {}, accountId = "123", room = {}) {
         }
     }
     return {
+        voice,
         get screen() { return screen; },
         calls, icons, dropped, apiCalls, left, closed, chat, timers, states, ownershipSummary, ownershipView,
         close() { close(); display(undefined); cleanup.splice(0).forEach(fn => fn?.()); },
@@ -824,6 +826,22 @@ test("leaving the view keeps a working session, and coming back opens the commun
     await setImmediate();
     early.close();
     assert.equal(early.calls.at(-1)[0], "close");
+});
+
+test("every way out of the open view ends its voice call at once, and no other call", async () => {
+    for (const [name, end] of Object.entries({
+        "leaving the view": ui => ui.close(),
+        "signing out": ui => ui.screen.session.signOut(),
+        "leaving the community": ui => { ui.screen.session.leave(); ui.action("Confirm leave")(); },
+        "an ended session": ui => ui.screen.session.disconnect()
+    })) for (const mine of [true, false]) {
+        const ui = fixture({ observe: () => ({ ...destination, state: "active", memberId: alice }), status: () => active, leave: () => true });
+        await setImmediate();
+        ui.voice.call = { visit: mine ? ui.screen.session.visit : "another" };
+        // Without waiting, because the microphone is open until then.
+        void end(ui);
+        assert.equal(!!ui.voice.call, !mine, name);
+    }
 });
 
 test("a failed sign-in says what happened and what to do next", async () => {
