@@ -45,10 +45,17 @@ export async function startVoice(tones) {
       "unshare", "--net", "--mount", "--fork", "--kill-child",
       process.execPath, fileURLToPath(new URL("voice-host.mjs", import.meta.url)), work, program], {stdio: ["pipe", "pipe", "inherit"]});
     closed = once(child, "close");
+    const lines = createInterface({input: child.stdout});
     await Promise.race([
-      once(createInterface({input: child.stdout}), "line"), closed.then(() => { throw new Error("The voice host did not start"); })
+      once(lines, "line"), closed.then(() => { throw new Error("The voice host did not start"); })
     ]);
-    return {work, stop, turn: {host: "turn.intercord.test", udp: join(work, "turn-udp"), tcp: join(work, "turn-tcp")}, sound: via => sounds[via]};
+    return {work, stop, turn: {host: "turn.intercord.test", udp: join(work, "turn-udp"), tcp: join(work, "turn-tcp")}, sound: via => sounds[via],
+      // Packets and bytes that reached the voice service so far, by the port at the relay that they came from.
+      async received() {
+        child.stdin.write("received\n");
+        const [line] = await once(lines, "line", {signal: AbortSignal.timeout(5000)});
+        return JSON.parse(line);
+      }};
   } catch (error) {
     await stop().catch(() => {});
     throw error;

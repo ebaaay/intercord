@@ -116,10 +116,10 @@ jobs:
       - run: npm run setup
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb libnss3-tools libgtk-3-0t64 libasound2t64 libgbm1
       - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-      # For the call in member-voice.
+      # For the calls in member-voice and member-pictures.
       - name: Build the pinned coturn
         run: |
-          sudo apt-get install -y --no-install-recommends nftables iproute2 pkg-config libssl-dev libevent-dev libsystemd-dev
+          sudo apt-get install -y --no-install-recommends openbox xterm nftables iproute2 pkg-config libssl-dev libevent-dev libsystemd-dev
           deploy/coturn/build.sh "$RUNNER_TEMP/coturn"
           echo "INTERCORD_TEST_TURNSERVER=$RUNNER_TEMP/coturn/turnserver" >>"$GITHUB_ENV"
         working-directory: .

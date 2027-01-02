@@ -6,6 +6,7 @@ import {randomBytes} from "node:crypto";
 import {chmodSync, chownSync, copyFileSync, mkdirSync, readdirSync, rmSync, writeFileSync} from "node:fs";
 import {connect, createServer} from "node:net";
 import {join} from "node:path";
+import {createInterface} from "node:readline";
 import {fileURLToPath} from "node:url";
 import createSfu from "../../voice-it/parts/sfu.mjs";
 import {admissionKey, GATEWAY_GROUP, GATEWAY_USER, TURN_USER} from "../../voice-it/lib/host.mjs";
@@ -65,6 +66,18 @@ await until("coturn", 10_000, () => new Promise(done => {
   if (coturn.exitCode !== null) throw new Error("coturn stopped");
   const socket = connect(relay, () => { socket.destroy(); done(true); }).on("error", () => done(false));
 }));
+// Counts what arrives there. Nothing is changed or held back.
+const inside = ["netns", "exec", "intercord-sfu", "nft"];
+// As an argument, because nft 1.0.9 refuses the pipe of Node.
+run("ip", ...inside, `table inet harness {
+  set ports { type inet_service; size 65535; flags dynamic; counter; }
+  chain arriving { type filter hook input priority 0; policy accept; meta l4proto udp update @ports { udp sport }; }
+}`);
+function received() {
+  const {nftables} = JSON.parse(execFileSync("ip", [...inside, "-j", "list", "set", "inet", "harness", "ports"], {encoding: "utf8"}));
+  const elements = nftables.find(({set}) => set)?.set.elem ?? [];
+  return Object.fromEntries(elements.map(({elem: {val, counter: {packets, bytes}}}) => [val, {packets, bytes}]));
+}
 sfu = createSfu({spawnIn, kill, sfu: {network: "intercord-sfu", host: link + ".1", address: link + ".2"}, work});
 await sfu.start();
 
@@ -83,5 +96,5 @@ for (const [name, carry] of [["turn-udp", stream => carryOn(stream, relay)], ["t
 }
 process.stdout.write("voice-ready\n");
 
-// The harness closes this, also when it dies.
-process.stdin.resume().on("end", () => process.exit(0));
+// Each line asks for the counts. The harness closes this, also when it dies.
+createInterface({input: process.stdin}).on("line", () => process.stdout.write(JSON.stringify(received()) + "\n")).on("close", () => process.exit(0));

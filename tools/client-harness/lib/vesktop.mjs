@@ -160,6 +160,7 @@ export async function openVesktop({assets, build, start = "channel", operators, 
     cleanup.push(() => front.close());
     const display = await startDisplay();
     cleanup.push(() => display.stop());
+    session.display = display.name;
 
     // The debugging port is a socket in the session's folder. Playwright wants a TCP address.
     const debug = join(directory, "debug");
@@ -199,7 +200,8 @@ export async function openVesktop({assets, build, start = "channel", operators, 
         }
       } else if (kind === "sandbox") sandbox(JSON.parse(value));
       else if (kind === "probe") onProbe(JSON.parse(value));
-      else if (kind === "exit" && !ended) violation("Vesktop stopped with " + value);
+      // A scenario that closes the window itself says so with `leaving`.
+      else if (kind === "exit" && !ended && !session.leaving) violation("Vesktop stopped with " + value);
       else session.log.push("app: " + line.slice(0, 1000));
     });
     const stopped = closed.then(() => { throw new Error("Vesktop's fence stopped early:\n" + session.log.slice(-12).join("\n")); });
