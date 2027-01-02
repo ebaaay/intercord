@@ -386,7 +386,7 @@ fn upgrade_gives_old_files_a_state() {
 #[test]
 #[ignore = "supply a pinned local mongod for the private temporary server"]
 fn upgrade_lets_nobody_into_voice_channels() {
-    const VOICE: u64 = 1 << 20 | 1 << 21;
+    const VOICE: u64 = 1 << 20 | 1 << 21 | 1 << 9;
     let fixture = Fixture::create();
     fixture.skip_final_check("it changes finished upgrades by hand");
     let db = fixture.database();

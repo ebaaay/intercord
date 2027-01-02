@@ -363,4 +363,73 @@ fn members_of_a_new_community_may_talk_in_its_voice_channels() {
     assert_eq!(port.send(admit("stage", "listen"))["seat"], "listen");
     port.reject(admit("stage", "publish"), "denied");
     port.reject(admit("crew", "listen"), "denied");
+    // A camera or screen does not need the right to speak.
+    assert_eq!(port.send(admit("voice", "send"))["seat"], "send");
+    assert_eq!(port.send(admit("stage", "send"))["seat"], "send");
+    assert_eq!(port.send(admit("stage", "watch"))["seat"], "watch");
+    port.reject(admit("crew", "send"), "denied");
+    port.reject(admit("crew", "watch"), "denied");
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn a_picture_needs_every_right_at_admission_and_at_review() {
+    let fixture = Fixture::create();
+    let id = |ch: char| format!("m_{}", ch.to_string().repeat(43));
+    let mut port = Port::start(&fixture);
+    for (ch, seed) in [('a', "vp-owner"), ('b', "vp-member")] {
+        assert_eq!(port.send(proof(&id(ch), seed, Some(0)))["revision"], 1);
+    }
+    let (stream, view, connect) = (1_u64 << 9, 1_u64 << 10, 1_u64 << 20);
+    let rights = |port: &mut Port, revision: i64, bits: u64| {
+        let roles = json!({
+            "op":"replace_roles","session":hash("vp-owner"),"revision":revision,
+            "roles":[{"id":"everyone","name":"@everyone","position":0,"color":null,"hoist":false,
+                "permissions":bits.to_string()}],
+            "assignments":[],"channels":[{"id":"general","overwrites":[]}]
+        });
+        assert_eq!(port.send(roles)["ok"], true);
+    };
+    let channel = |id: &str, kind: &str, position: u16| {
+        json!({"id":id,"name":id,"type":kind,"parentId":null,"position":position,
+            "topic":null,"slowmode":0,"permissionsMode":"custom","overwrites":[]})
+    };
+    let channels = json!([channel("general", "text", 0), channel("voice", "voice", 1)]);
+    let replaced = port.send(replace_channels("vp-owner", 0, channels));
+    assert_eq!(replaced["ok"], true);
+
+    let admit = |seat: &str, channel: &str| json!({"op":"voice_admit","session":hash("vp-member"),"channel":channel,"seat":seat});
+    let question = |seat: &str, channel: &str| json!({"member":id('b'),"generation":1,"channel":channel,"seat":seat});
+    let check = |port: &mut Port, send: bool, watch: bool| {
+        for (seat, allowed) in [("send", send), ("watch", watch)] {
+            let reply = port.send(admit(seat, "voice"));
+            assert_eq!(reply["ok"], allowed, "{seat}: {reply}");
+            if allowed {
+                assert_eq!(
+                    (&reply["seat"], &reply["generation"]),
+                    (&json!(seat), &json!(1))
+                );
+            } else {
+                assert_eq!(reply["error"], "denied");
+            }
+        }
+        let review = json!({"op":"voice_review","seats":[question("send", "voice"), question("watch", "voice")]});
+        assert_eq!(port.send(review)["allowed"], json!([send, watch]));
+    };
+    for (revision, (bits, send, watch)) in (1..).zip([
+        (view | connect | stream, true, true),
+        (view | connect, false, true),
+        (view | stream, false, false),
+        (connect | stream, false, false),
+        // The right to speak does not replace it.
+        (view | connect | 1 << 21, false, true),
+        (view | connect | stream, true, true),
+    ]) {
+        rights(&mut port, revision, bits);
+        check(&mut port, send, watch);
+    }
+    port.reject(admit("send", "general"), "denied");
+    let timeout = apply_timeout("vp-owner", &id('b'), 1, 600, &test_nonce());
+    assert_eq!(port.send(timeout)["ok"], true);
+    check(&mut port, false, false);
 }

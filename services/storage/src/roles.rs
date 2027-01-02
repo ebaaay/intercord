@@ -22,6 +22,8 @@ pub const MANAGE_CHANNELS: u64 = 1 << 4;
 pub const MANAGE_GUILD: u64 = 1 << 5;
 pub const ADD_REACTIONS: u64 = 1 << 6;
 pub const VIEW_AUDIT_LOG: u64 = 1 << 7;
+/// Camera and screen in a voice channel. Discord's page calls it "Video".
+pub const STREAM: u64 = 1 << 9;
 pub const VIEW_CHANNEL: u64 = 1 << 10;
 pub const SEND_MESSAGES: u64 = 1 << 11;
 pub const MANAGE_MESSAGES: u64 = 1 << 13;
@@ -61,6 +63,7 @@ const ROLE_EDITOR_BITS: u64 = CREATE_INSTANT_INVITE
     | MANAGE_GUILD
     | ADD_REACTIONS
     | VIEW_AUDIT_LOG
+    | STREAM
     | VIEW_CHANNEL
     | SEND_MESSAGES
     | MANAGE_MESSAGES
@@ -86,7 +89,6 @@ const ROLE_EDITOR_BITS: u64 = CREATE_INSTANT_INVITE
     | EMBED_LINKS;
 
 // Named for later features. Nothing checks these yet.
-pub const STREAM: u64 = 1 << 9;
 pub const MUTE_MEMBERS: u64 = 1 << 22;
 pub const MOVE_MEMBERS: u64 = 1 << 24;
 pub const USE_APPLICATION_COMMANDS: u64 = 1 << 31;
@@ -200,12 +202,17 @@ pub enum Action {
     Pin,
     Connect,
     Speak,
+    Stream,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VoiceSeat {
     Listen,
     Publish,
+    /// Send a camera or a screen. It needs no right to speak, as in Discord.
+    Send,
+    /// Receive the camera or the screen of somebody else.
+    Watch,
 }
 
 fn valid_id(value: &str) -> bool {
@@ -473,6 +480,7 @@ pub fn permissions(
         Action::Send => POST,
         Action::Connect => VIEW_CHANNEL | CONNECT,
         Action::Speak => VIEW_CHANNEL | CONNECT | SPEAK,
+        Action::Stream => VIEW_CHANNEL | CONNECT | STREAM,
         Action::ManageMessages => VIEW_CHANNEL | READ_MESSAGE_HISTORY | MANAGE_MESSAGES,
         Action::React => VIEW_CHANNEL | READ_MESSAGE_HISTORY | ADD_REACTIONS,
         Action::Pin => VIEW_CHANNEL | READ_MESSAGE_HISTORY | PIN_MESSAGES,
@@ -604,7 +612,7 @@ pub fn skips_slowmode(
     Ok(channel_bits(config, Some(member), Some(owner), channel)? & BYPASS_SLOWMODE != 0)
 }
 
-/// Resolve admission bits for an audio-only voice seat.
+/// Resolve admission bits for a seat in a voice channel.
 ///
 /// This checks the durable channel kind before applying the shared permission
 /// resolver. It does not create a lease or authorize an SFU transport.
@@ -629,8 +637,9 @@ pub fn voice_permissions(
         owner,
         channel,
         match seat {
-            VoiceSeat::Listen => Action::Connect,
+            VoiceSeat::Listen | VoiceSeat::Watch => Action::Connect,
             VoiceSeat::Publish => Action::Speak,
+            VoiceSeat::Send => Action::Stream,
         },
     )
 }
@@ -976,6 +985,7 @@ mod tests {
             | READ_MESSAGE_HISTORY
             | CONNECT
             | SPEAK
+            | STREAM
             | MODERATE_MEMBERS
             | BYPASS_SLOWMODE
             | MANAGE_GUILD;
@@ -1733,6 +1743,33 @@ mod tests {
             ),
             Err("not a voice channel")
         );
+    }
+
+    #[test]
+    fn a_picture_needs_video_and_not_speak() {
+        let mut config = config();
+        config.channels[0].kind = "voice".into();
+        config.channels[0].overwrites.clear();
+        config.roles[1].permissions = 0;
+        let bits = |config: &Config, seat| {
+            voice_permissions(config, Some((MEMBER, 1)), None, "general", seat).unwrap()
+        };
+        let all = [VIEW_CHANNEL, CONNECT, STREAM];
+        config.roles[0].permissions = all.iter().sum();
+        assert_eq!(
+            bits(&config, VoiceSeat::Send),
+            VIEW_CHANNEL | CONNECT | STREAM
+        );
+        assert_eq!(bits(&config, VoiceSeat::Watch), VIEW_CHANNEL | CONNECT);
+        // Each right alone missing.
+        for missing in all {
+            config.channels[0].overwrites = vec![role_overwrite("everyone", 0, missing)];
+            assert_eq!(bits(&config, VoiceSeat::Send) & missing, 0);
+            assert_eq!(
+                bits(&config, VoiceSeat::Watch),
+                (VIEW_CHANNEL | CONNECT) & !missing
+            );
+        }
     }
 
     #[test]

@@ -460,8 +460,8 @@ impl Community {
 
     /// The first rows of a community. Members can see the one channel, read its
     /// history, post in it, attach files, show cards for links, start polls and
-    /// threads, and mention everyone. They can talk in every voice channel that is
-    /// added later.
+    /// threads, and mention everyone. They can talk and show a camera or screen in
+    /// every voice channel that is added later.
     fn rows(&self, scope: Scope, invite: OwnerInvite) -> [(&'static str, Vec<Document>); 5] {
         let key = rows::key(scope);
         let config = Config {
@@ -484,7 +484,8 @@ impl Community {
                     | roles::CREATE_PRIVATE_THREADS
                     | roles::SEND_MESSAGES_IN_THREADS
                     | roles::CONNECT
-                    | roles::SPEAK,
+                    | roles::SPEAK
+                    | roles::STREAM,
             }],
             assignments: vec![],
             channels: vec![Channel {

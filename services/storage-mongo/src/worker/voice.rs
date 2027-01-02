@@ -34,6 +34,8 @@ fn voice_seat<'de, D: Deserializer<'de>>(input: D) -> Result<VoiceSeat, D::Error
     match String::deserialize(input)?.as_str() {
         "listen" => Ok(VoiceSeat::Listen),
         "publish" => Ok(VoiceSeat::Publish),
+        "send" => Ok(VoiceSeat::Send),
+        "watch" => Ok(VoiceSeat::Watch),
         _ => Err(D::Error::custom("invalid voice seat")),
     }
 }
@@ -117,7 +119,8 @@ pub(super) const FEATURE: Feature = Feature {
     collections: &[],
 };
 
-/// Listen or publish in one voice channel.
+/// One seat in one voice channel. Camera and screen need the same rights, so
+/// the gateway does not say which of them it is about.
 pub(super) struct Seat {
     channel: String,
     seat: VoiceSeat,
@@ -163,8 +166,9 @@ fn permits(
         return Ok(false);
     }
     let required = match seat {
-        VoiceSeat::Listen => roles::VIEW_CHANNEL | roles::CONNECT,
+        VoiceSeat::Listen | VoiceSeat::Watch => roles::VIEW_CHANNEL | roles::CONNECT,
         VoiceSeat::Publish => roles::VIEW_CHANNEL | roles::CONNECT | roles::SPEAK,
+        VoiceSeat::Send => roles::VIEW_CHANNEL | roles::CONNECT | roles::STREAM,
     };
     let permissions = roles::voice_permissions(config, Some(actor), Some(owner.0), channel, seat)
         .map_err(|_| corrupt())?;
@@ -200,6 +204,8 @@ impl MemberCommand for VoiceAdmit {
         let name = match input.seat {
             VoiceSeat::Listen => "listen",
             VoiceSeat::Publish => "publish",
+            VoiceSeat::Send => "send",
+            VoiceSeat::Watch => "watch",
         };
         Ok(Ok(json!({
             "ok": true,
@@ -236,6 +242,8 @@ mod tests {
             ("seat", json!(null)),
             ("seat", json!("Publish")),
             ("seat", json!("speak")),
+            ("seat", json!("camera")),
+            ("source", json!("camera")),
             ("seat", json!({"publish":null})),
             ("generation", json!(1)),
         ] {
