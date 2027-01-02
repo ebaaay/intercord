@@ -124,6 +124,18 @@ defmodule Intercord.Gateway.VoiceStageTest do
     assert %{grant: %{"seat" => "listen"}} = listener(:back, port, ben)
   end
 
+  test "the seat of a speaker comes after the connection of the audience was closed", %{port: port, calls: calls} do
+    ann = listener(:ann, port, person())
+    ben = listener(:ben, port, person())
+    invite(ann, ben)
+    speaks(ben, ann)
+    VoiceWire.drop(ben.wire)
+    event(calls, {:closed, ben.id, :gone})
+    settle(calls)
+    refute live?(ben)
+    assert %{grant: %{"seat" => "publish"}} = enter(:speaker, port, ben, "speak", %{seat: "publish", takeover: true}) |> seated() |> talk()
+  end
+
   test "a speaker who lost only the socket comes back to the same seat, until somebody sends them back", %{port: port} do
     ann = listener(:ann, port, person())
     ben = listener(:ben, port, person())

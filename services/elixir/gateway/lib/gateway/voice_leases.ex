@@ -375,8 +375,15 @@ defmodule Intercord.Gateway.VoiceLeases do
         {:reply, {:error, :full}, state}
 
       true ->
-      state = Enum.reduce(Map.keys(earlier), state, &end_lease(&2, &1, :replaced))
       token = random(@token_bytes)
+
+      # Before the earlier seat ends, which would end a permission that still waits.
+      state =
+        if seat == "publish" and is_map_key(request, :stage),
+          do: %{state | floor: VoiceFloor.take(state.floor, {entry.scope, channel}, member, token)},
+          else: state
+
+      state = Enum.reduce(Map.keys(earlier), state, &end_lease(&2, &1, :replaced))
 
       lease = %{
         scope: entry.scope,
@@ -397,11 +404,6 @@ defmodule Intercord.Gateway.VoiceLeases do
       lease = if picture?(request), do: Map.put(lease, :source, request.source), else: lease
       # In a stage the right is what a renewal and a review ask about.
       lease = Map.merge(lease, Map.take(request, [:stage, :right]))
-
-      state =
-        if seat == "publish" and is_map_key(request, :stage),
-          do: %{state | floor: VoiceFloor.take(state.floor, {entry.scope, channel}, member, token)},
-          else: state
 
       Process.send_after(self(), {:expire, token}, lease.expires_at - now)
       {:reply, {:ok, Map.put(lease, :token, token)}, put_in(state.leases[token], lease)}
@@ -722,6 +724,8 @@ defmodule Intercord.Gateway.VoiceLeases do
 
   # Remembers who had a seat until no grant of it can be valid any more.
   defp notify(state, scope, target, reason, ended) do
+    floor = if target == :community, do: VoiceFloor.clear(state.floor, scope), else: VoiceFloor.ended(state.floor, ended, reason)
+    state = change_floor(state, floor)
     event = %{scope: scope, target: target, reason: reason, seats: seats(ended)}
     for {_, {^scope, pid}} <- state.subscribers, do: send(pid, {:voice_cancel, event})
     # After the step that ended them, which may just be putting another seat in their place.

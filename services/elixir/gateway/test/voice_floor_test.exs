@@ -111,6 +111,54 @@ defmodule Intercord.Gateway.VoiceFloorTest do
     assert speak(:ben) == {:error, :denied}
   end
 
+  # The app closes the connection of the audience before it joins as a speaker.
+  test "a permission outlasts a lost connection of the audience, and nothing else that ends the seat" do
+    accepted = fn ->
+      people = stage([:ann, :ben])
+      :ok = step(:ann, {:invite, who(:ben)})
+      :ok = step(:ben, {:accept, who(:ann)})
+      people.ben
+    end
+
+    lease = accepted.()
+    VoiceLeases.give_up(@scope, lease.token, :unavailable)
+    _ = view()
+    assert {:ok, %{right: "speak"}} = speak(:ben)
+
+    # Somebody else may take it back in between, and only from this membership.
+    lease = accepted.()
+    VoiceLeases.give_up(@scope, lease.token, :unavailable)
+    assert step(:ann, {:send_back, who(:ben, 4)}) == {:error, :no_seat}
+    assert step(:ann, {:send_back, who(:ben)}) == :ok
+    assert speak(:ben) == {:error, :denied}
+
+    ends = [
+      fn lease -> VoiceLeases.give_up(@scope, lease.token) end,
+      fn lease -> VoiceLeases.give_up(@scope, lease.token, :expired) end,
+      fn _ -> VoiceLeases.revoke_session(@scope, "s_ben") end,
+      fn _ -> VoiceReview.change(@scope, process: Process.whereis(VoiceLeases), member: {"m_ben", 3}) end,
+      fn _ -> VoiceLeases.cancel_authority(@scope) end,
+      fn _ -> listen(:ben) end
+    ]
+
+    for stop <- ends do
+      accepted.() |> stop.()
+      assert VoiceLeases.speaks_by(@scope, "stage", "s_ben", "m_ben") == nil
+      assert speak(:ben) == {:error, :denied}
+    end
+
+    # Whoever invited and changes seats in the same way takes no invitation along.
+    people = stage([:ann, :ben])
+    :ok = step(:ann, {:invite, who(:ben)})
+    :ok = step(:ann, :moderate)
+    VoiceLeases.give_up(@scope, people.ann.token, :unavailable)
+    assert view().invited == ["m_ben"]
+    assert {:ok, moderator} = speak(:ann, "moderate")
+    assert view().invited == ["m_ben"]
+    VoiceLeases.give_up(@scope, moderator.token, :unavailable)
+    assert view().invited == []
+  end
+
   test "an invitation waits a minute, and for the member themselves" do
     stage([:ann, :ben, :cat])
     :ok = step(:ann, {:invite, who(:ben)})

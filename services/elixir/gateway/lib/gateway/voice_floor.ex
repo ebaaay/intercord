@@ -6,14 +6,16 @@ defmodule Intercord.Gateway.VoiceFloor do
   permission, its use and its end are steps of one process: nothing can be used after it
   was taken away. Nothing of it is stored. After a restart everybody is in the audience.
 
-  Everything here hangs on a live seat and is gone with it, see `prune/3`:
+  Everything here hangs on a live seat and is gone with it, see `prune/3` and `ended/3`:
 
   - A **hand** belongs to the seat of a listener.
   - An **invitation** belongs to the seat of the listener, and to the one who invited. It
     ends when that member has no seat in the stage any more, and after a minute.
   - A **permission** is made by the member who accepts, or by a moderator for themselves.
     It waits a few seconds for a seat that speaks and then lives as long as that seat. It
-    counts for the sign-in that asked, and for one seat.
+    counts for the sign-in that asked, and for one seat. While it waits, the client closes
+    the connection of the audience, which the SFU reports as lost. Only that may end the
+    seat of the audience without ending the permission.
   """
 
   @invited_ms 60_000
@@ -100,7 +102,8 @@ defmodule Intercord.Gateway.VoiceFloor do
 
   defp act(here, leases, room, _, {:send_back, target}, _) do
     case seat(leases, room, target) do
-      nil -> {:error, :no_seat}
+      # Between two seats, with a permission that is not used yet.
+      nil -> if(waiting?(here, target), do: {:ok, forget(here, target.member), []}, else: {:error, :no_seat})
       {token, lease} -> {:ok, forget(here, target.member), speaking(token, lease)}
     end
   end
@@ -161,21 +164,35 @@ defmodule Intercord.Gateway.VoiceFloor do
           hands: Enum.filter(here.hands, fn {_, token} -> is_map_key(leases, token) end),
           invited:
             Map.filter(here.invited, fn {_, invitation} ->
-              invitation.until > now and is_map_key(leases, invitation.token) and seat(leases, room, invitation.by) != nil
+              invitation.until > now and is_map_key(leases, invitation.token) and
+                (seat(leases, room, invitation.by) != nil or waiting?(here, invitation.by))
             end),
-          permitted: Map.filter(here.permitted, fn {member, permission} -> permitted?(leases, room, member, permission, now) end)
+          permitted: Map.filter(here.permitted, fn {_, permission} -> permitted?(leases, permission, now) end)
         },
         here != empty(),
         into: %{},
         do: {room, here}
   end
 
-  defp permitted?(leases, room, member, %{token: nil} = permission, now) do
-    permission.until > now and
-      match?({_, %{session: session}} when session == permission.session, seat(leases, room, %{member: member, generation: permission.generation}))
+  defp permitted?(_, %{token: nil, until: until}, now), do: until > now
+  defp permitted?(leases, %{token: token}, _), do: is_map_key(leases, token)
+
+  defp waiting?(here, %{member: member, generation: generation}),
+    do: match?(%{^member => %{token: nil, generation: ^generation}}, here.permitted)
+
+  @doc "These seats have ended. Call it before `prune/3`, because only the reason tells what it means."
+  def ended(floor, _, :unavailable), do: floor
+
+  def ended(floor, seats, _) do
+    Enum.reduce(seats, floor, fn {_, lease}, floor ->
+      room = {lease.scope, lease.channel}
+      here = here(floor, room)
+      if waiting?(here, lease), do: put(floor, room, %{here | permitted: Map.delete(here.permitted, lease.member)}), else: floor
+    end)
   end
 
-  defp permitted?(leases, _, _, %{token: token}, _), do: is_map_key(leases, token)
+  @doc "Every seat of a community has ended."
+  def clear(floor, scope), do: Map.reject(floor, fn {{of, _}, _} -> of == scope end)
 
   # The member's seat in this stage, with its token.
   defp seat(leases, {scope, channel}, %{member: member, generation: generation}) do
