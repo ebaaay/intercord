@@ -95,6 +95,11 @@ impl Seat {
         self.picture.is_none() && self.community == community && *self.channel == *channel
     }
 
+    fn needs(&self, seat: SeatId) -> bool {
+        let picture = self.picture.as_ref();
+        picture.is_some_and(|picture| picture.needs.contains(&seat))
+    }
+
     fn wake(&self) -> Instant {
         let mut wake = self.peer.wake().min(self.deadline);
         if let Some(at) = self.picture.as_ref().and_then(|p| p.keys.wake()) {
@@ -659,6 +664,11 @@ impl Engine {
         self.at_listeners(gone, |slot| slot.free(now.mono));
         for listener in &mut self.seats {
             listener.waiting.retain(|speaker| *speaker != gone);
+        }
+        // They are newer, so they come after it in the list, and whoever goes
+        // through the list backwards is not disturbed.
+        while let Some(index) = self.seats.iter().rposition(|s| s.needs(gone)) {
+            self.end(index, Reason::Media, now);
         }
     }
 

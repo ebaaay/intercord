@@ -15,7 +15,7 @@ const KEY_EVERY: Duration = Duration::from_secs(1);
 
 pub struct Picture {
     /// The voice seat of the same member, and for a viewer also the seat that
-    /// sends. All of them were opened earlier.
+    /// sends. All of them were opened earlier. This seat ends with each.
     pub needs: Vec<SeatId>,
     /// For a viewer.
     pub follow: Follow,
