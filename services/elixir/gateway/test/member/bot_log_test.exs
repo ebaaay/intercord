@@ -19,10 +19,7 @@ defmodule Intercord.Gateway.Member.BotLogTest do
       Logger.configure(level: level)
     end)
 
-
-    server = start_supervised!({Bandit, plug: @endpoint, ip: {127, 0, 0, 1}, port: 0, startup_log: false})
-    {:ok, {_, port}} = ThousandIsland.listener_info(server)
-    %{port: port}
+    %{port: serve()}
   end
 
   defp nothing_of(log, secrets) do
@@ -63,6 +60,28 @@ defmodule Intercord.Gateway.Member.BotLogTest do
       end)
 
     assert nothing_of(log, [bot.token, bot.session]) =~ "bot_post.ex"
+  end
+
+  test "a connection that fails does not either, nor one with a Discord token", %{port: port, bot: bot} do
+    Application.put_env(:gateway, :bot_timing, %{tick: :broken})
+    on_exit(fn -> Application.delete_env(:gateway, :bot_timing) end)
+    discord = discord_token()
+
+    log =
+      capture_log(fn ->
+        rest_snapshots()
+        client = hello(port)
+        tell(client, %{op: 2, d: %{token: bot.token, intents: 1}})
+        reply(signed(bot))
+        reply(guild(bot))
+        closed(client)
+        client = hello(port)
+        tell(client, %{op: 2, d: %{token: discord, intents: 1}})
+        assert frame(client) == {:closed, 4004}
+        request() |> put_req_header("authorization", "Bot " <> discord) |> get("/api/v10/users/@me") |> json_response(401)
+      end)
+
+    assert nothing_of(log, [bot.token, bot.session, discord]) =~ "bot_socket.ex"
   end
 
   test "what the gateway remembers holds no token", %{bot: bot} do

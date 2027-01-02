@@ -12,10 +12,15 @@ defmodule Intercord.Gateway.Member.BotApi do
   import Phoenix.Controller, only: [json: 2]
   import Intercord.Gateway.MemberProof, only: [snowflake?: 1]
 
-  alias Intercord.Gateway.{BotAccess, MemberProof, MemberStore, RequestBody}
+  alias Intercord.Gateway.{BotAccess, BotSessions, BotSocket, MemberProof, MemberStore, RequestBody}
   alias Intercord.Gateway.Member.{BotPost, BotView, DiscordApi}
 
+  # It has no such header, and says who it is in its first message.
+  @socket "gateway/live"
+
   @doc "The path of a bot's request. A host whose worker knows no bots answers as it always did."
+  def path({:discord, @socket}, _), do: if(MemberStore.bots() == false, do: {:discord, @socket}, else: {:bot, @socket})
+
   def path({:discord, path} = member, conn) do
     bot = Enum.any?(get_req_header(conn, "authorization"), &String.starts_with?(&1, "Bot "))
     if bot and MemberStore.bots() != false, do: {:bot, path}, else: member
@@ -31,6 +36,14 @@ defmodule Intercord.Gateway.Member.BotApi do
   def changes, do: []
 
   @impl true
+  def dispatch(conn, config, "GET", {:bot, @socket}) do
+    with true <- is_binary(MemberStore.bots()) || {:error, 503},
+         {:ok, version} <- version(Enum.sort(String.split(conn.query_string, "&", trim: true))) do
+      place = %{origin: config.origin, community: config.community, version: version}
+      {:upgrade, conn, BotSocket, place, BotSocket.options()}
+    end
+  end
+
   def dispatch(conn, config, method, {:bot, path}) do
     with {:ok, bot} <- bot(conn),
          true <- is_binary(MemberStore.bots()) || {:error, 503},
@@ -46,6 +59,11 @@ defmodule Intercord.Gateway.Member.BotApi do
     end
   end
 
+  # Without compression, and only in JSON. The socket itself refuses another version.
+  defp version(["encoding=json" | rest]), do: version(rest)
+  defp version(["v=" <> version]), do: if(version =~ ~r/\A[0-9]{1,2}\z/, do: {:ok, String.to_integer(version)}, else: {:error, 400})
+  defp version(_), do: {:error, 400}
+
   # Exactly one header, or a proxy and this could read two different ones.
   defp bot(conn) do
     case get_req_header(conn, "authorization") do
@@ -57,6 +75,16 @@ defmodule Intercord.Gateway.Member.BotApi do
   # The name for the limit, and what answers.
   defp route("GET", ["users", "@me"], conn, config, {bot, member}),
     do: {"me", fn -> with(:ok <- no_query(conn), do: me(bot, member, config)) end}
+
+  defp route("GET", ["gateway", "bot"], conn, config, {bot, member}) do
+    {"gateway", fn ->
+      with :ok <- no_query(conn), {:ok, ^member} <- BotAccess.auth(bot) do
+        {left, reset, total} = BotSessions.starts(member)
+        starts = %{total: total, remaining: left, reset_after: reset, max_concurrency: 1}
+        {:ok, %{url: BotSocket.url(config.origin), shards: 1, session_start_limit: starts}}
+      end
+    end}
+  end
 
   defp route("GET", ["guilds", guild], conn, config, {bot, member}),
     do: {"guild", fn -> guild(conn, config, {bot, member}, guild) end}

@@ -8,12 +8,13 @@ defmodule Intercord.Gateway.BotCase do
   import Intercord.Gateway.MemberCase, only: [active: 1, command: 0, random: 0, request: 0, respond: 2, sha: 1]
   import Plug.Conn, only: [put_req_header: 3]
 
-  alias Intercord.Gateway.{BotAccess, MemberStore, UploadSlots}
+  alias Intercord.Gateway.{BotAccess, BotSessions, LiveFeed, MemberStore, UploadSlots}
 
   @base 1_000_000
 
   def bots(_) do
     ExUnit.Callbacks.start_supervised!(BotAccess)
+    ExUnit.Callbacks.start_supervised!({BotSessions, start_gap_ms: 0})
     :persistent_term.put({MemberStore, :bots}, "77")
     ExUnit.Callbacks.on_exit(fn -> :persistent_term.erase({MemberStore, :bots}) end)
     %{bot: bot(0)}
@@ -100,6 +101,97 @@ defmodule Intercord.Gateway.BotCase do
     now = System.monotonic_time(:millisecond)
     :sys.replace_state(UploadSlots, &%{&1 | snapshots: %{}, reading: nil, rested_at: now, line: now})
   end
+
+  ## The socket, through the real web server
+
+  def serve do
+    server =
+      ExUnit.Callbacks.start_supervised!({Bandit, plug: Intercord.Gateway.Endpoint, ip: {127, 0, 0, 1}, port: 0, startup_log: false})
+
+    {:ok, {_, port}} = ThousandIsland.listener_info(server)
+    port
+  end
+
+  @doc "Open a connection and take its HELLO."
+  def open_socket(port, query \\ "v=10&encoding=json") do
+    {:ok, client} = :gen_tcp.connect({127, 0, 0, 1}, port, [:binary, active: false])
+
+    :ok =
+      :gen_tcp.send(client, [
+        "GET /api/v10/gateway/live?#{query} HTTP/1.1\r\nhost: intercord.test\r\nx-forwarded-proto: https\r\n",
+        "connection: Upgrade\r\nupgrade: websocket\r\nsec-websocket-version: 13\r\nsec-websocket-key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+      ])
+
+    "HTTP/1.1 101" <> _ = head(client, "")
+    client
+  end
+
+  defp head(client, seen) do
+    if String.ends_with?(seen, "\r\n\r\n") do
+      seen
+    else
+      {:ok, byte} = :gen_tcp.recv(client, 1, 5_000)
+      head(client, seen <> byte)
+    end
+  end
+
+  def hello(port) do
+    client = open_socket(port)
+    assert %{"op" => 10, "d" => %{"heartbeat_interval" => 41_250}} = frame(client)
+    client
+  end
+
+  def tell(client, payload), do: :ok = :gen_tcp.send(client, masked(1, if(is_binary(payload), do: payload, else: Jason.encode!(payload))))
+
+  def masked(op, data) when byte_size(data) < 126, do: <<1::1, op::7, 1::1, byte_size(data)::7, 0::32, data::binary>>
+  def masked(op, data), do: <<1::1, op::7, 1::1, 126::7, byte_size(data)::16, 0::32, data::binary>>
+
+  @doc "The next frame: what it says, or `{:closed, code}`."
+  def frame(client, wait \\ 5_000) do
+    with {:ok, <<1::1, _::3, op::4, 0::1, size::7>>} <- :gen_tcp.recv(client, 2, wait) do
+      size =
+        case size do
+          126 -> :gen_tcp.recv(client, 2) |> elem(1) |> :binary.decode_unsigned()
+          127 -> :gen_tcp.recv(client, 8) |> elem(1) |> :binary.decode_unsigned()
+          size -> size
+        end
+
+      data = if size == 0, do: "", else: client |> :gen_tcp.recv(size, wait) |> elem(1)
+      if op == 8, do: {:closed, :binary.decode_unsigned(data)}, else: Jason.decode!(data)
+    else
+      {:error, reason} -> reason
+    end
+  end
+
+  @doc "Sign in as the worker allows it. Returns the connection and the ID of the session."
+  def identify(port, bot, intents \\ 33_281, guild \\ nil) do
+    rest_snapshots()
+    client = hello(port)
+    tell(client, %{op: 2, d: %{token: bot.token, intents: intents, properties: %{os: "linux"}, shard: [0, 1], compress: false}})
+    reply(signed(bot))
+    reply(guild || guild(bot))
+    assert %{"op" => 0, "t" => "READY", "s" => 1, "d" => %{"session_id" => session} = ready} = frame(client)
+    assert ready["user"]["id"] == bot.id
+    {client, session}
+  end
+
+  @doc "The real web server, and a socket that does nothing by itself unless a test says so."
+  def quick(context) do
+    timing = Map.merge(%{rest: 5, tick: 60_000, look: 0, retry: 20}, context[:timing] || %{})
+    Application.put_env(:gateway, :bot_timing, timing)
+    ExUnit.Callbacks.on_exit(fn -> Application.delete_env(:gateway, :bot_timing) end)
+    %{port: serve()}
+  end
+
+  def open(port, bot, intents \\ 33_281, guild \\ nil) do
+    {client, session} = identify(port, bot, intents, guild)
+    assert %{"t" => "GUILD_CREATE", "s" => 2} = frame(client)
+    {client, session}
+  end
+
+  def notice(config, channel \\ "general"), do: LiveFeed.publish_message(config.origin, config.community, channel, :create)
+  def quiet(client), do: assert(frame(client, 150) == :timeout)
+  def after_id(params), do: {params["channel"], params["after"], params["limit"]}
 
   def id(n), do: Integer.to_string(@base + n)
 
