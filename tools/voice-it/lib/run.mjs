@@ -375,21 +375,25 @@ const checks = {
             const repair = [PLACES.a, PLACES.b].map(place => badLine(place, { loss: faults.loss ?? loss }));
             try {
                 await sleep(1500);
-                const from = Date.now();
-                const before = await Promise.all([transport("a"), transport("b")]);
-                await sleep(6000);
-                // Client a uses UDP, so its receiver counts what is missing. TCP repeats lost packets for b.
-                const [lost, received] = await transport("a").then(now => [now.lost - before[0].lost, now.received - before[0].received]);
-                const share = 100 * lost / (lost + received);
-                if (share < loss * 0.3) fail(`only ${share.toFixed(1)} % of the packets to a were lost at ${loss} %, so this shows nothing`);
-                const heard = {};
-                for (const [name, tone] of [["a", TONE.b], ["b", TONE.a]]) {
-                    const tracks = await browsers[name].run(`return window.voiceProbe.samples(${from})`);
-                    heard[name] = Math.max(0, ...tracks.map(samples => samples.length < 60 ? 0
-                        : samples.filter(sample => sample.db > AUDIBLE && close(sample.hz, tone)).length / samples.length));
+                // At 2 % about six of 300 packets are lost, and once in sixty times too few to show anything. Only then
+                // it listens again, and every time the tone has to stay.
+                for (let tries = 4, share = 0; share < loss * 0.3; tries -= 1) {
+                    if (!tries) fail(`only ${share.toFixed(1)} % of the packets to a were lost at ${loss} %, so this shows nothing`);
+                    const from = Date.now();
+                    const before = await transport("a");
+                    await sleep(6000);
+                    // Client a uses UDP, so its receiver counts what is missing. TCP repeats lost packets for b.
+                    const [lost, received] = await transport("a").then(now => [now.lost - before.lost, now.received - before.received]);
+                    share = 100 * lost / Math.max(1, lost + received);
+                    const heard = {};
+                    for (const [name, tone] of [["a", TONE.b], ["b", TONE.a]]) {
+                        const tracks = await browsers[name].run(`return window.voiceProbe.samples(${from})`);
+                        heard[name] = Math.max(0, ...tracks.map(samples => samples.length < 60 ? 0
+                            : samples.filter(sample => sample.db > AUDIBLE && close(sample.hz, tone)).length / samples.length));
+                    }
+                    results.push(`${loss} % (a missed ${share.toFixed(1)} %): a ${Math.round(heard.a * 100)} %, b ${Math.round(heard.b * 100)} %`);
+                    if (Math.min(heard.a, heard.b) < least) fail(`too little of the tone is left at ${results.at(-1)}, at least ${least * 100} % wanted`);
                 }
-                results.push(`${loss} % (a missed ${share.toFixed(1)} %): a ${Math.round(heard.a * 100)} %, b ${Math.round(heard.b * 100)} %`);
-                if (Math.min(heard.a, heard.b) < least) fail(`too little of the tone is left at ${results.at(-1)}, at least ${least * 100} % wanted`);
             } finally {
                 for (const undo of repair) undo();
             }
