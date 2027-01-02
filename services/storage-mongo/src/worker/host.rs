@@ -41,6 +41,8 @@ impl PublicCommand for Ping {
                         "maxFilesPerMessage": host.attachment_limits().max_files_per_message}});
         // The questions for new members, and what each of them answered.
         reply["onboarding"] = json!(1);
+        // `after`, `bots` and `discord_post`, and the commands of bots.rs.
+        reply["bots"] = json!(1);
         // Not before `--upgrade` has added the older messages.
         if host.offers_search() {
             reply["messageSearch"] = json!(1);

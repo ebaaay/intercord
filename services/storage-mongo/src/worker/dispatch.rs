@@ -931,7 +931,10 @@ mod tests {
         let open = commands().filter(|command| command.for_bots);
         let mut open: Vec<_> = open.map(|command| command.op).collect();
         open.sort_unstable();
-        assert_eq!(open, ["auth", "discord_guild", "discord_messages"]);
+        assert_eq!(
+            open,
+            ["auth", "discord_guild", "discord_messages", "discord_post"]
+        );
     }
 
     /// These need no permission. Adding one here is a decision: any member can
@@ -1010,6 +1013,7 @@ mod tests {
                 "create_channel",
                 "delete_channel",
                 "discord_messages",
+                "discord_post",
                 "editable_settings",
                 "embed_picture",
                 "embed_set",

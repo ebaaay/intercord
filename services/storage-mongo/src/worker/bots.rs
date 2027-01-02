@@ -356,6 +356,12 @@ impl Store<'_> {
         Ok(())
     }
 
+    /// Whether this member is or was a bot.
+    pub(super) fn is_bot(&self, session: &mut ClientSession, id: &str) -> MongoResult<bool> {
+        let row = self.read(session, BOTS, key(self.scope, id))?;
+        Ok(row.is_some())
+    }
+
     /// Which of these members are or were bots. Only a gateway that asks is told:
     /// an older one refuses a person with the field `bot`.
     pub(super) fn bots_among<'a>(

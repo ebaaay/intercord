@@ -12,7 +12,7 @@ const DESCRIPTION: &str = "A community for classic games, hardware and high scor
 /// What members do for themselves. `reactions_remove` is a moderator's, but
 /// Discord's audit log has no entry for it either.
 const NOT_LOGGED: &str = "\
-    attachment_upload consent_ownership embed_set event_interest forum_post forum_reply join leave mark_read \
+    attachment_upload consent_ownership discord_post embed_set event_interest forum_post forum_reply join leave mark_read \
     message_edit poll_create poll_end poll_vote post react reactions_remove renew resume revoke \
     thread_leave";
 
@@ -325,6 +325,7 @@ fn no_command_reads_the_rows_of_other_communities() {
             "from":{"around":hello},"limit":50,"with":["reactions", "pins", "mentions", "polls", "stickers", "embeds"]}),
         json!({"op":"search","session":hash("b"),"content":"Hello","author":id('b')}),
         discord_history::page("b", COMMUNITY, "general", 4),
+        discord_post::write("b", "general", "v10", "Hello"),
         super::message_embeds::picture_of("b", &carded, &super::message_embeds::picture()),
         super::message_embeds::wanted("a", linked),
         super::message_embeds::card("a", linked, link),

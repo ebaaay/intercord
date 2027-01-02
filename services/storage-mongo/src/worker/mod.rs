@@ -29,6 +29,7 @@ mod departure;
 mod directory;
 mod discord_guild;
 mod discord_history;
+mod discord_post;
 mod dispatch;
 mod forum;
 mod forum_commands;
@@ -238,6 +239,7 @@ const FEATURES: &[Feature] = &[
     message_actions::FEATURE,
     discord_history::FEATURE,
     discord_guild::FEATURE,
+    discord_post::FEATURE,
     message_embeds::FEATURE,
     message_reactions::FEATURE,
     message_stickers::FEATURE,

@@ -85,7 +85,7 @@ impl Port {
                 "messagePins":1, "messageMentions":1, "mentionCounts":1, "messageWindow":1, "messagePolls":1, "linkPreviews":1, "discordMentions":1,
                 "readState":1, "textThreads":{"version":1,"private":1,"rights":1,"messages":1}, "auditLog":1, "autoModeration":1, "typing":1, "communityIcon":1, "roleIcons":1, "customEmoji":1, "expressions":1, "stickers":1, "messageStickers":1, "communityBanner":1, "memberRoles":{"version":1},
                 "discordApi":{"version":1,"guildId":super::discord_guild::id(COMMUNITY)},
-                "onboarding":1,
+                "onboarding":1, "bots":1,
                 "attachmentLimits":{"version":1,"maxFileBytes":max_file_bytes,"maxFilesPerMessage":max_files}
             })
         );

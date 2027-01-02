@@ -321,6 +321,7 @@ fn every_way_to_write_refuses_a_text_and_keeps_nothing_of_it() {
     for (n, (request, channel)) in [
         (say("bob", "general", "again", bad), "general"),
         (reply("bob", "general", "r", bad, "msg-2"), "general"),
+        (discord_post::write("bob", "general", "v10", bad), "general"),
         (edit("bob", "general", "msg-2", "e", bad), "general"),
         (
             super::polls::poll_of("bob", "general", "q", bad, &["Yes"]),
@@ -364,8 +365,8 @@ fn every_way_to_write_refuses_a_text_and_keeps_nothing_of_it() {
     accepted(&mut port, edit("bob", "general", "msg-2", "e", "Better"));
     accepted(&mut port, forum_reply("bob", &thread, &nonce, "Better"));
 
-    // Six changes so far. Attempts share their limit, so the log stays small.
-    for _ in 0..4 {
+    // Seven changes so far. Attempts share their limit, so the log stays small.
+    for _ in 0..3 {
         let reply = port.send(say("bob", "general", &test_nonce(), bad));
         assert_eq!(reply["error"], "blocked", "{reply}");
     }

@@ -54,6 +54,9 @@ fn every_command_refuses_a_member_without_access() {
         if command.op == "discord_messages" {
             return super::discord_history::page(seed, COMMUNITY, "general", 4);
         }
+        if command.op == "discord_post" {
+            return super::discord_post::write(seed, "general", "v10", "Hello");
+        }
         let mut request = (command.example)();
         request["session"] = json!(hash(seed));
         if request.get("thread").is_some() {

@@ -832,7 +832,7 @@ A deleted message keeps its `_id`, `deletedAt` and original `createdAt`, so its 
 
 `discord_messages` reads up to 50 rows, newest first, using a channel Snowflake and an optional `before` Snowflake. It checks the same text and announcement history permissions as `message_page`. Message Snowflakes derive from the stored creation time, sequence and a channel-specific 22-bit offset. A collision across channels remains possible when both the millisecond and the low bits match. Pages resolve cursors within their channel and use sequence order across clock jumps and low-bit wraparound. Each row says whether the message is pinned. With `mentions: true`, `mentions`, `mention_roles` and `mention_everyone` say whom it mentions, as `message_page` does: the members as user objects like the author, the roles with their IDs in `discord_guild`. Without it these fields are empty. The gateway asks if `ping` has `"discordMentions": 1`. All 50 rows fit within 900 KiB without mentions and, with Discord IDs of 17 digits or more, 3 MiB with them, and the gateway takes up to 5 MiB.
 
-With `after`, it reads the messages that come right after that one. They too come newest first, and with `before` as well only those between the two. `bots: true` adds `"bot": true` to authors and mentioned people who are or were [bots](#bots).
+With `after`, it reads the messages that come right after that one. They too come newest first, and with `before` as well only those between the two. `bots: true` adds `"bot": true` to authors and mentioned people who are or were [bots](#bots). `discord_post` posts a text by the same IDs. A worker that has both says `"bots": 1` in `ping`.
 
 An older tombstone supplies `deletedAt` in place of `createdAt`. During a rolling upgrade, a delete by an older worker can therefore change a reply's parent Snowflake. Its original `before` cursor still works when the sequence is unambiguous. An older worker can report `unavailable` when directly addressing a tombstone written by the new worker.
 
@@ -999,7 +999,7 @@ As in Discord, a timed-out member keeps only [`VIEW_CHANNEL` and `READ_MESSAGE_H
 | --- | --- |
 | `join`, `resume`, `revoke`, `auth`, `renew`, `leave` | |
 | `channels`, `directory`, `ownership` | every settings, channel, role, permission, invite, webhook, bot, ban and moderation command, also those that only read |
-| `history`, `history_page`, `message_page`, `message_window`, `discord_messages`, `search`, `attachment_get` | `post`, `message_edit`, `attachment_upload`, `voice_admit` |
+| `history`, `history_page`, `message_page`, `message_window`, `discord_messages`, `search`, `attachment_get` | `post`, `discord_post`, `message_edit`, `attachment_upload`, `voice_admit` |
 | `message_delete` for one's own message | `message_delete` for the message of somebody else |
 | `channel_read` | `channel_read` with `post`, which asks for the right to post |
 | `reactors` and `react` to remove one's own | `react` to add one and `reactions_remove` |

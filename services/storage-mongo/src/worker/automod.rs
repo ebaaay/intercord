@@ -280,10 +280,13 @@ impl Store<'_> {
         if broken.is_empty() {
             return Ok(None);
         }
-        // As in Discord, whoever may change the rules is above them.
+        // As in Discord, whoever may change the rules is above them. A bot never
+        // may, whatever its roles say.
         let config = self.roles(session)?;
         let (owner, generation) = self.ownership_binding(session)?;
-        if roles::holds(&config, author, (&owner, generation), roles::MANAGE_GUILD) {
+        if roles::holds(&config, author, (&owner, generation), roles::MANAGE_GUILD)
+            && !self.is_bot(session, author.0)?
+        {
             return Ok(None);
         }
         let held = config
@@ -480,6 +483,7 @@ mod tests {
     /// The port test `every_way_to_write_refuses_a_text_and_keeps_nothing_of_it`
     /// sends each of these.
     const CHECKED: &[&str] = &[
+        "discord_post.content",
         "forum_post.content",
         "forum_post.title",
         "forum_reply.content",
